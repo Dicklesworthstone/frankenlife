@@ -520,15 +520,19 @@ enum Command {
     /// Run a configuration headlessly and render it to PNG frames (and
     /// optionally an MP4) through the Studio's FrankenManim view; or, with
     /// --run-dir, continue a run directory (a run, branch or transplant)
-    /// from where `flife resume` would, writing nothing to it.
+    /// from where `flife resume` would or from --at, writing nothing to it.
     Render {
         /// The configuration or preset, as TOML.
         #[arg(required_unless_present = "run_dir", conflicts_with = "run_dir")]
         config: Option<PathBuf>,
         /// A run directory to render from its newest restorable checkpoint
-        /// (and journal), its commands applying at their ticks.
+        /// and journal, or from --at, with commands applying at their ticks.
         #[arg(long)]
         run_dir: Option<PathBuf>,
+        /// Start at this exact committed tick of the run, reconstructing
+        /// it from an earlier checkpoint and its recorded commands.
+        #[arg(long, value_name = "TICK", requires = "run_dir")]
+        at: Option<u64>,
         /// Ticks to run after the first frame.
         #[arg(long, default_value_t = 1280)]
         ticks: u64,
@@ -730,6 +734,7 @@ fn main() -> ExitCode {
         Command::Render {
             config,
             run_dir,
+            at,
             ticks,
             every,
             width,
@@ -752,7 +757,7 @@ fn main() -> ExitCode {
                 return refuse_resuming_toggles("flife render --run-dir");
             }
             render(
-                (config.as_ref(), run_dir.as_ref()),
+                (config.as_ref(), run_dir.as_ref(), at),
                 &overrides,
                 ticks,
                 every,
@@ -1174,7 +1179,7 @@ fn parse_workers(text: &str) -> Result<NonZeroUsize, String> {
 /// configuration read from it for the default colour): 2 when the
 /// configuration cannot be read or is invalid, 1 when the render fails.
 fn render(
-    (config, run_dir): (Option<&PathBuf>, Option<&PathBuf>),
+    (config, run_dir, at): (Option<&PathBuf>, Option<&PathBuf>, Option<u64>),
     overrides: &[FeatureOverride],
     ticks: u64,
     every: u64,
@@ -1228,9 +1233,10 @@ fn render(
         style,
         camera,
     };
-    let rendered = match run_dir {
-        Some(run_dir) => flife_cli::render_run(run_dir, &options, print),
-        None => flife_cli::render(&config, &options, print),
+    let rendered = match (run_dir, at) {
+        (Some(run_dir), Some(at)) => flife_cli::render_run_at(run_dir, at, &options, print),
+        (Some(run_dir), None) => flife_cli::render_run(run_dir, &options, print),
+        (None, _) => flife_cli::render(&config, &options, print),
     };
     match rendered {
         Ok(()) => ExitCode::SUCCESS,
@@ -1405,6 +1411,32 @@ mod tests {
         matches
             .subcommand()
             .map_or_else(Vec::new, |(_, sub)| ordered_overrides(sub))
+    }
+
+    #[test]
+    fn historical_render_requires_a_run_directory_and_keeps_latest_as_default() {
+        for at in ["0", "24"] {
+            let parsed = Cli::try_parse_from([
+                "flife", "render", "--run-dir", "run", "--at", at, "--out", "frames",
+            ])
+            .expect("a historical run render");
+            let Some(Command::Render { at: parsed_at, .. }) = parsed.command else {
+                panic!("the render command");
+            };
+            assert_eq!(parsed_at, at.parse().ok());
+        }
+        let parsed = Cli::try_parse_from([
+            "flife", "render", "--run-dir", "run", "--out", "frames",
+        ])
+        .expect("a latest run render");
+        assert!(matches!(parsed.command, Some(Command::Render { at: None, .. })));
+        for argv in [
+            &["flife", "render", "--at", "24", "--out", "frames"][..],
+            &["flife", "render", "config.toml", "--at", "24", "--out", "frames"][..],
+            &["flife", "render", "--run-dir", "run", "--at", "-1", "--out", "frames"][..],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
+        }
     }
 
     #[test]

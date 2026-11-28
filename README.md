@@ -145,8 +145,13 @@ converted to BT.709 limited range, as the Studio export's is, and tagged as such
 converted it with BT.601 and tagged no matrix, so players showed it in shifted colours.
 `flife render --run-dir DIR` renders a run directory (a run, a branch or a transplant) from where `flife resume`
 would continue it: the newest checkpoint that restores, with a write-ahead run's journal replayed past it. The run's
-pending commands apply at their ticks, and nothing is written to the directory. An evolved world can now be watched
-without re-running it from tick 0. A branch rendered this way ends at the world `flife resume` of the branch reaches.
+pending commands apply at their ticks, and the saved checkpoints and logical catalog contents are unchanged.
+Add `--at TICK` to render an exact historical tick and the interval after it. Recovery starts at the newest
+restorable checkpoint at or before that tick, then replays the complete known command history; commands accepted
+later than that checkpoint and recorded cancellations retain their original timing. Write-ahead runs use their
+journal; volatile runs use the newest restorable checkpoint's book. An ordinary founded run can reconstruct from
+tick 0 if earlier checkpoints were retained away, but a branch or transplant requires a suitable saved state.
+An evolved world can therefore be watched from an earlier interval without changing where its next resume starts.
 FL-020 gives the Studio a camera (zoom about the pointer, pan across the seams, reset) and selection by stable
 identity. FL-021 reads a selected organism back from the session as a bounded snapshot at its committed boundary,
 printed as an `inspected` record and drawn under the overlay's lines (its energy, age, motion, controller and held
@@ -476,6 +481,8 @@ cargo run --release -p flife-studio -- presets/reference-small-world.toml --run 
 cargo run --release -p flife-cli -- resume studio-run --until 20000
 cargo run --release -p flife-cli -- render --run-dir studio-run --ticks 1200 --every 4 \
     --width 2160 --height 2160 --fps 60 --out frames-run --video run-4k60.mp4
+cargo run --release -p flife-cli -- render --run-dir studio-run --at 1000 --ticks 512 --every 4 \
+    --width 1080 --height 1080 --out frames-history
 ```
 
 Run these from the repository root. The Studio draws through Metal into an AppKit window, so it must be built
@@ -657,7 +664,10 @@ and neither command writes over a file. FL-050 adds Cinema export controls direc
 `--export-every-ticks N` (exact simulation-time sampling with zero dropped or repeated slots), and
 `--export-camera FILE` (smooth torus-seam JSON keyframe path). Plan §13.8's other export modes are the command
 line's: `flife render` draws a configuration on simulation time, and `flife render --run-dir` draws a kept run from
-where it would resume. Gate G10 remains open until central verification closes FL-050.
+where it would resume, or from an exact earlier tick with `--at TICK`. `--ticks N` advances N ticks from that
+starting state; camera keyframes remain on the run's absolute tick clock. Historical start records identify
+the requested tick, the state checkpoint, and, for volatile runs, the checkpoint supplying the newer command
+history. Gate G10 remains open until central verification closes FL-050.
 
 `--run DIR` keeps the Studio's session in a new run directory (FL-024), as `flife run --run-dir` keeps a run: the
 configuration, the command journal (every brush applied is a journaled command under `write-ahead-before-apply`)

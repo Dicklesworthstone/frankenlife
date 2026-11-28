@@ -58,12 +58,14 @@ use asupersync::Cx;
 
 use flife_backend_metal::ControllerChoice;
 use flife_core::canonical::Sha256Digest;
-use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _};
+use flife_core::checkpoint::{
+    ByteReader, CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _,
+};
 use flife_core::ids::{CommandId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
 use flife_runtime::{
-    Boundary, Command, CommandBook, Durability, Fork, Journal, JournalWriter, Restored,
+    Boundary, Command, CommandBook, Durability, Fork, Journal, JournalReplay, JournalWriter, Restored,
     SESSION_CHECKPOINT_CHUNKS, SessionConfig, SessionHandle, SessionOwner, Target, checkpoint_into,
     open_journaled, open_restored, restore_from,
 };
@@ -74,7 +76,7 @@ use crate::checkpointing::{
 };
 
 use crate::run::{
-    CheckpointAt, ControllerSummary, Finished, Plan, RUN_SCHEMA, RUN_SESSION, Record,
+    CheckpointAt, ControllerSummary, Finished, JournalMarks, Plan, RUN_SCHEMA, RUN_SESSION, Record,
     SkippedCheckpoint, Until, drive, finish, found, start, tracker, with_memory,
 };
 
@@ -1166,12 +1168,44 @@ pub(crate) fn restorable(
     revision: Sha256Digest,
     session: SessionId,
 ) -> Result<Restored, CoreError> {
+    restorable_before(held, genomes, profile, revision, session, None)
+}
+
+/// Reject a future checkpoint before restoring its genome bank. Every
+/// supported environment format starts with the committed tick; parsing
+/// the streamed container has already verified this held chunk.
+fn restorable_before(
+    held: &[u8],
+    genomes: Option<io::Take<File>>,
+    profile: NumericalProfile,
+    revision: Sha256Digest,
+    session: SessionId,
+    not_after: Option<u64>,
+) -> Result<Restored, CoreError> {
     let reader = CheckpointReader::parse_streamed(
         held,
         &SESSION_CHECKPOINT_CHUNKS,
         ChunkFamily::Genomes,
         genomes.map(|file| Box::new(file) as Box<dyn io::Read>),
     )?;
+    if let Some(at) = not_after {
+        let environment = reader.chunk(ChunkFamily::Environment)?;
+        if !matches!(environment.version, 1 | 3 | 4) {
+            return Err(CoreError::IncompatibleCheckpoint {
+                reason: format!(
+                    "historical replay does not support environment version {}",
+                    environment.version
+                ),
+            });
+        }
+        let tick = ByteReader::new(environment.bytes, "environment chunk").u64()?;
+        if tick > at {
+            return Err(CoreError::StateConflict {
+                operation: "restore historical run",
+                detail: format!("checkpoint tick {tick} is after requested tick {at}"),
+            });
+        }
+    }
     let restored = restore_from(&reader, profile)?;
     if restored.world.config().config_hash() != revision {
         return Err(CoreError::StateConflict {
@@ -1892,6 +1926,181 @@ pub fn recover(
         book,
         from,
         skipped,
+    })
+}
+
+/// A run reconstructed at an exact tick, without changing its saved
+/// checkpoints or journal.
+///
+/// The world is the historical state. The book includes the complete
+/// *known* command closure, including later acceptances: the journal does
+/// not record when a client submitted an acceptance. Continue through
+/// `replay` so recorded cancellations take effect at their original
+/// boundaries instead of being applied early or lost.
+pub struct HistoricalRun {
+    /// The saved configuration.
+    pub config: ValidatedConfig,
+    /// The committed world at the requested tick.
+    pub world: World,
+    /// All known commands, with outcomes reproduced through this tick.
+    pub book: CommandBook,
+    /// The remaining recorded outcomes and pending commands.
+    pub replay: JournalReplay,
+    /// The state checkpoint restored; none for a reconstructed founding world.
+    pub from: Option<CheckpointAt>,
+    /// Damaged checkpoints and checkpoints after the requested tick,
+    /// newest first, with each sequence recorded once.
+    pub skipped: Vec<SkippedCheckpoint>,
+    /// The full durable journal's watermarks, for a write-ahead run.
+    pub journal: Option<JournalMarks>,
+    /// The newest restorable checkpoint that supplies a volatile run's
+    /// complete known command history; none for a write-ahead run.
+    pub history_from: Option<CheckpointAt>,
+}
+
+/// Reconstruct the run in `run_dir` at exactly `at`, starting at the newest
+/// restorable checkpoint at or before it. Complete known command history
+/// comes from the write-ahead journal, or from the newest restorable
+/// checkpoint's book for a volatile run. Thus a command accepted after the
+/// selected state checkpoint, and a later cancellation, are both replayed.
+///
+/// An ordinary run may fall back to its configuration's founding world.
+/// A branch or transplant must retain a suitable checkpoint: its initial
+/// world cannot be reconstructed from configuration alone. A volatile run
+/// must retain at least one restorable history checkpoint. A target beyond
+/// the saved history continues its known pending commands as normal.
+///
+/// The source store stays locked while both history and state are read.
+/// No checkpoint, command acceptance, terminal outcome, or catalog index
+/// is written. The lock is released before simulation begins.
+///
+/// # Errors
+/// Configuration, catalog, and checkpoint errors; a
+/// [`CoreError::StateConflict`] when the store is held, no suitable branch
+/// or transplant checkpoint survives, or a volatile run has no known
+/// history; memory admission and replay failures.
+pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
+    let config = read_config(run_dir)?;
+    let revision = config.config_hash();
+    let store_path = run_dir.join(STORE_DIR);
+    if !store_path.is_dir() {
+        return Err(CoreError::StateConflict {
+            operation: "restore historical run",
+            detail: format!("{} has no saved checkpoint store", run_dir.display()),
+        });
+    }
+    let store = ChunkStore::open(store_path, StoreDurability::ProcessCrash)?;
+    let (session, lineage) = run_identity(run_dir, revision)?;
+    let limits = SessionConfig::from_config(session, &config)?;
+    let profile = NumericalProfile::reference_f32()?;
+    let mut skipped = Vec::new();
+    let (history, journal, history_from) = match limits.durability {
+        Durability::WriteAhead => {
+            let catalog = run_dir.join(CATALOG_FILE);
+            let history = on_plain_thread("read historical command journal", || {
+                CommandJournal::open(&catalog)?.open_run(session, revision)
+            })?;
+            let marks = history.watermarks();
+            (
+                history,
+                Some(JournalMarks {
+                    admitted: marks.admitted,
+                    outcomes: marks.outcomes,
+                }),
+                None,
+            )
+        }
+        Durability::Volatile => {
+            let recovered =
+                store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
+                    restorable(held, genomes, profile, revision, session)
+                })?;
+            skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
+                sequence: entry.sequence,
+                kind: entry.kind,
+                reason: entry.reason,
+            }));
+            let Some((sequence, restored)) = recovered.latest else {
+                return Err(CoreError::StateConflict {
+                    operation: "restore historical run",
+                    detail: format!(
+                        "{} has no restorable checkpoint containing its volatile command history",
+                        run_dir.display()
+                    ),
+                });
+            };
+            let history_from = CheckpointAt {
+                sequence,
+                tick: restored.world.tick().get(),
+            };
+            let history = restored.book.history();
+            // Release the newer world before restoring the older one.
+            drop(restored);
+            (history, None, Some(history_from))
+        }
+    };
+
+    let recovered = store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
+        restorable_before(held, genomes, profile, revision, session, Some(at))
+    })?;
+    skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
+        sequence: entry.sequence,
+        kind: entry.kind,
+        reason: entry.reason,
+    }));
+    skipped.sort_by_key(|entry| std::cmp::Reverse(entry.sequence));
+    skipped.dedup_by_key(|entry| entry.sequence);
+    let (mut world, mut book, from) = match recovered.latest {
+        Some((sequence, restored)) => {
+            let from = CheckpointAt {
+                sequence,
+                tick: restored.world.tick().get(),
+            };
+            (restored.world, restored.book, Some(from))
+        }
+        None if !lineage.is_empty() => {
+            return Err(CoreError::StateConflict {
+                operation: "restore historical run",
+                detail: format!(
+                    "{} is a branch from tick {} and has no restorable checkpoint at or before \
+                     tick {at}; its world cannot be founded from configuration",
+                    run_dir.display(),
+                    crate::branch::fork_tick(&lineage).map_or(0, Tick::get)
+                ),
+            });
+        }
+        None if session != RUN_SESSION => {
+            return Err(CoreError::StateConflict {
+                operation: "restore historical run",
+                detail: format!(
+                    "{} records {session} and has no restorable checkpoint at or before tick \
+                     {at}; only a founded run of {RUN_SESSION} can reconstruct its initial world \
+                     from configuration",
+                    run_dir.display()
+                ),
+            });
+        }
+        None => (
+            found(&config)?,
+            CommandBook::new(limits.session, limits.revision, limits.command_capacity),
+            None,
+        ),
+    };
+    book.set_durability(limits.durability);
+    drop(store);
+    world.admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
+    let mut replay = JournalReplay::new(&world, &mut book, &history)?;
+    drop(history);
+    replay.advance_to(&mut world, &mut book, Tick::new(at))?;
+    Ok(HistoricalRun {
+        config,
+        world,
+        book,
+        replay,
+        from,
+        skipped,
+        journal,
+        history_from,
     })
 }
 

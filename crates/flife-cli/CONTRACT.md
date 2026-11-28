@@ -378,6 +378,22 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   locked only while the checkpoint is restored, and released before the first frame. Opening the catalog, as
   every reader of a run does, lets FrankenSQLite rewrite its log files (`catalog.db-wal`, `-shm`, `-wal-cert`); what
   the catalog holds does not change.
+- `flife render --run-dir DIR --at TICK` (`render_run_at`): the first frame shows exactly the requested
+  committed tick, reconstructed by `persist::recover_at` from the newest valid checkpoint at or before it.
+  The full command history comes from the write-ahead journal, or from the newest valid checkpoint book for a
+  volatile run, even when that checkpoint is later than the requested state. `JournalReplay` advances only to
+  the requested boundary and stays with the renderer: subsequent commands and cancellations take effect at their
+  recorded boundaries as frames advance. It does not replay the whole durable tail before the first frame.
+  `--ticks` remains the length after that first frame, `--every` is relative to the interval start, and
+  camera keys remain absolute world ticks. For example, `--at 24 --ticks 16 --every 8` draws ticks 24, 32
+  and 40. `--video` uses the same PNG and MP4 route. Historical `start.run` adds `requested_at` and,
+  for volatile history, `history_checkpoint` (the checkpoint whose book supplies that history);
+  `checkpoint` still identifies the state restored, and `tick`/`digest` identify the first frame.
+  These optional fields are absent from ordinary latest-render records. A founded run with complete recorded
+  history can reconstruct from its founding state if an earlier checkpoint was pruned; a branch or transplant
+  needs an actual valid state checkpoint at or before the target. Missing usable history, invalid command
+  closure, or a target before that state is a typed refusal before any frame. Reads release the store before
+  drawing and leave checkpoint bytes, command history and catalog contents unchanged.
 - `Tally`:
   - published ticks;
   - births, rejected births, and deaths by the budget stage that exhausted them;
@@ -844,7 +860,9 @@ test.
   refusal came only at the end. With `--run-dir`, the check comes before the run is read.
 - `flife render --run-dir DIR`, before any frame or record:
   - a directory holding no run: its configuration's read error, exit 2;
-  - a configuration and `--run-dir` together: clap's usage error, exit 2;
+  - a configuration and `--run-dir` together, or `--at` without `--run-dir`: clap's usage error, exit 2;
+  - `--at` before any usable branch or transplant state, or without complete recoverable command history:
+    a typed recovery refusal, exit 1;
   - a run another process holds (`state-conflict`, "another writer holds"), and recovery's refusals (a branch or
     transplant none of whose checkpoints restores; a journal that disagrees with the checkpoint), exit 1, as for any
     render error.
@@ -929,9 +947,8 @@ test.
   prints nothing; a configuration naming an unregistered mapping is refused as `invalid-config` before anything
   renders.
 
-`tests/render_run.rs` (4 tests, about 4 s), on FL-037's 32 × 32 ecology with its four injections (ticks 3, 66, 150
-and 230) but in the last. "Left as it was" means every file but the catalog's is byte-identical, and the catalog holds the same run,
-journal, lineage and checkpoint index.
+`tests/render_run.rs` (6 tests), on FL-037's 32 × 32 ecology. "Left as it was" means every file but the catalog's
+is byte-identical, and the catalog holds the same run, journal, lineage and checkpoint index.
 - `a_branch_renders_to_the_world_its_resume_reaches_and_is_left_as_it_was`. A volatile parent is run to tick 120.
   A control branch and an intervention branch (brush at tick 130) are made at 112. Each is rendered with
   `flife render --run-dir` to tick 240, 48 × 48 every 32 ticks, and left as it was. Its frames are PNGs at ticks
@@ -955,6 +972,20 @@ journal, lineage and checkpoint index.
   `flife render` of the configuration, whose view was built at the founding. The end digests are equal. Compared
   with that render's tick-0 frame instead, the test fails (planted). The same holds at the preset's scale, checked
   once by hand (not a test): 512 × 512 at tick 1,536, digest 47066678….
+
+- `an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks`. A run kept to tick 40
+  renders from checkpoint 21 to the requested tick 24, using the tick-40 book for volatile history. Its frames at
+  24, 32 and 40 have the same PNG bytes and camera views as an uninterrupted configuration render at those ticks,
+  with a moving and zooming camera. Both reach the headless run's tick-40 digest and leave the run unchanged.
+- `historical_intervals_replay_recorded_region_and_source_edits_in_both_durability_modes`. A kept run
+  has an energy disk at 24, material disk at 28 and source disable at 32. Historical export starts at 24 with all
+  three pending, even though the WAL or newest checkpoint records their later completion, then reaches the kept
+  run's tick-40 digest in both durability modes. A writer can open the store during the first frame, and all
+  files and catalog contents remain unchanged.
+- The branch-render test also re-renders the already-resumed intervention branch from its fork at 112, using its
+  tick-240 book, and reaches the same digest at 240. A request for tick 111 is refused before output is created.
+  Default latest renders omit the new historical metadata fields. A CLI parser test requires `--run-dir`
+  for `--at`, accepts zero, and preserves latest recovery when `--at` is omitted.
 
 Planted bugs: 13, all caught, by these tests, `flife-runtime`'s
 `a_journal_replays_only_onto_a_book_of_the_worlds_configuration` (in `tests/checkpoint.rs`) and `tests/resume.rs`.
@@ -1561,9 +1592,9 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   `discover` and `transplant`. A separate `export` is a later item (§14.6): frames come from `render`, a world from
   `discover`'s full-world export and the Studio's timeline export.
 - `flife render --run-dir` gaps:
-  - It renders forward from where `flife resume` would continue. It does not re-render an earlier interval from
-    an older checkpoint (no `--at`): commands accepted after that checkpoint would have to be taken from a newer
-    book or the journal, which is not built.
+  - Historical `--at` recovery needs complete surviving command history. A branch or transplant cannot render
+    before its earliest valid state checkpoint; a volatile run whose command history has no valid checkpoint
+    cannot reconstruct an earlier interval.
   - Its restore is admitted with the render, as its own phase (`start.memory.restore`, FL-043), but only once it
     has happened: a budget it exceeded is refused before the first frame, not before the restore.
   - It is the CLI's. The Studio's `--export` still replays a timeline from the founding world (its contract).
@@ -1701,8 +1732,9 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   the bytes (332 of 1.6 M pixels at tick 64), so it would also change the written frames. The
   MP4 encoder is an external `ffmpeg` on `PATH`; without it `--video` is a typed `missing-capability` refusal after
   the frames are written.
-- The CLI schedules cell and region energy/material brushes, disk removals and seeded introductions at fixed
-  ticks. Source editing remains unbuilt.
+- The CLI schedules cell and region energy/material brushes, disk removals, seeded introductions and source
+  power/composition replacements at fixed ticks. Introductions still seed fresh genomes; choosing an existing
+  genome for introduction remains unbuilt.
 - The survey sees only live organisms. Pairs and triples need their relatives alive. FL-040's records carry each
   lineage's births, deaths, deepest generation and extinction, but no ancestry tree.
 - The survey compares whole genomes and hashes every live genome, which is cheap at this scale.

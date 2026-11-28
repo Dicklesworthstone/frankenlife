@@ -3057,9 +3057,11 @@ impl World {
         // Phase 1 sealed `interventions` at this boundary. The removals take
         // their organisms out here, before anything senses or acts; the
         // injections apply below, with phase 2's external sources.
-        let opening = Holdings::new(field.current().energy_total(), organism_total(population))?;
+        let (opening_field, opening_organisms) =
+            population
+                .copy_rows_with_totals_on(rows, lanes.len(), || field.current().energy_total())?;
+        let opening = Holdings::new(opening_field, opening_organisms)?;
         let mut tick_ledger = ledger.open(from, opening)?;
-        population.copy_rows_into_on(rows, lanes.len())?;
         let mut applied = Vec::new();
         let mut removals = Vec::new();
         intervention::remove(
@@ -9779,7 +9781,7 @@ fn pass1_flat_f32_spatial<'p>(
     decisions_out: &mut [Decision],
     in_f32: &mut [f32],
     in_finite: &mut [u8],
-    jobs_out: &mut Vec<FlatControllerJob<'p>>,
+    jobs_out: &mut [FlatControllerJob<'p>],
 ) -> Result<(), CoreError> {
     const FLAT_SAMPLE_BATCH: usize = 512;
     const NOT_DUE: u32 = u32::MAX;
@@ -9848,8 +9850,6 @@ fn pass1_flat_f32_spatial<'p>(
     }; FLAT_SAMPLE_BATCH];
     let mut batch_meta: [(Option<&'p Genome>, Option<ArenaSlot>, u32); FLAT_SAMPLE_BATCH] =
         [(None, None, NOT_DUE); FLAT_SAMPLE_BATCH];
-    let mut chunk_jobs: [Option<FlatControllerJob<'p>>; FLAT_SAMPLE_BATCH] =
-        std::array::from_fn(|_| None);
 
     for (chunk_idx, idx_chunk) in row_indices.chunks(FLAT_SAMPLE_BATCH).enumerate() {
         let count = idx_chunk.len();
@@ -9899,6 +9899,12 @@ fn pass1_flat_f32_spatial<'p>(
                 operation: "controller batch",
                 detail: "flat finite flag buffer shorter than due count".to_owned(),
             })?;
+        let chunk_jobs = jobs_out
+            .get_mut(local_due..local_due + chunk_due)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "controller batch",
+                detail: "flat job buffer shorter than due count".to_owned(),
+            })?;
         let chunk_dec = decisions_out
             .get_mut(local_base..local_base + count)
             .ok_or_else(|| CoreError::StateConflict {
@@ -9939,7 +9945,7 @@ fn pass1_flat_f32_spatial<'p>(
                         organism,
                         Some(trail_f32),
                     );
-                    chunk_jobs[d] = Some(build_job(organism, genome, slot)?);
+                    chunk_jobs[d] = build_job(organism, genome, slot)?;
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {
@@ -9986,7 +9992,7 @@ fn pass1_flat_f32_spatial<'p>(
                     } else {
                         chunk_in_fin[d] = u8::from(all_f32_finite(dst));
                     }
-                    chunk_jobs[d] = Some(build_job(organism, genome, slot)?);
+                    chunk_jobs[d] = build_job(organism, genome, slot)?;
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {
@@ -9997,11 +10003,6 @@ fn pass1_flat_f32_spatial<'p>(
                 }
                 Ok(())
             })?;
-        }
-        for job in chunk_jobs[..chunk_due].iter_mut() {
-            if let Some(job) = job.take() {
-                jobs_out.push(job);
-            }
         }
         local_due += chunk_due;
     }
@@ -10161,17 +10162,70 @@ fn decide_batched_flat_f32(
             }
         }
 
+        let mut flat_jobs = Vec::new();
+        if total_due > 0 {
+            // Find any valid template job so `flat_jobs` can be allocated once
+            // and populated directly by each Pass 1 tile without per-tile
+            // `Vec<FlatControllerJob>` allocations or a serial `append` copy.
+            let mut template = None;
+            for &row_u32 in spatial_rows.iter() {
+                let row_idx = row_u32 as usize;
+                let organism = &rows[row_idx];
+                let phys_slot = ordered_slots[row_idx] as usize;
+                if let (Some(genome), Some(arena_slot)) =
+                    population.genome_and_arena_at_slot(phys_slot)
+                    && let Ok(controller) = genome.controller(&rules.catalog, &rules.limits)
+                {
+                    template = Some(FlatControllerJob {
+                        genome: organism.genome,
+                        slot: arena_slot,
+                        controller,
+                    });
+                    break;
+                }
+            }
+            if let Some(seed_job) = template {
+                reserve_for(&mut flat_jobs, total_due, "controller jobs")?;
+                flat_jobs.resize(total_due, seed_job);
+            } else {
+                // Corrupt state (no valid genome/arena slot anywhere): run
+                // Pass 1 on the first tile with an empty slice to surface the
+                // exact standard `StateConflict` error.
+                if let Some(first_spec) = sub_specs.first() {
+                    pass1_flat_f32_spatial(
+                        rules,
+                        population,
+                        ordered_slots,
+                        view,
+                        rows,
+                        crowding_counts,
+                        [from, to],
+                        &spatial_rows[first_spec.start..first_spec.start + first_spec.len],
+                        &mut decisions[..first_spec.len],
+                        &mut flat_inputs_f32[..first_spec.due_count * input_width],
+                        &mut flat_inputs_finite[..first_spec.due_count],
+                        &mut [],
+                    )?;
+                }
+                return Err(CoreError::StateConflict {
+                    operation: "controller batch",
+                    detail: "no valid controller genome available for due organisms".to_owned(),
+                });
+            }
+        }
+
         struct Pass1SpatialTile<'a, 'p> {
             row_indices: &'a [u32],
             decisions: &'a mut [Decision],
             in_f32: &'a mut [f32],
             in_fin: &'a mut [u8],
-            jobs: Vec<FlatControllerJob<'p>>,
+            jobs: &'a mut [FlatControllerJob<'p>],
         }
         let mut tiles: Vec<Pass1SpatialTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
         let mut rem_dec = decisions.as_mut_slice();
         let mut rem_f32 = flat_inputs_f32.as_mut_slice();
         let mut rem_fin = flat_inputs_finite.as_mut_slice();
+        let mut rem_jobs = flat_jobs.as_mut_slice();
         for spec in &sub_specs {
             let (my_dec, next_dec) = rem_dec.split_at_mut(spec.len);
             rem_dec = next_dec;
@@ -10179,14 +10233,14 @@ fn decide_batched_flat_f32(
             rem_f32 = next_f32;
             let (my_fin, next_fin) = rem_fin.split_at_mut(spec.due_count);
             rem_fin = next_fin;
-            let mut jobs = Vec::new();
-            reserve_for(&mut jobs, spec.due_count, "controller jobs")?;
+            let (my_jobs, next_jobs) = rem_jobs.split_at_mut(spec.due_count);
+            rem_jobs = next_jobs;
             tiles.push(Pass1SpatialTile {
                 row_indices: &spatial_rows[spec.start..spec.start + spec.len],
                 decisions: my_dec,
                 in_f32: my_f32,
                 in_fin: my_fin,
-                jobs,
+                jobs: my_jobs,
             });
         }
         flife_core::pool::try_parallel_tasks(
@@ -10206,15 +10260,10 @@ fn decide_batched_flat_f32(
                     tile.decisions,
                     tile.in_f32,
                     tile.in_fin,
-                    &mut tile.jobs,
+                    tile.jobs,
                 )
             },
         )?;
-        let mut flat_jobs = Vec::new();
-        reserve_for(&mut flat_jobs, total_due, "controller jobs")?;
-        for mut tile in tiles {
-            flat_jobs.append(&mut tile.jobs);
-        }
 
         let mut device_nanoseconds = 0_u64;
         if flat_jobs.is_empty() {

@@ -1731,6 +1731,90 @@ impl Population {
         Ok(())
     }
 
+    /// Copy every live organism into `rows` concurrently with computing both
+    /// `field_total()` and `self.energy_total()` in a single flat worker
+    /// dispatch (0-ULP bit-identical to running all three sequentially).
+    ///
+    /// # Errors
+    /// As [`Population::copy_rows_into_on`].
+    pub(crate) fn copy_rows_with_totals_on(
+        &self,
+        rows: &mut Vec<Organism>,
+        workers: usize,
+        field_total: impl Fn() -> f64 + Sync,
+    ) -> Result<(f64, f64), CoreError> {
+        let len = self.len();
+        if len < 1_024 || workers < 3 {
+            let f_total = field_total();
+            let o_total = self.energy_total();
+            self.copy_rows_into_on(rows, workers)?;
+            return Ok((f_total, o_total));
+        }
+        if rows.len() >= len {
+            rows.truncate(len);
+        } else {
+            let extra = len - rows.len();
+            rows.try_reserve(extra)
+                .map_err(|_| CoreError::AllocationFailed {
+                    buffer: "organism rows",
+                    bytes: u64::try_from(extra.saturating_mul(size_of::<Organism>()))
+                        .unwrap_or(u64::MAX),
+                })?;
+            let first_slot = self.ordered_slots.first().copied().unwrap_or(0) as usize;
+            let placeholder = self.read(first_slot);
+            rows.resize(len, placeholder);
+        }
+        enum OpenTask<'a> {
+            FieldTotal(f64),
+            OrgTotal(f64),
+            CopyChunk {
+                start: usize,
+                dst: &'a mut [Organism],
+            },
+        }
+        let chunk_size = 512_usize.max(len / (workers.saturating_mul(4)).max(1));
+        let mut tasks: Vec<OpenTask<'_>> = Vec::with_capacity(2 + len.div_ceil(chunk_size));
+        tasks.push(OpenTask::FieldTotal(0.0));
+        tasks.push(OpenTask::OrgTotal(0.0));
+        for (idx, chunk) in rows.chunks_mut(chunk_size).enumerate() {
+            tasks.push(OpenTask::CopyChunk {
+                start: idx * chunk_size,
+                dst: chunk,
+            });
+        }
+        let compact = self.is_compact_dense();
+        let slots_slice = self.ordered_slots.as_slice();
+        flife_core::pool::parallel_tasks(
+            workers,
+            "open tick and copy organism rows",
+            &mut tasks,
+            |_, task| match task {
+                OpenTask::FieldTotal(total) => *total = field_total(),
+                OpenTask::OrgTotal(total) => *total = self.energy_total(),
+                OpenTask::CopyChunk { start, dst } => {
+                    if compact {
+                        for (offset, row) in dst.iter_mut().enumerate() {
+                            self.read_into(*start + offset, row);
+                        }
+                    } else {
+                        for (offset, row) in dst.iter_mut().enumerate() {
+                            self.read_into(slots_slice[*start + offset] as usize, row);
+                        }
+                    }
+                }
+            },
+        )?;
+        let f_total = match tasks.first() {
+            Some(OpenTask::FieldTotal(v)) => *v,
+            _ => field_total(),
+        };
+        let o_total = match tasks.get(1) {
+            Some(OpenTask::OrgTotal(v)) => *v,
+            _ => self.energy_total(),
+        };
+        Ok((f_total, o_total))
+    }
+
     /// A walk from the lowest identity that gives [`Population::genome`]
     /// and [`Population::arena_slot`] for ascending identities ([`Ascending`]).
     #[must_use]

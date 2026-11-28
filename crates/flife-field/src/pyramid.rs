@@ -1023,6 +1023,19 @@ impl PyramidView<'_> {
         // 792 B/organism SoA-to-AoS transpose copy (`~79 MB/tick` saved at 100k).
         let mut sub_lo = [dummy_corners; SUB_BATCH];
         let mut sub_blend = [dummy_blend; SUB_BATCH];
+        // SoA sub-batch geometry (`16` queries = 512 B in L1D) so 33-plane
+        // loops load contiguous `[fx; 4]` / `[fy; 4]` via `ldp q, q` (zero
+        // per-plane `ld1.d` gathers) and interior sub-batches (`x0 + 1 < cx`)
+        // load adjacent `[c00, c10]` / `[c01, c11]` pairs in single 64-bit loads.
+        let mut soa_lo_i00 = [0_u32; SUB_BATCH];
+        let mut soa_lo_i01 = [0_u32; SUB_BATCH];
+        let mut soa_lo_fx = [0.0_f64; SUB_BATCH];
+        let mut soa_lo_fy = [0.0_f64; SUB_BATCH];
+        let mut soa_hi_i00 = [0_u32; SUB_BATCH];
+        let mut soa_hi_i01 = [0_u32; SUB_BATCH];
+        let mut soa_hi_fx = [0.0_f64; SUB_BATCH];
+        let mut soa_hi_fy = [0.0_f64; SUB_BATCH];
+        let mut soa_t = [0.0_f64; SUB_BATCH];
         let mut sub_coarse = [PackedCoarse {
             lo: dummy_coarse_level,
             hi: None,
@@ -1119,12 +1132,102 @@ impl PyramidView<'_> {
                 };
                 for sub in ordered.chunks(SUB_BATCH) {
                     let n = sub.len();
-                    for (dst, &qi) in sub_lo[..n].iter_mut().zip(sub) {
-                        *dst = prepared[qi as usize].lo;
+                    let mut all_interior = true;
+                    for (j, &qi) in sub.iter().enumerate() {
+                        let lo = prepared[qi as usize].lo;
+                        sub_lo[j] = lo;
+                        soa_lo_i00[j] = lo.i00;
+                        soa_lo_i01[j] = lo.i01;
+                        soa_lo_fx[j] = lo.fx;
+                        soa_lo_fy[j] = lo.fy;
+                        all_interior &=
+                            (lo.i10 == lo.i00.wrapping_add(1)) & (lo.i11 == lo.i01.wrapping_add(1));
                     }
                     let mut finite_acc = [0.0_f64; 4];
                     if unit_l0 {
-                        if cells0.is_power_of_two() {
+                        if all_interior && cells0 >= 2 {
+                            let max_i = cells0 - 2;
+                            let quads = n / 4;
+                            let tail_start = quads * 4;
+                            for plane in 0..P {
+                                let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
+                                if plane_slice.len() >= 2 {
+                                    let max_p = max_i.min(plane_slice.len() - 2);
+                                    let s_quads = samples[..tail_start].as_chunks_mut::<4>().0;
+                                    for (q, [s0, s1, s2, s3]) in s_quads.iter_mut().enumerate() {
+                                        let b = q * 4;
+                                        let a0 = (soa_lo_i00[b] as usize).min(max_p);
+                                        let a1 = (soa_lo_i00[b + 1] as usize).min(max_p);
+                                        let a2 = (soa_lo_i00[b + 2] as usize).min(max_p);
+                                        let a3 = (soa_lo_i00[b + 3] as usize).min(max_p);
+                                        let b0 = (soa_lo_i01[b] as usize).min(max_p);
+                                        let b1 = (soa_lo_i01[b + 1] as usize).min(max_p);
+                                        let b2 = (soa_lo_i01[b + 2] as usize).min(max_p);
+                                        let b3 = (soa_lo_i01[b + 3] as usize).min(max_p);
+                                        let (v, dx, dy) = bilinear_raw_4(
+                                            [
+                                                f64::from(plane_slice[a0]),
+                                                f64::from(plane_slice[a1]),
+                                                f64::from(plane_slice[a2]),
+                                                f64::from(plane_slice[a3]),
+                                            ],
+                                            [
+                                                f64::from(plane_slice[a0 + 1]),
+                                                f64::from(plane_slice[a1 + 1]),
+                                                f64::from(plane_slice[a2 + 1]),
+                                                f64::from(plane_slice[a3 + 1]),
+                                            ],
+                                            [
+                                                f64::from(plane_slice[b0]),
+                                                f64::from(plane_slice[b1]),
+                                                f64::from(plane_slice[b2]),
+                                                f64::from(plane_slice[b3]),
+                                            ],
+                                            [
+                                                f64::from(plane_slice[b0 + 1]),
+                                                f64::from(plane_slice[b1 + 1]),
+                                                f64::from(plane_slice[b2 + 1]),
+                                                f64::from(plane_slice[b3 + 1]),
+                                            ],
+                                            [
+                                                soa_lo_fx[b],
+                                                soa_lo_fx[b + 1],
+                                                soa_lo_fx[b + 2],
+                                                soa_lo_fx[b + 3],
+                                            ],
+                                            [
+                                                soa_lo_fy[b],
+                                                soa_lo_fy[b + 1],
+                                                soa_lo_fy[b + 2],
+                                                soa_lo_fy[b + 3],
+                                            ],
+                                        );
+                                        for k in 0..4 {
+                                            finite_acc[k] += (v[k] + dx[k]) + dy[k];
+                                        }
+                                        s0.write_plane(plane, v[0], dx[0], dy[0]);
+                                        s1.write_plane(plane, v[1], dx[1], dy[1]);
+                                        s2.write_plane(plane, v[2], dx[2], dy[2]);
+                                        s3.write_plane(plane, v[3], dx[3], dy[3]);
+                                    }
+                                    for (j, slot) in samples[tail_start..n].iter_mut().enumerate() {
+                                        let idx = tail_start + j;
+                                        let a = (soa_lo_i00[idx] as usize).min(max_p);
+                                        let b = (soa_lo_i01[idx] as usize).min(max_p);
+                                        let (value, dx, dy) = bilinear_raw(
+                                            f64::from(plane_slice[a]),
+                                            f64::from(plane_slice[a + 1]),
+                                            f64::from(plane_slice[b]),
+                                            f64::from(plane_slice[b + 1]),
+                                            soa_lo_fx[idx],
+                                            soa_lo_fy[idx],
+                                        );
+                                        finite_acc[0] += (value + dx) + dy;
+                                        slot.write_plane(plane, value, dx, dy);
+                                    }
+                                }
+                            }
+                        } else if cells0.is_power_of_two() {
                             for plane in 0..P {
                                 let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
                                 let plane_len = plane_slice.len();
@@ -1365,17 +1468,168 @@ impl PyramidView<'_> {
                 };
                 for sub in ordered.chunks(SUB_BATCH) {
                     let n = sub.len();
-                    for (dst, &qi) in sub_blend[..n].iter_mut().zip(sub) {
+                    let mut all_interior = true;
+                    for (j, &qi) in sub.iter().enumerate() {
                         let pq = &prepared[qi as usize];
-                        *dst = PackedBlend {
+                        sub_blend[j] = PackedBlend {
                             lo: pq.lo,
                             hi: pq.hi,
                             t: pq.t,
                         };
+                        soa_lo_i00[j] = pq.lo.i00;
+                        soa_lo_i01[j] = pq.lo.i01;
+                        soa_lo_fx[j] = pq.lo.fx;
+                        soa_lo_fy[j] = pq.lo.fy;
+                        soa_hi_i00[j] = pq.hi.i00;
+                        soa_hi_i01[j] = pq.hi.i01;
+                        soa_hi_fx[j] = pq.hi.fx;
+                        soa_hi_fy[j] = pq.hi.fy;
+                        soa_t[j] = pq.t;
+                        all_interior &= (pq.lo.i10 == pq.lo.i00.wrapping_add(1))
+                            & (pq.lo.i11 == pq.lo.i01.wrapping_add(1))
+                            & (pq.hi.i10 == pq.hi.i00.wrapping_add(1))
+                            & (pq.hi.i11 == pq.hi.i01.wrapping_add(1));
                     }
                     let mut finite_acc = [0.0_f64; 4];
                     if unit_l0 && let (Some(rx1), Some(ry1)) = (meta1.inv_sx, meta1.inv_sy) {
-                        if pow2_both {
+                        if all_interior && cells0 >= 2 && cells1 >= 2 {
+                            let max0 = cells0 - 2;
+                            let max1 = cells1 - 2;
+                            let quads = n / 4;
+                            let tail_start = quads * 4;
+                            for plane in 0..P {
+                                let p0 = &field_data[plane * cells0..(plane + 1) * cells0];
+                                let p1 = &coarse1[plane * cells1..(plane + 1) * cells1];
+                                if p0.len() >= 2 && p1.len() >= 2 {
+                                    let mp0 = max0.min(p0.len() - 2);
+                                    let mp1 = max1.min(p1.len() - 2);
+                                    let s_quads = samples[..tail_start].as_chunks_mut::<4>().0;
+                                    for (q, [s0, s1, s2, s3]) in s_quads.iter_mut().enumerate() {
+                                        let b = q * 4;
+                                        let la0 = (soa_lo_i00[b] as usize).min(mp0);
+                                        let la1 = (soa_lo_i00[b + 1] as usize).min(mp0);
+                                        let la2 = (soa_lo_i00[b + 2] as usize).min(mp0);
+                                        let la3 = (soa_lo_i00[b + 3] as usize).min(mp0);
+                                        let lb0 = (soa_lo_i01[b] as usize).min(mp0);
+                                        let lb1 = (soa_lo_i01[b + 1] as usize).min(mp0);
+                                        let lb2 = (soa_lo_i01[b + 2] as usize).min(mp0);
+                                        let lb3 = (soa_lo_i01[b + 3] as usize).min(mp0);
+                                        let (lv, ldx, ldy) = bilinear_raw_4(
+                                            [
+                                                f64::from(p0[la0]),
+                                                f64::from(p0[la1]),
+                                                f64::from(p0[la2]),
+                                                f64::from(p0[la3]),
+                                            ],
+                                            [
+                                                f64::from(p0[la0 + 1]),
+                                                f64::from(p0[la1 + 1]),
+                                                f64::from(p0[la2 + 1]),
+                                                f64::from(p0[la3 + 1]),
+                                            ],
+                                            [
+                                                f64::from(p0[lb0]),
+                                                f64::from(p0[lb1]),
+                                                f64::from(p0[lb2]),
+                                                f64::from(p0[lb3]),
+                                            ],
+                                            [
+                                                f64::from(p0[lb0 + 1]),
+                                                f64::from(p0[lb1 + 1]),
+                                                f64::from(p0[lb2 + 1]),
+                                                f64::from(p0[lb3 + 1]),
+                                            ],
+                                            [
+                                                soa_lo_fx[b],
+                                                soa_lo_fx[b + 1],
+                                                soa_lo_fx[b + 2],
+                                                soa_lo_fx[b + 3],
+                                            ],
+                                            [
+                                                soa_lo_fy[b],
+                                                soa_lo_fy[b + 1],
+                                                soa_lo_fy[b + 2],
+                                                soa_lo_fy[b + 3],
+                                            ],
+                                        );
+                                        let ha0 = (soa_hi_i00[b] as usize).min(mp1);
+                                        let ha1 = (soa_hi_i00[b + 1] as usize).min(mp1);
+                                        let ha2 = (soa_hi_i00[b + 2] as usize).min(mp1);
+                                        let ha3 = (soa_hi_i00[b + 3] as usize).min(mp1);
+                                        let hb0 = (soa_hi_i01[b] as usize).min(mp1);
+                                        let hb1 = (soa_hi_i01[b + 1] as usize).min(mp1);
+                                        let hb2 = (soa_hi_i01[b + 2] as usize).min(mp1);
+                                        let hb3 = (soa_hi_i01[b + 3] as usize).min(mp1);
+                                        let (hv, hdx_num, hdy_num) = bilinear_raw_4(
+                                            [p1[ha0], p1[ha1], p1[ha2], p1[ha3]],
+                                            [p1[ha0 + 1], p1[ha1 + 1], p1[ha2 + 1], p1[ha3 + 1]],
+                                            [p1[hb0], p1[hb1], p1[hb2], p1[hb3]],
+                                            [p1[hb0 + 1], p1[hb1 + 1], p1[hb2 + 1], p1[hb3 + 1]],
+                                            [
+                                                soa_hi_fx[b],
+                                                soa_hi_fx[b + 1],
+                                                soa_hi_fx[b + 2],
+                                                soa_hi_fx[b + 3],
+                                            ],
+                                            [
+                                                soa_hi_fy[b],
+                                                soa_hi_fy[b + 1],
+                                                soa_hi_fy[b + 2],
+                                                soa_hi_fy[b + 3],
+                                            ],
+                                        );
+                                        let t =
+                                            [soa_t[b], soa_t[b + 1], soa_t[b + 2], soa_t[b + 3]];
+                                        let mut v = [0.0_f64; 4];
+                                        let mut dx = [0.0_f64; 4];
+                                        let mut dy = [0.0_f64; 4];
+                                        for k in 0..4 {
+                                            let hdx = hdx_num[k] * rx1;
+                                            let hdy = hdy_num[k] * ry1;
+                                            v[k] = lv[k] + t[k] * (hv[k] - lv[k]);
+                                            dx[k] = ldx[k] + t[k] * (hdx - ldx[k]);
+                                            dy[k] = ldy[k] + t[k] * (hdy - ldy[k]);
+                                            finite_acc[k] += (v[k] + dx[k]) + dy[k];
+                                        }
+                                        s0.write_plane(plane, v[0], dx[0], dy[0]);
+                                        s1.write_plane(plane, v[1], dx[1], dy[1]);
+                                        s2.write_plane(plane, v[2], dx[2], dy[2]);
+                                        s3.write_plane(plane, v[3], dx[3], dy[3]);
+                                    }
+                                    for (j, slot) in samples[tail_start..n].iter_mut().enumerate() {
+                                        let idx = tail_start + j;
+                                        let la = (soa_lo_i00[idx] as usize).min(mp0);
+                                        let lb = (soa_lo_i01[idx] as usize).min(mp0);
+                                        let (lv, ldx, ldy) = bilinear_raw(
+                                            f64::from(p0[la]),
+                                            f64::from(p0[la + 1]),
+                                            f64::from(p0[lb]),
+                                            f64::from(p0[lb + 1]),
+                                            soa_lo_fx[idx],
+                                            soa_lo_fy[idx],
+                                        );
+                                        let ha = (soa_hi_i00[idx] as usize).min(mp1);
+                                        let hb = (soa_hi_i01[idx] as usize).min(mp1);
+                                        let (hv, hdx_num, hdy_num) = bilinear_raw(
+                                            p1[ha],
+                                            p1[ha + 1],
+                                            p1[hb],
+                                            p1[hb + 1],
+                                            soa_hi_fx[idx],
+                                            soa_hi_fy[idx],
+                                        );
+                                        let hdx = hdx_num * rx1;
+                                        let hdy = hdy_num * ry1;
+                                        let t = soa_t[idx];
+                                        let v = lv + t * (hv - lv);
+                                        let dx = ldx + t * (hdx - ldx);
+                                        let dy = ldy + t * (hdy - ldy);
+                                        finite_acc[0] += (v + dx) + dy;
+                                        slot.write_plane(plane, v, dx, dy);
+                                    }
+                                }
+                            }
+                        } else if pow2_both {
                             for plane in 0..P {
                                 let p0 = &field_data[plane * cells0..(plane + 1) * cells0];
                                 let p1 = &coarse1[plane * cells1..(plane + 1) * cells1];

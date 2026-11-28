@@ -72,12 +72,13 @@ struct Entry {
     count: usize,
 }
 
-/// One cell's share of an entry.
+/// One cell's share of an entry (compact 16 B layout: `cell` and `entry` are
+/// bounded by `u32::MAX`, halving packet DRAM bandwidth across staging,
+/// binning, and cell reduction).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Packet {
-    cell: usize,
-    organism: OrganismId,
-    entry: usize,
+    cell: u32,
+    entry: u32,
     amount: f64,
 }
 
@@ -338,7 +339,9 @@ impl Deposits {
             .get(index)
             .and_then(|entry| self.packets.get(entry.first..entry.first + entry.count))
             .unwrap_or_default();
-        packets.iter().map(|packet| (packet.cell, packet.amount))
+        packets
+            .iter()
+            .map(|packet| (packet.cell as usize, packet.amount))
     }
 
     /// Stage `organism`'s deposit. It paid `paid` and offers `offered ≤ paid`
@@ -412,14 +415,23 @@ impl Deposits {
                 kernel.footprint_into(grid, position, &mut self.exchange)?;
                 split_slice(self.exchange.cells(), offered, &mut self.shares);
                 let entry = self.entries.len();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "check_entry enforces entries.len() < self.organisms <= u32::MAX and grid.cell_count() <= u32::MAX"
+                )]
+                let entry_u32 = entry as u32;
                 self.grid = Some(*grid);
                 let first = self.packets.len();
                 for (&(cell, _), &amount) in self.exchange.cells().iter().zip(&self.shares) {
                     if amount > 0.0 {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "cell < grid.cell_count() <= u32::MAX"
+                        )]
+                        let cell_u32 = cell as u32;
                         self.packets.push(Packet {
-                            cell,
-                            organism,
-                            entry,
+                            cell: cell_u32,
+                            entry: entry_u32,
                             amount,
                         });
                     }
@@ -505,14 +517,23 @@ impl Deposits {
         }
         split_slice(footprint, offered, &mut self.shares);
         let entry = self.entries.len();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "check_entry enforces entries.len() < self.organisms <= u32::MAX and grid.cell_count() <= u32::MAX"
+        )]
+        let entry_u32 = entry as u32;
         self.grid = Some(*grid);
         let first = self.packets.len();
         for (&(cell, _), &amount) in footprint.iter().zip(&self.shares) {
             if amount > 0.0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "cell < grid.cell_count() <= u32::MAX"
+                )]
+                let cell_u32 = cell as u32;
                 self.packets.push(Packet {
-                    cell,
-                    organism,
-                    entry,
+                    cell: cell_u32,
+                    entry: entry_u32,
                     amount,
                 });
             }
@@ -612,6 +633,11 @@ impl Deposits {
                 detail: "these deposits were staged for another grid".into(),
             });
         }
+        if u32::try_from(grid.cell_count()).is_err() {
+            return Err(CoreError::Overflow {
+                quantity: DEPOSIT_PACKETS,
+            });
+        }
         if self.entries.len() >= self.organisms {
             return Err(CoreError::BudgetExhausted {
                 budget: DEPOSIT_PACKETS,
@@ -657,14 +683,23 @@ impl Deposits {
         shares: impl Iterator<Item = (usize, f64)>,
     ) {
         let entry = self.entries.len();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "check_entry enforces entries.len() < self.organisms <= u32::MAX and grid.cell_count() <= u32::MAX"
+        )]
+        let entry_u32 = entry as u32;
         self.grid = Some(*grid);
         let first = self.packets.len();
         for (cell, amount) in shares {
             if amount > 0.0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "cell < grid.cell_count() <= u32::MAX"
+                )]
+                let cell_u32 = cell as u32;
                 self.packets.push(Packet {
-                    cell,
-                    organism,
-                    entry,
+                    cell: cell_u32,
+                    entry: entry_u32,
                     amount,
                 });
             }
@@ -777,8 +812,13 @@ impl Deposits {
         if !other.packets.is_empty() {
             self.packets.extend_from_slice(&other.packets);
             if entries > 0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "entries + other.entries <= self.organisms <= u32::MAX"
+                )]
+                let entry_offset = entries as u32;
                 for packet in &mut self.packets[packets..] {
-                    packet.entry += entries;
+                    packet.entry += entry_offset;
                 }
             }
         }
@@ -1684,11 +1724,16 @@ impl Deposits {
                 quantity: DEPOSIT_PACKETS,
             })?;
         let contiguous = strictly_ascending && contiguous_spans && cursor == packets.len();
-        sequence.clear();
         if contiguous {
             *identity_sequence = true;
-            bins.group_on(buckets, packets.len(), workers, |at| packets[at].cell)?;
+            if !group_identity_packets_parallel(bins, sequence, packets, buckets, workers)? {
+                sequence.clear();
+                bins.group_on(buckets, packets.len(), workers, |at| {
+                    packets[at].cell as usize
+                })?;
+            }
         } else {
+            sequence.clear();
             *identity_sequence = false;
             if strictly_ascending {
                 for entry in entries.iter() {
@@ -1708,7 +1753,7 @@ impl Deposits {
                 seq_slice
                     .get(at)
                     .and_then(|&packet| pkt_slice.get(packet as usize))
-                    .map_or(usize::MAX, |packet| packet.cell)
+                    .map_or(usize::MAX, |packet| packet.cell as usize)
             })?;
         }
 
@@ -1786,7 +1831,7 @@ impl DepositReduction<'_> {
             *deposits.sequence.get(index as usize)? as usize
         };
         let packet = deposits.packets.get(packet_idx)?;
-        Some((packet.amount, packet.entry))
+        Some((packet.amount, packet.entry as usize))
     }
 
     /// How many deposits there are: their indices are below it.
@@ -1853,11 +1898,13 @@ struct Run<'a> {
 }
 
 /// Occupied cells accumulated before flushing moment writes plane-by-plane
-/// in [`reduce_run`]. Flushing 64 cells per plane in channel-major
-/// `[[f64; REDUCE_BATCH]; M]` layout (`16 KiB` for 32 channels, well inside
-/// L1D) halves 4-MiB plane jumps on 1024² and lets [`flush_moment_batch_const`]
-/// read four contiguous `f64` updates per quad with zero stride.
+/// in [`reduce_run`]. Stored as 16 four-cell blocks `[[[f64; 4]; M]; 16]`
+/// (`16 KiB` for 32 channels, each 4-cell block only `1 KiB` = 8 L1D cache
+/// lines) so per-cell scaling auto-vectorizes via `fmul.2d` without 512-byte
+/// power-of-two cache-set aliasing while [`flush_moment_batch_const`] loads
+/// four contiguous `f64` updates per quad with `ldp q, q`.
 const REDUCE_BATCH: usize = 64;
+const REDUCE_QUADS: usize = REDUCE_BATCH / 4;
 
 /// Flush `count` pre-scaled cell updates into `moments`, one plane at a time.
 /// Classifies contiguous 4-cell quads once before the plane loop so dense
@@ -1868,13 +1915,13 @@ fn flush_moment_batch_const<const M: usize>(
     moments: &mut [&mut [f32]],
     count: usize,
     cell_at: &[usize; REDUCE_BATCH],
-    accum: &[[f64; REDUCE_BATCH]; M],
+    accum: &[[[f64; 4]; M]; REDUCE_QUADS],
 ) {
     let quads = count / 4;
     let tail_start = quads * 4;
     // Classify each 4-cell quad once across all `M` planes:
     // `2` = 4 contiguous cells (`i0..i0+4`), `1` = strictly ascending distinct, `0` = general.
-    let mut quad_kind = [0_u8; REDUCE_BATCH / 4];
+    let mut quad_kind = [0_u8; REDUCE_QUADS];
     for (q, kind) in quad_kind.iter_mut().enumerate().take(quads) {
         let b = q * 4;
         let i0 = cell_at[b];
@@ -1887,15 +1934,12 @@ fn flush_moment_batch_const<const M: usize>(
             *kind = 1;
         }
     }
-    for (plane_slot, ch_acc) in moments.iter_mut().take(M).zip(accum.iter()) {
+    for (ch, plane_slot) in moments.iter_mut().take(M).enumerate() {
         let plane: &mut [f32] = plane_slot;
         let plane_len = plane.len();
         for (q, &kind) in quad_kind.iter().enumerate().take(quads) {
             let b = q * 4;
-            let a0 = ch_acc[b];
-            let a1 = ch_acc[b + 1];
-            let a2 = ch_acc[b + 2];
-            let a3 = ch_acc[b + 3];
+            let [a0, a1, a2, a3] = accum[q][ch];
             let all_nonzero = (a0 != 0.0) & (a1 != 0.0) & (a2 != 0.0) & (a3 != 0.0);
             if kind == 2 && all_nonzero {
                 let i0 = cell_at[b];
@@ -1923,8 +1967,7 @@ fn flush_moment_batch_const<const M: usize>(
                     continue;
                 }
             }
-            for k in 0..4 {
-                let added = ch_acc[b + k];
+            for (k, added) in [a0, a1, a2, a3].into_iter().enumerate() {
                 if added != 0.0
                     && let Some(slot) = plane.get_mut(cell_at[b + k])
                 {
@@ -1932,12 +1975,15 @@ fn flush_moment_batch_const<const M: usize>(
                 }
             }
         }
-        for b in tail_start..count {
-            let added = ch_acc[b];
-            if added != 0.0
-                && let Some(slot) = plane.get_mut(cell_at[b])
-            {
-                *slot = (f64::from(*slot) + added) as f32;
+        if tail_start < count {
+            let tail_vals = accum[quads][ch];
+            for (k, &cell) in cell_at[tail_start..count].iter().enumerate() {
+                let added = tail_vals[k];
+                if added != 0.0
+                    && let Some(slot) = plane.get_mut(cell)
+                {
+                    *slot = (f64::from(*slot) + added) as f32;
+                }
             }
         }
     }
@@ -1962,7 +2008,7 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
     let mut occupied = 0_usize;
     let mut batch_len = 0_usize;
     let mut cell_at = [0_usize; REDUCE_BATCH];
-    let mut accum = [[0.0_f64; REDUCE_BATCH]; M];
+    let mut accum = [[[0.0_f64; 4]; M]; REDUCE_QUADS];
     let mut moment = [0.0_f64; M];
     let cell_base = run.cell_base;
     let energy_len = run.energy.len();
@@ -1990,10 +2036,9 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
 
         if slice.len() == 1 {
             // Fast path for single-packet cells: compute `after`, `received`,
-            // and `factor` before touching `accum`, then fuse
-            // `(amount * component) * factor` in registers in one pass
-            // (preserving exact IEEE-754 order and skipping the 32-ch loop
-            // entirely when `factor == 0.0`).
+            // and `factor` before touching `accum`, then scale contiguously in
+            // `moment` via NEON `fmul.2d` (`(total * component) * factor`,
+            // exact IEEE-754 order) and scatter into the 1 KiB 4-cell block.
             let ord = slice[0] as usize;
             let pkt_idx = if HAS_SEQ { sequence[ord] as usize } else { ord };
             let packet = &packets[pkt_idx];
@@ -2012,9 +2057,14 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
             occupied += 1;
 
             if factor != 0.0 {
-                let dir = &directions[packet.entry][..M];
-                for (ch_row, &component) in accum.iter_mut().zip(dir) {
-                    ch_row[batch_len] = (total * component) * factor;
+                let dir = &directions[packet.entry as usize][..M];
+                for (dst, &component) in moment.iter_mut().zip(dir) {
+                    *dst = (total * component) * factor;
+                }
+                let blk = &mut accum[batch_len >> 2];
+                let lane = batch_len & 3;
+                for (row, &val) in blk.iter_mut().zip(&moment) {
+                    row[lane] = val;
                 }
                 cell_at[batch_len] = at;
                 batch_len += 1;
@@ -2039,7 +2089,7 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
             let packet = &packets[pkt_idx];
             let amount = packet.amount;
             total = add_down(total, amount);
-            let dir = &directions[packet.entry][..M];
+            let dir = &directions[packet.entry as usize][..M];
             for (slot, &component) in moment.iter_mut().zip(dir) {
                 *slot += amount * component;
             }
@@ -2058,8 +2108,13 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         occupied += 1;
 
         if factor != 0.0 {
-            for (ch_row, &m) in accum.iter_mut().zip(&moment) {
-                ch_row[batch_len] = m * factor;
+            for slot in &mut moment {
+                *slot *= factor;
+            }
+            let blk = &mut accum[batch_len >> 2];
+            let lane = batch_len & 3;
+            for (row, &val) in blk.iter_mut().zip(&moment) {
+                row[lane] = val;
             }
             cell_at[batch_len] = at;
             batch_len += 1;
@@ -2115,7 +2170,7 @@ fn reduce_run(
             let mut occupied = 0_usize;
             let mut batch_len = 0_usize;
             let mut cell_at = [0_usize; REDUCE_BATCH];
-            let mut accum = [[0.0_f64; REDUCE_BATCH]; CHANNELS];
+            let mut accum = [[[0.0_f64; 4]; CHANNELS]; REDUCE_QUADS];
             let cell_base = run.cell_base;
 
             for &cell_u32 in run.occupied_cells {
@@ -2148,7 +2203,7 @@ fn reduce_run(
                         continue;
                     };
                     total = add_down(total, packet.amount);
-                    if let Some(dir) = directions.get(packet.entry) {
+                    if let Some(dir) = directions.get(packet.entry as usize) {
                         let amount = packet.amount;
                         for (slot, &component) in moment.iter_mut().zip(dir).take(moment_count) {
                             *slot += amount * component;
@@ -2169,8 +2224,10 @@ fn reduce_run(
                 occupied += 1;
 
                 if factor != 0.0 {
-                    for (ch_row, &m) in accum.iter_mut().zip(&moment).take(moment_count) {
-                        ch_row[batch_len] = m * factor;
+                    let blk = &mut accum[batch_len >> 2];
+                    let lane = batch_len & 3;
+                    for (row, &m) in blk.iter_mut().zip(&moment).take(moment_count) {
+                        row[lane] = m * factor;
                     }
                     cell_at[batch_len] = at;
                     batch_len += 1;
@@ -2196,6 +2253,332 @@ fn reduce_run(
             occupied
         }
     }
+}
+
+/// Zero-allocation parallel striped counting sort for identity-ordered deposit
+/// packets (`packets[0..items]` already in strictly ascending organism order).
+///
+/// Reuses pre-allocated `bins.order` (staged cells) and `sequence` (staged
+/// item indices, unused when `identity_sequence == true`) as its 128-stripe
+/// staging buffers, eliminating `Bins::group_on`'s 128 transient `Vec<(u32, u32)>`
+/// allocations (`~12.8 MiB` malloc/bzero/free per tick at 400k) while producing
+/// bit-identical `offsets`, `order`, `occupied`, and `largest` to `Bins::group`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "three-pass zero-alloc striped counting sort over pre-allocated deposit buffers"
+)]
+fn group_identity_packets_parallel(
+    bins: &mut Bins,
+    sequence: &mut Vec<u32>,
+    packets: &[Packet],
+    buckets: usize,
+    workers: usize,
+) -> Result<bool, CoreError> {
+    const PARALLEL_ITEMS_MIN: usize = 24_576;
+    const STRIPES: usize = 128;
+    const STACK_STRIPE_BUCKETS: usize = 8_192;
+    const STACK_STRIPE_ITEMS: usize = 16_384;
+
+    let items = packets.len();
+    if workers <= 1 || items < PARALLEL_ITEMS_MIN || buckets < 256 {
+        return Ok(false);
+    }
+    let (buckets_limit, items_limit) = bins.limits();
+    if buckets > buckets_limit || items > items_limit {
+        return Ok(false);
+    }
+    let (offsets_cap, order_cap) = bins.allocated();
+    if sequence.capacity() < items
+        || order_cap < items
+        || offsets_cap <= buckets
+        || bins.occupied_capacity() < buckets.min(items)
+    {
+        return Ok(false);
+    }
+
+    let res = (|| -> Result<(), CoreError> {
+        let raw_width = buckets.div_ceil(STRIPES).max(1);
+        let stripe_width = raw_width.checked_next_power_of_two().unwrap_or(raw_width);
+        let stripe_shift = stripe_width.trailing_zeros();
+        let stripe_mask = stripe_width - 1;
+        let stripe_count = buckets.div_ceil(stripe_width);
+        let chunk_count = workers
+            .saturating_mul(2)
+            .min(items.div_ceil(4_096))
+            .clamp(1, 64);
+        let chunk_len = items.div_ceil(chunk_count);
+
+        let parts = bins.parts_mut();
+        let name = parts.name;
+        let outside = |item: usize, bucket: usize| CoreError::LayoutMismatch {
+            buffer: name,
+            detail: format!("item {item} names bucket {bucket} of {buckets}"),
+        };
+
+        // Pass 1: per-chunk stripe histograms + exact lowest-index bounds check.
+        struct ChunkCount {
+            start: usize,
+            end: usize,
+            counts: [usize; STRIPES],
+        }
+        let mut chunk_counts: Vec<ChunkCount> = (0..chunk_count)
+            .filter_map(|c| {
+                let start = c * chunk_len;
+                (start < items).then(|| ChunkCount {
+                    start,
+                    end: (start + chunk_len).min(items),
+                    counts: [0; STRIPES],
+                })
+            })
+            .collect();
+        flife_core::pool::try_parallel_tasks(
+            workers,
+            "deposit stripe count",
+            &mut chunk_counts,
+            |_, chunk| {
+                for (offset, packet) in packets[chunk.start..chunk.end].iter().enumerate() {
+                    let bucket = packet.cell as usize;
+                    if bucket >= buckets {
+                        return Err(outside(chunk.start + offset, bucket));
+                    }
+                    chunk.counts[bucket >> stripe_shift] += 1;
+                }
+                Ok(())
+            },
+        )?;
+
+        let mut stripe_bases = [0_usize; STRIPES + 1];
+        for s in 0..stripe_count {
+            let mut sum = 0_usize;
+            for c in &chunk_counts {
+                sum += c.counts[s];
+            }
+            stripe_bases[s + 1] = stripe_bases[s] + sum;
+        }
+
+        // Reuse existing initialized buffer lengths in steady state.
+        if parts.offsets.len() > buckets {
+            parts.offsets.truncate(buckets + 1);
+        } else {
+            parts.offsets.resize(buckets + 1, 0);
+        }
+        parts.offsets[0] = 0;
+        if parts.order.len() >= items {
+            parts.order.truncate(items);
+        } else {
+            parts.order.resize(items, 0);
+        }
+        if sequence.len() >= items {
+            sequence.truncate(items);
+        } else {
+            sequence.resize(items, 0);
+        }
+        parts.occupied.clear();
+        *parts.largest = 0;
+
+        // Pass 2: parallel scatter of `(cell -> parts.order, item -> sequence)`
+        // directly into disjoint per-(chunk, stripe) slices with zero heap alloc.
+        {
+            struct ScatterTask<'a> {
+                start: usize,
+                end: usize,
+                dsts: Vec<(&'a mut [u32], &'a mut [u32])>,
+            }
+            let mut scatter_tasks: Vec<ScatterTask<'_>> = chunk_counts
+                .iter()
+                .map(|c| ScatterTask {
+                    start: c.start,
+                    end: c.end,
+                    dsts: Vec::with_capacity(stripe_count),
+                })
+                .collect();
+            let mut rem_cells = parts.order.as_mut_slice();
+            let mut rem_items = sequence.as_mut_slice();
+            for s in 0..stripe_count {
+                for (chunk, task) in chunk_counts.iter().zip(&mut scatter_tasks) {
+                    let count = chunk.counts[s];
+                    let (c_slice, c_tail) = rem_cells.split_at_mut(count);
+                    let (i_slice, i_tail) = rem_items.split_at_mut(count);
+                    rem_cells = c_tail;
+                    rem_items = i_tail;
+                    task.dsts.push((c_slice, i_slice));
+                }
+            }
+            flife_core::pool::try_parallel_tasks(
+                workers,
+                "deposit stripe scatter",
+                &mut scatter_tasks,
+                |_, task| {
+                    let mut cursors = [0_usize; STRIPES];
+                    for (offset, packet) in packets[task.start..task.end].iter().enumerate() {
+                        let item = task.start + offset;
+                        let cell_u32 = packet.cell;
+                        let bucket = cell_u32 as usize;
+                        let s = bucket >> stripe_shift;
+                        let pos = cursors[s];
+                        cursors[s] = pos + 1;
+                        let (c_dst, i_dst) = &mut task.dsts[s];
+                        let (Some(c_slot), Some(i_slot)) = (c_dst.get_mut(pos), i_dst.get_mut(pos))
+                        else {
+                            return Err(outside(item, bucket));
+                        };
+                        *c_slot = cell_u32;
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "items <= items_limit <= u32::MAX"
+                        )]
+                        {
+                            *i_slot = item as u32;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+
+        // Pass 3: L1/L2-resident per-stripe stable counting sort directly into
+        // `parts.offsets[1..=buckets]` and `parts.order[..items]`.
+        struct StripeTask<'a> {
+            bucket_base: usize,
+            item_base: usize,
+            staged_items: &'a [u32],
+            offsets_out: &'a mut [u32],
+            order_out: &'a mut [u32],
+            occupied: Vec<u32>,
+            largest: u32,
+        }
+        let mut stripe_tasks = Vec::with_capacity(stripe_count);
+        let mut rem_offsets = &mut parts.offsets[1..=buckets];
+        let mut rem_order = parts.order.as_mut_slice();
+        let mut rem_items = sequence.as_slice();
+        for s in 0..stripe_count {
+            let bucket_base = s << stripe_shift;
+            let bucket_len = (buckets - bucket_base).min(stripe_width);
+            let item_base = stripe_bases[s];
+            let item_len = stripe_bases[s + 1] - item_base;
+            let (off_slice, off_tail) = rem_offsets.split_at_mut(bucket_len);
+            rem_offsets = off_tail;
+            let (ord_slice, ord_tail) = rem_order.split_at_mut(item_len);
+            rem_order = ord_tail;
+            let (itm_slice, itm_tail) = rem_items.split_at(item_len);
+            rem_items = itm_tail;
+            stripe_tasks.push(StripeTask {
+                bucket_base,
+                item_base,
+                staged_items: itm_slice,
+                offsets_out: off_slice,
+                order_out: ord_slice,
+                occupied: Vec::new(),
+                largest: 0,
+            });
+        }
+        flife_core::pool::try_parallel_tasks(
+            workers,
+            "deposit stripe sort",
+            &mut stripe_tasks,
+            |_, task| {
+                let b_len = task.offsets_out.len();
+                #[expect(clippy::cast_possible_truncation, reason = "items <= u32::MAX")]
+                let base_u32 = task.item_base as u32;
+                let item_len = task.staged_items.len();
+                if item_len == 0 {
+                    task.offsets_out.fill(base_u32);
+                    return Ok(());
+                }
+                let mut stack_counts = [0_u32; STACK_STRIPE_BUCKETS];
+                let mut heap_counts = Vec::new();
+                let counts: &mut [u32] = if b_len <= STACK_STRIPE_BUCKETS {
+                    &mut stack_counts[..b_len]
+                } else {
+                    heap_counts.try_reserve_exact(b_len).map_err(|_| {
+                        CoreError::AllocationFailed {
+                            buffer: name,
+                            bytes: u64::try_from(b_len.saturating_mul(std::mem::size_of::<u32>()))
+                                .unwrap_or(u64::MAX),
+                        }
+                    })?;
+                    heap_counts.resize(b_len, 0);
+                    &mut heap_counts
+                };
+                // Copy staged cells out of `task.order_out` into an L1/L2 stack
+                // buffer while histogramming in a single pass so `order_out` can
+                // be overwritten in place with zero transient heap allocation.
+                let mut stack_cells = [0_u32; STACK_STRIPE_ITEMS];
+                let mut heap_cells = Vec::new();
+                let cells_buf: &mut [u32] = if item_len <= STACK_STRIPE_ITEMS {
+                    &mut stack_cells[..item_len]
+                } else {
+                    heap_cells.try_reserve_exact(item_len).map_err(|_| {
+                        CoreError::AllocationFailed {
+                            buffer: name,
+                            bytes: u64::try_from(
+                                item_len.saturating_mul(std::mem::size_of::<u32>()),
+                            )
+                            .unwrap_or(u64::MAX),
+                        }
+                    })?;
+                    heap_cells.resize(item_len, 0);
+                    &mut heap_cells
+                };
+                for (dst_cell, &cell_u32) in cells_buf.iter_mut().zip(task.order_out.iter()) {
+                    *dst_cell = cell_u32;
+                    counts[(cell_u32 as usize) & stripe_mask] += 1;
+                }
+                let mut local_run = 0_u32;
+                let mut largest = 0_u32;
+                let mut nonempty = 0_usize;
+                for &c in counts.iter() {
+                    nonempty += usize::from(c > 0);
+                }
+                task.occupied.try_reserve_exact(nonempty).map_err(|_| {
+                    CoreError::AllocationFailed {
+                        buffer: name,
+                        bytes: u64::try_from(nonempty.saturating_mul(std::mem::size_of::<u32>()))
+                            .unwrap_or(u64::MAX),
+                    }
+                })?;
+                for (local_b, (count_slot, out_off)) in counts
+                    .iter_mut()
+                    .zip(task.offsets_out.iter_mut())
+                    .enumerate()
+                {
+                    let c = *count_slot;
+                    *count_slot = local_run;
+                    if c > 0 {
+                        #[expect(clippy::cast_possible_truncation, reason = "buckets <= u32::MAX")]
+                        task.occupied.push((task.bucket_base + local_b) as u32);
+                        largest = largest.max(c);
+                        local_run += c;
+                    }
+                    *out_off = base_u32 + local_run;
+                }
+                for (&cell_u32, &item_u32) in cells_buf.iter().zip(task.staged_items) {
+                    let local_b = (cell_u32 as usize) & stripe_mask;
+                    let dst = counts[local_b] as usize;
+                    counts[local_b] = (dst as u32) + 1;
+                    task.order_out[dst] = item_u32;
+                }
+                task.largest = largest;
+                Ok(())
+            },
+        )?;
+
+        let mut largest = 0_u32;
+        for task in &stripe_tasks {
+            parts.occupied.extend_from_slice(&task.occupied);
+            largest = largest.max(task.largest);
+        }
+        *parts.largest = largest as usize;
+        sequence.clear();
+        Ok(())
+    })();
+
+    if res.is_err() {
+        bins.clear();
+        sequence.clear();
+        res?;
+    }
+    Ok(true)
 }
 
 /// `slice` cut after its first `count` values.

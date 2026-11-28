@@ -1569,4 +1569,63 @@ fn exp_neg_4_expm1_neg_4_and_tanh_4_mixed_regimes_match_scalar_bit_for_bit() {
     assert!(expm1_neg_4([0.1, f64::INFINITY, 1.0, 2.0]).is_none());
     assert!(tanh_4([0.1, f64::NAN, -1.0, 25.0]).is_none());
     assert!(tanh_4([0.1, f64::NEG_INFINITY, -1.0, 25.0]).is_none());
+
+    // `tanh_f64_as_f32_4` across `TANH_POLY9_MAX (0.20)`, `TANH_POLY_MAX (0.75)`,
+    // `TANH_PADE_MAX (2.25)`, and `TANH_SATURATES (20.0)` boundaries plus F32 ties.
+    let f32_pts = [
+        0.0_f64,
+        -0.0_f64,
+        f64::from_bits(1),
+        1.0e-40,
+        -1.0e-20,
+        0.01,
+        -0.061_160_07,
+        0.125,
+        0.20_f64.next_down(),
+        0.20,
+        -0.20,
+        0.20_f64.next_up(),
+        0.5,
+        0.75_f64.next_down(),
+        0.75,
+        0.75_f64.next_up(),
+        1.5,
+        2.25,
+        2.25_f64.next_up(),
+        -10.0,
+        20.0,
+    ];
+    for a in 0..f32_pts.len() {
+        for b in (0..f32_pts.len()).step_by(2) {
+            let quad = [
+                f32_pts[a],
+                f32_pts[b],
+                f32_pts[(a * 3 + b + 5) % f32_pts.len()],
+                f32_pts[(a * 7 + b * 2 + 1) % f32_pts.len()],
+            ];
+            let got = tanh_f64_as_f32_4(quad).expect("tanh_f64_as_f32_4");
+            for (lane, &x) in quad.iter().enumerate() {
+                assert_eq!(
+                    got[lane].to_bits(),
+                    (tanh(x).expect("tanh") as f32).to_bits(),
+                    "tanh_f64_as_f32_4 mismatch at lane {lane} in {quad:?}"
+                );
+            }
+        }
+    }
+    // `exp_neg_4` across the `693.0` (`n <= 1000`) fast-scaling boundary.
+    for quad in [
+        [0.1, 1.0, 8.0, 692.999_999],
+        [692.9, 693.0_f64.next_down(), 693.0, 693.0_f64.next_up()],
+        [693.0, 700.0, 720.0, 745.0],
+    ] {
+        let got = exp_neg_4(quad).expect("exp_neg_4");
+        for (lane, &x) in quad.iter().enumerate() {
+            assert_eq!(
+                got[lane].to_bits(),
+                exp_neg(x).expect("exp_neg").to_bits(),
+                "exp_neg_4 fast-scale mismatch at lane {lane} in {quad:?}"
+            );
+        }
+    }
 }

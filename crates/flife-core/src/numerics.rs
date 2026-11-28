@@ -204,6 +204,19 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             (xm[3] - n[3] * LN2_HI) - n[3] * LN2_LO,
         ];
         let scaled = exp_series_15_4(r);
+        if (is_mid[0] & is_mid[1] & is_mid[2] & is_mid[3])
+            & (xs[0] < 693.0)
+            & (xs[1] < 693.0)
+            & (xs[2] < 693.0)
+            & (xs[3] < 693.0)
+        {
+            return Some([
+                scaled[0] * power_of_two_neg_small(n[0]),
+                scaled[1] * power_of_two_neg_small(n[1]),
+                scaled[2] * power_of_two_neg_small(n[2]),
+                scaled[3] * power_of_two_neg_small(n[3]),
+            ]);
+        }
         let scale_lane = |s: f64, nf: f64, mid: bool, x: f64| {
             if mid {
                 let ni = nf as i32;
@@ -1054,6 +1067,41 @@ const TANH_RAT78_Q: [f64; 4] = [
     4.596_795_534_754_085e-7,
 ];
 
+/// Upper magnitude bound for the compact 4-term zero-division degree-9 Estrin
+/// fast path in [`tanh_f64_as_f32_4`]. Over `[0, 0.20]`, `a + (a * t) * P_3(t)`
+/// stays within `16,030` F64 ulps of correctly rounded `tanh` (`< 25%` of the
+/// `65,536`-ulp double-rounding tie margin, `< 0.025%` tie fallback rate) using
+/// only 4 constants and zero stack spills inside fused sensor-encoding loops.
+const TANH_POLY9_MAX: f64 = 0.20;
+
+/// Relative-error minimax odd polynomial coefficients `c_0..c_3` for
+/// `tanh(a) ≈ a + (a * t) * Σ_{k=0..3} c_k t^k` (`t = a²`) over `[0, 0.20]`.
+const TANH_POLY9: [f64; 4] = [
+    -3.333_333_318_131_397_3e-1,
+    1.333_329_632_785_074e-1,
+    -5.394_019_977_063_649e-2,
+    2.102_753_794_148_055_2e-2,
+];
+
+/// Double-rounding tie margin in F64 ulps for [`tanh_poly9_4`] (`> 4×` the
+/// `16,030`-ulp worst-case polynomial error, `< 0.025%` tie fallback rate).
+const TANH_POLY9_TIE_MARGIN: u64 = 65_536;
+
+/// Four-lane lockstep zero-division degree-9 Estrin approximation of `tanh(a)`
+/// for `0 ≤ a ≤ 0.20`, auto-vectorized into 4 `fmul.2d` + 4 `fadd.2d` pairs
+/// with only 4 constants and zero stack spills.
+#[inline(always)]
+fn tanh_poly9_4(a: [f64; 4]) -> [f64; 4] {
+    let mut out = [0.0_f64; 4];
+    for (dst, &ai) in out.iter_mut().zip(&a) {
+        let t = ai * ai;
+        let t2 = t * t;
+        let p = (TANH_POLY9[0] + TANH_POLY9[1] * t) + (TANH_POLY9[2] + TANH_POLY9[3] * t) * t2;
+        *dst = ai + (ai * t) * p;
+    }
+    out
+}
+
 /// Upper magnitude bound for the zero-division odd minimax polynomial fast path
 /// in [`tanh_f64_as_f32`] / [`tanh_f64_as_f32_4`]. Over `[0, 0.75]`, the
 /// 8-term degree-17 Estrin polynomial `a + (a * t) * P_7(t)` stays within
@@ -1290,20 +1338,21 @@ fn tanh_f64_as_f32_fallback(x: f64) -> Option<f32> {
 #[must_use]
 pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
     let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
-    // IEEE-754 `<= TANH_POLY_MAX` is false for NaN, ±Inf, and > 0.75, keeping
-    // the zero-division hot path to a single branch.
-    if !((mags[0] <= TANH_POLY_MAX)
-        & (mags[1] <= TANH_POLY_MAX)
-        & (mags[2] <= TANH_POLY_MAX)
-        & (mags[3] <= TANH_POLY_MAX))
+    // IEEE-754 `<= TANH_POLY9_MAX` is false for NaN, ±Inf, and > 0.20, keeping
+    // the 4-term zero-division small-gradient hot path to a single branch with
+    // only 4 constants live in registers (zero stack spills in fused sensor loops).
+    if !((mags[0] <= TANH_POLY9_MAX)
+        & (mags[1] <= TANH_POLY9_MAX)
+        & (mags[2] <= TANH_POLY9_MAX)
+        & (mags[3] <= TANH_POLY9_MAX))
     {
         return tanh_f64_as_f32_4_mid_or_large(xs[0], xs[1], xs[2], xs[3]);
     }
-    let approx = tanh_poly17_4(mags);
+    let approx = tanh_poly9_4(mags);
 
     const TIE: u64 = 1 << 28;
     const LOW_MASK: u64 = (1 << 29) - 1;
-    const MARGIN: u64 = TANH_POLY_TIE_MARGIN;
+    const MARGIN: u64 = TANH_POLY9_TIE_MARGIN;
     const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
     let b0 = approx[0].to_bits();
     let b1 = approx[1].to_bits();
@@ -1334,6 +1383,40 @@ pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
 fn tanh_f64_as_f32_4_mid_or_large(x0: f64, x1: f64, x2: f64, x3: f64) -> Option<[f32; 4]> {
     let xs = [x0, x1, x2, x3];
     let mags = [x0.abs(), x1.abs(), x2.abs(), x3.abs()];
+    if (mags[0] <= TANH_POLY_MAX)
+        & (mags[1] <= TANH_POLY_MAX)
+        & (mags[2] <= TANH_POLY_MAX)
+        & (mags[3] <= TANH_POLY_MAX)
+    {
+        let approx = tanh_poly17_4(mags);
+        const TIE: u64 = 1 << 28;
+        const LOW_MASK: u64 = (1 << 29) - 1;
+        const MARGIN: u64 = TANH_POLY_TIE_MARGIN;
+        const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
+        let b0 = approx[0].to_bits();
+        let b1 = approx[1].to_bits();
+        let b2 = approx[2].to_bits();
+        let b3 = approx[3].to_bits();
+        if (b0.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+            & (b1.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+            & (b2.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+            & (b3.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+            & ((b0 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+            & ((b1 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+            & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+            & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        {
+            return Some([
+                approx[0].copysign(x0) as f32,
+                approx[1].copysign(x1) as f32,
+                approx[2].copysign(x2) as f32,
+                approx[3].copysign(x3) as f32,
+            ]);
+        }
+        return finalize_tanh_f64_as_f32_4_slow(
+            x0, x1, x2, x3, approx[0], approx[1], approx[2], approx[3],
+        );
+    }
     if (mags[0] <= TANH_PADE_MAX)
         & (mags[1] <= TANH_PADE_MAX)
         & (mags[2] <= TANH_PADE_MAX)

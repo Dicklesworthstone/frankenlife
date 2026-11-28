@@ -602,10 +602,97 @@ pub fn observe_for_controller_f32_into(
     let (observed, own) = out_inputs_f32.split_at_mut(3 * PLANES);
     let (value_slots, derivative_slots) = observed.split_at_mut(PLANES);
     let (x_slots, y_slots) = derivative_slots.split_at_mut(PLANES);
-    let (energy_norm, age_norm, val_finite_ok) =
-        normalize_single_to_f32(raw, intrinsic, scales, value_slots, out_gradients)?;
-    let (vx, vy, de) =
-        saturate_single_gradients_f32_into(out_gradients, intrinsic, scales, x_slots, y_slots)?;
+    let [density, ref moments @ ..] = raw.values;
+    let [density_x, ref moments_x @ ..] = raw.dx;
+    let [density_y, ref moments_y @ ..] = raw.dy;
+    let (shifted, regularized, energy_denom, age_denom) =
+        validate_single_denoms(density, intrinsic, scales)?;
+    let slope = scales.energy_density / (shifted * shifted);
+    let q0 = density / shifted;
+    let gx0 = slope * density_x;
+    let gy0 = slope * density_y;
+    value_slots[0] = q0 as f32;
+    out_gradients[0] = [gx0, gy0];
+
+    let l = scales.gradient_length;
+    let unit_l = l == 1.0;
+    let [ex, ey, vx, vy] = saturate_4([
+        if unit_l { gx0 } else { l * gx0 },
+        if unit_l { gy0 } else { l * gy0 },
+        intrinsic.velocity[0] / scales.velocity,
+        intrinsic.velocity[1] / scales.velocity,
+    ])?;
+    x_slots[0] = ex;
+    y_slots[0] = ey;
+
+    // Fused single pass over chemical channel pairs (`1..33`, 2 channels = 4
+    // gradients per iteration): interleaves `fdiv.2d` normalization with
+    // zero-division `tanh_f64_as_f32_4` so Apple Silicon's divider and FP ALU
+    // pipes execute concurrently while eliminating the `out_gradients` memory
+    // round-trip and serial `val_acc` dependency chain.
+    let mut val_acc = [q0 + (gx0 + gy0), 0.0];
+    let val_pairs = value_slots[1..].as_chunks_mut::<2>().0;
+    let x_pairs = x_slots[1..].as_chunks_mut::<2>().0;
+    let y_pairs = y_slots[1..].as_chunks_mut::<2>().0;
+    let grad_pairs = out_gradients[1..].as_chunks_mut::<2>().0;
+    let m_pairs = moments.as_chunks::<2>().0;
+    let mx_pairs = moments_x.as_chunks::<2>().0;
+    let my_pairs = moments_y.as_chunks::<2>().0;
+    if unit_l {
+        for ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my) in val_pairs
+            .iter_mut()
+            .zip(x_pairs)
+            .zip(y_pairs)
+            .zip(grad_pairs)
+            .zip(m_pairs)
+            .zip(mx_pairs)
+            .zip(my_pairs)
+        {
+            let z0 = m[0] / regularized;
+            let z1 = m[1] / regularized;
+            *dst_f32 = [z0 as f32, z1 as f32];
+            let g0x = (mx[0] - z0 * density_x) / regularized;
+            let g0y = (my[0] - z0 * density_y) / regularized;
+            let g1x = (mx[1] - z1 * density_x) / regularized;
+            let g1y = (my[1] - z1 * density_y) / regularized;
+            gc[0] = [g0x, g0y];
+            gc[1] = [g1x, g1y];
+            val_acc = [val_acc[0] + z0, val_acc[1] + z1];
+            let [sx0, sy0, sx1, sy1] = saturate_4([g0x, g0y, g1x, g1y])?;
+            *x_pair = [sx0, sx1];
+            *y_pair = [sy0, sy1];
+        }
+    } else {
+        for ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my) in val_pairs
+            .iter_mut()
+            .zip(x_pairs)
+            .zip(y_pairs)
+            .zip(grad_pairs)
+            .zip(m_pairs)
+            .zip(mx_pairs)
+            .zip(my_pairs)
+        {
+            let z0 = m[0] / regularized;
+            let z1 = m[1] / regularized;
+            *dst_f32 = [z0 as f32, z1 as f32];
+            let g0x = (mx[0] - z0 * density_x) / regularized;
+            let g0y = (my[0] - z0 * density_y) / regularized;
+            let g1x = (mx[1] - z1 * density_x) / regularized;
+            let g1y = (my[1] - z1 * density_y) / regularized;
+            gc[0] = [g0x, g0y];
+            gc[1] = [g1x, g1y];
+            val_acc = [val_acc[0] + z0, val_acc[1] + z1];
+            let [sx0, sy0, sx1, sy1] = saturate_4([l * g0x, l * g0y, l * g1x, l * g1y])?;
+            *x_pair = [sx0, sx1];
+            *y_pair = [sy0, sy1];
+        }
+    }
+
+    let de_arg = intrinsic.energy_change_per_second / scales.energy_change_per_second;
+    let de = tanh_f64_as_f32(de_arg).ok_or_else(|| err_tanh_undef(de_arg))?;
+    let energy_norm = intrinsic.energy / energy_denom;
+    let age_norm = intrinsic.age_seconds / age_denom;
+    let val_finite_ok = val_acc[0].is_finite() & val_acc[1].is_finite();
     if !(val_finite_ok && (energy_norm + age_norm).is_finite()) {
         check_finite_single_from_raw_slow(
             raw,
@@ -618,64 +705,6 @@ pub fn observe_for_controller_f32_into(
     }
     own.copy_from_slice(&[energy_norm as f32, age_norm as f32, vx, vy, de]);
     Ok(())
-}
-
-#[inline]
-fn normalize_single_to_f32(
-    raw: &RawSample,
-    intrinsic: &Intrinsic,
-    scales: &SensorScales,
-    value_slots: &mut [f32],
-    out_gradients: &mut [[f64; 2]; PLANES],
-) -> Result<(f64, f64, bool), CoreError> {
-    let [density, ref moments @ ..] = raw.values;
-    let [density_x, ref moments_x @ ..] = raw.dx;
-    let [density_y, ref moments_y @ ..] = raw.dy;
-    let (shifted, regularized, energy_denom, age_denom) =
-        validate_single_denoms(density, intrinsic, scales)?;
-    let slope = scales.energy_density / (shifted * shifted);
-    let q0 = density / shifted;
-    let gx0 = slope * density_x;
-    let gy0 = slope * density_y;
-    if let Some(slot) = value_slots.first_mut() {
-        *slot = q0 as f32;
-    }
-    out_gradients[0] = [gx0, gy0];
-    let mut val_acc = [q0 + (gx0 + gy0), 0.0];
-    // Process two chemical channels per iteration without an intermediate
-    // `z_buf: [f64; 32]` stack buffer so LLVM keeps live values in registers
-    // with zero `stp q [sp, ...]` spills and emits clean `fdiv.2d` + `st2.2d`.
-    let val_pairs = value_slots[1..].as_chunks_mut::<2>().0;
-    let grad_pairs = out_gradients[1..].as_chunks_mut::<2>().0;
-    let m_pairs = moments.as_chunks::<2>().0;
-    let mx_pairs = moments_x.as_chunks::<2>().0;
-    let my_pairs = moments_y.as_chunks::<2>().0;
-    for ((((dst_f32, gc), &m), &mx), &my) in val_pairs
-        .iter_mut()
-        .zip(grad_pairs)
-        .zip(m_pairs)
-        .zip(mx_pairs)
-        .zip(my_pairs)
-    {
-        let z0 = m[0] / regularized;
-        let z1 = m[1] / regularized;
-        *dst_f32 = [z0 as f32, z1 as f32];
-        gc[0] = [
-            (mx[0] - z0 * density_x) / regularized,
-            (my[0] - z0 * density_y) / regularized,
-        ];
-        gc[1] = [
-            (mx[1] - z1 * density_x) / regularized,
-            (my[1] - z1 * density_y) / regularized,
-        ];
-        val_acc = [val_acc[0] + z0, val_acc[1] + z1];
-    }
-    let val_finite_ok = val_acc[0].is_finite() & val_acc[1].is_finite();
-    Ok((
-        intrinsic.energy / energy_denom,
-        intrinsic.age_seconds / age_denom,
-        val_finite_ok,
-    ))
 }
 
 /// Encode `raw` and `intrinsic` directly into a controller's F32 input buffer

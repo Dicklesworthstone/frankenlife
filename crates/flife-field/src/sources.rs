@@ -243,10 +243,17 @@ impl SourceKernel {
                 *slot = dx * dx;
             }
 
-            let max_col = *columns.last().unwrap_or(&0) as usize;
+            let max_col_u32 = *columns.last().unwrap_or(&0);
+            let max_row_u32 = *rows.last().unwrap_or(&0);
+            let cx = grid.cells_x() as usize;
+            // `rows` and `columns` are strictly ascending, so checking the
+            // maximum `(col, row)` once proves every `(col, row)` cell index
+            // fits in `usize` without per-cell `Option` checks or stack reloads.
+            let fast_index = grid.cell_index(max_col_u32, max_row_u32).is_some();
             let mut batch_idx = [0_usize; 4];
             let mut batch_dist_sq = [0.0_f64; 4];
             let mut batch_len = 0_usize;
+            let mut w_sum = 0.0_f64;
 
             for &row in rows.iter() {
                 let dy = minimum_image(center[1], (f64::from(row) + 0.5) * cell_h, ly)?;
@@ -254,20 +261,19 @@ impl SourceKernel {
                 if dy_sq > radius_squared {
                     continue;
                 }
-                let row_base = grid
-                    .cell_index(0, row)
-                    .filter(|base| base.checked_add(max_col).is_some());
+                let row_base = (row as usize).wrapping_mul(cx);
                 for (&column, &dx2) in columns.iter().zip(dx_sq.iter()) {
                     let distance_squared = dx2 + dy_sq;
                     if distance_squared > radius_squared {
                         continue;
                     }
-                    let index = match row_base {
-                        Some(base) => base + column as usize,
-                        None => grid.cell_index(column, row).ok_or_else(overflow)?,
+                    let index = if fast_index {
+                        row_base + column as usize
+                    } else {
+                        grid.cell_index(column, row).ok_or_else(overflow)?
                     };
-                    batch_idx[batch_len] = index;
-                    batch_dist_sq[batch_len] = distance_squared;
+                    batch_idx[batch_len & 3] = index;
+                    batch_dist_sq[batch_len & 3] = distance_squared;
                     batch_len += 1;
                     if batch_len == 4 {
                         let args = [
@@ -295,10 +301,10 @@ impl SourceKernel {
                         };
                         cell_indices.extend_from_slice(&batch_idx);
                         cell_weights.extend_from_slice(&weights);
-                        *weight_sum += weights[0];
-                        *weight_sum += weights[1];
-                        *weight_sum += weights[2];
-                        *weight_sum += weights[3];
+                        w_sum += weights[0];
+                        w_sum += weights[1];
+                        w_sum += weights[2];
+                        w_sum += weights[3];
                         batch_len = 0;
                     }
                 }
@@ -313,8 +319,9 @@ impl SourceKernel {
                 })?;
                 cell_indices.push(batch_idx[lane]);
                 cell_weights.push(weight);
-                *weight_sum += weight;
+                w_sum += weight;
             }
+            *weight_sum = w_sum;
             // `rows` and `columns` are strictly ascending, so `cell_indices`
             // is strictly ascending and its last element is the maximum cell.
             *max_cell = cell_indices.last().copied().unwrap_or(0);

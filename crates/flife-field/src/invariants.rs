@@ -240,31 +240,53 @@ impl FieldState {
             summary.max_cone_residual_cell = range.max_cone_residual_cell;
             summary.empty_cells = range.empty_cells;
             any_exceeds_trigger = range.any_exceeds_trigger;
+            summary.energy_total = self.energy_total();
         } else {
-            let mut checked: Vec<Option<Result<RangeSummary, CoreError>>> =
-                (0..ranges).map(|_| None).collect();
+            // Overlap the exact left-to-right `self.energy_total()` fold as
+            // Task 0 concurrently with the parallel `check_range` tasks across
+            // the remaining workers (0-ULP bit-identical, zero extra barrier).
+            enum CheckTask {
+                EnergyTotal(f64),
+                Range {
+                    index: usize,
+                    result: Option<Result<RangeSummary, CoreError>>,
+                },
+            }
+            let mut tasks: Vec<CheckTask> = Vec::with_capacity(1 + ranges);
+            tasks.push(CheckTask::EnergyTotal(0.0));
+            for index in 0..ranges {
+                tasks.push(CheckTask::Range {
+                    index,
+                    result: None,
+                });
+            }
             flife_core::pool::parallel_tasks(
                 workers,
                 "check field invariants",
-                &mut checked,
-                |range, slot| {
-                    *slot = Some(check(range));
+                &mut tasks,
+                |_, task| match task {
+                    CheckTask::EnergyTotal(total) => *total = self.energy_total(),
+                    CheckTask::Range { index, result } => *result = Some(check(*index)),
                 },
             )?;
-            for part in checked {
-                let range = part.ok_or_else(|| CoreError::StateConflict {
-                    operation: "check field invariants",
-                    detail: "an invariant worker returned no result".to_owned(),
-                })??;
-                if range.max_cone_residual > summary.max_cone_residual {
-                    summary.max_cone_residual = range.max_cone_residual;
-                    summary.max_cone_residual_cell = range.max_cone_residual_cell;
+            for task in tasks {
+                match task {
+                    CheckTask::EnergyTotal(total) => summary.energy_total = total,
+                    CheckTask::Range { result, .. } => {
+                        let range = result.ok_or_else(|| CoreError::StateConflict {
+                            operation: "check field invariants",
+                            detail: "an invariant worker returned no result".to_owned(),
+                        })??;
+                        if range.max_cone_residual > summary.max_cone_residual {
+                            summary.max_cone_residual = range.max_cone_residual;
+                            summary.max_cone_residual_cell = range.max_cone_residual_cell;
+                        }
+                        summary.empty_cells += range.empty_cells;
+                        any_exceeds_trigger |= range.any_exceeds_trigger;
+                    }
                 }
-                summary.empty_cells += range.empty_cells;
-                any_exceeds_trigger |= range.any_exceeds_trigger;
             }
         }
-        summary.energy_total = self.energy_total();
         Ok((summary, any_exceeds_trigger))
     }
 

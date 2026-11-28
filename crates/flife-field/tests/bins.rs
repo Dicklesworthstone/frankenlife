@@ -2245,3 +2245,110 @@ fn fused_uptake_packets_with_by_demand_sparse_zero_and_no_by_demand_match_serial
         assert_eq!(g_plain.allocated(), gp_alloc);
     }
 }
+
+#[test]
+fn zero_alloc_striped_deposit_grouping_and_blocked_reduce_match_serial() {
+    // 7,000 emitting organisms -> ~28,000 packets (> PARALLEL_ITEMS_MIN = 24,576)
+    // exercising `group_identity_packets_parallel` and 4-cell-blocked
+    // `reduce_run_const_inner` / `flush_moment_batch_const` across 1/2/4/8 workers.
+    let g = FieldGrid::new(64, 64, 64.0, 64.0).expect("grid");
+    let limits = BufferLimits::host();
+    let count = 7_000_usize;
+    let mut base = FieldState::zeroed(g, &limits).expect("field");
+    let mut rng = 0x51a7_9921_u64;
+    let mut next_u64 = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    for cell in 0..g.cell_count() as usize {
+        let e = ((next_u64() % 1000) as f32) * 1.0e-3;
+        base.energy_mut()[cell] = e;
+    }
+
+    let mut dirs: Vec<[f64; CHANNELS]> = Vec::with_capacity(count);
+    let mut positions: Vec<[f64; 2]> = Vec::with_capacity(count);
+    let mut amounts: Vec<(f64, f64)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut d = [0.0_f64; CHANNELS];
+        let mut sq = 0.0_f64;
+        for (ch, slot) in d.iter_mut().enumerate() {
+            let v = (((next_u64() as i64) >> 40) as f64) * 1.0e-4
+                + if ch == i % CHANNELS { 0.5 } else { 0.0 };
+            *slot = v;
+            sq += v * v;
+        }
+        let inv = 0.9 / sq.sqrt();
+        for slot in &mut d {
+            *slot *= inv;
+        }
+        dirs.push(d);
+        let px = ((next_u64() % 640_000) as f64) * 1.0e-4;
+        let py = ((next_u64() % 640_000) as f64) * 1.0e-4;
+        positions.push([px, py]);
+        let paid = 0.05 + ((next_u64() % 500) as f64) * 1.0e-4;
+        amounts.push((paid, paid * 0.8));
+    }
+
+    let populate = |dep: &mut Deposits| {
+        dep.clear();
+        for i in 0..count {
+            dep.push(
+                &g,
+                OrganismId::new((i + 1) as u64),
+                positions[i],
+                amounts[i].0,
+                amounts[i].1,
+                &dirs[i],
+            )
+            .expect("push deposit");
+        }
+    };
+
+    let mut ref_field = base.clone();
+    let mut ref_dep = Deposits::with_capacity(&g, count as u64, &limits).expect("ref dep");
+    populate(&mut ref_dep);
+    let ref_sum = apply_deposits_on(&mut ref_field, &mut ref_dep, 1).expect("serial apply");
+
+    let mut par_dep = Deposits::with_capacity(&g, count as u64, &limits).expect("par dep");
+    let cap_before = par_dep.allocated();
+    let bytes_before = par_dep.allocated_bytes();
+    for workers in [2_usize, 4, 8] {
+        let mut par_field = base.clone();
+        populate(&mut par_dep);
+        let par_sum =
+            apply_deposits_on(&mut par_field, &mut par_dep, workers).expect("parallel apply");
+        assert_eq!(par_sum.organisms, ref_sum.organisms);
+        assert_eq!(par_sum.cells, ref_sum.cells);
+        assert_eq!(par_sum.paid.to_bits(), ref_sum.paid.to_bits());
+        assert_eq!(par_sum.offered.to_bits(), ref_sum.offered.to_bits());
+        assert_eq!(par_sum.applied.to_bits(), ref_sum.applied.to_bits());
+        assert_eq!(par_dep.bins().offsets(), ref_dep.bins().offsets());
+        assert_eq!(par_dep.bins().order(), ref_dep.bins().order());
+        assert_eq!(
+            par_dep.bins().occupied_buckets(),
+            ref_dep.bins().occupied_buckets()
+        );
+        assert_eq!(par_dep.bins().largest(), ref_dep.bins().largest());
+        assert_eq!(
+            par_field
+                .as_slice()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            ref_field
+                .as_slice()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            "0-ULP field mismatch at workers={workers}"
+        );
+        assert_eq!(par_dep.allocated(), cap_before, "0-entry footprint drift");
+        assert_eq!(
+            par_dep.allocated_bytes(),
+            bytes_before,
+            "0-byte footprint drift"
+        );
+    }
+}

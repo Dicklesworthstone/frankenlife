@@ -1007,7 +1007,7 @@ pub fn advance_field_wave2_on(
         // source- and run-order F64 `applied` summation) concurrently with
         // 4-plane L2-banded moment deposition across the remaining workers.
         const GROUP_PLANES: usize = 4;
-        let bands = (cells / 32_768).clamp(4, 16);
+        let bands = (cells / 16_384).clamp(4, 32);
         let band_len = cells.div_ceil(bands);
         enum DepositTask<'a> {
             Energy {
@@ -1142,7 +1142,7 @@ pub fn advance_field_wave2_on(
         // across 4 planes with zero `cell_indices` traffic and balanced
         // P/E-core work stealing (0-ulp bit-identical to per-plane deposit).
         const GROUP_PLANES: usize = 4;
-        let bands = (cells / 32_768).clamp(4, 16);
+        let bands = (cells / 16_384).clamp(4, 32);
         let band_len = cells.div_ceil(bands);
         struct BandGroupTask<'a> {
             band_start: usize,

@@ -2352,3 +2352,232 @@ fn zero_alloc_striped_deposit_grouping_and_blocked_reduce_match_serial() {
         );
     }
 }
+
+#[test]
+fn reset_and_append_all_on_matches_serial_and_reuses_capacity() {
+    // 4,000 emitting organisms across 8 tiles -> ~16,000 packets (> PARALLEL_PACKETS_MIN = 8,192),
+    // exercising both cold-tick resize and steady-state zero-memset length reuse.
+    let g = FieldGrid::new(64, 64, 64.0, 64.0).expect("grid");
+    let limits = BufferLimits::host();
+    let count = 4_000_usize;
+    let tiles = 8_usize;
+    let per_tile = count / tiles;
+    let mut base = FieldState::zeroed(g, &limits).expect("field");
+    let mut rng = 0x71c9_a453_u64;
+    let mut next_u64 = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    for cell in 0..g.cell_count() as usize {
+        base.energy_mut()[cell] = ((next_u64() % 1000) as f32) * 1.0e-3;
+    }
+
+    let mut dirs: Vec<[f64; CHANNELS]> = Vec::with_capacity(count);
+    let mut positions: Vec<[f64; 2]> = Vec::with_capacity(count);
+    let mut amounts: Vec<(f64, f64)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut d = [0.0_f64; CHANNELS];
+        let mut sq = 0.0_f64;
+        for (ch, slot) in d.iter_mut().enumerate() {
+            let v = (((next_u64() as i64) >> 40) as f64) * 1.0e-4
+                + if ch == i % CHANNELS { 0.4 } else { 0.0 };
+            *slot = v;
+            sq += v * v;
+        }
+        let inv = 0.85 / sq.sqrt();
+        for slot in &mut d {
+            *slot *= inv;
+        }
+        dirs.push(d);
+        positions.push([
+            ((next_u64() % 640_000) as f64) * 1.0e-4,
+            ((next_u64() % 640_000) as f64) * 1.0e-4,
+        ]);
+        let paid = 0.04 + ((next_u64() % 400) as f64) * 1.0e-4;
+        amounts.push((paid, paid * 0.75));
+    }
+
+    let make_tiles = |limit: usize| {
+        let mut out = Vec::with_capacity(tiles);
+        for t in 0..tiles {
+            let mut dep = Deposits::new();
+            dep.fit_staging(per_tile).expect("fit tile");
+            let start = t * per_tile;
+            let end = (start + per_tile).min(limit);
+            for i in start..end {
+                dep.push(
+                    &g,
+                    OrganismId::new((i + 1) as u64),
+                    positions[i],
+                    amounts[i].0,
+                    amounts[i].1,
+                    &dirs[i],
+                )
+                .expect("push tile");
+            }
+            out.push(dep);
+        }
+        out
+    };
+
+    let mut ref_field = base.clone();
+    let mut ref_dep = Deposits::with_capacity(&g, count as u64, &limits).expect("ref dep");
+    for mut tile in make_tiles(count) {
+        ref_dep.append(&mut tile).expect("serial append");
+    }
+    let ref_sum = apply_deposits_on(&mut ref_field, &mut ref_dep, 1).expect("serial apply");
+
+    let mut par_dep = Deposits::with_capacity(&g, count as u64, &limits).expect("par dep");
+    let cap_before = par_dep.allocated();
+    let bytes_before = par_dep.allocated_bytes();
+    for workers in [1_usize, 2, 4, 8] {
+        // Run two consecutive ticks without calling `par_dep.clear()` in
+        // between to verify steady-state length reuse and shrinking.
+        for active in [count, count - 317] {
+            let mut srcs = make_tiles(active);
+            let mut refs: Vec<&mut Deposits> = srcs.iter_mut().collect();
+            par_dep
+                .reset_and_append_all_on(&mut refs, workers)
+                .expect("parallel merge");
+            assert!(
+                srcs.iter().all(|s| s.is_empty()),
+                "all sources must be cleared after merge"
+            );
+            assert_eq!(par_dep.len(), active);
+            assert_eq!(par_dep.allocated(), cap_before);
+            assert_eq!(par_dep.allocated_bytes(), bytes_before);
+            if active == count {
+                let mut par_field = base.clone();
+                let par_sum =
+                    apply_deposits_on(&mut par_field, &mut par_dep, workers).expect("apply");
+                assert_eq!(par_sum.organisms, ref_sum.organisms);
+                assert_eq!(par_sum.cells, ref_sum.cells);
+                assert_eq!(par_sum.paid.to_bits(), ref_sum.paid.to_bits());
+                assert_eq!(par_sum.offered.to_bits(), ref_sum.offered.to_bits());
+                assert_eq!(par_sum.applied.to_bits(), ref_sum.applied.to_bits());
+                assert_eq!(
+                    par_field
+                        .as_slice()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    ref_field
+                        .as_slice()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
+                    "0-ULP mismatch after reset_and_append_all_on at workers={workers}"
+                );
+            }
+        }
+    }
+
+    // Error parity: overflowing capacity leaves `dst` empty and sources untouched.
+    let mut small_dst = Deposits::with_capacity(&g, 100, &limits).expect("small");
+    let mut srcs = make_tiles(200);
+    let lens_before: Vec<usize> = srcs.iter().map(Deposits::len).collect();
+    let mut refs: Vec<&mut Deposits> = srcs.iter_mut().collect();
+    let err = small_dst
+        .reset_and_append_all_on(&mut refs, 4)
+        .expect_err("must reject budget exhaustion");
+    assert!(matches!(err, CoreError::BudgetExhausted { .. }));
+    assert!(small_dst.is_empty());
+    let lens_after: Vec<usize> = srcs.iter().map(Deposits::len).collect();
+    assert_eq!(lens_after, lens_before);
+}
+
+#[test]
+fn large_grid_vectorized_apply_grants_on_preserves_negative_zero_and_matches_serial() {
+    // 128×128 = 16,384 cells with >= 4,096 debits triggers the vectorized
+    // `GrantBandTask` fast path in `apply_grants_on` (`GROUP_PLANES=8`,
+    // `MAX_BANDS=32`, 64-debit batching). Seed both positive/negative moments,
+    // explicit `-0.0_f32` moments, drained cells (`energy_after == 0.0`),
+    // contiguous 64-cell runs, and sparse non-contiguous gaps.
+    let g = grid(128, 128);
+    let mut base = field(g, 41);
+    let mut next = lcg(99);
+    for y in 0..g.cells_y() {
+        for x in 0..g.cells_x() {
+            let mut cell = base.cell(x, y).expect("cell");
+            for (ch, moment) in cell.moments.iter_mut().enumerate() {
+                if (x as usize + y as usize + ch).is_multiple_of(19) {
+                    *moment = -0.0_f32;
+                } else {
+                    *moment = cell.energy * (next() as f32 - 0.5) * 0.08;
+                }
+            }
+            base.set_cell(x, y, &cell).expect("set cell");
+        }
+    }
+
+    // Dense contiguous region (top half) + sparse region (bottom half) + drained hotspot.
+    let mut demands = Vec::with_capacity(9_000);
+    let mut id = 1_u64;
+    for y in 0_u32..64 {
+        for x in (0_u32..128).step_by(2) {
+            demands.push(Demand {
+                organism: OrganismId::new(id),
+                position: [f64::from(x) + 0.5, f64::from(y) + 0.5],
+                amount: if (x + y).is_multiple_of(7) {
+                    10.0
+                } else {
+                    0.05
+                },
+            });
+            id += 1;
+        }
+    }
+    for i in 0..4_500 {
+        demands.push(Demand {
+            organism: OrganismId::new(id),
+            position: [next() * 128.0, 64.0 + next() * 64.0],
+            amount: if i % 9 == 0 { 15.0 } else { 0.03 },
+        });
+        id += 1;
+    }
+
+    let resolved = || {
+        let mut grants = Grants::with_capacity(&g, demands.len() as u64, &BufferLimits::host())
+            .expect("declare");
+        resolve_uptake_on_workers(&base, &demands, &mut grants, 4).expect("resolve");
+        grants
+    };
+
+    let mut serial_field = base.clone();
+    let mut serial_grants = resolved();
+    assert!(
+        serial_grants.debits().len() >= 4_096,
+        "must hit parallel GrantBandTask threshold (>= 4,096 debits), got {}",
+        serial_grants.debits().len()
+    );
+    let drained_count = serial_grants
+        .debits()
+        .iter()
+        .filter(|d| d.granted > 0.0 && d.energy_after == 0.0)
+        .count();
+    assert!(drained_count >= 10, "must exercise drained cells");
+    let expected_granted = apply_grants(&mut serial_field, &mut serial_grants).expect("serial");
+    let expected_bits: Vec<u32> = serial_field
+        .as_slice()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+
+    for workers in [2_usize, 4, 8] {
+        let mut par_field = base.clone();
+        let mut par_grants = resolved();
+        let got = apply_grants_on(&mut par_field, &mut par_grants, workers).expect("parallel");
+        assert_eq!(
+            got.to_bits(),
+            expected_granted.to_bits(),
+            "workers={workers}"
+        );
+        let got_bits: Vec<u32> = par_field.as_slice().iter().map(|v| v.to_bits()).collect();
+        assert_eq!(
+            got_bits, expected_bits,
+            "workers={workers}: vectorized apply_grants_on bit mismatch (including -0.0)"
+        );
+    }
+}

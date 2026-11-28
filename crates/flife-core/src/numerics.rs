@@ -1175,11 +1175,12 @@ fn tanh_rat78_4(a: [f64; 4]) -> [f64; 4] {
 }
 
 /// Out-of-line cold path for [`tanh_f64_as_f32_4`] when any lane lies in
-/// `(2.25, 20)`. Keeping Cody–Waite Estrin out of line lets the common
-/// `|x| ≤ 0.75` path inline into sensor encoding loops and hoist constants.
+/// `(2.25, 20)`. Returns `[f32; 4]` (using `[f32::NAN; 4]` as the `None`
+/// sentinel since finite `tanh` never returns NaN) instead of `Option<[f32; 4]>`
+/// to avoid a 20-byte discriminant payload.
 #[cold]
 #[inline(never)]
-fn tanh_f64_as_f32_4_large(xs: [f64; 4], mags: [f64; 4], any_sat: bool) -> Option<[f32; 4]> {
+fn tanh_f64_as_f32_4_large(xs: [f64; 4], mags: [f64; 4], any_sat: bool) -> [f32; 4] {
     let s = [2.0 * mags[0], 2.0 * mags[1], 2.0 * mags[2], 2.0 * mags[3]];
     let s_safe = [
         if mags[0] > TANH_PADE_MAX && mags[0] < TANH_SATURATES {
@@ -1247,12 +1248,12 @@ fn tanh_f64_as_f32_4_large(xs: [f64; 4], mags: [f64; 4], any_sat: bool) -> Optio
             & ((approx[2].to_bits() & LOW_MASK).abs_diff(TIE) > MARGIN)
             & ((approx[3].to_bits() & LOW_MASK).abs_diff(TIE) > MARGIN))
     {
-        return Some([
+        return [
             approx[0].copysign(xs[0]) as f32,
             approx[1].copysign(xs[1]) as f32,
             approx[2].copysign(xs[2]) as f32,
             approx[3].copysign(xs[3]) as f32,
-        ]);
+        ];
     }
     finalize_tanh_f64_as_f32_4_slow(
         xs[0], xs[1], xs[2], xs[3], approx[0], approx[1], approx[2], approx[3],
@@ -1346,7 +1347,8 @@ pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
         & (mags[2] <= TANH_POLY9_MAX)
         & (mags[3] <= TANH_POLY9_MAX))
     {
-        return tanh_f64_as_f32_4_mid_or_large(xs[0], xs[1], xs[2], xs[3]);
+        let out = tanh_f64_as_f32_4_mid_or_large(xs[0], xs[1], xs[2], xs[3]);
+        return if out[0].is_nan() { None } else { Some(out) };
     }
     let approx = tanh_poly9_4(mags);
 
@@ -1374,13 +1376,17 @@ pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
             approx[3].copysign(xs[3]) as f32,
         ]);
     }
-    finalize_tanh_f64_as_f32_4_slow(
+    let out = finalize_tanh_f64_as_f32_4_slow(
         xs[0], xs[1], xs[2], xs[3], approx[0], approx[1], approx[2], approx[3],
-    )
+    );
+    if out[0].is_nan() { None } else { Some(out) }
 }
 
+/// Out-of-line medium/large path for [`tanh_f64_as_f32_4`]. Returns `[f32; 4]`
+/// (`[f32::NAN; 4]` for `None`) instead of `Option<[f32; 4]>` to keep the
+/// return value 16 bytes without a discriminant tag.
 #[inline(never)]
-fn tanh_f64_as_f32_4_mid_or_large(x0: f64, x1: f64, x2: f64, x3: f64) -> Option<[f32; 4]> {
+fn tanh_f64_as_f32_4_mid_or_large(x0: f64, x1: f64, x2: f64, x3: f64) -> [f32; 4] {
     let xs = [x0, x1, x2, x3];
     let mags = [x0.abs(), x1.abs(), x2.abs(), x3.abs()];
     if (mags[0] <= TANH_POLY_MAX)
@@ -1406,12 +1412,12 @@ fn tanh_f64_as_f32_4_mid_or_large(x0: f64, x1: f64, x2: f64, x3: f64) -> Option<
             & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
             & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
         {
-            return Some([
+            return [
                 approx[0].copysign(x0) as f32,
                 approx[1].copysign(x1) as f32,
                 approx[2].copysign(x2) as f32,
                 approx[3].copysign(x3) as f32,
-            ]);
+            ];
         }
         return finalize_tanh_f64_as_f32_4_slow(
             x0, x1, x2, x3, approx[0], approx[1], approx[2], approx[3],
@@ -1440,12 +1446,12 @@ fn tanh_f64_as_f32_4_mid_or_large(x0: f64, x1: f64, x2: f64, x3: f64) -> Option<
             & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
             & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
         {
-            return Some([
+            return [
                 approx[0].copysign(x0) as f32,
                 approx[1].copysign(x1) as f32,
                 approx[2].copysign(x2) as f32,
                 approx[3].copysign(x3) as f32,
-            ]);
+            ];
         }
         return finalize_tanh_f64_as_f32_4_slow(
             x0, x1, x2, x3, approx[0], approx[1], approx[2], approx[3],
@@ -1456,13 +1462,13 @@ fn tanh_f64_as_f32_4_mid_or_large(x0: f64, x1: f64, x2: f64, x3: f64) -> Option<
 
 #[cold]
 #[inline(never)]
-fn tanh_f64_as_f32_4_outside_rat78(xs: [f64; 4], mags: [f64; 4]) -> Option<[f32; 4]> {
+fn tanh_f64_as_f32_4_outside_rat78(xs: [f64; 4], mags: [f64; 4]) -> [f32; 4] {
     let all_finite = (mags[0] < f64::INFINITY)
         & (mags[1] < f64::INFINITY)
         & (mags[2] < f64::INFINITY)
         & (mags[3] < f64::INFINITY);
     if !all_finite {
-        return None;
+        return [f32::NAN; 4];
     }
     let any_large = (mags[0] > TANH_PADE_MAX && mags[0] < TANH_SATURATES)
         | (mags[1] > TANH_PADE_MAX && mags[1] < TANH_SATURATES)
@@ -1480,17 +1486,20 @@ fn tanh_f64_as_f32_4_outside_rat78(xs: [f64; 4], mags: [f64; 4]) -> Option<[f32;
         *dst = if mag >= TANH_SATURATES {
             if x.is_sign_negative() { -1.0 } else { 1.0 }
         } else {
-            tanh_f64_as_f32(x)?
+            let Some(v) = tanh_f64_as_f32(x) else {
+                return [f32::NAN; 4];
+            };
+            v
         };
     }
-    Some(out)
+    out
 }
 
 #[cold]
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "8 scalar f64s pass in AArch64 d0..d7 with zero stack spills in caller hot loops"
+    reason = "8 scalar f64s pass in AArch64 d0..d7 and return 16-byte [f32; 4] without an Option discriminant"
 )]
 fn finalize_tanh_f64_as_f32_4_slow(
     x0: f64,
@@ -1501,7 +1510,7 @@ fn finalize_tanh_f64_as_f32_4_slow(
     a1: f64,
     a2: f64,
     a3: f64,
-) -> Option<[f32; 4]> {
+) -> [f32; 4] {
     let xs = [x0, x1, x2, x3];
     let approx = [a0, a1, a2, a3];
     const TIE: u64 = 1 << 28;
@@ -1523,10 +1532,13 @@ fn finalize_tanh_f64_as_f32_4_slow(
             let value = ap as f32;
             if x.is_sign_negative() { -value } else { value }
         } else {
-            tanh(x)? as f32
+            let Some(v) = tanh(x) else {
+                return [f32::NAN; 4];
+            };
+            v as f32
         };
     }
-    Some(out)
+    out
 }
 
 /// Four-lane lockstep [`estrin12`], bit-identical per lane.

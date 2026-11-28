@@ -3045,13 +3045,6 @@ impl World {
                 quantity: "resource epoch",
             })?);
         let step = rules.step;
-        emissions.clear();
-        if let Some(trail) = trail_emissions.as_mut() {
-            trail.clear();
-        }
-        if let Some(waste) = byproducts.as_mut() {
-            waste.clear();
-        }
         recycling.clear();
 
         // Phase 1 sealed `interventions` at this boundary. The removals take
@@ -3188,20 +3181,33 @@ impl World {
         }
         // The report lists every intervention in its sealed position.
         applied.sort_by_key(|intervention| intervention.position);
-        let (_, observed) = field.stage();
-        let observed: &FieldState = observed;
+        let (_, next) = field.stage();
 
         // Phases 3 and 4: the pyramid, then every remaining organism's
         // observation and its due or forced evaluation, in identity order.
         // When an off-CPU controller backend (e.g. Metal GPU) runs on >= 2
-        // workers and Phase 5 stays on CPU, overlap Phase 5 uptake (+ Phase 6
-        // fused spatial chemistry prepass when Phase 6 stays on CPU) behind
-        // the GPU controller dispatch inside the single worker budget.
-        let view = pyramid.build_on(observed, field_work.workers())?;
-        let (sampled, sensor_failure) = sample_with(population, rows, &view, observed, sensors);
+        // workers and Phase 5 stays on CPU, overlap Phase 5 uptake, Phase 6
+        // fused spatial chemistry prepass, eligible Phase 7 Stages 1–3, and
+        // (when nothing further reads the pre-debit field) Phase 9
+        // `apply_grants_on` behind the GPU controller dispatch inside the
+        // single worker budget.
+        let _ = pyramid.build_on(&*next, field_work.workers())?;
+        let has_sensor_backend = sensors.backend.is_some();
+        let (sampled, sensor_failure) = if has_sensor_backend {
+            let view = pyramid.view(&*next)?;
+            sample_with(population, rows, &view, &*next, sensors)
+        } else {
+            (None, None)
+        };
+        let can_apply_grants = watch.organism.is_none()
+            && fields.backend.is_none()
+            && !has_sensor_backend
+            && settle_state.backend.is_none()
+            && rules.v2.sensors().observation_width() == SENSOR_WIDTH
+            && rules.recurrent_state_width == 0
+            && !rules.variant.decides_from_zero();
         let mut overlap =
             (uptake_state.backend.is_none() && lanes.len() >= 2).then(|| OverlapPhase56 {
-                observed,
                 demands,
                 grants,
                 by_demand,
@@ -3214,16 +3220,19 @@ impl World {
                 from,
                 watch_organism: watch.organism,
                 run_fused_chem: settle_state.backend.is_none(),
+                can_apply_grants,
                 uptake_result: None,
                 fused_chem_done: false,
                 working_result: None,
                 working_spatial: false,
                 pre_settled_tiles: 0,
+                grants_applied: false,
             });
         let evaluated = decide_with(
             rules,
             population,
-            &view,
+            pyramid,
+            next,
             sampled,
             rows,
             crowding_counts,
@@ -3242,6 +3251,7 @@ impl World {
             precomputed_working,
             precomputed_working_spatial,
             pre_settled_tiles,
+            precomputed_grants_applied,
         ) = match overlap {
             Some(ov) => (
                 ov.uptake_result,
@@ -3253,21 +3263,26 @@ impl World {
                 } else {
                     0
                 },
+                ov.grants_applied,
             ),
-            None => (None, false, None, false, 0),
+            None => (None, false, None, false, 0, false),
         };
+        let observed: &FieldState = &*next;
         let (sensed, sensed_state, sensed_trail, sensed_crowding, sensed_notch_delta) =
             match watch.organism {
-                Some(id) => watched(
-                    rules,
-                    population,
-                    &view,
-                    sampled,
-                    rows,
-                    crowding_counts,
-                    id,
-                    [from, to],
-                )?,
+                Some(id) => {
+                    let view = pyramid.view(observed)?;
+                    watched(
+                        rules,
+                        population,
+                        &view,
+                        sampled,
+                        rows,
+                        crowding_counts,
+                        id,
+                        [from, to],
+                    )?
+                }
                 None => (None, None, None, None, None),
             };
         // The reference sampled the tick without an error, so a backend that
@@ -3434,48 +3449,22 @@ impl World {
                     lane_flows.push(&mut lane.flows);
                 }
             }
-            struct MergeDeposits<'a> {
-                dst: &'a mut Deposits,
-                srcs: Vec<&'a mut Deposits>,
-                res: Result<(), CoreError>,
-            }
-            let mut merge_tasks = Vec::with_capacity(3);
-            merge_tasks.push(MergeDeposits {
-                dst: emissions,
-                srcs: lane_emissions,
-                res: Ok(()),
-            });
+            tick_ledger.replay_logs_on(&mut lane_flows, merge_workers)?;
+            emissions.reset_and_append_all_on(&mut lane_emissions, merge_workers)?;
             if let Some(dst) = trail_emissions.as_mut() {
-                merge_tasks.push(MergeDeposits {
-                    dst,
-                    srcs: lane_trails,
-                    res: Ok(()),
-                });
+                dst.reset_and_append_all_on(&mut lane_trails, merge_workers)?;
             }
             if let Some(dst) = byproducts.as_mut() {
-                merge_tasks.push(MergeDeposits {
-                    dst,
-                    srcs: lane_byproducts,
-                    res: Ok(()),
-                });
-            }
-            tick_ledger.replay_logs_with_on(
-                &mut lane_flows,
-                merge_workers,
-                &mut merge_tasks,
-                |task| {
-                    for src in &mut task.srcs {
-                        if let Err(err) = task.dst.append(src) {
-                            task.res = Err(err);
-                            break;
-                        }
-                    }
-                },
-            )?;
-            for task in merge_tasks {
-                task.res?;
+                dst.reset_and_append_all_on(&mut lane_byproducts, merge_workers)?;
             }
         } else {
+            emissions.clear();
+            if let Some(trail) = trail_emissions.as_mut() {
+                trail.clear();
+            }
+            if let Some(waste) = byproducts.as_mut() {
+                waste.clear();
+            }
             for lane in lanes.iter_mut() {
                 lane.flows.replay(&mut tick_ledger)?;
                 emissions.append(&mut lane.emissions)?;
@@ -4331,7 +4320,9 @@ impl World {
         let mut fused_byproducts: Option<DepositSummary> = None;
         if let Some(trail_deposits) = trail_emissions.as_mut().filter(|_| next.is_dual_carrier()) {
             let (emitted_c0, recycled_summary, emitted_c1) = if fields.backend.is_none() {
-                apply_grants_on(next, grants, workers)?;
+                if !precomputed_grants_applied {
+                    apply_grants_on(next, grants, workers)?;
+                }
                 let (emitted_c0, recycled_summary) = if let Some(bp) = byproducts.as_mut()
                     && !bp.is_empty()
                 {
@@ -4393,7 +4384,9 @@ impl World {
             tick_ledger.transfer(Transfer::Emission, debited, credited)?;
             recycled_summary.record(&mut tick_ledger, Transfer::Recycling)?;
         } else if fields.backend.is_none() {
-            apply_grants_on(next, grants, workers)?;
+            if !precomputed_grants_applied {
+                apply_grants_on(next, grants, workers)?;
+            }
             let (emitted_summary, recycled_summary) = if let Some(bp) = byproducts.as_mut()
                 && !bp.is_empty()
             {
@@ -5772,12 +5765,11 @@ fn demands_on_lanes(
 }
 
 /// CPU Phase 5 (uptake + demand grouping), optional Phase 6 fused spatial
-/// chemistry prepass, Phase 7 `Working` row gathering, and (when eligible)
-/// Stages 1–3 (chemistry, maintenance, motion, and ledger logging) that can
-/// overlap behind an off-CPU controller backend (e.g. Metal GPU) because none
-/// of them depend on Phase 4 controller outputs.
+/// chemistry prepass, Phase 7 `Working` row gathering, eligible Stages 1–3
+/// (chemistry, maintenance, motion, and ledger logging), and eligible Phase 9
+/// `apply_grants_on` that can overlap behind an off-CPU controller backend
+/// (e.g. Metal GPU) because none of them depend on Phase 4 controller outputs.
 struct OverlapPhase56<'a> {
-    observed: &'a FieldState,
     demands: &'a mut Vec<Demand>,
     grants: &'a mut Grants,
     by_demand: &'a mut Bins,
@@ -5790,6 +5782,11 @@ struct OverlapPhase56<'a> {
     from: Tick,
     watch_organism: Option<OrganismId>,
     run_fused_chem: bool,
+    /// Whether Phase 9 `apply_grants_on` may debit the next field directly
+    /// inside the overlap window once `pre_settle_stage123` succeeds (nothing
+    /// left in the tick reads the pre-debit field, and any mid-tick controller
+    /// failure recovers bit-identically from Pass 1's `flat_inputs_f32`).
+    can_apply_grants: bool,
     uptake_result: Option<Result<UptakeSummary, CoreError>>,
     fused_chem_done: bool,
     working_result: Option<Result<(), CoreError>>,
@@ -5798,6 +5795,9 @@ struct OverlapPhase56<'a> {
     /// velocity/position and `tile.flows`) completed during the overlap window
     /// (`0` if not pre-settled or if any fallback occurred).
     pre_settled_tiles: usize,
+    /// Whether `apply_grants_on` already debited `observed` (`field.next`)
+    /// during the overlap window.
+    grants_applied: bool,
 }
 
 #[expect(
@@ -5980,11 +5980,12 @@ fn gather_working_rows(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "runs Phase 5 uptake, Phase 6 fused chemistry, Working gather, and eligible Stages 1-3 on CPU while off-CPU controllers execute"
+    reason = "runs Phase 5 uptake, Phase 6 fused chemistry, Working gather, eligible Stages 1-3, and eligible Phase 9 apply_grants_on on CPU while off-CPU controllers execute"
 )]
 fn run_overlapped_phase56(
     rules: &Rules,
     population: &Population,
+    observed: &mut FieldState,
     rows: &[Organism],
     decisions: &[Decision],
     spatial_rows: &[u32],
@@ -6000,7 +6001,7 @@ fn run_overlapped_phase56(
         half_saturation_density: rules.half_saturation,
     };
     let uptake_res = demands_on_lanes(
-        ov.observed,
+        observed,
         &rule,
         rules.exchange,
         rows,
@@ -6010,7 +6011,7 @@ fn run_overlapped_phase56(
     )
     .and_then(|()| {
         resolve_uptake_packets_with_by_demand_on_workers(
-            ov.observed,
+            observed,
             rules.exchange,
             ov.demands,
             ov.grants,
@@ -6024,7 +6025,7 @@ fn run_overlapped_phase56(
         ov.fused_chem_done = spatial_chemistry_prepass_fused(
             rules,
             population,
-            ov.observed,
+            observed,
             (ov.by_demand, ov.grants.packets(), ov.grants.bins()),
             rows.len(),
             cpu_workers,
@@ -6069,6 +6070,12 @@ fn run_overlapped_phase56(
         ) {
             Ok(active_tiles) => {
                 ov.pre_settled_tiles = active_tiles;
+                if ov.can_apply_grants && active_tiles > 0 {
+                    // `apply_grants_on` validates everything before mutating
+                    // `observed`; on `Err` nothing is written and Phase 9
+                    // reproduces the exact error.
+                    ov.grants_applied = apply_grants_on(observed, ov.grants, cpu_workers).is_ok();
+                }
             }
             Err(_) => {
                 // Force `World::prepare` to re-initialize `working` cleanly so
@@ -8813,6 +8820,16 @@ enum Batched {
         deferred: u64,
         device_nanoseconds: u64,
     },
+    /// The backend failed after overlapped `apply_grants_on` had already
+    /// debited `observed`, and Pass 2 recovered every due decision
+    /// bit-identically on the CPU reference from Pass 1's `flat_inputs_f32`.
+    Recovered {
+        failure: CoreError,
+        evaluated: usize,
+    },
+    /// A reference-reproduced error in canonical ascending identity order
+    /// after overlapped `apply_grants_on` had already debited `observed`.
+    Fatal(CoreError),
     /// The backend failed.
     Device(CoreError),
 }
@@ -9169,7 +9186,8 @@ fn decide_all_spatial(
 fn decide_with(
     rules: &Rules,
     population: &Population,
-    view: &PyramidView<'_>,
+    pyramid: &SensorPyramid,
+    observed: &mut FieldState,
     sampled: Option<Sampled<'_>>,
     rows: &[Organism],
     crowding_counts: &[u32],
@@ -9191,10 +9209,11 @@ fn decide_with(
         flat_outputs,
     } = controllers;
     let Some(device) = backend.as_deref_mut() else {
+        let view = pyramid.view(&*observed)?;
         if let Ok(Some(evaluated)) = decide_all_spatial(
             rules,
             population,
-            view,
+            &view,
             sampled,
             rows,
             crowding_counts,
@@ -9212,7 +9231,7 @@ fn decide_with(
         return decide_all(
             rules,
             population,
-            view,
+            &view,
             sampled,
             rows,
             crowding_counts,
@@ -9225,7 +9244,8 @@ fn decide_with(
         decide_batched_flat_f32(
             rules,
             population,
-            view,
+            pyramid,
+            observed,
             sampled,
             rows,
             crowding_counts,
@@ -9244,10 +9264,11 @@ fn decide_with(
     } else {
         row_to_spatial.clear();
         *spatial_tile_offsets = [0; SPATIAL_TILES + 1];
+        let view = pyramid.view(&*observed)?;
         decide_batched(
             rules,
             population,
-            view,
+            &view,
             sampled,
             rows,
             crowding_counts,
@@ -9273,16 +9294,27 @@ fn decide_with(
                 quantity: "evaluated organisms",
             })
         }
+        Ok(Batched::Recovered { failure, evaluated }) => {
+            report.failure = Some(failure.to_string());
+            *backend = None;
+            report.reference_ticks = report.reference_ticks.saturating_add(1);
+            Ok(evaluated)
+        }
+        Ok(Batched::Fatal(error)) => {
+            report.reference_ticks = report.reference_ticks.saturating_add(1);
+            Err(error)
+        }
         Ok(Batched::Device(error)) => {
             report.failure = Some(error.to_string());
             *backend = None;
             report.reference_ticks = report.reference_ticks.saturating_add(1);
             row_to_spatial.clear();
             *spatial_tile_offsets = [0; SPATIAL_TILES + 1];
+            let view = pyramid.view(&*observed)?;
             decide_all(
                 rules,
                 population,
-                view,
+                &view,
                 sampled,
                 rows,
                 crowding_counts,
@@ -9295,10 +9327,11 @@ fn decide_with(
             report.reference_ticks = report.reference_ticks.saturating_add(1);
             row_to_spatial.clear();
             *spatial_tile_offsets = [0; SPATIAL_TILES + 1];
+            let view = pyramid.view(&*observed)?;
             decide_all(
                 rules,
                 population,
-                view,
+                &view,
                 sampled,
                 rows,
                 crowding_counts,
@@ -10025,7 +10058,8 @@ fn pass1_flat_f32_spatial<'p>(
 fn decide_batched_flat_f32(
     rules: &Rules,
     population: &Population,
-    view: &PyramidView<'_>,
+    pyramid: &SensorPyramid,
+    observed: &mut FieldState,
     sampled: Option<Sampled<'_>>,
     rows: &[Organism],
     crowding_counts: &[u32],
@@ -10192,11 +10226,12 @@ fn decide_batched_flat_f32(
                 // Pass 1 on the first tile with an empty slice to surface the
                 // exact standard `StateConflict` error.
                 if let Some(first_spec) = sub_specs.first() {
+                    let view = pyramid.view(&*observed)?;
                     pass1_flat_f32_spatial(
                         rules,
                         population,
                         ordered_slots,
-                        view,
+                        &view,
                         rows,
                         crowding_counts,
                         [from, to],
@@ -10214,58 +10249,63 @@ fn decide_batched_flat_f32(
             }
         }
 
-        struct Pass1SpatialTile<'a, 'p> {
-            row_indices: &'a [u32],
-            decisions: &'a mut [Decision],
-            in_f32: &'a mut [f32],
-            in_fin: &'a mut [u8],
-            jobs: &'a mut [FlatControllerJob<'p>],
+        {
+            let view = pyramid.view(&*observed)?;
+            struct Pass1SpatialTile<'a, 'p> {
+                row_indices: &'a [u32],
+                decisions: &'a mut [Decision],
+                in_f32: &'a mut [f32],
+                in_fin: &'a mut [u8],
+                jobs: &'a mut [FlatControllerJob<'p>],
+            }
+            let mut tiles: Vec<Pass1SpatialTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
+            let mut rem_dec = decisions.as_mut_slice();
+            let mut rem_f32 = flat_inputs_f32.as_mut_slice();
+            let mut rem_fin = flat_inputs_finite.as_mut_slice();
+            let mut rem_jobs = flat_jobs.as_mut_slice();
+            for spec in &sub_specs {
+                let (my_dec, next_dec) = rem_dec.split_at_mut(spec.len);
+                rem_dec = next_dec;
+                let (my_f32, next_f32) = rem_f32.split_at_mut(spec.due_count * input_width);
+                rem_f32 = next_f32;
+                let (my_fin, next_fin) = rem_fin.split_at_mut(spec.due_count);
+                rem_fin = next_fin;
+                let (my_jobs, next_jobs) = rem_jobs.split_at_mut(spec.due_count);
+                rem_jobs = next_jobs;
+                tiles.push(Pass1SpatialTile {
+                    row_indices: &spatial_rows[spec.start..spec.start + spec.len],
+                    decisions: my_dec,
+                    in_f32: my_f32,
+                    in_fin: my_fin,
+                    jobs: my_jobs,
+                });
+            }
+            flife_core::pool::try_parallel_tasks(
+                worker_budget,
+                "decide spatial",
+                &mut tiles,
+                |_, tile| {
+                    pass1_flat_f32_spatial(
+                        rules,
+                        population,
+                        ordered_slots,
+                        &view,
+                        rows,
+                        crowding_counts,
+                        [from, to],
+                        tile.row_indices,
+                        tile.decisions,
+                        tile.in_f32,
+                        tile.in_fin,
+                        tile.jobs,
+                    )
+                },
+            )?;
         }
-        let mut tiles: Vec<Pass1SpatialTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
-        let mut rem_dec = decisions.as_mut_slice();
-        let mut rem_f32 = flat_inputs_f32.as_mut_slice();
-        let mut rem_fin = flat_inputs_finite.as_mut_slice();
-        let mut rem_jobs = flat_jobs.as_mut_slice();
-        for spec in &sub_specs {
-            let (my_dec, next_dec) = rem_dec.split_at_mut(spec.len);
-            rem_dec = next_dec;
-            let (my_f32, next_f32) = rem_f32.split_at_mut(spec.due_count * input_width);
-            rem_f32 = next_f32;
-            let (my_fin, next_fin) = rem_fin.split_at_mut(spec.due_count);
-            rem_fin = next_fin;
-            let (my_jobs, next_jobs) = rem_jobs.split_at_mut(spec.due_count);
-            rem_jobs = next_jobs;
-            tiles.push(Pass1SpatialTile {
-                row_indices: &spatial_rows[spec.start..spec.start + spec.len],
-                decisions: my_dec,
-                in_f32: my_f32,
-                in_fin: my_fin,
-                jobs: my_jobs,
-            });
-        }
-        flife_core::pool::try_parallel_tasks(
-            worker_budget,
-            "decide spatial",
-            &mut tiles,
-            |_, tile| {
-                pass1_flat_f32_spatial(
-                    rules,
-                    population,
-                    ordered_slots,
-                    view,
-                    rows,
-                    crowding_counts,
-                    [from, to],
-                    tile.row_indices,
-                    tile.decisions,
-                    tile.in_f32,
-                    tile.in_fin,
-                    tile.jobs,
-                )
-            },
-        )?;
 
         let mut device_nanoseconds = 0_u64;
+        let mut grants_applied = false;
+        let mut recovered_failure: Option<CoreError> = None;
         if flat_jobs.is_empty() {
             flat_outputs.clear();
         } else {
@@ -10322,6 +10362,7 @@ fn decide_batched_flat_f32(
                                 run_overlapped_phase56(
                                     rules,
                                     population,
+                                    observed,
                                     rows,
                                     decisions_ref,
                                     spatial_rows,
@@ -10333,6 +10374,7 @@ fn decide_batched_flat_f32(
                                 );
                             },
                         )?;
+                        grants_applied = ov.grants_applied;
                         match eval_res {
                             Ok(true) => device.collect_staged_flat_f32(
                                 flat_jobs_ref,
@@ -10356,23 +10398,34 @@ fn decide_batched_flat_f32(
             };
             if let Err(error) = eval_result {
                 flat_outputs.clear();
-                return Ok(Batched::Device(error));
-            }
-            device_nanoseconds = device.last_device_nanoseconds();
-            if flat_outputs.valid.len() != flat_jobs.len()
-                || flat_outputs.output_width != raw_output_width
-                || flat_outputs.values.len() != flat_jobs.len().saturating_mul(raw_output_width)
-            {
-                return Ok(Batched::Device(CoreError::StateConflict {
-                    operation: "batch controllers",
-                    detail: format!(
-                        "backend returned {} valid flags and {} values (width {}), expected {} x {raw_output_width}",
-                        flat_outputs.valid.len(),
-                        flat_outputs.values.len(),
-                        flat_outputs.output_width,
-                        flat_jobs.len(),
-                    ),
-                }));
+                if grants_applied {
+                    recovered_failure = Some(error);
+                } else {
+                    return Ok(Batched::Device(error));
+                }
+            } else {
+                device_nanoseconds = device.last_device_nanoseconds();
+                if flat_outputs.valid.len() != flat_jobs.len()
+                    || flat_outputs.output_width != raw_output_width
+                    || flat_outputs.values.len() != flat_jobs.len().saturating_mul(raw_output_width)
+                {
+                    let mismatch = CoreError::StateConflict {
+                        operation: "batch controllers",
+                        detail: format!(
+                            "backend returned {} valid flags and {} values (width {}), expected {} x {raw_output_width}",
+                            flat_outputs.valid.len(),
+                            flat_outputs.values.len(),
+                            flat_outputs.output_width,
+                            flat_jobs.len(),
+                        ),
+                    };
+                    if grants_applied {
+                        flat_outputs.clear();
+                        recovered_failure = Some(mismatch);
+                    } else {
+                        return Ok(Batched::Device(mismatch));
+                    }
+                }
             }
 
             let flat_jobs_slice: &[FlatControllerJob<'_>] = &flat_jobs;
@@ -10396,7 +10449,7 @@ fn decide_batched_flat_f32(
                     due_count: spec.due_count,
                 });
             }
-            flife_core::pool::try_parallel_tasks_with_lanes(
+            let pass2_res = flife_core::pool::try_parallel_tasks_with_lanes(
                 worker_budget,
                 "decode controllers spatial",
                 lanes,
@@ -10454,7 +10507,91 @@ fn decide_batched_flat_f32(
                     }
                     Ok(())
                 },
-            )?;
+            );
+            if let Err(err) = pass2_res {
+                if !grants_applied {
+                    return Err(err);
+                }
+                // `observed` was already debited during the overlap window, so
+                // reproduce the exact lowest-identity error directly from
+                // Pass 1's `flat_jobs` + `flat_inputs_f32` without re-reading
+                // `observed`.
+                let mut spatial_to_job = vec![u32::MAX; rows.len()];
+                for spec in &sub_specs {
+                    let mut job_idx = spec.due_offset;
+                    for offset in 0..spec.len {
+                        let spatial_idx = spec.start + offset;
+                        if decisions[spatial_idx].evaluated {
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "job_idx < rows.len() <= u32::MAX"
+                            )]
+                            {
+                                spatial_to_job[spatial_idx] = job_idx as u32;
+                            }
+                            job_idx += 1;
+                        }
+                    }
+                }
+                let scratch = &mut lanes[0].controller;
+                for (row_idx, organism) in rows.iter().enumerate() {
+                    let spatial_idx = row_to_spatial[row_idx] as usize;
+                    let dec = &mut decisions[spatial_idx];
+                    if !dec.evaluated {
+                        continue;
+                    }
+                    let job_idx = spatial_to_job[spatial_idx] as usize;
+                    let step_res = (|| -> Result<(), CoreError> {
+                        match flat_out_ref.row(job_idx) {
+                            Some(raw_slice) => {
+                                held_from_raw_slice_into(
+                                    rules,
+                                    organism,
+                                    to,
+                                    raw_slice,
+                                    &mut dec.held,
+                                )?;
+                            }
+                            None => {
+                                let job = flat_jobs_slice.get(job_idx).ok_or_else(|| {
+                                    CoreError::StateConflict {
+                                        operation: "batch controllers",
+                                        detail: format!("missing deferred job {job_idx}"),
+                                    }
+                                })?;
+                                let start_in = job_idx * input_width;
+                                let in_row = flat_in_slice
+                                    .get(start_in..start_in + input_width)
+                                    .ok_or_else(|| CoreError::StateConflict {
+                                        operation: "batch controllers",
+                                        detail: format!(
+                                            "missing flat inputs for deferred job {job_idx}"
+                                        ),
+                                    })?;
+                                dec.held = evaluate_reference_held_from_f32(
+                                    rules,
+                                    job.controller,
+                                    organism,
+                                    in_row,
+                                    to,
+                                    scratch,
+                                )?;
+                            }
+                        }
+                        decode_held_into(rules, organism, &dec.held, &mut dec.actions)
+                    })();
+                    if let Err(first_err) = step_res {
+                        return Ok(Batched::Fatal(first_err));
+                    }
+                }
+                return Ok(Batched::Fatal(err));
+            }
+        }
+        if let Some(failure) = recovered_failure {
+            return Ok(Batched::Recovered {
+                failure,
+                evaluated: flat_jobs.len(),
+            });
         }
         let deferred = flat_outputs.valid.iter().filter(|&&v| v == 0).count();
         let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
@@ -10510,79 +10647,87 @@ fn decide_batched_flat_f32(
     )?;
     set_len_reuse(flat_inputs_finite, total_due, 0_u8);
 
-    let flat_jobs = if tile_due_info.len() == 1 {
-        let mut jobs = Vec::new();
-        reserve_for(&mut jobs, total_due, "controller jobs")?;
-        pass1_flat_f32(
-            rules,
-            population,
-            view,
-            sampled,
-            crowding_counts,
-            [from, to],
-            0,
-            rows,
-            decisions.as_mut_slice(),
-            flat_inputs_f32.as_mut_slice(),
-            flat_inputs_finite.as_mut_slice(),
-            &mut jobs,
-        )?;
-        jobs
-    } else {
-        struct Pass1Tile<'a, 'p> {
-            start: usize,
-            run: &'a [Organism],
-            decisions: &'a mut [Decision],
-            in_f32: &'a mut [f32],
-            in_fin: &'a mut [u8],
-            jobs: Vec<FlatControllerJob<'p>>,
-        }
-        let mut tiles: Vec<Pass1Tile<'_, '_>> = Vec::with_capacity(tile_due_info.len());
-        let mut rem_f32 = flat_inputs_f32.as_mut_slice();
-        let mut rem_fin = flat_inputs_finite.as_mut_slice();
-        for (idx, ((run, dec_slice), &(_, due_count))) in rows
-            .chunks(tile_len)
-            .zip(decisions.chunks_mut(tile_len))
-            .zip(tile_due_info.iter())
-            .enumerate()
-        {
-            let (my_f32, next_f32) = rem_f32.split_at_mut(due_count * input_width);
-            rem_f32 = next_f32;
-            let (my_fin, next_fin) = rem_fin.split_at_mut(due_count);
-            rem_fin = next_fin;
+    let flat_jobs = {
+        let view = pyramid.view(&*observed)?;
+        if tile_due_info.len() == 1 {
             let mut jobs = Vec::new();
-            reserve_for(&mut jobs, due_count, "controller jobs")?;
-            tiles.push(Pass1Tile {
-                start: idx * tile_len,
-                run,
-                decisions: dec_slice,
-                in_f32: my_f32,
-                in_fin: my_fin,
-                jobs,
-            });
-        }
-        flife_core::pool::try_parallel_tasks(worker_budget, "decide", &mut tiles, |_, tile| {
+            reserve_for(&mut jobs, total_due, "controller jobs")?;
             pass1_flat_f32(
                 rules,
                 population,
-                view,
+                &view,
                 sampled,
                 crowding_counts,
                 [from, to],
-                tile.start,
-                tile.run,
-                tile.decisions,
-                tile.in_f32,
-                tile.in_fin,
-                &mut tile.jobs,
-            )
-        })?;
-        let mut merged = Vec::new();
-        reserve_for(&mut merged, total_due, "controller jobs")?;
-        for mut tile in tiles {
-            merged.append(&mut tile.jobs);
+                0,
+                rows,
+                decisions.as_mut_slice(),
+                flat_inputs_f32.as_mut_slice(),
+                flat_inputs_finite.as_mut_slice(),
+                &mut jobs,
+            )?;
+            jobs
+        } else {
+            struct Pass1Tile<'a, 'p> {
+                start: usize,
+                run: &'a [Organism],
+                decisions: &'a mut [Decision],
+                in_f32: &'a mut [f32],
+                in_fin: &'a mut [u8],
+                jobs: Vec<FlatControllerJob<'p>>,
+            }
+            let mut tiles: Vec<Pass1Tile<'_, '_>> = Vec::with_capacity(tile_due_info.len());
+            let mut rem_f32 = flat_inputs_f32.as_mut_slice();
+            let mut rem_fin = flat_inputs_finite.as_mut_slice();
+            for (idx, ((run, dec_slice), &(_, due_count))) in rows
+                .chunks(tile_len)
+                .zip(decisions.chunks_mut(tile_len))
+                .zip(tile_due_info.iter())
+                .enumerate()
+            {
+                let (my_f32, next_f32) = rem_f32.split_at_mut(due_count * input_width);
+                rem_f32 = next_f32;
+                let (my_fin, next_fin) = rem_fin.split_at_mut(due_count);
+                rem_fin = next_fin;
+                let mut jobs = Vec::new();
+                reserve_for(&mut jobs, due_count, "controller jobs")?;
+                tiles.push(Pass1Tile {
+                    start: idx * tile_len,
+                    run,
+                    decisions: dec_slice,
+                    in_f32: my_f32,
+                    in_fin: my_fin,
+                    jobs,
+                });
+            }
+            flife_core::pool::try_parallel_tasks(
+                worker_budget,
+                "decide",
+                &mut tiles,
+                |_, tile| {
+                    pass1_flat_f32(
+                        rules,
+                        population,
+                        &view,
+                        sampled,
+                        crowding_counts,
+                        [from, to],
+                        tile.start,
+                        tile.run,
+                        tile.decisions,
+                        tile.in_f32,
+                        tile.in_fin,
+                        &mut tile.jobs,
+                    )
+                },
+            )?;
+            let mut merged = Vec::new();
+            reserve_for(&mut merged, total_due, "controller jobs")?;
+            for mut tile in tiles {
+                merged.append(&mut tile.jobs);
+            }
+            merged
         }
-        merged
     };
 
     let mut device_nanoseconds = 0_u64;
@@ -10642,6 +10787,7 @@ fn decide_batched_flat_f32(
                             run_overlapped_phase56(
                                 rules,
                                 population,
+                                observed,
                                 rows,
                                 decisions_ref,
                                 spatial_rows,

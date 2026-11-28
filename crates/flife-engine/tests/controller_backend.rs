@@ -470,4 +470,57 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
             "spatial world fail_on={fail_on:?}: scratch grew"
         );
     }
+
+    // 3. Large spatial-tiled world (`8,192` rows >= SPATIAL_PASS1_MIN_ROWS,
+    // `256x128 = 32,768` cells >= SPATIAL_PASS1_MIN_CELLS, `24,576` capacity >=
+    // SETTLE_TILE_THRESHOLD) exercises the full overlapped pipeline:
+    // Phase 5 uptake + Phase 6 fused chemistry + pre-settled Stages 1-3 +
+    // overlapped Phase 9 `apply_grants_on` + parallel `reset_and_append_all_on`
+    // + mid-tick `Batched::Recovered` recovery after `observed` was debited.
+    let large_spatial_toml = PRESET
+        .replace("grid_cells_x = 128", "grid_cells_x = 256")
+        .replace("world_width = 128.0", "world_width = 256.0")
+        .replace("initial_count = 4096", "initial_count = 8192")
+        .replace("maximum_count = 16384", "maximum_count = 24576");
+    let large_cfg =
+        ValidatedConfig::from_toml(&large_spatial_toml).expect("large spatial config validates");
+    for fail_on in [None, Some(2_u64)] {
+        let w = NonZeroUsize::new(4).expect("nonzero");
+        let mut reference = found(&large_cfg);
+        let mut overlapped = found(&large_cfg);
+        reference.set_cpu_workers(w).expect("workers");
+        overlapped.set_cpu_workers(w).expect("workers");
+        overlapped.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
+            inner: FlatReferenceBatch {
+                defer_every: 17,
+                ..FlatReferenceBatch::default()
+            },
+            fail_on_call: fail_on,
+            calls: 0,
+        })));
+        let installed = overlapped.allocated();
+        let (difference, _, _) = race(&mut reference, &mut overlapped, 4);
+        assert_eq!(
+            difference, None,
+            "large overlapped spatial world fail_on={fail_on:?} diverged"
+        );
+        assert_eq!(
+            overlapped.allocated().scratch,
+            installed.scratch,
+            "large overlapped spatial world fail_on={fail_on:?}: scratch grew"
+        );
+        if fail_on.is_some() {
+            assert_eq!(overlapped.controller_report().reference_ticks, 1);
+            assert!(
+                overlapped
+                    .controller_report()
+                    .failure
+                    .as_deref()
+                    .is_some_and(|s| s.contains("injected mid-run overlap failure"))
+            );
+        } else {
+            assert_eq!(overlapped.controller_report().failure, None);
+            assert_eq!(overlapped.controller_report().reference_ticks, 0);
+        }
+    }
 }

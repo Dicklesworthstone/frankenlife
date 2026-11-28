@@ -1682,28 +1682,76 @@ impl DeviceOwner {
             committed: false,
         };
         let mut guard = memory.write().unwrap_or_else(PoisonError::into_inner);
-        for (dst_row, src_row) in rows.enumerate() {
-            let src_start = src_row.checked_mul(row_width).ok_or(CoreError::Overflow {
-                quantity: "metal gathered input offset",
-            })?;
-            let src_end = src_start
-                .checked_add(row_width)
-                .ok_or(CoreError::Overflow {
-                    quantity: "metal gathered input end",
+        // Batch rows in an L1D-resident stack buffer (`16 KiB` for `f32`/`u32`)
+        // to amortize `objc_msgSend` (`-[MTLBuffer contents]`) calls across ~39
+        // controller input rows per flush with zero heap allocation.
+        const STAGE_ELEMS: usize = 4_096;
+        if row_width > 0 && row_width <= STAGE_ELEMS {
+            let mut stage = [T::default(); STAGE_ELEMS];
+            let mut staged_elems = 0_usize;
+            let mut batch_dst_offset = 0_usize;
+            for (dst_row, src_row) in rows.enumerate() {
+                let src_start = src_row.checked_mul(row_width).ok_or(CoreError::Overflow {
+                    quantity: "metal gathered input offset",
                 })?;
-            let slice = src
-                .get(src_start..src_end)
-                .ok_or_else(|| CoreError::LayoutMismatch {
-                    buffer: "metal gathered input source",
-                    detail: format!(
-                        "row {src_row} (width {row_width}) out of bounds for {} elements",
-                        src.len()
-                    ),
+                let src_end = src_start
+                    .checked_add(row_width)
+                    .ok_or(CoreError::Overflow {
+                        quantity: "metal gathered input end",
+                    })?;
+                let slice =
+                    src.get(src_start..src_end)
+                        .ok_or_else(|| CoreError::LayoutMismatch {
+                            buffer: "metal gathered input source",
+                            detail: format!(
+                                "row {src_row} (width {row_width}) out of bounds for {} elements",
+                                src.len()
+                            ),
+                        })?;
+                let _ = dst_row.checked_mul(row_width).ok_or(CoreError::Overflow {
+                    quantity: "metal gathered buffer offset",
                 })?;
-            let dst_offset = dst_row.checked_mul(row_width).ok_or(CoreError::Overflow {
-                quantity: "metal gathered buffer offset",
-            })?;
-            T::write(&mut guard, dst_offset, slice).map_err(metal)?;
+                stage[staged_elems..staged_elems + row_width].copy_from_slice(slice);
+                staged_elems += row_width;
+                if staged_elems + row_width > STAGE_ELEMS {
+                    T::write(&mut guard, batch_dst_offset, &stage[..staged_elems])
+                        .map_err(metal)?;
+                    batch_dst_offset =
+                        batch_dst_offset
+                            .checked_add(staged_elems)
+                            .ok_or(CoreError::Overflow {
+                                quantity: "metal gathered buffer offset",
+                            })?;
+                    staged_elems = 0;
+                }
+            }
+            if staged_elems > 0 {
+                T::write(&mut guard, batch_dst_offset, &stage[..staged_elems]).map_err(metal)?;
+            }
+        } else {
+            for (dst_row, src_row) in rows.enumerate() {
+                let src_start = src_row.checked_mul(row_width).ok_or(CoreError::Overflow {
+                    quantity: "metal gathered input offset",
+                })?;
+                let src_end = src_start
+                    .checked_add(row_width)
+                    .ok_or(CoreError::Overflow {
+                        quantity: "metal gathered input end",
+                    })?;
+                let slice =
+                    src.get(src_start..src_end)
+                        .ok_or_else(|| CoreError::LayoutMismatch {
+                            buffer: "metal gathered input source",
+                            detail: format!(
+                                "row {src_row} (width {row_width}) out of bounds for {} elements",
+                                src.len()
+                            ),
+                        })?;
+                let dst_offset = dst_row.checked_mul(row_width).ok_or(CoreError::Overflow {
+                    quantity: "metal gathered buffer offset",
+                })?;
+                T::write(&mut guard, dst_offset, slice).map_err(metal)?;
+            }
         }
         scoped.committed = true;
         Ok(())
@@ -2104,5 +2152,48 @@ mod tests {
         assert_eq!(owner.state(dst).ok(), Some(ResourceState::Available));
         assert_eq!(owner.epoch(dst).ok().map(|e| e.get()), Some(2));
         assert_eq!(owner.usage().write_leases, 0);
+
+        // Multi-batch flush path (`row_width = 104`, `100` rows -> 2 full
+        // 39-row stack batches + 1 partial 22-row tail flush).
+        let width = 104_usize;
+        let total_src_rows = 120_usize;
+        let big_src: Vec<f32> = (0..total_src_rows * width).map(|v| v as f32).collect();
+        let order: Vec<usize> = (0..100_usize)
+            .map(|i| (i * 17 + 5) % total_src_rows)
+            .collect();
+        let big_dst = owner
+            .zeroed::<f32>(order.len() * width)
+            .expect("zeroed big");
+        owner
+            .write_gathered_rows(big_dst, &big_src, width, order.iter().copied())
+            .expect("multi-batch gather succeeds");
+        let mut big_back = vec![0.0_f32; order.len() * width];
+        owner
+            .read_back(big_dst, &mut big_back)
+            .expect("read back big");
+        for (dst_r, &src_r) in order.iter().enumerate() {
+            assert_eq!(
+                &big_back[dst_r * width..(dst_r + 1) * width],
+                &big_src[src_r * width..(src_r + 1) * width],
+                "mismatch at dst row {dst_r} (src {src_r})"
+            );
+        }
+
+        // Empty row iterator and wide-row (`> 4096`) fallback path.
+        owner
+            .write_gathered_rows(big_dst, &big_src, width, std::iter::empty())
+            .expect("empty gather succeeds");
+        let wide = 4_200_usize;
+        let wide_src: Vec<f32> = (0..2 * wide).map(|v| (v as f32) * 0.5).collect();
+        let wide_dst = owner.zeroed::<f32>(2 * wide).expect("zeroed wide");
+        owner
+            .write_gathered_rows(wide_dst, &wide_src, wide, [1_usize, 0].into_iter())
+            .expect("wide fallback succeeds");
+        let mut wide_back = vec![0.0_f32; 2 * wide];
+        owner
+            .read_back(wide_dst, &mut wide_back)
+            .expect("read back wide");
+        assert_eq!(&wide_back[..wide], &wide_src[wide..2 * wide]);
+        assert_eq!(&wide_back[wide..2 * wide], &wide_src[..wide]);
     }
 }

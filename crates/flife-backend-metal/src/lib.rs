@@ -4142,9 +4142,9 @@ impl MetalBackend {
             let shard_views_ref: &[(&[f32], &[u32])] = &shard_views;
             let tile_count = self
                 .staging_workers
-                .saturating_mul(4)
-                .clamp(1, 128)
-                .min(total_rows.div_ceil(1024))
+                .saturating_mul(2)
+                .clamp(1, 64)
+                .min(total_rows.div_ceil(4_096))
                 .max(1);
             let tile_len = total_rows.div_ceil(tile_count);
             struct GatherTile<'a> {

@@ -29,7 +29,8 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use crate::error::CoreError;
 
@@ -137,36 +138,19 @@ impl<'scope> WorkerScope<'scope, '_> {
         }
     }
 
-    /// Spawn `count` identical worker closures via O(log P) binary-tree fanout
-    /// so the calling thread performs at most two Rayon wakeups before joining
-    /// the work itself (avoiding O(P) sequential `pthread_cond_signal` stalls).
-    fn spawn_clones<F>(&self, count: usize, f: &'scope F)
+    /// Spawn `count` indexed worker closures (`start_id..start_id + count`) via
+    /// O(log P) binary-tree fanout so the calling thread performs at most two
+    /// Rayon wakeups before joining the work itself (avoiding O(P) sequential
+    /// `pthread_cond_signal` stalls).
+    fn spawn_worker_ids<F>(&self, start_id: usize, count: usize, f: &'scope F)
     where
-        F: Fn() + Sync,
+        F: Fn(usize) + Sync,
     {
         match self.inner {
-            Some(scope) => spawn_clones_rayon(scope, count, f),
+            Some(scope) => spawn_worker_ids_rayon(scope, start_id, count, f),
             None => {
-                for _ in 0..count {
-                    f();
-                }
-            }
-        }
-    }
-
-    /// Spawn one task per lane in `lanes` via O(log P) binary-tree fanout so
-    /// the calling thread performs at most two Rayon wakeups before running its
-    /// own lane.
-    fn spawn_lanes<L, F>(&self, lanes: &'scope mut [L], f: &'scope F)
-    where
-        L: Send,
-        F: Fn(&mut L) + Sync,
-    {
-        match self.inner {
-            Some(scope) => spawn_lanes_rayon(scope, lanes, f),
-            None => {
-                for lane in lanes {
-                    f(lane);
+                for id in start_id..start_id + count {
+                    f(id);
                 }
             }
         }
@@ -195,56 +179,28 @@ impl<'scope> WorkerScope<'scope, '_> {
     }
 }
 
-fn spawn_clones_rayon<'scope, F>(scope: &rayon::Scope<'scope>, count: usize, f: &'scope F)
-where
-    F: Fn() + Sync,
+fn spawn_worker_ids_rayon<'scope, F>(
+    scope: &rayon::Scope<'scope>,
+    start_id: usize,
+    count: usize,
+    f: &'scope F,
+) where
+    F: Fn(usize) + Sync,
 {
     match count {
         0 => {}
-        1 => scope.spawn(move |_| f()),
+        1 => scope.spawn(move |_| f(start_id)),
         _ => {
             let left = count / 2;
             let right = count - left;
+            let right_start = start_id + left;
             scope.spawn(move |s| {
-                spawn_clones_rayon(s, left - 1, f);
-                f();
+                spawn_worker_ids_rayon(s, start_id + 1, left - 1, f);
+                f(start_id);
             });
             scope.spawn(move |s| {
-                spawn_clones_rayon(s, right - 1, f);
-                f();
-            });
-        }
-    }
-}
-
-fn spawn_lanes_rayon<'scope, L, F>(
-    scope: &rayon::Scope<'scope>,
-    lanes: &'scope mut [L],
-    f: &'scope F,
-) where
-    L: Send,
-    F: Fn(&mut L) + Sync,
-{
-    match lanes.len() {
-        0 => {}
-        1 => {
-            if let Some(only) = lanes.first_mut() {
-                scope.spawn(move |_| f(only));
-            }
-        }
-        len => {
-            let (left, right) = lanes.split_at_mut(len / 2);
-            scope.spawn(move |s| {
-                if let Some((head, tail)) = left.split_first_mut() {
-                    spawn_lanes_rayon(s, tail, f);
-                    f(head);
-                }
-            });
-            scope.spawn(move |s| {
-                if let Some((head, tail)) = right.split_first_mut() {
-                    spawn_lanes_rayon(s, tail, f);
-                    f(head);
-                }
+                spawn_worker_ids_rayon(s, right_start + 1, right - 1, f);
+                f(right_start);
             });
         }
     }
@@ -439,6 +395,190 @@ where
     })
 }
 
+/// Zero-allocation deterministic lowest-index error accumulator across parallel
+/// workers: zero atomic or mutex traffic when every task succeeds, and exact
+/// ascending-index error priority identical to serial execution on failure.
+struct FirstError {
+    min_index: AtomicUsize,
+    slot: Mutex<Option<(usize, CoreError)>>,
+}
+
+impl FirstError {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            min_index: AtomicUsize::new(usize::MAX),
+            slot: Mutex::new(None),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record(&self, index: usize, error: CoreError) {
+        if self.min_index.load(Ordering::Acquire) <= index {
+            return;
+        }
+        let mut guard = lock_or_recover(&self.slot);
+        if guard.as_ref().is_none_or(|(current, _)| index < *current) {
+            *guard = Some((index, error));
+            self.min_index.store(index, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    fn into_result(self) -> Result<(), CoreError> {
+        match self
+            .slot
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+struct ShardRange<'a, T> {
+    front_index: usize,
+    back_index: usize,
+    iter: std::slice::IterMut<'a, T>,
+}
+
+enum Steal<'a, T> {
+    Item(usize, &'a mut T),
+    Empty,
+    Contended,
+}
+
+/// Per-worker cache-line-isolated (`128 B` for Apple Silicon L1D lines) task
+/// shard: the owning worker drains from the front uncontended while idle
+/// workers steal from the back via non-blocking [`Mutex::try_lock`].
+#[repr(align(128))]
+struct ShardQueue<'a, T> {
+    nonempty: AtomicBool,
+    state: Mutex<ShardRange<'a, T>>,
+}
+
+impl<'a, T> ShardQueue<'a, T> {
+    fn new(start_index: usize, slice: &'a mut [T]) -> Self {
+        let len = slice.len();
+        Self {
+            nonempty: AtomicBool::new(len > 0),
+            state: Mutex::new(ShardRange {
+                front_index: start_index,
+                back_index: start_index + len,
+                iter: slice.iter_mut(),
+            }),
+        }
+    }
+
+    #[inline]
+    fn pop_front(&self) -> Option<(usize, &'a mut T)> {
+        if !self.nonempty.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut guard = lock_or_recover(&self.state);
+        if let Some(item) = guard.iter.next() {
+            let index = guard.front_index;
+            guard.front_index += 1;
+            if guard.front_index == guard.back_index {
+                self.nonempty.store(false, Ordering::Release);
+            }
+            Some((index, item))
+        } else {
+            self.nonempty.store(false, Ordering::Release);
+            None
+        }
+    }
+
+    #[inline]
+    fn steal_back(&self) -> Steal<'a, T> {
+        if !self.nonempty.load(Ordering::Acquire) {
+            return Steal::Empty;
+        }
+        let mut guard = match self.state.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Steal::Contended,
+        };
+        if let Some(item) = guard.iter.next_back() {
+            guard.back_index -= 1;
+            let index = guard.back_index;
+            if guard.front_index == guard.back_index {
+                self.nonempty.store(false, Ordering::Release);
+            }
+            Steal::Item(index, item)
+        } else {
+            self.nonempty.store(false, Ordering::Release);
+            Steal::Empty
+        }
+    }
+}
+
+/// Partition `tasks` into `active` contiguous cache-line-isolated shards
+/// (`1 <= active <= tasks.len()`).
+fn build_shards<T>(tasks: &mut [T], active: usize) -> Vec<ShardQueue<'_, T>> {
+    let base = tasks.len() / active;
+    let rem = tasks.len() % active;
+    let mut shards = Vec::with_capacity(active);
+    let mut rest = tasks;
+    let mut start = 0_usize;
+    for worker in 0..active {
+        let count = base + usize::from(worker < rem);
+        let (mine, tail) = rest.split_at_mut(count);
+        rest = tail;
+        shards.push(ShardQueue::new(start, mine));
+        start += count;
+    }
+    shards
+}
+
+/// Drain `shards[worker_id]` from the front, then steal from other shards'
+/// backs via non-blocking `try_lock` until every shard is provably empty.
+#[inline]
+fn drain_sharded<T, F>(shards: &[ShardQueue<'_, T>], worker_id: usize, mut run: F)
+where
+    F: FnMut(usize, &mut T),
+{
+    let active = shards.len();
+    if let Some(own) = shards.get(worker_id) {
+        while let Some((index, task)) = own.pop_front() {
+            run(index, task);
+        }
+    }
+    if active <= 1 {
+        return;
+    }
+    let mut probe = (worker_id + 1) % active;
+    loop {
+        let mut saw_contended = false;
+        let mut stole_from = None;
+        for step in 0..active {
+            let victim = (probe + step) % active;
+            if victim == worker_id {
+                continue;
+            }
+            match shards[victim].steal_back() {
+                Steal::Item(index, task) => {
+                    run(index, task);
+                    stole_from = Some(victim);
+                    break;
+                }
+                Steal::Contended => saw_contended = true,
+                Steal::Empty => {}
+            }
+        }
+        if let Some(victim) = stole_from {
+            probe = victim;
+            continue;
+        }
+        if !saw_contended {
+            break;
+        }
+        std::hint::spin_loop();
+    }
+}
+
 /// Fallible counterpart to [`parallel_for_each_mut`], returning the first
 /// error in deterministic ascending index order (identical to serial execution).
 ///
@@ -470,31 +610,30 @@ where
     let Some((head, tail)) = items.split_first_mut() else {
         return Ok(());
     };
-    let mut tail_pairs: Vec<(&mut T, Result<(), CoreError>)> =
-        tail.iter_mut().map(|item| (item, Ok(()))).collect();
+    let first_error = FirstError::new();
+    let first_error_ref = &first_error;
     let f = &f;
-    let run_pair = |index: usize, (item, slot): &mut (&mut T, Result<(), CoreError>)| {
-        *slot = f(index, item);
+    let run_item = |index: usize, item: &mut T| {
+        if let Err(error) = f(index, item) {
+            first_error_ref.record(index, error);
+        }
     };
-    let head_result = scope_workers(workers, operation, |scope| {
-        scope.spawn_indexed(1, &mut tail_pairs, &run_pair);
-        f(0, head)
+    scope_workers(workers, operation, |scope| {
+        scope.spawn_indexed(1, tail, &run_item);
+        run_item(0, head);
     })?;
-    head_result?;
-    for (_, result) in tail_pairs {
-        result?;
-    }
-    Ok(())
+    first_error.into_result()
 }
 
-/// Execute `f(index, task)` across every element of `tasks` using dynamic
-/// work-stealing across up to `workers` total threads (calling thread plus
-/// `workers - 1` cached private pool threads).
+/// Execute `f(index, task)` across every element of `tasks` using sharded
+/// dynamic work-stealing across up to `workers` total threads (calling thread
+/// plus `workers - 1` cached private pool threads).
 ///
-/// Unlike static one-chunk-per-worker partitioning, dynamic work-stealing lets
-/// faster cores (e.g., Apple Silicon P-cores or lightly loaded cells) pull more
-/// tiles than slower cores (E-cores or hotspot tiles), eliminating barrier tail
-/// stalls while keeping every output index deterministic.
+/// Each active worker owns a 128-byte-aligned local shard that it drains from
+/// the front uncontended, then steals from remaining shards' backs via
+/// non-blocking `try_lock`. Faster cores (e.g., Apple Silicon P-cores or
+/// lightly loaded cells) absorb work from slower or slower-waking cores with
+/// zero central mutex contention while keeping every output index deterministic.
 ///
 /// # Errors
 /// [`CoreError::StateConflict`] if pool creation fails or any worker panics.
@@ -520,29 +659,21 @@ where
         .map_err(|_| worker_panicked(operation));
     }
     let active = workers.min(tasks.len());
-    let queue = Mutex::new(tasks.iter_mut().enumerate());
-    let queue_ref = &queue;
+    let shards = build_shards(tasks, active);
+    let shards_ref = shards.as_slice();
     let f = &f;
-    let drain = || {
-        loop {
-            let next = {
-                let mut guard = lock_or_recover(queue_ref);
-                guard.next()
-            };
-            let Some((index, task)) = next else {
-                break;
-            };
-            f(index, task);
-        }
+    let drain = |worker_id: usize| {
+        drain_sharded(shards_ref, worker_id, |index, task| f(index, task));
     };
     scope_workers(workers, operation, |scope| {
-        scope.spawn_clones(active - 1, &drain);
-        drain();
+        scope.spawn_worker_ids(1, active - 1, &drain);
+        drain(0);
     })
 }
 
 /// Fallible counterpart to [`parallel_tasks`], returning the lowest-index error
-/// deterministically (identical to serial execution).
+/// deterministically (identical to serial execution) with zero error-vector
+/// heap allocation on success.
 ///
 /// # Errors
 /// Returns the lowest-index error produced by `f`, or
@@ -570,39 +701,33 @@ where
         .map_err(|_| worker_panicked(operation))?;
     }
     let active = workers.min(tasks.len());
-    let mut results: Vec<Result<(), CoreError>> = (0..tasks.len()).map(|_| Ok(())).collect();
-    let queue = Mutex::new(tasks.iter_mut().zip(results.iter_mut()).enumerate());
-    let queue_ref = &queue;
+    let first_error = FirstError::new();
+    let first_error_ref = &first_error;
+    let shards = build_shards(tasks, active);
+    let shards_ref = shards.as_slice();
     let f = &f;
-    let drain = || {
-        loop {
-            let next = {
-                let mut guard = lock_or_recover(queue_ref);
-                guard.next()
-            };
-            let Some((index, (task, slot))) = next else {
-                break;
-            };
-            *slot = f(index, task);
-        }
+    let drain = |worker_id: usize| {
+        drain_sharded(shards_ref, worker_id, |index, task| {
+            if let Err(error) = f(index, task) {
+                first_error_ref.record(index, error);
+            }
+        });
     };
     scope_workers(workers, operation, |scope| {
-        scope.spawn_clones(active - 1, &drain);
-        drain();
+        scope.spawn_worker_ids(1, active - 1, &drain);
+        drain(0);
     })?;
-    for result in results {
-        result?;
-    }
-    Ok(())
+    first_error.into_result()
 }
 
 /// Fallible dynamic work-stealing over `tasks`, giving each active thread
 /// exclusive access to one reusable per-worker scratch lane from `lanes`.
 ///
 /// Each active thread (`min(workers, lanes.len(), tasks.len())`) keeps its own
-/// `&mut L` across all tiles it steals, so scratch buffers stay hot in L1/L2
-/// with zero extra allocation while P-cores and E-cores balance dynamically.
-/// Returns the lowest-index error deterministically.
+/// `&mut L` across all tiles it drains or steals, so scratch buffers stay hot
+/// in L1/L2 with zero extra error-vector allocation while P-cores and E-cores
+/// balance dynamically without central mutex contention. Returns the
+/// lowest-index error deterministically.
 ///
 /// # Errors
 /// Returns the lowest-index error produced by `f`, or
@@ -640,30 +765,23 @@ where
         }))
         .map_err(|_| worker_panicked(operation))?;
     }
-    let mut results: Vec<Result<(), CoreError>> = (0..tasks.len()).map(|_| Ok(())).collect();
-    let queue = Mutex::new(tasks.iter_mut().zip(results.iter_mut()).enumerate());
-    let queue_ref = &queue;
+    let first_error = FirstError::new();
+    let first_error_ref = &first_error;
+    let shards = build_shards(tasks, active);
+    let shards_ref = shards.as_slice();
     let f = &f;
-    let drain_with = |lane: &mut L| {
-        loop {
-            let next = {
-                let mut guard = lock_or_recover(queue_ref);
-                guard.next()
-            };
-            let Some((index, (task, slot))) = next else {
-                break;
-            };
-            *slot = f(index, task, lane);
-        }
+    let drain_with = |worker_id: usize, lane: &mut L| {
+        drain_sharded(shards_ref, worker_id, |index, task| {
+            if let Err(error) = f(index, task, lane) {
+                first_error_ref.record(index, error);
+            }
+        });
     };
     scope_workers(workers, operation, |scope| {
-        scope.spawn_lanes(&mut rest_lanes[..active - 1], &drain_with);
-        drain_with(first_lane);
+        scope.spawn_indexed(1, &mut rest_lanes[..active - 1], &drain_with);
+        drain_with(0, first_lane);
     })?;
-    for result in results {
-        result?;
-    }
-    Ok(())
+    first_error.into_result()
 }
 
 /// Target work-stealing tiles per worker for chunked parallel loops.
@@ -1295,7 +1413,8 @@ mod tests {
                 assert_eq!(val, idx * 3 + 1);
             }
 
-            // Deterministic lowest-index error reporting across binary-tree fanout.
+            // Deterministic lowest-index error reporting across binary-tree fanout
+            // and sharded work stealing (multiple errors in descending worker shards).
             let mut err_items: Vec<usize> = (0..40).collect();
             let err = try_parallel_for_each_mut(workers, "fanout err", &mut err_items, |idx, _| {
                 if idx == 13 || idx == 29 {
@@ -1312,6 +1431,95 @@ mod tests {
                 err.to_string().contains("err-13"),
                 "w={workers} expected err-13, got {err}"
             );
+
+            let mut steal_err_tasks: Vec<usize> = vec![0; 129];
+            let err =
+                try_parallel_tasks(workers, "steal err", &mut steal_err_tasks, |idx, slot| {
+                    *slot = idx + 7;
+                    if matches!(idx, 7 | 41 | 88 | 127) {
+                        Err(CoreError::StateConflict {
+                            operation: "steal err",
+                            detail: format!("steal-{idx}"),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                })
+                .expect_err("expected lowest-index steal error");
+            assert!(
+                err.to_string().contains("steal-7"),
+                "w={workers} expected steal-7, got {err}"
+            );
+
+            let mut lane_err_lanes = vec![0_usize; workers];
+            let mut lane_err_tasks: Vec<usize> = vec![0; 97];
+            let err = try_parallel_tasks_with_lanes(
+                workers,
+                "lane steal err",
+                &mut lane_err_lanes,
+                &mut lane_err_tasks,
+                |idx, slot, lane| {
+                    *slot = idx + 1;
+                    *lane += 1;
+                    if matches!(idx, 19 | 53 | 91) {
+                        Err(CoreError::StateConflict {
+                            operation: "lane steal err",
+                            detail: format!("lane-{idx}"),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .expect_err("expected lowest-index lane error");
+            assert!(
+                err.to_string().contains("lane-19"),
+                "w={workers} expected lane-19, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn sharded_work_stealing_rebalances_imbalanced_shards_and_recovers_after_panic() {
+        // Put heavy work on the first shard (indices 0..16) and tiny work on
+        // the rest; fast workers must steal the tail of shard 0 without losing
+        // or double-running any index.
+        let mut seen = vec![0_u32; 64];
+        parallel_tasks(8, "imbalanced steal", &mut seen, |idx, slot| {
+            if idx < 16 {
+                std::thread::yield_now();
+            }
+            *slot += 1;
+        })
+        .expect("imbalanced steal succeeds");
+        assert!(seen.iter().all(|&count| count == 1));
+
+        // Panic inside a sharded task must map to StateConflict and leave the
+        // cached pool healthy for subsequent sharded calls.
+        let mut panic_tasks = vec![0_u32; 32];
+        let err = parallel_tasks(4, "sharded panic", &mut panic_tasks, |idx, slot| {
+            if idx == 17 {
+                panic!("synthetic sharded panic");
+            }
+            *slot = 1;
+        })
+        .expect_err("panic maps to StateConflict");
+        assert!(matches!(
+            err,
+            CoreError::StateConflict {
+                operation: "sharded panic",
+                ..
+            }
+        ));
+
+        let mut after = vec![0_u32; 48];
+        try_parallel_tasks(4, "post-sharded panic", &mut after, |idx, slot| {
+            *slot = (idx as u32) * 2 + 1;
+            Ok(())
+        })
+        .expect("pool healthy after sharded panic");
+        for (idx, &val) in after.iter().enumerate() {
+            assert_eq!(val, (idx as u32) * 2 + 1);
         }
     }
 }

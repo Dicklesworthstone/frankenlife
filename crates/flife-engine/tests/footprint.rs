@@ -750,3 +750,145 @@ fn screenshot_grid_1024_spatial_fused_chemistry_matches_serial_and_holds_footpri
         );
     }
 }
+
+/// Flat-F32 controller backend advertising `prefers_cpu_overlap() == true` to
+/// exercise `overlap_off_cpu` + `pre_settle_stage123` + `finish_pre_settled_stage45`,
+/// with optional scripted failure on a chosen tick to prove clean fallback to
+/// canonical reference settlement.
+#[derive(Debug)]
+struct OverlappingFlatF32Backend {
+    fail_on_call: Option<usize>,
+    calls: usize,
+}
+
+impl ControllerBackend for OverlappingFlatF32Backend {
+    fn describe(&self) -> String {
+        "overlapping-flat-f32-test".to_owned()
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        0
+    }
+
+    fn forget(&mut self) {}
+
+    fn evaluate(
+        &mut self,
+        jobs: &[ControllerJob<'_>],
+        outputs: &mut Vec<Option<RawOutputs>>,
+    ) -> Result<(), CoreError> {
+        outputs.clear();
+        outputs.resize(jobs.len(), None);
+        Ok(())
+    }
+
+    fn supports_flat_f32(&self) -> bool {
+        true
+    }
+
+    fn prefers_cpu_overlap(&self) -> bool {
+        true
+    }
+
+    fn evaluate_flat_f32(
+        &mut self,
+        jobs: &[FlatControllerJob<'_>],
+        input_width: usize,
+        inputs_f32: &[f32],
+        inputs_finite: &[u8],
+        outputs: &mut FlatOutputs,
+    ) -> Result<(), CoreError> {
+        self.calls += 1;
+        if self.fail_on_call == Some(self.calls) {
+            return Err(CoreError::StateConflict {
+                operation: "overlapping test backend",
+                detail: format!("scripted failure on call {}", self.calls),
+            });
+        }
+        ExactFlatF32Backend.evaluate_flat_f32(jobs, input_width, inputs_f32, inputs_finite, outputs)
+    }
+}
+
+/// Large spatial `grid-cic-v1` world (`>= 24,576` organisms, `256 × 256` grid)
+/// exercising `overlap_off_cpu` + `pre_settle_stage123` + `finish_pre_settled_stage45`
+/// must hold exact `World::allocated().scratch` (zero-byte growth) and match
+/// 1-worker serial execution bit-for-bit, including when the controller backend
+/// fails mid-overlap and falls back to the reference.
+#[test]
+fn overlapped_stage123_presettled_and_fallback_match_serial_bit_for_bit() {
+    let toml = PRESET
+        .replace("grid_width = 128", "grid_width = 256")
+        .replace("grid_height = 128", "grid_height = 256")
+        .replace("width = 128.0", "width = 256.0")
+        .replace("height = 128.0", "height = 256.0")
+        .replace("initial_count = 4096", "initial_count = 24576")
+        .replace("maximum_count = 16384", "maximum_count = 24576")
+        .replace("hidden_widths = [64, 32]", "hidden_widths = [8]");
+    let cfg = ValidatedConfig::from_toml(&toml).expect("valid overlap config");
+
+    let mut serial = found(&cfg);
+    let mut overlapped = found(&cfg);
+    overlapped
+        .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+        .expect("4 workers");
+    overlapped.set_controller_backend(Some(Box::new(OverlappingFlatF32Backend {
+        fail_on_call: None,
+        calls: 0,
+    })));
+
+    let mut fallback = found(&cfg);
+    fallback
+        .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+        .expect("4 workers");
+    fallback.set_controller_backend(Some(Box::new(OverlappingFlatF32Backend {
+        fail_on_call: Some(2),
+        calls: 0,
+    })));
+
+    let ov_founded = overlapped.allocated();
+    assert_eq!(ov_founded.scratch, overlapped.footprint().scratch);
+    let fb_founded = fallback.allocated();
+    assert_eq!(fb_founded.scratch, fallback.footprint().scratch);
+
+    for tick in 1..=3 {
+        assert!(matches!(
+            serial.step().expect("serial"),
+            Stepped::Published(_)
+        ));
+        assert!(matches!(
+            overlapped.step().expect("overlapped"),
+            Stepped::Published(_)
+        ));
+        assert!(matches!(
+            fallback.step().expect("fallback"),
+            Stepped::Published(_)
+        ));
+        assert_eq!(
+            overlapped.allocated().scratch,
+            ov_founded.scratch,
+            "overlapped Stage 1-3 grew scratch at tick {tick}"
+        );
+        assert_eq!(
+            overlapped.digest(),
+            serial.digest(),
+            "overlapped Stage 1-3 diverged from serial at tick {tick}"
+        );
+        assert_eq!(
+            fallback.digest(),
+            serial.digest(),
+            "post-overlap fallback diverged from serial at tick {tick}"
+        );
+    }
+    assert!(
+        overlapped.controller_report().batched > 0
+            && overlapped.controller_report().failure.is_none(),
+        "overlapped path must have completed batched ticks cleanly: {:?}",
+        overlapped.controller_report()
+    );
+    assert!(
+        fallback.controller_report().failure.is_some()
+            && fallback.controller_report().reference_ticks >= 1,
+        "fallback path must have recorded scripted backend failure and recovered cleanly: {:?}",
+        fallback.controller_report()
+    );
+}

@@ -3207,13 +3207,16 @@ impl World {
                 packet_compositions,
                 spatial_uptake,
                 working,
+                settle_tiles,
                 crowding_counts,
                 from,
+                watch_organism: watch.organism,
                 run_fused_chem: settle_state.backend.is_none(),
                 uptake_result: None,
                 fused_chem_done: false,
                 working_result: None,
                 working_spatial: false,
+                pre_settled_tiles: 0,
             });
         let evaluated = decide_with(
             rules,
@@ -3236,14 +3239,20 @@ impl World {
             precomputed_fused_chem,
             precomputed_working,
             precomputed_working_spatial,
+            pre_settled_tiles,
         ) = match overlap {
             Some(ov) => (
                 ov.uptake_result,
                 ov.fused_chem_done && !row_to_spatial.is_empty(),
                 ov.working_result,
                 ov.working_spatial,
+                if !row_to_spatial.is_empty() && ov.working_spatial {
+                    ov.pre_settled_tiles
+                } else {
+                    0
+                },
             ),
-            None => (None, false, None, false),
+            None => (None, false, None, false, 0),
         };
         let (sensed, sensed_state, sensed_trail, sensed_crowding, sensed_notch_delta) =
             match watch.organism {
@@ -3288,10 +3297,11 @@ impl World {
             });
         }
         let decision_count = decisions.len();
-        if precomputed_working_spatial == spatial_decisions
+        let pre_settled_tiles = if precomputed_working_spatial == spatial_decisions
             && let Some(result) = precomputed_working
         {
             result?;
+            pre_settled_tiles
         } else {
             gather_working_rows(
                 rules,
@@ -3303,7 +3313,8 @@ impl World {
                 working,
                 lanes.len(),
             )?;
-        }
+            0
+        };
 
         // Phase 5: requests from the observation field, resolved per cell,
         // on the uptake backend if the world has one (or already completed
@@ -3357,6 +3368,7 @@ impl World {
                 uptake: spatial_uptake,
             },
             precomputed_fused_chem,
+            pre_settled_tiles,
             from,
             watch.organism,
             decisions,
@@ -5698,9 +5710,10 @@ fn demands_on_lanes(
 }
 
 /// CPU Phase 5 (uptake + demand grouping), optional Phase 6 fused spatial
-/// chemistry prepass, and Phase 7 `Working` row gathering that can overlap
-/// behind an off-CPU controller backend (e.g. Metal GPU) because none of them
-/// depend on Phase 4 controller outputs.
+/// chemistry prepass, Phase 7 `Working` row gathering, and (when eligible)
+/// Stages 1–3 (chemistry, maintenance, motion, and ledger logging) that can
+/// overlap behind an off-CPU controller backend (e.g. Metal GPU) because none
+/// of them depend on Phase 4 controller outputs.
 struct OverlapPhase56<'a> {
     observed: &'a FieldState,
     demands: &'a mut Vec<Demand>,
@@ -5710,13 +5723,19 @@ struct OverlapPhase56<'a> {
     packet_compositions: &'a mut Vec<u32>,
     spatial_uptake: &'a mut Vec<(UptakeSettlement, EnergyBudget)>,
     working: &'a mut Vec<Working>,
+    settle_tiles: &'a mut Vec<SettleTileBuf>,
     crowding_counts: &'a [u32],
     from: Tick,
+    watch_organism: Option<OrganismId>,
     run_fused_chem: bool,
     uptake_result: Option<Result<UptakeSummary, CoreError>>,
     fused_chem_done: bool,
     working_result: Option<Result<(), CoreError>>,
     working_spatial: bool,
+    /// Number of `settle_tiles` whose Stages 1–3 (`working` budget/vitality/
+    /// velocity/position and `tile.flows`) completed during the overlap window
+    /// (`0` if not pre-settled or if any fallback occurred).
+    pre_settled_tiles: usize,
 }
 
 #[expect(
@@ -5899,12 +5918,13 @@ fn gather_working_rows(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "runs Phase 5 uptake, optional Phase 6 fused chemistry prepass, and Phase 7 working row gather on CPU while off-CPU controllers execute"
+    reason = "runs Phase 5 uptake, Phase 6 fused chemistry, Working gather, and eligible Stages 1-3 on CPU while off-CPU controllers execute"
 )]
 fn run_overlapped_phase56(
     rules: &Rules,
     population: &Population,
     rows: &[Organism],
+    decisions: &[Decision],
     spatial_rows: &[u32],
     row_to_spatial: &[u32],
     spatial_tile_offsets: &[usize; SPATIAL_TILES + 1],
@@ -5969,6 +5989,39 @@ fn run_overlapped_phase56(
         ov.working,
         cpu_workers,
     ));
+    if ov.fused_chem_done
+        && ov.working_spatial
+        && matches!(ov.working_result, Some(Ok(())))
+        && ov.watch_organism.is_none()
+        && rules.v2.motor().is_none()
+        && rules.v2.waste().is_none()
+        && rules.v2.polarity().is_none()
+        && !ov.settle_tiles.is_empty()
+        && decisions.len() == rows.len()
+        && ov.spatial_uptake.len() == rows.len()
+        && row_to_spatial.len() == rows.len()
+    {
+        match pre_settle_stage123(
+            rules,
+            population,
+            (row_to_spatial, ov.spatial_uptake.as_slice()),
+            decisions,
+            ov.working.as_mut_slice(),
+            ov.settle_tiles,
+            cpu_workers,
+        ) {
+            Ok(active_tiles) => {
+                ov.pre_settled_tiles = active_tiles;
+            }
+            Err(_) => {
+                // Force `World::prepare` to re-initialize `working` cleanly so
+                // canonical `settle_all` reproduces the exact lowest-identity
+                // error without observing partial overlap mutations.
+                ov.pre_settled_tiles = 0;
+                ov.working_result = None;
+            }
+        }
+    }
 }
 
 /// The watched organism's observation in the step from `from` to `to`,
@@ -7630,6 +7683,277 @@ fn spatial_chemistry_prepass(
     }
 }
 
+/// Compute the canonical tile chunk length and active tile count for
+/// `working_len` organisms across `tile_cap` pre-reserved `settle_tiles`.
+#[inline]
+fn settle_tile_layout(tile_cap: usize, working_len: usize) -> (usize, usize) {
+    let tile_count = tile_cap
+        .min(working_len.div_ceil(MINIMUM_ROWS_PER_LANE).max(1))
+        .max(1);
+    let sub_len = working_len.div_ceil(tile_count).max(1);
+    let active_tiles = working_len.div_ceil(sub_len);
+    (sub_len, active_tiles)
+}
+
+/// Pre-settle Phases 6–7 Stages 1–3 (chemistry recording, maintenance, motion,
+/// displacement, and `LedgerLog` flows) directly into `working` and
+/// `settle_tiles` during the off-CPU controller overlap window.
+///
+/// Eligible only when neither chemistry (`affinity_rotation`, `waste`) nor
+/// motion (`v2.motor`) depends on Phase 4 controller outputs, `watched` is
+/// `None`, and `settle_tiles` are already fitted (zero heap allocation). Every
+/// tile settles its contiguous identity-ordered run with the exact same
+/// arithmetic, rounding, vitality transitions, and `LedgerLog` order as
+/// [`settle_stages`].
+fn pre_settle_stage123(
+    rules: &Rules,
+    population: &Population,
+    spatial_precomputed: (&[u32], &[PrecomputedUptake]),
+    decisions: &[Decision],
+    working: &mut [Working],
+    settle_tiles: &mut [SettleTileBuf],
+    workers: usize,
+) -> Result<usize, CoreError> {
+    let (row_to_spatial, spatial_uptake) = spatial_precomputed;
+    let ordered_slots = population.ordered_slots();
+    if workers <= 1
+        || working.is_empty()
+        || settle_tiles.is_empty()
+        || ordered_slots.len() != working.len()
+        || row_to_spatial.len() != working.len()
+        || spatial_uptake.len() != working.len()
+        || !matches!(rules.exchange, ExchangeKernel::GridCicV1)
+    {
+        return Err(CoreError::StateConflict {
+            operation: "pre-settle stages 1-3",
+            detail: "pre-settle preconditions not met".to_owned(),
+        });
+    }
+    let has_trail = rules.v2.dual_carrier().is_some();
+    let has_byproducts = rules.v2.waste().is_some();
+    let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), working.len());
+    if active_tiles == 0 || active_tiles > settle_tiles.len() {
+        return Err(CoreError::StateConflict {
+            operation: "pre-settle stages 1-3",
+            detail: "pre-settle tile count exceeds pre-reserved tiles".to_owned(),
+        });
+    }
+    for tile in &mut settle_tiles[..active_tiles] {
+        if tile.rows < sub_len
+            || tile.trail_emissions.is_some() != has_trail
+            || tile.byproducts.is_some() != has_byproducts
+        {
+            return Err(CoreError::StateConflict {
+                operation: "pre-settle stages 1-3",
+                detail: "settle tile buffer requires resize".to_owned(),
+            });
+        }
+        tile.clear();
+    }
+    let trusted_motion = rules.limits.motion_response_norm() <= rules.motion.response_norm_limit();
+    let mut tasks: Vec<(usize, &mut [Working], &mut SettleTileBuf)> = working
+        .chunks_mut(sub_len)
+        .zip(settle_tiles[..active_tiles].iter_mut())
+        .enumerate()
+        .map(|(idx, (sub_run, buf))| (idx * sub_len, sub_run, buf))
+        .collect();
+    flife_core::pool::try_parallel_tasks(
+        workers,
+        "pre-settle stages 1-3",
+        &mut tasks,
+        |_, (start, sub_run, buf)| {
+            for (offset, organism) in sub_run.iter_mut().enumerate() {
+                let row_idx = *start + offset;
+                let phys_slot = ordered_slots[row_idx] as usize;
+                if population.id_at_slot(phys_slot) != Some(organism.committed.id) {
+                    return Err(CoreError::StateConflict {
+                        operation: "read genome",
+                        detail: format!("{} slot mismatch", organism.committed.id),
+                    });
+                }
+                let (genome, _) = population.genome_and_arena_at_slot(phys_slot);
+                let genome = genome.ok_or_else(|| CoreError::StateConflict {
+                    operation: "read genome",
+                    detail: format!("{} has no genome", organism.committed.id),
+                })?;
+                let traits = genome.traits();
+                let parameters = parameter_count(&rules.catalog, genome)?;
+                let decision = organism.decision(decisions);
+                let (uptake, mut budget) = spatial_uptake[row_to_spatial[row_idx] as usize];
+                let mut vitality = organism.vitality;
+
+                uptake.record(&mut buf.flows)?;
+                if !vitality.check(BudgetStage::Chemistry, &budget)? {
+                    organism.budget = budget;
+                    organism.vitality = vitality;
+                    continue;
+                }
+
+                let maintenance = rules
+                    .costs
+                    .bill_with_basal_multiplier(
+                        rules.step,
+                        traits.sensing_scale(),
+                        parameters,
+                        decision.evaluated,
+                        organism.basal_multiplier,
+                    )?
+                    .settle(&mut budget)?;
+                maintenance.record(&mut buf.flows)?;
+                if !vitality.check(BudgetStage::Maintenance, &budget)? {
+                    organism.budget = budget;
+                    organism.vitality = vitality;
+                    continue;
+                }
+
+                let ratio = rules.response_gain(uptake.absorbed)?;
+                let acceleration = if trusted_motion {
+                    rules.motion.acceleration_slice(
+                        ratio,
+                        traits.motion_response(),
+                        &decision.gradients,
+                    )?
+                } else {
+                    let response = MotionResponse::new(*traits.motion_response(), &rules.motion)?;
+                    rules
+                        .motion
+                        .acceleration(ratio, &response, &decision.gradients)?
+                };
+                let proposed = rules.motion.propose(organism.velocity, acceleration)?;
+                let moved = rules.motion.settle(proposed, &mut budget)?;
+                buf.flows.record(Flow::MotionCost, moved.cost.paid)?;
+                let velocity = moved.velocity;
+                let position = rules
+                    .motion
+                    .displace(&rules.grid, organism.position, velocity)?;
+                let _ = vitality.check(BudgetStage::Motion, &budget)?;
+                organism.budget = budget;
+                organism.vitality = vitality;
+                organism.velocity = velocity;
+                organism.position = position;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(active_tiles)
+}
+
+/// Complete Phases 6–7 Stages 4–5 (emission and reproduction proposal) on
+/// `working` and `settle_tiles[..pre_settled_tiles]` whose Stages 1–3 already
+/// finished inside [`pre_settle_stage123`] during the off-CPU GPU overlap.
+fn finish_pre_settled_stage45(
+    rules: &Rules,
+    from: Tick,
+    decisions: &[Decision],
+    working: &mut [Working],
+    lanes: &mut [DecisionLane],
+    settle_tiles: &mut [SettleTileBuf],
+    pre_settled_tiles: usize,
+) -> Result<usize, CoreError> {
+    for lane in lanes.iter_mut() {
+        lane.flows.clear();
+        lane.emissions.clear();
+        if let Some(trail) = lane.trail_emissions.as_mut() {
+            trail.clear();
+        }
+        if let Some(byproducts) = lane.byproducts.as_mut() {
+            byproducts.clear();
+        }
+        lane.transactions = None;
+    }
+    let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), working.len());
+    if active_tiles != pre_settled_tiles || active_tiles > settle_tiles.len() {
+        return Err(CoreError::StateConflict {
+            operation: "settle stages 4-5",
+            detail: format!(
+                "pre-settled tile count {pre_settled_tiles} disagrees with layout {active_tiles}"
+            ),
+        });
+    }
+    for tile in &mut settle_tiles[..active_tiles] {
+        tile.emissions.clear();
+        if let Some(trail) = tile.trail_emissions.as_mut() {
+            trail.clear();
+        }
+        if let Some(byproducts) = tile.byproducts.as_mut() {
+            byproducts.clear();
+        }
+        tile.transactions = None;
+    }
+    let worker_budget = lanes.len();
+    let mut tasks: Vec<(&mut [Working], &mut SettleTileBuf)> = working
+        .chunks_mut(sub_len)
+        .zip(settle_tiles[..active_tiles].iter_mut())
+        .collect();
+    flife_core::pool::try_parallel_tasks_with_lanes(
+        worker_budget,
+        "settle stages 4-5",
+        lanes,
+        &mut tasks,
+        |_, (sub_run, buf), lane| {
+            let exchange = &mut lane.exchange;
+            for organism in sub_run.iter_mut() {
+                if !organism.vitality.is_alive() {
+                    continue;
+                }
+                let decision = organism.decision(decisions);
+                let mut footprint = CachedFootprint::new();
+                let position = organism.position;
+                let velocity = organism.velocity;
+                let mut budget = organism.budget;
+                let (emission, next_readiness, next_cooldown_deadline) = reference_emission(
+                    rules,
+                    organism,
+                    decision,
+                    position,
+                    velocity,
+                    from,
+                    &mut budget,
+                    &mut buf.emissions,
+                    buf.trail_emissions.as_mut(),
+                    exchange,
+                    &mut footprint,
+                )?;
+                organism.budget = budget;
+                organism.emission_paid = emission.cost.paid;
+                organism.emitted = emission.emitted();
+                organism.secretory_readiness = next_readiness;
+                organism.emission_cooldown_deadline = next_cooldown_deadline;
+                if !organism
+                    .vitality
+                    .check(BudgetStage::Emission, &organism.budget)?
+                {
+                    continue;
+                }
+                let parent = ParentState {
+                    id: organism.committed.id,
+                    lineage: organism.committed.lineage,
+                    generation: organism.committed.generation,
+                    position,
+                    cooldown_deadline: organism.cooldown_deadline,
+                };
+                let attempt_probability =
+                    rules.effective_attempt_probability(organism, decision)?;
+                let proposal = rules.reproduction.propose_with_probability(
+                    &rules.rng,
+                    &parent,
+                    from,
+                    attempt_probability,
+                    decision.actions.child_fraction,
+                    &organism.budget,
+                )?;
+                if let ReproductionProposal::Intent(intent) = proposal {
+                    organism.intent = Some(finalize_birth_intent(
+                        rules, organism, decision, None, velocity, intent,
+                    )?);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(active_tiles)
+}
+
 /// Phases 6 and 7 for every working organism, on the lanes (or pre-reserved
 /// `settle_tiles` for large multi-worker `grid-cic-v1` worlds): each unit
 /// settles a contiguous identity-ordered run and keeps, in identity order, its
@@ -7677,12 +8001,7 @@ fn settle_all(
     {
         let has_trail = rules.v2.dual_carrier().is_some();
         let has_byproducts = rules.v2.waste().is_some();
-        let tile_count = settle_tiles
-            .len()
-            .min(working.len().div_ceil(MINIMUM_ROWS_PER_LANE).max(1))
-            .max(1);
-        let sub_len = working.len().div_ceil(tile_count).max(1);
-        let active_tiles = working.len().div_ceil(sub_len);
+        let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), working.len());
         if settle_tiles.len() < active_tiles {
             settle_tiles
                 .try_reserve_exact(active_tiles - settle_tiles.len())
@@ -9804,6 +10123,7 @@ fn decide_batched_flat_f32(
                     flat_outputs,
                 ) {
                     Ok(staged) => {
+                        let decisions_ref: &[Decision] = decisions.as_slice();
                         let (eval_res, ()) = flife_core::pool::overlap_off_cpu(
                             worker_budget,
                             "overlap controllers and phase 5-6",
@@ -9842,6 +10162,7 @@ fn decide_batched_flat_f32(
                                     rules,
                                     population,
                                     rows,
+                                    decisions_ref,
                                     spatial_rows,
                                     row_to_spatial,
                                     spatial_tile_offsets,
@@ -10122,6 +10443,7 @@ fn decide_batched_flat_f32(
                 flat_outputs,
             ) {
                 Ok(staged) => {
+                    let decisions_ref: &[Decision] = decisions.as_slice();
                     let (eval_res, ()) = flife_core::pool::overlap_off_cpu(
                         worker_budget,
                         "overlap controllers and phase 5",
@@ -10160,6 +10482,7 @@ fn decide_batched_flat_f32(
                                 rules,
                                 population,
                                 rows,
+                                decisions_ref,
                                 spatial_rows,
                                 row_to_spatial,
                                 spatial_tile_offsets,
@@ -11139,84 +11462,19 @@ impl Stages for Reference<'_> {
         exchange_scratch: &mut ExchangeScratch,
         footprint: &mut CachedFootprint,
     ) -> Result<(EmissionSettlement, f32, Tick), CoreError> {
-        let recovery_alpha = rules.v2.emission_recovery_alpha();
-        if let (Some(dc), Some(trail_deposits)) = (rules.v2.dual_carrier(), trail_emissions) {
-            let trail_share = dc.trail_emission_share();
-            if !rules.v2.emission().any_enabled() {
-                let settlement = rules.emission.emit_dual_with_floor_reusing_footprint(
-                    &rules.grid,
-                    rules.exchange,
-                    organism.committed.id,
-                    position,
-                    self.decision.actions.emission.as_ref(),
-                    0.0,
-                    trail_share,
-                    budget,
-                    emissions,
-                    trail_deposits,
-                    exchange_scratch,
-                    footprint,
-                )?;
-                return Ok((
-                    settlement,
-                    organism.secretory_readiness,
-                    organism.emission_cooldown_deadline,
-                ));
-            }
-            let ctx = rules.emission_context(organism, self.decision, position, velocity, from)?;
-            let (settlement, plan) = rules.emission.emit_v2_dual_reusing_footprint(
-                &rules.grid,
-                rules.exchange,
-                rules.step,
-                rules.v2.emission(),
-                recovery_alpha,
-                organism.committed.id,
-                self.decision.actions.emission.as_ref(),
-                &ctx,
-                trail_share,
-                budget,
-                emissions,
-                trail_deposits,
-                exchange_scratch,
-                footprint,
-            )?;
-            return Ok((settlement, plan.next_readiness, plan.next_cooldown_deadline));
-        }
-        if !rules.v2.emission().any_enabled() {
-            let settlement = rules.emission.emit_with_floor_reusing_footprint(
-                &rules.grid,
-                rules.exchange,
-                organism.committed.id,
-                position,
-                self.decision.actions.emission.as_ref(),
-                0.0,
-                budget,
-                emissions,
-                exchange_scratch,
-                footprint,
-            )?;
-            return Ok((
-                settlement,
-                organism.secretory_readiness,
-                organism.emission_cooldown_deadline,
-            ));
-        }
-        let ctx = rules.emission_context(organism, self.decision, position, velocity, from)?;
-        let (settlement, plan) = rules.emission.emit_v2_reusing_footprint(
-            &rules.grid,
-            rules.exchange,
-            rules.step,
-            rules.v2.emission(),
-            recovery_alpha,
-            organism.committed.id,
-            self.decision.actions.emission.as_ref(),
-            &ctx,
+        reference_emission(
+            rules,
+            organism,
+            self.decision,
+            position,
+            velocity,
+            from,
             budget,
             emissions,
+            trail_emissions,
             exchange_scratch,
             footprint,
-        )?;
-        Ok((settlement, plan.next_readiness, plan.next_cooldown_deadline))
+        )
     }
 
     fn propose(
@@ -11237,6 +11495,178 @@ impl Stages for Reference<'_> {
             budget,
         )
     }
+}
+
+/// Shared reference Phase-7 Stage-4 emission runner called by both
+/// [`Reference::emission`] and [`finish_pre_settled_stage45`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Phase 7 emission stage inputs including V2-04 post-motion velocity, tick, and V2-15 trail deposits"
+)]
+fn reference_emission(
+    rules: &Rules,
+    organism: &Working,
+    decision: &Decision,
+    position: [f64; 2],
+    velocity: [f64; 2],
+    from: Tick,
+    budget: &mut EnergyBudget,
+    emissions: &mut Deposits,
+    trail_emissions: Option<&mut Deposits>,
+    exchange_scratch: &mut ExchangeScratch,
+    footprint: &mut CachedFootprint,
+) -> Result<(EmissionSettlement, f32, Tick), CoreError> {
+    let recovery_alpha = rules.v2.emission_recovery_alpha();
+    if let (Some(dc), Some(trail_deposits)) = (rules.v2.dual_carrier(), trail_emissions) {
+        let trail_share = dc.trail_emission_share();
+        if !rules.v2.emission().any_enabled() {
+            let settlement = rules.emission.emit_dual_with_floor_reusing_footprint(
+                &rules.grid,
+                rules.exchange,
+                organism.committed.id,
+                position,
+                decision.actions.emission.as_ref(),
+                0.0,
+                trail_share,
+                budget,
+                emissions,
+                trail_deposits,
+                exchange_scratch,
+                footprint,
+            )?;
+            return Ok((
+                settlement,
+                organism.secretory_readiness,
+                organism.emission_cooldown_deadline,
+            ));
+        }
+        let ctx = rules.emission_context(organism, decision, position, velocity, from)?;
+        let (settlement, plan) = rules.emission.emit_v2_dual_reusing_footprint(
+            &rules.grid,
+            rules.exchange,
+            rules.step,
+            rules.v2.emission(),
+            recovery_alpha,
+            organism.committed.id,
+            decision.actions.emission.as_ref(),
+            &ctx,
+            trail_share,
+            budget,
+            emissions,
+            trail_deposits,
+            exchange_scratch,
+            footprint,
+        )?;
+        return Ok((settlement, plan.next_readiness, plan.next_cooldown_deadline));
+    }
+    if !rules.v2.emission().any_enabled() {
+        let settlement = rules.emission.emit_with_floor_reusing_footprint(
+            &rules.grid,
+            rules.exchange,
+            organism.committed.id,
+            position,
+            decision.actions.emission.as_ref(),
+            0.0,
+            budget,
+            emissions,
+            exchange_scratch,
+            footprint,
+        )?;
+        return Ok((
+            settlement,
+            organism.secretory_readiness,
+            organism.emission_cooldown_deadline,
+        ));
+    }
+    let ctx = rules.emission_context(organism, decision, position, velocity, from)?;
+    let (settlement, plan) = rules.emission.emit_v2_reusing_footprint(
+        &rules.grid,
+        rules.exchange,
+        rules.step,
+        rules.v2.emission(),
+        recovery_alpha,
+        organism.committed.id,
+        decision.actions.emission.as_ref(),
+        &ctx,
+        budget,
+        emissions,
+        exchange_scratch,
+        footprint,
+    )?;
+    Ok((settlement, plan.next_readiness, plan.next_cooldown_deadline))
+}
+
+/// Shared V2 birth-intent finalization (epigenetic state, polarity inheritance,
+/// lateral mitosis, and budding offset) called by both [`settle_stages`] and
+/// [`finish_pre_settled_stage45`].
+fn finalize_birth_intent(
+    rules: &Rules,
+    organism: &Working,
+    decision: &Decision,
+    traits: Option<&Traits>,
+    settled_velocity: [f64; 2],
+    mut intent: BirthIntent,
+) -> Result<BirthIntent, CoreError> {
+    if let Some(diff) = rules.v2.differentiation() {
+        let parent_state = decision.held.recurrent_state_array();
+        intent.newborn_state = Reproduction::inherit_epigenetic_state(
+            &rules.rng,
+            intent.parent,
+            intent.tick,
+            &parent_state[..diff.state_width],
+            diff,
+        )?;
+    }
+    if rules.v2.polarity().is_some() {
+        intent.newborn_polarity = Some(Reproduction::inherit_polarity(
+            &rules.rng,
+            intent.parent,
+            intent.tick,
+            organism.committed.polarity,
+        )?);
+    }
+    let lateral_diameter = rules
+        .v2
+        .polarity()
+        .filter(|pol| pol.oriented_lateral_mitosis)
+        .and_then(|_| rules.contact.map(|bodies| bodies.diameter));
+    let local_radius = rules.v2.budding().map(|b| b.local_offset_radius);
+    if local_radius.is_some() || lateral_diameter.is_some() {
+        let (lambda_epi, lateral_offset) = if let Some(diameter) = lateral_diameter {
+            let alpha_pol = traits.and_then(Traits::polarity_strength).unwrap_or(0.0);
+            let emt_eff = effective_emt_factor(rules, decision);
+            let lambda = (alpha_pol * emt_eff.min(1.0)).clamp(0.0, 1.0);
+            if lambda > 0.0 {
+                let offset = Reproduction::lateral_mitosis_offset(
+                    &rules.rng,
+                    intent.parent,
+                    intent.tick,
+                    organism.committed.polarity,
+                    diameter,
+                    alpha_pol,
+                )?;
+                (lambda, offset)
+            } else {
+                (0.0, [0.0, 0.0])
+            }
+        } else {
+            (0.0, [0.0, 0.0])
+        };
+        if local_radius.is_some() || lambda_epi > 0.0 {
+            intent.budding_offset = Some(rules.reproduction.budding_child_offset(
+                &rules.rng,
+                intent.parent,
+                intent.tick,
+                local_radius,
+                decision.actions.budding,
+                decision.gradients[0],
+                settled_velocity,
+                lambda_epi,
+                lateral_offset,
+            )?);
+        }
+    }
+    Ok(intent)
 }
 
 /// The contact models' `[contact]` table, which `field-ecology-v1-contact*`
@@ -11836,67 +12266,15 @@ fn settle_stages(
             ReproductionProposal::Exhausted | ReproductionProposal::Intent(_) => None,
         };
     }
-    if let ReproductionProposal::Intent(mut intent) = proposal {
-        if let Some(diff) = rules.v2.differentiation() {
-            let parent_state = decision.held.recurrent_state_array();
-            intent.newborn_state = Reproduction::inherit_epigenetic_state(
-                &rules.rng,
-                intent.parent,
-                intent.tick,
-                &parent_state[..diff.state_width],
-                diff,
-            )?;
-        }
-        if rules.v2.polarity().is_some() {
-            intent.newborn_polarity = Some(Reproduction::inherit_polarity(
-                &rules.rng,
-                intent.parent,
-                intent.tick,
-                organism.committed.polarity,
-            )?);
-        }
-        let lateral_diameter = rules
-            .v2
-            .polarity()
-            .filter(|pol| pol.oriented_lateral_mitosis)
-            .and_then(|_| rules.contact.map(|bodies| bodies.diameter));
-        let local_radius = rules.v2.budding().map(|b| b.local_offset_radius);
-        if local_radius.is_some() || lateral_diameter.is_some() {
-            let (lambda_epi, lateral_offset) = if let Some(diameter) = lateral_diameter {
-                let alpha_pol = traits.polarity_strength().unwrap_or(0.0);
-                let emt_eff = effective_emt_factor(rules, decision);
-                let lambda = (alpha_pol * emt_eff.min(1.0)).clamp(0.0, 1.0);
-                if lambda > 0.0 {
-                    let offset = Reproduction::lateral_mitosis_offset(
-                        &rules.rng,
-                        intent.parent,
-                        intent.tick,
-                        organism.committed.polarity,
-                        diameter,
-                        alpha_pol,
-                    )?;
-                    (lambda, offset)
-                } else {
-                    (0.0, [0.0, 0.0])
-                }
-            } else {
-                (0.0, [0.0, 0.0])
-            };
-            if local_radius.is_some() || lambda_epi > 0.0 {
-                intent.budding_offset = Some(rules.reproduction.budding_child_offset(
-                    &rules.rng,
-                    intent.parent,
-                    intent.tick,
-                    local_radius,
-                    decision.actions.budding,
-                    decision.gradients[0],
-                    settled.velocity,
-                    lambda_epi,
-                    lateral_offset,
-                )?);
-            }
-        }
-        settled.intent = Some(intent);
+    if let ReproductionProposal::Intent(intent) = proposal {
+        settled.intent = Some(finalize_birth_intent(
+            rules,
+            organism,
+            decision,
+            Some(traits),
+            settled.velocity,
+            intent,
+        )?);
     }
     Ok(settled)
 }

@@ -168,6 +168,7 @@ pub(super) fn settle_with(
     compositions: (&mut Vec<[f64; CHANNELS]>, &mut Vec<u32>),
     spatial: super::SpatialSettle<'_>,
     precomputed_fused_chem: bool,
+    pre_settled_tiles: usize,
     from: Tick,
     watched: Option<OrganismId>,
     decisions: &[Decision],
@@ -214,6 +215,22 @@ pub(super) fn settle_with(
                 failure = Some(error.to_string());
             }
         }
+    }
+    if failure.is_none()
+        && pre_settled_tiles > 0
+        && watched.is_none()
+        && !row_to_spatial.is_empty()
+        && pre_settled_tiles <= settle_tiles.len()
+    {
+        return super::finish_pre_settled_stage45(
+            rules,
+            from,
+            decisions,
+            working,
+            lanes,
+            settle_tiles,
+            pre_settled_tiles,
+        );
     }
     let fused = if precomputed_fused_chem
         && spatial_uptake.len() == working.len()

@@ -753,6 +753,28 @@ impl SourceSupport {
         !self.cell_indices.is_empty() && self.max_cell >= cells
     }
 
+    /// Whether `self` is already prepared by [`Self::prepare_amounts`] for
+    /// read-only run-based energy deposition against a field of `cells` cells
+    /// (zero-power sources are trivially prepared).
+    #[inline]
+    pub(crate) fn is_prepared_for_runs(
+        &self,
+        source: &Source,
+        step: TimeStep,
+        cells: usize,
+    ) -> bool {
+        if source.power == 0.0 {
+            return self.runs.is_empty();
+        }
+        let declared = source.power * f64::from(step.numerator()) / f64::from(step.denominator());
+        matches!(
+            self.prepared,
+            Some((prep_decl, _)) if prep_decl.to_bits() == declared.to_bits()
+        ) && self.amounts.len() == self.cell_indices.len()
+            && !self.runs.is_empty()
+            && self.max_cell < cells
+    }
+
     /// `(cell index, k_c / Σ k)` in cell-index order.
     pub fn normalized(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.cell_indices
@@ -1186,6 +1208,57 @@ pub fn deposit(
         deposit_moment(plane, component, support)?;
     }
     Ok(report)
+}
+
+/// Read-only-support counterpart to [`deposit_energy`] for sources already
+/// prepared by [`SourceSupport::prepare_amounts`] and validated by
+/// [`SourceSupport::is_prepared_for_runs`], enabling `advance_field_wave2_on`
+/// to overlap plane-0 energy deposition concurrently with moment-plane band
+/// deposition with 0-ulp bit-identical field and `DepositReport` outputs.
+pub(crate) fn deposit_energy_prepared_slice(
+    energy: &mut [f32],
+    source: &Source,
+    step: TimeStep,
+    support: &SourceSupport,
+) -> Result<DepositReport, CoreError> {
+    if source.power == 0.0 {
+        return Ok(DepositReport {
+            source: source.id,
+            support_cells: 0,
+            declared: 0.0,
+            normalized_total: 0.0,
+            applied: 0.0,
+        });
+    }
+    let declared = source.power * f64::from(step.numerator()) / f64::from(step.denominator());
+    let Some((prep_decl, prep_norm)) = support.prepared else {
+        return Err(outside());
+    };
+    if prep_decl.to_bits() != declared.to_bits()
+        || support.amounts.len() != support.cell_indices.len()
+        || support.runs.is_empty()
+        || support.max_cell >= energy.len()
+    {
+        return Err(outside());
+    }
+    let mut applied = 0.0;
+    for &run in &support.runs {
+        let e_slice = &mut energy[run.cell_start..run.cell_start + run.len];
+        let a_slice = &support.amounts[run.offset..run.offset + run.len];
+        for (slot, &amount) in e_slice.iter_mut().zip(a_slice) {
+            let before = f64::from(*slot);
+            let after = (before + amount) as f32;
+            applied += f64::from(after) - before;
+            *slot = after;
+        }
+    }
+    Ok(DepositReport {
+        source: source.id,
+        support_cells: support.len(),
+        declared,
+        normalized_total: prep_norm,
+        applied,
+    })
 }
 
 /// The energy part of [`deposit`], in support order, for a `support`

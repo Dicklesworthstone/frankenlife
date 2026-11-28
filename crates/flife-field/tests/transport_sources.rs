@@ -1693,3 +1693,127 @@ fn band_grouped_moment_deposition_matches_serial_bit_for_bit_including_signed_ze
         );
     }
 }
+
+#[test]
+fn overlapped_energy_and_moment_deposit_with_zero_power_sources_matches_serial_bit_for_bit() {
+    // Exercises the overlapped energy+moment deposition path (`cells >= 16,384`,
+    // `workers > 1`) with overlapping positive-power and zero-power sources.
+    let world = FieldGrid::new(128, 128, 128.0, 128.0).expect("128x128 grid");
+    let step = TimeStep::new(1, 128).expect("dt");
+    let plan = TransportPlan::new(&world, step, 0.15, 0.01).expect("plan");
+    let kernel = SourceKernel::new(10.0, 4.0).expect("kernel");
+    let limits = BufferLimits::host();
+
+    let mut sources = Vec::with_capacity(12);
+    for i in 0..12_u32 {
+        let mut dir = [0.0_f64; CHANNELS];
+        dir[(i as usize) % CHANNELS] = 0.7;
+        dir[((i as usize) * 5 + 3) % CHANNELS] = -0.5;
+        let power = if i % 4 == 0 {
+            0.0
+        } else {
+            180.0 + f64::from(i) * 19.0
+        };
+        sources.push(
+            Source::new(
+                SourceId::new(i),
+                [
+                    (11.3 + f64::from(i) * 9.7) % 128.0,
+                    (19.1 + f64::from(i) * 11.2) % 128.0,
+                ],
+                dir,
+                power,
+            )
+            .expect("source"),
+        );
+    }
+
+    let mut serial = FieldPair::zeroed(world, &limits).expect("serial pair");
+    let mut w1 =
+        FieldWork::new(&world, &limits, std::num::NonZeroUsize::new(1).expect("1")).expect("w1");
+    w1.reserve_supports(sources.len(), &kernel)
+        .expect("reserve serial supports");
+    let rep1 = advance_field_on(&mut serial, &plan, &kernel, &sources, step, &mut w1)
+        .expect("serial advance");
+    serial.commit();
+    let want_bits: Vec<u32> = serial
+        .current()
+        .as_slice()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    let want_rep = format!("{rep1:?}");
+
+    // Second tick where previously-active sources drop to zero power, ensuring
+    // read-only overlapped deposition never leaks stale support amounts.
+    let mut sources_tick2 = sources.clone();
+    for (idx, src) in sources_tick2.iter_mut().enumerate() {
+        if idx % 2 == 1 {
+            *src =
+                Source::new(src.id(), src.center(), *src.direction(), 0.0).expect("zeroed source");
+        }
+    }
+    let rep2_serial = advance_field_on(&mut serial, &plan, &kernel, &sources_tick2, step, &mut w1)
+        .expect("serial advance tick 2");
+    serial.commit();
+    let want_bits_tick2: Vec<u32> = serial
+        .current()
+        .as_slice()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+    let want_rep_tick2 = format!("{rep2_serial:?}");
+
+    for workers in [2, 4, 8] {
+        let mut par = FieldPair::zeroed(world, &limits).expect("par pair");
+        let mut work = FieldWork::new(
+            &world,
+            &limits,
+            std::num::NonZeroUsize::new(workers).expect("workers"),
+        )
+        .expect("work");
+        work.reserve_supports(sources.len(), &kernel)
+            .expect("reserve par supports");
+        let steady = work.allocated_bytes();
+        let rep = advance_field_on(&mut par, &plan, &kernel, &sources, step, &mut work)
+            .expect("parallel advance");
+        par.commit();
+        let got_bits: Vec<u32> = par
+            .current()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(format!("{rep:?}"), want_rep, "w={workers} report mismatch");
+        assert!(got_bits == want_bits, "w={workers} field bits mismatch");
+        assert_eq!(
+            work.allocated_bytes(),
+            steady,
+            "w={workers} steady-state FieldWork grew"
+        );
+
+        let rep2 = advance_field_on(&mut par, &plan, &kernel, &sources_tick2, step, &mut work)
+            .expect("parallel advance tick 2");
+        par.commit();
+        let got_bits_tick2: Vec<u32> = par
+            .current()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(
+            format!("{rep2:?}"),
+            want_rep_tick2,
+            "w={workers} tick 2 report mismatch"
+        );
+        assert!(
+            got_bits_tick2 == want_bits_tick2,
+            "w={workers} tick 2 field bits mismatch"
+        );
+        assert_eq!(
+            work.allocated_bytes(),
+            steady,
+            "w={workers} tick 2 steady-state FieldWork grew"
+        );
+    }
+}

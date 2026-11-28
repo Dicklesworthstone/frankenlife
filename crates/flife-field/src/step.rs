@@ -16,7 +16,8 @@ use crate::invariants::{ConeTolerance, FieldScan};
 use crate::layout::overflow;
 use crate::sources::{
     DepositReport, Source, SourceKernel, SourceSupport, component, deposit, deposit_energy,
-    deposit_energy_fused, deposit_moment, deposit_moment_band_group, deposit_moments_fused,
+    deposit_energy_fused, deposit_energy_prepared_slice, deposit_moment, deposit_moment_band_group,
+    deposit_moments_fused,
 };
 use crate::state::{FieldPair, FieldState};
 use crate::transport::{
@@ -978,6 +979,119 @@ pub fn advance_field_wave2_on(
     let cells = usize::try_from(grid.cell_count()).map_err(|_| overflow())?;
     let channels = next.carrier0_moments_count();
 
+    let worker_budget = scratches.len();
+    let can_overlap_energy_and_moments = !fused
+        && refused.is_none()
+        && !sources.is_empty()
+        && worker_budget > 1
+        && cells >= 16_384
+        && channels >= 4
+        && sources
+            .iter()
+            .zip(supports.iter())
+            .all(|(src, sup)| sup.is_prepared_for_runs(src, step, cells));
+
+    if can_overlap_energy_and_moments {
+        let total_needed = (1 + channels).checked_mul(cells).ok_or_else(overflow)?;
+        let all = next.as_mut_slice();
+        if all.len() < total_needed {
+            return Err(crate::layout::mismatch(
+                "the candidate field has no moment planes".to_owned(),
+            ));
+        }
+        let (energy_plane, rest) = all.split_at_mut(cells);
+        let moments = &mut rest[..channels * cells];
+        let supports: &[SourceSupport] = supports;
+
+        // Overlap serial plane-0 energy deposition (Task 0, preserving exact
+        // source- and run-order F64 `applied` summation) concurrently with
+        // 4-plane L2-banded moment deposition across the remaining workers.
+        const GROUP_PLANES: usize = 4;
+        let bands = (cells / 32_768).clamp(4, 16);
+        let band_len = cells.div_ceil(bands);
+        enum DepositTask<'a> {
+            Energy {
+                energy: &'a mut [f32],
+                reports: Vec<DepositReport>,
+            },
+            MomentBand {
+                band_start: usize,
+                band_end: usize,
+                channel_base: usize,
+                planes: Vec<&'a mut [f32]>,
+            },
+        }
+        let group_count = channels.div_ceil(GROUP_PLANES);
+        let mut tasks: Vec<DepositTask<'_>> = Vec::with_capacity(1 + group_count * bands);
+        tasks.push(DepositTask::Energy {
+            energy: energy_plane,
+            reports: Vec::new(),
+        });
+        for (group_idx, group_buf) in moments.chunks_mut(GROUP_PLANES * cells).enumerate() {
+            let channel_base = group_idx * GROUP_PLANES;
+            let group_planes = group_buf.len() / cells;
+            let mut plane_iters: Vec<_> = group_buf
+                .chunks_exact_mut(cells)
+                .map(|p| p.chunks_mut(band_len))
+                .collect();
+            for band_idx in 0..bands {
+                let band_start = (band_idx * band_len).min(cells);
+                let band_end = (band_start + band_len).min(cells);
+                if band_start >= band_end {
+                    break;
+                }
+                let mut band_planes = Vec::with_capacity(group_planes);
+                for iter in &mut plane_iters {
+                    if let Some(slice) = iter.next() {
+                        band_planes.push(slice);
+                    }
+                }
+                tasks.push(DepositTask::MomentBand {
+                    band_start,
+                    band_end,
+                    channel_base,
+                    planes: band_planes,
+                });
+            }
+        }
+        flife_core::pool::try_parallel_tasks(worker_budget, "deposit", &mut tasks, |_, task| {
+            match task {
+                DepositTask::Energy { energy, reports } => {
+                    reports.reserve(sources.len());
+                    for (source, support) in sources.iter().zip(supports) {
+                        reports.push(deposit_energy_prepared_slice(
+                            energy, source, step, support,
+                        )?);
+                    }
+                    Ok(())
+                }
+                DepositTask::MomentBand {
+                    band_start,
+                    band_end,
+                    channel_base,
+                    planes,
+                } => deposit_moment_band_group(
+                    *band_start,
+                    *band_end,
+                    *channel_base,
+                    planes,
+                    sources,
+                    supports,
+                ),
+            }
+        })?;
+        let deposits = match tasks.into_iter().next() {
+            Some(DepositTask::Energy { reports, .. }) => reports,
+            _ => {
+                return Err(CoreError::StateConflict {
+                    operation: "deposit",
+                    detail: "missing energy deposit task".to_owned(),
+                });
+            }
+        };
+        return Ok(step_report(transported, deposits, next));
+    }
+
     let deposits = if fused {
         if let Some((_, error)) = refused {
             return Err(error);
@@ -1005,7 +1119,6 @@ pub fn advance_field_wave2_on(
             "the candidate field has no moment planes".to_owned(),
         ));
     }
-    let worker_budget = scratches.len();
     let used = worker_budget.clamp(1, channels.max(1));
     if fused {
         if fused_accum.len() < used {

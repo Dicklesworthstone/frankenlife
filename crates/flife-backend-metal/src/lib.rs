@@ -2707,11 +2707,10 @@ impl MetalBackend {
 
         #[derive(Clone, Copy)]
         struct FastTopoInfo {
-            geometry: ShardGeometry,
             dtype: WeightDtype,
             shape_words: [u32; 3],
             params: u64,
-            slots_per_shard: u64,
+            slots_div: FastDivU64,
             stride: u64,
         }
 
@@ -2753,12 +2752,14 @@ impl MetalBackend {
                 }
                 continue;
             };
+            let Some(slots_div) = FastDivU64::new(geometry.slots_per_shard()) else {
+                return Ok(None);
+            };
             topo_info[topology] = Some(FastTopoInfo {
-                geometry,
                 dtype: bucket.dtype,
                 shape_words,
                 params: geometry.parameters(),
-                slots_per_shard: geometry.slots_per_shard(),
+                slots_div,
                 stride: geometry.slot_stride_elements(),
             });
             for (shard_idx, shard_opt) in bucket.shards.dense.iter().enumerate() {
@@ -2786,7 +2787,7 @@ impl MetalBackend {
         let workers = self.staging_workers.max(1);
         let chunk_count = workers
             .saturating_mul(2)
-            .min(32)
+            .min(64)
             .min(jobs.len().div_ceil(512))
             .max(1);
         let chunk_len = jobs.len().div_ceil(chunk_count);
@@ -2861,10 +2862,6 @@ impl MetalBackend {
                     };
                     let controller = job.controller();
                     let job_topo = controller.topology();
-                    if (job_topo.input_width(), job_topo.raw_output_width()) != batch_dims {
-                        task.fallback = true;
-                        return;
-                    }
                     let job_dtype = controller.parameters().dtype();
                     let job_len = controller.parameters().len() as u64;
                     let job_ptr = std::ptr::from_ref(job_topo);
@@ -2878,7 +2875,8 @@ impl MetalBackend {
                             task.fallback = true;
                             return;
                         };
-                        if job_dtype != info.dtype
+                        if (job_topo.input_width(), job_topo.raw_output_width()) != batch_dims
+                            || job_dtype != info.dtype
                             || job_len != info.params
                             || job_topo != bucket_topo
                         {
@@ -2887,14 +2885,8 @@ impl MetalBackend {
                         }
                         cached_topos[topology] = Some((job_ptr, job_dtype, job_len));
                     }
-                    let raw_slot = slot.slot();
-                    let (shard_idx_u64, local_u64, offset_u64) = if raw_slot < info.slots_per_shard
-                    {
-                        (0_u64, raw_slot, raw_slot * info.stride)
-                    } else {
-                        let at = info.geometry.locate(raw_slot);
-                        (at.shard, at.slot_in_shard, at.offset)
-                    };
+                    let (shard_idx_u64, local_u64) = info.slots_div.div_rem(slot.slot());
+                    let offset_u64 = local_u64 * info.stride;
                     if shard_idx_u64 >= MAX_FAST_DENSE_SHARDS as u64
                         || u32::try_from(offset_u64).is_err()
                     {
@@ -3146,13 +3138,9 @@ impl MetalBackend {
                 let Some(info) = topo_info[topology] else {
                     continue;
                 };
-                let raw_slot = slot.slot();
-                let (shard_idx, offset_u64) = if raw_slot < info.slots_per_shard {
-                    (0_usize, raw_slot * info.stride)
-                } else {
-                    let at = info.geometry.locate(raw_slot);
-                    (at.shard as usize, at.offset)
-                };
+                let (shard_idx_u64, local_u64) = info.slots_div.div_rem(slot.slot());
+                let shard_idx = shard_idx_u64 as usize;
+                let offset_u64 = local_u64 * info.stride;
                 let s = shard_map[topology][shard_idx] as usize;
                 let pos = cursors[s];
                 cursors[s] = pos + JOB_WORDS;
@@ -5327,6 +5315,50 @@ impl std::str::FromStr for ControllerChoice {
     }
 }
 
+/// Exact unsigned 64-bit division and remainder by a fixed nonzero divisor `d`
+/// using one 64x64->128 reciprocal multiply (`umulh`) and at most one remainder
+/// correction: with `mul = u64::MAX` for `d == 1` and `floor(2^64 / d)` for
+/// `d >= 2`, `q0 = floor(x * mul / 2^64)` is provably always either
+/// `floor(x / d)` or `floor(x / d) - 1` for every `x >= d`.
+#[derive(Clone, Copy)]
+struct FastDivU64 {
+    d: u64,
+    mul: u64,
+}
+
+impl FastDivU64 {
+    #[inline]
+    const fn new(d: u64) -> Option<Self> {
+        if d == 0 {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "for d >= 2, floor(2^64 / d) <= 2^63 <= u64::MAX"
+        )]
+        let mul = if d == 1 {
+            u64::MAX
+        } else {
+            ((1_u128 << 64) / (d as u128)) as u64
+        };
+        Some(Self { d, mul })
+    }
+
+    #[inline]
+    const fn div_rem(self, x: u64) -> (u64, u64) {
+        if x < self.d {
+            return (0, x);
+        }
+        let mut q = (((x as u128) * (self.mul as u128)) >> 64) as u64;
+        let mut r = x - q * self.d;
+        if r >= self.d {
+            q += 1;
+            r -= self.d;
+        }
+        (q, r)
+    }
+}
+
 #[cfg(test)]
 mod staging_tests {
     use flife_core::ids::GenomeId;
@@ -5504,6 +5536,56 @@ mod staging_tests {
                 slice_buf, want,
                 "slice mismatch on {in_w}->{hidden:?}->{out_w}"
             );
+        }
+    }
+
+    #[test]
+    fn fast_div_u64_matches_exact_division_across_edge_cases() {
+        assert!(super::FastDivU64::new(0).is_none());
+        let divisors = [
+            1_u64,
+            2,
+            3,
+            5,
+            7,
+            64,
+            13_437,
+            16_384,
+            65_535,
+            1_000_003,
+            u64::from(u32::MAX),
+            1_u64 << 40,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for d in divisors {
+            let fast = super::FastDivU64::new(d).expect("nonzero divisor");
+            let probes = [
+                0_u64,
+                1,
+                d.saturating_sub(1),
+                d,
+                d.saturating_add(1),
+                d.saturating_mul(2).saturating_sub(1),
+                d.saturating_mul(2),
+                d.saturating_mul(31).saturating_sub(1),
+                d.saturating_mul(31),
+                d.saturating_mul(31).saturating_add(1),
+                400_000,
+                640_000,
+                u64::from(u32::MAX),
+                (1_u64 << 63) - 1,
+                1_u64 << 63,
+                u64::MAX - 1,
+                u64::MAX,
+            ];
+            for x in probes {
+                assert_eq!(
+                    fast.div_rem(x),
+                    (x / d, x % d),
+                    "FastDivU64 mismatch for x={x}, d={d}"
+                );
+            }
         }
     }
 }

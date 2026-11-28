@@ -17,6 +17,10 @@
 //!   Since its `9b116eee` the route keeps the tables in device buffers
 //!   between frames, each up to a quarter larger than the largest table it
 //!   has held, and never shrinks them (`MetalRenderer::resident_table_bytes`).
+//!   Since its `bb9b9fec` it also keeps a frame's triangle rows on the host
+//!   for the next, which writes over them in place of allocating its own
+//!   (`MetalRenderer::spare_triangle_bytes`, FL-034): part of a frame's
+//!   hold, kept between frames and never beside a frame's.
 //!   On 48 frames through one renderer, up to 16,384 organisms at 4K, two
 //!   pixels per point and a 16x zoom, at FrankenManim `48e4e2ee`: the host
 //!   held at most 65.2% (45.9% at `d670e74e`, when the job compiled the

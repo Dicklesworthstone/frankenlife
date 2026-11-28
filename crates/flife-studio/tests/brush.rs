@@ -26,6 +26,7 @@ use flife_engine::{
 };
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 use flife_runtime::Outcome;
+use flife_studio::brush::{drawing_brush, drawn_brush};
 use flife_studio::{
     BRUSH_ENERGY, BRUSH_INTRODUCTION, BRUSH_RADIUS_POINTS, Brush, BrushSettings, Intent,
     OUTCOME_POLL, Preview, SessionThread, Status, Stroke, Supplies, cell_region, drawing, drawn,
@@ -524,6 +525,181 @@ fn a_removal_drag_draws_a_disk_of_its_length() {
         assert_eq!(shown, Preview::Drawn { stroke: None });
         assert_eq!(preview_region(&shown), None);
     }
+}
+
+/// Energy and material drags share the removal disk's zoom and torus
+/// geometry. They carry a total amount and a fixed composition, and their
+/// amber preview is precisely the stroke a release makes.
+#[test]
+fn area_brushes_draw_the_same_disk_with_their_total_supplies() {
+    let logical = [800.0, 600.0];
+    let at = [380.0, 290.0];
+    let mut direction = [0.0; 32];
+    direction[0] = 0.6;
+    direction[7] = -0.0;
+    direction[31] = -0.8;
+    let supplies = Supplies {
+        material: Some(direction),
+        settings: BrushSettings::DEFAULT
+            .scaled(Brush::Energy, true)
+            .scaled(Brush::Material, false),
+        ..NONE
+    };
+    for density in [1, 2] {
+        let fit = Viewport::fit([32.0, 32.0], [800 * density, 600 * density]).expect("fits");
+        for zoom in [1.0, 4.0, 13.5] {
+            let viewport = fit
+                .with_view([0.1, 31.9], zoom)
+                .expect("views across seams");
+            for edge in [[410.0, 330.0], [900.0, -200.0]] {
+                let Some(Stroke::Removal { center, radius, .. }) =
+                    drawn(&viewport, logical, at, edge)
+                else {
+                    panic!("a valid disk");
+                };
+                let energy = Stroke::EnergyRegion {
+                    center,
+                    radius,
+                    amount: 128.0,
+                };
+                let material = Stroke::MaterialRegion {
+                    center,
+                    radius,
+                    amount: 32.0,
+                    direction,
+                };
+                for (brush, expected) in [(Brush::Energy, energy), (Brush::Material, material)] {
+                    assert_eq!(
+                        drawn_brush(brush, &viewport, logical, at, edge, &supplies),
+                        Some(expected)
+                    );
+                    assert_eq!(expected.brush(), brush);
+                    assert_eq!(expected.cell(), None);
+                    assert_eq!(expected.disposed(Disposition::Remove), expected);
+                    let shown =
+                        drawing_brush(brush, &viewport, Some(logical), at, Some(edge), &supplies);
+                    assert_eq!(
+                        shown,
+                        Preview::Drawn {
+                            stroke: Some(expected)
+                        }
+                    );
+                    assert_eq!(
+                        preview_region(&shown),
+                        Some(Region {
+                            shape: RegionShape::Disc { center, radius },
+                            effect: RegionEffect::Adds,
+                        })
+                    );
+                }
+                assert_eq!(
+                    energy.intervention(),
+                    Intervention::InjectEnergyRegion {
+                        center,
+                        radius,
+                        amount: 128.0,
+                    }
+                );
+                let Intervention::InjectMaterialRegion {
+                    direction: recorded,
+                    ..
+                } = material.intervention()
+                else {
+                    panic!("a material region");
+                };
+                assert_eq!(recorded.map(f64::to_bits), direction.map(f64::to_bits));
+            }
+        }
+    }
+    let viewport = Viewport::fit([32.0, 32.0], [1600, 1200]).expect("fits");
+    let edge = [410.0, 330.0];
+    assert_eq!(
+        drawn_brush(Brush::Material, &viewport, logical, at, edge, &NONE),
+        None
+    );
+    let missing = drawing_brush(
+        Brush::Material,
+        &viewport,
+        Some(logical),
+        at,
+        Some(edge),
+        &NONE,
+    );
+    assert_eq!(missing, Preview::DrawnNoMaterial);
+    assert_eq!(preview_region(&missing), None);
+    assert_eq!(
+        drawn_brush(Brush::Introduction, &viewport, logical, at, edge, &supplies),
+        None
+    );
+    for brush in [Brush::Energy, Brush::Material] {
+        for (center, edge) in [([10.0, 300.0], edge), (at, at), (at, [f64::NAN, 300.0])] {
+            assert_eq!(
+                drawn_brush(brush, &viewport, logical, center, edge, &supplies),
+                None
+            );
+        }
+        assert_eq!(
+            drawing_brush(brush, &viewport, None, at, Some(edge), &supplies),
+            Preview::Drawn { stroke: None }
+        );
+    }
+}
+
+/// A drawn disk follows the ordinary Studio intent lane. Both commands
+/// wait while paused, apply at the next boundary, and close on the exact
+/// world produced by applying the same interventions directly.
+#[test]
+fn a_paused_studio_session_applies_drawn_energy_and_material_regions() {
+    let config = small();
+    let mut direct = found(&config);
+    let viewport = Viewport::fit([32.0, 32.0], [640, 640]).expect("fits");
+    let mut direction = [0.0; 32];
+    direction[3] = -1.0;
+    let supplies = Supplies {
+        material: Some(direction),
+        ..NONE
+    };
+    let strokes = [Brush::Energy, Brush::Material].map(|brush| {
+        drawn_brush(
+            brush,
+            &viewport,
+            [640.0, 640.0],
+            [10.0, 10.0],
+            [110.0, 10.0],
+            &supplies,
+        )
+        .expect("a disk crossing both world seams")
+    });
+    let session = spawn(&config);
+    for stroke in strokes {
+        session
+            .send(Intent::Intervene {
+                stroke,
+                seen: Tick::new(0),
+            })
+            .expect("offered");
+    }
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        count(statuses, is_submitted) == 2
+    });
+    assert_eq!(count(&statuses, is_finished), 0);
+    for (index, (_, stroke, seen, effective)) in submissions(&statuses).iter().enumerate() {
+        assert_eq!(*stroke, strokes[index]);
+        assert_eq!((*seen, *effective), (Tick::new(0), Tick::new(0)));
+    }
+    session.send(Intent::Step).expect("offered");
+    let statuses = gather(&session, statuses, |statuses| {
+        count(statuses, is_finished) == 2
+    });
+    let reports = step_with(&mut direct, &strokes.map(Stroke::intervention));
+    for ((_, tick, published, energy), report) in applied(&statuses).iter().zip(&reports) {
+        assert_eq!((*tick, *published), (Tick::new(0), Tick::new(1)));
+        assert_eq!(energy.to_bits(), report.applied.to_bits());
+        assert!(*energy > 0.0 && *energy <= BRUSH_ENERGY);
+    }
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::new(1));
+    assert_eq!(closed.world.digest(), direct.digest());
 }
 
 /// The material and introduction brushes name the cell the energy brush

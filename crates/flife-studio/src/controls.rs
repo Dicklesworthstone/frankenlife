@@ -10,7 +10,9 @@
 //! presentation owner maps through its viewport to a world-space
 //! [`Stroke`](crate::Stroke) and offers the session as
 //! [`Intent::Intervene`] (FL-022). A drag of the armed removal brush is a
-//! [`CameraMove::Drawn`], the disk it drew, mapped the same way. With the
+//! [`CameraMove::Drawn`], the disk it drew, mapped the same way. An energy
+//! or material drag is [`CameraMove::DrawnRegion`], adding its total amount
+//! across that disk. With the
 //! measuring tool armed, a click or a drag places a disk to measure
 //! instead, [`CameraMove::Measure`] (plan §14.3's temporary measurement
 //! region), which the presentation owner offers the session as
@@ -20,7 +22,7 @@
 //!
 //! | Gesture | Move |
 //! |---|---|
-//! | primary drag (beyond [`CLICK_SLOP_POINTS`]) | pan: the world follows the pointer; with the removal brush or the measuring tool armed, draw its disk instead, centred where the press went down, out to where it is released |
+//! | primary drag (beyond [`CLICK_SLOP_POINTS`]) | pan: the world follows the pointer; with the energy, material or removal brush, or the measuring tool armed, draw its disk instead, centred where the press went down, out to where it is released |
 //! | primary click (press and release within the slop) | select what is drawn under the press, or with a brush armed, brush there, or with the measuring tool armed, measure there |
 //! | vertical scroll | zoom about the pointer by [`scroll_zoom`]; up zooms in |
 //!
@@ -204,6 +206,18 @@ pub enum CameraMove {
         /// Where the removal brush sent what it removes at the release.
         disposition: Disposition,
     },
+    /// Add the energy or material brush's total amount across the disk
+    /// drawn by a drag, with the same geometry as [`Self::Drawn`].
+    DrawnRegion {
+        /// Where the drag pressed.
+        center: LogicalPoint,
+        /// Where it was released: on the disk's edge.
+        edge: LogicalPoint,
+        /// The energy or material brush that drew it.
+        brush: Brush,
+        /// The total amount at release, unaffected by later keys in the poll.
+        settings: BrushSettings,
+    },
     /// Dump the selected organism's whole controller (FL-021, plan §14.2's
     /// on-demand weight dump): the presentation owner asks the session for
     /// whatever is selected when it takes the move.
@@ -314,8 +328,8 @@ pub struct InputTally {
 /// What a drag draws a disk for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drawer {
-    /// The removal brush's disk, to remove.
-    Removal,
+    /// The brush's disk, to add energy or material, or remove organisms.
+    Brush(Brush),
     /// The measuring tool's, to measure.
     Measuring,
 }
@@ -526,7 +540,7 @@ impl Controls {
     }
 
     /// The primary button went down (start a press) or up (a press that
-    /// never left the slop is a click; a drag drawing the removal brush's
+    /// never left the slop is a click; a drag drawing a brush's
     /// disk applies it, if that brush is still armed, and one drawing the
     /// measuring tool's measures it, if that tool is still armed: never
     /// the one's disk by the other).
@@ -551,12 +565,23 @@ impl Controls {
                     },
                     (None, false) => CameraMove::Select { at },
                 });
-            } else if drawing == Some(Drawer::Removal) && self.brush == Some(Brush::Removal) {
-                self.push(CameraMove::Drawn {
-                    center: at,
-                    edge: position,
-                    disposition: self.settings.disposition(),
-                });
+            } else if let Some(Drawer::Brush(brush)) = drawing
+                && self.brush == Some(brush)
+            {
+                match brush {
+                    Brush::Removal => self.push(CameraMove::Drawn {
+                        center: at,
+                        edge: position,
+                        disposition: self.settings.disposition(),
+                    }),
+                    Brush::Energy | Brush::Material => self.push(CameraMove::DrawnRegion {
+                        center: at,
+                        edge: position,
+                        brush,
+                        settings: self.settings,
+                    }),
+                    Brush::Introduction => {}
+                }
             } else if drawing == Some(Drawer::Measuring) && self.measuring {
                 self.push(CameraMove::Measure {
                     center: at,
@@ -599,7 +624,7 @@ impl Controls {
 
     /// Pointer motion while the primary press is held: once beyond the
     /// slop it is a drag, panning by the whole motion since the press and
-    /// then by each move. With the removal brush or the measuring tool
+    /// then by each move. With the energy, material or removal brush, or the measuring tool
     /// armed as it leaves the slop, it draws a disk instead and pans
     /// nothing.
     fn drag(&mut self, position: LogicalPoint, last: Option<LogicalPoint>) {
@@ -622,7 +647,9 @@ impl Controls {
             }
             self.dragging = true;
             self.drawing = match (self.brush, self.measuring) {
-                (Some(Brush::Removal), _) => Some(Drawer::Removal),
+                (Some(brush @ (Brush::Energy | Brush::Material | Brush::Removal)), _) => {
+                    Some(Drawer::Brush(brush))
+                }
                 (None, true) => Some(Drawer::Measuring),
                 _ => None,
             };
@@ -667,13 +694,16 @@ impl Controls {
     }
 
     /// Where the drag drawing a disk pressed, its centre, while it is held
-    /// and the removal brush or the measuring tool that draws it is still
-    /// armed: a release then applies the removal ([`CameraMove::Drawn`])
+    /// and the brush or the measuring tool that draws it is still
+    /// armed: a release then applies the brush ([`CameraMove::Drawn`],
+    /// [`CameraMove::DrawnRegion`])
     /// or measures the disk ([`CameraMove::Measure`]).
     #[must_use]
     pub const fn drawing(&self) -> Option<LogicalPoint> {
         match (self.drawing, self.brush, self.measuring) {
-            (Some(Drawer::Removal), Some(Brush::Removal), _)
+            (Some(Drawer::Brush(Brush::Removal)), Some(Brush::Removal), _)
+            | (Some(Drawer::Brush(Brush::Energy)), Some(Brush::Energy), _)
+            | (Some(Drawer::Brush(Brush::Material)), Some(Brush::Material), _)
             | (Some(Drawer::Measuring), None, true) => self.press,
             _ => None,
         }

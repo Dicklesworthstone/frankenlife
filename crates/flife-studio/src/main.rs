@@ -818,6 +818,16 @@ impl Payload {
                 amount: Some(amount),
                 ..Self::default()
             },
+            Stroke::EnergyRegion {
+                center,
+                radius,
+                amount,
+            } => Self {
+                center: Some(center),
+                radius: Some(radius),
+                amount: Some(amount),
+                ..Self::default()
+            },
             Stroke::Removal {
                 center,
                 radius,
@@ -834,6 +844,18 @@ impl Payload {
                 direction,
             } => Self {
                 cell: Some(cell),
+                amount: Some(amount),
+                direction: Some(direction),
+                ..Self::default()
+            },
+            Stroke::MaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => Self {
+                center: Some(center),
+                radius: Some(radius),
                 amount: Some(amount),
                 direction: Some(direction),
                 ..Self::default()
@@ -2309,6 +2331,28 @@ mod tests {
             "effective_tick": 41
         });
         assert_eq!(material, expected);
+        expected["cell"] = Value::Null;
+        expected["center"] = json!([1.5, 2.5]);
+        expected["radius"] = json!(3.0);
+        assert_eq!(
+            line(&submitted(Stroke::MaterialRegion {
+                center: [1.5, 2.5],
+                radius: 3.0,
+                amount: 64.0,
+                direction,
+            })),
+            expected
+        );
+        expected["brush"] = json!("energy");
+        expected["direction"] = Value::Null;
+        assert_eq!(
+            line(&submitted(Stroke::EnergyRegion {
+                center: [1.5, 2.5],
+                radius: 3.0,
+                amount: 64.0,
+            })),
+            expected
+        );
         for (disposition, name) in [
             (Disposition::Recycle, "recycle"),
             (Disposition::Dissipate, "dissipate"),

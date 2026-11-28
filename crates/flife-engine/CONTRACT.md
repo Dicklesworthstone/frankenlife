@@ -1250,7 +1250,11 @@ velocity, first-order splitting at the configured fixed timestep.
   is dropped. A weight dump is on demand (`World::organism_weights`), through `flife inspect --weights`, a
   session's `SessionHandle::organism_weights` and the Studio's W key.
 - Phase 1 applies what `flife-runtime` seals: single-cell `InjectEnergy` (FL-014) and `InjectMaterial` (FL-022),
-- Area brushes, introducing a chosen genome rather than founder draws, source edits and drag painting for
+- Region energy/material brushes select periodic disk cell centres once in row-major order and share a total
+  energy budget; an empty subcell disk falls back to its containing cell. They apply in phase 2 and leave
+  Carrier 1 untouched. `tests/region_brush.rs` checks candidate cancellation, checkpoint replay and worker
+  neutrality; `intervention` unit tests independently pin the seam, refinement and conservative arithmetic.
+- Introducing a chosen genome rather than founder draws, source edits and drag painting for
   non-removal brushes remain unbuilt. Exhibition-mode stable-ID birth rejection is registered as
   `refuse-excess-births-v1` (`CapacityPolicy::RefuseExcessBirths`).
 - `stop-and-preserve` keeps the committed state and the fault's description, which names the quantity and,

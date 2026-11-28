@@ -200,18 +200,7 @@ impl FromStr for Material {
             return Err(bad());
         };
         let (x, y) = cell.split_once(',').ok_or_else(bad)?;
-        let mut direction = [0.0; MATERIAL_CHANNELS];
-        let mut named = [false; MATERIAL_CHANNELS];
-        for entry in channels.split(',') {
-            let (channel, value) = entry.split_once('=').ok_or_else(bad)?;
-            let channel: usize = channel.trim().parse().map_err(|_| bad())?;
-            let slot = named.get_mut(channel).ok_or_else(bad)?;
-            if *slot {
-                return Err(bad());
-            }
-            *slot = true;
-            direction[channel] = value.trim().parse().map_err(|_| bad())?;
-        }
+        let direction = parse_direction(channels).ok_or_else(bad)?;
         Ok(Self {
             tick: tick.trim().parse().map_err(|_| bad())?,
             cell: [
@@ -222,6 +211,108 @@ impl FromStr for Material {
             direction,
         })
     }
+}
+
+/// A region energy brush: `amount` is the total ecological energy shared
+/// among cell centres in the periodic disk, not an amount per cell. A disk
+/// containing no cell centre uses its centre's containing cell. Written
+/// `TICK:X,Y:RADIUS:AMOUNT`, with centre and radius in world units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionInjection {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Total energy to add across the disk.
+    pub amount: f64,
+}
+
+impl FromStr for RegionInjection {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("`{text}` is not TICK:X,Y:RADIUS:AMOUNT");
+        let mut parts = text.split(':');
+        let (Some(tick), Some(center), Some(radius), Some(amount), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(bad());
+        };
+        let (x, y) = center.split_once(',').ok_or_else(bad)?;
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            center: [
+                x.trim().parse().map_err(|_| bad())?,
+                y.trim().parse().map_err(|_| bad())?,
+            ],
+            radius: radius.trim().parse().map_err(|_| bad())?,
+            amount: amount.trim().parse().map_err(|_| bad())?,
+        })
+    }
+}
+
+/// A region material brush: the same total-energy disk as
+/// [`RegionInjection`], carrying an admissible signed chemical direction.
+/// Written `TICK:X,Y:RADIUS:AMOUNT:K=V,…`; admission checks the geometry,
+/// energy and direction norm before any tick is prepared.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionMaterial {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Total energy to add across the disk.
+    pub amount: f64,
+    /// The composition per unit energy, channel by channel.
+    pub direction: [f64; MATERIAL_CHANNELS],
+}
+
+impl FromStr for RegionMaterial {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:X,Y:RADIUS:AMOUNT:K=V,… \
+                 (channels K below {MATERIAL_CHANNELS}, each at most once)"
+            )
+        };
+        let (region, channels) = text.rsplit_once(':').ok_or_else(bad)?;
+        let region: RegionInjection = region.parse().map_err(|_| bad())?;
+        Ok(Self {
+            tick: region.tick,
+            center: region.center,
+            radius: region.radius,
+            amount: region.amount,
+            direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
+/// Parse each explicitly named channel once. Semantic limits are checked
+/// against the world at command admission, just as for numeric CLI fields.
+fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
+    let mut direction = [0.0; MATERIAL_CHANNELS];
+    let mut named = [false; MATERIAL_CHANNELS];
+    for entry in channels.split(',') {
+        let (channel, value) = entry.split_once('=')?;
+        let channel: usize = channel.trim().parse().ok()?;
+        let slot = named.get_mut(channel)?;
+        if *slot {
+            return None;
+        }
+        *slot = true;
+        direction[channel] = value.trim().parse().ok()?;
+    }
+    Some(direction)
 }
 
 /// A removal scheduled from the command line: every organism within
@@ -326,6 +417,10 @@ pub enum ScheduledCommand {
     Inject(Injection),
     /// Energy with a composition into a field cell.
     Material(Material),
+    /// Total energy across a disk in world coordinates.
+    InjectRegion(RegionInjection),
+    /// Total energy with a composition across a disk.
+    MaterialRegion(RegionMaterial),
     /// Organisms out of a disk.
     Remove(Removal),
     /// New organisms into a field cell.
@@ -339,6 +434,8 @@ impl ScheduledCommand {
         match self {
             Self::Inject(injection) => injection.tick,
             Self::Material(material) => material.tick,
+            Self::InjectRegion(region) => region.tick,
+            Self::MaterialRegion(region) => region.tick,
             Self::Remove(removal) => removal.tick,
             Self::Introduce(introduction) => introduction.tick,
         }
@@ -358,6 +455,28 @@ impl ScheduledCommand {
                 ..
             }) => Intervention::InjectMaterial {
                 cell,
+                amount,
+                direction,
+            },
+            Self::InjectRegion(RegionInjection {
+                center,
+                radius,
+                amount,
+                ..
+            }) => Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            },
+            Self::MaterialRegion(RegionMaterial {
+                center,
+                radius,
+                amount,
+                direction,
+                ..
+            }) => Intervention::InjectMaterialRegion {
+                center,
+                radius,
                 amount,
                 direction,
             },
@@ -402,6 +521,24 @@ impl ScheduledCommand {
             .chain(introductions.iter().copied().map(Self::Introduce))
             .collect()
     }
+
+    /// Existing command groups in their established order, followed by
+    /// region energy brushes and region material brushes. Adding region
+    /// support therefore preserves every legacy command identity.
+    #[must_use]
+    pub fn listed_with_regions(
+        injections: &[Injection],
+        materials: &[Material],
+        removals: &[Removal],
+        introductions: &[Introduction],
+        region_injections: &[RegionInjection],
+        region_materials: &[RegionMaterial],
+    ) -> Vec<Self> {
+        let mut commands = Self::listed(injections, materials, removals, introductions);
+        commands.extend(region_injections.iter().copied().map(Self::InjectRegion));
+        commands.extend(region_materials.iter().copied().map(Self::MaterialRegion));
+        commands
+    }
 }
 
 impl From<Injection> for ScheduledCommand {
@@ -413,6 +550,18 @@ impl From<Injection> for ScheduledCommand {
 impl From<Material> for ScheduledCommand {
     fn from(material: Material) -> Self {
         Self::Material(material)
+    }
+}
+
+impl From<RegionInjection> for ScheduledCommand {
+    fn from(region: RegionInjection) -> Self {
+        Self::InjectRegion(region)
+    }
+}
+
+impl From<RegionMaterial> for ScheduledCommand {
+    fn from(region: RegionMaterial) -> Self {
+        Self::MaterialRegion(region)
     }
 }
 
@@ -1828,8 +1977,70 @@ pub fn resume(
 
 #[cfg(test)]
 mod tests {
-    use super::{Injection, Introduction, Material, Removal, ScheduledCommand};
-    use flife_engine::{Disposition, MATERIAL_CHANNELS};
+    use super::{
+        Injection, Introduction, Material, RegionInjection, RegionMaterial, Removal,
+        ScheduledCommand,
+    };
+    use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+
+    #[test]
+    fn region_brushes_parse_world_coordinates_total_energy_and_signed_composition() {
+        let region: RegionInjection = " 40 : 3.5 , 7.25 : 2 : 12.5 ".parse().expect("region");
+        assert_eq!(
+            region,
+            RegionInjection {
+                tick: 40,
+                center: [3.5, 7.25],
+                radius: 2.0,
+                amount: 12.5,
+            }
+        );
+        let material: RegionMaterial = "40:3.5,7.25:2:12.5:0=0.6,31=-0.8"
+            .parse()
+            .expect("material region");
+        let mut direction = [0.0; MATERIAL_CHANNELS];
+        direction[0] = 0.6;
+        direction[31] = -0.8;
+        assert_eq!(material.direction, direction);
+        let old = Injection {
+            tick: 1,
+            cell: [0, 0],
+            amount: 1.0,
+        };
+        let listed =
+            ScheduledCommand::listed_with_regions(&[old], &[], &[], &[], &[region], &[material]);
+        assert_eq!(listed[0], ScheduledCommand::Inject(old));
+        assert_eq!(listed[1].tick(), 40);
+        assert_eq!(
+            listed[1].intervention(),
+            Intervention::InjectEnergyRegion {
+                center: [3.5, 7.25],
+                radius: 2.0,
+                amount: 12.5,
+            }
+        );
+        assert_eq!(
+            listed[2].intervention(),
+            Intervention::InjectMaterialRegion {
+                center: [3.5, 7.25],
+                radius: 2.0,
+                amount: 12.5,
+                direction,
+            }
+        );
+        for bad in ["", "1:2,3:4", "1:2,3:4:5:6", "-1:2,3:4:5", "1:2,3,4:5:6"] {
+            assert!(bad.parse::<RegionInjection>().is_err(), "{bad}");
+        }
+        for bad in [
+            "1:2,3:4:5",
+            "1:2,3:4:5:",
+            "1:2,3:4:5:32=1",
+            "1:2,3:4:5:0=0.5,0=0.5",
+            "1:2,3:4:5:0=1:6",
+        ] {
+            assert!(bad.parse::<RegionMaterial>().is_err(), "{bad}");
+        }
+    }
 
     /// `TICK:X,Y:COUNT:ENERGY`, in that order, and nothing else.
     #[test]

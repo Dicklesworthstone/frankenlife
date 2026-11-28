@@ -197,6 +197,26 @@ pub enum TimelineIntervention {
         /// The composition, [`MATERIAL_CHANNELS`] components.
         direction: Vec<Exact>,
     },
+    /// [`Intervention::InjectEnergyRegion`].
+    InjectEnergyRegion {
+        /// The disk's centre in world units.
+        center: [Exact; 2],
+        /// The disk's radius in world units.
+        radius: Exact,
+        /// The total energy distributed over the region.
+        amount: Exact,
+    },
+    /// [`Intervention::InjectMaterialRegion`].
+    InjectMaterialRegion {
+        /// The disk's centre in world units.
+        center: [Exact; 2],
+        /// The disk's radius in world units.
+        radius: Exact,
+        /// The total energy distributed over the region.
+        amount: Exact,
+        /// The composition, [`MATERIAL_CHANNELS`] components.
+        direction: Vec<Exact>,
+    },
     /// [`Intervention::RemoveOrganisms`].
     RemoveOrganisms {
         /// The centre.
@@ -230,6 +250,26 @@ impl From<&Intervention> for TimelineIntervention {
                 ref direction,
             } => Self::InjectMaterial {
                 cell,
+                amount: Exact(amount),
+                direction: direction.iter().copied().map(Exact).collect(),
+            },
+            Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            } => Self::InjectEnergyRegion {
+                center: center.map(Exact),
+                radius: Exact(radius),
+                amount: Exact(amount),
+            },
+            Intervention::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => Self::InjectMaterialRegion {
+                center: center.map(Exact),
+                radius: Exact(radius),
                 amount: Exact(amount),
                 direction: direction.iter().copied().map(Exact).collect(),
             },
@@ -291,6 +331,36 @@ impl TimelineIntervention {
                     })?;
                 Intervention::InjectMaterial {
                     cell: *cell,
+                    amount: amount.0,
+                    direction,
+                }
+            }
+            Self::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            } => Intervention::InjectEnergyRegion {
+                center: center.map(|coordinate| coordinate.0),
+                radius: radius.0,
+                amount: amount.0,
+            },
+            Self::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => {
+                let components: Vec<f64> = direction.iter().map(|component| component.0).collect();
+                let direction: [f64; MATERIAL_CHANNELS] =
+                    components.try_into().map_err(|components: Vec<f64>| {
+                        invalid(format!(
+                            "a composition of {} components, not {MATERIAL_CHANNELS}",
+                            components.len()
+                        ))
+                    })?;
+                Intervention::InjectMaterialRegion {
+                    center: center.map(|coordinate| coordinate.0),
+                    radius: radius.0,
                     amount: amount.0,
                     direction,
                 }

@@ -101,6 +101,18 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     the population cap and genome quota, numbered after the `--inject`, `--inject-material` and `--remove`
     commands. A count of 0 or above 4096, or an endowment that is not a finite positive energy at most `f32::MAX`,
     is refused at admission: exit 2 before any tick.
+  - FL-022: `--inject-region TICK:X,Y:RADIUS:AMOUNT` and
+    `--inject-material-region TICK:X,Y:RADIUS:AMOUNT:K=V,…`, repeatable on `run` and `branch`.
+    X, Y and RADIUS are world units. Each brush shares one total AMOUNT of ecological energy uniformly
+    among cell centres in its minimum-image torus disk, visiting each cell once in row-major order. If no
+    centre is covered, the disk's containing cell receives the request. Actual representable deposits are
+    charged conservatively and reported as `command-injection`, never more than AMOUNT; material carries
+    chemistry only for that actual gain. The radius is positive and at most half the shorter world side.
+    Region-energy commands are numbered after the existing four command groups, then region-material
+    commands, preserving legacy identities. Checkpoints, journal replay and branch command histories retain
+    the complete world-space payload. `tests/resume.rs::region_brushes_are_journaled_checkpointed_and_replayed`
+    compares final checkpoint bytes after damaged-checkpoint recovery; `tests/branch.rs` checks exact
+    control agreement before, and divergence after, the target boundary.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
 - `flife step DIR --ticks N` (plan §12.3, §14.6; N at least 1, default 1; zero is refused by the argument parser,
   exit 2) is `flife resume` to N ticks past the tick the run resumes at, once its journal is replayed: the newest
@@ -111,7 +123,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   emit)`, where `ResumeOptions::until` is an `Until`: `Tick(t)`, or `Past(n)` for `flife step`.
   `Persistence::new(dir, config)` gives the configured defaults. `scheduled` is a list of `ScheduledCommand`s (`Inject(Injection)`, `Material(Material)`, `Remove(Removal)` or
   `Introduce(Introduction)`, FL-022); `ScheduledCommand::listed(injections, materials, removals, introductions)`
-  numbers them as the command line does.
+  numbers the legacy groups. `listed_with_regions` appends `InjectRegion(RegionInjection)` and
+  `MaterialRegion(RegionMaterial)` in the command line's order.
 - FL-040: `--metrics-every M` on `flife run` and `flife resume`, 0 (none) by default; `RunOptions::metrics_every`
   and `ResumeOptions::metrics_every` in the library. `Tracker::new(world, M)`, `Tracker::record(report)` and
   `Tracker::sample(epoch)` are public, so a client that steps a world itself can use them.
@@ -1616,7 +1629,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - Power loss is FL-035's protocol (flush order), exercised by publishing under `power-loss`, never by cutting
     power. Kills are tested at whatever point the process reached, not at every step of a checkpoint (FL-035 and
     FL-036 test those).
-  - Commands come only from `--inject`, `--inject-material`, `--remove` and `--introduce` at the start of a run
+  - Commands come from `--inject`, `--inject-material`, `--remove`, `--introduce`, `--inject-region` and
+    `--inject-material-region` at the start of a run
     or branch. Commands submitted to a resumed run, and the other interventions, are FL-022.
   - Retention is by count. Pinned discoveries and journal compaction (§16.7) are later, and the catalog's
     checkpoint index keeps rows for retired manifests.
@@ -1671,8 +1685,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   the bytes (332 of 1.6 M pixels at tick 64), so it would also change the written frames. The
   MP4 encoder is an external `ffmpeg` on `PATH`; without it `--video` is a typed `missing-capability` refusal after
   the frames are written.
-- `--inject` (FL-037) and `--remove` (FL-022) are the only command sources: single-cell energy brushes and disk
-  removals at fixed ticks. The other interventions and recorded commands are FL-022's.
+- The CLI schedules cell and region energy/material brushes, disk removals and seeded introductions at fixed
+  ticks. Source editing remains unbuilt.
 - The survey sees only live organisms. Pairs and triples need their relatives alive. FL-040's records carry each
   lineage's births, deaths, deepest generation and extinction, but no ancestry tree.
 - The survey compares whole genomes and hashes every live genome, which is cheap at this scale.

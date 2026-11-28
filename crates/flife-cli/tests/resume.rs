@@ -1065,6 +1065,97 @@ fn materials_are_journaled_checkpointed_and_replayed_like_any_command() {
     );
 }
 
+/// Region energy and signed-material brushes survive a checkpoint before
+/// application, a damaged newer checkpoint, and journal outcome replay.
+/// The final checkpoint and world must equal the uninterrupted run exactly.
+#[test]
+fn region_brushes_are_journaled_checkpointed_and_replayed() {
+    let config = ecology("write-ahead-before-apply");
+    let with_regions = |run_dir: &Path, ticks| {
+        let mut args = run_args(&config, run_dir, ticks, 0);
+        args.extend([
+            "--inject-region".to_owned(),
+            "100:16,16:3:30".to_owned(),
+            "--inject-material-region".to_owned(),
+            "160:0,0:2:12:0=0.6,31=-0.8".to_owned(),
+        ]);
+        args
+    };
+    let whole = fresh("regions-whole");
+    let (status, out, err) = flife(&strs(&with_regions(&whole, HORIZON)));
+    assert_eq!(status, Some(0), "{err:?}");
+    let end = one(&out, "end");
+    assert_eq!(
+        end["persisted"]["journal"],
+        json!({"admitted": 6, "outcomes": 6})
+    );
+    assert_ne!(
+        end["digest"],
+        uninterrupted().digest,
+        "brushes affect the world"
+    );
+    let expected = (
+        end["digest"].clone(),
+        checkpoint_at(&out, HORIZON)["sha256"].clone(),
+    );
+
+    let part = fresh("regions-damaged-newest");
+    let (status, out, err) = flife(&strs(&with_regions(&part, 102)));
+    assert_eq!(status, Some(0), "{err:?}");
+    let newest = checkpoint_at(&out, 102)["sequence"]
+        .as_u64()
+        .expect("sequence");
+    let before = checkpoint_at(&out, 98)["sequence"]
+        .as_u64()
+        .expect("sequence");
+    {
+        let store =
+            common::open_store(part.join("store"), Durability::ProcessCrash).expect("store opens");
+        let restored = restore(
+            &store.load(before).expect("checkpoint loads"),
+            NumericalProfile::reference_f32().expect("profile"),
+        )
+        .expect("restores");
+        assert_eq!(
+            restored.book.status(CommandId::new(5)),
+            Some(&CommandStatus::Pending)
+        );
+        assert_eq!(
+            restored.book.status(CommandId::new(6)),
+            Some(&CommandStatus::Pending)
+        );
+        fs::write(store.manifest_path(newest), b"damaged").expect("damages only test checkpoint");
+    }
+    let (status, out, err) = resume(&part);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(
+        one(&out, "resume")["checkpoint"],
+        json!({"sequence": before, "tick": 98})
+    );
+    reaches_the_uninterrupted_state(&out, (&expected.0, &expected.1));
+    assert_eq!(
+        one(&out, "end")["persisted"]["journal"],
+        json!({"admitted": 6, "outcomes": 6})
+    );
+
+    let refused_dir = fresh("regions-invalid-direction");
+    let (status, out, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "1",
+        "--run-dir",
+        text(&refused_dir),
+        "--inject-material-region",
+        "0:1,1:2:4:0=1,1=1",
+    ]);
+    assert_eq!(status, Some(2), "{out:?} {err:?}");
+    assert!(
+        all(&out, "end").is_empty(),
+        "invalid brush cannot publish a tick"
+    );
+}
+
 /// FL-022's seeded introductions at ticks 100 (six organisms at the
 /// centre) and 160 (three at a corner cell): commands 5 and 6, after the
 /// injections.

@@ -1523,6 +1523,32 @@ fn a_preview_says_what_a_click_does() {
         preview_line(&preview(Preview::NoMaterial)),
         "a click does nothing: select an organism for its material"
     );
+    assert_eq!(
+        preview_line(&preview(Preview::DrawnNoMaterial)),
+        "a release does nothing: select an organism for its material"
+    );
+    assert_eq!(
+        preview_line(&preview(Preview::Drawn {
+            stroke: Some(Stroke::EnergyRegion {
+                center: [16.4, 12.0],
+                radius: 4.567_8,
+                amount: 128.0,
+            }),
+        })),
+        "a release adds 128.0 total energy across cells within 4.57 world units of the press"
+    );
+    assert_eq!(
+        preview_line(&preview(Preview::Drawn {
+            stroke: Some(Stroke::MaterialRegion {
+                center: [16.4, 12.0],
+                radius: 4.567_8,
+                amount: 32.0,
+                direction: [0.0; 32],
+            }),
+        })),
+        "a release adds 32.0 total energy of the selected organism's material across cells \
+         within 4.57 world units of the press"
+    );
     // A removal disk being drawn: what its release does, about the press.
     assert_eq!(
         preview_line(&preview(Preview::Drawn {

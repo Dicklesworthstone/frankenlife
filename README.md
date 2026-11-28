@@ -590,14 +590,18 @@ E arms the energy brush, X the removal brush, M the material brush and I the int
 again disarms). With one armed, a click adds 64 units of declared energy to the field cell under it; removes the
 organisms within 12 points of it on screen, their energy recycled as a death's; adds 64 units of material whose
 composition is the selected organism's affinity direction, the material it converts best; or introduces 8
-founder-drawn organisms there. With the removal brush armed, a drag draws the disk instead of panning: press at
-its centre, drag out its radius, release to remove the organisms in it. `-` and `=` halve and double the armed
+founder-drawn organisms there. With E, M or X armed, a drag draws a disk instead of panning: press at its centre,
+drag out its radius, and release to add energy or material across the disk, or remove the organisms in it.
+Energy and material amounts are totals across the disk's cells, including across the torus seams; a disk too
+small to contain a cell centre uses the cell under the press. Material requires a selected organism.
+`-` and `=` halve and double the armed
 brush's amount (1 to 4,096 energy) or count (1 to 64 organisms), and with the removal brush armed `/` sends the
 removed energy elsewhere in turn: recycled as a death's, dissipated, or taken out of the modeled world. While one
 is armed, the overlay says what a click at the pointer would do, or the release of the disk being drawn: the
-energy it adds, in the model's units, and the cell it lands in, in world units; or for removal, the radius about
+energy it adds, in the model's units, and the cell or disk it lands in, in world units; or for removal, the radius about
 the pointer (or the press) and where the removed energy goes. The world shows where: the cell is outlined in
-amber, or the removal's disc in red. Each click or drawn disk is a command: a `submitted` record names the
+amber, an energy or material disk in amber, or the removal's disc in red. Each click or drawn disk is one command,
+with the amount captured at release: a `submitted` record names the
 boundary it will apply at, with its amount, count or disposition, and a `finished` record the tick it applied at
 and the energy it moved.
 

@@ -12,7 +12,9 @@
 //! Those are the defaults. [`BrushSettings`] holds each brush's amount or
 //! count as a power of two of its default and the removal's disposition
 //! (`recycle`, `dissipate` or `remove`), which the Studio's `-`, `=` and
-//! `/` keys change; a stroke carries what they were at its click.
+//! `/` keys change; a stroke carries what they were at its click or release.
+//! Energy and material drags draw the same disk as removal ([`drawn_brush`]);
+//! their amount is the total energy spread over that disk, not per cell.
 //!
 //! The payload is world-space: a cell index on the field grid, or a world
 //! centre and a radius in world units, with the material's composition and
@@ -23,9 +25,9 @@
 //! While a brush is armed, its [`preview`] is the stroke a click at the
 //! pointer would make there now, by the same mapping, with the world
 //! rectangle of its cell: what the overlay says a click will do (plan
-//! §14.3). While a removal's disk is being drawn, it is [`drawing`]'s:
+//! §14.3). While a brush's disk is being drawn, it is [`drawing_brush`]'s:
 //! the disk a release would apply. [`preview_region`] is the region it
-//! outlines on the world: the cell, or the removal's disc, coloured by
+//! outlines on the world: the cell or the disc, coloured by
 //! whether the stroke adds energy or removes it.
 
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
@@ -71,7 +73,7 @@ impl Brush {
     }
 }
 
-/// One click of a brush, in world space: what the session is asked to
+/// One click or drawn disk of a brush, in world space: what the session is asked to
 /// apply.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[expect(
@@ -84,6 +86,15 @@ pub enum Stroke {
         /// The cell's `[x, y]` index on the field grid.
         cell: [u32; 2],
         /// The energy added.
+        amount: f64,
+    },
+    /// Declared total energy spread over a disk on the torus.
+    EnergyRegion {
+        /// A world position in `[0, L_x) × [0, L_y)`.
+        center: [f64; 2],
+        /// In world units.
+        radius: f64,
+        /// The total energy added across the disk's cells.
         amount: f64,
     },
     /// The organisms within `radius` world units of `center` on the torus.
@@ -105,6 +116,17 @@ pub enum Stroke {
         /// The composition per unit energy, `‖direction‖₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
     },
+    /// Declared total energy with a chemical composition spread over a disk.
+    MaterialRegion {
+        /// A world position in `[0, L_x) × [0, L_y)`.
+        center: [f64; 2],
+        /// In world units.
+        radius: f64,
+        /// The total energy added across the disk's cells.
+        amount: f64,
+        /// The composition per unit energy, `‖direction‖₂ ≤ 1`.
+        direction: [f64; MATERIAL_CHANNELS],
+    },
     /// Founder-drawn organisms into one field cell.
     Introduction {
         /// The cell's `[x, y]` index on the field grid.
@@ -117,15 +139,14 @@ pub enum Stroke {
 }
 
 impl Stroke {
-    /// The field cell it applies to; `None` for a removal, which covers a
-    /// disk.
+    /// The field cell it applies to; `None` for a stroke covering a disk.
     #[must_use]
     pub const fn cell(self) -> Option<[u32; 2]> {
         match self {
             Self::Energy { cell, .. }
             | Self::Material { cell, .. }
             | Self::Introduction { cell, .. } => Some(cell),
-            Self::Removal { .. } => None,
+            Self::EnergyRegion { .. } | Self::MaterialRegion { .. } | Self::Removal { .. } => None,
         }
     }
 
@@ -133,9 +154,9 @@ impl Stroke {
     #[must_use]
     pub const fn brush(self) -> Brush {
         match self {
-            Self::Energy { .. } => Brush::Energy,
+            Self::Energy { .. } | Self::EnergyRegion { .. } => Brush::Energy,
             Self::Removal { .. } => Brush::Removal,
-            Self::Material { .. } => Brush::Material,
+            Self::Material { .. } | Self::MaterialRegion { .. } => Brush::Material,
             Self::Introduction { .. } => Brush::Introduction,
         }
     }
@@ -154,14 +175,24 @@ impl Stroke {
         }
     }
 
-    /// The canonical payload: [`Intervention::InjectEnergy`],
+    /// The canonical payload: [`Intervention::InjectEnergy`] or
+    /// [`Intervention::InjectEnergyRegion`],
     /// [`Intervention::RemoveOrganisms`] with its disposition,
-    /// [`Intervention::InjectMaterial`] or
+    /// [`Intervention::InjectMaterial`] or [`Intervention::InjectMaterialRegion`], or
     /// [`Intervention::IntroduceOrganisms`].
     #[must_use]
     pub const fn intervention(self) -> Intervention {
         match self {
             Self::Energy { cell, amount } => Intervention::InjectEnergy { cell, amount },
+            Self::EnergyRegion {
+                center,
+                radius,
+                amount,
+            } => Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            },
             Self::Removal {
                 center,
                 radius,
@@ -177,6 +208,17 @@ impl Stroke {
                 direction,
             } => Intervention::InjectMaterial {
                 cell,
+                amount,
+                direction,
+            },
+            Self::MaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => Intervention::InjectMaterialRegion {
+                center,
+                radius,
                 amount,
                 direction,
             },
@@ -427,6 +469,45 @@ pub fn drawn(
     )
 }
 
+/// A disk drawn by the energy, material or removal brush, with exactly
+/// [`drawn`]'s geometry. Energy and material add the supplied amount once
+/// across the disk's cell centres, with the containing cell as fallback
+/// for a disk too small to reach any centre. The material's direction and
+/// the amount are captured in the stroke; no material means no stroke.
+/// The introduction brush does not draw a disk.
+#[must_use]
+pub fn drawn_brush(
+    brush: Brush,
+    viewport: &Viewport,
+    logical: [f64; 2],
+    center: [f64; 2],
+    edge: [f64; 2],
+    supplies: &Supplies,
+) -> Option<Stroke> {
+    let Stroke::Removal { center, radius, .. } = drawn(viewport, logical, center, edge)? else {
+        return None;
+    };
+    match brush {
+        Brush::Energy => Some(Stroke::EnergyRegion {
+            center,
+            radius,
+            amount: supplies.settings.amount(brush)?,
+        }),
+        Brush::Material => Some(Stroke::MaterialRegion {
+            center,
+            radius,
+            amount: supplies.settings.amount(brush)?,
+            direction: supplies.material?,
+        }),
+        Brush::Removal => Some(Stroke::Removal {
+            center,
+            radius,
+            disposition: supplies.settings.disposition(),
+        }),
+        Brush::Introduction => None,
+    }
+}
+
 /// The removal centred on the world point `center`, `points` logical
 /// points in radius on screen.
 fn removal(
@@ -448,7 +529,7 @@ fn removal(
 }
 
 /// What a click of an armed brush at the pointer would do, or a release
-/// of the removal disk being drawn (plan §14.3).
+/// of the brush disk being drawn (plan §14.3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Preview {
     /// The stroke a click at the pointer makes, and for a brush that
@@ -465,10 +546,12 @@ pub enum Preview {
     /// The material brush over the world with no material: no organism is
     /// selected, or its affinity has not been read yet.
     NoMaterial,
-    /// The removal brush's disk being drawn by a drag: what a release with
+    /// A valid material disk is being drawn, but no material is selected.
+    DrawnNoMaterial,
+    /// A brush's disk being drawn by a drag: what a release with
     /// the pointer where it is applies.
     Drawn {
-        /// Exactly what [`drawn`] makes for that release; `None` when the
+        /// Exactly what [`drawn_brush`] makes for that release; `None` when the
         /// drag pressed off the world.
         stroke: Option<Stroke>,
     },
@@ -528,9 +611,38 @@ pub fn drawing(
     }
 }
 
+/// The preview of a brush disk while held: exactly the stroke that
+/// [`drawn_brush`] makes at release, or why there is none. A material disk
+/// without a selected composition reports that refusal before release.
+#[must_use]
+pub fn drawing_brush(
+    brush: Brush,
+    viewport: &Viewport,
+    logical: Option<[f64; 2]>,
+    center: [f64; 2],
+    pointer: Option<[f64; 2]>,
+    supplies: &Supplies,
+) -> Preview {
+    let Some((logical, edge)) = logical.zip(pointer) else {
+        return Preview::Drawn { stroke: None };
+    };
+    match drawn_brush(brush, viewport, logical, center, edge, supplies) {
+        Some(stroke) => Preview::Drawn {
+            stroke: Some(stroke),
+        },
+        None if brush == Brush::Material
+            && supplies.material.is_none()
+            && drawn(viewport, logical, center, edge).is_some() =>
+        {
+            Preview::DrawnNoMaterial
+        }
+        None => Preview::Drawn { stroke: None },
+    }
+}
+
 /// The region `preview` outlines on the world (plan §14.3: the preview
 /// shows its "affected region, and whether it adds/removes energy"): its
-/// cell's rectangle for a brush that applies to a cell, the disc a removal
+/// cell's rectangle for a brush that applies to a cell, the disc a brush
 /// takes, clicked or drawn, and whether the stroke removes energy from the
 /// world (a removal does: the share of the removed organisms' energy not
 /// recycled to the field is dissipated). `None` without a stroke.
@@ -545,7 +657,12 @@ pub fn preview_region(preview: &Preview) -> Option<Region> {
     };
     let shape = match (stroke, region) {
         (_, Some(bounds)) => RegionShape::Rectangle(*bounds),
-        (Stroke::Removal { center, radius, .. }, None) => RegionShape::Disc {
+        (
+            Stroke::Removal { center, radius, .. }
+            | Stroke::EnergyRegion { center, radius, .. }
+            | Stroke::MaterialRegion { center, radius, .. },
+            None,
+        ) => RegionShape::Disc {
             center: *center,
             radius: *radius,
         },

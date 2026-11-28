@@ -487,7 +487,10 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   the library calls `checkpoint`/`restore` remain the only checkpoint paths here.
 - `block_on_inline` must not run on an Asupersync runtime thread (FrankenSQLite reaches for the thread's runtime
   while it parks, and an open never completes), so journal I/O runs on the writer thread or a plain thread.
-- Area brushes, source edits and the native input mapping are FL-022. Single-cell `InjectEnergy` (FL-014),
+- Area `InjectEnergyRegion` and `InjectMaterialRegion` commands use distinct canonical payload tags and retain
+  their exact centre, radius, total energy and composition through admission, cancellation and checkpoint/journal
+  replay (`tests/region_brush.rs`). Source edits and native area-brush input are still FL-022 work.
+  Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
   payloads so far.
 - The tick runs on the owner task. Admitting it as bounded compute work with cancellation between tiles is later,

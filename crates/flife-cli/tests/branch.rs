@@ -808,6 +808,38 @@ fn a_material_branch_matches_its_control_until_the_material_and_differs_after() 
     );
 }
 
+/// Both region brush kinds are branch-local commands. They preserve the
+/// control trajectory through their target boundary and change it after.
+#[test]
+fn region_brushes_change_only_the_intervention_branch_at_their_boundary() {
+    let config = ecology("write-ahead-before-apply");
+    let parent = fresh("region-parent");
+    run(&config, &parent, FORK);
+    let control = fresh("region-control");
+    branch(&parent, &control, FORK, &[]);
+    let treated = fresh("region-treated");
+    let made = branch(
+        &parent,
+        &treated,
+        FORK,
+        &[
+            "--inject-region",
+            "125:16,16:3:20",
+            "--inject-material-region",
+            "125:0,0:2:8:0=0.6,31=-0.8",
+        ],
+    );
+    assert_eq!(made["commands"], json!([5, 6]));
+    assert_eq!(
+        reached(&resume(&control, 125), 125),
+        reached(&resume(&treated, 125), 125),
+    );
+    assert_ne!(
+        reached(&resume(&control, 126), 126),
+        reached(&resume(&treated, 126), 126),
+    );
+}
+
 /// FL-022's seeded introduction in a branch: branched at [`FORK`] with
 /// `--introduce` (six organisms at the centre at tick 125), it numbers the
 /// introduction after the inherited commands, matches its control branch

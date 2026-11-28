@@ -21,8 +21,8 @@ use flife_cli::{
     BranchOptions, CancelToken, CheckpointMode, ColorMapping, ControllerChoice, DiscoverOptions,
     Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment,
     FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles, Persistence,
-    Removal, ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, Stop,
-    StoreDurability, Style, TransplantOptions, Until, Validation,
+    RegionInjection, RegionMaterial, Removal, ResumeOptions, RunOptions, ScheduledCommand,
+    Selection, ShardSpec, Stop, StoreDurability, Style, TransplantOptions, Until, Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -94,6 +94,24 @@ impl RefusedFeatureFlags {
     fn any(&self) -> bool {
         !self.disable.is_empty() || !self.enable.is_empty() || self.v1_compat > 0
     }
+}
+
+/// Whole-disk interventions available both when founding and when branching.
+#[derive(Debug, clap::Args)]
+struct RegionBrushFlags {
+    /// Share AMOUNT total energy across cell centres in a periodic disk;
+    /// X,Y and RADIUS are world units. A subcell disk uses its containing
+    /// cell. Repeatable; numbered after the legacy single-cell commands.
+    #[arg(long = "inject-region", value_name = "TICK:X,Y:RADIUS:AMOUNT")]
+    region_injections: Vec<RegionInjection>,
+    /// Share AMOUNT total energy with signed composition K=V,... across a
+    /// periodic disk. The direction's norm must be at most one. Repeatable;
+    /// numbered after --inject-region commands.
+    #[arg(
+        long = "inject-material-region",
+        value_name = "TICK:X,Y:RADIUS:AMOUNT:K=V,..."
+    )]
+    region_materials: Vec<RegionMaterial>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -192,6 +210,8 @@ enum Command {
         /// commands, in order.
         #[arg(long = "introduce", value_name = "TICK:X,Y:COUNT:ENERGY")]
         introductions: Vec<Introduction>,
+        #[command(flatten)]
+        regions: RegionBrushFlags,
         #[command(flatten)]
         features: FeatureFlags,
     },
@@ -302,6 +322,8 @@ enum Command {
         /// `--inject`, `--inject-material` and `--remove` commands.
         #[arg(long = "introduce", value_name = "TICK:X,Y:COUNT:ENERGY")]
         introductions: Vec<Introduction>,
+        #[command(flatten)]
+        regions: RegionBrushFlags,
         /// `power-loss` (the default) flushes the founding checkpoint to
         /// stable storage before publishing it; `process-crash` relies on
         /// atomic renames.
@@ -762,6 +784,7 @@ fn main() -> ExitCode {
             materials,
             removals,
             introductions,
+            regions,
             features: _,
         } => {
             let config = match load(&config, &overrides) {
@@ -791,7 +814,14 @@ fn main() -> ExitCode {
                     controllers,
                     metrics_every,
                 },
-                &ScheduledCommand::listed(&injections, &materials, &removals, &introductions),
+                &ScheduledCommand::listed_with_regions(
+                    &injections,
+                    &materials,
+                    &removals,
+                    &introductions,
+                    &regions.region_injections,
+                    &regions.region_materials,
+                ),
                 persistence.as_ref(),
                 print,
             ))
@@ -805,6 +835,7 @@ fn main() -> ExitCode {
             materials,
             removals,
             introductions,
+            regions,
             checkpoint_durability,
         } => match flife_cli::branch(
             &parent,
@@ -812,11 +843,13 @@ fn main() -> ExitCode {
             &BranchOptions {
                 at,
                 name,
-                commands: ScheduledCommand::listed(
+                commands: ScheduledCommand::listed_with_regions(
                     &injections,
                     &materials,
                     &removals,
                     &introductions,
+                    &regions.region_injections,
+                    &regions.region_materials,
                 ),
                 durability: checkpoint_durability,
             },

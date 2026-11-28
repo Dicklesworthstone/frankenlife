@@ -63,8 +63,11 @@ impl Command {
     /// number as its little-endian bits. The payload opens with its
     /// NUL-terminated tag: `inject-energy` and the cell and amount;
     /// `inject-material`, the cell, the amount and the 32 direction
-    /// components in channel order; `remove-organisms`, the centre, the
-    /// radius and the NUL-terminated disposition name; or
+    /// components in channel order; `inject-energy-region`, the centre,
+    /// radius and total amount; `inject-material-region`, the same region
+    /// and amount followed by its 32 direction components;
+    /// `remove-organisms`, the centre, the radius and the
+    /// NUL-terminated disposition name; or
     /// `introduce-organisms`, the cell, the count and the energy.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
@@ -106,6 +109,32 @@ impl Command {
                 bytes.extend_from_slice(&cell[0].to_le_bytes());
                 bytes.extend_from_slice(&cell[1].to_le_bytes());
                 bytes.extend_from_slice(&amount.to_bits().to_le_bytes());
+                for component in direction {
+                    bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            } => {
+                bytes.extend_from_slice(b"inject-energy-region");
+                bytes.push(0);
+                for value in [center[0], center[1], radius, amount] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => {
+                bytes.extend_from_slice(b"inject-material-region");
+                bytes.push(0);
+                for value in [center[0], center[1], radius, amount] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
                 for component in direction {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
                 }
@@ -181,6 +210,26 @@ impl Command {
                 }
                 Intervention::InjectMaterial {
                     cell,
+                    amount,
+                    direction,
+                }
+            }
+            b"inject-energy-region" => Intervention::InjectEnergyRegion {
+                center: [input.f64()?, input.f64()?],
+                radius: input.f64()?,
+                amount: input.f64()?,
+            },
+            b"inject-material-region" => {
+                let center = [input.f64()?, input.f64()?];
+                let radius = input.f64()?;
+                let amount = input.f64()?;
+                let mut direction = [0.0; MATERIAL_CHANNELS];
+                for component in &mut direction {
+                    *component = input.f64()?;
+                }
+                Intervention::InjectMaterialRegion {
+                    center,
+                    radius,
                     amount,
                     direction,
                 }

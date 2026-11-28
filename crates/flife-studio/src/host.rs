@@ -1120,6 +1120,27 @@ impl Studio {
                         None => self.tally.unstroked += 1,
                     }
                 }
+                CameraMove::DrawnRegion {
+                    center,
+                    edge,
+                    brush,
+                    settings,
+                } => {
+                    supplies.settings = settings;
+                    match logical.and_then(|size| {
+                        brush::drawn_brush(
+                            brush,
+                            &viewport,
+                            size,
+                            [center.x, center.y],
+                            [edge.x, edge.y],
+                            &supplies,
+                        )
+                    }) {
+                        Some(stroke) => strokes.push(stroke),
+                        None => self.tally.unstroked += 1,
+                    }
+                }
                 // Through the view as it was at the click or the release.
                 CameraMove::Measure { center, edge } => {
                     let center = [center.x, center.y];
@@ -1364,12 +1385,13 @@ impl Studio {
             .controls
             .brush()
             .map(|brush| match self.controls.drawing() {
-                Some(center) => brush::drawing(
+                Some(center) => brush::drawing_brush(
+                    brush,
                     self.view.viewport(),
                     logical,
                     [center.x, center.y],
                     pointer,
-                    settings.disposition(),
+                    &self.supplies(settings),
                 ),
                 None => brush::preview(
                     brush,

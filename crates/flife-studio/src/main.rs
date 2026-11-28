@@ -130,6 +130,11 @@ struct Cli {
     /// depends on it.
     #[arg(long, default_value = "auto", value_parser = parse_workers)]
     cpu_workers: NonZeroUsize,
+    /// Host threads the live Studio prepares each frame on (FrankenManim's
+    /// compile of the frame's dots, tile lists and bins). The default is 8,
+    /// or this host's cores when fewer. No frame depends on it.
+    #[arg(long, value_name = "THREADS")]
+    preparation_threads: Option<NonZeroUsize>,
     /// Where due controllers are evaluated: `metal`, `cpu` (the reference),
     /// `torch` (FrankenTorch's CPU kernel on the world's workers), or `auto`
     /// (the default): Metal where this host has it and the world uses at
@@ -1166,6 +1171,9 @@ fn main() -> ExitCode {
         Ok(studio) => studio,
         Err(error) => return fail(error.kind(), error.to_string(), 2),
     };
+    if let Some(threads) = cli.preparation_threads {
+        studio.set_preparation_threads(threads);
+    }
     let mut timeline = match cli
         .timeline
         .as_deref()

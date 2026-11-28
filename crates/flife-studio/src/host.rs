@@ -1559,6 +1559,16 @@ impl Studio {
         &self.view
     }
 
+    /// Prepare each frame on up to `threads` host threads: FrankenManim's
+    /// compile of the frame's dots and its tile lists, bins and checks
+    /// ([`WorldView::set_preparation_threads`]). The Studio opens with 8
+    /// (`FRAME_PREPARATION_THREADS`), or this host's cores when fewer. No
+    /// frame depends on it, and the preparation's memory does not: its
+    /// workers share the frame's preparation limit.
+    pub fn set_preparation_threads(&mut self, threads: NonZeroUsize) {
+        self.view.set_preparation_threads(threads);
+    }
+
     /// The pacer that times the display's motion.
     #[must_use]
     pub const fn pacer(&self) -> &Pacer {

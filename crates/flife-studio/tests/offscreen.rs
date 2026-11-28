@@ -171,6 +171,25 @@ fn an_offscreen_studio_draws_its_views_frame() {
 }
 
 #[test]
+fn a_studio_preparing_on_more_threads_draws_the_same_frame() {
+    if !MetalRenderer::is_available() {
+        println!("no Metal device: skipped");
+        return;
+    }
+    let frames = [1, 3].map(|threads| {
+        let threads = NonZeroUsize::new(threads).expect("nonzero");
+        let mut studio = Studio::open(&config(), &options(false)).expect("opens offscreen");
+        studio.set_preparation_threads(threads);
+        assert_eq!(studio.view().preparation_threads(), threads);
+        assert!(studio.frame().expect("a frame").drawn);
+        let frame = studio.last_frame().expect("the frame").as_bytes().to_vec();
+        studio.close().expect("closes");
+        frame
+    });
+    assert!(frames[0] == frames[1], "the threads change no frame");
+}
+
+#[test]
 fn posted_input_drives_an_offscreen_studio_as_a_windows_does() {
     if !MetalRenderer::is_available() {
         println!("no Metal device: skipped");

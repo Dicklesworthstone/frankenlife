@@ -1370,6 +1370,51 @@ pub fn tanh_poly9_f64_as_f32_4_fast(xs: [f64; 4]) -> Option<[f32; 4]> {
     None
 }
 
+/// Branchless 4-lane degree-9 `tanh(x) as f32` evaluation returning
+/// `(values, all_fast_ok)`.
+///
+/// Unconditionally evaluates the zero-division Estrin polynomial (never
+/// trapping even on out-of-range or nonfinite inputs) and sets
+/// `all_fast_ok = true` iff every lane satisfies `|x| <= TANH_POLY9_MAX`,
+/// clears F32 subnormals, and clears the F32 midpoint tie guard. Tight sensor
+/// loops write `values` unconditionally and accumulate a bitmask
+/// `slow_mask |= u16::from(!all_fast_ok) << idx` with zero mispredicting
+/// branches, then overwrite only set bits via [`tanh_f64_as_f32_4`].
+#[inline(always)]
+#[must_use]
+pub fn tanh_poly9_f64_as_f32_4_branchless(xs: [f64; 4]) -> ([f32; 4], bool) {
+    let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
+    let approx = tanh_poly9_4(mags);
+
+    const TIE: u64 = 1 << 28;
+    const LOW_MASK: u64 = (1 << 29) - 1;
+    const MARGIN: u64 = TANH_POLY9_TIE_MARGIN;
+    const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
+    let b0 = approx[0].to_bits();
+    let b1 = approx[1].to_bits();
+    let b2 = approx[2].to_bits();
+    let b3 = approx[3].to_bits();
+    let ok = (mags[0] <= TANH_POLY9_MAX)
+        & (mags[1] <= TANH_POLY9_MAX)
+        & (mags[2] <= TANH_POLY9_MAX)
+        & (mags[3] <= TANH_POLY9_MAX)
+        & (b0.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & (b1.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & (b2.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & (b3.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & ((b0 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & ((b1 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN);
+    let out = [
+        approx[0].copysign(xs[0]) as f32,
+        approx[1].copysign(xs[1]) as f32,
+        approx[2].copysign(xs[2]) as f32,
+        approx[3].copysign(xs[3]) as f32,
+    ];
+    (out, ok)
+}
+
 /// Four-lane batch [`tanh_f64_as_f32`], bit-identical to
 /// `[tanh_f64_as_f32(xs[0])?, tanh_f64_as_f32(xs[1])?, tanh_f64_as_f32(xs[2])?, tanh_f64_as_f32(xs[3])?]`.
 ///
@@ -2131,8 +2176,21 @@ mod batch_tests {
 
         for &xs in samples.as_chunks::<4>().0 {
             let got = tanh_f64_as_f32_4(xs).expect("valid tanh_f64_as_f32_4");
+            let (fast_vals, fast_ok) = tanh_poly9_f64_as_f32_4_branchless(xs);
+            assert_eq!(
+                fast_ok,
+                tanh_poly9_f64_as_f32_4_fast(xs).is_some(),
+                "branchless ok disagrees with fast for {xs:?}"
+            );
             for (lane, &x) in xs.iter().enumerate() {
                 let expected = tanh_f64_as_f32(x).expect("valid scalar tanh_f64_as_f32");
+                if fast_ok {
+                    assert_eq!(
+                        fast_vals[lane].to_bits(),
+                        expected.to_bits(),
+                        "branchless lane {lane} mismatch for {xs:?}"
+                    );
+                }
                 assert_eq!(
                     got[lane].to_bits(),
                     expected.to_bits(),

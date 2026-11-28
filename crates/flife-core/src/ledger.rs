@@ -547,10 +547,9 @@ impl TickLedger {
             let mut replay_res: Result<(), CoreError> = Ok(());
             let ledger = &mut *self;
             let side_fn_ref = &side_fn;
+            let run_side = |_, task: &mut T| side_fn_ref(task);
             crate::pool::scope_workers(workers, "replay ledger logs", |scope| {
-                for task in side_tasks.iter_mut() {
-                    scope.spawn(move || side_fn_ref(task));
-                }
+                scope.spawn_indexed(0, side_tasks, &run_side);
                 for log in logs.iter_mut() {
                     if let Err(err) = log.replay(ledger) {
                         replay_res = Err(err);
@@ -600,11 +599,12 @@ impl TickLedger {
         let motion_ref = &mut motion_sum;
         let other_ref = &mut other_sums;
         let side_fn_ref = &side_fn;
+        let run_side = |_, task: &mut T| side_fn_ref(task);
 
         crate::pool::scope_workers(workers, "replay ledger logs", |scope| {
-            for task in side_tasks.iter_mut() {
-                scope.spawn(move || side_fn_ref(task));
-            }
+            // Spawn the 6 long serial Neumaier ledger lanes first so they claim
+            // P-cores immediately, then fan out `side_tasks` (e.g. emission
+            // deposit merge slices) in O(log P) across the remaining cores.
             scope.spawn(move || {
                 for &entries in slices_ref {
                     for &entry in entries {
@@ -723,6 +723,9 @@ impl TickLedger {
                     }
                 }
             });
+            if !side_tasks.is_empty() {
+                scope.spawn_indexed(0, side_tasks, &run_side);
+            }
             // Main thread runs Lane 0 (`debited` + `credited` for all transfers).
             for &entries in slices_ref {
                 for &entry in entries {

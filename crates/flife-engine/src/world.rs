@@ -3536,8 +3536,18 @@ impl World {
                     lane_flows.push(&mut lane.flows);
                 }
             }
-            tick_ledger.replay_logs_on(&mut lane_flows, merge_workers)?;
-            emissions.reset_and_append_all_on(&mut lane_emissions, merge_workers)?;
+            if let Some(mut merge_tasks) =
+                emissions.prepare_reset_and_append_tasks(&mut lane_emissions, merge_workers)?
+            {
+                tick_ledger.replay_logs_with_on(
+                    &mut lane_flows,
+                    merge_workers,
+                    &mut merge_tasks,
+                    flife_field::DepositMergeTask::run,
+                )?;
+            } else {
+                tick_ledger.replay_logs_on(&mut lane_flows, merge_workers)?;
+            }
             if let Some(dst) = trail_emissions.as_mut() {
                 dst.reset_and_append_all_on(&mut lane_trails, merge_workers)?;
             }

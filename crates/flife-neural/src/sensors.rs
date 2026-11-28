@@ -20,7 +20,9 @@
 
 use std::ops::Range;
 
-use flife_core::numerics::{tanh_f64_as_f32, tanh_f64_as_f32_4, tanh_poly9_f64_as_f32_4_fast};
+use flife_core::numerics::{
+    tanh_f64_as_f32, tanh_f64_as_f32_4, tanh_poly9_f64_as_f32_4_branchless,
+};
 use flife_core::{CoreError, V2Abi, ValidatedConfig};
 use flife_field::grid::{
     CARRIER0_MOMENT_CHANNELS, CARRIER1_ENERGY_PLANE, CARRIER1_FIRST_MOMENT_PLANE,
@@ -625,15 +627,17 @@ pub fn observe_for_controller_f32_into(
     x_slots[0] = ex;
     y_slots[0] = ey;
 
-    // Fused leaf pass over chemical channel pairs (`1..33`, 2 channels = 4
-    // gradients per iteration): zero function calls inside the loop keeps all
-    // NEON normalization and poly9 constants pinned in registers with zero
-    // stack spills, and `[g0x, g1x, g0y, g1y]` lane order matches NEON 2-wide
-    // division/conversion directly with zero `zip1`/`zip2` shuffles. Any pair
-    // needing medium/large/slow `tanh` records its bit in `slow_mask` for a
-    // cold out-of-line fixup in exact ascending channel order.
+    // Two branch-free NEON passes over chemical channel pairs (`1..33`, 16
+    // pairs = 32 channels):
+    // 1. Compute all 16 independent `z = m / regularized` 2-wide divisions
+    //    without blocking on gradient divides or saturation checks.
+    // 2. Compute all 32 independent `gx`/`gy` divisions and evaluate degree-9
+    //    `tanh` unconditionally with a branchless `slow_mask` bit accumulation,
+    //    eliminating pipeline flushes on ~3–5% `|g| > 0.20` channel pairs.
+    // Any pair failing the degree-9 range/subnormal/tie guard is overwritten
+    // in exact ascending channel order by the cold `saturate_slow_pairs` pass.
     let mut val_acc = [q0 + (gx0 + gy0), 0.0];
-    let mut slow_mask = 0_u16;
+    let mut zs = [[0.0_f64; 2]; (PLANES - 1) / 2];
     let val_pairs = value_slots[1..].as_chunks_mut::<2>().0;
     let x_pairs = x_slots[1..].as_chunks_mut::<2>().0;
     let y_pairs = y_slots[1..].as_chunks_mut::<2>().0;
@@ -641,63 +645,57 @@ pub fn observe_for_controller_f32_into(
     let m_pairs = moments.as_chunks::<2>().0;
     let mx_pairs = moments_x.as_chunks::<2>().0;
     let my_pairs = moments_y.as_chunks::<2>().0;
+    for ((z_slot, dst_f32), &m) in zs.iter_mut().zip(val_pairs.iter_mut()).zip(m_pairs) {
+        let z0 = m[0] / regularized;
+        let z1 = m[1] / regularized;
+        *z_slot = [z0, z1];
+        *dst_f32 = [z0 as f32, z1 as f32];
+        val_acc = [val_acc[0] + z0, val_acc[1] + z1];
+    }
+    let mut slow_mask = 0_u16;
     if unit_l {
-        for (pair_idx, ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my)) in val_pairs
+        for (pair_idx, (((((x_pair, y_pair), gc), &[z0, z1]), &mx), &my)) in x_pairs
             .iter_mut()
-            .zip(x_pairs.iter_mut())
             .zip(y_pairs.iter_mut())
             .zip(grad_pairs.iter_mut())
-            .zip(m_pairs)
+            .zip(&zs)
             .zip(mx_pairs)
             .zip(my_pairs)
             .enumerate()
         {
-            let z0 = m[0] / regularized;
-            let z1 = m[1] / regularized;
-            *dst_f32 = [z0 as f32, z1 as f32];
             let g0x = (mx[0] - z0 * density_x) / regularized;
             let g1x = (mx[1] - z1 * density_x) / regularized;
             let g0y = (my[0] - z0 * density_y) / regularized;
             let g1y = (my[1] - z1 * density_y) / regularized;
             gc[0] = [g0x, g0y];
             gc[1] = [g1x, g1y];
-            val_acc = [val_acc[0] + z0, val_acc[1] + z1];
-            if let Some([sx0, sx1, sy0, sy1]) = tanh_poly9_f64_as_f32_4_fast([g0x, g1x, g0y, g1y]) {
-                *x_pair = [sx0, sx1];
-                *y_pair = [sy0, sy1];
-            } else {
-                slow_mask |= 1_u16 << pair_idx;
-            }
+            let ([sx0, sx1, sy0, sy1], ok) =
+                tanh_poly9_f64_as_f32_4_branchless([g0x, g1x, g0y, g1y]);
+            *x_pair = [sx0, sx1];
+            *y_pair = [sy0, sy1];
+            slow_mask |= u16::from(!ok) << pair_idx;
         }
     } else {
-        for (pair_idx, ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my)) in val_pairs
+        for (pair_idx, (((((x_pair, y_pair), gc), &[z0, z1]), &mx), &my)) in x_pairs
             .iter_mut()
-            .zip(x_pairs.iter_mut())
             .zip(y_pairs.iter_mut())
             .zip(grad_pairs.iter_mut())
-            .zip(m_pairs)
+            .zip(&zs)
             .zip(mx_pairs)
             .zip(my_pairs)
             .enumerate()
         {
-            let z0 = m[0] / regularized;
-            let z1 = m[1] / regularized;
-            *dst_f32 = [z0 as f32, z1 as f32];
             let g0x = (mx[0] - z0 * density_x) / regularized;
             let g1x = (mx[1] - z1 * density_x) / regularized;
             let g0y = (my[0] - z0 * density_y) / regularized;
             let g1y = (my[1] - z1 * density_y) / regularized;
             gc[0] = [g0x, g0y];
             gc[1] = [g1x, g1y];
-            val_acc = [val_acc[0] + z0, val_acc[1] + z1];
-            if let Some([sx0, sx1, sy0, sy1]) =
-                tanh_poly9_f64_as_f32_4_fast([l * g0x, l * g1x, l * g0y, l * g1y])
-            {
-                *x_pair = [sx0, sx1];
-                *y_pair = [sy0, sy1];
-            } else {
-                slow_mask |= 1_u16 << pair_idx;
-            }
+            let ([sx0, sx1, sy0, sy1], ok) =
+                tanh_poly9_f64_as_f32_4_branchless([l * g0x, l * g1x, l * g0y, l * g1y]);
+            *x_pair = [sx0, sx1];
+            *y_pair = [sy0, sy1];
+            slow_mask |= u16::from(!ok) << pair_idx;
         }
     }
     if slow_mask != 0 {

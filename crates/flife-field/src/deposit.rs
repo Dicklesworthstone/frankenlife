@@ -146,6 +146,61 @@ pub struct Deposits {
     shares: Vec<f64>,
 }
 
+/// One disjoint per-source merge unit produced by
+/// [`Deposits::prepare_reset_and_append_tasks`], copying a single tile's
+/// entries, directions, and re-indexed packets into the merged destination
+/// [`Deposits`] buffer and clearing the source lane.
+pub struct DepositMergeTask<'a, 'b> {
+    src: &'a mut Deposits,
+    entry_offset: usize,
+    packet_offset: usize,
+    dst_entries: &'b mut [Entry],
+    dst_directions: &'b mut [[f64; CHANNELS]],
+    dst_packets: &'b mut [Packet],
+}
+
+impl DepositMergeTask<'_, '_> {
+    /// Execute this tile's disjoint copy and clear its source lane.
+    pub fn run(&mut self) {
+        if !self.dst_packets.is_empty() {
+            if self.entry_offset == 0 {
+                self.dst_packets.copy_from_slice(&self.src.packets);
+            } else {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "entry_offset + src.entries <= self.organisms <= u32::MAX"
+                )]
+                let entry_off_u32 = self.entry_offset as u32;
+                for (dst, src_pkt) in self.dst_packets.iter_mut().zip(&self.src.packets) {
+                    *dst = Packet {
+                        cell: src_pkt.cell,
+                        entry: src_pkt.entry + entry_off_u32,
+                        amount: src_pkt.amount,
+                    };
+                }
+            }
+        }
+        if !self.dst_entries.is_empty() {
+            self.dst_directions.copy_from_slice(&self.src.directions);
+            if self.packet_offset == 0 {
+                self.dst_entries.copy_from_slice(&self.src.entries);
+            } else {
+                let pkt_off = self.packet_offset;
+                for (dst, src_ent) in self.dst_entries.iter_mut().zip(&self.src.entries) {
+                    *dst = Entry {
+                        organism: src_ent.organism,
+                        paid: src_ent.paid,
+                        offered: src_ent.offered,
+                        first: src_ent.first + pkt_off,
+                        count: src_ent.count,
+                    };
+                }
+            }
+        }
+        self.src.clear();
+    }
+}
+
 impl Default for Deposits {
     fn default() -> Self {
         Self::new()
@@ -838,24 +893,26 @@ impl Deposits {
         Ok(())
     }
 
-    /// Clear `self` and move every source in `sources` into `self` in slice
-    /// order using up to `workers` threads, leaving each source empty with its
-    /// reserved room intact.
+    /// Validate and prepare disjoint per-lane merge tasks for
+    /// [`Deposits::reset_and_append_all_on`] so callers (such as
+    /// `TickLedger::replay_logs_with_on`) can execute the deposit merge inside
+    /// an existing parallel scope with zero extra barrier.
     ///
-    /// Bit-identical to calling `self.clear()` followed by `self.append(src)`
-    /// for each source in `sources`, while reusing already-initialized lengths
-    /// on steady-state ticks (avoiding serial `memset` of ~100 MiB of
-    /// `directions`) and copying all source tiles into disjoint destination
-    /// slices concurrently across the worker pool.
+    /// Returns `Ok(None)` when the merge completed serially inline (`workers <= 1`,
+    /// below the parallel packet threshold, or at most one source).
     ///
     /// # Errors
     /// As [`Deposits::append`] on the first conflicting or overflowing source;
     /// on error `self` is left empty and sources are untouched.
-    pub fn reset_and_append_all_on(
-        &mut self,
-        sources: &mut [&mut Self],
+    #[expect(
+        clippy::too_many_lines,
+        reason = "atomic pre-validation, buffer reservation, and disjoint slice splitting before parallel merge"
+    )]
+    pub fn prepare_reset_and_append_tasks<'a, 'b>(
+        &'b mut self,
+        sources: &'a mut [&mut Self],
         workers: usize,
-    ) -> Result<(), CoreError> {
+    ) -> Result<Option<Vec<DepositMergeTask<'a, 'b>>>, CoreError> {
         const PARALLEL_PACKETS_MIN: usize = 8_192;
 
         // Validate every source before mutating `self` or clearing any source,
@@ -907,7 +964,7 @@ impl Deposits {
             for src in sources.iter_mut() {
                 self.append(src)?;
             }
-            return Ok(());
+            return Ok(None);
         }
 
         // Reserve destination buffers before mutating `self` so an OOM refusal
@@ -993,15 +1050,7 @@ impl Deposits {
             self.packets.resize(total_packets, dummy_packet);
         }
 
-        struct CopyTask<'a, 'b> {
-            src: &'a mut Deposits,
-            entry_offset: usize,
-            packet_offset: usize,
-            dst_entries: &'b mut [Entry],
-            dst_directions: &'b mut [[f64; CHANNELS]],
-            dst_packets: &'b mut [Packet],
-        }
-        let mut tasks: Vec<CopyTask<'_, '_>> = Vec::with_capacity(sources.len());
+        let mut tasks: Vec<DepositMergeTask<'_, '_>> = Vec::with_capacity(sources.len());
         let mut rem_entries = self.entries.as_mut_slice();
         let mut rem_directions = self.directions.as_mut_slice();
         let mut rem_packets = self.packets.as_mut_slice();
@@ -1016,7 +1065,7 @@ impl Deposits {
             rem_directions = d_tail;
             let (p_head, p_tail) = rem_packets.split_at_mut(p_len);
             rem_packets = p_tail;
-            tasks.push(CopyTask {
+            tasks.push(DepositMergeTask {
                 src,
                 entry_offset: entry_cursor,
                 packet_offset: packet_cursor,
@@ -1027,45 +1076,26 @@ impl Deposits {
             entry_cursor += e_len;
             packet_cursor += p_len;
         }
+        Ok(Some(tasks))
+    }
 
-        flife_core::pool::parallel_tasks(workers, "merge deposits", &mut tasks, |_, task| {
-            if !task.dst_packets.is_empty() {
-                if task.entry_offset == 0 {
-                    task.dst_packets.copy_from_slice(&task.src.packets);
-                } else {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "entry_offset + src.entries <= self.organisms <= u32::MAX"
-                    )]
-                    let entry_off_u32 = task.entry_offset as u32;
-                    for (dst, src_pkt) in task.dst_packets.iter_mut().zip(&task.src.packets) {
-                        *dst = Packet {
-                            cell: src_pkt.cell,
-                            entry: src_pkt.entry + entry_off_u32,
-                            amount: src_pkt.amount,
-                        };
-                    }
-                }
-            }
-            if !task.dst_entries.is_empty() {
-                task.dst_directions.copy_from_slice(&task.src.directions);
-                if task.packet_offset == 0 {
-                    task.dst_entries.copy_from_slice(&task.src.entries);
-                } else {
-                    let pkt_off = task.packet_offset;
-                    for (dst, src_ent) in task.dst_entries.iter_mut().zip(&task.src.entries) {
-                        *dst = Entry {
-                            organism: src_ent.organism,
-                            paid: src_ent.paid,
-                            offered: src_ent.offered,
-                            first: src_ent.first + pkt_off,
-                            count: src_ent.count,
-                        };
-                    }
-                }
-            }
-            task.src.clear();
-        })?;
+    /// Clear `self` and append every source deposit lane in `sources` in order
+    /// using up to `workers` threads, copying disjoint entry, direction, and
+    /// packet slices in parallel without extra heap allocations.
+    ///
+    /// # Errors
+    /// As [`Deposits::append`] on the first conflicting or overflowing source;
+    /// on error `self` is left empty and sources are untouched.
+    pub fn reset_and_append_all_on(
+        &mut self,
+        sources: &mut [&mut Self],
+        workers: usize,
+    ) -> Result<(), CoreError> {
+        if let Some(mut tasks) = self.prepare_reset_and_append_tasks(sources, workers)? {
+            flife_core::pool::parallel_tasks(workers, "merge deposits", &mut tasks, |_, task| {
+                task.run();
+            })?;
+        }
         Ok(())
     }
 }
@@ -2289,10 +2319,13 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
 
             if factor != 0.0 {
                 let dir = &directions[packet.entry as usize][..M];
+                for (dst, &component) in moment.iter_mut().zip(dir) {
+                    *dst = (total * component) * factor;
+                }
                 let blk = &mut accum[batch_len >> 2];
                 let lane = batch_len & 3;
-                for (row, &component) in blk.iter_mut().zip(dir) {
-                    row[lane] = (total * component) * factor;
+                for (row, &val) in blk.iter_mut().zip(&moment) {
+                    row[lane] = val;
                 }
                 cell_at[batch_len] = at;
                 batch_len += 1;

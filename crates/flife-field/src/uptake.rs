@@ -696,7 +696,7 @@ fn resolve_into(
     } else {
         workers
             .saturating_mul(4)
-            .min(64)
+            .min(128)
             .min(items / (UPTAKE_PACKETS_PER_RUN / 2).max(1))
             .max(base_runs)
     };
@@ -1444,6 +1444,7 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
     workers: usize,
     to_u32: fn(I) -> u32,
 ) -> Result<Option<Vec<[usize; INV_STRIPES]>>, CoreError> {
+    const STACK_STRIPE_FAST: usize = 4_096;
     const STACK_STRIPE_BUCKETS: usize = 16_384;
 
     let b_parts = bins.parts_mut();
@@ -1470,6 +1471,7 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
     }
 
     struct StripeSortTask<'a, I> {
+        stripe_idx: usize,
         bucket_base: usize,
         item_base: usize,
         pkts_in: &'a [GrantPacket],
@@ -1483,6 +1485,164 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
         largest: u32,
         inv_counts: [usize; INV_STRIPES],
     }
+
+    #[inline(always)]
+    fn sort_stripe_with_counts<I: Copy>(
+        task: &mut StripeSortTask<'_, I>,
+        counts: &mut [u32],
+        stripe_mask: usize,
+        direct_occ: bool,
+        inv_shift: Option<u32>,
+        bin_name: &'static str,
+        to_u32: fn(I) -> u32,
+    ) -> Result<(), CoreError> {
+        #[expect(clippy::cast_possible_truncation, reason = "total_written <= u32::MAX")]
+        let base_u32 = task.item_base as u32;
+        for pkt in task.pkts_in {
+            counts[pkt.cell & stripe_mask] += 1;
+        }
+        let mut local_run = 0_u32;
+        let mut largest = 0_u32;
+        if direct_occ {
+            let mut occ_pos = 0_usize;
+            for (local_b, (count_slot, out_off)) in counts
+                .iter_mut()
+                .zip(task.offsets_out.iter_mut())
+                .enumerate()
+            {
+                let c = *count_slot;
+                *count_slot = local_run;
+                if c > 0 {
+                    #[expect(clippy::cast_possible_truncation, reason = "cells <= u32::MAX")]
+                    {
+                        task.occ_direct[occ_pos] = (task.bucket_base + local_b) as u32;
+                    }
+                    occ_pos += 1;
+                    largest = largest.max(c);
+                    local_run += c;
+                }
+                *out_off = base_u32 + local_run;
+            }
+            task.occ_len = occ_pos;
+        } else {
+            let mut nonempty = 0_usize;
+            for &c in counts.iter() {
+                nonempty += usize::from(c > 0);
+            }
+            task.occupied
+                .try_reserve_exact(nonempty)
+                .map_err(|_| CoreError::AllocationFailed {
+                    buffer: bin_name,
+                    bytes: u64::try_from(nonempty.saturating_mul(std::mem::size_of::<u32>()))
+                        .unwrap_or(u64::MAX),
+                })?;
+            for (local_b, (count_slot, out_off)) in counts
+                .iter_mut()
+                .zip(task.offsets_out.iter_mut())
+                .enumerate()
+            {
+                let c = *count_slot;
+                *count_slot = local_run;
+                if c > 0 {
+                    #[expect(clippy::cast_possible_truncation, reason = "cells <= u32::MAX")]
+                    task.occupied.push((task.bucket_base + local_b) as u32);
+                    largest = largest.max(c);
+                    local_run += c;
+                }
+                *out_off = base_u32 + local_run;
+            }
+        }
+        if let Some(shift) = inv_shift {
+            for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+                let local_b = pkt.cell & stripe_mask;
+                let dst = counts[local_b] as usize;
+                counts[local_b] = (dst as u32) + 1;
+                let staged_u32 = to_u32(staged_idx);
+                task.pkts_out[dst] = pkt;
+                task.order_out[dst] = staged_u32;
+                task.inv_counts[(staged_u32 as usize) >> shift] += 1;
+            }
+        } else {
+            for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+                let local_b = pkt.cell & stripe_mask;
+                let dst = counts[local_b] as usize;
+                counts[local_b] = (dst as u32) + 1;
+                task.pkts_out[dst] = pkt;
+                task.order_out[dst] = to_u32(staged_idx);
+            }
+        }
+        task.largest = largest;
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sort_stripe_heap<I: Copy>(
+        task: &mut StripeSortTask<'_, I>,
+        b_len: usize,
+        stripe_mask: usize,
+        direct_occ: bool,
+        inv_shift: Option<u32>,
+        bin_name: &'static str,
+        to_u32: fn(I) -> u32,
+    ) -> Result<(), CoreError> {
+        let mut heap_counts = Vec::new();
+        heap_counts
+            .try_reserve_exact(b_len)
+            .map_err(|_| CoreError::AllocationFailed {
+                buffer: bin_name,
+                bytes: u64::try_from(b_len.saturating_mul(std::mem::size_of::<u32>()))
+                    .unwrap_or(u64::MAX),
+            })?;
+        heap_counts.resize(b_len, 0);
+        sort_stripe_with_counts(
+            task,
+            &mut heap_counts,
+            stripe_mask,
+            direct_occ,
+            inv_shift,
+            bin_name,
+            to_u32,
+        )
+    }
+
+    // Separate frame (not `#[cold]`) so 1024x1024 grids (`b_len == 16_384`)
+    // still get full hot `-O3` codegen while smaller grids (`<= 4_096`) keep a
+    // 16 KiB stack frame in the worker closure.
+    #[inline(never)]
+    fn sort_stripe_wide<I: Copy>(
+        task: &mut StripeSortTask<'_, I>,
+        b_len: usize,
+        stripe_mask: usize,
+        direct_occ: bool,
+        inv_shift: Option<u32>,
+        bin_name: &'static str,
+        to_u32: fn(I) -> u32,
+    ) -> Result<(), CoreError> {
+        if b_len <= STACK_STRIPE_BUCKETS {
+            let mut stack_counts = [0_u32; STACK_STRIPE_BUCKETS];
+            sort_stripe_with_counts(
+                task,
+                &mut stack_counts[..b_len],
+                stripe_mask,
+                direct_occ,
+                inv_shift,
+                bin_name,
+                to_u32,
+            )
+        } else {
+            sort_stripe_heap(
+                task,
+                b_len,
+                stripe_mask,
+                direct_occ,
+                inv_shift,
+                bin_name,
+                to_u32,
+            )
+        }
+    }
+
     let mut sort_tasks = Vec::with_capacity(stripe_count);
     let mut rem_pkts_in = pkts_in;
     let mut rem_idxs_in = idxs_in;
@@ -1517,6 +1677,7 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
             &mut []
         };
         sort_tasks.push(StripeSortTask {
+            stripe_idx: s,
             bucket_base,
             item_base,
             pkts_in: pi_head,
@@ -1531,6 +1692,11 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
             inv_counts: [0; INV_STRIPES],
         });
     }
+    // Dispatch heaviest stripes first (LPT) so dense colonies start immediately
+    // on P-cores while light/empty stripes fill the tail on E-cores; each task
+    // writes disjoint output slices and `sort_tasks` is restored to ascending
+    // `stripe_idx` order before compaction.
+    sort_tasks.sort_unstable_by_key(|task| std::cmp::Reverse(task.pkts_in.len()));
     let bin_name = b_parts.name;
     flife_core::pool::try_parallel_tasks(
         workers,
@@ -1544,98 +1710,31 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
                 task.offsets_out.fill(base_u32);
                 return Ok(());
             }
-            let mut stack_counts = [0_u32; STACK_STRIPE_BUCKETS];
-            let mut heap_counts = Vec::new();
-            let counts: &mut [u32] = if b_len <= STACK_STRIPE_BUCKETS {
-                &mut stack_counts[..b_len]
+            if b_len <= STACK_STRIPE_FAST {
+                let mut stack_counts = [0_u32; STACK_STRIPE_FAST];
+                sort_stripe_with_counts(
+                    task,
+                    &mut stack_counts[..b_len],
+                    stripe_mask,
+                    direct_occ,
+                    inv_shift,
+                    bin_name,
+                    to_u32,
+                )
             } else {
-                heap_counts
-                    .try_reserve_exact(b_len)
-                    .map_err(|_| CoreError::AllocationFailed {
-                        buffer: bin_name,
-                        bytes: u64::try_from(b_len.saturating_mul(std::mem::size_of::<u32>()))
-                            .unwrap_or(u64::MAX),
-                    })?;
-                heap_counts.resize(b_len, 0);
-                &mut heap_counts
-            };
-            for pkt in task.pkts_in {
-                counts[pkt.cell & stripe_mask] += 1;
+                sort_stripe_wide(
+                    task,
+                    b_len,
+                    stripe_mask,
+                    direct_occ,
+                    inv_shift,
+                    bin_name,
+                    to_u32,
+                )
             }
-            let mut local_run = 0_u32;
-            let mut largest = 0_u32;
-            if direct_occ {
-                let mut occ_pos = 0_usize;
-                for (local_b, (count_slot, out_off)) in counts
-                    .iter_mut()
-                    .zip(task.offsets_out.iter_mut())
-                    .enumerate()
-                {
-                    let c = *count_slot;
-                    *count_slot = local_run;
-                    if c > 0 {
-                        #[expect(clippy::cast_possible_truncation, reason = "cells <= u32::MAX")]
-                        {
-                            task.occ_direct[occ_pos] = (task.bucket_base + local_b) as u32;
-                        }
-                        occ_pos += 1;
-                        largest = largest.max(c);
-                        local_run += c;
-                    }
-                    *out_off = base_u32 + local_run;
-                }
-                task.occ_len = occ_pos;
-            } else {
-                let mut nonempty = 0_usize;
-                for &c in counts.iter() {
-                    nonempty += usize::from(c > 0);
-                }
-                task.occupied.try_reserve_exact(nonempty).map_err(|_| {
-                    CoreError::AllocationFailed {
-                        buffer: bin_name,
-                        bytes: u64::try_from(nonempty.saturating_mul(std::mem::size_of::<u32>()))
-                            .unwrap_or(u64::MAX),
-                    }
-                })?;
-                for (local_b, (count_slot, out_off)) in counts
-                    .iter_mut()
-                    .zip(task.offsets_out.iter_mut())
-                    .enumerate()
-                {
-                    let c = *count_slot;
-                    *count_slot = local_run;
-                    if c > 0 {
-                        #[expect(clippy::cast_possible_truncation, reason = "cells <= u32::MAX")]
-                        task.occupied.push((task.bucket_base + local_b) as u32);
-                        largest = largest.max(c);
-                        local_run += c;
-                    }
-                    *out_off = base_u32 + local_run;
-                }
-            }
-            if let Some(shift) = inv_shift {
-                for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
-                    let local_b = pkt.cell & stripe_mask;
-                    let dst = counts[local_b] as usize;
-                    counts[local_b] = (dst as u32) + 1;
-                    let staged_u32 = to_u32(staged_idx);
-                    task.pkts_out[dst] = pkt;
-                    task.order_out[dst] = staged_u32;
-                    task.inv_counts[(staged_u32 as usize) >> shift] += 1;
-                }
-            } else {
-                for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
-                    let local_b = pkt.cell & stripe_mask;
-                    let dst = counts[local_b] as usize;
-                    counts[local_b] = (dst as u32) + 1;
-                    task.pkts_out[dst] = pkt;
-                    task.order_out[dst] = to_u32(staged_idx);
-                }
-            }
-            task.largest = largest;
-            Ok(())
         },
     )?;
+    sort_tasks.sort_unstable_by_key(|task| task.stripe_idx);
     let mut bins_largest = 0_u32;
     let mut out_inv = inv_shift.map(|_| Vec::with_capacity(sort_tasks.len()));
     if direct_occ {
@@ -1701,33 +1800,37 @@ fn invert_bins_order_packed_on(
     let inv_mask = inv_width - 1;
     let cell_stripes = cell_stripe_inv_counts.len();
 
-    // Coalesce `<= 128` cell stripes into `<= 32` balanced scatter chunks so
-    // the scatter metadata stays tiny (`<= 32 × 32` slices = 16 KiB).
-    let stripes_per_chunk = cell_stripes.div_ceil(INV_STRIPES).max(1);
+    // Keep up to 64 independent cell stripes as separate scatter tasks (no
+    // coalescing to 32) so 24 P-cores + 8 E-cores work-steal smoothly, and
+    // dispatch heaviest chunks first (LPT) after carving disjoint slices.
+    const MAX_INV_CHUNKS: usize = 64;
+    let stripes_per_chunk = cell_stripes.div_ceil(MAX_INV_CHUNKS).max(1);
     struct InvScatterChunk<'a> {
         pkt_base: usize,
         order_in: &'a [u32],
         counts: [usize; INV_STRIPES],
         dsts: Vec<&'a mut [usize]>,
     }
-    let mut chunks = Vec::with_capacity(INV_STRIPES);
+    let mut chunks = Vec::with_capacity(cell_stripes);
     let mut s = 0_usize;
     while s < cell_stripes {
         let s_end = (s + stripes_per_chunk).min(cell_stripes);
         let pkt_base = cell_stripe_bases[s];
         let pkt_end = cell_stripe_bases[s_end];
-        let mut counts = [0_usize; INV_STRIPES];
-        for row in &cell_stripe_inv_counts[s..s_end] {
-            for is in 0..inv_stripe_count {
-                counts[is] += row[is];
+        if pkt_end > pkt_base {
+            let mut counts = [0_usize; INV_STRIPES];
+            for row in &cell_stripe_inv_counts[s..s_end] {
+                for is in 0..inv_stripe_count {
+                    counts[is] += row[is];
+                }
             }
+            chunks.push(InvScatterChunk {
+                pkt_base,
+                order_in: &bins_order[pkt_base..pkt_end],
+                counts,
+                dsts: Vec::with_capacity(inv_stripe_count),
+            });
         }
-        chunks.push(InvScatterChunk {
-            pkt_base,
-            order_in: &bins_order[pkt_base..pkt_end],
-            counts,
-            dsts: Vec::with_capacity(inv_stripe_count),
-        });
         s = s_end;
     }
 
@@ -1754,6 +1857,7 @@ fn invert_bins_order_packed_on(
                 chunk.dsts.push(head);
             }
         }
+        chunks.sort_unstable_by_key(|c| std::cmp::Reverse(c.order_in.len()));
         flife_core::pool::parallel_tasks(
             workers,
             "invert uptake scatter",
@@ -1782,8 +1886,11 @@ fn invert_bins_order_packed_on(
         let out_len = inv_width.min(rem_out.len());
         let (out_head, out_tail) = rem_out.split_at_mut(out_len);
         rem_out = out_tail;
-        write_tasks.push((in_head, out_head));
+        if !in_head.is_empty() {
+            write_tasks.push((in_head, out_head));
+        }
     }
+    write_tasks.sort_unstable_by_key(|(in_packed, _)| std::cmp::Reverse(in_packed.len()));
     flife_core::pool::parallel_tasks(
         workers,
         "invert uptake write",
@@ -2409,11 +2516,19 @@ fn check_energy(cell: usize, energy: f32) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Cells with at most this many competing packets resolve in a compact 128-byte
+/// stack buffer without touching the 32-packet buffer or heap.
+const STACK_CELL_SMALL: usize = 8;
+
 /// Cells with at most this many competing packets resolve on the stack with
 /// zero heap allocation.
 const STACK_CELL_PACKETS: usize = 32;
 
 /// Resolve one cell's packets, which are in identity order.
+#[expect(
+    clippy::too_many_lines,
+    reason = "specialized fast paths for 1-packet, 2-packet, <=8-packet, and deficit/surplus==1 cells preserving 0-ULP exact largest-remainder allocation"
+)]
 pub(crate) fn resolve_cell(
     packets: &mut [GrantPacket],
     cell: usize,
@@ -2422,11 +2537,17 @@ pub(crate) fn resolve_cell(
     rank_buf: &mut Vec<usize>,
 ) -> Result<CellDebit, CoreError> {
     check_energy(cell, energy)?;
-    let mut demand = CompensatedSum::ZERO;
-    for packet in packets.iter() {
-        demand.add(packet.requested);
-    }
-    let demanded = demand.value();
+    let len = packets.len();
+    let demanded = if len == 1 {
+        // `0.0 + (-0.0) == +0.0`, matching `CompensatedSum::ZERO.add(-0.0)`.
+        0.0 + packets[0].requested
+    } else {
+        let mut demand = CompensatedSum::ZERO;
+        for packet in packets.iter() {
+            demand.add(packet.requested);
+        }
+        demand.value()
+    };
     if !demanded.is_finite() || demanded < 0.0 {
         return Err(CoreError::NumericalInvalid {
             quantity: "cell uptake demand",
@@ -2434,7 +2555,7 @@ pub(crate) fn resolve_cell(
         });
     }
     let at = cell_target(energy, demanded);
-    if at.quanta == 0 {
+    if at.quanta == 0 || len == 0 {
         return Ok(debit_of(cell, energy, demanded, &at));
     }
     let CellTarget {
@@ -2444,7 +2565,163 @@ pub(crate) fn resolve_cell(
         ..
     } = at;
 
-    let len = packets.len();
+    // 1-packet fast path: all `target` quanta go to the sole packet (0-ULP
+    // identical to floor + deficit/surplus adjustment with zero stack init).
+    if len == 1 {
+        packets[0].granted = target as f64 * quantum;
+        return Ok(debit_of(cell, energy, demanded, &at));
+    }
+
+    // 2-packet register-only fast path: zero stack arrays and zero sorting.
+    if len == 2 {
+        let ideal0 = packets[0].requested * scale;
+        let floor0 = ideal0.floor();
+        let mut q0 = floor0 as u64;
+        let r0 = ideal0 - floor0;
+        let ideal1 = packets[1].requested * scale;
+        let floor1 = ideal1.floor();
+        let mut q1 = floor1 as u64;
+        let r1 = ideal1 - floor1;
+        let floors = q0 + q1;
+        if floors < target {
+            let deficit = target - floors;
+            let both = deficit >> 1;
+            q0 += both;
+            q1 += both;
+            if (deficit & 1) != 0 {
+                // Largest remainder first; ties to lower identity (`0`).
+                if r1.total_cmp(&r0).is_gt() {
+                    q1 += 1;
+                } else {
+                    q0 += 1;
+                }
+            }
+        } else if floors > target {
+            // Smallest remainder first; ties to higher identity (`1`).
+            let mut surplus = floors - target;
+            let mut qs = [q0, q1];
+            let order = if r0.total_cmp(&r1).is_lt() {
+                [0_usize, 1_usize]
+            } else {
+                [1_usize, 0_usize]
+            };
+            while surplus > 0 {
+                for idx in order {
+                    if surplus == 0 {
+                        break;
+                    }
+                    if qs[idx] > 0 {
+                        qs[idx] -= 1;
+                        surplus -= 1;
+                    }
+                }
+            }
+            q0 = qs[0];
+            q1 = qs[1];
+        }
+        packets[0].granted = q0 as f64 * quantum;
+        packets[1].granted = q1 as f64 * quantum;
+        return Ok(debit_of(cell, energy, demanded, &at));
+    }
+
+    // Compact `3..=8` packet stack fast path (128 B shares + 8 B u8 rank vs
+    // 768 B full stack buffer), with O(len) single-pass scans for deficit/surplus == 1.
+    if len <= STACK_CELL_SMALL {
+        let mut stack_shares = [Share {
+            quanta: 0,
+            remainder: 0.0,
+        }; STACK_CELL_SMALL];
+        let shares = &mut stack_shares[..len];
+        let mut floors = 0_u64;
+        for (share, packet) in shares.iter_mut().zip(packets.iter()) {
+            let ideal = packet.requested * scale;
+            let floor = ideal.floor();
+            let q = floor as u64;
+            floors += q;
+            *share = Share {
+                quanta: q,
+                remainder: ideal - floor,
+            };
+        }
+        if floors != target {
+            if floors < target {
+                let deficit = target - floors;
+                if deficit == 1 {
+                    let mut best = 0_usize;
+                    let mut best_rem = shares[0].remainder;
+                    for (i, share) in shares.iter().enumerate().skip(1) {
+                        if share.remainder.total_cmp(&best_rem).is_gt() {
+                            best = i;
+                            best_rem = share.remainder;
+                        }
+                    }
+                    shares[best].quanta += 1;
+                } else {
+                    let mut rank_buf_u8 = [0_u8, 1, 2, 3, 4, 5, 6, 7];
+                    let rank = &mut rank_buf_u8[..len];
+                    rank.sort_unstable_by(|&a, &b| {
+                        shares[b as usize]
+                            .remainder
+                            .total_cmp(&shares[a as usize].remainder)
+                            .then(a.cmp(&b))
+                    });
+                    let mut rem_def = deficit;
+                    while rem_def > 0 {
+                        for &index in rank.iter() {
+                            if rem_def == 0 {
+                                break;
+                            }
+                            shares[index as usize].quanta += 1;
+                            rem_def -= 1;
+                        }
+                    }
+                }
+            } else {
+                let surplus = floors - target;
+                if surplus == 1 {
+                    let mut best: Option<(usize, f64)> = None;
+                    for (i, share) in shares.iter().enumerate() {
+                        if share.quanta > 0
+                            && best.is_none_or(|(_, best_rem)| {
+                                share.remainder.total_cmp(&best_rem).is_le()
+                            })
+                        {
+                            best = Some((i, share.remainder));
+                        }
+                    }
+                    if let Some((idx, _)) = best {
+                        shares[idx].quanta -= 1;
+                    }
+                } else {
+                    let mut rank_buf_u8 = [0_u8, 1, 2, 3, 4, 5, 6, 7];
+                    let rank = &mut rank_buf_u8[..len];
+                    rank.sort_unstable_by(|&a, &b| {
+                        shares[a as usize]
+                            .remainder
+                            .total_cmp(&shares[b as usize].remainder)
+                            .then(b.cmp(&a))
+                    });
+                    let mut rem_sur = surplus;
+                    while rem_sur > 0 {
+                        for &index in rank.iter() {
+                            if rem_sur == 0 {
+                                break;
+                            }
+                            if shares[index as usize].quanta > 0 {
+                                shares[index as usize].quanta -= 1;
+                                rem_sur -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (packet, share) in packets.iter_mut().zip(shares.iter()) {
+            packet.granted = share.quanta as f64 * quantum;
+        }
+        return Ok(debit_of(cell, energy, demanded, &at));
+    }
+
     let mut stack_shares = [Share {
         quanta: 0,
         remainder: 0.0,
@@ -2479,44 +2756,75 @@ pub(crate) fn resolve_cell(
         };
     }
     if floors != target {
-        for (i, slot) in rank.iter_mut().enumerate() {
-            *slot = i;
-        }
         if floors < target {
-            // Largest remainder first; ties to the lower identity.
-            rank.sort_unstable_by(|&a, &b| {
-                shares[b]
-                    .remainder
-                    .total_cmp(&shares[a].remainder)
-                    .then(a.cmp(&b))
-            });
             let mut deficit = target - floors;
-            while deficit > 0 {
-                for &index in rank.iter() {
-                    if deficit == 0 {
-                        break;
+            if deficit == 1 {
+                let mut best = 0_usize;
+                let mut best_rem = shares[0].remainder;
+                for (i, share) in shares.iter().enumerate().skip(1) {
+                    if share.remainder.total_cmp(&best_rem).is_gt() {
+                        best = i;
+                        best_rem = share.remainder;
                     }
-                    shares[index].quanta += 1;
-                    deficit -= 1;
+                }
+                shares[best].quanta += 1;
+            } else {
+                for (i, slot) in rank.iter_mut().enumerate() {
+                    *slot = i;
+                }
+                // Largest remainder first; ties to the lower identity.
+                rank.sort_unstable_by(|&a, &b| {
+                    shares[b]
+                        .remainder
+                        .total_cmp(&shares[a].remainder)
+                        .then(a.cmp(&b))
+                });
+                while deficit > 0 {
+                    for &index in rank.iter() {
+                        if deficit == 0 {
+                            break;
+                        }
+                        shares[index].quanta += 1;
+                        deficit -= 1;
+                    }
                 }
             }
         } else {
-            // Smallest remainder first; ties to the higher identity.
-            rank.sort_unstable_by(|&a, &b| {
-                shares[a]
-                    .remainder
-                    .total_cmp(&shares[b].remainder)
-                    .then(b.cmp(&a))
-            });
             let mut surplus = floors - target;
-            while surplus > 0 {
-                for &index in rank.iter() {
-                    if surplus == 0 {
-                        break;
+            if surplus == 1 {
+                let mut best: Option<(usize, f64)> = None;
+                for (i, share) in shares.iter().enumerate() {
+                    if share.quanta > 0
+                        && best.is_none_or(|(_, best_rem)| {
+                            share.remainder.total_cmp(&best_rem).is_le()
+                        })
+                    {
+                        best = Some((i, share.remainder));
                     }
-                    if shares[index].quanta > 0 {
-                        shares[index].quanta -= 1;
-                        surplus -= 1;
+                }
+                if let Some((idx, _)) = best {
+                    shares[idx].quanta -= 1;
+                }
+            } else {
+                for (i, slot) in rank.iter_mut().enumerate() {
+                    *slot = i;
+                }
+                // Smallest remainder first; ties to the higher identity.
+                rank.sort_unstable_by(|&a, &b| {
+                    shares[a]
+                        .remainder
+                        .total_cmp(&shares[b].remainder)
+                        .then(b.cmp(&a))
+                });
+                while surplus > 0 {
+                    for &index in rank.iter() {
+                        if surplus == 0 {
+                            break;
+                        }
+                        if shares[index].quanta > 0 {
+                            shares[index].quanta -= 1;
+                            surplus -= 1;
+                        }
                     }
                 }
             }
@@ -3374,4 +3682,179 @@ fn resolve_on(
         debits.push(debit);
     }
     finish(grid, demands.len(), grants, tally, 1)
+}
+
+#[cfg(test)]
+mod resolve_cell_tests {
+    use super::*;
+
+    /// Independent canonical largest-remainder reference oracle directly
+    /// implementing the plan §5.2 specification (separate from `resolve_cell`'s
+    /// 1-packet, 2-packet, <=8-packet, and deficit/surplus==1 fast paths).
+    fn oracle_resolve_cell(packets: &mut [GrantPacket], cell: usize, energy: f32) -> CellDebit {
+        let mut demand = CompensatedSum::ZERO;
+        for packet in packets.iter() {
+            demand.add(packet.requested);
+        }
+        let demanded = demand.value();
+        let at = cell_target(energy, demanded);
+        if at.quanta == 0 || packets.is_empty() {
+            return debit_of(cell, energy, demanded, &at);
+        }
+        let mut shares: Vec<(u64, f64)> = Vec::with_capacity(packets.len());
+        let mut floors = 0_u64;
+        for packet in packets.iter() {
+            let ideal = packet.requested * at.scale;
+            let floor = ideal.floor();
+            let q = floor as u64;
+            floors += q;
+            shares.push((q, ideal - floor));
+        }
+        if floors < at.target {
+            let mut rank: Vec<usize> = (0..packets.len()).collect();
+            rank.sort_unstable_by(|&a, &b| shares[b].1.total_cmp(&shares[a].1).then(a.cmp(&b)));
+            let mut deficit = at.target - floors;
+            while deficit > 0 {
+                for &idx in &rank {
+                    if deficit == 0 {
+                        break;
+                    }
+                    shares[idx].0 += 1;
+                    deficit -= 1;
+                }
+            }
+        } else if floors > at.target {
+            let mut rank: Vec<usize> = (0..packets.len()).collect();
+            rank.sort_unstable_by(|&a, &b| shares[a].1.total_cmp(&shares[b].1).then(b.cmp(&a)));
+            let mut surplus = floors - at.target;
+            while surplus > 0 {
+                for &idx in &rank {
+                    if surplus == 0 {
+                        break;
+                    }
+                    if shares[idx].0 > 0 {
+                        shares[idx].0 -= 1;
+                        surplus -= 1;
+                    }
+                }
+            }
+        }
+        for (packet, (q, _)) in packets.iter_mut().zip(&shares) {
+            packet.granted = *q as f64 * at.quantum;
+        }
+        debit_of(cell, energy, demanded, &at)
+    }
+
+    #[test]
+    fn resolve_cell_fast_paths_match_oracle_bit_for_bit() {
+        let mut shares_buf = Vec::new();
+        let mut rank_buf = Vec::new();
+        let energies: &[f32] = &[
+            0.0,
+            f32::MIN_POSITIVE,
+            1e-6,
+            0.015_625,
+            0.1,
+            1.0,
+            7.5,
+            100.0,
+        ];
+        // Exercise every branch: len 0, 1, 2, 3..=8, 9, 16, 32, 35, exact ties,
+        // zero-quanta packets, contended + uncontended, deficit 0/1/2/many,
+        // and tiny-scale surplus edges.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for &len in &[0_usize, 1, 2, 3, 4, 5, 7, 8, 9, 16, 32, 35] {
+            for &energy in energies {
+                let patterns: Vec<Vec<f64>> = vec![
+                    // Equal requests (triggers exact remainder ties).
+                    vec![0.37; len],
+                    // One dominant + tiny requests (exercises zero-quanta shares).
+                    (0..len)
+                        .map(|i| {
+                            if i == 0 {
+                                10.0
+                            } else {
+                                1e-12 * (i as f64 + 1.0)
+                            }
+                        })
+                        .collect(),
+                    // Mixed pseudo-random magnitudes across 6 orders.
+                    (0..len)
+                        .map(|_| {
+                            let r = (next_u64() as f64) / (u64::MAX as f64);
+                            let scale = match next_u64() % 4 {
+                                0 => 1e-9,
+                                1 => 1e-3,
+                                2 => 1.0,
+                                _ => 100.0,
+                            };
+                            r * scale + 1e-15
+                        })
+                        .collect(),
+                    // Half-ULP tie-heavy requests matching cell energy scale.
+                    (0..len)
+                        .map(|i| {
+                            let base = f64::from(energy.max(1e-6)) / (len.max(1) as f64);
+                            if i % 2 == 0 { base * 0.7 } else { base * 1.3 }
+                        })
+                        .collect(),
+                    // Negative-zero / exact-zero requests (verifies `+0.0` sign).
+                    vec![-0.0_f64; len],
+                ];
+                for (pat_idx, reqs) in patterns.iter().enumerate() {
+                    let make_pkts = || -> Vec<GrantPacket> {
+                        reqs.iter()
+                            .enumerate()
+                            .map(|(i, &r)| GrantPacket {
+                                cell: 42,
+                                organism: OrganismId::new((i + 1) as u64),
+                                demand: i,
+                                requested: r,
+                                granted: 0.0,
+                            })
+                            .collect()
+                    };
+                    let mut fast = make_pkts();
+                    let mut expected = make_pkts();
+                    let fast_debit =
+                        resolve_cell(&mut fast, 42, energy, &mut shares_buf, &mut rank_buf)
+                            .expect("resolve_cell succeeds");
+                    let exp_debit = oracle_resolve_cell(&mut expected, 42, energy);
+                    assert_eq!(
+                        fast_debit.energy_after.to_bits(),
+                        exp_debit.energy_after.to_bits(),
+                        "len={len} energy={energy} pat={pat_idx} energy_after"
+                    );
+                    assert_eq!(
+                        fast_debit.granted.to_bits(),
+                        exp_debit.granted.to_bits(),
+                        "len={len} energy={energy} pat={pat_idx} granted"
+                    );
+                    assert_eq!(
+                        fast_debit.demanded.to_bits(),
+                        exp_debit.demanded.to_bits(),
+                        "len={len} energy={energy} pat={pat_idx} demanded"
+                    );
+                    assert_eq!(
+                        fast_debit.contended, exp_debit.contended,
+                        "len={len} energy={energy} pat={pat_idx} contended"
+                    );
+                    for (i, (a, b)) in fast.iter().zip(&expected).enumerate() {
+                        assert_eq!(
+                            a.granted.to_bits(),
+                            b.granted.to_bits(),
+                            "len={len} energy={energy} pat={pat_idx} packet {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

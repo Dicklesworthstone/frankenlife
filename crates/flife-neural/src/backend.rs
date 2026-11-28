@@ -258,6 +258,14 @@ pub trait ControllerBackend: Debug + Send {
         })
     }
 
+    /// Whether [`Self::finish_staged_flat_f32`] runs purely on the single
+    /// off-CPU overlap thread without acquiring CPU worker pool threads, so
+    /// the engine can overlap input upload, device compute, and contiguous
+    /// host readback together behind concurrent CPU phases.
+    fn overlaps_staged_finish(&self) -> bool {
+        false
+    }
+
     /// Optional off-CPU submission phase for a batch staged by
     /// [`Self::stage_flat_f32`], separating pure device execution (which runs
     /// on the single off-CPU overlap thread while CPU phases occupy the

@@ -2142,7 +2142,11 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
     n: usize,
     samples: &mut [S; SAMPLE_SUB_BATCH],
 ) -> [f64; 4] {
-    let mut finite_acc = [0.0_f64; 4];
+    // Keep 2-wide pair accumulators separate from `tail_acc` so the scalar tail
+    // loop never poisons LLVM's SLP vectorizer on `[0, 1]` and `[2, 3]` pairs.
+    let mut finite_lo = [0.0_f64; 2];
+    let mut finite_hi = [0.0_f64; 2];
+    let mut tail_acc = 0.0_f64;
     let max_i = cells0 - 2;
     let quads = n / 4;
     let tail_start = quads * 4;
@@ -2155,57 +2159,53 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
                 let b = q * 4;
                 let a0 = (soa_lo_i00[b] as usize).min(max_p);
                 let a1 = (soa_lo_i00[b + 1] as usize).min(max_p);
-                let a2 = (soa_lo_i00[b + 2] as usize).min(max_p);
-                let a3 = (soa_lo_i00[b + 3] as usize).min(max_p);
                 let b0 = (soa_lo_i01[b] as usize).min(max_p);
                 let b1 = (soa_lo_i01[b + 1] as usize).min(max_p);
-                let b2 = (soa_lo_i01[b + 2] as usize).min(max_p);
-                let b3 = (soa_lo_i01[b + 3] as usize).min(max_p);
-                let (v, dx, dy) = bilinear_raw_4(
-                    [
-                        f64::from(plane_slice[a0]),
-                        f64::from(plane_slice[a1]),
-                        f64::from(plane_slice[a2]),
-                        f64::from(plane_slice[a3]),
-                    ],
+                let (v01, dx01, dy01) = bilinear_raw_2(
+                    [f64::from(plane_slice[a0]), f64::from(plane_slice[a1])],
                     [
                         f64::from(plane_slice[a0 + 1]),
                         f64::from(plane_slice[a1 + 1]),
-                        f64::from(plane_slice[a2 + 1]),
-                        f64::from(plane_slice[a3 + 1]),
                     ],
-                    [
-                        f64::from(plane_slice[b0]),
-                        f64::from(plane_slice[b1]),
-                        f64::from(plane_slice[b2]),
-                        f64::from(plane_slice[b3]),
-                    ],
+                    [f64::from(plane_slice[b0]), f64::from(plane_slice[b1])],
                     [
                         f64::from(plane_slice[b0 + 1]),
                         f64::from(plane_slice[b1 + 1]),
+                    ],
+                    [soa_lo_fx[b], soa_lo_fx[b + 1]],
+                    [soa_lo_fy[b], soa_lo_fy[b + 1]],
+                );
+                finite_lo = [
+                    finite_lo[0] + ((v01[0] + dx01[0]) + dy01[0]),
+                    finite_lo[1] + ((v01[1] + dx01[1]) + dy01[1]),
+                ];
+                s0.write_plane(plane, v01[0], dx01[0], dy01[0]);
+                s1.write_plane(plane, v01[1], dx01[1], dy01[1]);
+
+                let a2 = (soa_lo_i00[b + 2] as usize).min(max_p);
+                let a3 = (soa_lo_i00[b + 3] as usize).min(max_p);
+                let b2 = (soa_lo_i01[b + 2] as usize).min(max_p);
+                let b3 = (soa_lo_i01[b + 3] as usize).min(max_p);
+                let (v23, dx23, dy23) = bilinear_raw_2(
+                    [f64::from(plane_slice[a2]), f64::from(plane_slice[a3])],
+                    [
+                        f64::from(plane_slice[a2 + 1]),
+                        f64::from(plane_slice[a3 + 1]),
+                    ],
+                    [f64::from(plane_slice[b2]), f64::from(plane_slice[b3])],
+                    [
                         f64::from(plane_slice[b2 + 1]),
                         f64::from(plane_slice[b3 + 1]),
                     ],
-                    [
-                        soa_lo_fx[b],
-                        soa_lo_fx[b + 1],
-                        soa_lo_fx[b + 2],
-                        soa_lo_fx[b + 3],
-                    ],
-                    [
-                        soa_lo_fy[b],
-                        soa_lo_fy[b + 1],
-                        soa_lo_fy[b + 2],
-                        soa_lo_fy[b + 3],
-                    ],
+                    [soa_lo_fx[b + 2], soa_lo_fx[b + 3]],
+                    [soa_lo_fy[b + 2], soa_lo_fy[b + 3]],
                 );
-                for k in 0..4 {
-                    finite_acc[k] += (v[k] + dx[k]) + dy[k];
-                }
-                s0.write_plane(plane, v[0], dx[0], dy[0]);
-                s1.write_plane(plane, v[1], dx[1], dy[1]);
-                s2.write_plane(plane, v[2], dx[2], dy[2]);
-                s3.write_plane(plane, v[3], dx[3], dy[3]);
+                finite_hi = [
+                    finite_hi[0] + ((v23[0] + dx23[0]) + dy23[0]),
+                    finite_hi[1] + ((v23[1] + dx23[1]) + dy23[1]),
+                ];
+                s2.write_plane(plane, v23[0], dx23[0], dy23[0]);
+                s3.write_plane(plane, v23[1], dx23[1], dy23[1]);
             }
             for (j, slot) in samples[tail_start..n].iter_mut().enumerate() {
                 let idx = tail_start + j;
@@ -2219,12 +2219,17 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
                     soa_lo_fx[idx],
                     soa_lo_fy[idx],
                 );
-                finite_acc[0] += (value + dx) + dy;
+                tail_acc += (value + dx) + dy;
                 slot.write_plane(plane, value, dx, dy);
             }
         }
     }
-    finite_acc
+    [
+        finite_lo[0] + tail_acc,
+        finite_lo[1],
+        finite_hi[0],
+        finite_hi[1],
+    ]
 }
 
 /// Out-of-line leaf kernel for interior level-0/1 blended unit-spacing
@@ -2255,7 +2260,9 @@ fn sample_l01_interior_unit<const P: usize, S: SampleSlot<P>>(
     n: usize,
     samples: &mut [S; SAMPLE_SUB_BATCH],
 ) -> [f64; 4] {
-    let mut finite_acc = [0.0_f64; 4];
+    let mut finite_lo = [0.0_f64; 2];
+    let mut finite_hi = [0.0_f64; 2];
+    let mut tail_acc = 0.0_f64;
     let max0 = cells0 - 2;
     let max1 = cells1 - 2;
     let quads = n / 4;
@@ -2269,94 +2276,99 @@ fn sample_l01_interior_unit<const P: usize, S: SampleSlot<P>>(
             let s_quads = samples[..tail_start].as_chunks_mut::<4>().0;
             for (q, [s0, s1, s2, s3]) in s_quads.iter_mut().enumerate() {
                 let b = q * 4;
+                // First pair (lanes 0..2).
                 let la0 = (soa_lo_i00[b] as usize).min(mp0);
                 let la1 = (soa_lo_i00[b + 1] as usize).min(mp0);
-                let la2 = (soa_lo_i00[b + 2] as usize).min(mp0);
-                let la3 = (soa_lo_i00[b + 3] as usize).min(mp0);
                 let lb0 = (soa_lo_i01[b] as usize).min(mp0);
                 let lb1 = (soa_lo_i01[b + 1] as usize).min(mp0);
-                let lb2 = (soa_lo_i01[b + 2] as usize).min(mp0);
-                let lb3 = (soa_lo_i01[b + 3] as usize).min(mp0);
-                let (lv, ldx, ldy) = bilinear_raw_4(
-                    [
-                        f64::from(p0[la0]),
-                        f64::from(p0[la1]),
-                        f64::from(p0[la2]),
-                        f64::from(p0[la3]),
-                    ],
-                    [
-                        f64::from(p0[la0 + 1]),
-                        f64::from(p0[la1 + 1]),
-                        f64::from(p0[la2 + 1]),
-                        f64::from(p0[la3 + 1]),
-                    ],
-                    [
-                        f64::from(p0[lb0]),
-                        f64::from(p0[lb1]),
-                        f64::from(p0[lb2]),
-                        f64::from(p0[lb3]),
-                    ],
-                    [
-                        f64::from(p0[lb0 + 1]),
-                        f64::from(p0[lb1 + 1]),
-                        f64::from(p0[lb2 + 1]),
-                        f64::from(p0[lb3 + 1]),
-                    ],
-                    [
-                        soa_lo_fx[b],
-                        soa_lo_fx[b + 1],
-                        soa_lo_fx[b + 2],
-                        soa_lo_fx[b + 3],
-                    ],
-                    [
-                        soa_lo_fy[b],
-                        soa_lo_fy[b + 1],
-                        soa_lo_fy[b + 2],
-                        soa_lo_fy[b + 3],
-                    ],
+                let (lv, ldx, ldy) = bilinear_raw_2(
+                    [f64::from(p0[la0]), f64::from(p0[la1])],
+                    [f64::from(p0[la0 + 1]), f64::from(p0[la1 + 1])],
+                    [f64::from(p0[lb0]), f64::from(p0[lb1])],
+                    [f64::from(p0[lb0 + 1]), f64::from(p0[lb1 + 1])],
+                    [soa_lo_fx[b], soa_lo_fx[b + 1]],
+                    [soa_lo_fy[b], soa_lo_fy[b + 1]],
                 );
                 let ha0 = (soa_hi_i00[b] as usize).min(mp1);
                 let ha1 = (soa_hi_i00[b + 1] as usize).min(mp1);
-                let ha2 = (soa_hi_i00[b + 2] as usize).min(mp1);
-                let ha3 = (soa_hi_i00[b + 3] as usize).min(mp1);
                 let hb0 = (soa_hi_i01[b] as usize).min(mp1);
                 let hb1 = (soa_hi_i01[b + 1] as usize).min(mp1);
+                let (hv, hdx_num, hdy_num) = bilinear_raw_2(
+                    [p1[ha0], p1[ha1]],
+                    [p1[ha0 + 1], p1[ha1 + 1]],
+                    [p1[hb0], p1[hb1]],
+                    [p1[hb0 + 1], p1[hb1 + 1]],
+                    [soa_hi_fx[b], soa_hi_fx[b + 1]],
+                    [soa_hi_fy[b], soa_hi_fy[b + 1]],
+                );
+                let t01 = [soa_t[b], soa_t[b + 1]];
+                let hdx01 = [hdx_num[0] * rx1, hdx_num[1] * rx1];
+                let hdy01 = [hdy_num[0] * ry1, hdy_num[1] * ry1];
+                let v01 = [
+                    lv[0] + t01[0] * (hv[0] - lv[0]),
+                    lv[1] + t01[1] * (hv[1] - lv[1]),
+                ];
+                let dx01 = [
+                    ldx[0] + t01[0] * (hdx01[0] - ldx[0]),
+                    ldx[1] + t01[1] * (hdx01[1] - ldx[1]),
+                ];
+                let dy01 = [
+                    ldy[0] + t01[0] * (hdy01[0] - ldy[0]),
+                    ldy[1] + t01[1] * (hdy01[1] - ldy[1]),
+                ];
+                finite_lo = [
+                    finite_lo[0] + ((v01[0] + dx01[0]) + dy01[0]),
+                    finite_lo[1] + ((v01[1] + dx01[1]) + dy01[1]),
+                ];
+                s0.write_plane(plane, v01[0], dx01[0], dy01[0]);
+                s1.write_plane(plane, v01[1], dx01[1], dy01[1]);
+
+                // Second pair (lanes 2..4).
+                let la2 = (soa_lo_i00[b + 2] as usize).min(mp0);
+                let la3 = (soa_lo_i00[b + 3] as usize).min(mp0);
+                let lb2 = (soa_lo_i01[b + 2] as usize).min(mp0);
+                let lb3 = (soa_lo_i01[b + 3] as usize).min(mp0);
+                let (lv, ldx, ldy) = bilinear_raw_2(
+                    [f64::from(p0[la2]), f64::from(p0[la3])],
+                    [f64::from(p0[la2 + 1]), f64::from(p0[la3 + 1])],
+                    [f64::from(p0[lb2]), f64::from(p0[lb3])],
+                    [f64::from(p0[lb2 + 1]), f64::from(p0[lb3 + 1])],
+                    [soa_lo_fx[b + 2], soa_lo_fx[b + 3]],
+                    [soa_lo_fy[b + 2], soa_lo_fy[b + 3]],
+                );
+                let ha2 = (soa_hi_i00[b + 2] as usize).min(mp1);
+                let ha3 = (soa_hi_i00[b + 3] as usize).min(mp1);
                 let hb2 = (soa_hi_i01[b + 2] as usize).min(mp1);
                 let hb3 = (soa_hi_i01[b + 3] as usize).min(mp1);
-                let (hv, hdx_num, hdy_num) = bilinear_raw_4(
-                    [p1[ha0], p1[ha1], p1[ha2], p1[ha3]],
-                    [p1[ha0 + 1], p1[ha1 + 1], p1[ha2 + 1], p1[ha3 + 1]],
-                    [p1[hb0], p1[hb1], p1[hb2], p1[hb3]],
-                    [p1[hb0 + 1], p1[hb1 + 1], p1[hb2 + 1], p1[hb3 + 1]],
-                    [
-                        soa_hi_fx[b],
-                        soa_hi_fx[b + 1],
-                        soa_hi_fx[b + 2],
-                        soa_hi_fx[b + 3],
-                    ],
-                    [
-                        soa_hi_fy[b],
-                        soa_hi_fy[b + 1],
-                        soa_hi_fy[b + 2],
-                        soa_hi_fy[b + 3],
-                    ],
+                let (hv, hdx_num, hdy_num) = bilinear_raw_2(
+                    [p1[ha2], p1[ha3]],
+                    [p1[ha2 + 1], p1[ha3 + 1]],
+                    [p1[hb2], p1[hb3]],
+                    [p1[hb2 + 1], p1[hb3 + 1]],
+                    [soa_hi_fx[b + 2], soa_hi_fx[b + 3]],
+                    [soa_hi_fy[b + 2], soa_hi_fy[b + 3]],
                 );
-                let t = [soa_t[b], soa_t[b + 1], soa_t[b + 2], soa_t[b + 3]];
-                let mut v = [0.0_f64; 4];
-                let mut dx = [0.0_f64; 4];
-                let mut dy = [0.0_f64; 4];
-                for k in 0..4 {
-                    let hdx = hdx_num[k] * rx1;
-                    let hdy = hdy_num[k] * ry1;
-                    v[k] = lv[k] + t[k] * (hv[k] - lv[k]);
-                    dx[k] = ldx[k] + t[k] * (hdx - ldx[k]);
-                    dy[k] = ldy[k] + t[k] * (hdy - ldy[k]);
-                    finite_acc[k] += (v[k] + dx[k]) + dy[k];
-                }
-                s0.write_plane(plane, v[0], dx[0], dy[0]);
-                s1.write_plane(plane, v[1], dx[1], dy[1]);
-                s2.write_plane(plane, v[2], dx[2], dy[2]);
-                s3.write_plane(plane, v[3], dx[3], dy[3]);
+                let t23 = [soa_t[b + 2], soa_t[b + 3]];
+                let hdx23 = [hdx_num[0] * rx1, hdx_num[1] * rx1];
+                let hdy23 = [hdy_num[0] * ry1, hdy_num[1] * ry1];
+                let v23 = [
+                    lv[0] + t23[0] * (hv[0] - lv[0]),
+                    lv[1] + t23[1] * (hv[1] - lv[1]),
+                ];
+                let dx23 = [
+                    ldx[0] + t23[0] * (hdx23[0] - ldx[0]),
+                    ldx[1] + t23[1] * (hdx23[1] - ldx[1]),
+                ];
+                let dy23 = [
+                    ldy[0] + t23[0] * (hdy23[0] - ldy[0]),
+                    ldy[1] + t23[1] * (hdy23[1] - ldy[1]),
+                ];
+                finite_hi = [
+                    finite_hi[0] + ((v23[0] + dx23[0]) + dy23[0]),
+                    finite_hi[1] + ((v23[1] + dx23[1]) + dy23[1]),
+                ];
+                s2.write_plane(plane, v23[0], dx23[0], dy23[0]);
+                s3.write_plane(plane, v23[1], dx23[1], dy23[1]);
             }
             for (j, slot) in samples[tail_start..n].iter_mut().enumerate() {
                 let idx = tail_start + j;
@@ -2386,12 +2398,17 @@ fn sample_l01_interior_unit<const P: usize, S: SampleSlot<P>>(
                 let v = lv + t * (hv - lv);
                 let dx = ldx + t * (hdx - ldx);
                 let dy = ldy + t * (hdy - ldy);
-                finite_acc[0] += (v + dx) + dy;
+                tail_acc += (v + dx) + dy;
                 slot.write_plane(plane, v, dx, dy);
             }
         }
     }
-    finite_acc
+    [
+        finite_lo[0] + tail_acc,
+        finite_lo[1],
+        finite_hi[0],
+        finite_hi[1],
+    ]
 }
 
 /// Out-of-line 4-plane NEON FP64 sampler for non-power-of-two grids (where
@@ -3022,6 +3039,44 @@ fn bilinear_raw(v00: f64, v10: f64, v01: f64, v11: f64, fx: f64, fy: f64) -> (f6
     let value = lower + fy * (upper - lower);
     let dx_num = across_lower + fy * (across_upper - across_lower);
     let dy_num = up_left + fx * (up_right - up_left);
+    (value, dx_num, dy_num)
+}
+
+/// Two-lane lockstep [`bilinear_raw`] matching native 128-bit NEON FP64
+/// registers (`v.2d`) without cross-lane SLP splitting.
+#[inline(always)]
+fn bilinear_raw_2(
+    v00: [f64; 2],
+    v10: [f64; 2],
+    v01: [f64; 2],
+    v11: [f64; 2],
+    fx: [f64; 2],
+    fy: [f64; 2],
+) -> ([f64; 2], [f64; 2], [f64; 2]) {
+    let across_lower = [v10[0] - v00[0], v10[1] - v00[1]];
+    let across_upper = [v11[0] - v01[0], v11[1] - v01[1]];
+    let up_left = [v01[0] - v00[0], v01[1] - v00[1]];
+    let up_right = [v11[0] - v10[0], v11[1] - v10[1]];
+    let lower = [
+        v00[0] + fx[0] * across_lower[0],
+        v00[1] + fx[1] * across_lower[1],
+    ];
+    let upper = [
+        v01[0] + fx[0] * across_upper[0],
+        v01[1] + fx[1] * across_upper[1],
+    ];
+    let value = [
+        lower[0] + fy[0] * (upper[0] - lower[0]),
+        lower[1] + fy[1] * (upper[1] - lower[1]),
+    ];
+    let dx_num = [
+        across_lower[0] + fy[0] * (across_upper[0] - across_lower[0]),
+        across_lower[1] + fy[1] * (across_upper[1] - across_lower[1]),
+    ];
+    let dy_num = [
+        up_left[0] + fx[0] * (up_right[0] - up_left[0]),
+        up_left[1] + fx[1] * (up_right[1] - up_left[1]),
+    ];
     (value, dx_num, dy_num)
 }
 

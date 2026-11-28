@@ -194,7 +194,7 @@ impl Motion {
     ///
     /// # Errors
     /// As [`Motion::acceleration`].
-    #[inline]
+    #[inline(always)]
     pub fn acceleration_slice(
         &self,
         uptake_ratio: f64,

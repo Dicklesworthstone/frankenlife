@@ -7497,6 +7497,11 @@ fn spatial_chemistry_prepass_fused_inner(
             off += sub_len;
         }
     }
+    // Schedule the densest macro-tiles first (LPT) so P-cores start on hotspot
+    // colonies immediately and E-cores finish lighter tiles without tail wait;
+    // every tile writes its own disjoint `out` slice and any error falls back
+    // to canonical ascending `settle_all`.
+    tiles.sort_unstable_by_key(|tile| std::cmp::Reverse(tile.row_indices.len()));
 
     struct ChemLane<'a> {
         comps: &'a mut [[f64; CHANNELS]],
@@ -10546,21 +10551,32 @@ fn decide_batched_flat_f32(
                             "overlap controllers and phase 5-6",
                             || {
                                 if staged {
-                                    match device.submit_staged_flat_f32(
-                                        flat_jobs_ref,
-                                        input_width,
-                                        flat_in_f32_ref,
-                                    ) {
-                                        Ok(true) => Ok(true),
-                                        Ok(false) => device
+                                    if device.overlaps_staged_finish() {
+                                        device
                                             .finish_staged_flat_f32(
                                                 flat_jobs_ref,
                                                 input_width,
                                                 flat_in_f32_ref,
                                                 flat_outputs,
                                             )
-                                            .map(|()| false),
-                                        Err(error) => Err(error),
+                                            .map(|()| false)
+                                    } else {
+                                        match device.submit_staged_flat_f32(
+                                            flat_jobs_ref,
+                                            input_width,
+                                            flat_in_f32_ref,
+                                        ) {
+                                            Ok(true) => Ok(true),
+                                            Ok(false) => device
+                                                .finish_staged_flat_f32(
+                                                    flat_jobs_ref,
+                                                    input_width,
+                                                    flat_in_f32_ref,
+                                                    flat_outputs,
+                                                )
+                                                .map(|()| false),
+                                            Err(error) => Err(error),
+                                        }
                                     }
                                 } else {
                                     device
@@ -10971,21 +10987,32 @@ fn decide_batched_flat_f32(
                         "overlap controllers and phase 5",
                         || {
                             if staged {
-                                match device.submit_staged_flat_f32(
-                                    flat_jobs_ref,
-                                    input_width,
-                                    flat_in_f32_ref,
-                                ) {
-                                    Ok(true) => Ok(true),
-                                    Ok(false) => device
+                                if device.overlaps_staged_finish() {
+                                    device
                                         .finish_staged_flat_f32(
                                             flat_jobs_ref,
                                             input_width,
                                             flat_in_f32_ref,
                                             flat_outputs,
                                         )
-                                        .map(|()| false),
-                                    Err(error) => Err(error),
+                                        .map(|()| false)
+                                } else {
+                                    match device.submit_staged_flat_f32(
+                                        flat_jobs_ref,
+                                        input_width,
+                                        flat_in_f32_ref,
+                                    ) {
+                                        Ok(true) => Ok(true),
+                                        Ok(false) => device
+                                            .finish_staged_flat_f32(
+                                                flat_jobs_ref,
+                                                input_width,
+                                                flat_in_f32_ref,
+                                                flat_outputs,
+                                            )
+                                            .map(|()| false),
+                                        Err(error) => Err(error),
+                                    }
                                 }
                             } else {
                                 device

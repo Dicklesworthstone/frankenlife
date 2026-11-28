@@ -1323,3 +1323,89 @@ fn observe_for_controller_f32_into_writes_own_and_trail_when_finite_acc_overflow
         );
     }
 }
+
+#[test]
+fn observe_for_controller_f32_into_slow_mask_matches_reference_bit_for_bit() {
+    use flife_neural::{observe_for_controller, observe_for_controller_f32_into};
+
+    let intrinsic = Intrinsic {
+        energy: 1.75,
+        age_seconds: 9.25,
+        velocity: [0.35, -1.8],
+        energy_change_per_second: -0.45,
+    };
+
+    // Exercise both `unit_l = true` (`1.0`) and `unit_l = false` (`2.5`) across
+    // all 16 channel pairs mixing small in-poly9 gradients, `-0.0`, boundary
+    // `±0.20`, medium `(0.20..2.25)`, large `> 2.25`, and saturated `> 20.0`.
+    for gradient_length in [1.0_f64, 2.5_f64] {
+        let scales = SensorScales::new(
+            [1.0, gradient_length, 1.0e-6, 4.0, 60.0, 4.0, 1.0],
+            1.0,
+            1.0,
+        )
+        .expect("scales");
+        let mut raw = RawSample {
+            values: [0.0; PLANES],
+            dx: [0.0; PLANES],
+            dy: [0.0; PLANES],
+        };
+        raw.values[0] = 0.85;
+        raw.dx[0] = 0.12;
+        raw.dy[0] = -0.37;
+        let grad_pattern = [
+            0.0, -0.0, 0.05, -0.19, 0.20, -0.21, 0.65, -0.9, 1.8, -2.5, 12.0, -25.0, 1.0e-40, 0.01,
+            -0.15, 0.35,
+        ];
+        for ch in 1..PLANES {
+            raw.values[ch] = ((ch as f64) * 0.07 - 0.8) * 0.4;
+            raw.dx[ch] = grad_pattern[(ch * 3) % grad_pattern.len()];
+            raw.dy[ch] = grad_pattern[(ch * 5 + 1) % grad_pattern.len()];
+        }
+
+        let expected = observe_for_controller(&raw, &intrinsic, &scales).expect("ref");
+        let mut got_f32 = [-999.0_f32; SENSOR_WIDTH];
+        let mut got_grad = [[-999.0_f64; 2]; PLANES];
+        observe_for_controller_f32_into(&raw, &intrinsic, &scales, &mut got_f32, &mut got_grad)
+            .expect("f32 into");
+
+        for k in 0..SENSOR_WIDTH {
+            assert_eq!(
+                got_f32[k].to_bits(),
+                (expected.inputs[k] as f32).to_bits(),
+                "L={gradient_length}: input[{k}] bit mismatch"
+            );
+        }
+        for p in 0..PLANES {
+            assert_eq!(
+                got_grad[p][0].to_bits(),
+                expected.gradients[p][0].to_bits(),
+                "L={gradient_length}: grad[{p}][0] bit mismatch"
+            );
+            assert_eq!(
+                got_grad[p][1].to_bits(),
+                expected.gradients[p][1].to_bits(),
+                "L={gradient_length}: grad[{p}][1] bit mismatch"
+            );
+        }
+
+        // Ascending-channel error order: when channel 5 has NaN and channel 20
+        // has +Inf, `slow_mask` fixup must report the lower channel's NaN first.
+        let mut bad_raw = raw;
+        bad_raw.dx[5] = f64::NAN;
+        bad_raw.dy[20] = f64::INFINITY;
+        let ref_err = observe_for_controller(&bad_raw, &intrinsic, &scales).expect_err("ref err");
+        let got_err = observe_for_controller_f32_into(
+            &bad_raw,
+            &intrinsic,
+            &scales,
+            &mut got_f32,
+            &mut got_grad,
+        )
+        .expect_err("got err");
+        assert_eq!(
+            got_err, ref_err,
+            "L={gradient_length}: error order mismatch"
+        );
+    }
+}

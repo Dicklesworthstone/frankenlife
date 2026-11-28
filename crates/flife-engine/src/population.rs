@@ -1616,6 +1616,15 @@ impl Population {
         Some((energy, genome))
     }
 
+    /// Direct O(1) occupant identity and genome read at a physical `slot`
+    /// without touching `arena_slots` (for Phase-7 Stages 1–3 pre-settle).
+    #[inline]
+    pub(crate) fn id_and_genome_at_slot(&self, slot: usize) -> Option<(OrganismId, &Genome)> {
+        let id = self.occupants.get(slot).copied().flatten()?;
+        let genome = self.genomes.get(slot).and_then(Option::as_ref)?;
+        Some((id, genome))
+    }
+
     /// Whether physical slots `0..self.len()` are densely occupied in exact
     /// ascending identity order (always true under [`Arrangement::Compact`],
     /// and under [`Arrangement::FreeList`] before its first removal).

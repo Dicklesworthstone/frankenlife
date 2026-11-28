@@ -515,15 +515,95 @@ impl Chemistry {
     }
 
     /// Settle two 4-packet organisms simultaneously given already-resolved
-    /// composition references, keeping the fused dot-product, `tanh_4`, and
-    /// settlement loop out-of-line so callers stay compact with zero redundant
-    /// bounds checks or stack spills, while preserving 0-ULP bit-exact identity
+    /// composition references, writing directly into `(out_a, out_b)` to avoid
+    /// 88-byte return struct copies while preserving 0-ULP bit-exact identity
     /// with two sequential [`Chemistry::settle_indexed_slice`] calls.
     ///
     /// # Errors
     /// Returns the first error encountered in organism A before organism B,
     /// matching sequential evaluation.
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "paired 2-organism chemistry settlement writing both outcomes in place"
+    )]
+    pub(crate) fn settle_pair_4_refs_into(
+        &self,
+        aff_a: &[f64; CHANNELS],
+        grants_a: [f64; 4],
+        comps_a: [&[f64; CHANNELS]; 4],
+        budget_a: EnergyBudget,
+        aff_b: &[f64; CHANNELS],
+        grants_b: [f64; 4],
+        comps_b: [&[f64; CHANNELS]; 4],
+        budget_b: EnergyBudget,
+        out_a: &mut (UptakeSettlement, EnergyBudget),
+        out_b: &mut (UptakeSettlement, EnergyBudget),
+    ) -> Result<(), CoreError> {
+        let (da, db) = dot4_channels_pair(
+            aff_a, comps_a[0], comps_a[1], comps_a[2], comps_a[3], aff_b, comps_b[0], comps_b[1],
+            comps_b[2], comps_b[3],
+        );
+        let max_eff = self.maximum_efficiency;
+        let args_a = [
+            self.gain * da[0] - self.threshold,
+            self.gain * da[1] - self.threshold,
+            self.gain * da[2] - self.threshold,
+            self.gain * da[3] - self.threshold,
+        ];
+        let resp_a = match tanh_4(args_a) {
+            Some(r) => r,
+            None => eval_tanh_4_fallback(args_a, da)?,
+        };
+        let mut bud_a = budget_a;
+        let settle_a = settle_4_efficiencies_trusted(
+            self.toxicity_sensitivity,
+            grants_a,
+            [
+                max_eff * resp_a[0],
+                max_eff * resp_a[1],
+                max_eff * resp_a[2],
+                max_eff * resp_a[3],
+            ],
+            &mut bud_a,
+        )?;
+
+        let args_b = [
+            self.gain * db[0] - self.threshold,
+            self.gain * db[1] - self.threshold,
+            self.gain * db[2] - self.threshold,
+            self.gain * db[3] - self.threshold,
+        ];
+        let resp_b = match tanh_4(args_b) {
+            Some(r) => r,
+            None => eval_tanh_4_fallback(args_b, db)?,
+        };
+        let mut bud_b = budget_b;
+        let settle_b = settle_4_efficiencies_trusted(
+            self.toxicity_sensitivity,
+            grants_b,
+            [
+                max_eff * resp_b[0],
+                max_eff * resp_b[1],
+                max_eff * resp_b[2],
+                max_eff * resp_b[3],
+            ],
+            &mut bud_b,
+        )?;
+
+        *out_a = (settle_a, bud_a);
+        *out_b = (settle_b, bud_b);
+        Ok(())
+    }
+
+    /// Settle two 4-packet organisms simultaneously given already-resolved
+    /// composition references.
+    ///
+    /// # Errors
+    /// Returns the first error encountered in organism A before organism B,
+    /// matching sequential evaluation.
+    #[cfg(test)]
+    #[inline]
     #[expect(
         clippy::too_many_arguments,
         reason = "paired 2-organism chemistry settlement taking both organisms' affinities, grants, compositions, and budgets"
@@ -539,56 +619,23 @@ impl Chemistry {
         comps_b: [&[f64; CHANNELS]; 4],
         budget_b: &mut EnergyBudget,
     ) -> Result<(UptakeSettlement, UptakeSettlement), CoreError> {
-        let (da, db) = dot4_channels_pair(
-            aff_a, comps_a[0], comps_a[1], comps_a[2], comps_a[3], aff_b, comps_b[0], comps_b[1],
-            comps_b[2], comps_b[3],
-        );
-        let args_a = [
-            self.gain * da[0] - self.threshold,
-            self.gain * da[1] - self.threshold,
-            self.gain * da[2] - self.threshold,
-            self.gain * da[3] - self.threshold,
-        ];
-        let resp_a = match tanh_4(args_a) {
-            Some(r) => r,
-            None => eval_tanh_4_fallback(args_a, da)?,
+        let placeholder = UptakeSettlement {
+            absorbed: 0.0,
+            gain: 0.0,
+            toxicity: Payment {
+                requested: 0.0,
+                paid: 0.0,
+            },
         };
-        let max_eff = self.maximum_efficiency;
-        let settle_a = settle_4_efficiencies_trusted(
-            self.toxicity_sensitivity,
-            grants_a,
-            [
-                max_eff * resp_a[0],
-                max_eff * resp_a[1],
-                max_eff * resp_a[2],
-                max_eff * resp_a[3],
-            ],
-            budget_a,
+        let mut out_a = (placeholder, *budget_a);
+        let mut out_b = (placeholder, *budget_b);
+        self.settle_pair_4_refs_into(
+            aff_a, grants_a, comps_a, *budget_a, aff_b, grants_b, comps_b, *budget_b, &mut out_a,
+            &mut out_b,
         )?;
-
-        let args_b = [
-            self.gain * db[0] - self.threshold,
-            self.gain * db[1] - self.threshold,
-            self.gain * db[2] - self.threshold,
-            self.gain * db[3] - self.threshold,
-        ];
-        let resp_b = match tanh_4(args_b) {
-            Some(r) => r,
-            None => eval_tanh_4_fallback(args_b, db)?,
-        };
-        let settle_b = settle_4_efficiencies_trusted(
-            self.toxicity_sensitivity,
-            grants_b,
-            [
-                max_eff * resp_b[0],
-                max_eff * resp_b[1],
-                max_eff * resp_b[2],
-                max_eff * resp_b[3],
-            ],
-            budget_b,
-        )?;
-
-        Ok((settle_a, settle_b))
+        *budget_a = out_a.1;
+        *budget_b = out_b.1;
+        Ok((out_a.0, out_b.0))
     }
 
     /// Settle two 4-packet organisms simultaneously against a deduplicated
@@ -869,7 +916,7 @@ fn neumaier_add_nonneg(sum: &mut f64, comp: &mut f64, value: f64) {
     *sum = total;
 }
 
-#[inline]
+#[inline(always)]
 fn settle_4_efficiencies_trusted(
     toxicity_sensitivity: f64,
     grants: [f64; 4],

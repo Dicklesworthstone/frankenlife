@@ -7495,7 +7495,8 @@ fn spatial_chemistry_prepass_fused_inner(
                 }
             }
 
-            #[inline]
+            #[cold]
+            #[inline(never)]
             fn load_org<'a>(
                 row_u32: u32,
                 ordered_slots: &[u32],
@@ -7544,6 +7545,71 @@ fn spatial_chemistry_prepass_fused_inner(
                     n,
                 })
             }
+
+            #[inline(always)]
+            fn map_halo_comp<'c>(
+                cell: usize,
+                halo_map: &[u32],
+                comps_ready: &'c [[f64; CHANNELS]],
+                geom: HaloGeom,
+            ) -> Option<&'c [f64; CHANNELS]> {
+                if cell >= geom.total_cells {
+                    return None;
+                }
+                let dx = (cell & geom.x_mask).wrapping_sub(geom.x0) & geom.x_mask;
+                let dy = (cell >> geom.x_shift).wrapping_sub(geom.y0) & geom.y_mask;
+                if dx >= geom.halo_w || dy >= geom.halo_h {
+                    return None;
+                }
+                let local_idx = halo_map[dy * geom.halo_w + dx] as usize;
+                comps_ready.get(local_idx)
+            }
+
+            type LoadedOrg4<'a, 'c> = (
+                &'a [f64; CHANNELS],
+                [f64; 4],
+                [&'c [f64; CHANNELS]; 4],
+                EnergyBudget,
+            );
+
+            #[inline(always)]
+            #[expect(
+                clippy::too_many_arguments,
+                reason = "private 4-packet hot loader taking pre-extracted halo state"
+            )]
+            fn load_org_4<'a, 'c>(
+                row_u32: u32,
+                ordered_slots: &[u32],
+                population: &'a Population,
+                by_demand: &Bins,
+                granted: &[GrantPacket],
+                halo_map: &[u32],
+                comps_ready: &'c [[f64; CHANNELS]],
+                geom: HaloGeom,
+            ) -> Option<LoadedOrg4<'a, 'c>> {
+                let row_idx = row_u32 as usize;
+                let &[at0, at1, at2, at3] = by_demand.bucket(row_idx) else {
+                    return None;
+                };
+                let phys_slot = *ordered_slots.get(row_idx)? as usize;
+                let (energy, genome) = population.chemistry_slot_read(phys_slot)?;
+                let p0 = granted.get(at0 as usize)?;
+                let p1 = granted.get(at1 as usize)?;
+                let p2 = granted.get(at2 as usize)?;
+                let p3 = granted.get(at3 as usize)?;
+                let c0 = map_halo_comp(p0.cell, halo_map, comps_ready, geom)?;
+                let c1 = map_halo_comp(p1.cell, halo_map, comps_ready, geom)?;
+                let c2 = map_halo_comp(p2.cell, halo_map, comps_ready, geom)?;
+                let c3 = map_halo_comp(p3.cell, halo_map, comps_ready, geom)?;
+                let budget = EnergyBudget::new(energy).ok()?;
+                Some((
+                    genome.traits().affinity(),
+                    [p0.granted, p1.granted, p2.granted, p3.granted],
+                    [c0, c1, c2, c3],
+                    budget,
+                ))
+            }
+
             let geom = HaloGeom {
                 total_cells,
                 x_mask,
@@ -7559,48 +7625,54 @@ fn spatial_chemistry_prepass_fused_inner(
             let (row_pairs, row_rem) = tile.row_indices.as_chunks::<2>();
             let (out_pairs, out_rem) = tile.out.as_chunks_mut::<2>();
             for (&[row_a, row_b], [out_a, out_b]) in row_pairs.iter().zip(out_pairs.iter_mut()) {
-                let mut a = load_org(
-                    row_a,
-                    ordered_slots,
-                    population,
-                    by_demand,
-                    granted,
-                    halo_map,
-                    geom,
-                )?;
-                let mut b = load_org(
-                    row_b,
-                    ordered_slots,
-                    population,
-                    by_demand,
-                    granted,
-                    halo_map,
-                    geom,
-                )?;
-                if a.n == PACKETS_PER_ORGANISM && b.n == PACKETS_PER_ORGANISM {
-                    let (sa, sb) = rules.chemistry.settle_pair_4_refs(
-                        a.aff,
-                        [a.pkts[0].0, a.pkts[1].0, a.pkts[2].0, a.pkts[3].0],
-                        [
-                            &comps_ready[a.pkts[0].1 as usize],
-                            &comps_ready[a.pkts[1].1 as usize],
-                            &comps_ready[a.pkts[2].1 as usize],
-                            &comps_ready[a.pkts[3].1 as usize],
-                        ],
-                        &mut a.budget,
-                        b.aff,
-                        [b.pkts[0].0, b.pkts[1].0, b.pkts[2].0, b.pkts[3].0],
-                        [
-                            &comps_ready[b.pkts[0].1 as usize],
-                            &comps_ready[b.pkts[1].1 as usize],
-                            &comps_ready[b.pkts[2].1 as usize],
-                            &comps_ready[b.pkts[3].1 as usize],
-                        ],
-                        &mut b.budget,
+                if let (
+                    Some((aff_a, grants_a, comps_a, budget_a)),
+                    Some((aff_b, grants_b, comps_b, budget_b)),
+                ) = (
+                    load_org_4(
+                        row_a,
+                        ordered_slots,
+                        population,
+                        by_demand,
+                        granted,
+                        halo_map,
+                        comps_ready,
+                        geom,
+                    ),
+                    load_org_4(
+                        row_b,
+                        ordered_slots,
+                        population,
+                        by_demand,
+                        granted,
+                        halo_map,
+                        comps_ready,
+                        geom,
+                    ),
+                ) {
+                    rules.chemistry.settle_pair_4_refs_into(
+                        aff_a, grants_a, comps_a, budget_a, aff_b, grants_b, comps_b, budget_b,
+                        out_a, out_b,
                     )?;
-                    *out_a = (sa, a.budget);
-                    *out_b = (sb, b.budget);
                 } else {
+                    let mut a = load_org(
+                        row_a,
+                        ordered_slots,
+                        population,
+                        by_demand,
+                        granted,
+                        halo_map,
+                        geom,
+                    )?;
+                    let mut b = load_org(
+                        row_b,
+                        ordered_slots,
+                        population,
+                        by_demand,
+                        granted,
+                        halo_map,
+                        geom,
+                    )?;
                     let sa = rules.chemistry.settle_indexed_slice(
                         a.aff,
                         &a.pkts[..a.n],
@@ -7873,20 +7945,23 @@ fn pre_settle_stage123(
         "pre-settle stages 1-3",
         &mut tasks,
         |_, (start, sub_run, buf)| {
+            #[cold]
+            #[inline(never)]
+            fn err_pre_settle_slot(id: OrganismId) -> CoreError {
+                CoreError::StateConflict {
+                    operation: "read genome",
+                    detail: format!("{id} slot mismatch or missing genome"),
+                }
+            }
             for (offset, organism) in sub_run.iter_mut().enumerate() {
                 let row_idx = *start + offset;
                 let phys_slot = ordered_slots[row_idx] as usize;
-                if population.id_at_slot(phys_slot) != Some(organism.committed.id) {
-                    return Err(CoreError::StateConflict {
-                        operation: "read genome",
-                        detail: format!("{} slot mismatch", organism.committed.id),
-                    });
+                let Some((slot_id, genome)) = population.id_and_genome_at_slot(phys_slot) else {
+                    return Err(err_pre_settle_slot(organism.committed.id));
+                };
+                if slot_id != organism.committed.id {
+                    return Err(err_pre_settle_slot(organism.committed.id));
                 }
-                let (genome, _) = population.genome_and_arena_at_slot(phys_slot);
-                let genome = genome.ok_or_else(|| CoreError::StateConflict {
-                    operation: "read genome",
-                    detail: format!("{} has no genome", organism.committed.id),
-                })?;
                 let traits = genome.traits();
                 let parameters = parameter_count(&rules.catalog, genome)?;
                 let decision = organism.decision(decisions);

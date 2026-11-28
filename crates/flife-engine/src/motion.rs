@@ -460,16 +460,26 @@ impl Motion {
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite velocity, acceleration,
     /// or proposed velocity.
+    #[inline]
     pub fn propose(
         &self,
         velocity: [f64; 2],
         acceleration: [f64; 2],
     ) -> Result<[f64; 2], CoreError> {
-        if velocity.iter().chain(&acceleration).any(|v| !v.is_finite()) {
-            return Err(CoreError::NumericalInvalid {
+        #[cold]
+        #[inline(never)]
+        fn err_nonfinite_propose(velocity: [f64; 2], acceleration: [f64; 2]) -> CoreError {
+            CoreError::NumericalInvalid {
                 quantity: "velocity proposal",
                 detail: format!("{velocity:?} + {acceleration:?} is not finite"),
-            });
+            }
+        }
+        if !(velocity[0].is_finite()
+            & velocity[1].is_finite()
+            & acceleration[0].is_finite()
+            & acceleration[1].is_finite())
+        {
+            return Err(err_nonfinite_propose(velocity, acceleration));
         }
         let proposed = [
             self.decay * velocity[0] + self.force_coefficient * acceleration[0],
@@ -483,16 +493,30 @@ impl Motion {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite velocity.
+    #[inline]
     pub fn settle(
         &self,
         proposed: [f64; 2],
         budget: &mut EnergyBudget,
     ) -> Result<MotionSettlement, CoreError> {
-        if !proposed[0].is_finite() || !proposed[1].is_finite() {
-            return Err(CoreError::NumericalInvalid {
+        #[cold]
+        #[inline(never)]
+        fn err_nonfinite_proposed(proposed: [f64; 2]) -> CoreError {
+            CoreError::NumericalInvalid {
                 quantity: "proposed velocity",
                 detail: format!("{proposed:?} is not finite"),
-            });
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_motion_cost(requested: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity: "motion cost",
+                detail: format!("{requested} is not nonnegative"),
+            }
+        }
+        if !(proposed[0].is_finite() & proposed[1].is_finite()) {
+            return Err(err_nonfinite_proposed(proposed));
         }
         let requested = if self.cost == 0.0 {
             0.0
@@ -500,10 +524,7 @@ impl Motion {
             self.cost * (proposed[0] * proposed[0] + proposed[1] * proposed[1]) * self.step_seconds
         };
         if requested.is_nan() || requested < 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "motion cost",
-                detail: format!("{requested} is not nonnegative"),
-            });
+            return Err(err_motion_cost(requested));
         }
         let available = budget.remaining();
         if requested <= available {
@@ -532,6 +553,7 @@ impl Motion {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite result.
+    #[inline]
     pub fn displace(
         &self,
         grid: &FieldGrid,
@@ -696,7 +718,37 @@ fn step_toward_zero(value: f64, shrink: f64) -> f64 {
 /// `limit²` underflows below `f64::MIN_POSITIVE`, falls back to exact
 /// power-of-two scaling rather than collapsing to `[0, 0]`, bypassing the
 /// clamp, or leaking `NaN`.
+#[inline(always)]
 fn clamp_radius(quantity: &'static str, v: [f64; 2], limit: f64) -> Result<[f64; 2], CoreError> {
+    let bound = limit * limit;
+    let squared = v[0] * v[0] + v[1] * v[1];
+    // For finite normal `bound`, `squared.is_finite()` implies both `v[0]` and
+    // `v[1]` are finite (`NaN` or `±Inf` produces nonfinite `squared`), so the
+    // common path inlines cleanly with zero call overhead or error formatting.
+    if bound >= f64::MIN_POSITIVE && bound.is_finite() {
+        if squared <= bound {
+            return Ok(v);
+        }
+        if squared.is_finite() {
+            let shrink = 1.0 - f64::EPSILON / 2.0;
+            let scale = limit / squared.sqrt();
+            let mut clamped = [v[0] * scale, v[1] * scale];
+            while clamped[0] * clamped[0] + clamped[1] * clamped[1] > bound {
+                clamped = [clamped[0] * shrink, clamped[1] * shrink];
+            }
+            return Ok(clamped);
+        }
+    }
+    clamp_radius_slow(quantity, v, limit)
+}
+
+#[cold]
+#[inline(never)]
+fn clamp_radius_slow(
+    quantity: &'static str,
+    v: [f64; 2],
+    limit: f64,
+) -> Result<[f64; 2], CoreError> {
     if !v[0].is_finite() || !v[1].is_finite() {
         return Err(CoreError::NumericalInvalid {
             quantity,

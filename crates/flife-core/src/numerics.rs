@@ -1323,6 +1323,53 @@ fn tanh_f64_as_f32_fallback(x: f64) -> Option<f32> {
     tanh(x).map(|value| value as f32)
 }
 
+/// Pure leaf fast path for [`tanh_f64_as_f32_4`]: evaluates 4 lanes when all
+/// satisfy `|x| <= TANH_POLY9_MAX` (`0.20`) and clear the F32 midpoint tie
+/// guard, returning `None` for any lane needing the medium/large/slow paths.
+///
+/// Contains **zero** function calls (`bl`) so callers running tight vector
+/// loops keep all 32 128-bit NEON registers live across iterations with zero
+/// stack spills, deferring rare `None` lanes to a cold out-of-line fixup pass.
+#[inline(always)]
+#[must_use]
+pub fn tanh_poly9_f64_as_f32_4_fast(xs: [f64; 4]) -> Option<[f32; 4]> {
+    let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
+    if !((mags[0] <= TANH_POLY9_MAX)
+        & (mags[1] <= TANH_POLY9_MAX)
+        & (mags[2] <= TANH_POLY9_MAX)
+        & (mags[3] <= TANH_POLY9_MAX))
+    {
+        return None;
+    }
+    let approx = tanh_poly9_4(mags);
+
+    const TIE: u64 = 1 << 28;
+    const LOW_MASK: u64 = (1 << 29) - 1;
+    const MARGIN: u64 = TANH_POLY9_TIE_MARGIN;
+    const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
+    let b0 = approx[0].to_bits();
+    let b1 = approx[1].to_bits();
+    let b2 = approx[2].to_bits();
+    let b3 = approx[3].to_bits();
+    if (b0.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & (b1.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & (b2.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & (b3.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
+        & ((b0 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & ((b1 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+    {
+        return Some([
+            approx[0].copysign(xs[0]) as f32,
+            approx[1].copysign(xs[1]) as f32,
+            approx[2].copysign(xs[2]) as f32,
+            approx[3].copysign(xs[3]) as f32,
+        ]);
+    }
+    None
+}
+
 /// Four-lane batch [`tanh_f64_as_f32`], bit-identical to
 /// `[tanh_f64_as_f32(xs[0])?, tanh_f64_as_f32(xs[1])?, tanh_f64_as_f32(xs[2])?, tanh_f64_as_f32(xs[3])?]`.
 ///

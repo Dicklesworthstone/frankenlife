@@ -566,6 +566,17 @@ impl CommandBook {
         journal: &JournalContents,
         committed: Tick,
     ) -> Result<Vec<(CommandId, Outcome)>, CoreError> {
+        self.recover_with_durability(journal, committed, Durability::WriteAhead)
+    }
+
+    /// The same closure check for a retained checkpoint history, preserving
+    /// the replay's receipt mode for acceptances after its starting point.
+    pub(crate) fn recover_with_durability(
+        &mut self,
+        journal: &JournalContents,
+        committed: Tick,
+        durability: Durability,
+    ) -> Result<Vec<(CommandId, Outcome)>, CoreError> {
         let conflict = |detail: String| CoreError::StateConflict {
             operation: "recover command book",
             detail,
@@ -616,7 +627,7 @@ impl CommandBook {
                     content,
                     command: *command,
                     accepted: Accepted {
-                        durability: Durability::WriteAhead,
+                        durability,
                         ..*accepted
                     },
                     status: CommandStatus::Pending,

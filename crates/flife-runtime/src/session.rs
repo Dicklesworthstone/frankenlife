@@ -1410,7 +1410,7 @@ pub fn open_journaled(
     }
     agree(&world, &book, &limits, "open journaled session")?;
     replay_journal(&mut world, &mut book, journal)?;
-    let durable = Durable {
+    let mut durable = Durable {
         writer,
         waiting: VecDeque::new(),
         limit: limits
@@ -1421,6 +1421,10 @@ pub fn open_journaled(
         failed: None,
         uncertain: BTreeSet::new(),
     };
+    // A crash can retain only a prefix of a published tick's outcomes.
+    // Replay reconstructs the whole tick; write its missing suffix before
+    // later records so the durable cursor remains contiguous.
+    durable.outcomes(&book, journal.watermarks().outcomes);
     build(world, book, limits, Some(durable))
 }
 
@@ -1434,6 +1438,283 @@ fn stopped_detail(world: &World) -> Option<String> {
             fault.error
         )
     })
+}
+
+/// A resumable, read-only reconstruction of a retained command history.
+///
+/// Construction merges the complete history into the book but does not
+/// advance the world or apply its future cancellations. [`Self::advance_to`]
+/// reaches exact committed boundaries, keeping the remaining outcomes for
+/// the next requested frame. Once the recorded tail is exhausted, pending
+/// commands continue normally. The cursor retains command outcomes only;
+/// it never retains a second world, field or genome bank.
+#[derive(Debug)]
+pub struct JournalReplay {
+    outcomes: VecDeque<(CommandId, Outcome)>,
+    session: SessionId,
+    revision: Sha256Digest,
+    boundary: Boundary,
+    admitted: u64,
+    cursor: u64,
+}
+
+impl JournalReplay {
+    /// Merge `journal` into the closure of `world`, without stepping it.
+    /// The book's durability mode is preserved, so a history reconstructed
+    /// from a volatile run's checkpoint stays volatile.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a world/book configuration mismatch,
+    /// an invalid intervention, or a history that disagrees with the book.
+    /// A refusal leaves both the world and the book unchanged.
+    pub fn new(
+        world: &World,
+        book: &mut CommandBook,
+        journal: &JournalContents,
+    ) -> Result<Self, CoreError> {
+        let durability = book.durability();
+        Self::with_durability(world, book, journal, durability)
+    }
+
+    fn with_durability(
+        world: &World,
+        book: &mut CommandBook,
+        journal: &JournalContents,
+        durability: Durability,
+    ) -> Result<Self, CoreError> {
+        if book.revision() != world.config().config_hash() {
+            return Err(replay_conflict(format!(
+                "the book runs {}, the world {}",
+                book.revision().to_hex(),
+                world.config().config_hash().to_hex()
+            )));
+        }
+        // Validate future acceptances before merging too: they may be
+        // outside this render's interval, but remain part of its closure.
+        book.check_interventions(world)
+            .and_then(|()| {
+                journal
+                    .accepted
+                    .iter()
+                    .try_for_each(|(command, _)| world.check_intervention(&command.intervention))
+            })
+            .map_err(|error| {
+                replay_conflict(format!("a command payload disagrees with the world: {error}"))
+            })?;
+        let outcomes = book.recover_with_durability(journal, world.tick(), durability)?;
+        book.set_durability(durability);
+        Ok(Self {
+            outcomes: outcomes.into(),
+            session: book.session(),
+            revision: book.revision(),
+            boundary: Boundary {
+                tick: world.tick(),
+                epoch: world.epoch(),
+            },
+            admitted: book.admitted(),
+            cursor: book.outcome_cursor(),
+        })
+    }
+
+    /// Reach exactly `target`, reproducing outcomes at their recorded
+    /// boundaries. An application at tick `n` is visible at `n + 1`;
+    /// cancellations at `target` are processed without another tick.
+    ///
+    /// Repeated requests for the current boundary do nothing. A future
+    /// failure is discovered only by a requested advance that actually
+    /// faults, never by stepping beyond `target`.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a backwards target, a world or book
+    /// changed outside this cursor, a replayed outcome that differs, or a
+    /// capacity pause or numerical fault preventing the requested advance;
+    /// the world's other errors. Earlier committed progress is retained.
+    pub fn advance_to(
+        &mut self,
+        world: &mut World,
+        book: &mut CommandBook,
+        target: Tick,
+    ) -> Result<(), CoreError> {
+        self.check_owner(world, book)?;
+        if target < world.tick() {
+            return Err(replay_conflict(format!(
+                "cannot replay backwards from tick {} to tick {}",
+                world.tick().get(),
+                target.get()
+            )));
+        }
+        self.drive(world, book, Some(target))
+    }
+
+    /// Reproduce the remaining recorded tail, stopping as soon as every
+    /// retained outcome has been matched. Unlike [`Self::advance_to`],
+    /// this does not advance past that tail to apply pending future work.
+    ///
+    /// # Errors
+    /// As [`Self::advance_to`], without a backwards-target error.
+    pub fn finish(
+        &mut self,
+        world: &mut World,
+        book: &mut CommandBook,
+    ) -> Result<(), CoreError> {
+        self.check_owner(world, book)?;
+        self.drive(world, book, None)
+    }
+
+    fn check_owner(&self, world: &World, book: &CommandBook) -> Result<(), CoreError> {
+        if world.tick() != self.boundary.tick
+            || world.epoch() != self.boundary.epoch
+            || world.config().config_hash() != self.revision
+            || book.session() != self.session
+            || book.revision() != self.revision
+            || book.admitted() != self.admitted
+            || book.outcome_cursor() != self.cursor
+        {
+            return Err(replay_conflict(
+                "the world or command book changed outside its replay cursor".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn remember(&mut self, world: &World, book: &CommandBook) {
+        self.boundary = Boundary {
+            tick: world.tick(),
+            epoch: world.epoch(),
+        };
+        self.cursor = book.outcome_cursor();
+    }
+
+    fn check_outcomes(&mut self, book: &CommandBook, from: u64) -> Result<(), CoreError> {
+        for cursor in from..book.outcome_cursor() {
+            let produced = book.outcome_at(cursor);
+            let journaled = self.outcomes.front();
+            if journaled.is_none() {
+                // Tick publication is atomic, but each outcome is a
+                // separate durable record. A lost suffix is reproduced
+                // from that committed tick, after every retained outcome
+                // has matched exactly.
+                return Ok(());
+            }
+            if produced != journaled.map(|(id, outcome)| (*id, outcome)) {
+                return Err(replay_conflict(format!(
+                    "outcome {cursor}: the replay recorded {produced:?}, the journal holds \
+                     {journaled:?}"
+                )));
+            }
+            self.outcomes.pop_front();
+        }
+        Ok(())
+    }
+
+    fn drive(
+        &mut self,
+        world: &mut World,
+        book: &mut CommandBook,
+        target: Option<Tick>,
+    ) -> Result<(), CoreError> {
+        loop {
+            let committed = world.tick();
+            let next = self.outcomes.front().cloned();
+            if let Some((id, outcome)) = &next {
+                let due = match outcome {
+                    Outcome::Applied { tick, .. } => *tick,
+                    Outcome::Cancelled { boundary, .. } => *boundary,
+                    // Failure records have no boundary. The actual fault
+                    // must occur at or before this command's effective tick.
+                    Outcome::Failed { .. } => {
+                        book.accepted(*id).map_or(committed, |accepted| accepted.effective)
+                    }
+                };
+                if committed > due {
+                    return Err(replay_conflict(format!(
+                        "the journal's outcome {} for {id} is due by tick {}, but the replay \
+                         reached tick {} without it",
+                        outcome.cursor(),
+                        due.get(),
+                        committed.get()
+                    )));
+                }
+                if let Outcome::Cancelled {
+                    boundary, reason, ..
+                } = outcome
+                    && *boundary == committed
+                {
+                    let from = book.outcome_cursor();
+                    let _ = book.cancel_for(*id, committed, *reason);
+                    if book.outcome_cursor() == from {
+                        return Err(replay_conflict(format!(
+                            "the journal's cancellation of {id} at tick {} is not reproduced: \
+                             the command already ended",
+                            committed.get()
+                        )));
+                    }
+                    let checked = self.check_outcomes(book, from);
+                    self.remember(world, book);
+                    checked?;
+                    continue;
+                }
+            }
+            if target.is_some_and(|target| committed == target)
+                || (target.is_none() && next.is_none())
+            {
+                return Ok(());
+            }
+            if world.fault().is_some() {
+                return Err(replay_conflict(format!(
+                    "the run stopped at tick {} before the requested replay boundary",
+                    committed.get()
+                )));
+            }
+            // Match the retained outcomes in order, then reconstruct any
+            // lost suffix of the same atomic publication. After the tail,
+            // ordinary pending commands may produce new outcomes as the
+            // requested interval continues.
+            let replaying = next.is_some();
+            let sealed = book.seal(committed)?;
+            let interventions: Vec<Intervention> = sealed.iter().map(|&(_, i)| i).collect();
+            let result = match world.advance_with(&interventions) {
+                Ok(Advance::Ready(candidate)) => {
+                    let report = candidate.publish()?;
+                    let from = book.outcome_cursor();
+                    book.published(&report, &sealed)?;
+                    if replaying {
+                        self.check_outcomes(book, from)
+                    } else {
+                        Ok(())
+                    }
+                }
+                Ok(Advance::Paused(shortfall)) => Err(replay_conflict(format!(
+                    "tick {} paused on a capacity shortfall while replaying: {shortfall:?}",
+                    committed.get()
+                ))),
+                Err(error) => match stopped_detail(world) {
+                    None => Err(error),
+                    Some(detail) => {
+                        let from = book.outcome_cursor();
+                        book.fail_unfinished(&detail);
+                        if replaying {
+                            self.check_outcomes(book, from)
+                        } else {
+                            Err(replay_conflict(format!(
+                                "the run stopped at tick {}: {error}",
+                                committed.get()
+                            )))
+                        }
+                    }
+                },
+            };
+            self.remember(world, book);
+            result?;
+        }
+    }
+}
+
+fn replay_conflict(detail: String) -> CoreError {
+    CoreError::StateConflict {
+        operation: "replay command journal",
+        detail,
+    }
 }
 
 /// Bring committed `world` and its `book` to the boundary a
@@ -1452,133 +1733,8 @@ pub fn replay_journal(
     book: &mut CommandBook,
     journal: &JournalContents,
 ) -> Result<(), CoreError> {
-    if book.revision() != world.config().config_hash() {
-        return Err(CoreError::StateConflict {
-            operation: "replay command journal",
-            detail: format!(
-                "the book runs {}, the world {}",
-                book.revision().to_hex(),
-                world.config().config_hash().to_hex()
-            ),
-        });
-    }
-    // Validate future acceptances too, before either recovery or replay
-    // can mutate the book/world. A well-formed journal can still carry a
-    // payload that names no source in this configuration.
-    book.check_interventions(world)
-        .and_then(|()| {
-            journal
-                .accepted
-                .iter()
-                .try_for_each(|(command, _)| world.check_intervention(&command.intervention))
-        })
-        .map_err(|error| CoreError::StateConflict {
-            operation: "replay command journal",
-            detail: format!("a command payload disagrees with the world: {error}"),
-        })?;
-    book.set_durability(Durability::WriteAhead);
-    let outcomes = book.recover(journal, world.tick())?;
-    reproduce(world, book, outcomes)
-}
-
-/// Advance `world` and `book` until they have reproduced `outcomes`, the
-/// journal's outcomes after the book's, in order.
-fn reproduce(
-    world: &mut World,
-    book: &mut CommandBook,
-    outcomes: Vec<(CommandId, Outcome)>,
-) -> Result<(), CoreError> {
-    let diverged = |detail: String| CoreError::StateConflict {
-        operation: "replay command journal",
-        detail,
-    };
-    let mut expected = outcomes.into_iter();
-    let mut next = expected.next();
-    // Check the outcomes `book` recorded from `from` on against the
-    // journal's, in order.
-    let mut check = |book: &CommandBook, from: u64, next: &mut Option<(CommandId, Outcome)>| {
-        for cursor in from..book.outcome_cursor() {
-            let produced = book.outcome_at(cursor);
-            let journaled = next.take();
-            if produced != journaled.as_ref().map(|(id, outcome)| (*id, outcome)) {
-                return Err(diverged(format!(
-                    "outcome {cursor}: the replay recorded {produced:?}, the journal holds \
-                     {journaled:?}"
-                )));
-            }
-            *next = expected.next();
-        }
-        Ok(())
-    };
-    while let Some((id, outcome)) = next.clone() {
-        let committed = world.tick();
-        let due = match &outcome {
-            Outcome::Applied { tick, .. } => *tick,
-            Outcome::Cancelled { boundary, .. } => *boundary,
-            // A command fails when a fault stops the run with it unfinished,
-            // at or before its effective tick.
-            Outcome::Failed { .. } => book.accepted(id).map_or(committed, |a| a.effective),
-        };
-        if committed > due {
-            return Err(diverged(format!(
-                "the journal's outcome {} for {id} is due by tick {}, but the replay reached \
-                 tick {} without it",
-                outcome.cursor(),
-                due.get(),
-                committed.get()
-            )));
-        }
-        if let Outcome::Cancelled {
-            boundary, reason, ..
-        } = outcome
-            && boundary == committed
-        {
-            let from = book.outcome_cursor();
-            let _ = book.cancel_for(id, committed, reason);
-            // A cancellation the book cannot make (the command already
-            // ended) records nothing; refuse it rather than wait for it.
-            if book.outcome_cursor() == from {
-                return Err(diverged(format!(
-                    "the journal's cancellation of {id} at tick {} is not reproduced: the                      command already ended",
-                    committed.get()
-                )));
-            }
-            check(book, from, &mut next)?;
-            continue;
-        }
-        if world.fault().is_some() {
-            return Err(diverged(format!(
-                "the run stopped at tick {} before the journal's outcome {}",
-                committed.get(),
-                outcome.cursor()
-            )));
-        }
-        let sealed = book.seal(committed)?;
-        let interventions: Vec<Intervention> = sealed.iter().map(|&(_, i)| i).collect();
-        match world.advance_with(&interventions) {
-            Ok(Advance::Ready(candidate)) => {
-                let report = candidate.publish()?;
-                let from = book.outcome_cursor();
-                book.published(&report, &sealed)?;
-                check(book, from, &mut next)?;
-            }
-            Ok(Advance::Paused(shortfall)) => {
-                return Err(diverged(format!(
-                    "tick {} paused on a capacity shortfall while replaying: {shortfall:?}",
-                    committed.get()
-                )));
-            }
-            Err(error) => {
-                let Some(detail) = stopped_detail(world) else {
-                    return Err(error);
-                };
-                let from = book.outcome_cursor();
-                book.fail_unfinished(&detail);
-                check(book, from, &mut next)?;
-            }
-        }
-    }
-    Ok(())
+    let mut replay = JournalReplay::with_durability(world, book, journal, Durability::WriteAhead)?;
+    replay.finish(world, book)
 }
 
 fn build(

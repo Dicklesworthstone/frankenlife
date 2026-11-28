@@ -265,13 +265,30 @@ inherits every command and outcome, records the fork, and from then on admits on
   book's, finite `Outcome::Applied::applied` energies, and refuses duplicate or already-terminal replay outcomes
   (`already ended`). Every outcome the book does not hold is replayed: the world advances through the same
   boundaries with the same commands, each journaled cancellation is applied at its boundary, and every outcome
-  must be reproduced exactly. The session then starts at the boundary the replay reached, with every later
-  acceptance pending and nothing journaled twice.
+  retained in the journal must be reproduced exactly. Publication commits a whole tick, while its outcomes are
+  journaled separately: a crash may leave only a prefix of that tick's outcomes. Replay reconstructs its missing
+  suffix after verifying every retained outcome. Before the session starts, `open_journaled` queues that suffix
+  from the durable outcome watermark, so its repair and later outcomes remain contiguous and are never written
+  twice. The session starts at the boundary the replay reached, with every later acceptance pending.
 - `replay_journal(world, book, journal)` is that merge and replay without a session: it brings a restored world
   and its book to the boundary `open_journaled` would start at, and writes nothing. `open_journaled` calls it.
   `flife render --run-dir` uses it to read a write-ahead run as its owner would continue it. It refuses
   (`StateConflict`) a book and world of different configurations, as well as the merge's and replay's own
   refusals.
+- `JournalReplay::new(world, book, history)` validates and merges the complete retained history without stepping
+  the world. It preserves the book's operating durability and the mode of newly merged receipts; the caller sets
+  that operating mode from the owning run before reconstructing a checkpoint. `advance_to(world, book, target)`
+  reaches exactly that committed tick, keeps future cancellations for their recorded boundaries, and processes
+  cancellations at the requested boundary without another step. An application at tick `n` appears at `n + 1`.
+  A numerical failure is encountered only if a requested advance actually faults: seeking an earlier frame never
+  steps past it to discover the failure. After the retained outcomes end, pending commands continue normally.
+  `finish` stops once the retained tail has been reproduced, preserving `replay_journal`'s recovery horizon.
+  Backwards targets and external changes to the world tick/epoch or book identity, revision, admission count or
+  outcome cursor are refused. The cursor retains outcomes, not additional worlds or genomes, and performs no
+  per-frame world digest. `tests/journal_replay.rs` exercises incremental and jumping seeks, cancellations,
+  source and region interventions, checkpoint histories in both durability modes, pending continuation, malformed
+  closures, numerical faults, capacity pauses and partial outcome tails. The real journal's writable repair and
+  second reopen are covered by `flife-store::tests/journal.rs::reopening_repairs_a_partially_journaled_tick_before_later_outcomes`.
 - Closing journals the session-closed cancellations (suspending journals none), answers everything queued, waits
   for every receipt and then stops the writer, so `SessionClosed.journal` reports the final durable watermarks.
 

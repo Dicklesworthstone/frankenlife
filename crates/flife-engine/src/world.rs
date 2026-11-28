@@ -3402,8 +3402,7 @@ impl World {
                 Vec::new()
             };
             let merge_workers = lanes.len();
-            let mut lane_flows: Vec<(&mut LedgerLog, Option<Transactions>)> =
-                Vec::with_capacity(src_len);
+            let mut lane_flows: Vec<&mut LedgerLog> = Vec::with_capacity(src_len);
             if active_settle_tiles > 0 {
                 for tile in &mut settle_tiles[..active_settle_tiles] {
                     lane_emissions.push(&mut tile.emissions);
@@ -3413,7 +3412,10 @@ impl World {
                     if let Some(src) = tile.byproducts.as_mut() {
                         lane_byproducts.push(src);
                     }
-                    lane_flows.push((&mut tile.flows, tile.transactions.take()));
+                    if let Some(record) = tile.transactions.take() {
+                        transactions = Some(record);
+                    }
+                    lane_flows.push(&mut tile.flows);
                 }
             } else {
                 for lane in lanes.iter_mut() {
@@ -3424,62 +3426,53 @@ impl World {
                     if let Some(src) = lane.byproducts.as_mut() {
                         lane_byproducts.push(src);
                     }
-                    lane_flows.push((&mut lane.flows, lane.transactions.take()));
+                    if let Some(record) = lane.transactions.take() {
+                        transactions = Some(record);
+                    }
+                    lane_flows.push(&mut lane.flows);
                 }
             }
-            let mut em_res: Result<(), CoreError> = Ok(());
-            let mut tr_res: Result<(), CoreError> = Ok(());
-            let mut bp_res: Result<(), CoreError> = Ok(());
-            let mut flow_res: Result<(), CoreError> = Ok(());
-            let em_dst: &mut Deposits = emissions;
-            let mut trail_dst = trail_emissions.as_mut();
-            let mut bp_dst = byproducts.as_mut();
-            flife_core::pool::scope_workers(merge_workers, "merge settle lanes", |scope| {
-                let em_res_ref = &mut em_res;
-                scope.spawn(move || {
-                    for src in lane_emissions {
-                        if let Err(err) = em_dst.append(src) {
-                            *em_res_ref = Err(err);
+            struct MergeDeposits<'a> {
+                dst: &'a mut Deposits,
+                srcs: Vec<&'a mut Deposits>,
+                res: Result<(), CoreError>,
+            }
+            let mut merge_tasks = Vec::with_capacity(3);
+            merge_tasks.push(MergeDeposits {
+                dst: emissions,
+                srcs: lane_emissions,
+                res: Ok(()),
+            });
+            if let Some(dst) = trail_emissions.as_mut() {
+                merge_tasks.push(MergeDeposits {
+                    dst,
+                    srcs: lane_trails,
+                    res: Ok(()),
+                });
+            }
+            if let Some(dst) = byproducts.as_mut() {
+                merge_tasks.push(MergeDeposits {
+                    dst,
+                    srcs: lane_byproducts,
+                    res: Ok(()),
+                });
+            }
+            tick_ledger.replay_logs_with_on(
+                &mut lane_flows,
+                merge_workers,
+                &mut merge_tasks,
+                |task| {
+                    for src in &mut task.srcs {
+                        if let Err(err) = task.dst.append(src) {
+                            task.res = Err(err);
                             break;
                         }
                     }
-                });
-                if let Some(dst) = trail_dst.take() {
-                    let tr_res_ref = &mut tr_res;
-                    scope.spawn(move || {
-                        for src in lane_trails {
-                            if let Err(err) = dst.append(src) {
-                                *tr_res_ref = Err(err);
-                                break;
-                            }
-                        }
-                    });
-                }
-                if let Some(dst) = bp_dst.take() {
-                    let bp_res_ref = &mut bp_res;
-                    scope.spawn(move || {
-                        for src in lane_byproducts {
-                            if let Err(err) = dst.append(src) {
-                                *bp_res_ref = Err(err);
-                                break;
-                            }
-                        }
-                    });
-                }
-                for (flows, tx) in lane_flows {
-                    if let Err(err) = flows.replay(&mut tick_ledger) {
-                        flow_res = Err(err);
-                        break;
-                    }
-                    if let Some(record) = tx {
-                        transactions = Some(record);
-                    }
-                }
-            })?;
-            flow_res?;
-            em_res?;
-            tr_res?;
-            bp_res?;
+                },
+            )?;
+            for task in merge_tasks {
+                task.res?;
+            }
         } else {
             for lane in lanes.iter_mut() {
                 lane.flows.replay(&mut tick_ledger)?;
@@ -6369,10 +6362,18 @@ fn encode_dual_gradients_only_into(
     )
 }
 
+/// Whether the organism evaluates its controller for precomputed
+/// `tick_phase = to.get() % u64::from(rules.interval)`.
+#[inline]
+const fn due_at_phase(tick_phase: u64, organism: &Organism) -> bool {
+    (organism.phase as u64) == tick_phase || !organism.held.is_valid()
+}
+
 /// Whether the organism evaluates its controller for tick `to`: due on its
 /// phase, or forced because it holds no valid output.
-fn due(rules: &Rules, organism: &Organism, to: Tick) -> bool {
-    !organism.held.is_valid() || to.get() % u64::from(rules.interval) == u64::from(organism.phase)
+#[inline]
+const fn due(rules: &Rules, organism: &Organism, to: Tick) -> bool {
+    due_at_phase(to.get() % (rules.interval as u64), organism)
 }
 
 /// The raw outputs a held output decodes from: the controller's, widened,
@@ -8878,6 +8879,7 @@ fn partition_spatial_tiles(
             ok: true,
         })
         .collect();
+    let tick_phase = to.get() % u64::from(rules.interval);
     flife_core::pool::parallel_tasks(
         worker_budget,
         "spatial pass1 bin",
@@ -8916,7 +8918,7 @@ fn partition_spatial_tiles(
                     *tile_out = tile as u32;
                 }
                 task.counts[tile] += 1;
-                task.due[tile] += usize::from(due(rules, organism, to));
+                task.due[tile] += usize::from(due_at_phase(tick_phase, organism));
             }
         },
     )?;
@@ -9337,6 +9339,7 @@ fn pass1_flat_f32<'p>(
     let dual_carrier = rules.v2.dual_carrier().is_some();
 
     let mut live = run.first().map(|first| population.ascending_from(first.id));
+    let tick_phase = to.get() % u64::from(rules.interval);
     let mut local_due = 0_usize;
 
     let finish_due_row = |dst: &mut [f32],
@@ -9402,7 +9405,7 @@ fn pass1_flat_f32<'p>(
                     None => view.sample_dual(organism.position, genome.traits().sensing_scale())?,
                 };
                 let dec = &mut decisions_out[index];
-                if due(rules, organism, to) {
+                if due_at_phase(tick_phase, organism) {
                     let base_off = local_due * input_width;
                     let dst = in_f32
                         .get_mut(base_off..base_off + input_width)
@@ -9475,7 +9478,7 @@ fn pass1_flat_f32<'p>(
                     operation: "read genome",
                     detail: format!("{} has no genome", organism.id),
                 })?;
-                let due_slot = if due(rules, organism, to) {
+                let due_slot = if due_at_phase(tick_phase, organism) {
                     #[expect(
                         clippy::cast_possible_truncation,
                         reason = "chunk_due < FLAT_SAMPLE_BATCH (512) < u32::MAX"
@@ -9649,7 +9652,7 @@ fn pass1_flat_f32<'p>(
                 operation: "read genome",
                 detail: format!("{} has no genome", organism.id),
             })?;
-            let due_slot = if due(rules, organism, to) {
+            let due_slot = if due_at_phase(tick_phase, organism) {
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "chunk_due < FLAT_SAMPLE_BATCH (512) < u32::MAX"
@@ -9785,6 +9788,7 @@ fn pass1_flat_f32_spatial<'p>(
     let needs_expanded = input_width > SENSOR_WIDTH;
     let dual_carrier = rules.v2.dual_carrier().is_some();
 
+    let tick_phase = to.get() % u64::from(rules.interval);
     let mut local_due = 0_usize;
 
     let finish_due_row = |dst: &mut [f32],
@@ -9863,7 +9867,7 @@ fn pass1_flat_f32_spatial<'p>(
                 operation: "read genome",
                 detail: format!("{} has no genome", organism.id),
             })?;
-            let due_slot = if due(rules, organism, to) {
+            let due_slot = if due_at_phase(tick_phase, organism) {
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "chunk_due < FLAT_SAMPLE_BATCH (512) < u32::MAX"

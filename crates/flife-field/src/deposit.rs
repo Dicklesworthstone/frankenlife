@@ -267,7 +267,6 @@ impl Deposits {
         self.entries.clear();
         self.directions.clear();
         self.packets.clear();
-        self.received.clear();
         self.identities.clear();
         self.sequence.clear();
         self.identity_sequence = false;
@@ -1277,8 +1276,11 @@ pub fn apply_deposit_streams_to_carrier_on(
         .collect();
     for stream in streams.iter_mut() {
         let occ_len = stream.bins.occupied_buckets().len();
-        stream.received.clear();
-        stream.received.resize(occ_len, 0.0);
+        if stream.received.len() >= occ_len {
+            stream.received.truncate(occ_len);
+        } else {
+            stream.received.resize(occ_len, 0.0);
+        }
         let Deposits {
             directions,
             packets,
@@ -1355,15 +1357,17 @@ pub fn apply_deposit_streams_to_carrier_on(
     )?;
 
     for (s_idx, (mut summary, _)) in prepared.into_iter().enumerate() {
-        let mut applied = CompensatedSum::ZERO;
-        for lane in &lane_streams {
-            let s_lane = &lane[s_idx];
-            for &value in s_lane.received.get(..s_lane.count).unwrap_or(&[]) {
-                applied.add(value);
+        if active_indices.contains(&s_idx) {
+            let mut applied = CompensatedSum::ZERO;
+            for lane in &lane_streams {
+                let s_lane = &lane[s_idx];
+                for &value in s_lane.received.get(..s_lane.count).unwrap_or(&[]) {
+                    applied.add(value);
+                }
+                summary.cells += s_lane.count;
             }
-            summary.cells += s_lane.count;
+            summary.applied = applied.value();
         }
-        summary.applied = applied.value();
         out[s_idx] = Some(summary);
     }
     drop(lane_streams);
@@ -1403,8 +1407,8 @@ pub fn apply_deposits_to_carrier_on(
     let order = bins.order();
     let occupied_buckets = bins.occupied_buckets();
     let items = order.len();
-    received.clear();
     if items == 0 || occupied_buckets.is_empty() {
+        received.clear();
         deposits.applied = true;
         return Ok(summary);
     }
@@ -1440,7 +1444,11 @@ pub fn apply_deposits_to_carrier_on(
             .min(items / (PACKETS_PER_RUN / 2).max(1))
             .max(base_runs)
     };
-    received.resize(occupied_buckets.len(), 0.0);
+    if received.len() >= occupied_buckets.len() {
+        received.truncate(occupied_buckets.len());
+    } else {
+        received.resize(occupied_buckets.len(), 0.0);
+    }
     let seq = (!*identity_sequence).then_some(sequence.as_slice());
     let (packets, directions) = (&**packets, &**directions);
 

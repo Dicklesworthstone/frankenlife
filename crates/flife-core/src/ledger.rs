@@ -473,6 +473,295 @@ impl TickLedger {
         Ok(loss)
     }
 
+    /// Replay multiple [`LedgerLog`]s in slice order into `self`, emptying
+    /// every log. When `workers > 1` and the combined logs are large, sums
+    /// disjoint [`Flow`] and [`Transfer`] compensated-sum buckets concurrently
+    /// across worker threads while preserving exact ascending log-and-entry
+    /// order per bucket (0-ULP bit-identical to serial [`LedgerLog::replay`]).
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] if the worker pool fails; otherwise as
+    /// [`LedgerLog::replay`].
+    pub fn replay_logs_on(
+        &mut self,
+        logs: &mut [&mut LedgerLog],
+        workers: usize,
+    ) -> Result<(), CoreError> {
+        const PARALLEL_ENTRIES_MIN: usize = 8_192;
+        let total_entries: usize = logs
+            .iter()
+            .map(|log| log.entries.len())
+            .fold(0_usize, usize::saturating_add);
+        if workers <= 1 || total_entries < PARALLEL_ENTRIES_MIN {
+            for log in logs.iter_mut() {
+                log.replay(self)?;
+            }
+            return Ok(());
+        }
+        self.replay_logs_with_on(logs, workers, &mut [(); 0], |_| {})
+    }
+
+    /// As [`Self::replay_logs_on`], additionally executing each item in
+    /// `side_tasks` via `side_fn` concurrently inside the same worker scope
+    /// (zero nested pools or extra barriers) when `workers > 1`.
+    ///
+    /// # Errors
+    /// As [`Self::replay_logs_on`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "7-lane exhaustive disjoint compensated-sum parallel replay preserving 0-ULP bit identity"
+    )]
+    pub fn replay_logs_with_on<T, F>(
+        &mut self,
+        logs: &mut [&mut LedgerLog],
+        workers: usize,
+        side_tasks: &mut [T],
+        side_fn: F,
+    ) -> Result<(), CoreError>
+    where
+        T: Send,
+        F: Fn(&mut T) + Sync,
+    {
+        const PARALLEL_ENTRIES_MIN: usize = 8_192;
+
+        let total_entries: usize = logs
+            .iter()
+            .map(|log| log.entries.len())
+            .fold(0_usize, usize::saturating_add);
+        if workers <= 1 {
+            for task in side_tasks.iter_mut() {
+                side_fn(task);
+            }
+            for log in logs.iter_mut() {
+                log.replay(self)?;
+            }
+            return Ok(());
+        }
+        if total_entries < PARALLEL_ENTRIES_MIN {
+            if side_tasks.is_empty() {
+                for log in logs.iter_mut() {
+                    log.replay(self)?;
+                }
+                return Ok(());
+            }
+            let mut replay_res: Result<(), CoreError> = Ok(());
+            let ledger = &mut *self;
+            let side_fn_ref = &side_fn;
+            crate::pool::scope_workers(workers, "replay ledger logs", |scope| {
+                for task in side_tasks.iter_mut() {
+                    scope.spawn(move || side_fn_ref(task));
+                }
+                for log in logs.iter_mut() {
+                    if let Err(err) = log.replay(ledger) {
+                        replay_res = Err(err);
+                        break;
+                    }
+                }
+            })?;
+            return replay_res;
+        }
+
+        let slices: Vec<&[Logged]> = logs.iter().map(|log| log.entries.as_slice()).collect();
+        let slices_ref: &[&[Logged]] = &slices;
+
+        // Partition `TickLedger`'s independent `CompensatedSum` fields into 7
+        // strictly disjoint lanes (every `Flow` and `Transfer` variant covered
+        // exhaustively) so all hot Neumaier latency chains advance in parallel
+        // in exact ascending log-and-entry order.
+        let mut debited = self.debited;
+        let mut credited = self.credited;
+        let mut loss_sums = [
+            self.flows[Flow::UptakeInefficiency.index()],
+            self.flows[Flow::EmissionLoss.index()],
+            self.flows[Flow::ReproductionLoss.index()],
+            self.flows[Flow::UnrecycledDeath.index()],
+            self.flows[Flow::TrophallaxisLoss.index()],
+        ];
+        let mut maint_sum = self.flows[Flow::Maintenance.index()];
+        let mut sensor_sum = self.flows[Flow::SensorCost.index()];
+        let mut ctrl_sum = self.flows[Flow::ControllerCost.index()];
+        let mut motion_sum = self.flows[Flow::MotionCost.index()];
+        let mut other_sums = [
+            self.flows[Flow::SourcePower.index()],
+            self.flows[Flow::InitialEndowment.index()],
+            self.flows[Flow::CommandInjection.index()],
+            self.flows[Flow::CommandRemoval.index()],
+            self.flows[Flow::Decay.index()],
+            self.flows[Flow::Toxicity.index()],
+            self.flows[Flow::TinyReservoir.index()],
+        ];
+
+        let debited_ref = &mut debited;
+        let credited_ref = &mut credited;
+        let loss_ref = &mut loss_sums;
+        let maint_ref = &mut maint_sum;
+        let sensor_ref = &mut sensor_sum;
+        let ctrl_ref = &mut ctrl_sum;
+        let motion_ref = &mut motion_sum;
+        let other_ref = &mut other_sums;
+        let side_fn_ref = &side_fn;
+
+        crate::pool::scope_workers(workers, "replay ledger logs", |scope| {
+            for task in side_tasks.iter_mut() {
+                scope.spawn(move || side_fn_ref(task));
+            }
+            scope.spawn(move || {
+                for &entries in slices_ref {
+                    for &entry in entries {
+                        match entry {
+                            Logged::Transfer(transfer, d, c) => {
+                                if d != 0.0 || c != 0.0 {
+                                    let loss = d - c;
+                                    if loss != 0.0 {
+                                        let slot = match transfer {
+                                            Transfer::Uptake | Transfer::MetabolicByproduct => 0,
+                                            Transfer::Emission => 1,
+                                            Transfer::ChildEndowment => 2,
+                                            Transfer::Recycling => 3,
+                                            Transfer::Trophallaxis => 4,
+                                        };
+                                        loss_ref[slot].add(loss);
+                                    }
+                                }
+                            }
+                            Logged::Flow(flow, amount) if amount != 0.0 => {
+                                let slot = match flow {
+                                    Flow::UptakeInefficiency => 0,
+                                    Flow::EmissionLoss => 1,
+                                    Flow::ReproductionLoss => 2,
+                                    Flow::UnrecycledDeath => 3,
+                                    Flow::TrophallaxisLoss => 4,
+                                    Flow::Maintenance
+                                    | Flow::SensorCost
+                                    | Flow::ControllerCost
+                                    | Flow::MotionCost
+                                    | Flow::SourcePower
+                                    | Flow::InitialEndowment
+                                    | Flow::CommandInjection
+                                    | Flow::CommandRemoval
+                                    | Flow::Decay
+                                    | Flow::Toxicity
+                                    | Flow::TinyReservoir => continue,
+                                };
+                                loss_ref[slot].add(amount);
+                            }
+                            Logged::Flow(_, _) => {}
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for &entries in slices_ref {
+                    for &entry in entries {
+                        if let Logged::Flow(Flow::Maintenance, amount) = entry
+                            && amount != 0.0
+                        {
+                            maint_ref.add(amount);
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for &entries in slices_ref {
+                    for &entry in entries {
+                        if let Logged::Flow(Flow::SensorCost, amount) = entry
+                            && amount != 0.0
+                        {
+                            sensor_ref.add(amount);
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for &entries in slices_ref {
+                    for &entry in entries {
+                        if let Logged::Flow(Flow::ControllerCost, amount) = entry
+                            && amount != 0.0
+                        {
+                            ctrl_ref.add(amount);
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for &entries in slices_ref {
+                    for &entry in entries {
+                        if let Logged::Flow(Flow::MotionCost, amount) = entry
+                            && amount != 0.0
+                        {
+                            motion_ref.add(amount);
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for &entries in slices_ref {
+                    for &entry in entries {
+                        if let Logged::Flow(flow, amount) = entry
+                            && amount != 0.0
+                        {
+                            let slot = match flow {
+                                Flow::SourcePower => 0,
+                                Flow::InitialEndowment => 1,
+                                Flow::CommandInjection => 2,
+                                Flow::CommandRemoval => 3,
+                                Flow::Decay => 4,
+                                Flow::Toxicity => 5,
+                                Flow::TinyReservoir => 6,
+                                Flow::UptakeInefficiency
+                                | Flow::EmissionLoss
+                                | Flow::ReproductionLoss
+                                | Flow::UnrecycledDeath
+                                | Flow::TrophallaxisLoss
+                                | Flow::Maintenance
+                                | Flow::SensorCost
+                                | Flow::ControllerCost
+                                | Flow::MotionCost => continue,
+                            };
+                            other_ref[slot].add(amount);
+                        }
+                    }
+                }
+            });
+            // Main thread runs Lane 0 (`debited` + `credited` for all transfers).
+            for &entries in slices_ref {
+                for &entry in entries {
+                    if let Logged::Transfer(transfer, d, c) = entry
+                        && (d != 0.0 || c != 0.0)
+                    {
+                        let idx = transfer.index();
+                        debited_ref[idx].add(d);
+                        credited_ref[idx].add(c);
+                    }
+                }
+            }
+        })?;
+
+        self.debited = debited;
+        self.credited = credited;
+        self.flows[Flow::UptakeInefficiency.index()] = loss_sums[0];
+        self.flows[Flow::EmissionLoss.index()] = loss_sums[1];
+        self.flows[Flow::ReproductionLoss.index()] = loss_sums[2];
+        self.flows[Flow::UnrecycledDeath.index()] = loss_sums[3];
+        self.flows[Flow::TrophallaxisLoss.index()] = loss_sums[4];
+        self.flows[Flow::Maintenance.index()] = maint_sum;
+        self.flows[Flow::SensorCost.index()] = sensor_sum;
+        self.flows[Flow::ControllerCost.index()] = ctrl_sum;
+        self.flows[Flow::MotionCost.index()] = motion_sum;
+        self.flows[Flow::SourcePower.index()] = other_sums[0];
+        self.flows[Flow::InitialEndowment.index()] = other_sums[1];
+        self.flows[Flow::CommandInjection.index()] = other_sums[2];
+        self.flows[Flow::CommandRemoval.index()] = other_sums[3];
+        self.flows[Flow::Decay.index()] = other_sums[4];
+        self.flows[Flow::Toxicity.index()] = other_sums[5];
+        self.flows[Flow::TinyReservoir.index()] = other_sums[6];
+
+        for log in logs.iter_mut() {
+            log.clear();
+        }
+        Ok(())
+    }
+
     /// Close the tick against the measured `closing` holdings.
     ///
     /// # Errors

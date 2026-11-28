@@ -735,3 +735,103 @@ fn ledger_rejects_nonfinite_scale_allowance_and_corrupt_restore_states() {
         );
     }
 }
+
+#[test]
+fn replay_logs_on_matches_serial_bit_for_bit_across_all_flows_transfers_and_workers() {
+    fn next_u64(rng: &mut u64) -> u64 {
+        *rng ^= *rng >> 12;
+        *rng ^= *rng << 25;
+        *rng ^= *rng >> 27;
+        rng.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    let mut rng = 0x517C_C1B7_2722_0A95_u64;
+    let next_amount = |rng: &mut u64| {
+        let bits = next_u64(rng);
+        if bits.is_multiple_of(11) {
+            0.0
+        } else {
+            let exp = ((bits >> 52) % 16) as i32 - 8;
+            let mant = ((bits & 0x000F_FFFF) as f64) / (0x0010_0000 as f64) + 0.5;
+            mant * 2.0_f64.powi(exp)
+        }
+    };
+
+    // 12,000 mixed entries spanning every Flow and every Transfer (including
+    // direct Flow pushes for transfer-loss flows interleaved with Transfers,
+    // plus exact zeros), exceeding the 8,192-entry parallel threshold.
+    let mut entries = Vec::with_capacity(12_000);
+    for i in 0..12_000_usize {
+        if i.is_multiple_of(3) {
+            let transfer = Transfer::ALL[i % Transfer::ALL.len()];
+            let d = next_amount(&mut rng);
+            let c = if d == 0.0 {
+                0.0
+            } else {
+                d * (0.25 + 0.5 * ((next_u64(&mut rng) & 0xFF) as f64 / 256.0))
+            };
+            entries.push(Entry::Transfer(transfer, d, c));
+        } else {
+            let flow = Flow::ALL[i % Flow::ALL.len()];
+            entries.push(Entry::Flow(flow, next_amount(&mut rng)));
+        }
+    }
+
+    let open_prefilled = || {
+        let mut ledger = TickLedger::open(
+            Tick::new(7),
+            holdings(50_000.0, 25_000.0),
+            budget(1.0e9, 1.0, 1.0),
+        );
+        // Seed prior flows so parallel replay must preserve initial sums too.
+        ledger.record(Flow::SourcePower, 123.456_789).expect("seed");
+        ledger.record(Flow::Decay, 45.678_901).expect("seed");
+        ledger
+            .transfer(Transfer::Uptake, 10.0, 7.5)
+            .expect("seed transfer");
+        ledger
+    };
+    let close_any = |ledger: TickLedger| {
+        ledger
+            .close(holdings(50_000.0, 25_000.0))
+            .expect("permissive budget closes")
+    };
+
+    let mut serial = open_prefilled();
+    for &entry in &entries {
+        enter(&mut serial, entry).expect("serial entry");
+    }
+    let want = closure_bits(&close_any(serial));
+
+    for log_count in [1_usize, 4, 16, 64] {
+        let chunk_len = entries.len().div_ceil(log_count);
+        for workers in [1_usize, 2, 4, 8] {
+            let mut logs: Vec<LedgerLog> = entries
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    let mut log = LedgerLog::new();
+                    for &entry in chunk {
+                        enter(&mut log, entry).expect("log entry");
+                    }
+                    log
+                })
+                .collect();
+            let mut log_refs: Vec<&mut LedgerLog> = logs.iter_mut().collect();
+            let mut side_ran = [false, false];
+            let mut par = open_prefilled();
+            par.replay_logs_with_on(&mut log_refs, workers, &mut side_ran, |flag| {
+                *flag = true;
+            })
+            .expect("parallel replay");
+            assert!(side_ran.iter().all(|&f| f), "all side tasks must run");
+            assert!(
+                logs.iter().all(LedgerLog::is_empty),
+                "all logs must be emptied"
+            );
+            assert_eq!(
+                closure_bits(&close_any(par)),
+                want,
+                "logs={log_count} workers={workers}: parallel replay diverged"
+            );
+        }
+    }
+}

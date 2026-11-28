@@ -103,12 +103,10 @@ pub const MATERIAL_CHANNELS: usize = CHANNELS;
 /// founder count.
 pub const MAXIMUM_INTRODUCTION: u32 = 4096;
 
-/// A validated change to the world, effective at one tick boundary.
+/// A validated change to the world, effective at one tick boundary. Three
+/// variants carry a material's 32 components, so no variant is much larger
+/// than the next and the intervention stays `Copy` and unboxed.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a material's 32 components keep the intervention `Copy` and unboxed; a tick seals a handful"
-)]
 pub enum Intervention {
     /// Declared external energy (`ecological-energy`) added to the field
     /// cell at `cell = [x, y]`, recorded as `command-injection`.

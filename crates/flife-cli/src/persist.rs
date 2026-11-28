@@ -456,12 +456,10 @@ impl FromStr for Introduction {
     }
 }
 
-/// A command scheduled from the command line.
+/// A command scheduled from the command line. Three variants carry a
+/// material's 32 components, so no variant is much larger than the next and
+/// the command stays `Copy`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a material's 32 components keep the command `Copy`; a command line schedules a handful"
-)]
 pub enum ScheduledCommand {
     /// Energy into a field cell.
     Inject(Injection),

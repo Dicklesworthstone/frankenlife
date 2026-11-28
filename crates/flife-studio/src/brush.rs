@@ -74,12 +74,9 @@ impl Brush {
 }
 
 /// One click or drawn disk of a brush, in world space: what the session is asked to
-/// apply.
+/// apply. Two variants carry a material's 32 components, so no variant is much
+/// larger than the next and the stroke stays `Copy` and unboxed, as `Intervention` does.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a material's 32 components keep the stroke `Copy` and unboxed, as `Intervention` does"
-)]
 pub enum Stroke {
     /// Declared energy into one field cell.
     Energy {

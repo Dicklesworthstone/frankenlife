@@ -32,6 +32,10 @@
 //! route and read back, at `--scale` pixels a point, and nothing posts
 //! input but `--offscreen-zooms`' camera moves.
 //!
+//! Each frame is drawn on the device while the next is prepared, and shown
+//! one frame later (FL-034); `--serial-frames` draws and shows each before
+//! preparing the next. The pixels are the same either way.
+//!
 //! `--timeline FILE` records the session's presentation timeline (FL-023,
 //! plan §13.8) to FILE, which must not exist: one `frankenlife.timeline.v1`
 //! record a line, written as the frames go, closing with an `end` record
@@ -184,6 +188,13 @@ struct Cli {
     /// frame's work waits for the next frame, as a native queue holds it.
     #[arg(long, requires = "offscreen")]
     offscreen_zooms: bool,
+    /// Draw each frame and show it before preparing the next. By default a
+    /// frame is drawn on the device while the next is prepared and shown
+    /// one frame later (FL-034), so a frame takes about the longer of the
+    /// host's work and the device's rather than both; the pixels are the
+    /// same.
+    #[arg(long)]
+    serial_frames: bool,
     /// Record the session's presentation timeline (FL-023) to FILE, which
     /// must not exist.
     #[arg(long, value_name = "FILE", conflicts_with = "export")]
@@ -444,6 +455,39 @@ impl Xorshift {
     }
 }
 
+/// A frame as its call prepared it, for the accounts of its draw: in a
+/// pipelined Studio (FL-034), the next call's.
+#[derive(Debug, Clone, Copy)]
+struct Prepared {
+    /// Before its call polled its input.
+    polled: Instant,
+    /// Whether a camera move changed its view.
+    moved: bool,
+    /// With `--offscreen-zooms`, the arrival of the move its call drained.
+    drained: Option<Instant>,
+}
+
+impl Prepared {
+    /// Account for its draw, which ended its work at `ended`: the camera
+    /// moves' latency bound, and the latency of the move it drained.
+    fn account(
+        self,
+        bound: &mut MoveLatencyBound,
+        bounds: &mut FrameTimes,
+        latency: &mut FrameTimes,
+        ended: Instant,
+        drawn: bool,
+    ) {
+        if let Some(took) = bound.frame(self.polled, ended, self.moved, drawn) {
+            bounds.record(took);
+        }
+        if let Some(at) = self.drained {
+            // Its call drained the move, and it drew it.
+            latency.record(ended.saturating_duration_since(at));
+        }
+    }
+}
+
 /// A positive, finite number of seconds.
 fn parse_seconds(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
@@ -520,6 +564,9 @@ enum Record<'a> {
         clock_telemetry: bool,
         /// `window` or `offscreen`.
         surface: &'static str,
+        /// Whether each frame is drawn while the next is prepared (FL-034;
+        /// `false` with `--serial-frames`).
+        pipelined: bool,
         /// The run directory the session is kept in (`--run`), and its
         /// checkpoint admission.
         run_dir: Option<String>,
@@ -1174,6 +1221,11 @@ fn main() -> ExitCode {
     if let Some(threads) = cli.preparation_threads {
         studio.set_preparation_threads(threads);
     }
+    if let Err(error) = studio.set_pipelined(!cli.serial_frames) {
+        let code = fail(error.kind(), error.to_string(), 1);
+        let _ = studio.close();
+        return code;
+    }
     let mut timeline = match cli
         .timeline
         .as_deref()
@@ -1215,6 +1267,7 @@ fn main() -> ExitCode {
         } else {
             "window"
         },
+        pipelined: studio.pipelined(),
         run_dir: studio
             .kept()
             .map(|(run_dir, _)| run_dir.display().to_string()),
@@ -1299,6 +1352,11 @@ fn main() -> ExitCode {
     let mut arrived: Option<Instant> = None;
     let (mut moves, mut unmoved) = (0_u64, 0_u64);
     let mut draws = Xorshift(0x9E37_79B9_7F4A_7C15);
+    // A pipelined Studio draws a frame in the call after the one that
+    // prepared it (FL-034): the frame in flight's poll, whether it moved
+    // the view, and the arrival of the move it drained wait for its draw.
+    let pipelined = studio.pipelined();
+    let mut flight: Option<Prepared> = None;
     while !studio.should_close() && deadline.is_none_or(|deadline| Instant::now() < deadline) {
         let started = Instant::now();
         let frame = match studio.frame() {
@@ -1317,15 +1375,23 @@ fn main() -> ExitCode {
             devices.record(device);
         }
         // `started` precedes the frame's poll, so the bound only widens.
-        if let Some(took) = bound.frame(started, ended, frame.moved, frame.drawn) {
-            bounds.record(took);
+        let drained = arrived.take();
+        if drained.is_some() && !frame.moved {
+            unmoved += 1;
         }
-        if let Some(at) = arrived.take() {
-            // This frame drained it and drew the move.
-            latency.record(ended.saturating_duration_since(at));
-            if !frame.moved {
-                unmoved += 1;
-            }
+        let prepared = Prepared {
+            polled: started,
+            moved: frame.moved,
+            drained,
+        };
+        // The frame this call drew: its own, or the one in flight.
+        let completed = if pipelined {
+            flight.replace(prepared)
+        } else {
+            Some(prepared)
+        };
+        if let Some(completed) = completed {
+            completed.account(&mut bound, &mut bounds, &mut latency, ended, frame.drawn);
         }
         let mut reported = false;
         // A step moves the world, and a command finishing may change what
@@ -1568,6 +1634,28 @@ fn main() -> ExitCode {
         }
         if let Some(rest) = next.checked_duration_since(Instant::now()) {
             std::thread::sleep(rest);
+        }
+    }
+    // The frame still in flight (FL-034) is drawn before the Studio closes;
+    // a closed window's is not.
+    match studio.drain() {
+        Ok(Some(drew)) => {
+            let ended = Instant::now();
+            if let Some(prepare) = drew.prepare {
+                prepares.record(prepare);
+            }
+            if let Some(device) = drew.device {
+                devices.record(device);
+            }
+            if let Some(completed) = flight.take() {
+                completed.account(&mut bound, &mut bounds, &mut latency, ended, drew.drawn);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let code = fail(error.kind(), error.to_string(), 1);
+            let _ = studio.close();
+            return code;
         }
     }
 

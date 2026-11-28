@@ -782,7 +782,7 @@ fn a_recorded_interval_exports_its_frames_and_video() {
     // converted.
     let bytes = std::fs::read(out.join(VIDEO_FILE)).expect("the video");
     assert_eq!(Sha256Digest::of(&bytes).to_hex(), video.sha256);
-    let mut ours = y4m_header(width, height, (30, 1), Y4mColorspace::C420Mpeg2);
+    let mut ours = y4m_header(width, height, (30, 1), Y4mColorspace::C420Mpeg2).expect("a header");
     for ((_, _, pixels), &count) in drawn.iter().zip(&expected) {
         let record = y4m_frame(pixels);
         for _ in 0..count {

@@ -89,7 +89,7 @@ directory, with its pending commands and its checkpoint chain.
   (`StudioOptions::surface = Surface::Offscreen { scale }`): any thread and a Metal device; the content area is
   `size` points at `scale` pixels a point, and `title` and `resizable` are unused.
 - The presenter's typed input and its pixel density. They come from frankentorch `ft-kernel-metal` at rev
-  `37e0d05e`, through FrankenManim `fmn-render` at rev `bb9b9fec`.
+  `37e0d05e`, through FrankenManim `fmn-render` at rev `eeb40faf`.
   - The kinds are pointer moved, button, scroll, key, modifiers changed, focus gained, focus lost, pointer capture
     lost and resized (with logical size, backing scale and drawable size).
   - The presenter queues at most `INPUT_QUEUE_CAPACITY` = 1024 events between polls. It coalesces motion, scroll and
@@ -350,6 +350,17 @@ directory, with its pending commands and its checkpoint chain.
      Offscreen, it renders the job with `MetalRenderer::render_three_d_rgba8`, which runs the same dispatch to
      the route's RGBA8 surface and reads it back (`Studio::last_frame`, tight RGBA8 at the drawable's size; the
      last frame is dropped before the next is read), counted in `FrameTally::rendered`.
+
+  Pipelined (FL-034, `Studio::set_pipelined(true)`, which the binary sets unless `--serial-frames`), step 7
+  prepares the job's tables (FrankenManim's `PreparedThreeDFrame`) while FrankenManim's renderer draws the frame
+  the call before submitted on a thread of its own (`ThreeDPipeline`). The step then completes that frame:
+  `present_three_d` on the main thread, or, offscreen, its readback, which replaces `Studio::last_frame`, so two
+  frames are held at most. Then it uploads and submits its own. A frame is therefore shown one call later, and
+  takes about the longer of the host's work and the device's rather than both. `Frame::outcome`, `drawn`,
+  `prepare` and `device` are the frame the call completed. Its `Draw` record goes where that frame's records
+  ended, its frame index and tick its own, so the timeline replays as an unpipelined one does. A closed window's
+  frame in flight is dropped. `Studio::drain` completes the frame in flight, and `set_pipelined` is a
+  `StateConflict` while one is in flight. A Studio opens unpipelined.
 
   Offscreen, step 1 drains what `Studio::post_input` posted since the last frame: the first frame drains the
   surface's `Resized` geometry and `FocusGained`, as a key window's first poll does, and a posted `Resized`
@@ -969,17 +980,26 @@ presentation state, not scientific state.
     drawn disk recycled (this file); the line saying dissipated as taken out, and taken out as recycled
     (`tests/overlay.rs`); the `submitted` record's disposition absent, and always `recycle` (`src/main.rs`).
 - `tests/offscreen_binary.rs` (1 test, FL-024, Metal compute, no window): `flife-studio --offscreen 2.5
-  --offscreen-zooms` at 320 x 200 points, 2x, CPU controllers on 2 workers: `open` says `offscreen`, records the
+  --offscreen-zooms` at 320 x 200 points, 2x, CPU controllers on 2 workers: `open` says `offscreen` and
+  `pipelined` (FL-034), records the
   projection (`AffinityProjection::fixed()`'s rows, matrix and divisor, and the preset's limit 1) and carries
   its admission, whose terms sum to its peak within the budget, with no backend term on the CPU reference, and
   whose observers are charged at least the device bytes of the 640 x 400 drawable's extra pixels more than a
-  0.1 s run at one pixel a point; the world runs; every `frame` summary counts each frame rendered, none presented, and at least a 640 x 400 frame's bytes
-  read back per frame; the `clock` records count frames; the `end` counts every frame rendered, no keys and no
+  0.1 s run at one pixel a point, which `--serial-frames` opens unpipelined and ends with every frame rendered;
+  the world runs; every `frame` summary counts each frame rendered but the one in flight, none presented, and at
+  least a 640 x 400 frame's bytes
+  read back per frame; the `clock` records count frames; the `end` counts every frame rendered (the last drained), no keys and no
   dropped input, a move in every third frame interval with none unmoved and every move but perhaps the last
   drawn, and ordered percentiles; `camera_latency_bound` over exactly the drawn moves, each of its percentiles
   at least `camera_latency`'s (planted: the bound fed no moves, caught); `frame_prepare` and `frame_device` over
   every frame rendered, ordered, positive and none above the same percentile of `frame_times`; and the world it closed on is the
   configuration stepped directly to its tick, digest for digest.
+- `tests/pipelined.rs` (1 test, FL-034, Metal compute, no window): an offscreen Studio, pipelined and recording,
+  restyles, zooms, runs with the camera moving every third frame, pauses, steps, drains, and draws one unpipelined
+  frame. Every call but the first completes the call before's frame, with its prepare and device times, and the
+  first reads nothing back. `set_pipelined(false)` is refused while a frame is in flight. The timeline's replay
+  draws every frame it drew at the tick it showed, byte for byte, so each `Draw` record sits where its frame's
+  records end.
 - `tests/telemetry_binary.rs` (3 tests, FL-024, FL-019, Metal compute, no window): `flife-studio --offscreen 2.5 --timeline
   T` on the preset at 32 x 32 with 384 founders that start above the birth threshold and pay 1.5 a second to live
   (in one run: through tick 763, 24 births, 361 deaths and 127,235 evaluations, the population alive). Each

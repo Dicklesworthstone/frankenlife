@@ -901,6 +901,12 @@ struct Video {
 
 impl Video {
     fn create(path: &Path, size: [u32; 2], fps: NonZeroU32) -> Result<Self, CoreError> {
+        // Before the file, so a size the stream refuses leaves none.
+        let header = y4m_header(size[0], size[1], (fps.get(), 1), Y4mColorspace::C420Mpeg2)
+            .map_err(|error| CoreError::LayoutMismatch {
+                buffer: "export video header",
+                detail: error.to_string(),
+            })?;
         let file =
             File::create_new(path).map_err(|error| storage("create the video", path, &error))?;
         let layout = FrameLayout::tight(PixelFormat::Nv12, size[0], size[1]).map_err(|error| {
@@ -917,7 +923,6 @@ impl Video {
             nv12: FrameBuffer::new(layout),
             record: Vec::new(),
         };
-        let header = y4m_header(size[0], size[1], (fps.get(), 1), Y4mColorspace::C420Mpeg2);
         video.put(&header)?;
         Ok(video)
     }

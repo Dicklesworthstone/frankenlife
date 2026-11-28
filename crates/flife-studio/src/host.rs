@@ -66,7 +66,8 @@ use fmn_frame::FrameBuffer;
 use fmn_render::ThreeDJob;
 use fmn_render::metal::{
     INPUT_QUEUE_CAPACITY, InputEvent, MetalRenderer, MetalReport, NativePreviewRenderer,
-    PixelDensity, PresentOutcome, PresentationState, SurfaceMetrics,
+    PixelDensity, PreparedThreeDFrame, PresentOutcome, PresentationState, SurfaceMetrics,
+    ThreeDPipeline,
 };
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -209,6 +210,10 @@ pub struct Frame {
     pub measuring: Option<MeasurePreview>,
     /// The presentation outcome; `None` when the window was occluded or
     /// closed and nothing was rendered, and offscreen.
+    ///
+    /// This and [`Frame::drawn`], [`Frame::prepare`] and [`Frame::device`]
+    /// are the frame this call completed: its own, or, in a pipelined Studio
+    /// ([`Studio::set_pipelined`]), the one the call before submitted.
     pub outcome: Option<PresentOutcome>,
     /// Whether the frame was drawn: presented to the window's drawable, or
     /// rendered offscreen.
@@ -378,6 +383,57 @@ pub struct Studio {
     measure: Option<Disk>,
     /// What [`Studio::resume`] recovered.
     resumed: Option<Resumed>,
+    /// Whether a frame is drawn on the device while the next is prepared
+    /// (FL-034, [`Studio::set_pipelined`]).
+    pipelined: bool,
+    /// The frame submitted to the device and not yet presented or read
+    /// back, while pipelined.
+    in_flight: Option<InFlight>,
+    /// The triangle rows the last pipelined frame left, for the next to
+    /// write over.
+    rows: Rows,
+}
+
+/// A frame's triangle rows, kept for the next (FL-034); debug-printed as
+/// their size, not their tens of millions of values.
+#[derive(Default)]
+struct Rows(Vec<f32>);
+
+impl std::fmt::Debug for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Rows({} bytes)", self.0.capacity() * size_of::<f32>())
+    }
+}
+
+/// A frame submitted to the device and not yet presented or read back
+/// (FL-034), or one drawn just now: what its `Draw` record needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InFlight {
+    /// Its index among the frames drawn, should it be drawn.
+    frame: u64,
+    /// The shown epoch's tick.
+    tick: u64,
+    /// Where its `Draw` record goes in the timeline being recorded: after
+    /// the records of the frame that prepared it.
+    at: usize,
+}
+
+/// What completing a frame did: presenting it to the window, or reading it
+/// back offscreen ([`Frame`]'s fields of the same names, and
+/// [`Studio::drain`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameDraw {
+    /// The presentation outcome; `None` offscreen.
+    pub outcome: Option<PresentOutcome>,
+    /// Whether the frame was drawn: presented to the window's drawable, or
+    /// rendered offscreen.
+    pub drawn: bool,
+    /// Its host time deriving FrankenManim's Metal tables
+    /// (`MetalReport::prepare`).
+    pub prepare: Option<Duration>,
+    /// Its device time for its 3D raster kernel and bloom
+    /// (`MetalReport::device_seconds`).
+    pub device: Option<Duration>,
 }
 
 /// How a Studio's session is kept (FL-024).
@@ -757,6 +813,9 @@ impl Studio {
             following: None,
             measure: None,
             resumed: None,
+            pipelined: false,
+            in_flight: None,
+            rows: Rows::default(),
         })
     }
 
@@ -766,6 +825,11 @@ impl Studio {
     /// ([`TimelineRecord::status`]) and, once closed, its end
     /// ([`TimelineRecord::end`]).
     pub fn take_recorded(&mut self) -> Vec<TimelineRecord> {
+        // The frame in flight was submitted after every record taken: its
+        // `Draw` goes before those that follow.
+        if let Some(flight) = &mut self.in_flight {
+            flight.at = 0;
+        }
         self.recorded
             .as_mut()
             .map(std::mem::take)
@@ -1401,56 +1465,76 @@ impl Studio {
             });
         }
 
-        let mut drawn = false;
-        let mut times = (None, None);
-        let outcome = if state == PresentationState::Visible {
-            let job = self.view.job()?;
-            let frame = self.tally.drawn();
-            match &mut self.target {
-                Target::Window(preview) => {
-                    let report = preview
-                        .render_three_d(&job)
-                        .map_err(|error| conflict("present a studio frame", error))?;
-                    self.tally.count_copies(&report.metal);
-                    times = route_times(&report.metal);
-                    match report.outcome {
-                        PresentOutcome::Presented => {
-                            self.tally.presented += 1;
-                            drawn = true;
-                            if let Some(recorded) = &mut self.recorded {
-                                recorded.push(TimelineRecord::Draw {
-                                    frame,
-                                    tick: shown_tick,
-                                    wall_seconds: Exact(self.opened.elapsed().as_secs_f64()),
-                                });
-                            }
-                        }
-                        PresentOutcome::Occluded => self.tally.occluded += 1,
-                    }
-                    Some(report.outcome)
-                }
-                Target::Offscreen(offscreen) => {
-                    let report = offscreen.render(&job)?;
-                    self.tally.count_copies(&report);
-                    times = route_times(&report);
-                    self.tally.rendered += 1;
-                    drawn = true;
-                    if let Some(recorded) = &mut self.recorded {
-                        recorded.push(TimelineRecord::Draw {
-                            frame,
-                            tick: shown_tick,
-                            wall_seconds: Exact(self.opened.elapsed().as_secs_f64()),
-                        });
-                    }
-                    None
-                }
-            }
+        let mut drew = FrameDraw::default();
+        let job = if state == PresentationState::Visible {
+            Some(self.view.job()?)
         } else {
             if state == PresentationState::Occluded {
                 self.tally.occluded += 1;
             }
             None
         };
+        // Where this frame's `Draw` goes, should it be drawn: after the
+        // frames drawn so far and the records noted so far.
+        let here = |tally: &FrameTally, recorded: &Option<Vec<TimelineRecord>>| InFlight {
+            frame: tally.drawn(),
+            tick: shown_tick,
+            at: recorded.as_ref().map_or(0, Vec::len),
+        };
+        if self.pipelined {
+            // FL-034: this frame is prepared while the device draws the one
+            // before, which is then presented (or read back) and this one
+            // submitted; a frame takes about the longer of the host's work
+            // and the device's, not both. A closed window's frame in flight
+            // is never presented.
+            let prepared = job
+                .as_ref()
+                .map(|job| PreparedThreeDFrame::new(job, std::mem::take(&mut self.rows.0)))
+                .transpose()
+                .map_err(|error| conflict("prepare a studio frame", error))?;
+            if state != PresentationState::Closed
+                && let Some(flight) = self.in_flight.take()
+            {
+                drew = complete(
+                    &mut self.target,
+                    &mut self.tally,
+                    &mut self.recorded,
+                    self.opened,
+                    flight,
+                )?;
+            }
+            if let Some(prepared) = prepared {
+                self.target.submit(&prepared)?;
+                self.rows = Rows(prepared.into_rows());
+                // After the frame before and its `Draw`.
+                self.in_flight = Some(here(&self.tally, &self.recorded));
+            }
+        } else if let Some(job) = &job {
+            let (report, outcome) = match &mut self.target {
+                Target::Window(preview) => {
+                    let report = preview
+                        .render_three_d(job)
+                        .map_err(|error| conflict("present a studio frame", error))?;
+                    (report.metal, Some(report.outcome))
+                }
+                Target::Offscreen(offscreen) => (offscreen.render(job)?, None),
+            };
+            let this = here(&self.tally, &self.recorded);
+            drew = tally_draw(
+                &mut self.tally,
+                &mut self.recorded,
+                self.opened,
+                &report,
+                outcome,
+                this,
+            );
+        }
+        let FrameDraw {
+            outcome,
+            drawn,
+            prepare,
+            device,
+        } = drew;
 
         Ok(Frame {
             state,
@@ -1474,9 +1558,65 @@ impl Studio {
             measuring,
             outcome,
             drawn,
-            prepare: times.0,
-            device: times.1,
+            prepare,
+            device,
         })
+    }
+
+    /// Whether the Studio is pipelined ([`Studio::set_pipelined`]).
+    #[must_use]
+    pub const fn pipelined(&self) -> bool {
+        self.pipelined
+    }
+
+    /// Draw each frame on the device while the next is prepared (FL-034):
+    /// [`Studio::frame`] prepares its frame, then presents (or, offscreen,
+    /// reads back) the frame the call before submitted, then submits its
+    /// own, drawn on a thread of FrankenManim's renderer
+    /// ([`ThreeDPipeline`]). A frame then takes about the longer of the
+    /// host's work and the device's rather than both, and is shown one
+    /// call later. Its pixels, its tallies and its `Draw` record, which
+    /// goes where its frame's records end, are those of the same frame
+    /// drawn in one call. Offscreen, [`Studio::last_frame`] is the frame
+    /// a call completed. [`Studio::drain`] completes the frame in flight.
+    /// The Studio opens unpipelined.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] while a frame is in flight.
+    pub fn set_pipelined(&mut self, pipelined: bool) -> Result<(), CoreError> {
+        if self.in_flight.is_some() {
+            return Err(conflict(
+                "change how studio frames are drawn",
+                "a frame is in flight",
+            ));
+        }
+        self.pipelined = pipelined;
+        Ok(())
+    }
+
+    /// Complete the frame in flight, if any, as the next [`Studio::frame`]
+    /// would: present it to the window, or read it back offscreen. `None`
+    /// with nothing in flight; a closed window's frame is dropped, never
+    /// presented.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] when the frame cannot be drawn,
+    /// presented or read back.
+    pub fn drain(&mut self) -> Result<Option<FrameDraw>, CoreError> {
+        let Some(flight) = self.in_flight.take() else {
+            return Ok(None);
+        };
+        if self.window_closed {
+            return Ok(None);
+        }
+        complete(
+            &mut self.target,
+            &mut self.tally,
+            &mut self.recorded,
+            self.opened,
+            flight,
+        )
+        .map(Some)
     }
 
     /// The disk the measuring tool placed, while it is armed (plan §14.3).
@@ -1642,7 +1782,9 @@ impl Studio {
     }
 
     /// The last frame an offscreen Studio rendered, tight RGBA8 at the
-    /// drawable's size; `None` for a window or before a frame.
+    /// drawable's size; `None` for a window or before a frame. Pipelined
+    /// ([`Studio::set_pipelined`]), the last frame read back: the one the
+    /// last call (or [`Studio::drain`]) completed.
     #[must_use]
     pub fn last_frame(&self) -> Option<&FrameBuffer> {
         match &self.target {
@@ -1855,13 +1997,93 @@ impl Target {
             Self::Offscreen(_) => Ok(()),
         }
     }
+
+    /// Copy `prepared` to the device and draw it on the renderer's thread
+    /// (FL-034), to be completed by [`complete`].
+    fn submit(&mut self, prepared: &PreparedThreeDFrame<'_>) -> Result<(), CoreError> {
+        match self {
+            Self::Window(preview) => preview
+                .submit_three_d(prepared)
+                .map_err(|error| conflict("submit a studio frame", error)),
+            Self::Offscreen(offscreen) => offscreen.submit(prepared),
+        }
+    }
+}
+
+/// Complete the frame in flight (FL-034): present it to the window, or
+/// read it back offscreen, then tally it as [`tally_draw`] does.
+fn complete(
+    target: &mut Target,
+    tally: &mut FrameTally,
+    recorded: &mut Option<Vec<TimelineRecord>>,
+    opened: Instant,
+    flight: InFlight,
+) -> Result<FrameDraw, CoreError> {
+    let (report, outcome) = match target {
+        Target::Window(preview) => {
+            let report = preview
+                .present_three_d()
+                .map_err(|error| conflict("present a studio frame", error))?
+                .ok_or_else(|| conflict("present a studio frame", "no frame was in flight"))?;
+            (report.metal, Some(report.outcome))
+        }
+        Target::Offscreen(offscreen) => (offscreen.collect()?, None),
+    };
+    Ok(tally_draw(
+        tally, recorded, opened, &report, outcome, flight,
+    ))
+}
+
+/// Tally a frame rendered with `report`: presented to the window with
+/// `outcome`, or rendered offscreen (`None`). A drawn frame's `Draw` goes
+/// where `frame` says while recording, at the presentation clock's time.
+fn tally_draw(
+    tally: &mut FrameTally,
+    recorded: &mut Option<Vec<TimelineRecord>>,
+    opened: Instant,
+    report: &MetalReport,
+    outcome: Option<PresentOutcome>,
+    frame: InFlight,
+) -> FrameDraw {
+    tally.count_copies(report);
+    let drawn = match outcome {
+        Some(PresentOutcome::Presented) => {
+            tally.presented += 1;
+            true
+        }
+        Some(PresentOutcome::Occluded) => {
+            tally.occluded += 1;
+            false
+        }
+        None => {
+            tally.rendered += 1;
+            true
+        }
+    };
+    if drawn && let Some(recorded) = recorded {
+        let draw = TimelineRecord::Draw {
+            frame: frame.frame,
+            tick: frame.tick,
+            wall_seconds: Exact(opened.elapsed().as_secs_f64()),
+        };
+        recorded.insert(frame.at.min(recorded.len()), draw);
+    }
+    let (prepare, device) = route_times(report);
+    FrameDraw {
+        outcome,
+        drawn,
+        prepare,
+        device,
+    }
 }
 
 /// An offscreen surface: FrankenManim's Metal renderer, the input posted
 /// since the last frame, and the last frame read back.
 #[derive(Debug)]
 struct Offscreen {
-    renderer: MetalRenderer,
+    /// The renderer, lent to a thread while a pipelined frame is drawn
+    /// (FL-034).
+    renderer: ThreeDPipeline,
     metrics: SurfaceMetrics,
     posted: VecDeque<InputEvent>,
     dropped: u64,
@@ -1905,7 +2127,7 @@ impl Offscreen {
         posted.push_back(InputEvent::Resized(metrics));
         posted.push_back(InputEvent::FocusGained);
         Ok(Self {
-            renderer,
+            renderer: ThreeDPipeline::new(renderer),
             metrics,
             posted,
             dropped: 0,
@@ -1927,8 +2149,36 @@ impl Offscreen {
         self.frame = None;
         let (frame, report) = self
             .renderer
-            .render_three_d_rgba8(job)
+            .renderer_mut()
+            .and_then(|renderer| renderer.render_three_d_rgba8(job))
             .map_err(|error| conflict("render an offscreen studio frame", error))?;
+        self.frame = Some(frame);
+        Ok(report)
+    }
+
+    /// Submit `prepared` to be drawn and read back on the renderer's thread
+    /// (FL-034). The last frame stays until [`Offscreen::collect`] takes
+    /// this one back, so two are held at most: 8 bytes a pixel, within
+    /// the 12 the drawables are admitted at (`memory`'s
+    /// `DEVICE_BYTES_PER_PIXEL`).
+    fn submit(&mut self, prepared: &PreparedThreeDFrame<'_>) -> Result<(), CoreError> {
+        self.renderer
+            .submit_rgba8(prepared)
+            .map_err(|error| conflict("submit an offscreen studio frame", error))
+    }
+
+    /// Take the frame in flight back, read back, in place of the last.
+    fn collect(&mut self) -> Result<MetalReport, CoreError> {
+        let (frame, report) = self
+            .renderer
+            .collect_rgba8()
+            .map_err(|error| conflict("read back an offscreen studio frame", error))?
+            .ok_or_else(|| {
+                conflict(
+                    "read back an offscreen studio frame",
+                    "no frame was in flight",
+                )
+            })?;
         self.frame = Some(frame);
         Ok(report)
     }

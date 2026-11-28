@@ -95,8 +95,8 @@ pub use frames::{
     FRAME_TIME_BUCKET, FRAME_TIME_RANGE, FrameTimeSummary, FrameTimes, MoveLatencyBound,
 };
 pub use host::{
-    Frame, FrameTally, PICK_RADIUS_POINTS, Resumed, STUDIO_SESSION, Studio, StudioClosed,
-    StudioOptions, Surface,
+    Frame, FrameDraw, FrameTally, PICK_RADIUS_POINTS, Resumed, STUDIO_SESSION, Studio,
+    StudioClosed, StudioOptions, Surface,
 };
 pub use keep::Keeping;
 pub use measure::{Disk, MeasurePreview};

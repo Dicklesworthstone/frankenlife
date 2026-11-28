@@ -1,7 +1,9 @@
 //! FL-024: `flife-studio --offscreen SECONDS`, the binary's own loop with
 //! no window. Its records are a window's, from `surface: offscreen`; its
-//! frames are rendered and read back; its `end` carries the frames' times;
-//! and it closes on a world that is the directly stepped one, bit for bit.
+//! frames are rendered and read back, each drawn while the next is
+//! prepared (FL-034), unless `--serial-frames`; its `end` carries the
+//! frames' times; and it closes on a world that is the directly stepped
+//! one, bit for bit.
 //! Every run here passes `--offscreen`, so none opens a window; the
 //! arguments it refuses are checked on the parser (`src/main.rs`). Headless Metal: without a Metal device the tests
 //! return early.
@@ -81,6 +83,7 @@ fn an_offscreen_run_reports_its_frames_and_closes_on_the_direct_world() {
     let open = &records[0];
     assert_eq!(kind(open), "open");
     assert_eq!(open["surface"], "offscreen");
+    assert_eq!(open["pipelined"], true, "frames are pipelined by default");
     // Plan §13.4: the affinity projection's matrix and scaling, recorded.
     let fixed = flife_render::AffinityProjection::fixed();
     assert_eq!(
@@ -119,7 +122,8 @@ fn an_offscreen_run_reports_its_frames_and_closes_on_the_direct_world() {
     assert!(peak <= number(memory, "budget_bytes"), "{memory}");
     assert_eq!(number(memory, "backend"), 0, "{memory}");
     // The same content at one pixel a point charges its observers at least
-    // the pixels' device bytes fewer (640 x 400 against 320 x 200).
+    // the pixels' device bytes fewer (640 x 400 against 320 x 200). Its
+    // frames are drawn and shown one at a time.
     let single = studio(&[
         "--offscreen",
         "0.1",
@@ -133,16 +137,19 @@ fn an_offscreen_run_reports_its_frames_and_closes_on_the_direct_world() {
         "cpu",
         "--cpu-workers",
         "2",
+        "--serial-frames",
     ]);
     assert!(single.status.success(), "{single:?}");
-    let single: Value = serde_json::from_str(
-        String::from_utf8(single.stdout)
-            .expect("UTF-8")
-            .lines()
-            .next()
-            .expect("an open record"),
-    )
-    .expect("a JSON record");
+    let single_records: Vec<Value> = String::from_utf8(single.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON record"))
+        .collect();
+    let single = &single_records[0];
+    assert_eq!(single["pipelined"], false, "--serial-frames");
+    let single_end = single_records.last().expect("records");
+    assert_eq!(kind(single_end), "end");
+    assert_eq!(number(single_end, "rendered"), number(single_end, "frames"));
     let fewer = number(memory, "render") - number(&single["memory"], "render");
     assert!(
         fewer >= (640 * 400 - 320 * 200) * flife_studio::memory::DEVICE_BYTES_PER_PIXEL,
@@ -162,7 +169,8 @@ fn an_offscreen_run_reports_its_frames_and_closes_on_the_direct_world() {
     assert!(!summaries.is_empty(), "a frame summary a second");
     for summary in &summaries {
         assert_eq!(number(summary, "presented"), 0);
-        assert_eq!(number(summary, "rendered"), number(summary, "frames"));
+        // Pipelined, each summary follows a call whose frame is in flight.
+        assert_eq!(number(summary, "rendered") + 1, number(summary, "frames"));
         assert!(number(summary, "readback_bytes") >= number(summary, "rendered") * 640 * 400 * 4);
     }
     // The preset reports its clocks: the frames are the ones drawn.
@@ -223,10 +231,11 @@ fn an_offscreen_run_reports_its_frames_and_closes_on_the_direct_world() {
         0.0 < p50 && p50 <= p95 && p95 <= p99 && p99 <= max,
         "{times}"
     );
-    // Within each rendered frame's work: the host's derivation of its Metal
-    // tables and its kernel's time on the device. Each is at most its
-    // frame's work, so no percentile of either is above the same percentile
-    // of the frames'.
+    // Each rendered frame's parts: the host's derivation of its Metal tables,
+    // within its call, and its kernel's time on the device, which runs
+    // beside the next call (pipelined). At this size each is at most a
+    // call's work, so no percentile of either is above the same percentile
+    // of the calls'.
     let parts = ["frame_prepare", "frame_device"].map(|key| {
         let part = &end[key];
         assert_eq!(number(part, "frames"), frames, "{key}: {part}");

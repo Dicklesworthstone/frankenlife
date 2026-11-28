@@ -2,7 +2,10 @@
 //!
 //! Opens real native macOS AppKit/Metal windows on `presets/reference-small-world.toml`,
 //! runs the live simulation with the full HUD telemetry/legend overlay and fixed 30 fps
-//! pacing, injects real AppKit `SyntheticInput::Scroll` camera zooms on every third frame
+//! pacing, each frame drawn while the next is prepared as the Studio's binary draws it
+//! (FL-034, `Studio::set_pipelined`, so a frame is presented by the next call and a
+//! move's latency runs to that call's end), injects real AppKit `SyntheticInput::Scroll`
+//! camera zooms on every third frame
 //! interval, and measures:
 //! - zero-readback Metal presentation rate (`presented / wall_seconds`);
 //! - frame work percentiles (`FrameTimes`);
@@ -155,6 +158,11 @@ fn run_window_g6(
         None => Studio::open(config, &options),
     }
     .map_err(|e| format!("{label} open: {e}"))?;
+    // As the Studio's binary draws: each frame on the device while the next
+    // is prepared (FL-034).
+    studio
+        .set_pipelined(true)
+        .map_err(|e| format!("{label} pipelined: {e}"))?;
     let keys = legends(config).map_err(|e| format!("{label} legends: {e}"))?;
     let mut clocks = ClockMeter::new(config.report().timestep);
 
@@ -216,6 +224,9 @@ fn run_window_g6(
     let mut moves_posted = 0_u64;
     let mut moves_unmoved = 0_u64;
     let mut frame_index = 0_u64;
+    // The frame in flight, drawn by the next call (FL-034): its poll,
+    // whether it moved the view, and the arrival of the move it drew.
+    let mut flight: Option<(Instant, bool, Option<Instant>)> = None;
 
     while Instant::now() < deadline {
         let started = Instant::now();
@@ -224,13 +235,14 @@ fn run_window_g6(
         let finished = Instant::now();
         frame_index += 1;
 
-        if frame.moved
-            && let Some(at) = arrived.take()
-        {
-            latency.record(finished.saturating_duration_since(at));
-        }
-        if let Some(bound) = bounds.frame(started, finished, frame.moved, frame.drawn) {
-            bound_times.record(bound);
+        let moved_at = if frame.moved { arrived.take() } else { None };
+        if let Some((polled, moved, moved_at)) = flight.replace((started, frame.moved, moved_at)) {
+            if let Some(at) = moved_at {
+                latency.record(finished.saturating_duration_since(at));
+            }
+            if let Some(bound) = bounds.frame(polled, finished, moved, frame.drawn) {
+                bound_times.record(bound);
+            }
         }
 
         if finished.duration_since(last_summary) >= Duration::from_secs(1) {
@@ -322,6 +334,18 @@ fn run_window_g6(
         }
         if let Some(rest) = slot.checked_duration_since(Instant::now()) {
             std::thread::sleep(rest);
+        }
+    }
+    // The frame still in flight.
+    if let Some(drew) = studio.drain().map_err(|e| format!("{label} drain: {e}"))?
+        && let Some((polled, moved, moved_at)) = flight.take()
+    {
+        let finished = Instant::now();
+        if let Some(at) = moved_at {
+            latency.record(finished.saturating_duration_since(at));
+        }
+        if let Some(bound) = bounds.frame(polled, finished, moved, drew.drawn) {
+            bound_times.record(bound);
         }
     }
 

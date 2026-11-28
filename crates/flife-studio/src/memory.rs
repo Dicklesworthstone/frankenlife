@@ -20,7 +20,10 @@
 //!   Since its `bb9b9fec` it also keeps a frame's triangle rows on the host
 //!   for the next, which writes over them in place of allocating its own
 //!   (`MetalRenderer::spare_triangle_bytes`, FL-034): part of a frame's
-//!   hold, kept between frames and never beside a frame's.
+//!   hold, kept between frames and never beside a frame's. A pipelined
+//!   Studio keeps them itself, as `PreparedThreeDFrame::into_rows` hands
+//!   them back, and a frame's tables on the host go once they are on the
+//!   device, before the frame is drawn: still one frame's hold.
 //!   On 48 frames through one renderer, up to 16,384 organisms at 4K, two
 //!   pixels per point and a 16x zoom, at FrankenManim `48e4e2ee`: the host
 //!   held at most 65.2% (45.9% at `d670e74e`, when the job compiled the
@@ -28,7 +31,8 @@
 //!   were at most 51.8% of the largest sum so far;
 //! - per drawable pixel, [`DEVICE_BYTES_PER_PIXEL`]: the route's RGBA16F
 //!   and RGBA8 surfaces and the window's drawables (offscreen, the one
-//!   frame read back to the host instead, 4 of the drawables' 12); and a
+//!   frame read back to the host instead, 4 of the drawables' 12, and
+//!   pipelined, FL-034, the frame before it as well, 8 of the 12); and a
 //!   status word per 16 x 16 tile;
 //! - while a bloom is configured, its row sums on the device
 //!   ([`WorldView::bloom_bytes`], FL-019).
@@ -63,6 +67,9 @@ use flife_render::Epoch;
 /// it converts to (4), and the window's three BGRA8 drawables (12). An
 /// offscreen Studio holds no drawable but the last frame read back, tight
 /// RGBA8 (4), dropped before the next is read: within the same charge.
+/// Pipelined (FL-034, `Studio::set_pipelined`), the last frame stays
+/// while the next is read back on the renderer's thread, so two are held
+/// at most (8): within it still.
 pub const DEVICE_BYTES_PER_PIXEL: u64 = 8 + 4 + 3 * 4;
 
 /// The edge of the tile the Metal route rasterizes, each with a status

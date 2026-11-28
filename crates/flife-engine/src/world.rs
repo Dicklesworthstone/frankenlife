@@ -8124,8 +8124,8 @@ fn pre_settle_stage123(
                 let (uptake, mut budget) = spatial_uptake[row_to_spatial[row_idx] as usize];
                 let mut vitality = organism.vitality;
 
-                uptake.record(&mut buf.flows)?;
                 if !vitality.check(BudgetStage::Chemistry, &budget)? {
+                    uptake.record(&mut buf.flows)?;
                     organism.budget = budget;
                     organism.vitality = vitality;
                     continue;
@@ -8142,8 +8142,9 @@ fn pre_settle_stage123(
                         organism.basal_multiplier,
                     )?
                     .settle(&mut budget)?;
-                maintenance.record(&mut buf.flows)?;
                 if !vitality.check(BudgetStage::Maintenance, &budget)? {
+                    uptake.record(&mut buf.flows)?;
+                    maintenance.record(&mut buf.flows)?;
                     organism.budget = budget;
                     organism.vitality = vitality;
                     continue;
@@ -8164,9 +8165,15 @@ fn pre_settle_stage123(
                 };
                 let proposed = rules.motion.propose(organism.velocity, acceleration)?;
                 let moved = rules.motion.settle(proposed, &mut budget)?;
-                if moved.cost.paid != 0.0 {
-                    buf.flows.record(Flow::MotionCost, moved.cost.paid)?;
-                }
+                buf.flows.record_stage123_flows(
+                    uptake.absorbed,
+                    uptake.gain,
+                    uptake.toxicity.paid,
+                    maintenance.paid.basal,
+                    maintenance.paid.sensor,
+                    maintenance.paid.controller,
+                    moved.cost.paid,
+                )?;
                 let velocity = moved.velocity;
                 let position = rules
                     .motion
@@ -12059,6 +12066,7 @@ impl Stages for Reference<'_> {
 
 /// Shared reference Phase-7 Stage-4 emission runner called by both
 /// [`Reference::emission`] and [`finish_pre_settled_stage45`].
+#[inline]
 #[expect(
     clippy::too_many_arguments,
     reason = "Phase 7 emission stage inputs including V2-04 post-motion velocity, tick, and V2-15 trail deposits"

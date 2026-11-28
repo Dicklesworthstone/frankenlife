@@ -1001,6 +1001,127 @@ impl LedgerLog {
         self.entries.append(&mut other.entries);
         Ok(())
     }
+
+    /// Record one organism's Stages 1–3 settlement flows (uptake transfer,
+    /// toxicity, basal/sensor/controller maintenance, and motion cost) in exact
+    /// stage order with a single validation and capacity check.
+    ///
+    /// Bit-identical (same logged sequence, same `-0.0` folding, and same error
+    /// order) to calling `UptakeSettlement::record`,
+    /// `MaintenanceSettlement::record`, and `Flow::MotionCost` sequentially.
+    ///
+    /// # Errors
+    /// As [`Ledger::transfer`] and [`Ledger::record`], in exact stage order.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "batched per-organism Stages 1-3 settlement terms in exact stage order"
+    )]
+    #[inline]
+    pub fn record_stage123_flows(
+        &mut self,
+        uptake_absorbed: f64,
+        uptake_gain: f64,
+        toxicity_paid: f64,
+        maintenance_basal: f64,
+        maintenance_sensor: f64,
+        maintenance_controller: f64,
+        motion_paid: f64,
+    ) -> Result<(), CoreError> {
+        let has_uptake = uptake_absorbed != 0.0 || uptake_gain != 0.0;
+        let has_toxicity = toxicity_paid != 0.0;
+        let has_basal = maintenance_basal > 0.0;
+        let has_sensor = maintenance_sensor > 0.0;
+        let has_controller = maintenance_controller > 0.0;
+        let has_motion = motion_paid != 0.0;
+
+        let uptake_ok = !has_uptake
+            || ((0.0..f64::INFINITY).contains(&uptake_absorbed)
+                & (0.0..f64::INFINITY).contains(&uptake_gain)
+                & (uptake_gain <= uptake_absorbed));
+        let flows_ok = (!has_toxicity || (0.0..f64::INFINITY).contains(&toxicity_paid))
+            & (!has_basal || maintenance_basal < f64::INFINITY)
+            & (!has_sensor || maintenance_sensor < f64::INFINITY)
+            & (!has_controller || maintenance_controller < f64::INFINITY)
+            & (!has_motion || (0.0..f64::INFINITY).contains(&motion_paid));
+
+        if !(uptake_ok & flows_ok) {
+            return self.record_stage123_flows_slow(
+                uptake_absorbed,
+                uptake_gain,
+                toxicity_paid,
+                maintenance_basal,
+                maintenance_sensor,
+                maintenance_controller,
+                motion_paid,
+            );
+        }
+
+        let mut batch = [Logged::Flow(Flow::Maintenance, 0.0); 6];
+        let mut n = 0_usize;
+        if has_uptake {
+            batch[n] = Logged::Transfer(Transfer::Uptake, uptake_absorbed + 0.0, uptake_gain + 0.0);
+            n += 1;
+        }
+        if has_toxicity {
+            batch[n] = Logged::Flow(Flow::Toxicity, toxicity_paid + 0.0);
+            n += 1;
+        }
+        if has_basal {
+            batch[n] = Logged::Flow(Flow::Maintenance, maintenance_basal);
+            n += 1;
+        }
+        if has_sensor {
+            batch[n] = Logged::Flow(Flow::SensorCost, maintenance_sensor);
+            n += 1;
+        }
+        if has_controller {
+            batch[n] = Logged::Flow(Flow::ControllerCost, maintenance_controller);
+            n += 1;
+        }
+        if has_motion {
+            batch[n] = Logged::Flow(Flow::MotionCost, motion_paid + 0.0);
+            n += 1;
+        }
+        self.entries.extend_from_slice(&batch[..n]);
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "cold sequential fallback preserving exact error priority and partial log state"
+    )]
+    fn record_stage123_flows_slow(
+        &mut self,
+        uptake_absorbed: f64,
+        uptake_gain: f64,
+        toxicity_paid: f64,
+        maintenance_basal: f64,
+        maintenance_sensor: f64,
+        maintenance_controller: f64,
+        motion_paid: f64,
+    ) -> Result<(), CoreError> {
+        if uptake_absorbed != 0.0 || uptake_gain != 0.0 {
+            self.transfer(Transfer::Uptake, uptake_absorbed, uptake_gain)?;
+        }
+        if toxicity_paid != 0.0 {
+            self.record(Flow::Toxicity, toxicity_paid)?;
+        }
+        if maintenance_basal > 0.0 {
+            self.record(Flow::Maintenance, maintenance_basal)?;
+        }
+        if maintenance_sensor > 0.0 {
+            self.record(Flow::SensorCost, maintenance_sensor)?;
+        }
+        if maintenance_controller > 0.0 {
+            self.record(Flow::ControllerCost, maintenance_controller)?;
+        }
+        if motion_paid != 0.0 {
+            self.record(Flow::MotionCost, motion_paid)?;
+        }
+        Ok(())
+    }
 }
 
 impl Ledger for LedgerLog {
@@ -1763,4 +1884,61 @@ fn transfer_terms(
         ));
     }
     Ok((debited, credited))
+}
+
+#[cfg(test)]
+mod stage123_tests {
+    use super::*;
+
+    #[test]
+    fn record_stage123_flows_matches_sequential_entries_and_errors() {
+        let cases = [
+            // All nonzero
+            (1.25, 0.75, 0.1, 0.05, 0.02, 0.03, 0.04),
+            // All zero (including -0.0)
+            (-0.0, 0.0, -0.0, 0.0, -0.0, 0.0, -0.0),
+            // Uptake with -0.0 gain (folded to +0.0) and zero toxicity/motion
+            (2.0, -0.0, 0.0, 0.1, 0.0, 0.2, 0.0),
+            // Sparse subsets
+            (0.0, 0.0, 0.5, 0.0, 0.25, 0.0, 0.125),
+            (0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.01),
+            // Invalid cases in every stage position
+            (0.5, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1),
+            (f64::NAN, 0.0, 0.1, 0.1, 0.1, 0.1, 0.1),
+            (1.0, 0.5, -0.1, 0.1, 0.1, 0.1, 0.1),
+            (1.0, 0.5, 0.1, f64::INFINITY, 0.1, 0.1, 0.1),
+            (1.0, 0.5, 0.1, 0.1, f64::INFINITY, 0.1, 0.1),
+            (1.0, 0.5, 0.1, 0.1, 0.1, f64::INFINITY, 0.1),
+            (1.0, 0.5, 0.1, 0.1, 0.1, 0.1, -0.01),
+            // Negative / NaN maintenance terms are ignored by `> 0.0` just like `MaintenanceSettlement::record`
+            (1.0, 0.5, 0.0, -0.1, f64::NAN, 0.0, 0.2),
+        ];
+
+        for (u_abs, u_gain, tox, basal, sensor, ctrl, motion) in cases {
+            let mut batched = LedgerLog::new();
+            let batched_res =
+                batched.record_stage123_flows(u_abs, u_gain, tox, basal, sensor, ctrl, motion);
+
+            let mut seq = LedgerLog::new();
+            let seq_res =
+                seq.record_stage123_flows_slow(u_abs, u_gain, tox, basal, sensor, ctrl, motion);
+
+            assert_eq!(batched_res, seq_res);
+            assert_eq!(batched.entries.len(), seq.entries.len());
+            for (b, s) in batched.entries.iter().zip(&seq.entries) {
+                match (*b, *s) {
+                    (Logged::Flow(bf, ba), Logged::Flow(sf, sa)) => {
+                        assert_eq!(bf, sf);
+                        assert_eq!(ba.to_bits(), sa.to_bits());
+                    }
+                    (Logged::Transfer(bt, bd, bc), Logged::Transfer(st, sd, sc)) => {
+                        assert_eq!(bt, st);
+                        assert_eq!(bd.to_bits(), sd.to_bits());
+                        assert_eq!(bc.to_bits(), sc.to_bits());
+                    }
+                    _ => panic!("entry kind mismatch: {b:?} vs {s:?}"),
+                }
+            }
+        }
+    }
 }

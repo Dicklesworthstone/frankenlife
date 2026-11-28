@@ -69,11 +69,22 @@ pub fn exp_neg(x: f64) -> Option<f64> {
     let n = (x / core::f64::consts::LN_2).round();
     let r = (x - n * LN2_HI) - n * LN2_LO;
     let scaled = exp_series_15(r);
-    // `n ≥ 0` here, and below 1078: scale in two exact power-of-two steps
-    // so that only a subnormal result rounds.
-    let n = n as i32;
-    let first = n.min(1000);
-    Some(scaled * power_of_two(-first) * power_of_two(first - n))
+    if x < 693.0 {
+        // `x < 693.0 => n ≤ 1000`, so `first == n`, `power_of_two(first - n) == 1.0`,
+        // and `scaled * 2^(-n)` is strictly bit-identical to the two-step scale.
+        return Some(scaled * power_of_two_neg_small(n));
+    }
+    // `n ∈ [1000, 1077]`: scale in two exact power-of-two steps so only a
+    // subnormal result rounds.
+    Some(scale_pow2_two_step(scaled, n))
+}
+
+#[cold]
+#[inline(never)]
+fn scale_pow2_two_step(scaled: f64, nf: f64) -> f64 {
+    let ni = nf as i32;
+    let first = ni.min(1000);
+    scaled * power_of_two(-first) * power_of_two(first - ni)
 }
 
 /// Four-lane batch [`exp_neg`], bit-identical to
@@ -86,17 +97,36 @@ pub fn exp_neg(x: f64) -> Option<f64> {
 #[inline]
 #[must_use]
 pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
-    if !xs[0].is_finite()
-        || xs[0] < 0.0
-        || !xs[1].is_finite()
-        || xs[1] < 0.0
-        || !xs[2].is_finite()
-        || xs[2] < 0.0
-        || !xs[3].is_finite()
-        || xs[3] < 0.0
+    if !((0.0..f64::INFINITY).contains(&xs[0])
+        & (0.0..f64::INFINITY).contains(&xs[1])
+        & (0.0..f64::INFINITY).contains(&xs[2])
+        & (0.0..f64::INFINITY).contains(&xs[3]))
     {
         return None;
     }
+    // Dominant fast path: all four lanes in `(REDUCED, 693.0)` (`0 ≤ n ≤ 1000`),
+    // executing inlined 2-wide NEON Cody–Waite + `exp_series_15_4` + single-step
+    // `power_of_two_neg_small` with zero stack spills or outlined closures.
+    if (xs[0] > REDUCED)
+        & (xs[1] > REDUCED)
+        & (xs[2] > REDUCED)
+        & (xs[3] > REDUCED)
+        & (xs[0] < 693.0)
+        & (xs[1] < 693.0)
+        & (xs[2] < 693.0)
+        & (xs[3] < 693.0)
+    {
+        return Some(exp_neg_small_4(xs));
+    }
+    Some(exp_neg_4_general(xs[0], xs[1], xs[2], xs[3]))
+}
+
+/// Out-of-line general path for [`exp_neg_4`] when at least one lane is
+/// `<= REDUCED` or `>= 693.0`. Passes and returns four `f64` lanes in
+/// AArch64 FP registers (`d0..d3`) with no `Option` stack spill.
+#[inline(never)]
+fn exp_neg_4_general(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
+    let xs = [x0, x1, x2, x3];
     let is_small = [
         xs[0] > 0.0 && xs[0] <= REDUCED,
         xs[1] > 0.0 && xs[1] <= REDUCED,
@@ -109,40 +139,14 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
         xs[2] > REDUCED && xs[2] < EXP_UNDERFLOWS,
         xs[3] > REDUCED && xs[3] < EXP_UNDERFLOWS,
     ];
-    if is_mid[0] && is_mid[1] && is_mid[2] && is_mid[3] {
-        let n = [
-            (xs[0] / core::f64::consts::LN_2).round(),
-            (xs[1] / core::f64::consts::LN_2).round(),
-            (xs[2] / core::f64::consts::LN_2).round(),
-            (xs[3] / core::f64::consts::LN_2).round(),
-        ];
-        let r = [
-            (xs[0] - n[0] * LN2_HI) - n[0] * LN2_LO,
-            (xs[1] - n[1] * LN2_HI) - n[1] * LN2_LO,
-            (xs[2] - n[2] * LN2_HI) - n[2] * LN2_LO,
-            (xs[3] - n[3] * LN2_HI) - n[3] * LN2_LO,
-        ];
-        let scaled = exp_series_15_4(r);
-        let scale_lane = |s: f64, nf: f64| {
-            let ni = nf as i32;
-            let first = ni.min(1000);
-            s * power_of_two(-first) * power_of_two(first - ni)
-        };
-        return Some([
-            scale_lane(scaled[0], n[0]),
-            scale_lane(scaled[1], n[1]),
-            scale_lane(scaled[2], n[2]),
-            scale_lane(scaled[3], n[3]),
-        ]);
-    }
     if !(is_mid[0] | is_mid[1] | is_mid[2] | is_mid[3]) {
         if !(is_small[0] | is_small[1] | is_small[2] | is_small[3]) {
-            return Some([
+            return [
                 if xs[0] == 0.0 { 1.0 } else { 0.0 },
                 if xs[1] == 0.0 { 1.0 } else { 0.0 },
                 if xs[2] == 0.0 { 1.0 } else { 0.0 },
                 if xs[3] == 0.0 { 1.0 } else { 0.0 },
-            ]);
+            ];
         }
         let y = [
             if is_small[0] { xs[0] } else { 0.0 },
@@ -151,7 +155,7 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             if is_small[3] { xs[3] } else { 0.0 },
         ];
         let s = exp_series_12_4(y);
-        return Some([
+        return [
             if is_small[0] {
                 s[0]
             } else if xs[0] == 0.0 {
@@ -180,7 +184,7 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             } else {
                 0.0
             },
-        ]);
+        ];
     }
     if !(is_small[0] | is_small[1] | is_small[2] | is_small[3]) {
         // Only `mid`, `0.0`, and underflowing lanes: vectorize the mid lanes
@@ -204,36 +208,21 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             (xm[3] - n[3] * LN2_HI) - n[3] * LN2_LO,
         ];
         let scaled = exp_series_15_4(r);
-        if (is_mid[0] & is_mid[1] & is_mid[2] & is_mid[3])
-            & (xs[0] < 693.0)
-            & (xs[1] < 693.0)
-            & (xs[2] < 693.0)
-            & (xs[3] < 693.0)
-        {
-            return Some([
-                scaled[0] * power_of_two_neg_small(n[0]),
-                scaled[1] * power_of_two_neg_small(n[1]),
-                scaled[2] * power_of_two_neg_small(n[2]),
-                scaled[3] * power_of_two_neg_small(n[3]),
-            ]);
-        }
-        let scale_lane = |s: f64, nf: f64, mid: bool, x: f64| {
-            if mid {
-                let ni = nf as i32;
-                let first = ni.min(1000);
-                s * power_of_two(-first) * power_of_two(first - ni)
-            } else if x == 0.0 {
+        let mut out = [0.0_f64; 4];
+        for i in 0..4 {
+            out[i] = if is_mid[i] {
+                if xs[i] < 693.0 {
+                    scaled[i] * power_of_two_neg_small(n[i])
+                } else {
+                    scale_pow2_two_step(scaled[i], n[i])
+                }
+            } else if xs[i] == 0.0 {
                 1.0
             } else {
                 0.0
-            }
-        };
-        return Some([
-            scale_lane(scaled[0], n[0], is_mid[0], xs[0]),
-            scale_lane(scaled[1], n[1], is_mid[1], xs[1]),
-            scale_lane(scaled[2], n[2], is_mid[2], xs[2]),
-            scale_lane(scaled[3], n[3], is_mid[3], xs[3]),
-        ]);
+            };
+        }
+        return out;
     }
     // Mixed `small` (`0 < x <= REDUCED`) and `mid` (`REDUCED < x < EXP_UNDERFLOWS`)
     // lanes: share the identical `11..=1` Horner tail in 4-wide lockstep so
@@ -331,20 +320,23 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
     for (si, &yi) in s.iter_mut().zip(&y) {
         *si = 1.0 - yi * *si;
     }
-    let finish = |i: usize| {
-        if is_small[i] {
+    let mut out = [0.0_f64; 4];
+    for i in 0..4 {
+        out[i] = if is_small[i] {
             s[i]
         } else if is_mid[i] {
-            let ni = n[i] as i32;
-            let first = ni.min(1000);
-            s[i] * power_of_two(-first) * power_of_two(first - ni)
+            if xs[i] < 693.0 {
+                s[i] * power_of_two_neg_small(n[i])
+            } else {
+                scale_pow2_two_step(s[i], n[i])
+            }
         } else if xs[i] == 0.0 {
             1.0
         } else {
             0.0
-        }
-    };
-    Some([finish(0), finish(1), finish(2), finish(3)])
+        };
+    }
+    out
 }
 
 /// Four-lane lockstep [`exp_series_12`], bit-identical per lane.
@@ -488,6 +480,7 @@ fn exp_series_15(y: f64) -> f64 {
 }
 
 /// `2^k` for `−1022 ≤ k ≤ 1023`, built from its bits.
+#[inline]
 fn power_of_two(k: i32) -> f64 {
     // The biased exponent `k + 1023` lies in `[1, 2046]`.
     let biased = u64::try_from(k + 1023).unwrap_or(1);
@@ -796,11 +789,11 @@ pub fn tanh(x: f64) -> Option<f64> {
     Some(if x.is_sign_negative() { -value } else { value })
 }
 
-/// Four-lane `exp(-x)` for `x ∈ (REDUCED, 40.0)` (`0 ≤ n ≤ 58`), bit-identical
+/// Four-lane `exp(-x)` for `x ∈ (REDUCED, 693.0)` (`0 ≤ n ≤ 1000`), bit-identical
 /// to `[exp_neg(xs[0]), ...]` using single-step branchless `2^(-n)` scaling
-/// (since `n ≤ 58 < 1000`, `first = n` and `power_of_two(first - n) = 1.0`,
-/// and `scaled * 2^(-n)` stays strictly normal).
-#[inline]
+/// (since `n ≤ 1000`, `first = n`, `power_of_two(first - n) = 1.0`, and
+/// `scaled * 2^(-n)` matches the two-step scale bit for bit).
+#[inline(always)]
 fn exp_neg_small_4(xs: [f64; 4]) -> [f64; 4] {
     let n = [
         (xs[0] / core::f64::consts::LN_2).round(),
@@ -1009,7 +1002,7 @@ pub fn tanh_f32_4(xs: [f32; 4]) -> Option<[f32; 4]> {
     ])
 }
 
-/// Branchless `2^(−n)` for integer `n ∈ [0, 58]` (exact bits of `power_of_two(-(n as i32))`).
+/// Branchless `2^(−n)` for integer `n ∈ [0, 1000]` (exact bits of `power_of_two(-(n as i32))`).
 #[inline]
 fn power_of_two_neg_small(nf: f64) -> f64 {
     let ni = nf as u32;
@@ -1715,10 +1708,27 @@ pub fn sigmoid(x: f64) -> Option<f64> {
 #[inline]
 #[must_use]
 pub fn sigmoid_4(xs: [f64; 4]) -> Option<[f64; 4]> {
-    if !xs[0].is_finite() || !xs[1].is_finite() || !xs[2].is_finite() || !xs[3].is_finite() {
+    let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
+    if !((mags[0] < f64::INFINITY)
+        & (mags[1] < f64::INFINITY)
+        & (mags[2] < f64::INFINITY)
+        & (mags[3] < f64::INFINITY))
+    {
         return None;
     }
-    let decay = exp_neg_4([xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()])?;
+    let decay = if (mags[0] > REDUCED)
+        & (mags[1] > REDUCED)
+        & (mags[2] > REDUCED)
+        & (mags[3] > REDUCED)
+        & (mags[0] < 693.0)
+        & (mags[1] < 693.0)
+        & (mags[2] < 693.0)
+        & (mags[3] < 693.0)
+    {
+        exp_neg_small_4(mags)
+    } else {
+        exp_neg_4_general(mags[0], mags[1], mags[2], mags[3])
+    };
     Some([
         if xs[0] >= 0.0 {
             1.0 / (1.0 + decay[0])
@@ -2353,6 +2363,67 @@ mod batch_tests {
             assert_eq!(tanh_f32_4([0.0, bad, 1.0, -1.0]), None);
             assert_eq!(tanh_f32_4([0.0, 1.0, bad, -1.0]), None);
             assert_eq!(tanh_f32_4([0.0, 1.0, -1.0, bad]), None);
+        }
+    }
+
+    #[test]
+    fn exp_neg_4_matches_scalar_bit_for_bit_across_all_regimes() {
+        let edge_vals: [f64; 24] = [
+            0.0,
+            -0.0,
+            1e-12,
+            1e-6,
+            REDUCED.next_down(),
+            REDUCED,
+            REDUCED.next_up(),
+            0.25,
+            1.0,
+            core::f64::consts::LN_2,
+            10.0,
+            40.0,
+            692.5,
+            693.0_f64.next_down(),
+            693.0,
+            693.0_f64.next_up(),
+            693.147_180_559_945_3,
+            700.0,
+            709.78,
+            744.44,
+            745.99,
+            EXP_UNDERFLOWS,
+            1000.0,
+            1e100,
+        ];
+        // Exhaustively test all-fast, mixed-small-mid, mid-zero-underflow,
+        // boundary-693, and subnormal-tail 4-tuples against scalar `exp_neg`.
+        for (i, &a) in edge_vals.iter().enumerate() {
+            for (j, &b) in edge_vals.iter().enumerate().step_by(3) {
+                let c = edge_vals[(i * 7 + j) % edge_vals.len()];
+                let d = edge_vals[(i * 11 + j * 5 + 3) % edge_vals.len()];
+                let xs = [a, b, c, d];
+                let got = exp_neg_4(xs).expect("valid exp_neg_4");
+                for (lane, &x) in xs.iter().enumerate() {
+                    let expected = exp_neg(x).expect("valid scalar exp_neg");
+                    assert_eq!(
+                        got[lane].to_bits(),
+                        expected.to_bits(),
+                        "exp_neg_4 mismatch at lane {lane} for xs={xs:?} (x={x:e})"
+                    );
+                }
+            }
+        }
+        // Negative and nonfinite rejection in every lane.
+        for bad in [
+            -1e-300_f64,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(exp_neg_4([bad, 1.0, 2.0, 3.0]), None);
+            assert_eq!(exp_neg_4([1.0, bad, 2.0, 3.0]), None);
+            assert_eq!(exp_neg_4([1.0, 2.0, bad, 3.0]), None);
+            assert_eq!(exp_neg_4([1.0, 2.0, 3.0, bad]), None);
         }
     }
 }

@@ -867,6 +867,37 @@ pub fn decode_with_layout(
     })
 }
 
+#[cold]
+#[inline(never)]
+fn verify_raw_outputs_finite(raw: &[f32]) -> Result<(), CoreError> {
+    if let Some((index, &value)) = raw.iter().enumerate().find(|(_, value)| !value.is_finite()) {
+        return Err(err_nonfinite_output(index, f64::from(value)));
+    }
+    Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn shrink_emission_direction(unit: &mut [f64; CHANNELS]) -> Result<(), CoreError> {
+    let shrink = 1.0 - f64::EPSILON / 2.0;
+    for _ in 0..63 {
+        for u in unit.iter_mut() {
+            *u *= shrink;
+        }
+        let mut sum_sq = 0.0_f64;
+        for &u in unit.iter() {
+            sum_sq += u * u;
+        }
+        if sum_sq <= 1.0 {
+            return Ok(());
+        }
+    }
+    Err(CoreError::NumericalInvalid {
+        quantity: "source chemical direction",
+        detail: "could not bring ||a|| within 1".into(),
+    })
+}
+
 /// In-place F32-input counterpart to [`decode_with_layout`], writing directly
 /// into `out` to eliminate per-organism `f64` widening buffers (`384 B`),
 /// closed-gate emission-direction norm work, and `DecodedActions` return-value
@@ -892,14 +923,28 @@ pub fn decode_with_layout_f32_into(
     if raw.len() < required {
         return Err(err_short_outputs(required, raw.len()));
     }
-    if let Some((index, &value)) = raw.iter().enumerate().find(|(_, value)| !value.is_finite()) {
-        return Err(err_nonfinite_output(index, f64::from(value)));
+    // 4-wide NEON sum-finiteness pre-check: any `NaN` or `±Inf` poisons the
+    // lane sum monotonically, so a finite reduced sum guarantees every element
+    // of `raw` is finite. A nonfinite sum (including rare huge finite values
+    // that overflow `f32`) delegates to the exact-index cold scan.
+    let mut acc = [0.0_f32; 4];
+    let (chunks, rem) = raw.as_chunks::<4>();
+    for chunk in chunks {
+        for (a, &v) in acc.iter_mut().zip(chunk) {
+            *a += v;
+        }
     }
+    let mut tail = 0.0_f32;
+    for &v in rem {
+        tail += v;
+    }
+    if !(((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail).is_finite() {
+        verify_raw_outputs_finite(raw)?;
+    }
+
+    let dt = step.seconds_per_tick();
     let output = |index: usize| raw.get(index).copied().map_or(0.0, f64::from);
     let squash = |index: usize| sigmoid(output(index)).ok_or_else(|| err_sigmoid_undefined(index));
-    let interval = |rate: f64| {
-        expm1_neg(rate * step.seconds_per_tick()).ok_or_else(|| err_rate_out_of_range(rate))
-    };
 
     let (sig_repro, sig_child, emission_gate, sig_spend) = match sigmoid_4([
         output(REPRODUCTION),
@@ -917,7 +962,9 @@ pub fn decode_with_layout_f32_into(
     };
 
     let attempt_rate = decoding.maximum_attempt_rate * sig_repro;
-    let attempt_probability = interval(attempt_rate)?;
+    let Some(attempt_probability) = expm1_neg(attempt_rate * dt) else {
+        return Err(err_rate_out_of_range(attempt_rate));
+    };
     let span = decoding.maximum_child_fraction - decoding.minimum_child_fraction;
     let child_fraction = (decoding.minimum_child_fraction + span * sig_child).clamp(
         decoding.minimum_child_fraction,
@@ -970,31 +1017,20 @@ pub fn decode_with_layout_f32_into(
                 Some(s) => s,
                 None => squash(EMISSION_SPEND)?,
             };
-            let spend_fraction = interval(decoding.maximum_spend_rate * spend_sig)?;
+            let spend_rate = decoding.maximum_spend_rate * spend_sig;
+            let Some(spend_fraction) = expm1_neg(spend_rate * dt) else {
+                return Err(err_rate_out_of_range(spend_rate));
+            };
             let mut unit = [0.0_f64; CHANNELS];
             for (dst, &raw_c) in unit.iter_mut().zip(dir_raw) {
                 *dst = f64::from(raw_c) / norm;
             }
-            let shrink = 1.0 - f64::EPSILON / 2.0;
-            let mut within_unit = false;
-            for _ in 0..64 {
-                let mut sum_sq = 0.0_f64;
-                for &u in &unit {
-                    sum_sq += u * u;
-                }
-                if sum_sq <= 1.0 {
-                    within_unit = true;
-                    break;
-                }
-                for u in &mut unit {
-                    *u *= shrink;
-                }
+            let mut sum_sq = 0.0_f64;
+            for &u in &unit {
+                sum_sq += u * u;
             }
-            if !within_unit {
-                return Err(CoreError::NumericalInvalid {
-                    quantity: "source chemical direction",
-                    detail: "could not bring ||a|| within 1".into(),
-                });
+            if !(0.0..=1.0).contains(&sum_sq) {
+                shrink_emission_direction(&mut unit)?;
             }
             out.attempt_rate = attempt_rate;
             out.attempt_probability = attempt_probability;
@@ -1067,11 +1103,39 @@ mod tests {
         assert_eq!(out, ref_closed);
         assert!(out.emission.is_none());
 
-        // Error case leaves `out` untouched.
+        // Huge finite f32 values that overflow the 4-wide f32 sum pre-check
+        // still succeed via the cold exact scan and match `decode_with_layout`.
+        let mut huge = open;
+        for c in 0..CHANNELS {
+            huge[EMISSION_DIRECTION + c] = 3.0e38_f32;
+        }
+        let huge_f64: Vec<f64> = huge.iter().copied().map(f64::from).collect();
+        let ref_huge = decode_with_layout(&huge_f64, step, &decoding, &layout).expect("ref huge");
+        let mut huge_out = DecodedActions::default();
+        decode_with_layout_f32_into(&huge, step, &decoding, &layout, &mut huge_out)
+            .expect("into huge");
+        assert_eq!(huge_out, ref_huge);
+
+        // Error case leaves `out` untouched and reports the exact nonfinite index.
         let snapshot = out;
-        let mut bad = open;
-        bad[5] = f32::NAN;
-        assert!(decode_with_layout_f32_into(&bad, step, &decoding, &layout, &mut out).is_err());
-        assert_eq!(out, snapshot);
+        for (idx, bad_val) in [
+            (0, f32::NEG_INFINITY),
+            (5, f32::NAN),
+            (ACTION_WIDTH - 1, f32::INFINITY),
+        ] {
+            let mut bad = open;
+            bad[idx] = bad_val;
+            let err = decode_with_layout_f32_into(&bad, step, &decoding, &layout, &mut out)
+                .expect_err("nonfinite output refused");
+            let ref_err = decode_with_layout(
+                &bad.iter().copied().map(f64::from).collect::<Vec<_>>(),
+                step,
+                &decoding,
+                &layout,
+            )
+            .expect_err("ref nonfinite refused");
+            assert_eq!(err, ref_err);
+            assert_eq!(out, snapshot);
+        }
     }
 }

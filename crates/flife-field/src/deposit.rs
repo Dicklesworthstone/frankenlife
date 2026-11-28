@@ -457,14 +457,7 @@ impl Deposits {
             ExchangeKernel::GridCicV1 => {
                 let stencil = ExchangeStencil::at(grid, position)?;
                 let shares = split(&stencil, offered);
-                self.stage(
-                    grid,
-                    organism,
-                    paid,
-                    offered,
-                    direction,
-                    stencil.cells().iter().copied().zip(shares),
-                );
+                self.stage_stencil(grid, organism, paid, offered, direction, &stencil, shares);
             }
             ExchangeKernel::FixedWorldGaussianV1 { .. } => {
                 kernel.footprint_into(grid, position, &mut self.exchange)?;
@@ -510,6 +503,7 @@ impl Deposits {
     ///
     /// # Errors
     /// As [`Deposits::push`]. Nothing is staged on error.
+    #[inline]
     pub fn push_stencil(
         &mut self,
         grid: &FieldGrid,
@@ -521,14 +515,7 @@ impl Deposits {
     ) -> Result<(), CoreError> {
         self.check_entry(grid, paid, offered, direction)?;
         let shares = split(stencil, offered);
-        self.stage(
-            grid,
-            organism,
-            paid,
-            offered,
-            direction,
-            stencil.cells().iter().copied().zip(shares),
-        );
+        self.stage_stencil(grid, organism, paid, offered, direction, stencil, shares);
         Ok(())
     }
 
@@ -669,6 +656,7 @@ impl Deposits {
     }
 
     /// [`Deposits::push`]'s checks of everything but the position.
+    #[inline]
     fn check_entry(
         &self,
         grid: &FieldGrid,
@@ -676,54 +664,148 @@ impl Deposits {
         offered: f64,
         direction: &[f64; CHANNELS],
     ) -> Result<(), CoreError> {
-        if self.applied {
-            return Err(CoreError::StateConflict {
+        #[cold]
+        #[inline(never)]
+        fn err_already_applied() -> CoreError {
+            CoreError::StateConflict {
                 operation: "stage deposit",
                 detail: "these deposits were already applied; clear them first".into(),
-            });
-        }
-        if self.grid.is_some_and(|staged| staged != *grid) {
-            return Err(CoreError::StateConflict {
-                operation: "stage deposit",
-                detail: "these deposits were staged for another grid".into(),
-            });
-        }
-        if u32::try_from(grid.cell_count()).is_err() {
-            return Err(CoreError::Overflow {
-                quantity: DEPOSIT_PACKETS,
-            });
-        }
-        if self.entries.len() >= self.organisms {
-            return Err(CoreError::BudgetExhausted {
-                budget: DEPOSIT_PACKETS,
-                required: u64::try_from(self.entries.len() + 1).unwrap_or(u64::MAX),
-                available: u64::try_from(self.organisms).unwrap_or(u64::MAX),
-            });
-        }
-        for (quantity, value) in [("deposit payment", paid), ("deposit offer", offered)] {
-            if !(value.is_finite() && value >= 0.0) {
-                return Err(CoreError::NumericalInvalid {
-                    quantity,
-                    detail: format!("{value} is not a finite nonnegative energy"),
-                });
             }
         }
-        if offered > paid {
-            return Err(CoreError::NumericalInvalid {
+        #[cold]
+        #[inline(never)]
+        fn err_other_grid() -> CoreError {
+            CoreError::StateConflict {
+                operation: "stage deposit",
+                detail: "these deposits were staged for another grid".into(),
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_cell_overflow() -> CoreError {
+            CoreError::Overflow {
+                quantity: DEPOSIT_PACKETS,
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_budget_exhausted(entries: usize, organisms: usize) -> CoreError {
+            CoreError::BudgetExhausted {
+                budget: DEPOSIT_PACKETS,
+                required: u64::try_from(entries + 1).unwrap_or(u64::MAX),
+                available: u64::try_from(organisms).unwrap_or(u64::MAX),
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_invalid_amount(quantity: &'static str, value: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity,
+                detail: format!("{value} is not a finite nonnegative energy"),
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_offer_exceeds_paid(offered: f64, paid: f64) -> CoreError {
+            CoreError::NumericalInvalid {
                 quantity: "deposit offer",
                 detail: format!("offers {offered} but paid only {paid}"),
-            });
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_invalid_direction(squared: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity: "deposit direction",
+                detail: format!("||a||² = {squared} is outside the unit ball"),
+            }
+        }
+
+        if self.applied {
+            return Err(err_already_applied());
+        }
+        if self.grid.is_some_and(|staged| staged != *grid) {
+            return Err(err_other_grid());
+        }
+        if u32::try_from(grid.cell_count()).is_err() {
+            return Err(err_cell_overflow());
+        }
+        if self.entries.len() >= self.organisms {
+            return Err(err_budget_exhausted(self.entries.len(), self.organisms));
+        }
+        if !(0.0..f64::INFINITY).contains(&paid) {
+            return Err(err_invalid_amount("deposit payment", paid));
+        }
+        if !(0.0..f64::INFINITY).contains(&offered) {
+            return Err(err_invalid_amount("deposit offer", offered));
+        }
+        if offered > paid {
+            return Err(err_offer_exceeds_paid(offered, paid));
         }
         let squared = direction
             .iter()
             .fold(0.0, |total, &component| total + component * component);
         if !(squared.is_finite() && squared <= 1.0) {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "deposit direction",
-                detail: format!("||a||² = {squared} is outside the unit ball"),
-            });
+            return Err(err_invalid_direction(squared));
         }
         Ok(())
+    }
+
+    /// Stage a checked `grid-cic-v1` deposit with at most 4 packets using a
+    /// single batched `packets.extend_from_slice` write.
+    #[inline]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors Deposits::stage specialized for fixed-size 4-cell CIC stencil"
+    )]
+    fn stage_stencil(
+        &mut self,
+        grid: &FieldGrid,
+        organism: OrganismId,
+        paid: f64,
+        offered: f64,
+        direction: &[f64; CHANNELS],
+        stencil: &ExchangeStencil,
+        shares: [f64; 4],
+    ) {
+        let entry = self.entries.len();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "check_entry enforces entries.len() < self.organisms <= u32::MAX and grid.cell_count() <= u32::MAX"
+        )]
+        let entry_u32 = entry as u32;
+        self.grid = Some(*grid);
+        let first = self.packets.len();
+        let mut batch = [Packet {
+            cell: 0,
+            entry: entry_u32,
+            amount: 0.0,
+        }; 4];
+        let mut count = 0_usize;
+        for (&cell, amount) in stencil.cells().iter().zip(shares) {
+            if amount > 0.0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "cell < grid.cell_count() <= u32::MAX"
+                )]
+                let cell_u32 = cell as u32;
+                batch[count] = Packet {
+                    cell: cell_u32,
+                    entry: entry_u32,
+                    amount,
+                };
+                count += 1;
+            }
+        }
+        self.packets.extend_from_slice(&batch[..count]);
+        self.entries.push(Entry {
+            organism,
+            paid: paid + 0.0,
+            offered: offered + 0.0,
+            first,
+            count,
+        });
+        self.directions.push(*direction);
     }
 
     /// Stage a checked deposit whose cells receive `shares`, keeping the
@@ -1117,6 +1199,7 @@ fn fit<T>(vector: &mut Vec<T>, count: usize) -> Result<(), CoreError> {
 
 /// `offered` over `stencil`'s cells: every cell but the largest-weight one
 /// gets `offered w_c`, and that one gets the remainder, rounded down.
+#[inline]
 pub(crate) fn split(stencil: &ExchangeStencil, offered: f64) -> [f64; 4] {
     let weights = stencil.weights();
     let mut largest = 0;
@@ -2319,13 +2402,18 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
 
             if factor != 0.0 {
                 let dir = &directions[packet.entry as usize][..M];
-                for (dst, &component) in moment.iter_mut().zip(dir) {
-                    *dst = (total * component) * factor;
-                }
                 let blk = &mut accum[batch_len >> 2];
                 let lane = batch_len & 3;
-                for (row, &val) in blk.iter_mut().zip(&moment) {
-                    row[lane] = val;
+                let (dir_pairs, dir_rem) = dir.as_chunks::<2>();
+                let (blk_pairs, blk_rem) = blk.as_chunks_mut::<2>();
+                for ([r0, r1], &[d0, d1]) in blk_pairs.iter_mut().zip(dir_pairs) {
+                    let p = [total * d0, total * d1];
+                    let v = [p[0] * factor, p[1] * factor];
+                    r0[lane] = v[0];
+                    r1[lane] = v[1];
+                }
+                for (row, &component) in blk_rem.iter_mut().zip(dir_rem) {
+                    row[lane] = (total * component) * factor;
                 }
                 cell_at[batch_len] = at;
                 batch_len += 1;
@@ -2369,13 +2457,17 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         occupied += 1;
 
         if factor != 0.0 {
-            for slot in &mut moment {
-                *slot *= factor;
-            }
             let blk = &mut accum[batch_len >> 2];
             let lane = batch_len & 3;
-            for (row, &val) in blk.iter_mut().zip(&moment) {
-                row[lane] = val;
+            let (mom_pairs, mom_rem) = moment.as_chunks::<2>();
+            let (blk_pairs, blk_rem) = blk.as_chunks_mut::<2>();
+            for ([r0, r1], &[m0, m1]) in blk_pairs.iter_mut().zip(mom_pairs) {
+                let v = [m0 * factor, m1 * factor];
+                r0[lane] = v[0];
+                r1[lane] = v[1];
+            }
+            for (row, &m) in blk_rem.iter_mut().zip(mom_rem) {
+                row[lane] = m * factor;
             }
             cell_at[batch_len] = at;
             batch_len += 1;
@@ -2520,10 +2612,12 @@ fn reduce_run(
 /// packets (`packets[0..items]` already in strictly ascending organism order).
 ///
 /// Reuses pre-allocated `bins.order` (staged cells) and `sequence` (staged
-/// item indices, unused when `identity_sequence == true`) as its 128-stripe
-/// staging buffers, eliminating `Bins::group_on`'s 128 transient `Vec<(u32, u32)>`
-/// allocations (`~12.8 MiB` malloc/bzero/free per tick at 400k) while producing
-/// bit-identical `offsets`, `order`, `occupied`, and `largest` to `Bins::group`.
+/// item indices, unused when `identity_sequence == true`) as its 64-stripe
+/// staging buffers, eliminating `Bins::group_on`'s transient `Vec<(u32, u32)>`
+/// allocations (`~12.8 MiB` malloc/bzero/free per tick at 400k) while keeping
+/// Pass-2 scatter streams within Apple Silicon's 64-entry L1D TLB and
+/// producing bit-identical `offsets`, `order`, `occupied`, and `largest` to
+/// `Bins::group`.
 #[expect(
     clippy::too_many_lines,
     reason = "three-pass zero-alloc striped counting sort over pre-allocated deposit buffers"
@@ -2536,9 +2630,180 @@ fn group_identity_packets_parallel(
     workers: usize,
 ) -> Result<bool, CoreError> {
     const PARALLEL_ITEMS_MIN: usize = 24_576;
-    const STRIPES: usize = 128;
-    const STACK_STRIPE_BUCKETS: usize = 8_192;
-    const STACK_STRIPE_ITEMS: usize = 16_384;
+    const STRIPES: usize = 64;
+    const STACK_STRIPE_FAST: usize = 4_096;
+    const STACK_STRIPE_WIDE: usize = 16_384;
+    const STACK_STRIPE_ITEMS_FAST: usize = 16_384;
+    const STACK_STRIPE_ITEMS_WIDE: usize = 32_768;
+
+    struct StripeTask<'a> {
+        stripe_idx: usize,
+        bucket_base: usize,
+        item_base: usize,
+        staged_items: &'a [u32],
+        offsets_out: &'a mut [u32],
+        order_out: &'a mut [u32],
+        occ_direct: &'a mut [u32],
+        occ_len: usize,
+        occupied: Vec<u32>,
+        largest: u32,
+    }
+
+    #[inline(always)]
+    fn sort_deposit_stripe_with_bufs(
+        task: &mut StripeTask<'_>,
+        counts: &mut [u32],
+        cells_buf: &mut [u32],
+        stripe_mask: usize,
+        direct_occupied: bool,
+        name: &'static str,
+    ) -> Result<(), CoreError> {
+        #[expect(clippy::cast_possible_truncation, reason = "items <= u32::MAX")]
+        let base_u32 = task.item_base as u32;
+        for (dst_cell, &cell_u32) in cells_buf.iter_mut().zip(task.order_out.iter()) {
+            *dst_cell = cell_u32;
+            counts[(cell_u32 as usize) & stripe_mask] += 1;
+        }
+        let mut local_run = 0_u32;
+        let mut largest = 0_u32;
+        if direct_occupied {
+            let mut occ_pos = 0_usize;
+            for (local_b, (count_slot, out_off)) in counts
+                .iter_mut()
+                .zip(task.offsets_out.iter_mut())
+                .enumerate()
+            {
+                let c = *count_slot;
+                *count_slot = local_run;
+                if c > 0 {
+                    #[expect(clippy::cast_possible_truncation, reason = "buckets <= u32::MAX")]
+                    {
+                        task.occ_direct[occ_pos] = (task.bucket_base + local_b) as u32;
+                    }
+                    occ_pos += 1;
+                    largest = largest.max(c);
+                    local_run += c;
+                }
+                *out_off = base_u32 + local_run;
+            }
+            task.occ_len = occ_pos;
+        } else {
+            let mut nonempty = 0_usize;
+            for &c in counts.iter() {
+                nonempty += usize::from(c > 0);
+            }
+            task.occupied
+                .try_reserve_exact(nonempty)
+                .map_err(|_| CoreError::AllocationFailed {
+                    buffer: name,
+                    bytes: u64::try_from(nonempty.saturating_mul(std::mem::size_of::<u32>()))
+                        .unwrap_or(u64::MAX),
+                })?;
+            for (local_b, (count_slot, out_off)) in counts
+                .iter_mut()
+                .zip(task.offsets_out.iter_mut())
+                .enumerate()
+            {
+                let c = *count_slot;
+                *count_slot = local_run;
+                if c > 0 {
+                    #[expect(clippy::cast_possible_truncation, reason = "buckets <= u32::MAX")]
+                    task.occupied.push((task.bucket_base + local_b) as u32);
+                    largest = largest.max(c);
+                    local_run += c;
+                }
+                *out_off = base_u32 + local_run;
+            }
+        }
+        for (&cell_u32, &item_u32) in cells_buf.iter().zip(task.staged_items) {
+            let local_b = (cell_u32 as usize) & stripe_mask;
+            let dst = counts[local_b] as usize;
+            counts[local_b] = (dst as u32) + 1;
+            task.order_out[dst] = item_u32;
+        }
+        task.largest = largest;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn sort_deposit_stripe_fast(
+        task: &mut StripeTask<'_>,
+        stripe_mask: usize,
+        direct_occupied: bool,
+        name: &'static str,
+    ) -> Result<(), CoreError> {
+        let b_len = task.offsets_out.len();
+        let item_len = task.staged_items.len();
+        let mut stack_counts = [0_u32; STACK_STRIPE_FAST];
+        let mut stack_cells = [0_u32; STACK_STRIPE_ITEMS_FAST];
+        sort_deposit_stripe_with_bufs(
+            task,
+            &mut stack_counts[..b_len],
+            &mut stack_cells[..item_len],
+            stripe_mask,
+            direct_occupied,
+            name,
+        )
+    }
+
+    #[inline(never)]
+    fn sort_deposit_stripe_wide(
+        task: &mut StripeTask<'_>,
+        stripe_mask: usize,
+        direct_occupied: bool,
+        name: &'static str,
+    ) -> Result<(), CoreError> {
+        let b_len = task.offsets_out.len();
+        let item_len = task.staged_items.len();
+        let mut stack_counts = [0_u32; STACK_STRIPE_WIDE];
+        let mut stack_cells = [0_u32; STACK_STRIPE_ITEMS_WIDE];
+        sort_deposit_stripe_with_bufs(
+            task,
+            &mut stack_counts[..b_len],
+            &mut stack_cells[..item_len],
+            stripe_mask,
+            direct_occupied,
+            name,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sort_deposit_stripe_heap(
+        task: &mut StripeTask<'_>,
+        stripe_mask: usize,
+        direct_occupied: bool,
+        name: &'static str,
+    ) -> Result<(), CoreError> {
+        let b_len = task.offsets_out.len();
+        let item_len = task.staged_items.len();
+        let mut heap_counts = Vec::new();
+        heap_counts
+            .try_reserve_exact(b_len)
+            .map_err(|_| CoreError::AllocationFailed {
+                buffer: name,
+                bytes: u64::try_from(b_len.saturating_mul(std::mem::size_of::<u32>()))
+                    .unwrap_or(u64::MAX),
+            })?;
+        heap_counts.resize(b_len, 0);
+        let mut heap_cells = Vec::new();
+        heap_cells
+            .try_reserve_exact(item_len)
+            .map_err(|_| CoreError::AllocationFailed {
+                buffer: name,
+                bytes: u64::try_from(item_len.saturating_mul(std::mem::size_of::<u32>()))
+                    .unwrap_or(u64::MAX),
+            })?;
+        heap_cells.resize(item_len, 0);
+        sort_deposit_stripe_with_bufs(
+            task,
+            &mut heap_counts,
+            &mut heap_cells,
+            stripe_mask,
+            direct_occupied,
+            name,
+        )
+    }
 
     let items = packets.len();
     if workers <= 1 || items < PARALLEL_ITEMS_MIN || buckets < 256 {
@@ -2580,7 +2845,7 @@ fn group_identity_packets_parallel(
         struct ChunkCount {
             start: usize,
             end: usize,
-            counts: [usize; STRIPES],
+            counts: [u32; STRIPES],
         }
         let mut chunk_counts: Vec<ChunkCount> = (0..chunk_count)
             .filter_map(|c| {
@@ -2612,7 +2877,7 @@ fn group_identity_packets_parallel(
         for s in 0..stripe_count {
             let mut sum = 0_usize;
             for c in &chunk_counts {
-                sum += c.counts[s];
+                sum += c.counts[s] as usize;
             }
             stripe_bases[s + 1] = stripe_bases[s] + sum;
         }
@@ -2637,31 +2902,32 @@ fn group_identity_packets_parallel(
         *parts.largest = 0;
 
         // Pass 2: parallel scatter of `(cell -> parts.order, item -> sequence)`
-        // directly into disjoint per-(chunk, stripe) slices with zero heap alloc.
+        // directly into disjoint per-(chunk, stripe) slices using inline
+        // `[_; STRIPES]` arrays (zero per-chunk heap `Vec` allocations).
         {
             struct ScatterTask<'a> {
                 start: usize,
                 end: usize,
-                dsts: Vec<(&'a mut [u32], &'a mut [u32])>,
+                dsts: [(&'a mut [u32], &'a mut [u32]); STRIPES],
             }
             let mut scatter_tasks: Vec<ScatterTask<'_>> = chunk_counts
                 .iter()
                 .map(|c| ScatterTask {
                     start: c.start,
                     end: c.end,
-                    dsts: Vec::with_capacity(stripe_count),
+                    dsts: core::array::from_fn(|_| (&mut [][..], &mut [][..])),
                 })
                 .collect();
             let mut rem_cells = parts.order.as_mut_slice();
             let mut rem_items = sequence.as_mut_slice();
             for s in 0..stripe_count {
                 for (chunk, task) in chunk_counts.iter().zip(&mut scatter_tasks) {
-                    let count = chunk.counts[s];
+                    let count = chunk.counts[s] as usize;
                     let (c_slice, c_tail) = rem_cells.split_at_mut(count);
                     let (i_slice, i_tail) = rem_items.split_at_mut(count);
                     rem_cells = c_tail;
                     rem_items = i_tail;
-                    task.dsts.push((c_slice, i_slice));
+                    task.dsts[s] = (c_slice, i_slice);
                 }
             }
             flife_core::pool::try_parallel_tasks(
@@ -2697,11 +2963,9 @@ fn group_identity_packets_parallel(
         }
 
         // Pass 3: L1/L2-resident per-stripe stable counting sort directly into
-        // `parts.offsets[1..=buckets]` and `parts.order[..items]`. When
-        // `parts.occupied` has capacity >= `buckets` (e.g. steady-state 400k
-        // worlds where `items >= buckets`), write each stripe's occupied cells
-        // directly into disjoint slices of `parts.occupied` (zero per-stripe
-        // heap allocations) and compact in place.
+        // `parts.offsets[1..=buckets]` and `parts.order[..items]`, scheduled in
+        // longest-processing-time (LPT) order by item count to eliminate dense
+        // band stragglers.
         let direct_occupied = parts.occupied.capacity() >= buckets;
         if direct_occupied {
             if parts.occupied.len() >= buckets {
@@ -2711,17 +2975,6 @@ fn group_identity_packets_parallel(
             }
         } else {
             parts.occupied.clear();
-        }
-        struct StripeTask<'a> {
-            bucket_base: usize,
-            item_base: usize,
-            staged_items: &'a [u32],
-            offsets_out: &'a mut [u32],
-            order_out: &'a mut [u32],
-            occ_direct: &'a mut [u32],
-            occ_len: usize,
-            occupied: Vec<u32>,
-            largest: u32,
         }
         let mut stripe_tasks = Vec::with_capacity(stripe_count);
         let mut rem_offsets = &mut parts.offsets[1..=buckets];
@@ -2751,6 +3004,7 @@ fn group_identity_packets_parallel(
                 &mut []
             };
             stripe_tasks.push(StripeTask {
+                stripe_idx: s,
                 bucket_base,
                 item_base,
                 staged_items: itm_slice,
@@ -2762,133 +3016,40 @@ fn group_identity_packets_parallel(
                 largest: 0,
             });
         }
+        stripe_tasks.sort_unstable_by(|a, b| {
+            b.staged_items
+                .len()
+                .cmp(&a.staged_items.len())
+                .then_with(|| a.stripe_idx.cmp(&b.stripe_idx))
+        });
         flife_core::pool::try_parallel_tasks(
             workers,
             "deposit stripe sort",
             &mut stripe_tasks,
             |_, task| {
                 let b_len = task.offsets_out.len();
-                #[expect(clippy::cast_possible_truncation, reason = "items <= u32::MAX")]
-                let base_u32 = task.item_base as u32;
                 let item_len = task.staged_items.len();
                 if item_len == 0 {
+                    #[expect(clippy::cast_possible_truncation, reason = "items <= u32::MAX")]
+                    let base_u32 = task.item_base as u32;
                     task.offsets_out.fill(base_u32);
                     return Ok(());
                 }
-                let mut stack_counts = [0_u32; STACK_STRIPE_BUCKETS];
-                let mut heap_counts = Vec::new();
-                let counts: &mut [u32] = if b_len <= STACK_STRIPE_BUCKETS {
-                    &mut stack_counts[..b_len]
+                if b_len <= STACK_STRIPE_FAST && item_len <= STACK_STRIPE_ITEMS_FAST {
+                    sort_deposit_stripe_fast(task, stripe_mask, direct_occupied, name)
+                } else if b_len <= STACK_STRIPE_WIDE && item_len <= STACK_STRIPE_ITEMS_WIDE {
+                    sort_deposit_stripe_wide(task, stripe_mask, direct_occupied, name)
                 } else {
-                    heap_counts.try_reserve_exact(b_len).map_err(|_| {
-                        CoreError::AllocationFailed {
-                            buffer: name,
-                            bytes: u64::try_from(b_len.saturating_mul(std::mem::size_of::<u32>()))
-                                .unwrap_or(u64::MAX),
-                        }
-                    })?;
-                    heap_counts.resize(b_len, 0);
-                    &mut heap_counts
-                };
-                // Copy staged cells out of `task.order_out` into an L1/L2 stack
-                // buffer while histogramming in a single pass so `order_out` can
-                // be overwritten in place with zero transient heap allocation.
-                let mut stack_cells = [0_u32; STACK_STRIPE_ITEMS];
-                let mut heap_cells = Vec::new();
-                let cells_buf: &mut [u32] = if item_len <= STACK_STRIPE_ITEMS {
-                    &mut stack_cells[..item_len]
-                } else {
-                    heap_cells.try_reserve_exact(item_len).map_err(|_| {
-                        CoreError::AllocationFailed {
-                            buffer: name,
-                            bytes: u64::try_from(
-                                item_len.saturating_mul(std::mem::size_of::<u32>()),
-                            )
-                            .unwrap_or(u64::MAX),
-                        }
-                    })?;
-                    heap_cells.resize(item_len, 0);
-                    &mut heap_cells
-                };
-                for (dst_cell, &cell_u32) in cells_buf.iter_mut().zip(task.order_out.iter()) {
-                    *dst_cell = cell_u32;
-                    counts[(cell_u32 as usize) & stripe_mask] += 1;
+                    sort_deposit_stripe_heap(task, stripe_mask, direct_occupied, name)
                 }
-                let mut local_run = 0_u32;
-                let mut largest = 0_u32;
-                if direct_occupied {
-                    let mut occ_pos = 0_usize;
-                    for (local_b, (count_slot, out_off)) in counts
-                        .iter_mut()
-                        .zip(task.offsets_out.iter_mut())
-                        .enumerate()
-                    {
-                        let c = *count_slot;
-                        *count_slot = local_run;
-                        if c > 0 {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "buckets <= u32::MAX"
-                            )]
-                            {
-                                task.occ_direct[occ_pos] = (task.bucket_base + local_b) as u32;
-                            }
-                            occ_pos += 1;
-                            largest = largest.max(c);
-                            local_run += c;
-                        }
-                        *out_off = base_u32 + local_run;
-                    }
-                    task.occ_len = occ_pos;
-                } else {
-                    let mut nonempty = 0_usize;
-                    for &c in counts.iter() {
-                        nonempty += usize::from(c > 0);
-                    }
-                    task.occupied.try_reserve_exact(nonempty).map_err(|_| {
-                        CoreError::AllocationFailed {
-                            buffer: name,
-                            bytes: u64::try_from(
-                                nonempty.saturating_mul(std::mem::size_of::<u32>()),
-                            )
-                            .unwrap_or(u64::MAX),
-                        }
-                    })?;
-                    for (local_b, (count_slot, out_off)) in counts
-                        .iter_mut()
-                        .zip(task.offsets_out.iter_mut())
-                        .enumerate()
-                    {
-                        let c = *count_slot;
-                        *count_slot = local_run;
-                        if c > 0 {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "buckets <= u32::MAX"
-                            )]
-                            task.occupied.push((task.bucket_base + local_b) as u32);
-                            largest = largest.max(c);
-                            local_run += c;
-                        }
-                        *out_off = base_u32 + local_run;
-                    }
-                }
-                for (&cell_u32, &item_u32) in cells_buf.iter().zip(task.staged_items) {
-                    let local_b = (cell_u32 as usize) & stripe_mask;
-                    let dst = counts[local_b] as usize;
-                    counts[local_b] = (dst as u32) + 1;
-                    task.order_out[dst] = item_u32;
-                }
-                task.largest = largest;
-                Ok(())
             },
         )?;
 
         let mut largest = 0_u32;
         if direct_occupied {
             let mut spans = [(0_usize, 0_usize); STRIPES];
-            for (s, task) in stripe_tasks.iter().enumerate() {
-                spans[s] = (task.bucket_base, task.occ_len);
+            for task in &stripe_tasks {
+                spans[task.stripe_idx] = (task.bucket_base, task.occ_len);
                 largest = largest.max(task.largest);
             }
             drop(stripe_tasks);
@@ -2905,6 +3066,7 @@ fn group_identity_packets_parallel(
             }
             parts.occupied.truncate(total_occ);
         } else {
+            stripe_tasks.sort_unstable_by_key(|task| task.stripe_idx);
             let mut fallback_occ = Vec::with_capacity(stripe_tasks.len());
             for task in stripe_tasks {
                 largest = largest.max(task.largest);

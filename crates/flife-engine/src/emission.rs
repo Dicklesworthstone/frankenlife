@@ -618,6 +618,7 @@ impl CachedFootprint {
     /// # Errors
     /// As [`ExchangeStencil::at`], [`ExchangeKernel::footprint_into`],
     /// [`Deposits::push_stencil`], or [`Deposits::push_footprint`].
+    #[inline]
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors Deposits::push_with plus reusable ExchangeScratch"
@@ -808,6 +809,7 @@ impl EmissionPolicy {
     ///
     /// # Errors
     /// As [`EmissionPolicy::emit_with_floor`].
+    #[inline]
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors emit_with_floor plus lane ExchangeScratch and CachedFootprint"
@@ -825,11 +827,25 @@ impl EmissionPolicy {
         scratch: &mut ExchangeScratch,
         footprint: &mut CachedFootprint,
     ) -> Result<EmissionSettlement, CoreError> {
-        if !energy_floor.is_finite() || energy_floor < 0.0 {
-            return Err(CoreError::NumericalInvalid {
+        #[cold]
+        #[inline(never)]
+        fn err_invalid_floor(energy_floor: f64) -> CoreError {
+            CoreError::NumericalInvalid {
                 quantity: "emission energy floor",
                 detail: format!("{energy_floor} is not finite and nonnegative"),
-            });
+            }
+        }
+        #[cold]
+        #[inline(never)]
+        fn err_invalid_fraction(fraction: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity: "emission spending fraction",
+                detail: format!("{fraction} is outside [0, 1]"),
+            }
+        }
+
+        if !energy_floor.is_finite() || energy_floor < 0.0 {
+            return Err(err_invalid_floor(energy_floor));
         }
         let available = budget.remaining();
         let nothing = EmissionSettlement {
@@ -845,10 +861,7 @@ impl EmissionPolicy {
         };
         let fraction = emission.spend_fraction;
         if !(0.0..=1.0).contains(&fraction) {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "emission spending fraction",
-                detail: format!("{fraction} is outside [0, 1]"),
-            });
+            return Err(err_invalid_fraction(fraction));
         }
         if budget.is_exhausted() {
             return Ok(nothing);

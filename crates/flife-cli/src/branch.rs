@@ -209,6 +209,14 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
     let grid = *world.field().grid();
     let mut commands = Vec::new();
     for command in scheduled(session, first, &options.commands) {
+        // Low-level book admission knows the grid, but source identity
+        // belongs to the restored world. Check before accepting or writing.
+        if matches!(
+            command.intervention,
+            flife_engine::Intervention::EditSource { .. }
+        ) {
+            world.check_intervention(&command.intervention)?;
+        }
         let admission = book.admit(command, tick, &grid, false);
         if !matches!(admission, Admission::Accepted { retry: false, .. }) {
             return Err(conflict(format!(

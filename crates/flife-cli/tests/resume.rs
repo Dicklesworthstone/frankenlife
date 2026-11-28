@@ -1065,6 +1065,177 @@ fn materials_are_journaled_checkpointed_and_replayed_like_any_command() {
     );
 }
 
+/// Source edits are full replacements at fixed boundaries. Recovery must
+/// retain both an already-applied source control and a future replacement,
+/// or reconstruct the first edit from the journal when its checkpoint is lost.
+#[test]
+fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
+    let config = ecology("write-ahead-before-apply");
+    let with_edits = |run_dir: &Path, ticks| {
+        let mut args = run_args(&config, run_dir, ticks, 0);
+        args.extend([
+            "--edit-source".to_owned(),
+            "100:0:0:0=0".to_owned(),
+            "--edit-source".to_owned(),
+            "160:0:240:0=0.6,7=-0.0,31=-0.8".to_owned(),
+        ]);
+        args
+    };
+    let whole = fresh("source-edits-whole");
+    let (status, out, err) = flife(&strs(&with_edits(&whole, HORIZON)));
+    assert_eq!(status, Some(0), "{err:?}");
+    let end = one(&out, "end");
+    assert_eq!(
+        end["persisted"]["journal"],
+        json!({"admitted": 6, "outcomes": 6})
+    );
+    assert_ne!(
+        end["digest"],
+        uninterrupted().digest,
+        "source controls affect the world"
+    );
+    let expected = (
+        end["digest"].clone(),
+        checkpoint_at(&out, HORIZON)["sha256"].clone(),
+    );
+    {
+        let store =
+            common::open_store(whole.join("store"), Durability::ProcessCrash).expect("store opens");
+        let sequence = checkpoint_at(&out, HORIZON)["sequence"]
+            .as_u64()
+            .expect("sequence");
+        let restored = restore(
+            &store.load(sequence).expect("checkpoint loads"),
+            NumericalProfile::reference_f32().expect("profile"),
+        )
+        .expect("restores");
+        for (id, boundary) in [(5, 100), (6, 160)] {
+            assert!(
+                matches!(
+                    restored.book.status(CommandId::new(id)),
+                    Some(CommandStatus::Terminal(Outcome::Applied { tick, published, applied, .. }))
+                        if tick.get() == boundary && published.get() == boundary + 1
+                            && applied.to_bits() == 0.0_f64.to_bits()
+                ),
+                "an edit itself moves no energy"
+            );
+        }
+    }
+
+    for (name, stopped, damaged_from) in [
+        ("source-edits-held", 122, None),
+        ("source-edits-damaged-newest", 102, Some(98)),
+    ] {
+        let part = fresh(name);
+        let (status, out, err) = flife(&strs(&with_edits(&part, stopped)));
+        assert_eq!(status, Some(0), "{err:?}");
+        assert_eq!(
+            one(&out, "end")["persisted"]["journal"],
+            json!({"admitted": 6, "outcomes": 3})
+        );
+        let from_tick = damaged_from.unwrap_or(stopped);
+        let from = checkpoint_at(&out, from_tick)["sequence"]
+            .as_u64()
+            .expect("sequence");
+        let newest = checkpoint_at(&out, stopped)["sequence"]
+            .as_u64()
+            .expect("sequence");
+        {
+            let store = common::open_store(part.join("store"), Durability::ProcessCrash)
+                .expect("store opens");
+            let restored = restore(
+                &store.load(from).expect("checkpoint loads"),
+                NumericalProfile::reference_f32().expect("profile"),
+            )
+            .expect("restores");
+            if from_tick < 100 {
+                assert_eq!(
+                    restored.book.status(CommandId::new(5)),
+                    Some(&CommandStatus::Pending)
+                );
+            } else {
+                assert!(matches!(
+                    restored.book.status(CommandId::new(5)),
+                    Some(CommandStatus::Terminal(Outcome::Applied { applied, .. }))
+                        if applied.to_bits() == 0.0_f64.to_bits()
+                ));
+            }
+            assert_eq!(
+                restored.book.status(CommandId::new(6)),
+                Some(&CommandStatus::Pending)
+            );
+            let command = restored
+                .book
+                .command(CommandId::new(6))
+                .expect("future edit");
+            let flife_engine::Intervention::EditSource {
+                source,
+                power,
+                direction,
+            } = command.intervention
+            else {
+                panic!("a source replacement");
+            };
+            assert_eq!(source, 0);
+            assert_eq!(power.to_bits(), 240.0_f64.to_bits());
+            assert_eq!(direction[7].to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(direction[31].to_bits(), (-0.8_f64).to_bits());
+            if damaged_from.is_some() {
+                fs::write(store.manifest_path(newest), b"damaged")
+                    .expect("damages only the test checkpoint");
+            }
+        }
+        let (status, out, err) = resume(&part);
+        assert_eq!(status, Some(0), "{err:?}");
+        assert_eq!(
+            one(&out, "resume")["checkpoint"],
+            json!({"sequence": from, "tick": from_tick})
+        );
+        reaches_the_uninterrupted_state(&out, (&expected.0, &expected.1));
+        assert_eq!(
+            one(&out, "end")["persisted"]["journal"],
+            json!({"admitted": 6, "outcomes": 6})
+        );
+    }
+}
+
+/// Source identity and the entire replacement are checked before a new
+/// run directory or journal is created, including for a far-future edit.
+#[test]
+fn invalid_source_edits_are_refused_before_creating_a_run() {
+    let config = ecology("write-ahead-before-apply");
+    for (name, edit, reason) in [
+        ("source-id-refused", "1000:4:1:0=0", "source identity"),
+        ("source-power-refused", "1000:0:-1:0=0", "power"),
+        ("source-infinite-refused", "1000:0:inf:0=0", "power"),
+        ("source-direction-refused", "1000:0:1:0=1,1=1", "direction"),
+    ] {
+        let dir = fresh(name);
+        let (status, out, err) = flife(&[
+            "run",
+            text(&config),
+            "--ticks",
+            "1",
+            "--run-dir",
+            text(&dir),
+            "--edit-source",
+            edit,
+        ]);
+        assert_eq!(status, Some(2), "{out:?} {err:?}");
+        assert!(out.is_empty(), "no starting record or tick: {out:?}");
+        assert!(
+            !dir.exists(),
+            "a refused source edit created a run directory"
+        );
+        assert!(
+            err[0]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains(reason)),
+            "{err:?}"
+        );
+    }
+}
+
 /// Region energy and signed-material brushes survive a checkpoint before
 /// application, a damaged newer checkpoint, and journal outcome replay.
 /// The final checkpoint and world must equal the uninterrupted run exactly.

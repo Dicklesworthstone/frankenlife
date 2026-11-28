@@ -217,6 +217,15 @@ pub enum TimelineIntervention {
         /// The composition, [`MATERIAL_CHANNELS`] components.
         direction: Vec<Exact>,
     },
+    /// [`Intervention::EditSource`].
+    EditSource {
+        /// The stable zero-based source index.
+        source: u32,
+        /// The replacement power, in energy per second.
+        power: Exact,
+        /// The replacement composition, [`MATERIAL_CHANNELS`] components.
+        direction: Vec<Exact>,
+    },
     /// [`Intervention::RemoveOrganisms`].
     RemoveOrganisms {
         /// The centre.
@@ -271,6 +280,15 @@ impl From<&Intervention> for TimelineIntervention {
                 center: center.map(Exact),
                 radius: Exact(radius),
                 amount: Exact(amount),
+                direction: direction.iter().copied().map(Exact).collect(),
+            },
+            Intervention::EditSource {
+                source,
+                power,
+                ref direction,
+            } => Self::EditSource {
+                source,
+                power: Exact(power),
                 direction: direction.iter().copied().map(Exact).collect(),
             },
             Intervention::RemoveOrganisms {
@@ -362,6 +380,25 @@ impl TimelineIntervention {
                     center: center.map(|coordinate| coordinate.0),
                     radius: radius.0,
                     amount: amount.0,
+                    direction,
+                }
+            }
+            Self::EditSource {
+                source,
+                power,
+                direction,
+            } => {
+                let components: Vec<f64> = direction.iter().map(|component| component.0).collect();
+                let direction: [f64; MATERIAL_CHANNELS] =
+                    components.try_into().map_err(|components: Vec<f64>| {
+                        invalid(format!(
+                            "a composition of {} components, not {MATERIAL_CHANNELS}",
+                            components.len()
+                        ))
+                    })?;
+                Intervention::EditSource {
+                    source: *source,
+                    power: power.0,
                     direction,
                 }
             }

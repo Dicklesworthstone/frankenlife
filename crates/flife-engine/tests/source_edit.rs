@@ -1,0 +1,374 @@
+//! Source editing (plan §14.3): persistent power/composition changes at a
+//! committed boundary, with ordinary source-power accounting, transactional
+//! cancellation, and a complete checkpoint reconstruction closure.
+
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test assertions"
+)]
+
+use std::num::NonZeroUsize;
+
+use flife_core::checkpoint::{CheckpointReader, CheckpointWriter, ChunkFamily};
+use flife_core::{CoreError, FeatureOverride, Flow, RunConfig, ValidatedConfig, validate};
+use flife_engine::{
+    Advance, Arrangement, Intervention, NumericalProfile, Stepped, TickReport,
+    WORLD_CHECKPOINT_CHUNKS, World,
+};
+
+const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
+
+fn config(founders: u32, oases: bool) -> ValidatedConfig {
+    let mut cfg = RunConfig::from_toml(PRESET).expect("preset");
+    cfg.world.width = 16.0;
+    cfg.world.height = 16.0;
+    cfg.world.grid_width = 32;
+    cfg.world.grid_height = 32;
+    cfg.world.tick_denominator = 32;
+    cfg.population.initial_count = founders;
+    cfg.population.maximum_count = 256;
+    cfg.population.initial_energy = 3.0;
+    cfg.sources.count = 4;
+    cfg.sources.power_per_source = 16.0;
+    cfg.sources.sigma_world_units = 1.5;
+    cfg.sources.path_direction_interval_seconds = 0.25;
+    cfg.execution.cpu_workers = 1;
+    let config = validate(cfg).expect("small source world");
+    if !oases {
+        return config;
+    }
+    let mut toml = config.canonical_toml().replace(
+        "model = \"field-ecology-v1\"",
+        "model = \"field-ecology-v2\"",
+    );
+    toml.push_str(
+        "\n[v2.oases]\nbloom_period_seconds = 0.5\nminimum_power_fraction = 0.0\n\
+         sigma_min_world_units = 1.25\nsigma_max_world_units = 2.0\n",
+    );
+    ValidatedConfig::from_toml_with_overrides(
+        &toml,
+        &[
+            FeatureOverride::V1Compat,
+            FeatureOverride::Enable("oases".into()),
+        ],
+    )
+    .expect("oasis source world")
+}
+
+fn world(config: &ValidatedConfig) -> World {
+    World::found(
+        config,
+        Arrangement::FreeList,
+        NumericalProfile::reference_f32().expect("profile"),
+    )
+    .expect("world")
+}
+
+fn edited(source: u32, power: f64, component: f64) -> Intervention {
+    let mut direction = [0.0; 32];
+    direction[0] = component;
+    Intervention::EditSource {
+        source,
+        power,
+        direction,
+    }
+}
+
+fn step(world: &mut World, interventions: &[Intervention]) -> TickReport {
+    match world.step_with(interventions).expect("step") {
+        Stepped::Published(report) => *report,
+        Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    }
+}
+
+fn checkpoint(world: &World) -> Vec<u8> {
+    let mut writer = CheckpointWriter::new(&world.config().config().model);
+    world
+        .write_checkpoint(&mut writer)
+        .expect("write checkpoint");
+    writer.finish().expect("seal checkpoint")
+}
+
+fn restored(bytes: &[u8]) -> World {
+    let reader = CheckpointReader::parse(bytes, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+    World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile"))
+        .expect("restore")
+}
+
+#[test]
+fn power_changes_at_the_boundary_persists_and_can_be_restored() {
+    let cfg = config(0, false);
+    let mut w = world(&cfg);
+    let footprint = w.footprint();
+    let edits: Vec<_> = (0..4).map(|id| edited(id, 0.0, 0.0)).collect();
+    let report = step(&mut w, &edits);
+    assert_eq!(report.field_step.injected_declared, 0.0);
+    assert_eq!(report.interventions.len(), 4);
+    assert!(
+        report
+            .interventions
+            .iter()
+            .all(|entry| entry.applied == 0.0)
+    );
+    assert_eq!(report.closure.flow(Flow::CommandInjection), 0.0);
+    assert_eq!(w.field().energy_total(), 0.0);
+    for _ in 0..12 {
+        assert_eq!(step(&mut w, &[]).closure.flow(Flow::SourcePower), 0.0);
+    }
+    // 64 energy/s × 1/32 s = 2, independently of path location or support.
+    let command = [edited(0, 64.0, 1.0)];
+    for commands in [&command[..], &[]] {
+        let report = step(&mut w, commands);
+        assert_eq!(report.field_step.injected_declared, 2.0);
+        assert_eq!(report.closure.flow(Flow::SourcePower), 2.0);
+        assert_eq!(report.closure.flow(Flow::CommandInjection), 0.0);
+    }
+    assert_eq!(
+        w.footprint(),
+        footprint,
+        "edits fit the preflight reservation"
+    );
+    assert_eq!(w.field().moment(0).expect("channel"), w.field().energy());
+    assert!(
+        w.field()
+            .moment(1)
+            .expect("channel")
+            .iter()
+            .all(|x| *x == 0.0)
+    );
+}
+
+#[test]
+fn opposing_source_compositions_preserve_energy_and_flip_the_moment() {
+    let cfg = config(0, false);
+    let mut positive = world(&cfg);
+    let mut negative = world(&cfg);
+    let mut plus: Vec<_> = (0..4).map(|id| edited(id, 0.0, 0.0)).collect();
+    let mut minus = plus.clone();
+    plus[0] = edited(0, 32.0, 1.0);
+    minus[0] = edited(0, 32.0, -1.0);
+    step(&mut positive, &plus);
+    step(&mut negative, &minus);
+    for _ in 0..12 {
+        step(&mut positive, &[]);
+        step(&mut negative, &[]);
+        assert_eq!(positive.field().energy(), negative.field().energy());
+        for (&a, &b) in positive
+            .field()
+            .moment(0)
+            .expect("channel")
+            .iter()
+            .zip(negative.field().moment(0).expect("channel"))
+        {
+            assert_eq!(a, -b);
+        }
+    }
+    assert_ne!(positive.digest(), negative.digest());
+}
+
+#[test]
+fn cancelling_or_refusing_an_edit_preserves_the_committed_environment() {
+    let cfg = config(16, false);
+    let mut w = world(&cfg);
+    let mut control = world(&cfg);
+    let before = checkpoint(&w);
+    match w.advance_with(&[edited(0, 0.0, -1.0)]).expect("prepare") {
+        Advance::Ready(candidate) => candidate.cancel(),
+        Advance::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    }
+    assert_eq!(checkpoint(&w), before);
+    for invalid in [
+        edited(4, 1.0, 0.0),
+        edited(u32::MAX, 1.0, 0.0),
+        edited(0, -1.0, 0.0),
+        edited(0, f64::INFINITY, 0.0),
+        edited(0, 1.0, 2.0),
+        edited(0, 1.0, f64::NAN),
+    ] {
+        assert!(matches!(
+            w.advance_with(&[invalid]),
+            Err(CoreError::NumericalInvalid { .. })
+        ));
+        assert!(
+            w.fault().is_none(),
+            "invalid admission must not poison the run"
+        );
+        assert_eq!(checkpoint(&w), before);
+    }
+    for _ in 0..8 {
+        step(&mut w, &[]);
+        step(&mut control, &[]);
+        assert_eq!(w.digest(), control.digest());
+    }
+}
+
+#[test]
+fn sealed_order_replaces_one_source_and_storage_order_changes_nothing() {
+    let cfg = config(0, false);
+    let mut a = world(&cfg);
+    let mut b = world(&cfg);
+    let first = edited(0, 256.0, -1.0);
+    let last = edited(0, 32.0, 1.0);
+    let third = edited(3, 0.0, 0.0);
+    let report = step(&mut a, &[third, first, last]);
+    step(&mut b, &[last, third]);
+    assert_eq!(a.digest(), b.digest());
+    assert_eq!(
+        report
+            .interventions
+            .iter()
+            .map(|entry| entry.position)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(report.field_step.deposits[0].declared, 1.0);
+    // Two zero-power settings have identical immediate fields but distinct
+    // persistent chemistry, so the digest must include that environment.
+    let mut c = world(&cfg);
+    let mut d = world(&cfg);
+    step(&mut c, &[edited(0, 0.0, 1.0)]);
+    step(&mut d, &[edited(0, 0.0, -1.0)]);
+    assert_eq!(c.field().as_slice(), d.field().as_slice());
+    assert_ne!(c.digest(), d.digest());
+}
+
+#[test]
+fn an_oasis_override_is_absolute_while_other_sources_keep_their_schedule() {
+    let cfg = config(0, true);
+    let mut w = world(&cfg);
+    let mut control = world(&cfg);
+    for tick in 0..40 {
+        let commands = if tick == 0 {
+            vec![edited(0, 64.0, 0.5)]
+        } else {
+            Vec::new()
+        };
+        let actual = step(&mut w, &commands);
+        let untouched = step(&mut control, &[]);
+        for (a, b) in actual
+            .field_step
+            .deposits
+            .iter()
+            .zip(&untouched.field_step.deposits)
+        {
+            assert_eq!(a.source, b.source);
+            assert_eq!(
+                a.declared,
+                if a.source.get() == 0 { 2.0 } else { b.declared }
+            );
+        }
+        assert_eq!(w.paths(), control.paths());
+        assert_eq!(w.source_kernels(), control.source_kernels());
+    }
+}
+
+#[test]
+fn edited_worlds_resume_with_the_same_future_on_other_workers() {
+    for oases in [false, true] {
+        let cfg = config(48, oases);
+        let mut w = world(&cfg);
+        let untouched = checkpoint(&w);
+        let reader = CheckpointReader::parse(&untouched, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+        assert_eq!(
+            reader
+                .chunk(ChunkFamily::Environment)
+                .expect("environment")
+                .version,
+            if oases { 3 } else { 1 }
+        );
+        step(&mut w, &[edited(0, 0.0, -1.0), edited(2, 256.0, 0.5)]);
+        for _ in 0..11 {
+            step(&mut w, &[]);
+        }
+        let bytes = checkpoint(&w);
+        let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+        assert_eq!(
+            reader
+                .chunk(ChunkFamily::Environment)
+                .expect("environment")
+                .version,
+            4
+        );
+        let mut resumed = restored(&bytes);
+        assert_eq!(w.digest(), resumed.digest());
+        assert_eq!(checkpoint(&resumed), bytes);
+        resumed
+            .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+            .expect("workers");
+        let footprint = resumed.footprint();
+        let later = [edited(3, 48.0, -0.25), edited(0, 0.0, 0.0)];
+        step(&mut w, &later);
+        step(&mut resumed, &later);
+        assert_eq!(w.digest(), resumed.digest());
+        assert_eq!(
+            resumed.footprint(),
+            footprint,
+            "restored sparse settings grow within the reservation"
+        );
+        for _ in 0..32 {
+            let a = step(&mut w, &[]);
+            let b = step(&mut resumed, &[]);
+            assert_eq!(
+                a.field_step.injected_declared,
+                b.field_step.injected_declared
+            );
+            assert_eq!(w.digest(), resumed.digest());
+        }
+        let (mut cropped, _) = w.cropped([8.0, 8.0], 4.0).expect("crop");
+        let crop_report = step(&mut cropped, &[]);
+        assert_eq!(crop_report.field_step.deposits[0].declared, 0.0);
+        assert_eq!(crop_report.field_step.deposits[2].declared, 8.0);
+    }
+}
+
+#[test]
+fn malformed_source_settings_cannot_restore_even_with_valid_chunk_hashes() {
+    let cfg = config(0, false);
+    let mut w = world(&cfg);
+    step(&mut w, &[edited(0, 32.0, 0.5), edited(2, 64.0, -0.5)]);
+    let bytes = checkpoint(&w);
+    let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+    let environment = reader.chunk(ChunkFamily::Environment).expect("environment");
+    // v1 environment prefix: tick, epoch, path count, then four records
+    // (source u32, ordinal u64, anchor[2] f64). v4 appends a count and
+    // (source u32, power f64, direction[32] f64) for each explicit edit.
+    let extension = 3 * 8 + 4 * (4 + 8 + 2 * 8);
+    let entry = extension + 8;
+    let mut cases = Vec::new();
+    for (offset, replacement) in [
+        (extension, 0_u64.to_le_bytes().to_vec()),
+        (entry, 4_u32.to_le_bytes().to_vec()),
+        (entry + 4, f64::NAN.to_le_bytes().to_vec()),
+        (entry + 12, 2.0_f64.to_le_bytes().to_vec()),
+        (entry + 4 + 8 + 32 * 8, 0_u32.to_le_bytes().to_vec()),
+    ] {
+        let mut changed = environment.bytes.to_vec();
+        changed[offset..offset + replacement.len()].copy_from_slice(&replacement);
+        cases.push(changed);
+    }
+    let mut truncated = environment.bytes.to_vec();
+    truncated.truncate(truncated.len() - 8);
+    cases.push(truncated);
+    for changed in cases {
+        let mut writer = CheckpointWriter::new(&cfg.config().model);
+        for family in WORLD_CHECKPOINT_CHUNKS {
+            let chunk = reader.chunk(family).expect("chunk");
+            let payload = if family == ChunkFamily::Environment {
+                changed.clone()
+            } else {
+                chunk.bytes.to_vec()
+            };
+            writer
+                .chunk(family, chunk.version, chunk.items, payload, &[])
+                .expect("chunk");
+        }
+        let tampered = writer.finish().expect("seal with valid hashes");
+        let reader = CheckpointReader::parse(&tampered, &WORLD_CHECKPOINT_CHUNKS)
+            .expect("container verifies");
+        assert!(matches!(
+            World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile")),
+            Err(CoreError::IncompatibleCheckpoint { .. })
+        ));
+    }
+}

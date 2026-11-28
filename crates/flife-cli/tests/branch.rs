@@ -808,6 +808,111 @@ fn a_material_branch_matches_its_control_until_the_material_and_differs_after() 
     );
 }
 
+/// Source replacements belong only to their branch and first affect the
+/// tick advanced from their requested boundary. The checkpoint boundary
+/// itself is admissible; an earlier tick or nonexistent source is not.
+#[test]
+fn source_edits_are_branch_local_and_apply_at_the_requested_boundary() {
+    let config = ecology("write-ahead-before-apply");
+    let parent = fresh("source-edit-parent");
+    run(&config, &parent, FORK);
+    let parent_history = journal(&parent, flife_cli::RUN_SESSION, config_hash(&config));
+
+    let control = fresh("source-edit-control");
+    let control_record = branch(&parent, &control, FORK, &[]);
+    let treated = fresh("source-edit-treated");
+    let made = branch(
+        &parent,
+        &treated,
+        FORK,
+        &["--edit-source", "125:0:240:0=0.6,31=-0.8"],
+    );
+    assert_eq!(made["commands"], json!([5]));
+    let history = journal(&treated, session_of(&made), config_hash(&config));
+    assert_eq!(history.accepted.len(), 5);
+    assert_eq!(
+        history
+            .accepted
+            .last()
+            .expect("source admission")
+            .0
+            .intervention,
+        Intervention::EditSource {
+            source: 0,
+            power: 240.0,
+            direction: {
+                let mut direction = [0.0; 32];
+                direction[0] = 0.6;
+                direction[31] = -0.8;
+                direction
+            },
+        }
+    );
+    assert_eq!(
+        journal(&control, session_of(&control_record), config_hash(&config))
+            .accepted
+            .len(),
+        4,
+        "the control inherits no sibling edits"
+    );
+
+    let immediate = fresh("source-edit-at-fork");
+    let at_fork = format!("{FORK}:0:0:0=0");
+    let made_at_fork = branch(&parent, &immediate, FORK, &["--edit-source", &at_fork]);
+    assert_eq!(made_at_fork["commands"], json!([5]));
+    assert_ne!(
+        reached(&resume(&control, FORK + 1), FORK + 1),
+        reached(&resume(&immediate, FORK + 1), FORK + 1),
+        "an edit at the founding checkpoint applies on its first advance"
+    );
+    assert_eq!(
+        reached(&resume(&control, 125), 125),
+        reached(&resume(&treated, 125), 125),
+        "a scheduled edit changes no earlier scientific state"
+    );
+    assert_ne!(
+        reached(&resume(&control, 126), 126),
+        reached(&resume(&treated, 126), 126),
+        "the source replacement first affects the requested boundary"
+    );
+
+    for (name, edit, reason) in [
+        ("source-edit-before-fork", "111:0:1:0=0", "was not admitted"),
+        ("source-edit-unknown", "1000:4:1:0=0", "source identity"),
+        ("source-edit-invalid-power", "1000:0:-1:0=0", "power"),
+        (
+            "source-edit-invalid-direction",
+            "1000:0:1:0=1,1=1",
+            "direction",
+        ),
+    ] {
+        let target = fresh(name);
+        let (status, out, err) = flife(&[
+            "branch",
+            text(&parent),
+            text(&target),
+            "--at",
+            &FORK.to_string(),
+            "--edit-source",
+            edit,
+        ]);
+        assert_eq!(status, Some(2), "{out:?} {err:?}");
+        assert!(out.is_empty(), "{out:?}");
+        assert!(!target.exists(), "a refused edit created a branch");
+        assert!(
+            err[0]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains(reason)),
+            "{err:?}"
+        );
+    }
+    assert_eq!(
+        journal(&parent, flife_cli::RUN_SESSION, config_hash(&config)),
+        parent_history,
+        "no branch edit or refusal changed the parent journal"
+    );
+}
+
 /// Both region brush kinds are branch-local commands. They preserve the
 /// control trajectory through their target boundary and change it after.
 #[test]

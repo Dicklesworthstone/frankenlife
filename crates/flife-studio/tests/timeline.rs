@@ -657,6 +657,75 @@ fn region_brush_timeline_refuses_incomplete_composition() {
     }
 }
 
+/// A source edit's full replacement is exact, including signed zero,
+/// and a truncated or extended composition cannot be replayed.
+#[test]
+fn source_edit_timeline_preserves_replacement_bits() {
+    let mut direction = [0.0; MATERIAL_CHANNELS];
+    direction[0] = 0.6;
+    direction[7] = -0.0;
+    direction[31] = -0.8;
+    let edit = Intervention::EditSource {
+        source: 3,
+        power: 123.25,
+        direction,
+    };
+    let encoded = serde_json::to_value(TimelineIntervention::from(&edit)).expect("written");
+    let expected_direction: Vec<_> = (0..MATERIAL_CHANNELS)
+        .map(|channel| match channel {
+            0 => "3fe3333333333333",
+            7 => "8000000000000000",
+            31 => "bfe999999999999a",
+            _ => "0000000000000000",
+        })
+        .collect();
+    assert_eq!(
+        encoded,
+        serde_json::json!({
+            "kind": "edit-source",
+            "source": 3,
+            "power": "405ed00000000000",
+            "direction": expected_direction,
+        })
+    );
+    let read: TimelineIntervention = serde_json::from_value(encoded).expect("read");
+    let Intervention::EditSource {
+        source,
+        power,
+        direction: restored,
+    } = read.intervention().expect("a source edit")
+    else {
+        panic!("a source edit");
+    };
+    assert_eq!(source, 3);
+    assert_eq!(power.to_bits(), 123.25_f64.to_bits());
+    assert_eq!(restored.map(f64::to_bits), direction.map(f64::to_bits));
+
+    let off = Intervention::EditSource {
+        source: 0,
+        power: -0.0,
+        direction,
+    };
+    let encoded = serde_json::to_string(&TimelineIntervention::from(&off)).expect("written");
+    let read: TimelineIntervention = serde_json::from_str(&encoded).expect("read");
+    assert_eq!(
+        TimelineIntervention::from(&read.intervention().expect("an edit")),
+        TimelineIntervention::from(&off)
+    );
+
+    for length in [MATERIAL_CHANNELS - 1, MATERIAL_CHANNELS + 1] {
+        let incomplete = TimelineIntervention::EditSource {
+            source: 0,
+            power: Exact(0.0),
+            direction: vec![Exact(0.0); length],
+        };
+        assert!(matches!(
+            incomplete.intervention(),
+            Err(CoreError::NumericalInvalid { .. })
+        ));
+    }
+}
+
 /// A region record says whether it outlines a measurement (plan §14.3):
 /// the measuring tool's disk reads back as itself, a stroke's record is
 /// written as before the measuring tool, with no `measures` field, and an

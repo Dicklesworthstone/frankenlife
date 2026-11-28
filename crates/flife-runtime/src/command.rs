@@ -66,6 +66,8 @@ impl Command {
     /// components in channel order; `inject-energy-region`, the centre,
     /// radius and total amount; `inject-material-region`, the same region
     /// and amount followed by its 32 direction components;
+    /// `edit-source`, the zero-based source index, power and 32 direction
+    /// components;
     /// `remove-organisms`, the centre, the radius and the
     /// NUL-terminated disposition name; or
     /// `introduce-organisms`, the cell, the count and the energy.
@@ -135,6 +137,19 @@ impl Command {
                 for value in [center[0], center[1], radius, amount] {
                     bytes.extend_from_slice(&value.to_bits().to_le_bytes());
                 }
+                for component in direction {
+                    bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::EditSource {
+                source,
+                power,
+                direction,
+            } => {
+                bytes.extend_from_slice(b"edit-source");
+                bytes.push(0);
+                bytes.extend_from_slice(&source.to_le_bytes());
+                bytes.extend_from_slice(&power.to_bits().to_le_bytes());
                 for component in direction {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
                 }
@@ -231,6 +246,19 @@ impl Command {
                     center,
                     radius,
                     amount,
+                    direction,
+                }
+            }
+            b"edit-source" => {
+                let source = input.u32()?;
+                let power = input.f64()?;
+                let mut direction = [0.0; MATERIAL_CHANNELS];
+                for component in &mut direction {
+                    *component = input.f64()?;
+                }
+                Intervention::EditSource {
+                    source,
+                    power,
                     direction,
                 }
             }

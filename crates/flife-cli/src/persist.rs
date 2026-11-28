@@ -297,6 +297,54 @@ impl FromStr for RegionMaterial {
     }
 }
 
+/// A source edit scheduled at a committed boundary, written
+/// `TICK:SOURCE:POWER:K=V,…`. `SOURCE` is the stable zero-based source index;
+/// `power` replaces its energy per second and `direction` replaces all
+/// composition channels (unspecified channels are zero). At least one
+/// channel must be written; `0=0` explicitly requests a zero composition.
+/// The edit moves no energy itself. Subsequent source deposition uses the
+/// replacement through the ordinary `source-power` ledger flow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceEdit {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The stable zero-based source index.
+    pub source: u32,
+    /// Replacement power in energy per second: finite and nonnegative.
+    pub power: f64,
+    /// Replacement composition per unit energy, with norm at most one.
+    pub direction: [f64; MATERIAL_CHANNELS],
+}
+
+impl FromStr for SourceEdit {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:SOURCE:POWER:K=V,… (zero-based source; channels K below \
+                 {MATERIAL_CHANNELS}, each at most once)"
+            )
+        };
+        let mut parts = text.split(':');
+        let (Some(tick), Some(source), Some(power), Some(channels), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(bad());
+        };
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            source: source.trim().parse().map_err(|_| bad())?,
+            power: power.trim().parse().map_err(|_| bad())?,
+            direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
 /// Parse each explicitly named channel once. Semantic limits are checked
 /// against the world at command admission, just as for numeric CLI fields.
 fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
@@ -421,6 +469,8 @@ pub enum ScheduledCommand {
     InjectRegion(RegionInjection),
     /// Total energy with a composition across a disk.
     MaterialRegion(RegionMaterial),
+    /// Replace one source's power and composition at a tick boundary.
+    EditSource(SourceEdit),
     /// Organisms out of a disk.
     Remove(Removal),
     /// New organisms into a field cell.
@@ -436,6 +486,7 @@ impl ScheduledCommand {
             Self::Material(material) => material.tick,
             Self::InjectRegion(region) => region.tick,
             Self::MaterialRegion(region) => region.tick,
+            Self::EditSource(edit) => edit.tick,
             Self::Remove(removal) => removal.tick,
             Self::Introduce(introduction) => introduction.tick,
         }
@@ -478,6 +529,16 @@ impl ScheduledCommand {
                 center,
                 radius,
                 amount,
+                direction,
+            },
+            Self::EditSource(SourceEdit {
+                source,
+                power,
+                direction,
+                ..
+            }) => Intervention::EditSource {
+                source,
+                power,
                 direction,
             },
             Self::Remove(Removal {
@@ -539,6 +600,30 @@ impl ScheduledCommand {
         commands.extend(region_materials.iter().copied().map(Self::MaterialRegion));
         commands
     }
+
+    /// Established brush groups followed by source edits, preserving all
+    /// existing command identities and each group's command-line order.
+    #[must_use]
+    pub fn listed_with_sources(
+        injections: &[Injection],
+        materials: &[Material],
+        removals: &[Removal],
+        introductions: &[Introduction],
+        region_injections: &[RegionInjection],
+        region_materials: &[RegionMaterial],
+        source_edits: &[SourceEdit],
+    ) -> Vec<Self> {
+        let mut commands = Self::listed_with_regions(
+            injections,
+            materials,
+            removals,
+            introductions,
+            region_injections,
+            region_materials,
+        );
+        commands.extend(source_edits.iter().copied().map(Self::EditSource));
+        commands
+    }
 }
 
 impl From<Injection> for ScheduledCommand {
@@ -562,6 +647,12 @@ impl From<RegionInjection> for ScheduledCommand {
 impl From<RegionMaterial> for ScheduledCommand {
     fn from(region: RegionMaterial) -> Self {
         Self::MaterialRegion(region)
+    }
+}
+
+impl From<SourceEdit> for ScheduledCommand {
+    fn from(edit: SourceEdit) -> Self {
+        Self::EditSource(edit)
     }
 }
 
@@ -1979,9 +2070,106 @@ pub fn resume(
 mod tests {
     use super::{
         Injection, Introduction, Material, RegionInjection, RegionMaterial, Removal,
-        ScheduledCommand,
+        ScheduledCommand, SourceEdit,
     };
     use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+
+    #[test]
+    fn source_edits_require_an_explicit_replacement_power_and_composition() {
+        let edit: SourceEdit = " 40 : 3 : 2.5 : 0 = 0.6 , 7 = -0.0 , 31 = -0.8 "
+            .parse()
+            .expect("source edit");
+        let mut direction = [0.0; MATERIAL_CHANNELS];
+        direction[0] = 0.6;
+        direction[7] = -0.0;
+        direction[31] = -0.8;
+        assert_eq!(edit.tick, 40);
+        assert_eq!(edit.source, 3);
+        assert_eq!(edit.power.to_bits(), 2.5_f64.to_bits());
+        assert_eq!(
+            edit.direction.map(f64::to_bits),
+            direction.map(f64::to_bits)
+        );
+        let scheduled = ScheduledCommand::from(edit);
+        assert_eq!(scheduled.tick(), 40);
+        assert_eq!(
+            scheduled.intervention(),
+            Intervention::EditSource {
+                source: 3,
+                power: 2.5,
+                direction,
+            }
+        );
+        let off: SourceEdit = "0:0:0:0=0".parse().expect("explicitly zero");
+        assert_eq!(off.power.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(off.direction.map(f64::to_bits), [0; MATERIAL_CHANNELS]);
+        for bad in [
+            "",
+            "1:0:2",
+            "1:0:2:",
+            "1:0:2:0=1:extra",
+            "1:0:2:0=1,0=0",
+            "1:0:2:32=0",
+            "1:0:2:31",
+            "1:0:2:0=bad",
+            "1:-1:2:0=0",
+            "1:4294967296:2:0=0",
+            "-1:0:2:0=0",
+            "1:0:bad:0=0",
+        ] {
+            assert!(bad.parse::<SourceEdit>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn source_edits_follow_the_established_command_groups_without_renumbering_them() {
+        let injection: Injection = "9:0,0:1".parse().expect("cell");
+        let region: RegionInjection = "8:1,1:1:2".parse().expect("region");
+        let material: RegionMaterial = "7:1,1:1:3:0=0".parse().expect("material");
+        let edits = ["2:0:0:0=0", "1:1:12:5=-1"]
+            .map(|text| text.parse::<SourceEdit>().expect("source edit"));
+        let brushes = ScheduledCommand::listed_with_regions(
+            &[injection],
+            &[],
+            &[],
+            &[],
+            &[region],
+            &[material],
+        );
+        let listed = ScheduledCommand::listed_with_sources(
+            &[injection],
+            &[],
+            &[],
+            &[],
+            &[region],
+            &[material],
+            &edits,
+        );
+        assert_eq!(&listed[..brushes.len()], brushes.as_slice());
+        assert_eq!(
+            &listed[brushes.len()..],
+            &[
+                ScheduledCommand::EditSource(edits[0]),
+                ScheduledCommand::EditSource(edits[1])
+            ]
+        );
+        let commands = super::commands(&listed);
+        assert_eq!(
+            commands
+                .iter()
+                .map(|command| command.id.get())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            listed
+                .iter()
+                .map(ScheduledCommand::tick)
+                .collect::<Vec<_>>(),
+            vec![9, 8, 7, 2, 1],
+            "identity order does not sort away each group's command-line order"
+        );
+    }
 
     #[test]
     fn region_brushes_parse_world_coordinates_total_energy_and_signed_composition() {

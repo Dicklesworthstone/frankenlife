@@ -605,6 +605,15 @@ with the amount captured at release: a `submitted` record names the
 boundary it will apply at, with its amount, count or disposition, and a `finished` record the tick it applied at
 and the energy it moved.
 
+Headless `flife run` and `flife branch` accept area brushes as
+`--inject-region TICK:X,Y:RADIUS:AMOUNT` and
+`--inject-material-region TICK:X,Y:RADIUS:AMOUNT:K=V,...`. For resource perturbation experiments,
+`--edit-source TICK:SOURCE:POWER:K=V,...` replaces an existing zero-based source's power and chemistry at a
+chosen boundary. For example, `--edit-source 100:0:0:0=0` disables source 0; a later
+`--edit-source 200:0:64:0=0.5` restores supply at 64 energy per simulated second with the stated composition.
+Unspecified chemistry channels are zero. Source paths and support remain fixed, edits survive checkpoints and
+branches, and explicit power overrides that source's oasis schedule. Both changes are ordinary recorded commands.
+
 G arms the measuring tool instead (plan §14.3's temporary measurement region; G again, or a brush key, puts it
 away). A click places the disk a removal click there would take, and a drag draws one, outlined in cyan. Nothing
 changes: the session reports what the disk holds at its committed tick, exactly the organisms a removal of it

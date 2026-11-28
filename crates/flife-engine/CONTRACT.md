@@ -64,6 +64,18 @@ brush cannot write an `m` that breaks `||m||₂ ≤ e`. And it adds `Interventio
 introduction (§12.3, §14.3): `count` new organisms, each endowed with declared energy, placed in one cell at the end
 of the tick, each drawn exactly as a founder with its identity would be.
 
+Source editing (§14.3, H5): `Intervention::EditSource { source, power, direction }` replaces an existing
+zero-based source's total ecological-energy/s and admissible chemical direction at the command boundary.
+Zero power disables its supply. The source retains its seeded path and Gaussian support. The explicit power
+overrides any V2 oasis schedule on that source; other sources retain their schedules, so the total source
+power may change. The edit itself transfers no energy (`applied = 0`); each later tick records its actual
+declared `P × Δt` under `source-power`. Sealed order decides repeated edits: the last one wins.
+The sparse settings table is staged separately and published with the candidate, is part of the scientific
+digest, and survives checkpoints and crops. `World::check_intervention` refuses an unknown source before
+preparation without stopping the run. The preflight reserves at most one committed and one candidate setting
+per source. `tests/source_edit.rs` covers power and composition, cancellation and invalid input, ordering,
+oasis semantics, checkpoint continuation across workers, crops, and malformed reconstruction data.
+
 FL-016 (`flife-gh0`) writes and restores the whole world as ten checkpoint chunks (plan §16.1, §16.3, INV-14,
 Appendix B.2, C.13).
 
@@ -545,6 +557,10 @@ each runs and owns the field.
   - held (on particles): each organism's held outputs with the tick they were evaluated at, its phase, cooldown
     deadline, birth tick and energy change rate;
   - ledger (on field and particles): every bit of `LedgerState`.
+  An environment with explicit source edits uses chunk version 4: the existing v1/v3 environment prefix,
+  followed by the count and source ID, power and 32 direction components of each edit in ascending source
+  order. Restoration checks identities, order, count, finite nonnegative powers and admissible directions.
+  Worlds without source edits retain their original environment versions, checkpoint bytes and digests.
 - No generator state is saved because there is none: every random word is addressed by seed, stream and
   counter (FL-010), so the seed and the tick determine every later draw. `SeededPath::resume` rebuilds a seeded
   path from its source, ordinal and anchor.
@@ -1254,8 +1270,8 @@ velocity, first-order splitting at the configured fixed timestep.
   energy budget; an empty subcell disk falls back to its containing cell. They apply in phase 2 and leave
   Carrier 1 untouched. `tests/region_brush.rs` checks candidate cancellation, checkpoint replay and worker
   neutrality; `intervention` unit tests independently pin the seam, refinement and conservative arithmetic.
-- Introducing a chosen genome rather than founder draws, source edits and drag painting for
-  non-removal brushes remain unbuilt. Exhibition-mode stable-ID birth rejection is registered as
+- Introducing a chosen genome rather than founder draws remains unbuilt. Exhibition-mode stable-ID
+  birth rejection is registered as
   `refuse-excess-births-v1` (`CapacityPolicy::RefuseExcessBirths`).
 - `stop-and-preserve` keeps the committed state and the fault's description, which names the quantity and,
   where the operator knows it, the organism. It does not yet retain the faulted candidate's buffers for

@@ -24,10 +24,14 @@ inherits every command and outcome, records the fork, and from then on admits on
   material brush: declared energy with a signed composition direction, `||direction||₂ ≤ 1`; or (FL-022)
   `IntroduceOrganisms { cell, count, energy }`, seeded introduction: `count` founder-drawn organisms, each endowed
   with `energy`, entering one cell at the end of the tick. The canonical record's payload opens with its
-  NUL-terminated tag (`inject-energy`, `inject-material`, `remove-organisms` or `introduce-organisms`); a removal's
+  NUL-terminated tag (`inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`,
+  `edit-source`, `remove-organisms` or `introduce-organisms`); a removal's
   disposition is its NUL-terminated name; a material record carries the 32 direction components' bits in channel
   order after the amount; an introduction carries the cell, the count (`u32`) and the energy's bits. An energy
   injection's record is byte for byte FL-014's, and every earlier record decodes unchanged.
+  Region payloads carry the exact world-space centre, radius and total energy, then the 32 direction components
+  for material. `EditSource { source, power, direction }` carries an existing zero-based source ID (`u32`),
+  replacement power (`f64` bits) and 32 direction components (`f64` bits); its own applied energy is zero.
 - Control requests: pause, resume, run until a tick, step, cancel, status, inspect, close and suspend (FL-037);
   checkpoint and durable outcome (FL-036); inspect one organism (FL-021); hold a tick and release it (FL-024).
 - For `open_journaled` (FL-036): a `JournalWriter` started over a `Journal` implementation, and the
@@ -39,7 +43,7 @@ inherits every command and outcome, records the fork, and from then on admits on
   `Rejected(Rejection)`. A rejection records nothing.
 - `CommandStatus`: `Pending`, `Sealed` or `Terminal(Outcome)`. `Outcome` is one of:
   - `Applied`: the boundary tick, the published tick and epoch, and the energy the command moved: into the field
-    for an injection, out of the organisms it removed for a removal;
+    for an injection, out of the organisms it removed for a removal, and zero for a source edit;
   - `Cancelled`: the boundary, and `Requested` or `SessionClosed`;
   - `Failed`.
 
@@ -489,10 +493,14 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   while it parks, and an open never completes), so journal I/O runs on the writer thread or a plain thread.
 - Area `InjectEnergyRegion` and `InjectMaterialRegion` commands use distinct canonical payload tags and retain
   their exact centre, radius, total energy and composition through admission, cancellation and checkpoint/journal
-  replay (`tests/region_brush.rs`). Source edits and native area-brush input are still FL-022 work.
+  replay (`tests/region_brush.rs`). Studio's E/M drag gestures emit these same region commands.
   Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
-  payloads so far.
+  payloads alongside `EditSource`, which durably replaces source power and chemistry (`tests/source_admission.rs`,
+  `tests/source_command_codec.rs`). Session admission validates source identities before journal enqueue, including
+  while a prepared candidate borrows the world. Exact retries and conflicts retain their admission precedence.
+  Checkpoint restore and journal replay validate future source commands before changing recovery state. Direct
+  `CommandBook` callers also call `World::check_intervention` before admission.
 - The tick runs on the owner task. Admitting it as bounded compute work with cancellation between tiles is later,
   with the CPU worker budget (§12.5) and accelerated backends. Responsiveness while running is one tick.
 - Branching (FL-039) is a library operation on a book at a checkpoint (`flife branch` in `flife-cli`), not a session

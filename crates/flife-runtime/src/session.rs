@@ -1085,7 +1085,7 @@ impl Durable {
     fn admit(
         &mut self,
         book: &mut CommandBook,
-        grid: &FieldGrid,
+        rules: &AdmissionRules,
         submission: Submission,
         committed: Tick,
         stopped: bool,
@@ -1097,7 +1097,9 @@ impl Durable {
             let _ = reply.send_blocking(Err(error.clone()));
             return;
         }
-        let admission = book.admit(command, committed, grid, stopped);
+        let admission = book.admit_checked(command, committed, stopped, |intervention| {
+            rules.check(intervention)
+        });
         match admission {
             Admission::Accepted {
                 accepted,
@@ -1158,12 +1160,36 @@ impl Durable {
     }
 }
 
+/// Immutable admission constraints remain available while a candidate
+/// borrows the world. Source edits change power/composition, never source
+/// identities or their count.
+#[derive(Debug)]
+struct AdmissionRules {
+    grid: FieldGrid,
+    sources: u32,
+}
+
+impl AdmissionRules {
+    fn check(&self, intervention: &Intervention) -> Result<(), CoreError> {
+        intervention.check(&self.grid)?;
+        if let Intervention::EditSource { source, .. } = intervention
+            && *source >= self.sources
+        {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "source identity",
+                detail: format!("source {source} is outside 0..{}", self.sources),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Admit `submission` and answer it: through the journal for a journaled
 /// session, at once otherwise.
 fn admit_into(
     book: &mut CommandBook,
     journal: Option<&mut Durable>,
-    grid: &FieldGrid,
+    rules: &AdmissionRules,
     submission: Submission,
     committed: Tick,
     stopped: bool,
@@ -1176,10 +1202,13 @@ fn admit_into(
         return;
     }
     match journal {
-        Some(journal) => journal.admit(book, grid, submission, committed, stopped),
+        Some(journal) => journal.admit(book, rules, submission, committed, stopped),
         None => {
             let Submission { command, reply } = submission;
-            let _ = reply.send_blocking(Ok(book.admit(command, committed, grid, stopped)));
+            let admission = book.admit_checked(command, committed, stopped, |intervention| {
+                rules.check(intervention)
+            });
+            let _ = reply.send_blocking(Ok(admission));
         }
     }
 }
@@ -1220,7 +1249,7 @@ fn cancel_into(
 pub struct SessionOwner {
     world: World,
     book: CommandBook,
-    grid: FieldGrid,
+    admission_rules: AdmissionRules,
     render: Publisher,
     /// Whether the current committed boundary should be offered to the render
     /// feed (set from `publish_render` on each published tick).
@@ -1336,7 +1365,11 @@ fn agree(
             ),
         });
     }
-    Ok(())
+    book.check_interventions(world)
+        .map_err(|error| CoreError::StateConflict {
+            operation,
+            detail: format!("a command payload disagrees with the world: {error}"),
+        })
 }
 
 /// Open a `write-ahead-before-apply` session (FL-036) on committed `world`
@@ -1429,6 +1462,20 @@ pub fn replay_journal(
             ),
         });
     }
+    // Validate future acceptances too, before either recovery or replay
+    // can mutate the book/world. A well-formed journal can still carry a
+    // payload that names no source in this configuration.
+    book.check_interventions(world)
+        .and_then(|()| {
+            journal
+                .accepted
+                .iter()
+                .try_for_each(|(command, _)| world.check_intervention(&command.intervention))
+        })
+        .map_err(|error| CoreError::StateConflict {
+            operation: "replay command journal",
+            detail: format!("a command payload disagrees with the world: {error}"),
+        })?;
     book.set_durability(Durability::WriteAhead);
     let outcomes = book.recover(journal, world.tick())?;
     reproduce(world, book, outcomes)
@@ -1549,11 +1596,14 @@ fn build(
         let _ = release_sender.try_send(());
     })?;
     let feed = render.feed();
-    let grid = *world.field().grid();
+    let admission_rules = AdmissionRules {
+        grid: *world.field().grid(),
+        sources: world.config().config().sources.count,
+    };
     let owner = SessionOwner {
         world,
         book,
-        grid,
+        admission_rules,
         render,
         render_wanted: true,
         control,
@@ -1670,7 +1720,7 @@ impl SessionOwner {
         admit_into(
             &mut self.book,
             self.journal.as_mut(),
-            &self.grid,
+            &self.admission_rules,
             submission,
             committed,
             stopped,
@@ -1989,7 +2039,7 @@ impl SessionOwner {
             let Self {
                 world,
                 book,
-                grid,
+                admission_rules,
                 render,
                 render_wanted,
                 control,
@@ -2063,7 +2113,7 @@ impl SessionOwner {
                     admit_into(
                         book,
                         journal.as_mut(),
-                        grid,
+                        admission_rules,
                         submission,
                         committed,
                         false,
@@ -2427,7 +2477,7 @@ impl SessionOwner {
             admit_into(
                 &mut self.book,
                 self.journal.as_mut(),
-                &self.grid,
+                &self.admission_rules,
                 submission,
                 boundary.tick,
                 true,

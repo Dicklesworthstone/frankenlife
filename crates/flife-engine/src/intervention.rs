@@ -37,6 +37,13 @@
 //! grid never multiplies the declared energy. Material targets Carrier 0;
 //! a dual-carrier world's trail energy and moments are left unchanged.
 //!
+//! `EditSource` replaces an existing source's power and admissible chemical
+//! direction at the boundary, preserving its path and Gaussian support. Zero
+//! power disables supply; the edit itself moves no energy. Subsequent source
+//! deposits account for the edited power through the ordinary source ledger.
+//! `World::check_intervention` also validates the source identity against the
+//! world, because a field grid alone does not describe its source population.
+//!
 //! `RemoveOrganisms` takes out every organism whose committed position lies
 //! in a disk on the torus: within `radius` of `center` by the minimum-image
 //! distance, the circle included (plan §7.6's explicit removal, §12.3's
@@ -148,6 +155,19 @@ pub enum Intervention {
         /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
     },
+    /// Replace an existing source's power and chemical direction at this
+    /// boundary. The source's path and Gaussian support are preserved; an
+    /// explicit power overrides an oasis schedule. No energy is transferred
+    /// by the edit itself: subsequent deposits use the source-power ledger.
+    EditSource {
+        /// Stable zero-based identity in `0..sources.count`.
+        source: u32,
+        /// Total ecological-energy per second: finite and nonnegative.
+        /// Zero disables the source's supply.
+        power: f64,
+        /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
+        direction: [f64; MATERIAL_CHANNELS],
+    },
     /// Every organism within `radius` world units of `center` on the torus
     /// dies at the boundary, removed with `disposition`.
     RemoveOrganisms {
@@ -184,7 +204,9 @@ impl Intervention {
     /// a norm above one; for a centre outside the world or a radius that is
     /// not finite, not strictly positive, or above half the shorter world
     /// side; for an introduction of no organisms or more than
-    /// [`MAXIMUM_INTRODUCTION`], or an endowment refused as an amount is.
+    /// [`MAXIMUM_INTRODUCTION`], or an endowment refused as an amount is;
+    /// for a source edit with a nonfinite or negative power. Source identity
+    /// is checked separately by [`crate::World::check_intervention`].
     pub fn check(&self, grid: &FieldGrid) -> Result<(), CoreError> {
         match *self {
             Self::InjectEnergy { cell, amount } => check_injection(grid, cell, amount),
@@ -212,6 +234,19 @@ impl Intervention {
             } => {
                 check_region(grid, center, radius)?;
                 check_energy(amount, "injection amount")?;
+                check_direction(direction)
+            }
+            Self::EditSource {
+                power,
+                ref direction,
+                ..
+            } => {
+                if !(power.is_finite() && power >= 0.0) {
+                    return Err(CoreError::NumericalInvalid {
+                        quantity: "source power",
+                        detail: format!("{power:e} is not a finite nonnegative power"),
+                    });
+                }
                 check_direction(direction)
             }
             Self::RemoveOrganisms { center, radius, .. } => {
@@ -260,7 +295,7 @@ impl Intervention {
         }
     }
 
-    /// The energy the intervention declares it adds: none for a removal,
+    /// The energy the intervention declares it adds: none for a source edit or removal,
     /// every endowment for an introduction.
     #[must_use]
     pub fn declared_energy(&self) -> f64 {
@@ -269,7 +304,7 @@ impl Intervention {
             | Self::InjectMaterial { amount, .. }
             | Self::InjectEnergyRegion { amount, .. }
             | Self::InjectMaterialRegion { amount, .. } => amount,
-            Self::RemoveOrganisms { .. } => 0.0,
+            Self::EditSource { .. } | Self::RemoveOrganisms { .. } => 0.0,
             Self::IntroduceOrganisms { count, energy, .. } => f64::from(count) * energy,
         }
     }
@@ -286,6 +321,7 @@ impl Intervention {
             | Self::InjectMaterial { .. }
             | Self::InjectEnergyRegion { .. }
             | Self::InjectMaterialRegion { .. }
+            | Self::EditSource { .. }
             | Self::IntroduceOrganisms { .. } => Ok(false),
             Self::RemoveOrganisms { center, radius, .. } => {
                 let [dx, dy] = grid.displacement(center, position)?;
@@ -344,7 +380,8 @@ pub struct AppliedIntervention {
     /// The energy it moved: for an injection, the energy that entered the
     /// field, never more than declared; for a removal, the energy the
     /// organisms it removed held; for an introduction, the endowments of
-    /// the organisms it introduced, `count × energy` rounded once, or zero.
+    /// the organisms it introduced, `count × energy` rounded once, or zero;
+    /// zero for a source edit, whose later deposits use `source-power`.
     pub applied: f64,
     /// The organisms it removed: none for an injection or an introduction.
     pub removed: u64,
@@ -438,7 +475,9 @@ pub(crate) fn apply(
     for (position, intervention) in interventions.iter().enumerate() {
         if matches!(
             intervention,
-            Intervention::RemoveOrganisms { .. } | Intervention::IntroduceOrganisms { .. }
+            Intervention::EditSource { .. }
+                | Intervention::RemoveOrganisms { .. }
+                | Intervention::IntroduceOrganisms { .. }
         ) {
             continue;
         }
@@ -461,7 +500,9 @@ pub(crate) fn apply(
                 amount,
                 ref direction,
             } => inject_region(field, center, radius, amount, Some(direction))?,
-            Intervention::RemoveOrganisms { .. } | Intervention::IntroduceOrganisms { .. } => {
+            Intervention::EditSource { .. }
+            | Intervention::RemoveOrganisms { .. }
+            | Intervention::IntroduceOrganisms { .. } => {
                 continue;
             }
         };

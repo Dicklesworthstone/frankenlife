@@ -83,7 +83,12 @@ pub fn checkpoint_into(
 
 fn agree(world: &World, book: &CommandBook) -> Result<(), CoreError> {
     if book.revision() == world.config().config_hash() {
-        return Ok(());
+        return book
+            .check_interventions(world)
+            .map_err(|error| CoreError::StateConflict {
+                operation: "checkpoint session",
+                detail: format!("a command payload disagrees with the world: {error}"),
+            });
     }
     Err(CoreError::StateConflict {
         operation: "checkpoint session",
@@ -123,5 +128,9 @@ pub fn restore_from(
 ) -> Result<Restored, CoreError> {
     let world = World::read_checkpoint(reader, profile)?;
     let book = CommandBook::read_checkpoint(reader, world.tick(), world.config().config_hash())?;
+    book.check_interventions(&world)
+        .map_err(|error| CoreError::IncompatibleCheckpoint {
+            reason: format!("a command payload disagrees with the world: {error}"),
+        })?;
     Ok(Restored { world, book })
 }

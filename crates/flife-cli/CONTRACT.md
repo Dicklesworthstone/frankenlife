@@ -113,6 +113,20 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     the complete world-space payload. `tests/resume.rs::region_brushes_are_journaled_checkpointed_and_replayed`
     compares final checkpoint bytes after damaged-checkpoint recovery; `tests/branch.rs` checks exact
     control agreement before, and divergence after, the target boundary.
+  - FL-022: `--edit-source TICK:SOURCE:POWER:K=V,…`, repeatable on `run` and `branch`. SOURCE is the stable
+    zero-based index of an existing source. POWER replaces its energy per second and must be finite and
+    nonnegative; zero disables its deposition. The explicitly supplied composition replaces all channels:
+    each named K is below 32 and appears at most once, unspecified channels become zero, and the direction
+    must be finite with norm at most one. The composition argument is required even when disabling a source;
+    `0=0` explicitly selects zero composition. The edit keeps the source's path and identity. It applies at
+    the requested boundary and reports zero energy moved itself; ordinary deposition from that boundary
+    uses the replacement and remains `source-power` in the ledger. Source edits are numbered after both
+    region command groups, preserving all earlier command identities. Source identity and replacement
+    values are validated against the world before creating a run or branch directory. A branch accepts
+    edits at its founding checkpoint's boundary or later, and changes only its own source state. Applied
+    controls and pending edits survive checkpoints and journal replay. `tests/resume.rs` exercises both a
+    held applied control and damaged-checkpoint replay; `tests/branch.rs` checks exact boundary timing,
+    isolation, and refusal without creating an output directory.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
 - `flife step DIR --ticks N` (plan §12.3, §14.6; N at least 1, default 1; zero is refused by the argument parser,
   exit 2) is `flife resume` to N ticks past the tick the run resumes at, once its journal is replayed: the newest
@@ -124,7 +138,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   `Persistence::new(dir, config)` gives the configured defaults. `scheduled` is a list of `ScheduledCommand`s (`Inject(Injection)`, `Material(Material)`, `Remove(Removal)` or
   `Introduce(Introduction)`, FL-022); `ScheduledCommand::listed(injections, materials, removals, introductions)`
   numbers the legacy groups. `listed_with_regions` appends `InjectRegion(RegionInjection)` and
-  `MaterialRegion(RegionMaterial)` in the command line's order.
+  `MaterialRegion(RegionMaterial)` in the command line's order. `listed_with_sources` takes those groups
+  followed by `SourceEdit`s, appending `EditSource(SourceEdit)` commands without changing existing identities.
 - FL-040: `--metrics-every M` on `flife run` and `flife resume`, 0 (none) by default; `RunOptions::metrics_every`
   and `ResumeOptions::metrics_every` in the library. `Tracker::new(world, M)`, `Tracker::record(report)` and
   `Tracker::sample(epoch)` are public, so a client that steps a world itself can use them.
@@ -134,7 +149,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `--name` is 1 to 256 bytes, `DIR`'s name by default.
   - `--inject` gives the branch's own brushes, at or after T, numbered after every inherited command, then
     `--inject-material` (FL-022) its own material brushes, `--remove` (FL-022) its own removals, and
-    `--introduce` (FL-022) its own introductions, in that order.
+    `--introduce` (FL-022) its own introductions, then the region energy and region material groups, followed
+    by `--edit-source` replacements, in that order.
   - In the library: `branch(parent, dir, &BranchOptions { at, name, commands, durability })`.
 
 - FL-041: `flife experiment SPEC --out DIR --cpu-workers W --controllers C`. `DIR` is new, empty, or holds this

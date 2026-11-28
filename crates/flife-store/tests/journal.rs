@@ -585,6 +585,71 @@ fn a_journaled_session_acknowledges_durable_records_and_replays_from_the_journal
     assert_eq!(restored.world.digest(), expected.digest());
 }
 
+/// An unknown source never gains an acceptance or a durable record. The
+/// corrected command reuses its identity and is the journal's first entry.
+#[test]
+fn source_edits_are_checked_before_the_write_ahead_journal_accepts_them() {
+    let config = ecology();
+    let dir = fresh("source-edit-admission");
+    let catalog = dir.join("catalog.db");
+    let invalid = command(
+        1,
+        at(0),
+        Intervention::EditSource {
+            source: config.config().sources.count,
+            power: 0.0,
+            direction: [0.0; 32],
+        },
+    );
+    let valid = Command {
+        intervention: Intervention::EditSource {
+            source: 0,
+            power: 0.0,
+            direction: [0.0; 32],
+        },
+        ..invalid
+    };
+    let (owner, handle) = journaled(&config, catalog_at(&catalog), found(&config), book(&config));
+    let (_, closed) = drive(owner, handle, move |handle| async move {
+        let cx = cx();
+        assert!(matches!(
+            handle.submit(&cx, invalid).await.expect("answered"),
+            Admission::Rejected(Rejection::Invalid(CoreError::NumericalInvalid {
+                quantity: "source identity",
+                ..
+            }))
+        ));
+        assert_eq!(handle.status(&cx, invalid.id).await.expect("status"), None);
+        let snapshot = handle.inspect(&cx).await.expect("inspect");
+        assert_eq!((snapshot.admitted, snapshot.unfinished), (0, 0));
+        let journal = snapshot.journal.expect("journaled");
+        assert_eq!(journal.durable, Watermarks::default());
+        assert_eq!(journal.waiting, 0);
+
+        let (first, retry) = accepted(&handle.submit(&cx, valid).await.expect("corrected"));
+        assert!(!retry);
+        assert_eq!(first.order, 0);
+        assert_eq!(first.durability, flife_runtime::Durability::WriteAhead);
+        assert_eq!(
+            accepted(&handle.submit(&cx, valid).await.expect("retry")),
+            (first, true)
+        );
+        let end = handle.run_until(&cx, Tick::new(2)).await.expect("run");
+        assert!(matches!(end, RunEnd::Reached(boundary) if boundary.tick == Tick::new(2)));
+        handle.close(&cx).await.expect("close");
+    });
+    assert_eq!(
+        closed.world.digest(),
+        reference(&config, 2, &[(0, valid.intervention)]).digest()
+    );
+    let held = contents(&config, &catalog);
+    assert_eq!(held.accepted.len(), 1);
+    assert_eq!(held.accepted[0].0, valid);
+    assert_eq!(held.accepted[0].1.order, 0);
+    assert_eq!(held.outcomes.len(), 1);
+    assert_eq!(applied_at(closed.book.status(valid.id)), Tick::new(0));
+}
+
 /// A journal whose appends wait until the test lets each one through.
 struct Gated {
     inner: CommandJournal,

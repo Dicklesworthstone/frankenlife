@@ -46,8 +46,8 @@ use flife_genome::{Genome, GenomeQuota, Traits, WeightsMut};
 use flife_neural::{ACTION_WIDTH, MAX_ACTION_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Weights};
 
 use super::{
-    Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, Uptake, Watch, World,
-    initial_source_kernels, initial_sources, organism_total,
+    Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, SourceOverride, Uptake,
+    Watch, World, initial_source_kernels, initial_sources, organism_total,
 };
 use crate::emission::INITIAL_SECRETORY_READINESS;
 use crate::population::{Arrangement, DEFAULT_POLARITY, Entrant, HeldOutput, Organism, Population};
@@ -64,6 +64,10 @@ pub const WORLD_RECURRENT_HELD_VERSION: u16 = 2;
 /// dynamic controller ABI dimensions, variable-width held outputs, and
 /// newborn epigenetic state (V2-01).
 pub const WORLD_V2_CHUNK_VERSION: u16 = 3;
+
+/// Environment records with persistent source edits. Unedited worlds keep
+/// their original v1/v3 environment record and exact checkpoint bytes.
+const SOURCE_ENVIRONMENT_VERSION: u16 = 4;
 
 /// The families a world's checkpoint holds, in the order they are written.
 pub const WORLD_CHECKPOINT_CHUNKS: [ChunkFamily; 10] = [
@@ -222,7 +226,11 @@ impl World {
 
         writer.chunk_with(
             ChunkFamily::Environment,
-            version,
+            if self.source_overrides.is_empty() {
+                version
+            } else {
+                SOURCE_ENVIRONMENT_VERSION
+            },
             items(self.paths.len()),
             &[ChunkFamily::Configuration],
             |out| {
@@ -240,6 +248,16 @@ impl World {
                     out.u64(items(self.source_kernels.len()));
                     for kernel in &self.source_kernels {
                         out.f64(kernel.sigma());
+                    }
+                }
+                if !self.source_overrides.is_empty() {
+                    out.u64(items(self.source_overrides.len()));
+                    for source in &self.source_overrides {
+                        out.u32(source.source.get());
+                        out.f64(source.power);
+                        for component in source.direction {
+                            out.f64(component);
+                        }
                     }
                 }
                 Ok(())
@@ -576,7 +594,14 @@ impl World {
         let model = config.config();
         let initial_source_list = initial_sources(&config, &rules)?;
         let source_kernels = initial_source_kernels(&rules, &initial_source_list)?;
-        let chunk = reader.versioned(ChunkFamily::Environment, version)?;
+        let chunk = reader.chunk(ChunkFamily::Environment)?;
+        let has_source_edits = chunk.version == SOURCE_ENVIRONMENT_VERSION;
+        if chunk.version != version && !has_source_edits {
+            return Err(refuse(format!(
+                "chunk environment is version {}, expected {version} or {SOURCE_ENVIRONMENT_VERSION}",
+                chunk.version
+            )));
+        }
         let mut input = ByteReader::new(chunk.bytes, "environment chunk");
         let tick = Tick::new(input.u64()?);
         let epoch = ResourceEpoch::new(input.u64()?);
@@ -625,6 +650,44 @@ impl World {
                         expected.sigma()
                     )));
                 }
+            }
+        }
+        let mut source_overrides = Vec::new();
+        if has_source_edits {
+            let count = input.count(sources, 4 + 8 + 8 * flife_field::state::CHANNELS)?;
+            if count == 0 {
+                return Err(refuse(
+                    "a source-edit environment must hold at least one edit",
+                ));
+            }
+            source_overrides
+                .try_reserve_exact(count)
+                .map_err(|_| CoreError::AllocationFailed {
+                    buffer: "source overrides",
+                    bytes: flife_core::memory::bytes_for::<SourceOverride>(count),
+                })?;
+            let mut previous = None;
+            for _ in 0..count {
+                let source = input.u32()?;
+                if source >= model.sources.count || previous.is_some_and(|before| source <= before)
+                {
+                    return Err(refuse(
+                        "source edits must name distinct existing sources in identity order",
+                    ));
+                }
+                let power = input.f64()?;
+                let mut direction = [0.0; flife_field::state::CHANNELS];
+                for component in &mut direction {
+                    *component = input.f64()?;
+                }
+                flife_field::Source::new(SourceId::new(source), [0.0, 0.0], direction, power)
+                    .map_err(|error| refuse(format!("source {source}'s edit: {error}")))?;
+                source_overrides.push(SourceOverride {
+                    source: SourceId::new(source),
+                    power,
+                    direction,
+                });
+                previous = Some(source);
             }
         }
         input.finish()?;
@@ -1134,6 +1197,7 @@ impl World {
             field,
             population,
             sources,
+            source_overrides,
             source_kernels,
             paths,
             identities,

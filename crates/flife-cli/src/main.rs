@@ -22,7 +22,8 @@ use flife_cli::{
     Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment,
     FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles, Persistence,
     RegionInjection, RegionMaterial, Removal, ResumeOptions, RunOptions, ScheduledCommand,
-    Selection, ShardSpec, Stop, StoreDurability, Style, TransplantOptions, Until, Validation,
+    Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style, TransplantOptions, Until,
+    Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -96,7 +97,7 @@ impl RefusedFeatureFlags {
     }
 }
 
-/// Whole-disk interventions available both when founding and when branching.
+/// Area brushes and source edits available both when founding and when branching.
 #[derive(Debug, clap::Args)]
 struct RegionBrushFlags {
     /// Share AMOUNT total energy across cell centres in a periodic disk;
@@ -112,6 +113,12 @@ struct RegionBrushFlags {
         value_name = "TICK:X,Y:RADIUS:AMOUNT:K=V,..."
     )]
     region_materials: Vec<RegionMaterial>,
+    /// Replace zero-based SOURCE's power (energy/second) and complete
+    /// composition at TICK. Unspecified channels become zero; use 0=0 for
+    /// a zero composition. Power must be finite and nonnegative, direction
+    /// norm at most one. Repeatable; numbered after region brush commands.
+    #[arg(long = "edit-source", value_name = "TICK:SOURCE:POWER:K=V,...")]
+    source_edits: Vec<SourceEdit>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -814,13 +821,14 @@ fn main() -> ExitCode {
                     controllers,
                     metrics_every,
                 },
-                &ScheduledCommand::listed_with_regions(
+                &ScheduledCommand::listed_with_sources(
                     &injections,
                     &materials,
                     &removals,
                     &introductions,
                     &regions.region_injections,
                     &regions.region_materials,
+                    &regions.source_edits,
                 ),
                 persistence.as_ref(),
                 print,
@@ -843,13 +851,14 @@ fn main() -> ExitCode {
             &BranchOptions {
                 at,
                 name,
-                commands: ScheduledCommand::listed_with_regions(
+                commands: ScheduledCommand::listed_with_sources(
                     &injections,
                     &materials,
                     &removals,
                     &introductions,
                     &regions.region_injections,
                     &regions.region_materials,
+                    &regions.source_edits,
                 ),
                 durability: checkpoint_durability,
             },
@@ -1396,6 +1405,44 @@ mod tests {
         matches
             .subcommand()
             .map_or_else(Vec::new, |(_, sub)| ordered_overrides(sub))
+    }
+
+    #[test]
+    fn source_edit_flags_are_repeatable_on_run_and_branch() {
+        for argv in [
+            &[
+                "flife",
+                "run",
+                "config.toml",
+                "--edit-source",
+                "100:0:0:0=0",
+                "--edit-source",
+                "160:0:240:0=0.6,31=-0.8",
+            ][..],
+            &[
+                "flife",
+                "branch",
+                "parent",
+                "child",
+                "--edit-source",
+                "100:0:0:0=0",
+                "--edit-source",
+                "160:0:240:0=0.6,31=-0.8",
+            ][..],
+        ] {
+            let parsed = Cli::try_parse_from(argv).expect("valid source flags");
+            let edits = match parsed.command {
+                Some(Command::Run { regions, .. }) | Some(Command::Branch { regions, .. }) => {
+                    regions.source_edits
+                }
+                _ => panic!("run or branch"),
+            };
+            assert_eq!(edits.len(), 2);
+            assert_eq!((edits[0].tick, edits[0].source), (100, 0));
+            assert_eq!(edits[0].power.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(edits[1].tick, 160);
+            assert_eq!(edits[1].direction[31].to_bits(), (-0.8_f64).to_bits());
+        }
     }
 
     #[test]

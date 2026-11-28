@@ -240,6 +240,7 @@ impl World {
                 field,
                 population,
                 sources,
+                source_overrides: self.source_overrides.clone(),
                 source_kernels,
                 paths: self.paths.clone(),
                 identities: self.identities.clone(),

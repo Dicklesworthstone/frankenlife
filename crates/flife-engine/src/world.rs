@@ -3500,7 +3500,21 @@ impl World {
 
         // Phase 8: the last stages of organisms that do not reproduce, then
         // the births as one transaction, then the parents' last stages.
+        // On parallel worlds (`working.len() >= 1_024 && lanes.len() > 1`),
+        // `SplitTile` collects `intent_indices`, `emitted`, and settled fates
+        // in one parallel pass over `working`, eliminating three redundant
+        // serial scans of `working` and a second parallel fate scan.
+        struct PrecomputedFates {
+            tile_len: usize,
+            tile_specs: Vec<(usize, usize, usize)>,
+            total_survivors: usize,
+            die_list: Vec<(usize, BudgetStage)>,
+        }
         let mut live = 0_u64;
+        let mut emitted = 0_usize;
+        let mut intent_indices: Vec<usize> = Vec::new();
+        let mut precomputed_fates: Option<PrecomputedFates> = None;
+        let mut late_dies = false;
         if working.len() >= 1_024 && lanes.len() > 1 {
             let tiny_threshold = rules.tiny.threshold();
             let tile_count = lanes
@@ -3514,7 +3528,11 @@ impl World {
                 base: usize,
                 chunk: &'a mut [Working],
                 live_no_tiny: u64,
+                emitted: usize,
+                survivors: usize,
                 tiny_indices: Vec<usize>,
+                intent_indices: Vec<usize>,
+                dies: Vec<(usize, BudgetStage)>,
             }
             let mut tiles: Vec<SplitTile<'_>> = working
                 .chunks_mut(tile_len)
@@ -3523,7 +3541,11 @@ impl World {
                     base: idx * tile_len,
                     chunk,
                     live_no_tiny: 0,
+                    emitted: 0,
+                    survivors: 0,
                     tiny_indices: Vec::new(),
+                    intent_indices: Vec::new(),
+                    dies: Vec::new(),
                 })
                 .collect();
             flife_core::pool::try_parallel_tasks(
@@ -3532,32 +3554,58 @@ impl World {
                 &mut tiles,
                 |_, tile| {
                     let mut count = 0_u64;
+                    let mut tile_emitted = 0_usize;
+                    let mut tile_survivors = 0_usize;
                     for (offset, organism) in tile.chunk.iter_mut().enumerate() {
+                        let idx = tile.base + offset;
+                        tile_emitted += usize::from(organism.emitted);
                         if organism.intent.is_some() {
                             count += 1;
+                            tile.intent_indices.push(idx);
                         } else if organism.vitality.is_alive() {
                             organism
                                 .vitality
                                 .check(BudgetStage::Split, &organism.budget)?;
                             let remaining = organism.budget.remaining();
                             if !organism.budget.is_exhausted() && remaining < tiny_threshold {
-                                tile.tiny_indices.push(tile.base + offset);
+                                tile.tiny_indices.push(idx);
                             } else {
                                 organism
                                     .vitality
                                     .check(BudgetStage::TinyReservoir, &organism.budget)?;
-                                count += u64::from(organism.vitality.is_alive());
+                                match organism.vitality.fate()? {
+                                    Fate::Survives => {
+                                        count += 1;
+                                        tile_survivors += 1;
+                                    }
+                                    Fate::Dies(stage) => tile.dies.push((idx, stage)),
+                                }
+                            }
+                        } else {
+                            match organism.vitality.fate()? {
+                                Fate::Survives => tile_survivors += 1,
+                                Fate::Dies(stage) => tile.dies.push((idx, stage)),
                             }
                         }
                     }
                     tile.live_no_tiny = count;
+                    tile.emitted = tile_emitted;
+                    tile.survivors = tile_survivors;
                     Ok(())
                 },
             )?;
             let mut tiny_indices = Vec::new();
+            let mut total_survivors = 0_usize;
+            let mut die_list: Vec<(usize, BudgetStage)> = Vec::new();
+            let mut tile_specs: Vec<(usize, usize, usize)> = Vec::with_capacity(tiles.len());
             for tile in tiles {
                 live += tile.live_no_tiny;
+                emitted += tile.emitted;
+                total_survivors += tile.survivors;
+                tile_specs.push((tile.base, tile.chunk.len(), tile.survivors));
                 tiny_indices.extend(tile.tiny_indices);
+                intent_indices.extend(tile.intent_indices);
+                die_list.extend(tile.dies);
             }
             for idx in tiny_indices {
                 let organism = &mut working[idx];
@@ -3568,12 +3616,29 @@ impl World {
                 {
                     record.tiny = cleared;
                 }
-                live += u64::from(organism.vitality.is_alive());
+                match organism.vitality.fate()? {
+                    Fate::Survives => {
+                        live += 1;
+                        tile_specs[idx / tile_len].2 += 1;
+                        total_survivors += 1;
+                    }
+                    Fate::Dies(stage) => {
+                        die_list.push((idx, stage));
+                        late_dies = true;
+                    }
+                }
             }
+            precomputed_fates = Some(PrecomputedFates {
+                tile_len,
+                tile_specs,
+                total_survivors,
+                die_list,
+            });
         } else {
-            for organism in working.iter_mut() {
+            for (idx, organism) in working.iter_mut().enumerate() {
                 if organism.intent.is_some() {
                     live += 1;
+                    intent_indices.push(idx);
                 } else if organism.vitality.is_alive() {
                     organism
                         .vitality
@@ -3589,26 +3654,24 @@ impl World {
                 }
             }
         }
+        let ordered_slots = population.ordered_slots();
         let mut requests = Vec::new();
-        reserve_for(
-            &mut requests,
-            working
-                .iter()
-                .filter(|organism| organism.intent.is_some())
-                .count(),
-            "birth requests",
-        )?;
-        let mut live_genomes = population.ascending();
-        for organism in working.iter() {
-            if let Some(intent) = organism.intent {
-                let genome =
-                    live_genomes
-                        .next(intent.parent)
-                        .0
-                        .ok_or_else(|| CoreError::StateConflict {
-                            operation: "read genome",
-                            detail: format!("{} has no genome", intent.parent),
-                        })?;
+        reserve_for(&mut requests, intent_indices.len(), "birth requests")?;
+        for &idx in &intent_indices {
+            if let Some(intent) = working[idx].intent {
+                let genome = ordered_slots
+                    .get(idx)
+                    .copied()
+                    .and_then(|slot| {
+                        let s = slot as usize;
+                        (population.id_at_slot(s) == Some(intent.parent))
+                            .then(|| population.genome_and_arena_at_slot(s).0)
+                            .flatten()
+                    })
+                    .ok_or_else(|| CoreError::StateConflict {
+                        operation: "read genome",
+                        detail: format!("{} has no genome", intent.parent),
+                    })?;
                 requests.push(BirthRequest { intent, genome });
             }
         }
@@ -3677,10 +3740,8 @@ impl World {
         ) {
             record.reproduction = Some(attempted(&births, &intent)?);
         }
-        for organism in working
-            .iter_mut()
-            .filter(|organism| organism.intent.is_some())
-        {
+        for &idx in &intent_indices {
+            let organism = &mut working[idx];
             organism
                 .vitality
                 .check(BudgetStage::Split, &organism.budget)?;
@@ -3691,6 +3752,21 @@ impl World {
             {
                 record.tiny = cleared;
             }
+            if let Some(ref mut fates) = precomputed_fates {
+                match organism.vitality.fate()? {
+                    Fate::Survives => {
+                        fates.tile_specs[idx / fates.tile_len].2 += 1;
+                        fates.total_survivors += 1;
+                    }
+                    Fate::Dies(stage) => {
+                        fates.die_list.push((idx, stage));
+                        late_dies = true;
+                    }
+                }
+            }
+        }
+        if late_dies && let Some(ref mut fates) = precomputed_fates {
+            fates.die_list.sort_unstable_by_key(|&(idx, _)| idx);
         }
         if let Some(record) = transactions.as_mut() {
             record.closing = watch
@@ -3707,7 +3783,6 @@ impl World {
         deaths.append(&mut removals);
         let mut organisms = CompensatedSum::ZERO;
         let seconds = step.seconds_per_tick();
-        let mut emitted = 0;
         // The contact models displace every survivor from the settled
         // positions, before any moves (crate::contact).
         let contacted = if let Some(bodies) = &rules.contact {
@@ -3757,61 +3832,13 @@ impl World {
         } else {
             &[]
         };
-        let mut death_genomes = population.ascending();
-        if working.len() >= 1_024 && lanes.len() > 1 {
-            let tile_count = lanes
-                .len()
-                .saturating_mul(4)
-                .min(256)
-                .min(working.len().div_ceil(512))
-                .max(1);
-            let tile_len = working.len().div_ceil(tile_count);
-            struct FateTile<'a> {
-                base: usize,
-                chunk: &'a [Working],
-                emitted: usize,
-                survivors: usize,
-                dies: Vec<(usize, BudgetStage)>,
-            }
-            let mut fate_tiles: Vec<FateTile<'_>> = working
-                .chunks(tile_len)
-                .enumerate()
-                .map(|(idx, chunk)| FateTile {
-                    base: idx * tile_len,
-                    chunk,
-                    emitted: 0,
-                    survivors: 0,
-                    dies: Vec::new(),
-                })
-                .collect();
-            flife_core::pool::try_parallel_tasks(
-                lanes.len(),
-                "phase 8 fate scan",
-                &mut fate_tiles,
-                |_, tile| {
-                    let mut tile_emitted = 0_usize;
-                    let mut tile_survivors = 0_usize;
-                    for (offset, organism) in tile.chunk.iter().enumerate() {
-                        tile_emitted += usize::from(organism.emitted);
-                        match organism.vitality.fate()? {
-                            Fate::Survives => tile_survivors += 1,
-                            Fate::Dies(stage) => tile.dies.push((tile.base + offset, stage)),
-                        }
-                    }
-                    tile.emitted = tile_emitted;
-                    tile.survivors = tile_survivors;
-                    Ok(())
-                },
-            )?;
-            let mut total_survivors = 0_usize;
-            let mut die_list: Vec<(usize, BudgetStage)> = Vec::new();
-            let mut tile_specs: Vec<(usize, usize, usize)> = Vec::with_capacity(fate_tiles.len());
-            for tile in fate_tiles {
-                emitted += tile.emitted;
-                tile_specs.push((tile.base, tile.chunk.len(), tile.survivors));
-                total_survivors += tile.survivors;
-                die_list.extend(tile.dies);
-            }
+        if let Some(PrecomputedFates {
+            tile_specs,
+            total_survivors,
+            die_list,
+            ..
+        }) = precomputed_fates
+        {
             if total_survivors == 0 {
                 survivors.clear();
             } else {
@@ -4037,12 +4064,19 @@ impl World {
             }
             for (index, stage) in die_list {
                 let organism = &working[index];
-                let genome = death_genomes.next(organism.committed.id).0.ok_or_else(|| {
-                    CoreError::StateConflict {
+                let genome = ordered_slots
+                    .get(index)
+                    .copied()
+                    .and_then(|slot| {
+                        let s = slot as usize;
+                        (population.id_at_slot(s) == Some(organism.committed.id))
+                            .then(|| population.genome_and_arena_at_slot(s).0)
+                            .flatten()
+                    })
+                    .ok_or_else(|| CoreError::StateConflict {
                         operation: "read genome",
                         detail: format!("{} has no genome", organism.committed.id),
-                    }
-                })?;
+                    })?;
                 let recurrent_h0 = organism.decision(decisions).held.recurrent_state_array()[0];
                 let (death, corpse_dir) = if organism.lysed_residual > 0.0 {
                     let death = Death::lysed(
@@ -4082,6 +4116,7 @@ impl World {
                 deaths.push(death);
             }
         } else {
+            let mut death_genomes = population.ascending();
             survivors.clear();
             for (index, organism) in working.iter().enumerate() {
                 emitted += usize::from(organism.emitted);
@@ -4223,17 +4258,25 @@ impl World {
         }
         let attempted = requests.len();
         let (born, rejected, refused) = births.into_parts();
-        // Room for the births and every introduction the population's
-        // bound admits, so that appending introductions never grows it
-        // (FL-043).
+        // Room for the births and every introduction in `interventions` that
+        // the population bound admits, so appending introductions never grows
+        // `entrants` (FL-043) without reserving `maximum_population - survivors`
+        // (~240k entries / ~240 MB on 400k worlds) on normal ticks with zero
+        // introductions.
         let mut entrants = Vec::new();
-        reserve_for(
-            &mut entrants,
-            capacity_of(rules)?
-                .saturating_sub(survivors.len())
-                .max(born.len()),
-            "entrants",
-        )?;
+        let max_remaining = capacity_of(rules)?.saturating_sub(survivors.len());
+        let intro_requested = interventions
+            .iter()
+            .filter_map(|item| match *item {
+                Intervention::IntroduceOrganisms { count, .. } => usize::try_from(count).ok(),
+                _ => None,
+            })
+            .fold(0_usize, usize::saturating_add);
+        let entrants_needed = born
+            .len()
+            .saturating_add(intro_requested)
+            .min(max_remaining.max(born.len()));
+        reserve_for(&mut entrants, entrants_needed, "entrants")?;
         let mut born_events = Vec::with_capacity(born.len());
         for birth in born {
             let parent = birth.parent;
@@ -7877,7 +7920,9 @@ fn pre_settle_stage123(
                 };
                 let proposed = rules.motion.propose(organism.velocity, acceleration)?;
                 let moved = rules.motion.settle(proposed, &mut budget)?;
-                buf.flows.record(Flow::MotionCost, moved.cost.paid)?;
+                if moved.cost.paid != 0.0 {
+                    buf.flows.record(Flow::MotionCost, moved.cost.paid)?;
+                }
                 let velocity = moved.velocity;
                 let position = rules
                     .motion
@@ -12224,8 +12269,12 @@ fn settle_stages(
                 &waste_dir,
                 exchange_scratch,
             )?;
-            ledger.transfer(Transfer::Uptake, retained_uptake, uptake.gain)?;
-            ledger.record(Flow::Toxicity, uptake.toxicity.paid)?;
+            if retained_uptake != 0.0 || uptake.gain != 0.0 {
+                ledger.transfer(Transfer::Uptake, retained_uptake, uptake.gain)?;
+            }
+            if uptake.toxicity.paid != 0.0 {
+                ledger.record(Flow::Toxicity, uptake.toxicity.paid)?;
+            }
             byproduct_staged = candidate;
         } else {
             uptake.record(ledger)?;
@@ -12268,7 +12317,9 @@ fn settle_stages(
     }
 
     let moved = stages.movement(rules, organism, absorbed, &mut settled.budget)?;
-    ledger.record(Flow::MotionCost, moved.cost.paid)?;
+    if moved.cost.paid != 0.0 {
+        ledger.record(Flow::MotionCost, moved.cost.paid)?;
+    }
     if let Some(record) = record.as_deref_mut() {
         record.motion = Some(moved);
     }

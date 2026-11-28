@@ -805,8 +805,13 @@ impl UptakeSettlement {
     /// As [`Ledger::transfer`] and [`Ledger::record`].
     #[inline]
     pub fn record(&self, ledger: &mut impl Ledger) -> Result<(), CoreError> {
-        ledger.transfer(Transfer::Uptake, self.absorbed, self.gain)?;
-        ledger.record(Flow::Toxicity, self.toxicity.paid)
+        if self.absorbed != 0.0 || self.gain != 0.0 {
+            ledger.transfer(Transfer::Uptake, self.absorbed, self.gain)?;
+        }
+        if self.toxicity.paid != 0.0 {
+            ledger.record(Flow::Toxicity, self.toxicity.paid)?;
+        }
+        Ok(())
     }
 }
 

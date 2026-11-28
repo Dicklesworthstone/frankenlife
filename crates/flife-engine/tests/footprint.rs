@@ -892,3 +892,103 @@ fn overlapped_stage123_presettled_and_fallback_match_serial_bit_for_bit() {
         fallback.controller_report()
     );
 }
+
+#[test]
+fn fused_phase8_split_births_deaths_and_introductions_match_serial_bit_for_bit() {
+    use flife_engine::Intervention;
+
+    // 1,200 founders exceed the parallel Phase 8 threshold (`working.len() >= 1_024`)
+    // and combine high attempt rate, rapid basal burn, and an elevated tiny-energy
+    // threshold so births (`intent_indices`), tiny-reservoir clearings (`tiny_indices`),
+    // post-birth late deaths (`late_dies` sorting), and `IntroduceOrganisms`
+    // (`entrants_needed` sizing) all fire together and match 1-worker serial bit-for-bit.
+    let toml = PRESET
+        .replace("initial_count = 4096", "initial_count = 1200")
+        .replace("maximum_count = 16384", "maximum_count = 2000")
+        .replace("initial_energy = 2.0", "initial_energy = 1.2")
+        .replace(
+            "basal_energy_per_second = 0.8",
+            "basal_energy_per_second = 48.0",
+        )
+        .replace(
+            "tiny_energy_threshold = 1.0e-12",
+            "tiny_energy_threshold = 0.35",
+        )
+        .replace(
+            "minimum_parent_energy_before_attempt = 3.0",
+            "minimum_parent_energy_before_attempt = 0.6",
+        )
+        .replace("minimum_child_energy = 0.3", "minimum_child_energy = 0.1")
+        .replace(
+            "minimum_parent_energy_after_split = 0.3",
+            "minimum_parent_energy_after_split = 0.1",
+        )
+        .replace(
+            "maximum_attempt_rate_per_second = 1.0",
+            "maximum_attempt_rate_per_second = 64.0",
+        )
+        .replace("cooldown_seconds = 0.5", "cooldown_seconds = 0.0");
+    let cfg = ValidatedConfig::from_toml(&toml).expect("phase 8 stress config");
+
+    let mut serial = found(&cfg);
+    let mut parallel = found(&cfg);
+    parallel
+        .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+        .expect("4 workers");
+    let founded_scratch = parallel.allocated().scratch;
+    assert_eq!(founded_scratch, parallel.footprint().scratch);
+
+    let mut total_births = 0_usize;
+    let mut total_deaths = 0_usize;
+    for tick in 1..=4 {
+        let intro = Intervention::IntroduceOrganisms {
+            cell: [16, 16],
+            count: 24,
+            energy: 1.5,
+        };
+        let (s_step, p_step) = if tick == 2 {
+            (
+                serial.step_with(&[intro]).expect("serial intro tick"),
+                parallel.step_with(&[intro]).expect("parallel intro tick"),
+            )
+        } else {
+            (
+                serial.step().expect("serial tick"),
+                parallel.step().expect("parallel tick"),
+            )
+        };
+        let (Stepped::Published(s_rep), Stepped::Published(p_rep)) = (s_step, p_step) else {
+            panic!("expected published tick {tick}");
+        };
+        total_births += p_rep.births.len();
+        total_deaths += p_rep.deaths.len();
+        assert_eq!(
+            p_rep.births.len(),
+            s_rep.births.len(),
+            "tick {tick} births mismatch"
+        );
+        assert_eq!(
+            p_rep.deaths.len(),
+            s_rep.deaths.len(),
+            "tick {tick} deaths mismatch"
+        );
+        assert_eq!(
+            parallel.digest(),
+            serial.digest(),
+            "tick {tick} fused Phase 8 digest diverged from serial"
+        );
+        assert_eq!(
+            parallel.allocated().scratch,
+            founded_scratch,
+            "tick {tick} scratch footprint grew"
+        );
+    }
+    assert!(
+        total_births > 0,
+        "test must exercise births (got {total_births})"
+    );
+    assert!(
+        total_deaths > 0,
+        "test must exercise deaths/tiny clearing (got {total_deaths})"
+    );
+}

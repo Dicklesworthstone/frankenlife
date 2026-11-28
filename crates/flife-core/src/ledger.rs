@@ -660,14 +660,32 @@ impl LedgerLog {
     /// accepted only what they accept, so neither refuses. The log is
     /// emptied either way.
     pub fn replay(&mut self, ledger: &mut TickLedger) -> Result<(), CoreError> {
-        for entry in self.entries.drain(..) {
+        // Every entry in `self.entries` already passed `energy()` /
+        // `transfer_terms()` on insertion into this opaque log (folding `-0.0`
+        // to `+0.0`), so replaying directly into `ledger`'s compensated sums
+        // skips millions of redundant validation checks and `Drain` guards
+        // while remaining 0-ULP bit-identical to `TickLedger::record` /
+        // `TickLedger::transfer`.
+        for &entry in &self.entries {
             match entry {
-                Logged::Flow(flow, amount) => ledger.record(flow, amount)?,
+                Logged::Flow(flow, amount) => {
+                    if amount != 0.0 {
+                        ledger.flows[flow.index()].add(amount);
+                    }
+                }
                 Logged::Transfer(transfer, debited, credited) => {
-                    ledger.transfer(transfer, debited, credited)?;
+                    if debited != 0.0 || credited != 0.0 {
+                        let loss = debited - credited;
+                        ledger.debited[transfer.index()].add(debited);
+                        ledger.credited[transfer.index()].add(credited);
+                        if loss != 0.0 {
+                            ledger.flows[transfer.loss().index()].add(loss);
+                        }
+                    }
                 }
             }
         }
+        self.entries.clear();
         Ok(())
     }
 

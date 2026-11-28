@@ -560,6 +560,16 @@ pub(crate) fn run_with_cancel(
             reason: "run cancelled after founding".to_owned(),
         });
     }
+    // Source identity is world-specific. Refuse every source edit before
+    // creating a run directory or admitting any command to its journal.
+    for command in &commands {
+        if matches!(
+            command.intervention,
+            flife_engine::Intervention::EditSource { .. }
+        ) {
+            world.check_intervention(&command.intervention)?;
+        }
+    }
     let extra_lineages = scheduled
         .iter()
         .map(|command| match command {

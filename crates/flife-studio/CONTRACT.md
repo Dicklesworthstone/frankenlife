@@ -129,12 +129,14 @@ directory, with its pending commands and its checkpoint chain.
     for a poll's events):
     - a primary press that moves more than `CLICK_SLOP_POINTS = 4` is a drag: `Pan` by the whole motion since the
       press, then by each move, so the pans sum to the pointer's motion;
-    - with the removal brush armed as the press leaves the slop, the drag draws that brush's disk instead and pans
+    - with the energy, material or removal brush armed as the press leaves the slop, the drag draws that brush's disk instead and pans
       nothing (FL-022, plan §2.2's "draw an intervention region"): `drawing()` is its centre, the press, while it is
-      held and the brush still armed, and the release is `Drawn { center, edge }`, the press and the release. A
+      held and the same brush still armed. Removal releases `Drawn { center, edge, disposition }`; energy and
+      material release `DrawnRegion { center, edge, brush, settings }`, with the total amount captured at release.
+      Each gesture submits one command, regardless of how many pointer events it received. A
       release with the brush disarmed or switched makes no move; a drag that left the slop panning keeps panning;
     - with the measuring tool armed as the press leaves the slop, the drag draws its disk the same way, and the
-      release is `Measure { center, edge: Some(edge) }`. A drag draws for whichever of the two was armed as it
+      release is `Measure { center, edge: Some(edge) }`. A drag draws for whichever tool was armed as it
       left the slop, and only a release with that one still armed takes the disk: the removal brush armed during
       a measuring drag removes nothing, and the tool armed during a removal's drag measures nothing;
     - a primary press released within the slop is a click: `Select { at }` at the press, or with a brush armed at
@@ -252,6 +254,13 @@ directory, with its pending commands and its checkpoint chain.
   logical, center, pointer, disposition)`); `preview_region` outlines it as a click's disc, and the line is `a
   release removes the organisms within 4.57 world units of the press: …`, or `a release does nothing: the press
   was off the world`.
+  `drawn_brush(brush, viewport, logical, center, edge, supplies)` shares that disk geometry for energy and material:
+  `Stroke::EnergyRegion` and `Stroke::MaterialRegion` become `InjectEnergyRegion` and `InjectMaterialRegion`.
+  Their amount is the total energy shared across cell centres in the periodic disk, with the containing cell
+  as fallback if none are covered. The material direction is captured from `Supplies::material`; no material
+  means no stroke. `drawing_brush` previews exactly that release, `preview_region` outlines its disk in the
+  adding colour, and the line names the total energy and radius. `DrawnNoMaterial` explains that the release
+  needs a selected organism. Clicks retain their single-cell payloads; introduction drags still pan.
   `stroke(brush, viewport, logical, cells, at, supplies)` maps the logical point `at` through the viewport to the
   world point under it, `None` in the letterbox margin or while the content area is empty. `Supplies::settings`
   is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and the introduction's
@@ -320,10 +329,10 @@ directory, with its pending commands and its checkpoint chain.
      whatever is then selected, with the shown epoch's tick as `seen` (FL-021), and nothing when nothing is
      selected. A brush click makes its stroke through the view as it stood at that click, over the shown epoch's
      field grid, and is offered as `Intent::Intervene` with the shown epoch's tick as `seen` (FL-022), counted in
-     `FrameTally::strokes` and with the intents or refusals; a drawn disk (`CameraMove::Drawn`) likewise, as
-     `drawn` makes it through the view as it stood at the release. A brush click or drawn disk that makes no
+     `FrameTally::strokes` and with the intents or refusals; a drawn disk (`CameraMove::Drawn` or `DrawnRegion`) likewise, as
+     `drawn` or `drawn_brush` makes it through the view as it stood at the release. A brush click or drawn disk that makes no
      stroke (the margin, or the material brush with no material) is counted in `FrameTally::unstroked`. While a
-     disk is drawn, the frame's preview is `drawing`'s, centred on the press. The material is the one the last
+     disk is drawn, the frame's preview is `drawing_brush`'s, centred on the press. The material is the one the last
      `Inspected` snapshot gives, while that organism is still selected. A `CameraMove::Track` starts tracking or
      stops it; a pan or a reset stops it. A `CameraMove::Measure` makes its disk through the view as it stood at
      the click or the release (`measure::clicked`, or `measure::drawn` for a drag), places it (`Studio::measured`)
@@ -581,9 +590,9 @@ presentation state, not scientific state.
     order until taken.
   - FL-022: E, X, M and I arm, switch and disarm the brushes (their codes pinned to `kVK_ANSI_E`, `kVK_ANSI_X`,
     `kVK_ANSI_M` and `kVK_ANSI_I`), not on repeat or with ⌘, with no move, intent or style change; an armed click
-    brushes at the press with the brush armed at the release, a drag with the energy brush armed still pans, and
-    once disarmed a click selects. With the removal brush armed a drag draws its disk: no pan, `drawing()` the
-    press once beyond the slop (none within it), and one `Drawn` of the press and the release; disarming or
+    brushes at the press with the brush armed at the release, a drag with the introduction brush armed still pans, and
+    once disarmed a click selects. With energy, material or removal armed a drag draws its disk: no pan, `drawing()` the
+    press once beyond the slop (none within it), and one `Drawn` or `DrawnRegion` of the press and the release; disarming or
     switching the brush while held, or capture loss, applies nothing; a pan the brush is armed during keeps
     panning; a click with it armed is still a `Brush` move.
   - FL-022's amount, count and disposition: `-` and `=` (pinned to `kVK_ANSI_Minus` and `kVK_ANSI_Equal`) halve

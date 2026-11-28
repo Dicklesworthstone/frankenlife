@@ -28,6 +28,22 @@
 //! that breaks `||m||₂ ≤ e` beyond the field's rounding tolerance. Its
 //! `command-injection` flow is `Δe`.
 //!
+//! `InjectEnergyRegion` and `InjectMaterialRegion` spread one declared total
+//! `amount` uniformly over the field cells whose centres lie in a toroidal
+//! disk, including its boundary. The cells are visited in row-major order,
+//! once each; a disk containing no cell centre targets the cell containing
+//! its centre instead. Each cell rounds its energy down, and the brush
+//! records the energy actually added. Increasing the radius or refining the
+//! grid never multiplies the declared energy. Material targets Carrier 0;
+//! a dual-carrier world's trail energy and moments are left unchanged.
+//!
+//! `EditSource` replaces an existing source's power and admissible chemical
+//! direction at the boundary, preserving its path and Gaussian support. Zero
+//! power disables supply; the edit itself moves no energy. Subsequent source
+//! deposits account for the edited power through the ordinary source ledger.
+//! `World::check_intervention` also validates the source identity against the
+//! world, because a field grid alone does not describe its source population.
+//!
 //! `RemoveOrganisms` takes out every organism whose committed position lies
 //! in a disk on the torus: within `radius` of `center` by the minimum-image
 //! distance, the circle included (plan §7.6's explicit removal, §12.3's
@@ -65,7 +81,7 @@
 
 use flife_core::clock::{TickSpan, stable_phase};
 use flife_core::ids::{Generation, LineageId};
-use flife_core::ledger::{Flow, TickLedger};
+use flife_core::ledger::{CompensatedSum, Flow, TickLedger, add_down, sub_down};
 use flife_core::rng::SemanticRng;
 use flife_core::{CoreError, Tick};
 use flife_field::sources::squared_norm;
@@ -113,6 +129,45 @@ pub enum Intervention {
         /// The composition per unit energy: finite, `||direction||₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
     },
+    /// Declared external energy distributed uniformly over the cell centres
+    /// in a toroidal disk. A sub-cell disk containing no cell centre targets
+    /// its centre's cell. Recorded as `command-injection`.
+    InjectEnergyRegion {
+        /// The disk's centre in `[0, L_x) × [0, L_y)` world units.
+        center: [f64; 2],
+        /// Positive radius, at most half the shorter world side.
+        radius: f64,
+        /// Total energy for the whole brush, finite, positive and at most
+        /// `f32::MAX`; never an amount per cell.
+        amount: f64,
+    },
+    /// Signed material distributed over a disk as [`Self::InjectEnergyRegion`]
+    /// distributes energy. Composition follows each cell's actual gain;
+    /// Carrier-1 trail state is unchanged in a dual-carrier world.
+    InjectMaterialRegion {
+        /// The disk's centre in `[0, L_x) × [0, L_y)` world units.
+        center: [f64; 2],
+        /// Positive radius, at most half the shorter world side.
+        radius: f64,
+        /// Total energy for the whole brush, finite, positive and at most
+        /// `f32::MAX`.
+        amount: f64,
+        /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
+        direction: [f64; MATERIAL_CHANNELS],
+    },
+    /// Replace an existing source's power and chemical direction at this
+    /// boundary. The source's path and Gaussian support are preserved; an
+    /// explicit power overrides an oasis schedule. No energy is transferred
+    /// by the edit itself: subsequent deposits use the source-power ledger.
+    EditSource {
+        /// Stable zero-based identity in `0..sources.count`.
+        source: u32,
+        /// Total ecological-energy per second: finite and nonnegative.
+        /// Zero disables the source's supply.
+        power: f64,
+        /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
+        direction: [f64; MATERIAL_CHANNELS],
+    },
     /// Every organism within `radius` world units of `center` on the torus
     /// dies at the boundary, removed with `disposition`.
     RemoveOrganisms {
@@ -149,7 +204,9 @@ impl Intervention {
     /// a norm above one; for a centre outside the world or a radius that is
     /// not finite, not strictly positive, or above half the shorter world
     /// side; for an introduction of no organisms or more than
-    /// [`MAXIMUM_INTRODUCTION`], or an endowment refused as an amount is.
+    /// [`MAXIMUM_INTRODUCTION`], or an endowment refused as an amount is;
+    /// for a source edit with a nonfinite or negative power. Source identity
+    /// is checked separately by [`crate::World::check_intervention`].
     pub fn check(&self, grid: &FieldGrid) -> Result<(), CoreError> {
         match *self {
             Self::InjectEnergy { cell, amount } => check_injection(grid, cell, amount),
@@ -159,19 +216,38 @@ impl Intervention {
                 ref direction,
             } => {
                 check_injection(grid, cell, amount)?;
-                // A nonfinite component makes the sum of squares NaN or
-                // infinite, outside the interval, so this one test refuses it.
-                let norm_squared = squared_norm(direction);
-                if !(0.0..=1.0).contains(&norm_squared) {
+                check_direction(direction)
+            }
+            Self::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            } => {
+                check_region(grid, center, radius)?;
+                check_energy(amount, "injection amount")
+            }
+            Self::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => {
+                check_region(grid, center, radius)?;
+                check_energy(amount, "injection amount")?;
+                check_direction(direction)
+            }
+            Self::EditSource {
+                power,
+                ref direction,
+                ..
+            } => {
+                if !(power.is_finite() && power >= 0.0) {
                     return Err(CoreError::NumericalInvalid {
-                        quantity: "material direction",
-                        detail: format!(
-                            "||a||² = {norm_squared:?}: the components must be finite and \
-                             the norm at most 1"
-                        ),
+                        quantity: "source power",
+                        detail: format!("{power:e} is not a finite nonnegative power"),
                     });
                 }
-                Ok(())
+                check_direction(direction)
             }
             Self::RemoveOrganisms { center, radius, .. } => {
                 let (width, height) = (grid.world_width(), grid.world_height());
@@ -219,13 +295,16 @@ impl Intervention {
         }
     }
 
-    /// The energy the intervention declares it adds: none for a removal,
+    /// The energy the intervention declares it adds: none for a source edit or removal,
     /// every endowment for an introduction.
     #[must_use]
     pub fn declared_energy(&self) -> f64 {
         match *self {
-            Self::InjectEnergy { amount, .. } | Self::InjectMaterial { amount, .. } => amount,
-            Self::RemoveOrganisms { .. } => 0.0,
+            Self::InjectEnergy { amount, .. }
+            | Self::InjectMaterial { amount, .. }
+            | Self::InjectEnergyRegion { amount, .. }
+            | Self::InjectMaterialRegion { amount, .. } => amount,
+            Self::EditSource { .. } | Self::RemoveOrganisms { .. } => 0.0,
             Self::IntroduceOrganisms { count, energy, .. } => f64::from(count) * energy,
         }
     }
@@ -240,6 +319,9 @@ impl Intervention {
         match *self {
             Self::InjectEnergy { .. }
             | Self::InjectMaterial { .. }
+            | Self::InjectEnergyRegion { .. }
+            | Self::InjectMaterialRegion { .. }
+            | Self::EditSource { .. }
             | Self::IntroduceOrganisms { .. } => Ok(false),
             Self::RemoveOrganisms { center, radius, .. } => {
                 let [dx, dy] = grid.displacement(center, position)?;
@@ -298,7 +380,8 @@ pub struct AppliedIntervention {
     /// The energy it moved: for an injection, the energy that entered the
     /// field, never more than declared; for a removal, the energy the
     /// organisms it removed held; for an introduction, the endowments of
-    /// the organisms it introduced, `count × energy` rounded once, or zero.
+    /// the organisms it introduced, `count × energy` rounded once, or zero;
+    /// zero for a source edit, whose later deposits use `source-power`.
     pub applied: f64,
     /// The organisms it removed: none for an injection or an introduction.
     pub removed: u64,
@@ -392,7 +475,9 @@ pub(crate) fn apply(
     for (position, intervention) in interventions.iter().enumerate() {
         if matches!(
             intervention,
-            Intervention::RemoveOrganisms { .. } | Intervention::IntroduceOrganisms { .. }
+            Intervention::EditSource { .. }
+                | Intervention::RemoveOrganisms { .. }
+                | Intervention::IntroduceOrganisms { .. }
         ) {
             continue;
         }
@@ -403,37 +488,21 @@ pub(crate) fn apply(
                 cell,
                 amount,
                 ref direction,
-            } => {
-                let (index, energy) = inject_energy(field, cell, amount)?;
-                let active = field.carrier0_moments_count();
-                for (channel, &component) in (0_u32..).zip(direction.iter().take(active)) {
-                    if component == 0.0 {
-                        continue;
-                    }
-                    let plane =
-                        field
-                            .moment_mut(channel)
-                            .ok_or_else(|| CoreError::LayoutMismatch {
-                                buffer: "field",
-                                detail: format!("moment channel {channel} is missing"),
-                            })?;
-                    let before = plane[index];
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "the moment is stored as the nearest f32, as a source deposits it"
-                    )]
-                    let after = (f64::from(before) + energy * component) as f32;
-                    if !after.is_finite() {
-                        return Err(CoreError::NumericalInvalid {
-                            quantity: "injected cell moment",
-                            detail: format!("channel {channel} at {cell:?} would hold {after:e}"),
-                        });
-                    }
-                    plane[index] = after;
-                }
-                energy
-            }
-            Intervention::RemoveOrganisms { .. } | Intervention::IntroduceOrganisms { .. } => {
+            } => inject_packet(field, cell, amount, Some(direction))?.1,
+            Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            } => inject_region(field, center, radius, amount, None)?,
+            Intervention::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => inject_region(field, center, radius, amount, Some(direction))?,
+            Intervention::EditSource { .. }
+            | Intervention::RemoveOrganisms { .. }
+            | Intervention::IntroduceOrganisms { .. } => {
                 continue;
             }
         };
@@ -634,6 +703,43 @@ fn stage_introduction(
     Ok(Some(staged))
 }
 
+/// An admissible material packet, shared by the cell and region brushes.
+fn check_direction(direction: &[f64; MATERIAL_CHANNELS]) -> Result<(), CoreError> {
+    // A nonfinite component makes the sum of squares NaN or infinite,
+    // outside the interval, so this test refuses it as well.
+    let norm_squared = squared_norm(direction);
+    if !(0.0..=1.0).contains(&norm_squared) {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "material direction",
+            detail: format!(
+                "||a||² = {norm_squared:?}: the components must be finite and the norm at most 1"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The same toroidal disk as removal, measurement and local packages.
+fn check_region(grid: &FieldGrid, center: [f64; 2], radius: f64) -> Result<(), CoreError> {
+    Intervention::RemoveOrganisms {
+        center,
+        radius,
+        disposition: Disposition::Remove,
+    }
+    .check(grid)
+    .map_err(|error| match error {
+        CoreError::NumericalInvalid { quantity, detail } => CoreError::NumericalInvalid {
+            quantity: match quantity {
+                "removal centre" => "injection centre",
+                "removal radius" => "injection radius",
+                other => other,
+            },
+            detail,
+        },
+        other => other,
+    })
+}
+
 /// An injection's cell and amount, as [`Intervention::check`] requires them.
 fn check_injection(grid: &FieldGrid, cell: [u32; 2], amount: f64) -> Result<(), CoreError> {
     check_cell(grid, cell, "injection cell")?;
@@ -684,7 +790,10 @@ fn inject_energy(
             })?;
     let plane = field.energy_mut();
     let before = plane[index];
-    let target = f64::from(before) + amount;
+    // The F64 addition itself can round up exactly to the next F32 cell
+    // value. Round it down first so even a sub-ULP request never adds more
+    // than was declared.
+    let target = add_down(f64::from(before), amount);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "rounded to the nearest f32 and then down, never above the target"
@@ -703,6 +812,117 @@ fn inject_energy(
     Ok((index, f64::from(after) - f64::from(before)))
 }
 
+/// Add an admissible packet to one cell, carrying chemistry only for the
+/// energy the cell actually gained. The dual-carrier route deliberately
+/// uses only Carrier 0's active components, as the existing material brush.
+fn inject_packet(
+    field: &mut FieldState,
+    cell: [u32; 2],
+    amount: f64,
+    direction: Option<&[f64; MATERIAL_CHANNELS]>,
+) -> Result<(usize, f64), CoreError> {
+    let (index, energy) = inject_energy(field, cell, amount)?;
+    if let Some(direction) = direction {
+        let active = field.carrier0_moments_count();
+        for (channel, &component) in (0_u32..).zip(direction.iter().take(active)) {
+            if component == 0.0 {
+                continue;
+            }
+            let plane = field
+                .moment_mut(channel)
+                .ok_or_else(|| CoreError::LayoutMismatch {
+                    buffer: "field",
+                    detail: format!("moment channel {channel} is missing"),
+                })?;
+            let before = plane[index];
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the moment is stored as the nearest f32, as a source deposits it"
+            )]
+            let after = (f64::from(before) + energy * component) as f32;
+            if !after.is_finite() {
+                return Err(CoreError::NumericalInvalid {
+                    quantity: "injected cell moment",
+                    detail: format!("channel {channel} at {cell:?} would hold {after:e}"),
+                });
+            }
+            plane[index] = after;
+        }
+    }
+    Ok((index, energy))
+}
+
+/// Uniform disk injection with no per-cell scratch allocation. A first
+/// pass counts cell centres; a second deposits in canonical cell order.
+/// The total budget is debited conservatively using the exact endpoints
+/// of every cell's change, independently of the reported rounded delta.
+fn inject_region(
+    field: &mut FieldState,
+    center: [f64; 2],
+    radius: f64,
+    amount: f64,
+    direction: Option<&[f64; MATERIAL_CHANNELS]>,
+) -> Result<f64, CoreError> {
+    let grid = *field.grid();
+    let mut count = 0_u64;
+    for y in 0..grid.cells_y() {
+        for x in 0..grid.cells_x() {
+            count += u64::from(crate::measure::cell_in_disk(&grid, center, radius, x, y)?);
+        }
+    }
+    if count == 0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "validated wrapped coordinates divided by cell size, clamped to the grid"
+        )]
+        let cell = [
+            (center[0] / grid.cell_width()).floor() as u32,
+            (center[1] / grid.cell_height()).floor() as u32,
+        ];
+        let cell = [
+            cell[0].min(grid.cells_x() - 1),
+            cell[1].min(grid.cells_y() - 1),
+        ];
+        return Ok(inject_packet(field, cell, amount, direction)?.1);
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the remaining-energy budget bounds the total even if this cell count rounds"
+    )]
+    let share = amount / count as f64;
+    let mut remaining = amount;
+    let mut applied = CompensatedSum::ZERO;
+    for y in 0..grid.cells_y() {
+        for x in 0..grid.cells_x() {
+            if !crate::measure::cell_in_disk(&grid, center, radius, x, y)? {
+                continue;
+            }
+            let allocation = share.min(remaining);
+            if allocation == 0.0 {
+                continue;
+            }
+            let index = grid
+                .cell_index(x, y)
+                .ok_or_else(|| CoreError::LayoutMismatch {
+                    buffer: "field",
+                    detail: format!("region cell ({x}, {y}) is outside the grid"),
+                })?;
+            let before = f64::from(field.energy()[index]);
+            let (_, added) = inject_packet(field, [x, y], allocation, direction)?;
+            let after = f64::from(field.energy()[index]);
+            // Ceiling(after - before) covers any rounding of the reported
+            // F64 delta. Rounding the remaining budget down then guarantees
+            // that the actual sum of cell gains never exceeds `amount`.
+            let charged = -sub_down(before, after);
+            remaining = sub_down(remaining, charged).max(0.0);
+            applied.add(added);
+        }
+    }
+    Ok(applied.value())
+}
+
 #[cfg(test)]
 mod tests {
     //! The material brush's arithmetic on a bare field, where nothing else
@@ -712,7 +932,7 @@ mod tests {
     use flife_core::{Flow, Holdings, ResidualBudget, Tick, TickClosure, TickLedger};
     use flife_field::{BufferLimits, ConeTolerance, FieldGrid, FieldState};
 
-    use super::{AppliedIntervention, Intervention, MATERIAL_CHANNELS, apply};
+    use super::{AppliedIntervention, Intervention, MATERIAL_CHANNELS, apply, inject_region};
 
     /// A cell of the 4 × 3 grid other than the first.
     const CELL: [u32; 2] = [2, 1];
@@ -854,5 +1074,154 @@ mod tests {
         field
             .check_invariants(ConeTolerance::EXACT)
             .expect("on the cone");
+    }
+
+    #[test]
+    fn a_region_spreads_one_amount_over_its_cells_including_the_torus_seam() {
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        for (center, radius, cells) in [
+            ([2.0, 2.0], 1.0, [5, 6, 9, 10]),
+            ([0.0, 0.0], 0.8, [0, 3, 12, 15]),
+        ] {
+            let mut field = FieldState::zeroed(grid, &BufferLimits::host()).expect("field");
+            let brush = Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount: 8.0,
+            };
+            let (records, closure) = applied(&mut field, &[brush]);
+            for (index, &value) in field.energy().iter().enumerate() {
+                assert_eq!(value, if cells.contains(&index) { 2.0 } else { 0.0 });
+            }
+            assert_eq!(records[0].intervention, brush);
+            assert_eq!(records[0].applied, 8.0);
+            assert_eq!(closure.flow(Flow::CommandInjection), 8.0);
+            field.check_invariants(ConeTolerance::EXACT).expect("cone");
+        }
+    }
+
+    #[test]
+    fn a_brush_amount_does_not_grow_when_the_grid_is_refined() {
+        for (side, expected_cells) in [(4, 4), (8, 12)] {
+            let grid = FieldGrid::new(side, side, 4.0, 4.0).expect("grid");
+            let mut field = FieldState::zeroed(grid, &BufferLimits::host()).expect("field");
+            let (records, closure) = applied(
+                &mut field,
+                &[Intervention::InjectEnergyRegion {
+                    center: [2.0, 2.0],
+                    radius: 1.0,
+                    amount: 12.0,
+                }],
+            );
+            assert_eq!(
+                field.energy().iter().filter(|&&value| value > 0.0).count(),
+                expected_cells
+            );
+            assert_eq!(total(&field), 12.0);
+            assert_eq!(records[0].applied, 12.0);
+            assert_eq!(closure.flow(Flow::CommandInjection), 12.0);
+        }
+    }
+
+    #[test]
+    fn a_subcell_region_targets_the_containing_cell() {
+        let mut field = field();
+        let (records, closure) = applied(
+            &mut field,
+            &[Intervention::InjectEnergyRegion {
+                center: [1.25, 2.2],
+                radius: 0.01,
+                amount: 3.0,
+            }],
+        );
+        assert_eq!(field.energy()[9], 3.0);
+        assert_eq!(
+            field.energy().iter().filter(|&&value| value != 0.0).count(),
+            1
+        );
+        assert_eq!(records[0].applied, 3.0);
+        assert_eq!(closure.flow(Flow::CommandInjection), 3.0);
+    }
+
+    #[test]
+    fn region_material_uses_actual_cell_gains_and_keeps_trails_unchanged() {
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        for y in 0..4 {
+            for x in 0..4 {
+                field.set_trail_cell(x, y, 2.0, &[0.5; 8]).expect("trail");
+            }
+        }
+        for index in [5, 6, 9, 10] {
+            field.energy_mut()[index] = 1.0;
+        }
+        let mut direction = [0.0; MATERIAL_CHANNELS];
+        direction[0] = -0.6;
+        direction[25] = 0.8; // Outside Carrier 0; never write into the trail.
+        let (records, closure) = applied(
+            &mut field,
+            &[Intervention::InjectMaterialRegion {
+                center: [2.0, 2.0],
+                radius: 1.0,
+                amount: 0.4,
+                direction,
+            }],
+        );
+        let added = f64::from(1.1_f32.next_down()) - 1.0;
+        for index in [5, 6, 9, 10] {
+            assert_eq!(field.energy()[index], 1.1_f32.next_down());
+            assert_eq!(
+                field.moment(0).expect("moment")[index],
+                (-0.6 * added) as f32
+            );
+        }
+        for y in 0..4 {
+            for x in 0..4 {
+                assert_eq!(field.trail_cell(x, y), Some((2.0, [0.5; 8])));
+            }
+        }
+        assert_eq!(records[0].applied, 4.0 * added);
+        assert_eq!(closure.flow(Flow::CommandInjection), 4.0 * added);
+        assert!(records[0].applied < 0.4);
+        field
+            .check_invariants(ConeTolerance::EXACT)
+            .expect("both cones");
+    }
+
+    #[test]
+    fn injection_cannot_round_a_request_up_to_the_next_cell_quantum() {
+        let mut field = field();
+        let at = index(&field);
+        field.energy_mut()[at] = 1.0;
+        let requested = f64::from(f32::EPSILON).next_down();
+        // Nearest F64 addition rounds this to the next F32 value. The
+        // declared packet is smaller than that quantum, so nothing is paid.
+        assert_eq!((1.0 + requested) as f32, 1.0_f32.next_up());
+        let (records, closure) = applied(&mut field, &[material(requested, &[(0, 1.0)])]);
+        assert_eq!(field.energy()[at], 1.0);
+        assert_eq!(records[0].applied, 0.0);
+        assert_eq!(closure.flow(Flow::CommandInjection), 0.0);
+    }
+
+    #[test]
+    fn nonexact_region_shares_never_exceed_the_declared_total() {
+        let grid = FieldGrid::new(13, 11, 13.0, 11.0).expect("grid");
+        for amount in [f64::from_bits(1), 1e-30, 1e-7, 0.1, 1.0, 17.3, 1e10] {
+            for initial in [0.0_f32, 1.0, 10_000.0] {
+                let mut field = FieldState::zeroed(grid, &BufferLimits::host()).expect("field");
+                field.energy_mut().fill(initial);
+                let added =
+                    inject_region(&mut field, [0.0, 1.0], 5.0, amount, None).expect("region");
+                let observed: f64 = field
+                    .energy()
+                    .iter()
+                    .map(|&value| f64::from(value) - f64::from(initial))
+                    .sum();
+                assert_eq!(added, observed, "amount={amount:?}, initial={initial:?}");
+                assert!(added <= amount, "{added:e} exceeds {amount:e}");
+                assert!(field.energy().iter().all(|&value| value >= initial));
+            }
+        }
     }
 }

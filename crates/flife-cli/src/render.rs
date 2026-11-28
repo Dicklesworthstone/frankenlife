@@ -8,7 +8,9 @@
 //! directory instead (plan §13.8's checkpoint replay export): a run, a
 //! branch or a transplant continues from the state `flife resume` would
 //! continue it from, its commands applying at their ticks, and nothing is
-//! written to the directory.
+//! written to the directory. [`render_run_at`] starts at an exact historical
+//! tick instead, reconstructing it from a qualified checkpoint and retaining
+//! later recorded outcomes while the requested interval is rendered.
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -20,7 +22,7 @@ use flife_core::{ConfigIssue, CoreError, V2Feature, ValidatedConfig};
 use flife_engine::{Intervention, Stepped, World};
 use flife_manim::{ColorMapping, FieldMapping, Style, WorldView, hex_rgb};
 use flife_render::{AffinityProjection, Publisher};
-use flife_runtime::{CommandBook, Durability, Journal as _, replay_journal};
+use flife_runtime::{CommandBook, Durability, Journal as _, JournalReplay, replay_journal};
 use flife_store::CommandJournal;
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
@@ -28,7 +30,7 @@ use serde::Serialize;
 use crate::camera::{CameraPath, CameraView};
 use crate::found_on;
 use crate::memory::MemoryAdmission;
-use crate::persist::{CATALOG_FILE, Recovered, on_plain_thread, recover};
+use crate::persist::{CATALOG_FILE, HistoricalRun, Recovered, on_plain_thread, recover, recover_at};
 use crate::run::{CheckpointAt, ControllerSummary, JournalMarks, SkippedCheckpoint, install};
 
 /// The schema of `flife render`'s NDJSON records.
@@ -37,7 +39,7 @@ pub const RENDER_SCHEMA: &str = "frankenlife.render.v1";
 /// What to render.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderOptions {
-    /// Ticks to run after the founding frame.
+    /// Ticks to run after the first frame, whether founded, resumed or historical.
     pub ticks: u64,
     /// Draw a frame every this many ticks (at least one).
     pub every: u64,
@@ -95,25 +97,35 @@ impl RenderProjection {
     }
 }
 
-/// Where [`render_run`] starts: the state `flife resume` continues the run
-/// directory from, as its `resume` record reports it.
+/// Where a run-directory render starts: the state `flife resume` continues
+/// from for [`render_run`], or the exact requested tick for [`render_run_at`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenderedRun {
     /// The run directory.
     pub run_dir: String,
     /// The checkpoint restored, or none for a founded run's founding world.
     pub checkpoint: Option<CheckpointAt>,
-    /// Newer checkpoints passed over, newest first.
+    /// For a historical volatile run, the checkpoint whose command book
+    /// supplied the complete recorded history; it may be later than the
+    /// state checkpoint. Absent for journal-backed and latest recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_checkpoint: Option<CheckpointAt>,
+    /// The explicitly requested start tick; absent for latest recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_at: Option<u64>,
+    /// Checkpoints passed over while finding a usable state, newest first;
+    /// historical recovery also skips valid states after the requested tick.
     pub skipped: Vec<SkippedCheckpoint>,
-    /// The command journal's watermarks, for a write-ahead run, whose
-    /// outcomes past the checkpoint are replayed before the first frame.
+    /// The command journal's watermarks, for a write-ahead run. Latest
+    /// recovery replays its durable tail before the first frame; a historical
+    /// render reaches only its requested start and retains later outcomes.
     pub journal: Option<JournalMarks>,
     /// The committed tick the first frame shows.
     pub tick: u64,
     /// The committed world's digest there.
     pub digest: String,
-    /// Commands the run accepted that have not applied: each applies at its
-    /// tick if the render reaches it.
+    /// Commands still unfinished at the first frame. Later recorded
+    /// applications and cancellations retain their original boundaries.
     pub pending: usize,
 }
 
@@ -130,7 +142,7 @@ pub enum RenderRecord {
         /// Frames encoded at once: [`ENCODERS`], or fewer when the budget
         /// is short.
         encoders: usize,
-        /// The run directory rendered ([`render_run`]); `None` for a
+        /// The run directory rendered ([`render_run`] or [`render_run_at`]); `None` for a
         /// founded configuration.
         run: Option<Box<RenderedRun>>,
     },
@@ -349,13 +361,74 @@ pub fn render_run(
     let run = RenderedRun {
         run_dir: run_dir.display().to_string(),
         checkpoint: from,
+        history_checkpoint: None,
+        requested_at: None,
         skipped,
         journal,
         tick: world.tick().get(),
         digest: world.digest().to_hex(),
         pending: book.unfinished(),
     };
-    draw(&config, world, Some((book, run)), options, clock, emit)
+    draw(&config, world, Some((book, run, None)), options, clock, emit)
+}
+
+/// Render an exact committed tick of a run and the interval after it
+/// (plan §13.8's checkpoint replay export). Restores a qualified checkpoint
+/// at or before `at_tick`, replays only as far as that tick, and uses
+/// the same recorded application and cancellation history throughout the
+/// requested interval. The first frame is exactly `at_tick`; the final
+/// world is `options.ticks` ticks later. Camera keyframes use absolute ticks.
+///
+/// Like [`render_run`], this leaves the run's scientific state, checkpoints
+/// and logical catalog contents unchanged and releases its store before
+/// drawing. It refuses a branch or transplant interval before the earliest
+/// state that can be reconstructed from that run.
+///
+/// # Errors
+/// [`video_encoder`]'s before recovery if a video is requested, [`recover_at`]'s
+/// when the historical state cannot be reconstructed, and [`render`]'s
+/// admission, drawing and output errors.
+pub fn render_run_at(
+    run_dir: &Path,
+    at_tick: u64,
+    options: &RenderOptions,
+    emit: impl FnMut(&RenderRecord),
+) -> Result<(), CoreError> {
+    let clock = Instant::now();
+    if options.video.is_some() {
+        video_encoder()?;
+    }
+    let preview_config = crate::persist::read_config(run_dir)?;
+    validate_v2_visual_style(
+        &preview_config,
+        options.style.mapping,
+        options.style.field_mapping,
+    )?;
+    background(&preview_config)?;
+    let HistoricalRun {
+        config,
+        world,
+        book,
+        replay,
+        from,
+        history_from,
+        skipped,
+        journal,
+    } = recover_at(run_dir, at_tick)?;
+    validate_v2_visual_style(&config, options.style.mapping, options.style.field_mapping)?;
+    background(&config)?;
+    let run = RenderedRun {
+        run_dir: run_dir.display().to_string(),
+        checkpoint: from,
+        history_checkpoint: history_from,
+        requested_at: Some(at_tick),
+        skipped,
+        journal,
+        tick: world.tick().get(),
+        digest: world.digest().to_hex(),
+        pending: book.unfinished(),
+    };
+    draw(&config, world, Some((book, run, Some(replay))), options, clock, emit)
 }
 
 /// `config`'s `[presentation] background`.
@@ -372,15 +445,15 @@ fn background(config: &ValidatedConfig) -> Result<[u8; 3], CoreError> {
 fn draw(
     config: &ValidatedConfig,
     mut world: World,
-    run: Option<(CommandBook, RenderedRun)>,
+    run: Option<(CommandBook, RenderedRun, Option<JournalReplay>)>,
     options: &RenderOptions,
     clock: Instant,
     mut emit: impl FnMut(&RenderRecord),
 ) -> Result<(), CoreError> {
     let model = config.config();
     let background = background(config)?;
-    let (mut book, run) = run.map_or((None, None), |(book, run)| {
-        (Some(book), Some(Box::new(run)))
+    let (mut commands, run) = run.map_or((None, None), |(book, run, replay)| {
+        (Some((book, replay)), Some(Box::new(run)))
     });
     if let Some(workers) = options.cpu_workers {
         world.set_cpu_workers(workers)?;
@@ -464,7 +537,7 @@ fn draw(
                 frames += 1;
             }
             if tick < options.ticks {
-                advance(&mut world, book.as_mut())?;
+                advance(&mut world, commands.as_mut())?;
             }
         }
         while let Some(handle) = encoding.pop_front() {
@@ -502,10 +575,16 @@ fn draw(
 /// Publish `world`'s next tick as a session owner does: the commands `book`
 /// holds due at the committed tick are sealed, applied in order and
 /// recorded as applied.
-fn advance(world: &mut World, book: Option<&mut CommandBook>) -> Result<(), CoreError> {
+fn advance(
+    world: &mut World,
+    commands: Option<&mut (CommandBook, Option<JournalReplay>)>,
+) -> Result<(), CoreError> {
     let committed = world.tick();
-    let (book, sealed) = match book {
-        Some(book) => {
+    let (book, sealed) = match commands {
+        Some((book, Some(replay))) => {
+            return replay.advance_to(world, book, committed.next()?);
+        }
+        Some((book, None)) => {
             let sealed = book.seal(committed)?;
             (Some(book), sealed)
         }

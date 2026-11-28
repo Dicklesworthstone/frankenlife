@@ -101,6 +101,32 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     the population cap and genome quota, numbered after the `--inject`, `--inject-material` and `--remove`
     commands. A count of 0 or above 4096, or an endowment that is not a finite positive energy at most `f32::MAX`,
     is refused at admission: exit 2 before any tick.
+  - FL-022: `--inject-region TICK:X,Y:RADIUS:AMOUNT` and
+    `--inject-material-region TICK:X,Y:RADIUS:AMOUNT:K=V,…`, repeatable on `run` and `branch`.
+    X, Y and RADIUS are world units. Each brush shares one total AMOUNT of ecological energy uniformly
+    among cell centres in its minimum-image torus disk, visiting each cell once in row-major order. If no
+    centre is covered, the disk's containing cell receives the request. Actual representable deposits are
+    charged conservatively and reported as `command-injection`, never more than AMOUNT; material carries
+    chemistry only for that actual gain. The radius is positive and at most half the shorter world side.
+    Region-energy commands are numbered after the existing four command groups, then region-material
+    commands, preserving legacy identities. Checkpoints, journal replay and branch command histories retain
+    the complete world-space payload. `tests/resume.rs::region_brushes_are_journaled_checkpointed_and_replayed`
+    compares final checkpoint bytes after damaged-checkpoint recovery; `tests/branch.rs` checks exact
+    control agreement before, and divergence after, the target boundary.
+  - FL-022: `--edit-source TICK:SOURCE:POWER:K=V,…`, repeatable on `run` and `branch`. SOURCE is the stable
+    zero-based index of an existing source. POWER replaces its energy per second and must be finite and
+    nonnegative; zero disables its deposition. The explicitly supplied composition replaces all channels:
+    each named K is below 32 and appears at most once, unspecified channels become zero, and the direction
+    must be finite with norm at most one. The composition argument is required even when disabling a source;
+    `0=0` explicitly selects zero composition. The edit keeps the source's path and identity. It applies at
+    the requested boundary and reports zero energy moved itself; ordinary deposition from that boundary
+    uses the replacement and remains `source-power` in the ledger. Source edits are numbered after both
+    region command groups, preserving all earlier command identities. Source identity and replacement
+    values are validated against the world before creating a run or branch directory. A branch accepts
+    edits at its founding checkpoint's boundary or later, and changes only its own source state. Applied
+    controls and pending edits survive checkpoints and journal replay. `tests/resume.rs` exercises both a
+    held applied control and damaged-checkpoint replay; `tests/branch.rs` checks exact boundary timing,
+    isolation, and refusal without creating an output directory.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
 - `flife step DIR --ticks N` (plan §12.3, §14.6; N at least 1, default 1; zero is refused by the argument parser,
   exit 2) is `flife resume` to N ticks past the tick the run resumes at, once its journal is replayed: the newest
@@ -111,7 +137,9 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   emit)`, where `ResumeOptions::until` is an `Until`: `Tick(t)`, or `Past(n)` for `flife step`.
   `Persistence::new(dir, config)` gives the configured defaults. `scheduled` is a list of `ScheduledCommand`s (`Inject(Injection)`, `Material(Material)`, `Remove(Removal)` or
   `Introduce(Introduction)`, FL-022); `ScheduledCommand::listed(injections, materials, removals, introductions)`
-  numbers them as the command line does.
+  numbers the legacy groups. `listed_with_regions` appends `InjectRegion(RegionInjection)` and
+  `MaterialRegion(RegionMaterial)` in the command line's order. `listed_with_sources` takes those groups
+  followed by `SourceEdit`s, appending `EditSource(SourceEdit)` commands without changing existing identities.
 - FL-040: `--metrics-every M` on `flife run` and `flife resume`, 0 (none) by default; `RunOptions::metrics_every`
   and `ResumeOptions::metrics_every` in the library. `Tracker::new(world, M)`, `Tracker::record(report)` and
   `Tracker::sample(epoch)` are public, so a client that steps a world itself can use them.
@@ -121,7 +149,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `--name` is 1 to 256 bytes, `DIR`'s name by default.
   - `--inject` gives the branch's own brushes, at or after T, numbered after every inherited command, then
     `--inject-material` (FL-022) its own material brushes, `--remove` (FL-022) its own removals, and
-    `--introduce` (FL-022) its own introductions, in that order.
+    `--introduce` (FL-022) its own introductions, then the region energy and region material groups, followed
+    by `--edit-source` replacements, in that order.
   - In the library: `branch(parent, dir, &BranchOptions { at, name, commands, durability })`.
 
 - FL-041: `flife experiment SPEC --out DIR --cpu-workers W --controllers C`. `DIR` is new, empty, or holds this
@@ -349,6 +378,22 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   locked only while the checkpoint is restored, and released before the first frame. Opening the catalog, as
   every reader of a run does, lets FrankenSQLite rewrite its log files (`catalog.db-wal`, `-shm`, `-wal-cert`); what
   the catalog holds does not change.
+- `flife render --run-dir DIR --at TICK` (`render_run_at`): the first frame shows exactly the requested
+  committed tick, reconstructed by `persist::recover_at` from the newest valid checkpoint at or before it.
+  The full command history comes from the write-ahead journal, or from the newest valid checkpoint book for a
+  volatile run, even when that checkpoint is later than the requested state. `JournalReplay` advances only to
+  the requested boundary and stays with the renderer: subsequent commands and cancellations take effect at their
+  recorded boundaries as frames advance. It does not replay the whole durable tail before the first frame.
+  `--ticks` remains the length after that first frame, `--every` is relative to the interval start, and
+  camera keys remain absolute world ticks. For example, `--at 24 --ticks 16 --every 8` draws ticks 24, 32
+  and 40. `--video` uses the same PNG and MP4 route. Historical `start.run` adds `requested_at` and,
+  for volatile history, `history_checkpoint` (the checkpoint whose book supplies that history);
+  `checkpoint` still identifies the state restored, and `tick`/`digest` identify the first frame.
+  These optional fields are absent from ordinary latest-render records. A founded run with complete recorded
+  history can reconstruct from its founding state if an earlier checkpoint was pruned; a branch or transplant
+  needs an actual valid state checkpoint at or before the target. Missing usable history, invalid command
+  closure, or a target before that state is a typed refusal before any frame. Reads release the store before
+  drawing and leave checkpoint bytes, command history and catalog contents unchanged.
 - `Tally`:
   - published ticks;
   - births, rejected births, and deaths by the budget stage that exhausted them;
@@ -815,7 +860,9 @@ test.
   refusal came only at the end. With `--run-dir`, the check comes before the run is read.
 - `flife render --run-dir DIR`, before any frame or record:
   - a directory holding no run: its configuration's read error, exit 2;
-  - a configuration and `--run-dir` together: clap's usage error, exit 2;
+  - a configuration and `--run-dir` together, or `--at` without `--run-dir`: clap's usage error, exit 2;
+  - `--at` before any usable branch or transplant state, or without complete recoverable command history:
+    a typed recovery refusal, exit 1;
   - a run another process holds (`state-conflict`, "another writer holds"), and recovery's refusals (a branch or
     transplant none of whose checkpoints restores; a journal that disagrees with the checkpoint), exit 1, as for any
     render error.
@@ -900,9 +947,8 @@ test.
   prints nothing; a configuration naming an unregistered mapping is refused as `invalid-config` before anything
   renders.
 
-`tests/render_run.rs` (4 tests, about 4 s), on FL-037's 32 × 32 ecology with its four injections (ticks 3, 66, 150
-and 230) but in the last. "Left as it was" means every file but the catalog's is byte-identical, and the catalog holds the same run,
-journal, lineage and checkpoint index.
+`tests/render_run.rs` (6 tests), on FL-037's 32 × 32 ecology. "Left as it was" means every file but the catalog's
+is byte-identical, and the catalog holds the same run, journal, lineage and checkpoint index.
 - `a_branch_renders_to_the_world_its_resume_reaches_and_is_left_as_it_was`. A volatile parent is run to tick 120.
   A control branch and an intervention branch (brush at tick 130) are made at 112. Each is rendered with
   `flife render --run-dir` to tick 240, 48 × 48 every 32 ticks, and left as it was. Its frames are PNGs at ticks
@@ -926,6 +972,20 @@ journal, lineage and checkpoint index.
   `flife render` of the configuration, whose view was built at the founding. The end digests are equal. Compared
   with that render's tick-0 frame instead, the test fails (planted). The same holds at the preset's scale, checked
   once by hand (not a test): 512 × 512 at tick 1,536, digest 47066678….
+
+- `an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks`. A run kept to tick 40
+  renders from checkpoint 21 to the requested tick 24, using the tick-40 book for volatile history. Its frames at
+  24, 32 and 40 have the same PNG bytes and camera views as an uninterrupted configuration render at those ticks,
+  with a moving and zooming camera. Both reach the headless run's tick-40 digest and leave the run unchanged.
+- `historical_intervals_replay_recorded_region_and_source_edits_in_both_durability_modes`. A kept run
+  has an energy disk at 24, material disk at 28 and source disable at 32. Historical export starts at 24 with all
+  three pending, even though the WAL or newest checkpoint records their later completion, then reaches the kept
+  run's tick-40 digest in both durability modes. A writer can open the store during the first frame, and all
+  files and catalog contents remain unchanged.
+- The branch-render test also re-renders the already-resumed intervention branch from its fork at 112, using its
+  tick-240 book, and reaches the same digest at 240. A request for tick 111 is refused before output is created.
+  Default latest renders omit the new historical metadata fields. A CLI parser test requires `--run-dir`
+  for `--at`, accepts zero, and preserves latest recovery when `--at` is omitted.
 
 Planted bugs: 13, all caught, by these tests, `flife-runtime`'s
 `a_journal_replays_only_onto_a_book_of_the_worlds_configuration` (in `tests/checkpoint.rs`) and `tests/resume.rs`.
@@ -1532,9 +1592,9 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   `discover` and `transplant`. A separate `export` is a later item (§14.6): frames come from `render`, a world from
   `discover`'s full-world export and the Studio's timeline export.
 - `flife render --run-dir` gaps:
-  - It renders forward from where `flife resume` would continue. It does not re-render an earlier interval from
-    an older checkpoint (no `--at`): commands accepted after that checkpoint would have to be taken from a newer
-    book or the journal, which is not built.
+  - Historical `--at` recovery needs complete surviving command history. A branch or transplant cannot render
+    before its earliest valid state checkpoint; a volatile run whose command history has no valid checkpoint
+    cannot reconstruct an earlier interval.
   - Its restore is admitted with the render, as its own phase (`start.memory.restore`, FL-043), but only once it
     has happened: a budget it exceeded is refused before the first frame, not before the restore.
   - It is the CLI's. The Studio's `--export` still replays a timeline from the founding world (its contract).
@@ -1616,7 +1676,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - Power loss is FL-035's protocol (flush order), exercised by publishing under `power-loss`, never by cutting
     power. Kills are tested at whatever point the process reached, not at every step of a checkpoint (FL-035 and
     FL-036 test those).
-  - Commands come only from `--inject`, `--inject-material`, `--remove` and `--introduce` at the start of a run
+  - Commands come from `--inject`, `--inject-material`, `--remove`, `--introduce`, `--inject-region` and
+    `--inject-material-region` at the start of a run
     or branch. Commands submitted to a resumed run, and the other interventions, are FL-022.
   - Retention is by count. Pinned discoveries and journal compaction (§16.7) are later, and the catalog's
     checkpoint index keeps rows for retired manifests.
@@ -1671,8 +1732,9 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   the bytes (332 of 1.6 M pixels at tick 64), so it would also change the written frames. The
   MP4 encoder is an external `ffmpeg` on `PATH`; without it `--video` is a typed `missing-capability` refusal after
   the frames are written.
-- `--inject` (FL-037) and `--remove` (FL-022) are the only command sources: single-cell energy brushes and disk
-  removals at fixed ticks. The other interventions and recorded commands are FL-022's.
+- The CLI schedules cell and region energy/material brushes, disk removals, seeded introductions and source
+  power/composition replacements at fixed ticks. Introductions still seed fresh genomes; choosing an existing
+  genome for introduction remains unbuilt.
 - The survey sees only live organisms. Pairs and triples need their relatives alive. FL-040's records carry each
   lineage's births, deaths, deepest generation and extinction, but no ancestry tree.
 - The survey compares whole genomes and hashes every live genome, which is cheap at this scale.

@@ -43,14 +43,15 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use flife_core::{CoreError, Sha256Digest, ValidatedConfig};
+use flife_engine::{Intervention, MATERIAL_CHANNELS};
 use flife_manim::{Region, RegionEffect, RegionShape};
 use flife_render::AffinityProjection;
 use flife_studio::{
     ColorMapping, ControllerChoice, Disk, ENCODED_FILE, EXPORT_SCHEMA, Exact, ExportManifest,
     ExportOptions, FieldMapping, KEY_C, KEY_DIGITS, KEY_E, KEY_G, KEY_PERIOD, KEY_RIGHT_BRACKET,
     KEY_SPACE, KEY_T, KEY_ZERO, Look, MANIFEST_FILE, Status, Studio, StudioOptions, Style, Surface,
-    TimelineProjection, TimelineRecord, TimelineRegion, TimelineStyle, VIDEO_FILE, export,
-    read_timeline, replay, write_timeline_record,
+    TimelineIntervention, TimelineProjection, TimelineRecord, TimelineRegion, TimelineStyle,
+    VIDEO_FILE, export, read_timeline, replay, write_timeline_record,
 };
 use fmn_codec::{
     PngLimits, Y4mColorspace, append_y4m_frame_nv12, decode_png, decode_y4m, y4m_header,
@@ -574,6 +575,155 @@ fn a_style_record_names_its_field_mapping() {
         wrong.style(),
         Err(CoreError::NumericalInvalid { .. })
     ));
+}
+
+/// Region commands record world geometry, total energy and signed
+/// composition as exact bits, so a timeline replays the original brush.
+/// This checks the record format without needing a renderer or a window.
+#[test]
+fn region_brush_timeline_records_preserve_exact_payloads() {
+    let energy = Intervention::InjectEnergyRegion {
+        center: [12.5, 3.25],
+        radius: 1.5,
+        amount: 7.25,
+    };
+    let record = TimelineIntervention::from(&energy);
+    let line = serde_json::to_string(&record).expect("written");
+    assert_eq!(
+        line,
+        r#"{"kind":"inject-energy-region","center":["4029000000000000","400a000000000000"],"radius":"3ff8000000000000","amount":"401d000000000000"}"#
+    );
+    let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+    assert_eq!(read, record);
+    assert_eq!(read.intervention().expect("brush"), energy);
+
+    let mut direction = [0.0; MATERIAL_CHANNELS];
+    direction[0] = 0.6;
+    direction[7] = -0.0;
+    direction[31] = -0.8;
+    let material = Intervention::InjectMaterialRegion {
+        center: [0.25, -0.0],
+        radius: 2.5,
+        amount: 0.1,
+        direction,
+    };
+    let record = TimelineIntervention::from(&material);
+    let line = serde_json::to_string(&record).expect("written");
+    let json: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(json["kind"], "inject-material-region");
+    assert_eq!(json["center"][1], "8000000000000000");
+    assert_eq!(json["amount"], "3fb999999999999a");
+    assert_eq!(json["direction"][0], "3fe3333333333333");
+    assert_eq!(json["direction"][7], "8000000000000000");
+    assert_eq!(json["direction"][31], "bfe999999999999a");
+    let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+    let restored = read.intervention().expect("brush");
+    assert_eq!(TimelineIntervention::from(&restored), record);
+
+    // Existing single-cell records retain their original interpretation.
+    let old: TimelineIntervention = serde_json::from_str(
+        r#"{"kind":"inject-energy","cell":[3,4],"amount":"401d000000000000"}"#,
+    )
+    .expect("legacy record");
+    assert_eq!(
+        old.intervention().expect("single-cell brush"),
+        Intervention::InjectEnergy {
+            cell: [3, 4],
+            amount: 7.25
+        }
+    );
+}
+
+/// A material region's channel count is part of its ABI; a shortened or
+/// extended direction never silently becomes a different composition.
+#[test]
+fn region_brush_timeline_refuses_incomplete_composition() {
+    for count in [MATERIAL_CHANNELS - 1, MATERIAL_CHANNELS + 1] {
+        let record = TimelineIntervention::InjectMaterialRegion {
+            center: [Exact(1.0), Exact(2.0)],
+            radius: Exact(3.0),
+            amount: Exact(4.0),
+            direction: vec![Exact(0.0); count],
+        };
+        let line = serde_json::to_string(&record).expect("written");
+        let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+        assert!(matches!(
+            read.intervention(),
+            Err(CoreError::NumericalInvalid {
+                quantity: "timeline intervention",
+                ..
+            })
+        ));
+    }
+}
+
+/// A source edit's full replacement is exact, including signed zero,
+/// and a truncated or extended composition cannot be replayed.
+#[test]
+fn source_edit_timeline_preserves_replacement_bits() {
+    let mut direction = [0.0; MATERIAL_CHANNELS];
+    direction[0] = 0.6;
+    direction[7] = -0.0;
+    direction[31] = -0.8;
+    let edit = Intervention::EditSource {
+        source: 3,
+        power: 123.25,
+        direction,
+    };
+    let encoded = serde_json::to_value(TimelineIntervention::from(&edit)).expect("written");
+    let expected_direction: Vec<_> = (0..MATERIAL_CHANNELS)
+        .map(|channel| match channel {
+            0 => "3fe3333333333333",
+            7 => "8000000000000000",
+            31 => "bfe999999999999a",
+            _ => "0000000000000000",
+        })
+        .collect();
+    assert_eq!(
+        encoded,
+        serde_json::json!({
+            "kind": "edit-source",
+            "source": 3,
+            "power": "405ed00000000000",
+            "direction": expected_direction,
+        })
+    );
+    let read: TimelineIntervention = serde_json::from_value(encoded).expect("read");
+    let Intervention::EditSource {
+        source,
+        power,
+        direction: restored,
+    } = read.intervention().expect("a source edit")
+    else {
+        panic!("a source edit");
+    };
+    assert_eq!(source, 3);
+    assert_eq!(power.to_bits(), 123.25_f64.to_bits());
+    assert_eq!(restored.map(f64::to_bits), direction.map(f64::to_bits));
+
+    let off = Intervention::EditSource {
+        source: 0,
+        power: -0.0,
+        direction,
+    };
+    let encoded = serde_json::to_string(&TimelineIntervention::from(&off)).expect("written");
+    let read: TimelineIntervention = serde_json::from_str(&encoded).expect("read");
+    assert_eq!(
+        TimelineIntervention::from(&read.intervention().expect("an edit")),
+        TimelineIntervention::from(&off)
+    );
+
+    for length in [MATERIAL_CHANNELS - 1, MATERIAL_CHANNELS + 1] {
+        let incomplete = TimelineIntervention::EditSource {
+            source: 0,
+            power: Exact(0.0),
+            direction: vec![Exact(0.0); length],
+        };
+        assert!(matches!(
+            incomplete.intervention(),
+            Err(CoreError::NumericalInvalid { .. })
+        ));
+    }
 }
 
 /// A region record says whether it outlines a measurement (plan §14.3):

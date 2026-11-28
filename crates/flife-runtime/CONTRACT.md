@@ -24,10 +24,14 @@ inherits every command and outcome, records the fork, and from then on admits on
   material brush: declared energy with a signed composition direction, `||direction||₂ ≤ 1`; or (FL-022)
   `IntroduceOrganisms { cell, count, energy }`, seeded introduction: `count` founder-drawn organisms, each endowed
   with `energy`, entering one cell at the end of the tick. The canonical record's payload opens with its
-  NUL-terminated tag (`inject-energy`, `inject-material`, `remove-organisms` or `introduce-organisms`); a removal's
+  NUL-terminated tag (`inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`,
+  `edit-source`, `remove-organisms` or `introduce-organisms`); a removal's
   disposition is its NUL-terminated name; a material record carries the 32 direction components' bits in channel
   order after the amount; an introduction carries the cell, the count (`u32`) and the energy's bits. An energy
   injection's record is byte for byte FL-014's, and every earlier record decodes unchanged.
+  Region payloads carry the exact world-space centre, radius and total energy, then the 32 direction components
+  for material. `EditSource { source, power, direction }` carries an existing zero-based source ID (`u32`),
+  replacement power (`f64` bits) and 32 direction components (`f64` bits); its own applied energy is zero.
 - Control requests: pause, resume, run until a tick, step, cancel, status, inspect, close and suspend (FL-037);
   checkpoint and durable outcome (FL-036); inspect one organism (FL-021); hold a tick and release it (FL-024).
 - For `open_journaled` (FL-036): a `JournalWriter` started over a `Journal` implementation, and the
@@ -39,7 +43,7 @@ inherits every command and outcome, records the fork, and from then on admits on
   `Rejected(Rejection)`. A rejection records nothing.
 - `CommandStatus`: `Pending`, `Sealed` or `Terminal(Outcome)`. `Outcome` is one of:
   - `Applied`: the boundary tick, the published tick and epoch, and the energy the command moved: into the field
-    for an injection, out of the organisms it removed for a removal;
+    for an injection, out of the organisms it removed for a removal, and zero for a source edit;
   - `Cancelled`: the boundary, and `Requested` or `SessionClosed`;
   - `Failed`.
 
@@ -261,13 +265,30 @@ inherits every command and outcome, records the fork, and from then on admits on
   book's, finite `Outcome::Applied::applied` energies, and refuses duplicate or already-terminal replay outcomes
   (`already ended`). Every outcome the book does not hold is replayed: the world advances through the same
   boundaries with the same commands, each journaled cancellation is applied at its boundary, and every outcome
-  must be reproduced exactly. The session then starts at the boundary the replay reached, with every later
-  acceptance pending and nothing journaled twice.
+  retained in the journal must be reproduced exactly. Publication commits a whole tick, while its outcomes are
+  journaled separately: a crash may leave only a prefix of that tick's outcomes. Replay reconstructs its missing
+  suffix after verifying every retained outcome. Before the session starts, `open_journaled` queues that suffix
+  from the durable outcome watermark, so its repair and later outcomes remain contiguous and are never written
+  twice. The session starts at the boundary the replay reached, with every later acceptance pending.
 - `replay_journal(world, book, journal)` is that merge and replay without a session: it brings a restored world
   and its book to the boundary `open_journaled` would start at, and writes nothing. `open_journaled` calls it.
   `flife render --run-dir` uses it to read a write-ahead run as its owner would continue it. It refuses
   (`StateConflict`) a book and world of different configurations, as well as the merge's and replay's own
   refusals.
+- `JournalReplay::new(world, book, history)` validates and merges the complete retained history without stepping
+  the world. It preserves the book's operating durability and the mode of newly merged receipts; the caller sets
+  that operating mode from the owning run before reconstructing a checkpoint. `advance_to(world, book, target)`
+  reaches exactly that committed tick, keeps future cancellations for their recorded boundaries, and processes
+  cancellations at the requested boundary without another step. An application at tick `n` appears at `n + 1`.
+  A numerical failure is encountered only if a requested advance actually faults: seeking an earlier frame never
+  steps past it to discover the failure. After the retained outcomes end, pending commands continue normally.
+  `finish` stops once the retained tail has been reproduced, preserving `replay_journal`'s recovery horizon.
+  Backwards targets and external changes to the world tick/epoch or book identity, revision, admission count or
+  outcome cursor are refused. The cursor retains outcomes, not additional worlds or genomes, and performs no
+  per-frame world digest. `tests/journal_replay.rs` exercises incremental and jumping seeks, cancellations,
+  source and region interventions, checkpoint histories in both durability modes, pending continuation, malformed
+  closures, numerical faults, capacity pauses and partial outcome tails. The real journal's writable repair and
+  second reopen are covered by `flife-store::tests/journal.rs::reopening_repairs_a_partially_journaled_tick_before_later_outcomes`.
 - Closing journals the session-closed cancellations (suspending journals none), answers everything queued, waits
   for every receipt and then stops the writer, so `SessionClosed.journal` reports the final durable watermarks.
 
@@ -487,9 +508,16 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   the library calls `checkpoint`/`restore` remain the only checkpoint paths here.
 - `block_on_inline` must not run on an Asupersync runtime thread (FrankenSQLite reaches for the thread's runtime
   while it parks, and an open never completes), so journal I/O runs on the writer thread or a plain thread.
-- Area brushes, source edits and the native input mapping are FL-022. Single-cell `InjectEnergy` (FL-014),
+- Area `InjectEnergyRegion` and `InjectMaterialRegion` commands use distinct canonical payload tags and retain
+  their exact centre, radius, total energy and composition through admission, cancellation and checkpoint/journal
+  replay (`tests/region_brush.rs`). Studio's E/M drag gestures emit these same region commands.
+  Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
-  payloads so far.
+  payloads alongside `EditSource`, which durably replaces source power and chemistry (`tests/source_admission.rs`,
+  `tests/source_command_codec.rs`). Session admission validates source identities before journal enqueue, including
+  while a prepared candidate borrows the world. Exact retries and conflicts retain their admission precedence.
+  Checkpoint restore and journal replay validate future source commands before changing recovery state. Direct
+  `CommandBook` callers also call `World::check_intervention` before admission.
 - The tick runs on the owner task. Admitting it as bounded compute work with cancellation between tiles is later,
   with the CPU worker budget (§12.5) and accelerated backends. Responsiveness while running is one tick.
 - Branching (FL-039) is a library operation on a book at a checkpoint (`flife branch` in `flife-cli`), not a session

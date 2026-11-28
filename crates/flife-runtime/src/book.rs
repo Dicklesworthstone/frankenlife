@@ -32,7 +32,7 @@ use flife_core::checkpoint::{
 };
 use flife_core::ids::{CommandId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick};
-use flife_engine::{Intervention, TickReport};
+use flife_engine::{Intervention, TickReport, World};
 use flife_field::FieldGrid;
 
 use crate::command::{
@@ -128,6 +128,15 @@ impl CommandBook {
     #[must_use]
     pub fn command(&self, id: CommandId) -> Option<&Command> {
         self.records.get(&id).map(|record| &record.command)
+    }
+
+    /// Check the complete closure against immutable world constraints,
+    /// including future commands that replay will not apply yet.
+    pub(crate) fn check_interventions(&self, world: &World) -> Result<(), CoreError> {
+        for record in self.records.values() {
+            world.check_intervention(&record.command.intervention)?;
+        }
+        Ok(())
     }
 
     /// The outcome at `cursor` in the outcome stream, with its command.
@@ -305,12 +314,30 @@ impl CommandBook {
     /// returns that acceptance and its current status; with different
     /// content it is refused. `stopped` refuses new work after a numerical
     /// fault stopped the run.
+    /// World-specific constraints, such as source identities, are checked
+    /// by the owning session. Direct book callers must also use
+    /// [`World::check_intervention`] before accepting world-specific work.
     pub fn admit(
         &mut self,
         command: Command,
         committed: Tick,
         grid: &FieldGrid,
         stopped: bool,
+    ) -> Admission {
+        self.admit_checked(command, committed, stopped, |intervention| {
+            intervention.check(grid)
+        })
+    }
+
+    /// Session admission adds world-specific payload checks at the same
+    /// precedence point as grid validation. Retries and content conflicts
+    /// are decided before validating a new payload.
+    pub(crate) fn admit_checked(
+        &mut self,
+        command: Command,
+        committed: Tick,
+        stopped: bool,
+        check: impl FnOnce(&Intervention) -> Result<(), CoreError>,
     ) -> Admission {
         if command.session != self.session {
             return Admission::Rejected(Rejection::WrongSession {
@@ -344,7 +371,7 @@ impl CommandBook {
                 revision: self.revision,
             });
         }
-        if let Err(error) = command.intervention.check(grid) {
+        if let Err(error) = check(&command.intervention) {
             return Admission::Rejected(Rejection::Invalid(error));
         }
         let earliest = match self.earliest(committed) {
@@ -539,6 +566,17 @@ impl CommandBook {
         journal: &JournalContents,
         committed: Tick,
     ) -> Result<Vec<(CommandId, Outcome)>, CoreError> {
+        self.recover_with_durability(journal, committed, Durability::WriteAhead)
+    }
+
+    /// The same closure check for a retained checkpoint history, preserving
+    /// the replay's receipt mode for acceptances after its starting point.
+    pub(crate) fn recover_with_durability(
+        &mut self,
+        journal: &JournalContents,
+        committed: Tick,
+        durability: Durability,
+    ) -> Result<Vec<(CommandId, Outcome)>, CoreError> {
         let conflict = |detail: String| CoreError::StateConflict {
             operation: "recover command book",
             detail,
@@ -589,7 +627,7 @@ impl CommandBook {
                     content,
                     command: *command,
                     accepted: Accepted {
-                        durability: Durability::WriteAhead,
+                        durability,
                         ..*accepted
                     },
                     status: CommandStatus::Pending,

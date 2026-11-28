@@ -355,6 +355,16 @@ pub struct Candidate<'w> {
     staged: Box<Staged>,
 }
 
+/// An explicit environment intervention, indexed by stable source identity.
+/// Its power is absolute even when the source otherwise follows an oasis
+/// schedule. The seeded path and Gaussian support are never changed.
+#[derive(Debug, Clone, Copy)]
+struct SourceOverride {
+    source: SourceId,
+    power: f64,
+    direction: [f64; CHANNELS],
+}
+
 #[derive(Debug)]
 struct Staged {
     tick: Tick,
@@ -366,6 +376,7 @@ struct Staged {
     quota: GenomeQuota,
     identities: Identities,
     paths: Vec<SeededPath>,
+    source_overrides: Option<Vec<SourceOverride>>,
     /// The watched organism's observation in this step, if it observed.
     sensed: Option<Sensed>,
     /// Its pre-evaluation recurrent internal state on this step, if any.
@@ -447,6 +458,9 @@ impl Candidate<'_> {
         world.quota = staged.quota;
         world.identities = staged.identities;
         world.paths = staged.paths;
+        if let Some(overrides) = staged.source_overrides {
+            world.source_overrides = overrides;
+        }
         world.tick = staged.tick;
         world.epoch = staged.epoch;
         world.events = staged.events;
@@ -1414,6 +1428,9 @@ pub struct World {
     field: FieldPair,
     population: Population,
     sources: Vec<Source>,
+    /// Explicit source edits in increasing identity order. Worlds without
+    /// edits retain their original digest and checkpoint bytes.
+    source_overrides: Vec<SourceOverride>,
     /// Per-source heterogeneous Gaussian kernels (`V2-02`, `oases`); empty
     /// (0 bytes) on `v1` or when `oases` is disabled.
     source_kernels: Vec<SourceKernel>,
@@ -1544,6 +1561,7 @@ impl World {
             field,
             population,
             sources,
+            source_overrides: Vec::new(),
             source_kernels,
             paths,
             identities,
@@ -2247,10 +2265,17 @@ impl World {
     pub fn footprint(&self) -> Footprint {
         let organisms = self.population.capacity();
         Footprint {
-            state: self.state_bytes(self.population.bound_bytes(self.rules.catalog.len())),
+            state: total([
+                self.state_bytes(self.population.bound_bytes(self.rules.catalog.len())),
+                bytes_for::<SourceOverride>(self.sources.len())
+                    .saturating_sub(capacity_bytes(&self.source_overrides)),
+            ]),
             field: self.field_bytes(),
             scratch: self.scratch_bytes(),
-            staging: (organisms as u64).saturating_mul(STAGING_PER_ORGANISM),
+            staging: total([
+                (organisms as u64).saturating_mul(STAGING_PER_ORGANISM),
+                bytes_for::<SourceOverride>(self.sources.len()),
+            ]),
         }
     }
 
@@ -2300,6 +2325,7 @@ impl World {
         total([
             population,
             capacity_bytes(&self.sources),
+            capacity_bytes(&self.source_overrides),
             capacity_bytes(&self.source_kernels),
             capacity_bytes(&self.paths),
             // Reserved whole when tracing begins (FL-021).
@@ -2894,6 +2920,20 @@ impl World {
             }
         }
         let holdings = self.ledger.holdings();
+        if !self.source_overrides.is_empty() {
+            buf.extend_from_slice(b"frankenlife.source-overrides.v1\0");
+            buf.extend_from_slice(&(self.source_overrides.len() as u64).to_le_bytes());
+            for source in &self.source_overrides {
+                buf.extend_from_slice(&source.source.get().to_le_bytes());
+                buf.extend_from_slice(&source.power.to_bits().to_le_bytes());
+                for component in source.direction {
+                    buf.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+                if buf.len() >= 4096 {
+                    flush(&mut stream, &mut buf);
+                }
+            }
+        }
         for value in [holdings.field(), holdings.organisms()] {
             buf.extend_from_slice(&value.to_bits().to_le_bytes());
         }
@@ -2911,6 +2951,26 @@ impl World {
     /// `stop-and-preserve`.
     pub fn advance(&mut self) -> Result<Advance<'_>, CoreError> {
         self.advance_with(&[])
+    }
+
+    /// Validate an intervention against this world's grid and stable source
+    /// identities before admitting or preparing it. A source edit names an
+    /// existing zero-based source; it never creates or reseeds a source.
+    ///
+    /// # Errors
+    /// [`Intervention::check`]'s errors, or [`CoreError::NumericalInvalid`]
+    /// when an edit names a source outside `0..sources.count`.
+    pub fn check_intervention(&self, intervention: &Intervention) -> Result<(), CoreError> {
+        intervention.check(self.field.current().grid())?;
+        if let Intervention::EditSource { source, .. } = intervention
+            && usize::try_from(*source).unwrap_or(usize::MAX) >= self.sources.len()
+        {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "source identity",
+                detail: format!("source {source} is outside 0..{}", self.sources.len()),
+            });
+        }
+        Ok(())
     }
 
     /// Prepare the candidate for the next tick with `interventions`, the
@@ -2936,9 +2996,8 @@ impl World {
                 ),
             });
         }
-        let grid = self.field.current().grid();
         for intervention in interventions {
-            intervention.check(grid)?;
+            self.check_intervention(intervention)?;
         }
         match self.prepare(interventions) {
             Ok(Prepared::Ready(staged)) => Ok(Advance::Ready(Candidate {
@@ -2991,6 +3050,7 @@ impl World {
             field,
             population,
             sources,
+            source_overrides,
             source_kernels,
             paths,
             identities,
@@ -3140,6 +3200,16 @@ impl World {
 
         // Phase 2: transport, then the sources sampled at mid-tick, then the
         // injections in their sealed order.
+        let next_source_overrides = stage_source_edits(
+            source_overrides,
+            sources.len(),
+            interventions,
+            from,
+            &mut applied,
+        )?;
+        let effective_overrides = next_source_overrides
+            .as_deref()
+            .unwrap_or(source_overrides.as_slice());
         let mut next_paths = paths.clone();
         sampled.clear();
         for (path, source) in next_paths.iter_mut().zip(sources.iter()) {
@@ -3156,6 +3226,23 @@ impl World {
         }
         if let Some(oases) = rules.v2.oases() {
             oases.apply_powers(from, step, rules.base_source_power, sampled, oasis_powers)?;
+        }
+        // Explicit edits replace the scheduled power, rather than being
+        // overwritten by an oasis bloom on this or the next tick.
+        for override_ in effective_overrides {
+            let index = usize::try_from(override_.source.get()).unwrap_or(usize::MAX);
+            let source = sampled
+                .get_mut(index)
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "sample edited source",
+                    detail: format!("missing source {}", override_.source.get()),
+                })?;
+            *source = Source::new(
+                source.id(),
+                source.center(),
+                override_.direction,
+                override_.power,
+            )?;
         }
         let field_phase2 = FieldStepPhase2 {
             source_kernels: (!source_kernels.is_empty()).then_some(source_kernels.as_slice()),
@@ -4525,6 +4612,7 @@ impl World {
             quota: next_quota,
             identities: next_identities,
             paths: next_paths,
+            source_overrides: next_source_overrides,
             sensed,
             sensed_state,
             sensed_trail,
@@ -4534,6 +4622,59 @@ impl World {
             report,
         })))
     }
+}
+
+/// Stage the sparse source table only when a boundary edits it. Its capacity
+/// is bounded by the number of sources, including when commands repeatedly
+/// replace the same source. No committed settings change before publication.
+fn stage_source_edits(
+    current: &[SourceOverride],
+    source_count: usize,
+    interventions: &[Intervention],
+    tick: Tick,
+    applied: &mut Vec<AppliedIntervention>,
+) -> Result<Option<Vec<SourceOverride>>, CoreError> {
+    if !interventions
+        .iter()
+        .any(|entry| matches!(entry, Intervention::EditSource { .. }))
+    {
+        return Ok(None);
+    }
+    let mut next = Vec::new();
+    next.try_reserve_exact(source_count)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "source overrides",
+            bytes: bytes_for::<SourceOverride>(source_count),
+        })?;
+    next.extend_from_slice(current);
+    for (position, intervention) in interventions.iter().enumerate() {
+        let Intervention::EditSource {
+            source,
+            power,
+            direction,
+        } = *intervention
+        else {
+            continue;
+        };
+        let entry = SourceOverride {
+            source: SourceId::new(source),
+            power,
+            direction,
+        };
+        match next.binary_search_by_key(&source, |entry| entry.source.get()) {
+            Ok(index) => next[index] = entry,
+            Err(index) => next.insert(index, entry),
+        }
+        applied.push(AppliedIntervention {
+            tick,
+            position,
+            intervention: *intervention,
+            applied: 0.0,
+            removed: 0,
+            introduced: 0,
+        });
+    }
+    Ok(Some(next))
 }
 
 /// A founder's initial position, uniform on the torus (A.3 item 1): words 0

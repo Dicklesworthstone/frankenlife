@@ -420,17 +420,17 @@ fn e_and_x_arm_switch_and_disarm_the_brushes() {
 }
 
 /// FL-022: with a brush armed a click brushes where it pressed instead of
-/// selecting, with the brush armed at the release; with any brush but the
-/// removal brush armed a drag still pans; once disarmed a click selects
+/// selecting, with the brush armed at the release; with the introduction
+/// brush armed a drag still pans; once disarmed a click selects
 /// again.
 #[test]
-fn an_armed_click_brushes_and_a_drag_still_pans() {
+fn an_armed_click_brushes_and_an_introduction_drag_still_pans() {
     let mut controls = Controls::new();
     tap(&mut controls, KEY_X);
     controls.apply(&button(true, point(40.0, 50.0)));
     controls.apply(&drag_to(point(41.0, 51.0)));
     controls.apply(&button(false, point(41.0, 51.0)));
-    tap(&mut controls, KEY_E);
+    tap(&mut controls, KEY_I);
     controls.apply(&button(true, point(10.0, 10.0)));
     controls.apply(&drag_to(point(30.0, 10.0)));
     controls.apply(&button(false, point(30.0, 10.0)));
@@ -460,6 +460,109 @@ fn an_armed_click_brushes_and_a_drag_still_pans() {
             },
         ]
     );
+}
+
+/// E and M draw one disk rather than painting an amount at each pointer
+/// event. Its total amount is captured at release; later keys cannot
+/// change the queued stroke. Clicks keep their existing cell behavior.
+#[test]
+fn energy_and_material_drags_capture_one_disk_at_release() {
+    for (key, brush) in [(KEY_E, Brush::Energy), (KEY_M, Brush::Material)] {
+        let mut controls = Controls::new();
+        tap(&mut controls, key);
+        controls.apply(&button(true, point(100.0, 100.0)));
+        controls.apply(&drag_to(point(102.0, 103.0)));
+        assert_eq!(controls.drawing(), None);
+        controls.apply(&button(false, point(102.0, 103.0)));
+        assert_eq!(
+            moves(&mut controls),
+            [CameraMove::Brush {
+                at: point(100.0, 100.0),
+                brush,
+                settings: BrushSettings::default(),
+            }]
+        );
+
+        controls.apply(&button(true, point(100.0, 100.0)));
+        controls.apply(&drag_to(point(110.0, 96.0)));
+        assert_eq!(controls.drawing(), Some(point(100.0, 100.0)));
+        controls.apply(&drag_to(point(130.0, 60.0)));
+        assert!(
+            moves(&mut controls).is_empty(),
+            "a held disk neither pans nor submits"
+        );
+        tap(&mut controls, KEY_EQUAL);
+        let released = controls.settings();
+        controls.apply(&button(false, point(124.0, 132.0)));
+        tap(&mut controls, KEY_MINUS);
+        assert_eq!(
+            moves(&mut controls),
+            [CameraMove::DrawnRegion {
+                center: point(100.0, 100.0),
+                edge: point(124.0, 132.0),
+                brush,
+                settings: released,
+            }]
+        );
+        assert_eq!(released.amount(brush), Some(BRUSH_ENERGY * 2.0));
+        assert_eq!(controls.settings().amount(brush), Some(BRUSH_ENERGY));
+        assert_eq!(controls.drawing(), None);
+        assert!(!controls.dragging());
+
+        // Repeated native release events cannot submit the disk again.
+        controls.apply(&button(false, point(124.0, 132.0)));
+        assert!(moves(&mut controls).is_empty());
+    }
+}
+
+/// A disk belongs to the tool that began drawing it. Changing tools,
+/// losing focus or losing pointer capture cannot apply it on release.
+#[test]
+fn area_brush_drags_do_not_survive_a_tool_change_or_a_lost_press() {
+    for key in [KEY_E, KEY_M] {
+        for other in [KEY_E, KEY_M, KEY_X, KEY_G, KEY_I] {
+            let mut controls = Controls::new();
+            tap(&mut controls, key);
+            controls.apply(&button(true, point(50.0, 50.0)));
+            controls.apply(&drag_to(point(70.0, 50.0)));
+            tap(&mut controls, other);
+            assert_eq!(controls.drawing(), None);
+            controls.apply(&drag_to(point(80.0, 50.0)));
+            controls.apply(&button(false, point(80.0, 50.0)));
+            assert!(moves(&mut controls).is_empty());
+        }
+        for loss in [
+            InputEvent::FocusLost,
+            InputEvent::PointerCaptureLost {
+                released: ButtonSet::EMPTY.with(PointerButton::Primary),
+            },
+        ] {
+            let mut controls = Controls::new();
+            tap(&mut controls, key);
+            controls.apply(&button(true, point(50.0, 50.0)));
+            controls.apply(&drag_to(point(70.0, 50.0)));
+            controls.apply(&loss);
+            assert_eq!(controls.drawing(), None);
+            controls.apply(&button(false, point(80.0, 50.0)));
+            assert!(moves(&mut controls).is_empty());
+        }
+
+        // A drag already panning stays a pan if a brush is armed mid-drag.
+        let mut controls = Controls::new();
+        controls.apply(&button(true, point(10.0, 10.0)));
+        controls.apply(&drag_to(point(30.0, 10.0)));
+        tap(&mut controls, key);
+        controls.apply(&drag_to(point(40.0, 10.0)));
+        controls.apply(&button(false, point(40.0, 10.0)));
+        assert_eq!(controls.drawing(), None);
+        assert_eq!(
+            moves(&mut controls),
+            [
+                CameraMove::Pan { delta: [20.0, 0.0] },
+                CameraMove::Pan { delta: [10.0, 0.0] },
+            ]
+        );
+    }
 }
 
 /// FL-022 (plan §2.2's "draw an intervention region"): with the removal

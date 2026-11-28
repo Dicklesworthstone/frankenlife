@@ -1,7 +1,7 @@
 //! `flife render --run-dir` (plan §13.8's checkpoint replay export; FL-023,
 //! G10): a run directory rendered from the state `flife resume` continues
-//! it from, its commands applying at their ticks, and nothing written to
-//! it.
+//! it from, or an earlier requested tick, with commands applying at their
+//! recorded boundaries and nothing written to it.
 //!
 //! - A branch with a brush renders from its own founding checkpoint to the
 //!   world `flife resume` of the same branch reaches, frame by frame at the
@@ -9,6 +9,8 @@
 //! - A write-ahead run whose newest checkpoint is damaged renders from the
 //!   one before, its journal replayed past it, to the world the run never
 //!   interrupted reaches.
+//! - Historical intervals reproduce exact PNGs and absolute camera ticks;
+//!   source and area commands replay from later checkpoint books or the WAL.
 //! - A run another process holds, a directory holding no run, and a video
 //!   without an encoder are refused before any frame, and the directory is
 //!   left as it was.
@@ -29,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flife_cli::{ControllerChoice, RenderOptions, RenderRecord, Style, render_run};
+use flife_cli::{ControllerChoice, RenderOptions, RenderRecord, Style, render_run, render_run_at};
 use flife_core::canonical::Sha256Digest;
 use flife_runtime::Journal as _;
 use flife_store::{CommandJournal, Durability};
@@ -368,6 +370,8 @@ fn a_branch_renders_to_the_world_its_resume_reaches_and_is_left_as_it_was() {
         assert_eq!(from["skipped"], json!([]));
         assert_eq!(from["journal"], Value::Null, "a volatile run");
         assert_eq!(from["tick"], FORK);
+        assert!(from.get("requested_at").is_none(), "the latest record stays compatible");
+        assert!(from.get("history_checkpoint").is_none());
         assert_eq!(frame_ticks(&out), [112, 144, 176, 208, 240]);
         let end = one(&out, "end");
         assert_eq!((&end["frames"], &end["tick"]), (&json!(5), &json!(HORIZON)));
@@ -408,6 +412,35 @@ fn a_branch_renders_to_the_world_its_resume_reaches_and_is_left_as_it_was() {
     );
     assert_eq!(frame_ticks(&out), [HORIZON]);
     assert_eq!(one(&out, "end")["digest"], *treated_digest);
+
+    // The same branch can be rendered again from its historical fork after
+    // it has been resumed. Its later checkpoint supplies the command history.
+    let before = held(&treated);
+    let historical_frames = fresh("treated-historical");
+    let mut args = render_args(&treated, &historical_frames, HORIZON - FORK, 64);
+    args.extend(["--at".to_owned(), FORK.to_string()]);
+    let (status, historical, err) = flife(&strs(&args));
+    assert_eq!(status, Some(0), "{err:?}");
+    let from = &one(&historical, "start")["run"];
+    assert_eq!(from["requested_at"], FORK);
+    assert_eq!(from["checkpoint"]["tick"], FORK);
+    assert_eq!(from["history_checkpoint"]["tick"], HORIZON);
+    assert_eq!(frame_ticks(&historical), [112, 176, 240]);
+    assert_eq!(one(&historical, "end")["digest"], *treated_digest);
+    assert_eq!(held(&treated), before);
+
+    // A branch has no state before its founding checkpoint to reconstruct.
+    let refused_frames = fresh("treated-before-fork");
+    let mut args = render_args(&treated, &refused_frames, 0, 1);
+    args.extend(["--at".to_owned(), (FORK - 1).to_string()]);
+    let (status, out, err) = flife(&strs(&args));
+    assert_eq!(status, Some(1), "{out:?} {err:?}");
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(err.len(), 1, "{err:?}");
+    assert_eq!(err[0]["kind"], "state-conflict", "{err:?}");
+    assert!(!refused_frames.exists(), "refusal creates no output directory");
+    assert_eq!(held(&treated), before);
+
 }
 
 /// A restored world draws the pixels the uninterrupted one does: the frame
@@ -461,6 +494,182 @@ fn a_restored_world_draws_the_frame_its_uninterrupted_render_draws() {
         frame(restored.join("frame-000000.png")) == frame(founded.join("frame-000001.png")),
         "the same pixels"
     );
+}
+
+
+/// An earlier interval starts at the exact committed tick, with the same
+/// pixels and camera as the uninterrupted render at each absolute tick.
+#[test]
+fn an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks() {
+    let config = ecology("volatile-in-memory");
+    let run_dir = fresh("historical-plain");
+    let (status, run, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "40",
+        "--every",
+        "0",
+        "--run-dir",
+        text(&run_dir),
+        "--checkpoint-every",
+        "7",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let reference_digest = reached(&run, 40);
+    let before = held(&run_dir);
+    let camera = scratch().join("historical-camera.json");
+    write_whole(
+        &camera,
+        r#"{"keys":[{"tick":0,"center":[16,16],"zoom":1},{"tick":40,"center":[20,12],"zoom":2}]}"#,
+    );
+    let earlier = fresh("historical-plain-frames");
+    let mut args = render_args(&run_dir, &earlier, 16, 8);
+    args.extend(
+        [
+            "--at",
+            "24",
+            "--camera",
+            text(&camera),
+            "--look",
+            "raw",
+            "--no-field",
+        ]
+        .map(str::to_owned),
+    );
+    let (status, historical, err) = flife(&strs(&args));
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(frame_ticks(&historical), [24, 32, 40]);
+    let start = &one(&historical, "start")["run"];
+    assert_eq!(start["requested_at"], 24);
+    assert_eq!(start["checkpoint"]["tick"], 21);
+    assert_eq!(start["history_checkpoint"]["tick"], 40);
+    assert_eq!(start["tick"], 24);
+    assert_eq!(start["journal"], Value::Null);
+    assert_eq!(one(&historical, "end")["digest"], reference_digest);
+
+    let founded = fresh("historical-plain-reference");
+    let (status, uninterrupted, err) = flife(&[
+        "render",
+        text(&config),
+        "--ticks",
+        "40",
+        "--every",
+        "8",
+        "--width",
+        "48",
+        "--height",
+        "48",
+        "--out",
+        text(&founded),
+        "--camera",
+        text(&camera),
+        "--look",
+        "raw",
+        "--no-field",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(frame_ticks(&uninterrupted), [0, 8, 16, 24, 32, 40]);
+    assert_eq!(one(&uninterrupted, "end")["digest"], reference_digest);
+    let historical_frames: Vec<_> = historical
+        .iter()
+        .filter(|record| record["record"] == "frame")
+        .collect();
+    let reference_frames: Vec<_> = uninterrupted
+        .iter()
+        .filter(|record| record["record"] == "frame" && record["tick"].as_u64().is_some_and(|tick| tick >= 24))
+        .collect();
+    for (historical, reference) in historical_frames.iter().zip(reference_frames) {
+        assert_eq!(historical["view"], reference["view"], "absolute camera tick");
+        let read = |frame: &Value| {
+            fs::read(frame["path"].as_str().expect("a frame path")).expect("the PNG")
+        };
+        assert!(
+            read(historical) == read(reference),
+            "the same pixels at tick {}",
+            historical["tick"]
+        );
+    }
+    assert_eq!(held(&run_dir), before, "historical export does not alter the run");
+}
+
+/// Restoring an earlier checkpoint must retain later command history and
+/// replay it during the interval, without first jumping to its last outcome.
+#[test]
+fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durability_modes() {
+    for durability in ["volatile-in-memory", "write-ahead-before-apply"] {
+        let config = ecology(durability);
+        let run_dir = fresh(&format!("historical-commands-{durability}"));
+        let (status, run, err) = flife(&[
+            "run",
+            text(&config),
+            "--ticks",
+            "40",
+            "--every",
+            "0",
+            "--run-dir",
+            text(&run_dir),
+            "--checkpoint-every",
+            "7",
+            "--checkpoint-durability",
+            "process-crash",
+            "--inject-region",
+            "24:1,31:3:20",
+            "--inject-material-region",
+            "28:30,2:4:15:0=0.6,31=-0.8",
+            "--edit-source",
+            "32:0:0:0=0",
+        ]);
+        assert_eq!(status, Some(0), "{durability}: {err:?}");
+        let reference = reached(&run, 40);
+        let before = held(&run_dir);
+        let mut records = Vec::new();
+        let mut released = None;
+        render_run_at(
+            &run_dir,
+            24,
+            &options(fresh(&format!("historical-commands-frames-{durability}")), 16, 8),
+            |record| {
+                if released.is_none() && matches!(record, RenderRecord::Frame { .. }) {
+                    released = Some(
+                        common::open_store(run_dir.join("store"), Durability::ProcessCrash)
+                            .map(drop)
+                            .map_err(|error| error.to_string()),
+                    );
+                }
+                records.push(record.clone());
+            },
+        )
+        .expect("renders the earlier interval");
+        assert_eq!(released, Some(Ok(())), "the store is released before frames");
+        let Some(RenderRecord::Start {
+            run: Some(from), ..
+        }) = records.first()
+        else {
+            panic!("a start record: {records:?}");
+        };
+        assert_eq!(from.requested_at, Some(24));
+        assert_eq!(from.tick, 24, "the journal must not advance to its tip");
+        assert_eq!(from.checkpoint.map(|at| at.tick), Some(21));
+        assert_eq!(from.pending, 3, "all three commands are still due");
+        if durability == "volatile-in-memory" {
+            assert_eq!(from.history_checkpoint.map(|at| at.tick), Some(40));
+            assert!(from.journal.is_none());
+        } else {
+            assert!(from.history_checkpoint.is_none());
+            let marks = from.journal.expect("a write-ahead journal");
+            assert_eq!((marks.admitted, marks.outcomes), (3, 3));
+        }
+        let records: Vec<_> = records
+            .iter()
+            .map(|record| serde_json::to_value(record).expect("serializable record"))
+            .collect();
+        assert_eq!(frame_ticks(&records), [24, 32, 40]);
+        assert_eq!(one(&records, "end")["digest"], reference);
+        assert_eq!(held(&run_dir), before, "{durability}: nothing is written");
+    }
 }
 
 /// The options [`render_run`] is called with here: 48 × 48 frames every

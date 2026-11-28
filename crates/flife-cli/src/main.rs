@@ -21,8 +21,9 @@ use flife_cli::{
     BranchOptions, CancelToken, CheckpointMode, ColorMapping, ControllerChoice, DiscoverOptions,
     Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment,
     FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles, Persistence,
-    Removal, ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, Stop,
-    StoreDurability, Style, TransplantOptions, Until, Validation,
+    RegionInjection, RegionMaterial, Removal, ResumeOptions, RunOptions, ScheduledCommand,
+    Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style, TransplantOptions, Until,
+    Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -94,6 +95,30 @@ impl RefusedFeatureFlags {
     fn any(&self) -> bool {
         !self.disable.is_empty() || !self.enable.is_empty() || self.v1_compat > 0
     }
+}
+
+/// Area brushes and source edits available both when founding and when branching.
+#[derive(Debug, clap::Args)]
+struct RegionBrushFlags {
+    /// Share AMOUNT total energy across cell centres in a periodic disk;
+    /// X,Y and RADIUS are world units. A subcell disk uses its containing
+    /// cell. Repeatable; numbered after the legacy single-cell commands.
+    #[arg(long = "inject-region", value_name = "TICK:X,Y:RADIUS:AMOUNT")]
+    region_injections: Vec<RegionInjection>,
+    /// Share AMOUNT total energy with signed composition K=V,... across a
+    /// periodic disk. The direction's norm must be at most one. Repeatable;
+    /// numbered after --inject-region commands.
+    #[arg(
+        long = "inject-material-region",
+        value_name = "TICK:X,Y:RADIUS:AMOUNT:K=V,..."
+    )]
+    region_materials: Vec<RegionMaterial>,
+    /// Replace zero-based SOURCE's power (energy/second) and complete
+    /// composition at TICK. Unspecified channels become zero; use 0=0 for
+    /// a zero composition. Power must be finite and nonnegative, direction
+    /// norm at most one. Repeatable; numbered after region brush commands.
+    #[arg(long = "edit-source", value_name = "TICK:SOURCE:POWER:K=V,...")]
+    source_edits: Vec<SourceEdit>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -192,6 +217,8 @@ enum Command {
         /// commands, in order.
         #[arg(long = "introduce", value_name = "TICK:X,Y:COUNT:ENERGY")]
         introductions: Vec<Introduction>,
+        #[command(flatten)]
+        regions: RegionBrushFlags,
         #[command(flatten)]
         features: FeatureFlags,
     },
@@ -302,6 +329,8 @@ enum Command {
         /// `--inject`, `--inject-material` and `--remove` commands.
         #[arg(long = "introduce", value_name = "TICK:X,Y:COUNT:ENERGY")]
         introductions: Vec<Introduction>,
+        #[command(flatten)]
+        regions: RegionBrushFlags,
         /// `power-loss` (the default) flushes the founding checkpoint to
         /// stable storage before publishing it; `process-crash` relies on
         /// atomic renames.
@@ -491,15 +520,19 @@ enum Command {
     /// Run a configuration headlessly and render it to PNG frames (and
     /// optionally an MP4) through the Studio's FrankenManim view; or, with
     /// --run-dir, continue a run directory (a run, branch or transplant)
-    /// from where `flife resume` would, writing nothing to it.
+    /// from where `flife resume` would or from --at, writing nothing to it.
     Render {
         /// The configuration or preset, as TOML.
         #[arg(required_unless_present = "run_dir", conflicts_with = "run_dir")]
         config: Option<PathBuf>,
         /// A run directory to render from its newest restorable checkpoint
-        /// (and journal), its commands applying at their ticks.
+        /// and journal, or from --at, with commands applying at their ticks.
         #[arg(long)]
         run_dir: Option<PathBuf>,
+        /// Start at this exact committed tick of the run, reconstructing
+        /// it from an earlier checkpoint and its recorded commands.
+        #[arg(long, value_name = "TICK", requires = "run_dir")]
+        at: Option<u64>,
         /// Ticks to run after the first frame.
         #[arg(long, default_value_t = 1280)]
         ticks: u64,
@@ -701,6 +734,7 @@ fn main() -> ExitCode {
         Command::Render {
             config,
             run_dir,
+            at,
             ticks,
             every,
             width,
@@ -723,7 +757,7 @@ fn main() -> ExitCode {
                 return refuse_resuming_toggles("flife render --run-dir");
             }
             render(
-                (config.as_ref(), run_dir.as_ref()),
+                (config.as_ref(), run_dir.as_ref(), at),
                 &overrides,
                 ticks,
                 every,
@@ -762,6 +796,7 @@ fn main() -> ExitCode {
             materials,
             removals,
             introductions,
+            regions,
             features: _,
         } => {
             let config = match load(&config, &overrides) {
@@ -791,7 +826,15 @@ fn main() -> ExitCode {
                     controllers,
                     metrics_every,
                 },
-                &ScheduledCommand::listed(&injections, &materials, &removals, &introductions),
+                &ScheduledCommand::listed_with_sources(
+                    &injections,
+                    &materials,
+                    &removals,
+                    &introductions,
+                    &regions.region_injections,
+                    &regions.region_materials,
+                    &regions.source_edits,
+                ),
                 persistence.as_ref(),
                 print,
             ))
@@ -805,6 +848,7 @@ fn main() -> ExitCode {
             materials,
             removals,
             introductions,
+            regions,
             checkpoint_durability,
         } => match flife_cli::branch(
             &parent,
@@ -812,11 +856,14 @@ fn main() -> ExitCode {
             &BranchOptions {
                 at,
                 name,
-                commands: ScheduledCommand::listed(
+                commands: ScheduledCommand::listed_with_sources(
                     &injections,
                     &materials,
                     &removals,
                     &introductions,
+                    &regions.region_injections,
+                    &regions.region_materials,
+                    &regions.source_edits,
                 ),
                 durability: checkpoint_durability,
             },
@@ -1132,7 +1179,7 @@ fn parse_workers(text: &str) -> Result<NonZeroUsize, String> {
 /// configuration read from it for the default colour): 2 when the
 /// configuration cannot be read or is invalid, 1 when the render fails.
 fn render(
-    (config, run_dir): (Option<&PathBuf>, Option<&PathBuf>),
+    (config, run_dir, at): (Option<&PathBuf>, Option<&PathBuf>, Option<u64>),
     overrides: &[FeatureOverride],
     ticks: u64,
     every: u64,
@@ -1186,9 +1233,10 @@ fn render(
         style,
         camera,
     };
-    let rendered = match run_dir {
-        Some(run_dir) => flife_cli::render_run(run_dir, &options, print),
-        None => flife_cli::render(&config, &options, print),
+    let rendered = match (run_dir, at) {
+        (Some(run_dir), Some(at)) => flife_cli::render_run_at(run_dir, at, &options, print),
+        (Some(run_dir), None) => flife_cli::render_run(run_dir, &options, print),
+        (None, _) => flife_cli::render(&config, &options, print),
     };
     match rendered {
         Ok(()) => ExitCode::SUCCESS,
@@ -1363,6 +1411,70 @@ mod tests {
         matches
             .subcommand()
             .map_or_else(Vec::new, |(_, sub)| ordered_overrides(sub))
+    }
+
+    #[test]
+    fn historical_render_requires_a_run_directory_and_keeps_latest_as_default() {
+        for at in ["0", "24"] {
+            let parsed = Cli::try_parse_from([
+                "flife", "render", "--run-dir", "run", "--at", at, "--out", "frames",
+            ])
+            .expect("a historical run render");
+            let Some(Command::Render { at: parsed_at, .. }) = parsed.command else {
+                panic!("the render command");
+            };
+            assert_eq!(parsed_at, at.parse().ok());
+        }
+        let parsed = Cli::try_parse_from([
+            "flife", "render", "--run-dir", "run", "--out", "frames",
+        ])
+        .expect("a latest run render");
+        assert!(matches!(parsed.command, Some(Command::Render { at: None, .. })));
+        for argv in [
+            &["flife", "render", "--at", "24", "--out", "frames"][..],
+            &["flife", "render", "config.toml", "--at", "24", "--out", "frames"][..],
+            &["flife", "render", "--run-dir", "run", "--at", "-1", "--out", "frames"][..],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn source_edit_flags_are_repeatable_on_run_and_branch() {
+        for argv in [
+            &[
+                "flife",
+                "run",
+                "config.toml",
+                "--edit-source",
+                "100:0:0:0=0",
+                "--edit-source",
+                "160:0:240:0=0.6,31=-0.8",
+            ][..],
+            &[
+                "flife",
+                "branch",
+                "parent",
+                "child",
+                "--edit-source",
+                "100:0:0:0=0",
+                "--edit-source",
+                "160:0:240:0=0.6,31=-0.8",
+            ][..],
+        ] {
+            let parsed = Cli::try_parse_from(argv).expect("valid source flags");
+            let edits = match parsed.command {
+                Some(Command::Run { regions, .. }) | Some(Command::Branch { regions, .. }) => {
+                    regions.source_edits
+                }
+                _ => panic!("run or branch"),
+            };
+            assert_eq!(edits.len(), 2);
+            assert_eq!((edits[0].tick, edits[0].source), (100, 0));
+            assert_eq!(edits[0].power.to_bits(), 0.0_f64.to_bits());
+            assert_eq!(edits[1].tick, 160);
+            assert_eq!(edits[1].direction[31].to_bits(), (-0.8_f64).to_bits());
+        }
     }
 
     #[test]

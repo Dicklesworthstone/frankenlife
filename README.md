@@ -145,8 +145,13 @@ converted to BT.709 limited range, as the Studio export's is, and tagged as such
 converted it with BT.601 and tagged no matrix, so players showed it in shifted colours.
 `flife render --run-dir DIR` renders a run directory (a run, a branch or a transplant) from where `flife resume`
 would continue it: the newest checkpoint that restores, with a write-ahead run's journal replayed past it. The run's
-pending commands apply at their ticks, and nothing is written to the directory. An evolved world can now be watched
-without re-running it from tick 0. A branch rendered this way ends at the world `flife resume` of the branch reaches.
+pending commands apply at their ticks, and the saved checkpoints and logical catalog contents are unchanged.
+Add `--at TICK` to render an exact historical tick and the interval after it. Recovery starts at the newest
+restorable checkpoint at or before that tick, then replays the complete known command history; commands accepted
+later than that checkpoint and recorded cancellations retain their original timing. Write-ahead runs use their
+journal; volatile runs use the newest restorable checkpoint's book. An ordinary founded run can reconstruct from
+tick 0 if earlier checkpoints were retained away, but a branch or transplant requires a suitable saved state.
+An evolved world can therefore be watched from an earlier interval without changing where its next resume starts.
 FL-020 gives the Studio a camera (zoom about the pointer, pan across the seams, reset) and selection by stable
 identity. FL-021 reads a selected organism back from the session as a bounded snapshot at its committed boundary,
 printed as an `inspected` record and drawn under the overlay's lines (its energy, age, motion, controller and held
@@ -476,6 +481,8 @@ cargo run --release -p flife-studio -- presets/reference-small-world.toml --run 
 cargo run --release -p flife-cli -- resume studio-run --until 20000
 cargo run --release -p flife-cli -- render --run-dir studio-run --ticks 1200 --every 4 \
     --width 2160 --height 2160 --fps 60 --out frames-run --video run-4k60.mp4
+cargo run --release -p flife-cli -- render --run-dir studio-run --at 1000 --ticks 512 --every 4 \
+    --width 1080 --height 1080 --out frames-history
 ```
 
 Run these from the repository root. The Studio draws through Metal into an AppKit window, so it must be built
@@ -590,16 +597,29 @@ E arms the energy brush, X the removal brush, M the material brush and I the int
 again disarms). With one armed, a click adds 64 units of declared energy to the field cell under it; removes the
 organisms within 12 points of it on screen, their energy recycled as a death's; adds 64 units of material whose
 composition is the selected organism's affinity direction, the material it converts best; or introduces 8
-founder-drawn organisms there. With the removal brush armed, a drag draws the disk instead of panning: press at
-its centre, drag out its radius, release to remove the organisms in it. `-` and `=` halve and double the armed
+founder-drawn organisms there. With E, M or X armed, a drag draws a disk instead of panning: press at its centre,
+drag out its radius, and release to add energy or material across the disk, or remove the organisms in it.
+Energy and material amounts are totals across the disk's cells, including across the torus seams; a disk too
+small to contain a cell centre uses the cell under the press. Material requires a selected organism.
+`-` and `=` halve and double the armed
 brush's amount (1 to 4,096 energy) or count (1 to 64 organisms), and with the removal brush armed `/` sends the
 removed energy elsewhere in turn: recycled as a death's, dissipated, or taken out of the modeled world. While one
 is armed, the overlay says what a click at the pointer would do, or the release of the disk being drawn: the
-energy it adds, in the model's units, and the cell it lands in, in world units; or for removal, the radius about
+energy it adds, in the model's units, and the cell or disk it lands in, in world units; or for removal, the radius about
 the pointer (or the press) and where the removed energy goes. The world shows where: the cell is outlined in
-amber, or the removal's disc in red. Each click or drawn disk is a command: a `submitted` record names the
+amber, an energy or material disk in amber, or the removal's disc in red. Each click or drawn disk is one command,
+with the amount captured at release: a `submitted` record names the
 boundary it will apply at, with its amount, count or disposition, and a `finished` record the tick it applied at
 and the energy it moved.
+
+Headless `flife run` and `flife branch` accept area brushes as
+`--inject-region TICK:X,Y:RADIUS:AMOUNT` and
+`--inject-material-region TICK:X,Y:RADIUS:AMOUNT:K=V,...`. For resource perturbation experiments,
+`--edit-source TICK:SOURCE:POWER:K=V,...` replaces an existing zero-based source's power and chemistry at a
+chosen boundary. For example, `--edit-source 100:0:0:0=0` disables source 0; a later
+`--edit-source 200:0:64:0=0.5` restores supply at 64 energy per simulated second with the stated composition.
+Unspecified chemistry channels are zero. Source paths and support remain fixed, edits survive checkpoints and
+branches, and explicit power overrides that source's oasis schedule. Both changes are ordinary recorded commands.
 
 G arms the measuring tool instead (plan §14.3's temporary measurement region; G again, or a brush key, puts it
 away). A click places the disk a removal click there would take, and a drag draws one, outlined in cyan. Nothing
@@ -644,7 +664,10 @@ and neither command writes over a file. FL-050 adds Cinema export controls direc
 `--export-every-ticks N` (exact simulation-time sampling with zero dropped or repeated slots), and
 `--export-camera FILE` (smooth torus-seam JSON keyframe path). Plan §13.8's other export modes are the command
 line's: `flife render` draws a configuration on simulation time, and `flife render --run-dir` draws a kept run from
-where it would resume. Gate G10 remains open until central verification closes FL-050.
+where it would resume, or from an exact earlier tick with `--at TICK`. `--ticks N` advances N ticks from that
+starting state; camera keyframes remain on the run's absolute tick clock. Historical start records identify
+the requested tick, the state checkpoint, and, for volatile runs, the checkpoint supplying the newer command
+history. Gate G10 remains open until central verification closes FL-050.
 
 `--run DIR` keeps the Studio's session in a new run directory (FL-024), as `flife run --run-dir` keeps a run: the
 configuration, the command journal (every brush applied is a journaled command under `write-ahead-before-apply`)

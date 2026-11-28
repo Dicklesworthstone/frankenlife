@@ -428,6 +428,9 @@ pub fn preview_line(preview: &BrushPreview) -> String {
         Preview::NoMaterial => {
             return "a click does nothing: select an organism for its material".to_owned();
         }
+        Preview::DrawnNoMaterial => {
+            return "a release does nothing: select an organism for its material".to_owned();
+        }
     };
     match stroke {
         Stroke::Energy { cell, amount } => format!(
@@ -435,10 +438,21 @@ pub fn preview_line(preview: &BrushPreview) -> String {
             decimal(amount, 1),
             place(cell, region)
         ),
+        Stroke::EnergyRegion { radius, amount, .. } => format!(
+            "{gesture} adds {} total energy across cells within {} world units of {about}",
+            decimal(amount, 1),
+            decimal(radius, places(radius))
+        ),
         Stroke::Material { cell, amount, .. } => format!(
             "{gesture} adds {} energy of the selected organism's material to {}",
             decimal(amount, 1),
             place(cell, region)
+        ),
+        Stroke::MaterialRegion { radius, amount, .. } => format!(
+            "{gesture} adds {} total energy of the selected organism's material across cells \
+             within {} world units of {about}",
+            decimal(amount, 1),
+            decimal(radius, places(radius))
         ),
         Stroke::Introduction {
             cell,

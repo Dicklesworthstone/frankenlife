@@ -58,12 +58,14 @@ use asupersync::Cx;
 
 use flife_backend_metal::ControllerChoice;
 use flife_core::canonical::Sha256Digest;
-use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _};
+use flife_core::checkpoint::{
+    ByteReader, CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _,
+};
 use flife_core::ids::{CommandId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
 use flife_runtime::{
-    Boundary, Command, CommandBook, Durability, Fork, Journal, JournalWriter, Restored,
+    Boundary, Command, CommandBook, Durability, Fork, Journal, JournalReplay, JournalWriter, Restored,
     SESSION_CHECKPOINT_CHUNKS, SessionConfig, SessionHandle, SessionOwner, Target, checkpoint_into,
     open_journaled, open_restored, restore_from,
 };
@@ -74,7 +76,7 @@ use crate::checkpointing::{
 };
 
 use crate::run::{
-    CheckpointAt, ControllerSummary, Finished, Plan, RUN_SCHEMA, RUN_SESSION, Record,
+    CheckpointAt, ControllerSummary, Finished, JournalMarks, Plan, RUN_SCHEMA, RUN_SESSION, Record,
     SkippedCheckpoint, Until, drive, finish, found, start, tracker, with_memory,
 };
 
@@ -200,18 +202,7 @@ impl FromStr for Material {
             return Err(bad());
         };
         let (x, y) = cell.split_once(',').ok_or_else(bad)?;
-        let mut direction = [0.0; MATERIAL_CHANNELS];
-        let mut named = [false; MATERIAL_CHANNELS];
-        for entry in channels.split(',') {
-            let (channel, value) = entry.split_once('=').ok_or_else(bad)?;
-            let channel: usize = channel.trim().parse().map_err(|_| bad())?;
-            let slot = named.get_mut(channel).ok_or_else(bad)?;
-            if *slot {
-                return Err(bad());
-            }
-            *slot = true;
-            direction[channel] = value.trim().parse().map_err(|_| bad())?;
-        }
+        let direction = parse_direction(channels).ok_or_else(bad)?;
         Ok(Self {
             tick: tick.trim().parse().map_err(|_| bad())?,
             cell: [
@@ -222,6 +213,156 @@ impl FromStr for Material {
             direction,
         })
     }
+}
+
+/// A region energy brush: `amount` is the total ecological energy shared
+/// among cell centres in the periodic disk, not an amount per cell. A disk
+/// containing no cell centre uses its centre's containing cell. Written
+/// `TICK:X,Y:RADIUS:AMOUNT`, with centre and radius in world units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionInjection {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Total energy to add across the disk.
+    pub amount: f64,
+}
+
+impl FromStr for RegionInjection {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("`{text}` is not TICK:X,Y:RADIUS:AMOUNT");
+        let mut parts = text.split(':');
+        let (Some(tick), Some(center), Some(radius), Some(amount), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(bad());
+        };
+        let (x, y) = center.split_once(',').ok_or_else(bad)?;
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            center: [
+                x.trim().parse().map_err(|_| bad())?,
+                y.trim().parse().map_err(|_| bad())?,
+            ],
+            radius: radius.trim().parse().map_err(|_| bad())?,
+            amount: amount.trim().parse().map_err(|_| bad())?,
+        })
+    }
+}
+
+/// A region material brush: the same total-energy disk as
+/// [`RegionInjection`], carrying an admissible signed chemical direction.
+/// Written `TICK:X,Y:RADIUS:AMOUNT:K=V,…`; admission checks the geometry,
+/// energy and direction norm before any tick is prepared.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RegionMaterial {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Total energy to add across the disk.
+    pub amount: f64,
+    /// The composition per unit energy, channel by channel.
+    pub direction: [f64; MATERIAL_CHANNELS],
+}
+
+impl FromStr for RegionMaterial {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:X,Y:RADIUS:AMOUNT:K=V,… \
+                 (channels K below {MATERIAL_CHANNELS}, each at most once)"
+            )
+        };
+        let (region, channels) = text.rsplit_once(':').ok_or_else(bad)?;
+        let region: RegionInjection = region.parse().map_err(|_| bad())?;
+        Ok(Self {
+            tick: region.tick,
+            center: region.center,
+            radius: region.radius,
+            amount: region.amount,
+            direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
+/// A source edit scheduled at a committed boundary, written
+/// `TICK:SOURCE:POWER:K=V,…`. `SOURCE` is the stable zero-based source index;
+/// `power` replaces its energy per second and `direction` replaces all
+/// composition channels (unspecified channels are zero). At least one
+/// channel must be written; `0=0` explicitly requests a zero composition.
+/// The edit moves no energy itself. Subsequent source deposition uses the
+/// replacement through the ordinary `source-power` ledger flow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceEdit {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The stable zero-based source index.
+    pub source: u32,
+    /// Replacement power in energy per second: finite and nonnegative.
+    pub power: f64,
+    /// Replacement composition per unit energy, with norm at most one.
+    pub direction: [f64; MATERIAL_CHANNELS],
+}
+
+impl FromStr for SourceEdit {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:SOURCE:POWER:K=V,… (zero-based source; channels K below \
+                 {MATERIAL_CHANNELS}, each at most once)"
+            )
+        };
+        let mut parts = text.split(':');
+        let (Some(tick), Some(source), Some(power), Some(channels), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(bad());
+        };
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            source: source.trim().parse().map_err(|_| bad())?,
+            power: power.trim().parse().map_err(|_| bad())?,
+            direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
+/// Parse each explicitly named channel once. Semantic limits are checked
+/// against the world at command admission, just as for numeric CLI fields.
+fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
+    let mut direction = [0.0; MATERIAL_CHANNELS];
+    let mut named = [false; MATERIAL_CHANNELS];
+    for entry in channels.split(',') {
+        let (channel, value) = entry.split_once('=')?;
+        let channel: usize = channel.trim().parse().ok()?;
+        let slot = named.get_mut(channel)?;
+        if *slot {
+            return None;
+        }
+        *slot = true;
+        direction[channel] = value.trim().parse().ok()?;
+    }
+    Some(direction)
 }
 
 /// A removal scheduled from the command line: every organism within
@@ -326,6 +467,12 @@ pub enum ScheduledCommand {
     Inject(Injection),
     /// Energy with a composition into a field cell.
     Material(Material),
+    /// Total energy across a disk in world coordinates.
+    InjectRegion(RegionInjection),
+    /// Total energy with a composition across a disk.
+    MaterialRegion(RegionMaterial),
+    /// Replace one source's power and composition at a tick boundary.
+    EditSource(SourceEdit),
     /// Organisms out of a disk.
     Remove(Removal),
     /// New organisms into a field cell.
@@ -339,6 +486,9 @@ impl ScheduledCommand {
         match self {
             Self::Inject(injection) => injection.tick,
             Self::Material(material) => material.tick,
+            Self::InjectRegion(region) => region.tick,
+            Self::MaterialRegion(region) => region.tick,
+            Self::EditSource(edit) => edit.tick,
             Self::Remove(removal) => removal.tick,
             Self::Introduce(introduction) => introduction.tick,
         }
@@ -359,6 +509,38 @@ impl ScheduledCommand {
             }) => Intervention::InjectMaterial {
                 cell,
                 amount,
+                direction,
+            },
+            Self::InjectRegion(RegionInjection {
+                center,
+                radius,
+                amount,
+                ..
+            }) => Intervention::InjectEnergyRegion {
+                center,
+                radius,
+                amount,
+            },
+            Self::MaterialRegion(RegionMaterial {
+                center,
+                radius,
+                amount,
+                direction,
+                ..
+            }) => Intervention::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            },
+            Self::EditSource(SourceEdit {
+                source,
+                power,
+                direction,
+                ..
+            }) => Intervention::EditSource {
+                source,
+                power,
                 direction,
             },
             Self::Remove(Removal {
@@ -402,6 +584,48 @@ impl ScheduledCommand {
             .chain(introductions.iter().copied().map(Self::Introduce))
             .collect()
     }
+
+    /// Existing command groups in their established order, followed by
+    /// region energy brushes and region material brushes. Adding region
+    /// support therefore preserves every legacy command identity.
+    #[must_use]
+    pub fn listed_with_regions(
+        injections: &[Injection],
+        materials: &[Material],
+        removals: &[Removal],
+        introductions: &[Introduction],
+        region_injections: &[RegionInjection],
+        region_materials: &[RegionMaterial],
+    ) -> Vec<Self> {
+        let mut commands = Self::listed(injections, materials, removals, introductions);
+        commands.extend(region_injections.iter().copied().map(Self::InjectRegion));
+        commands.extend(region_materials.iter().copied().map(Self::MaterialRegion));
+        commands
+    }
+
+    /// Established brush groups followed by source edits, preserving all
+    /// existing command identities and each group's command-line order.
+    #[must_use]
+    pub fn listed_with_sources(
+        injections: &[Injection],
+        materials: &[Material],
+        removals: &[Removal],
+        introductions: &[Introduction],
+        region_injections: &[RegionInjection],
+        region_materials: &[RegionMaterial],
+        source_edits: &[SourceEdit],
+    ) -> Vec<Self> {
+        let mut commands = Self::listed_with_regions(
+            injections,
+            materials,
+            removals,
+            introductions,
+            region_injections,
+            region_materials,
+        );
+        commands.extend(source_edits.iter().copied().map(Self::EditSource));
+        commands
+    }
 }
 
 impl From<Injection> for ScheduledCommand {
@@ -413,6 +637,24 @@ impl From<Injection> for ScheduledCommand {
 impl From<Material> for ScheduledCommand {
     fn from(material: Material) -> Self {
         Self::Material(material)
+    }
+}
+
+impl From<RegionInjection> for ScheduledCommand {
+    fn from(region: RegionInjection) -> Self {
+        Self::InjectRegion(region)
+    }
+}
+
+impl From<RegionMaterial> for ScheduledCommand {
+    fn from(region: RegionMaterial) -> Self {
+        Self::MaterialRegion(region)
+    }
+}
+
+impl From<SourceEdit> for ScheduledCommand {
+    fn from(edit: SourceEdit) -> Self {
+        Self::EditSource(edit)
     }
 }
 
@@ -926,12 +1168,44 @@ pub(crate) fn restorable(
     revision: Sha256Digest,
     session: SessionId,
 ) -> Result<Restored, CoreError> {
+    restorable_before(held, genomes, profile, revision, session, None)
+}
+
+/// Reject a future checkpoint before restoring its genome bank. Every
+/// supported environment format starts with the committed tick; parsing
+/// the streamed container has already verified this held chunk.
+fn restorable_before(
+    held: &[u8],
+    genomes: Option<io::Take<File>>,
+    profile: NumericalProfile,
+    revision: Sha256Digest,
+    session: SessionId,
+    not_after: Option<u64>,
+) -> Result<Restored, CoreError> {
     let reader = CheckpointReader::parse_streamed(
         held,
         &SESSION_CHECKPOINT_CHUNKS,
         ChunkFamily::Genomes,
         genomes.map(|file| Box::new(file) as Box<dyn io::Read>),
     )?;
+    if let Some(at) = not_after {
+        let environment = reader.chunk(ChunkFamily::Environment)?;
+        if !matches!(environment.version, 1 | 3 | 4) {
+            return Err(CoreError::IncompatibleCheckpoint {
+                reason: format!(
+                    "historical replay does not support environment version {}",
+                    environment.version
+                ),
+            });
+        }
+        let tick = ByteReader::new(environment.bytes, "environment chunk").u64()?;
+        if tick > at {
+            return Err(CoreError::StateConflict {
+                operation: "restore historical run",
+                detail: format!("checkpoint tick {tick} is after requested tick {at}"),
+            });
+        }
+    }
     let restored = restore_from(&reader, profile)?;
     if restored.world.config().config_hash() != revision {
         return Err(CoreError::StateConflict {
@@ -1655,6 +1929,181 @@ pub fn recover(
     })
 }
 
+/// A run reconstructed at an exact tick, without changing its saved
+/// checkpoints or journal.
+///
+/// The world is the historical state. The book includes the complete
+/// *known* command closure, including later acceptances: the journal does
+/// not record when a client submitted an acceptance. Continue through
+/// `replay` so recorded cancellations take effect at their original
+/// boundaries instead of being applied early or lost.
+pub struct HistoricalRun {
+    /// The saved configuration.
+    pub config: ValidatedConfig,
+    /// The committed world at the requested tick.
+    pub world: World,
+    /// All known commands, with outcomes reproduced through this tick.
+    pub book: CommandBook,
+    /// The remaining recorded outcomes and pending commands.
+    pub replay: JournalReplay,
+    /// The state checkpoint restored; none for a reconstructed founding world.
+    pub from: Option<CheckpointAt>,
+    /// Damaged checkpoints and checkpoints after the requested tick,
+    /// newest first, with each sequence recorded once.
+    pub skipped: Vec<SkippedCheckpoint>,
+    /// The full durable journal's watermarks, for a write-ahead run.
+    pub journal: Option<JournalMarks>,
+    /// The newest restorable checkpoint that supplies a volatile run's
+    /// complete known command history; none for a write-ahead run.
+    pub history_from: Option<CheckpointAt>,
+}
+
+/// Reconstruct the run in `run_dir` at exactly `at`, starting at the newest
+/// restorable checkpoint at or before it. Complete known command history
+/// comes from the write-ahead journal, or from the newest restorable
+/// checkpoint's book for a volatile run. Thus a command accepted after the
+/// selected state checkpoint, and a later cancellation, are both replayed.
+///
+/// An ordinary run may fall back to its configuration's founding world.
+/// A branch or transplant must retain a suitable checkpoint: its initial
+/// world cannot be reconstructed from configuration alone. A volatile run
+/// must retain at least one restorable history checkpoint. A target beyond
+/// the saved history continues its known pending commands as normal.
+///
+/// The source store stays locked while both history and state are read.
+/// No checkpoint, command acceptance, terminal outcome, or catalog index
+/// is written. The lock is released before simulation begins.
+///
+/// # Errors
+/// Configuration, catalog, and checkpoint errors; a
+/// [`CoreError::StateConflict`] when the store is held, no suitable branch
+/// or transplant checkpoint survives, or a volatile run has no known
+/// history; memory admission and replay failures.
+pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
+    let config = read_config(run_dir)?;
+    let revision = config.config_hash();
+    let store_path = run_dir.join(STORE_DIR);
+    if !store_path.is_dir() {
+        return Err(CoreError::StateConflict {
+            operation: "restore historical run",
+            detail: format!("{} has no saved checkpoint store", run_dir.display()),
+        });
+    }
+    let store = ChunkStore::open(store_path, StoreDurability::ProcessCrash)?;
+    let (session, lineage) = run_identity(run_dir, revision)?;
+    let limits = SessionConfig::from_config(session, &config)?;
+    let profile = NumericalProfile::reference_f32()?;
+    let mut skipped = Vec::new();
+    let (history, journal, history_from) = match limits.durability {
+        Durability::WriteAhead => {
+            let catalog = run_dir.join(CATALOG_FILE);
+            let history = on_plain_thread("read historical command journal", || {
+                CommandJournal::open(&catalog)?.open_run(session, revision)
+            })?;
+            let marks = history.watermarks();
+            (
+                history,
+                Some(JournalMarks {
+                    admitted: marks.admitted,
+                    outcomes: marks.outcomes,
+                }),
+                None,
+            )
+        }
+        Durability::Volatile => {
+            let recovered =
+                store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
+                    restorable(held, genomes, profile, revision, session)
+                })?;
+            skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
+                sequence: entry.sequence,
+                kind: entry.kind,
+                reason: entry.reason,
+            }));
+            let Some((sequence, restored)) = recovered.latest else {
+                return Err(CoreError::StateConflict {
+                    operation: "restore historical run",
+                    detail: format!(
+                        "{} has no restorable checkpoint containing its volatile command history",
+                        run_dir.display()
+                    ),
+                });
+            };
+            let history_from = CheckpointAt {
+                sequence,
+                tick: restored.world.tick().get(),
+            };
+            let history = restored.book.history();
+            // Release the newer world before restoring the older one.
+            drop(restored);
+            (history, None, Some(history_from))
+        }
+    };
+
+    let recovered = store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
+        restorable_before(held, genomes, profile, revision, session, Some(at))
+    })?;
+    skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
+        sequence: entry.sequence,
+        kind: entry.kind,
+        reason: entry.reason,
+    }));
+    skipped.sort_by_key(|entry| std::cmp::Reverse(entry.sequence));
+    skipped.dedup_by_key(|entry| entry.sequence);
+    let (mut world, mut book, from) = match recovered.latest {
+        Some((sequence, restored)) => {
+            let from = CheckpointAt {
+                sequence,
+                tick: restored.world.tick().get(),
+            };
+            (restored.world, restored.book, Some(from))
+        }
+        None if !lineage.is_empty() => {
+            return Err(CoreError::StateConflict {
+                operation: "restore historical run",
+                detail: format!(
+                    "{} is a branch from tick {} and has no restorable checkpoint at or before \
+                     tick {at}; its world cannot be founded from configuration",
+                    run_dir.display(),
+                    crate::branch::fork_tick(&lineage).map_or(0, Tick::get)
+                ),
+            });
+        }
+        None if session != RUN_SESSION => {
+            return Err(CoreError::StateConflict {
+                operation: "restore historical run",
+                detail: format!(
+                    "{} records {session} and has no restorable checkpoint at or before tick \
+                     {at}; only a founded run of {RUN_SESSION} can reconstruct its initial world \
+                     from configuration",
+                    run_dir.display()
+                ),
+            });
+        }
+        None => (
+            found(&config)?,
+            CommandBook::new(limits.session, limits.revision, limits.command_capacity),
+            None,
+        ),
+    };
+    book.set_durability(limits.durability);
+    drop(store);
+    world.admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
+    let mut replay = JournalReplay::new(&world, &mut book, &history)?;
+    drop(history);
+    replay.advance_to(&mut world, &mut book, Tick::new(at))?;
+    Ok(HistoricalRun {
+        config,
+        world,
+        book,
+        replay,
+        from,
+        skipped,
+        journal,
+        history_from,
+    })
+}
+
 /// The committed world checkpoint `sequence` of the run in `run_dir` holds,
 /// restored as [`recover`] restores one: a world of `config`, the
 /// configuration the run directory holds, with the commands of the session
@@ -1828,8 +2277,167 @@ pub fn resume(
 
 #[cfg(test)]
 mod tests {
-    use super::{Injection, Introduction, Material, Removal, ScheduledCommand};
-    use flife_engine::{Disposition, MATERIAL_CHANNELS};
+    use super::{
+        Injection, Introduction, Material, RegionInjection, RegionMaterial, Removal,
+        ScheduledCommand, SourceEdit,
+    };
+    use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+
+    #[test]
+    fn source_edits_require_an_explicit_replacement_power_and_composition() {
+        let edit: SourceEdit = " 40 : 3 : 2.5 : 0 = 0.6 , 7 = -0.0 , 31 = -0.8 "
+            .parse()
+            .expect("source edit");
+        let mut direction = [0.0; MATERIAL_CHANNELS];
+        direction[0] = 0.6;
+        direction[7] = -0.0;
+        direction[31] = -0.8;
+        assert_eq!(edit.tick, 40);
+        assert_eq!(edit.source, 3);
+        assert_eq!(edit.power.to_bits(), 2.5_f64.to_bits());
+        assert_eq!(
+            edit.direction.map(f64::to_bits),
+            direction.map(f64::to_bits)
+        );
+        let scheduled = ScheduledCommand::from(edit);
+        assert_eq!(scheduled.tick(), 40);
+        assert_eq!(
+            scheduled.intervention(),
+            Intervention::EditSource {
+                source: 3,
+                power: 2.5,
+                direction,
+            }
+        );
+        let off: SourceEdit = "0:0:0:0=0".parse().expect("explicitly zero");
+        assert_eq!(off.power.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(off.direction.map(f64::to_bits), [0; MATERIAL_CHANNELS]);
+        for bad in [
+            "",
+            "1:0:2",
+            "1:0:2:",
+            "1:0:2:0=1:extra",
+            "1:0:2:0=1,0=0",
+            "1:0:2:32=0",
+            "1:0:2:31",
+            "1:0:2:0=bad",
+            "1:-1:2:0=0",
+            "1:4294967296:2:0=0",
+            "-1:0:2:0=0",
+            "1:0:bad:0=0",
+        ] {
+            assert!(bad.parse::<SourceEdit>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn source_edits_follow_the_established_command_groups_without_renumbering_them() {
+        let injection: Injection = "9:0,0:1".parse().expect("cell");
+        let region: RegionInjection = "8:1,1:1:2".parse().expect("region");
+        let material: RegionMaterial = "7:1,1:1:3:0=0".parse().expect("material");
+        let edits = ["2:0:0:0=0", "1:1:12:5=-1"]
+            .map(|text| text.parse::<SourceEdit>().expect("source edit"));
+        let brushes = ScheduledCommand::listed_with_regions(
+            &[injection],
+            &[],
+            &[],
+            &[],
+            &[region],
+            &[material],
+        );
+        let listed = ScheduledCommand::listed_with_sources(
+            &[injection],
+            &[],
+            &[],
+            &[],
+            &[region],
+            &[material],
+            &edits,
+        );
+        assert_eq!(&listed[..brushes.len()], brushes.as_slice());
+        assert_eq!(
+            &listed[brushes.len()..],
+            &[
+                ScheduledCommand::EditSource(edits[0]),
+                ScheduledCommand::EditSource(edits[1])
+            ]
+        );
+        let commands = super::commands(&listed);
+        assert_eq!(
+            commands
+                .iter()
+                .map(|command| command.id.get())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            listed
+                .iter()
+                .map(ScheduledCommand::tick)
+                .collect::<Vec<_>>(),
+            vec![9, 8, 7, 2, 1],
+            "identity order does not sort away each group's command-line order"
+        );
+    }
+
+    #[test]
+    fn region_brushes_parse_world_coordinates_total_energy_and_signed_composition() {
+        let region: RegionInjection = " 40 : 3.5 , 7.25 : 2 : 12.5 ".parse().expect("region");
+        assert_eq!(
+            region,
+            RegionInjection {
+                tick: 40,
+                center: [3.5, 7.25],
+                radius: 2.0,
+                amount: 12.5,
+            }
+        );
+        let material: RegionMaterial = "40:3.5,7.25:2:12.5:0=0.6,31=-0.8"
+            .parse()
+            .expect("material region");
+        let mut direction = [0.0; MATERIAL_CHANNELS];
+        direction[0] = 0.6;
+        direction[31] = -0.8;
+        assert_eq!(material.direction, direction);
+        let old = Injection {
+            tick: 1,
+            cell: [0, 0],
+            amount: 1.0,
+        };
+        let listed =
+            ScheduledCommand::listed_with_regions(&[old], &[], &[], &[], &[region], &[material]);
+        assert_eq!(listed[0], ScheduledCommand::Inject(old));
+        assert_eq!(listed[1].tick(), 40);
+        assert_eq!(
+            listed[1].intervention(),
+            Intervention::InjectEnergyRegion {
+                center: [3.5, 7.25],
+                radius: 2.0,
+                amount: 12.5,
+            }
+        );
+        assert_eq!(
+            listed[2].intervention(),
+            Intervention::InjectMaterialRegion {
+                center: [3.5, 7.25],
+                radius: 2.0,
+                amount: 12.5,
+                direction,
+            }
+        );
+        for bad in ["", "1:2,3:4", "1:2,3:4:5:6", "-1:2,3:4:5", "1:2,3,4:5:6"] {
+            assert!(bad.parse::<RegionInjection>().is_err(), "{bad}");
+        }
+        for bad in [
+            "1:2,3:4:5",
+            "1:2,3:4:5:",
+            "1:2,3:4:5:32=1",
+            "1:2,3:4:5:0=0.5,0=0.5",
+            "1:2,3:4:5:0=1:6",
+        ] {
+            assert!(bad.parse::<RegionMaterial>().is_err(), "{bad}");
+        }
+    }
 
     /// `TICK:X,Y:COUNT:ENERGY`, in that order, and nothing else.
     #[test]

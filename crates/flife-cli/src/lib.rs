@@ -53,14 +53,15 @@
 //! - [`mod@render`]: pre-rendered PNG frames and video through the
 //!   Studio's FrankenManim view. [`render()`] founds a configuration;
 //!   [`render_run`] continues a run directory (a run, branch or transplant)
-//!   from the state `flife resume` would, its commands applying at their
-//!   ticks, and writes nothing to it (plan §13.8's checkpoint replay
-//!   export).
+//!   from the state `flife resume` would, while [`render_run_at`] seeks an
+//!   exact earlier tick through [`recover_at`]. Both retain command and
+//!   cancellation timing and write nothing to the source run (plan §13.8's
+//!   checkpoint replay export).
 //!
 //! The `flife` binary wraps these as `flife validate <config>`,
 //! `flife capabilities [--config C]`,
 //! `flife run <config> --ticks N --every K [--run-dir DIR]`,
-//! `flife render (<config> | --run-dir DIR) --ticks N --out FRAMES [--video V]`,
+//! `flife render (<config> | --run-dir DIR [--at T]) --ticks N --out FRAMES [--video V]`,
 //! `flife resume DIR --until T`, `flife step DIR [--ticks N]`,
 //! `flife branch PARENT DIR [--at T] [--name N] [--inject …] [--remove …]`,
 //! `flife inspect DIR [--at T] [--field]`,
@@ -135,14 +136,15 @@ pub use package::{
     PACKAGE_WORLD_FILE, Package, PackageSource, PackageWorld, read_package, write_package,
 };
 pub use persist::{
-    CATALOG_FILE, CONFIG_FILE, Checkpoints, Injection, Introduction, MANIFEST_FILE, Material,
-    Persistence, Recovered, Removal, ResumeOptions, STORE_DIR, ScheduledCommand, StoreDurability,
-    create, open_session, recover, restore_checkpoint, resume, vacant, write_studio_manifest,
+    CATALOG_FILE, CONFIG_FILE, Checkpoints, HistoricalRun, Injection, Introduction, MANIFEST_FILE,
+    Material, Persistence, Recovered, RegionInjection, RegionMaterial, Removal, ResumeOptions,
+    STORE_DIR, ScheduledCommand, SourceEdit, StoreDurability, create, open_session, recover,
+    recover_at, restore_checkpoint, resume, vacant, write_studio_manifest,
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,
     RenderOptions, RenderProjection, RenderRecord, RenderedRun, Y4M_TO_H264, encode_y4m,
-    encoding_bytes, render, render_run, resolve_color_mapping, validate_v2_visual_style,
+    encoding_bytes, render, render_run, render_run_at, resolve_color_mapping, validate_v2_visual_style,
     video_encoder,
 };
 pub use run::{

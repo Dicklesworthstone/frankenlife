@@ -238,7 +238,6 @@ pub(super) fn settle_with(
     {
         true
     } else {
-        spatial_uptake.clear();
         super::spatial_chemistry_prepass_fused(
             rules,
             population,

@@ -103,7 +103,7 @@ use flife_field::{
     apply_deposit_streams_to_carrier_on, apply_deposits_to_carrier_on, apply_grants_on,
     count_cell_occupancy, demand_with_scratch, demands_on, initial_source,
     reduce_dual_carrier_field_on, reduce_field_on, resolve_uptake_on,
-    resolve_uptake_with_on_workers, state::CHANNELS,
+    resolve_uptake_with_by_demand_on_workers, state::CHANNELS,
 };
 use flife_genome::{
     AFFINITY_TERMS, CADHERIN_TERMS, CadherinTraits, CandidateRejection, Genome, GenomeQuota,
@@ -3321,17 +3321,16 @@ impl World {
         // during the off-CPU controller overlap window).
         let uptake = match precomputed_uptake {
             Some(result) => result?,
-            None => {
-                let summary =
-                    uptake_with(rules, rows, observed, demands, grants, uptake_state, lanes)?;
-                // The packets are in (cell, identity) order, so grouping them by
-                // demand keeps each organism's in cell order.
-                let granted = grants.packets();
-                by_demand.group_on(demands.len(), granted.len(), lanes.len(), |at| {
-                    granted.get(at).map_or(usize::MAX, |packet| packet.demand)
-                })?;
-                summary
-            }
+            None => uptake_with(
+                rules,
+                rows,
+                observed,
+                demands,
+                grants,
+                by_demand,
+                uptake_state,
+                lanes,
+            )?,
         };
         let granted = grants.packets();
 
@@ -5572,12 +5571,17 @@ fn sample_dual_on(
 /// the reference does not, and the world stops using it. Either way the
 /// demands and grants are the reference's. The reference's demands are
 /// computed on the lanes ([`demands_on_lanes`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "private Phase-5 uptake helper taking rules, state, grants, demand bins, backend, and lanes"
+)]
 fn uptake_with(
     rules: &Rules,
     rows: &[Organism],
     field: &FieldState,
     demands: &mut Vec<Demand>,
     grants: &mut Grants,
+    by_demand: &mut Bins,
     uptake: &mut Uptake,
     lanes: &mut [DecisionLane],
 ) -> Result<UptakeSummary, CoreError> {
@@ -5607,6 +5611,10 @@ fn uptake_with(
         match served {
             Ok(summary) => {
                 report.ticks = report.ticks.saturating_add(1);
+                let granted = grants.packets();
+                by_demand.group_on(demands.len(), granted.len(), lanes.len(), |at| {
+                    granted.get(at).map_or(usize::MAX, |packet| packet.demand)
+                })?;
                 return Ok(summary);
             }
             Err(error) => {
@@ -5620,11 +5628,12 @@ fn uptake_with(
                     lanes,
                     lanes.len(),
                 )?;
-                let summary = resolve_uptake_with_on_workers(
+                let summary = resolve_uptake_with_by_demand_on_workers(
                     field,
                     rules.exchange,
                     demands,
                     grants,
+                    by_demand,
                     lanes.len(),
                 )?;
                 report.failure = Some(error.to_string());
@@ -5642,7 +5651,14 @@ fn uptake_with(
         lanes,
         lanes.len(),
     )?;
-    resolve_uptake_with_on_workers(field, rules.exchange, demands, grants, lanes.len())
+    resolve_uptake_with_by_demand_on_workers(
+        field,
+        rules.exchange,
+        demands,
+        grants,
+        by_demand,
+        lanes.len(),
+    )
 }
 
 /// Phase 5's demands on the reference, on up to `workers` lanes: `demands`
@@ -5661,11 +5677,15 @@ fn demands_on_lanes(
     lanes: &mut [DecisionLane],
     workers: usize,
 ) -> Result<(), CoreError> {
-    demands.clear();
     if rows.is_empty() {
+        demands.clear();
         return Ok(());
     }
-    reserve_for(demands, rows.len(), "organism demands")?;
+    reserve_for(
+        demands,
+        rows.len().saturating_sub(demands.len()),
+        "organism demands",
+    )?;
     let placeholder = Demand {
         organism: rows[0].id,
         position: rows[0].position,
@@ -5688,7 +5708,7 @@ fn demands_on_lanes(
         .chunks(tile_len)
         .zip(demands.chunks_mut(tile_len))
         .collect();
-    flife_core::pool::try_parallel_tasks_with_lanes(
+    let result = flife_core::pool::try_parallel_tasks_with_lanes(
         worker_budget,
         "uptake demands",
         lanes,
@@ -5706,7 +5726,11 @@ fn demands_on_lanes(
             }
             Ok(())
         },
-    )
+    );
+    if result.is_err() {
+        demands.clear();
+    }
+    result
 }
 
 /// CPU Phase 5 (uptake + demand grouping), optional Phase 6 fused spatial
@@ -5947,19 +5971,14 @@ fn run_overlapped_phase56(
         cpu_workers,
     )
     .and_then(|()| {
-        let summary = resolve_uptake_with_on_workers(
+        resolve_uptake_with_by_demand_on_workers(
             ov.observed,
             rules.exchange,
             ov.demands,
             ov.grants,
+            ov.by_demand,
             cpu_workers,
-        )?;
-        let granted = ov.grants.packets();
-        ov.by_demand
-            .group_on(ov.demands.len(), granted.len(), cpu_workers, |at| {
-                granted.get(at).map_or(usize::MAX, |packet| packet.demand)
-            })?;
-        Ok(summary)
+        )
     });
     let uptake_ok = uptake_res.is_ok();
     ov.uptake_result = Some(uptake_res);
@@ -7108,8 +7127,7 @@ fn compute_tile_compositions(
 /// `compositions_into` + `settle_all` path.
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "private Phase-6 fused L2-pinned halo-scan compositions and chemistry runner"
+    reason = "private Phase-6 fused L2-pinned halo-scan compositions and chemistry wrapper"
 )]
 fn spatial_chemistry_prepass_fused(
     rules: &Rules,
@@ -7124,9 +7142,46 @@ fn spatial_chemistry_prepass_fused(
     compositions: (&mut Vec<[f64; CHANNELS]>, &mut Vec<u32>),
     spatial_uptake: &mut Vec<(UptakeSettlement, EnergyBudget)>,
 ) -> bool {
+    if spatial_chemistry_prepass_fused_inner(
+        rules,
+        population,
+        observed,
+        grants,
+        count,
+        workers,
+        spatial_rows,
+        row_to_spatial,
+        spatial_tile_offsets,
+        compositions,
+        spatial_uptake,
+    ) {
+        true
+    } else {
+        spatial_uptake.clear();
+        false
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "private Phase-6 fused spatial halo-composition + chemistry pre-pass inner body"
+)]
+fn spatial_chemistry_prepass_fused_inner(
+    rules: &Rules,
+    population: &Population,
+    observed: &FieldState,
+    grants: (&Bins, &[GrantPacket], &Bins),
+    count: usize,
+    workers: usize,
+    spatial_rows: &[u32],
+    row_to_spatial: &[u32],
+    spatial_tile_offsets: &[usize; SPATIAL_TILES + 1],
+    compositions: (&mut Vec<[f64; CHANNELS]>, &mut Vec<u32>),
+    spatial_uptake: &mut Vec<(UptakeSettlement, EnergyBudget)>,
+) -> bool {
     const MAX_HALO_CELLS: usize = 4_608;
 
-    spatial_uptake.clear();
     let ordered_slots = population.ordered_slots();
     let (by_demand, granted, grants_bins) = grants;
     let (cell_compositions, packet_compositions) = compositions;
@@ -7562,7 +7617,6 @@ fn spatial_chemistry_prepass(
     spatial_tile_offsets: &[usize; SPATIAL_TILES + 1],
     spatial_uptake: &mut Vec<(UptakeSettlement, EnergyBudget)>,
 ) {
-    spatial_uptake.clear();
     let ordered_slots = population.ordered_slots();
     if workers <= 1
         || count == 0
@@ -7575,9 +7629,11 @@ fn spatial_chemistry_prepass(
         || rules.limits.affinity_norm() > rules.chemistry.affinity_norm_limit()
         || !rules.exchange.is_grid_cic()
     {
+        spatial_uptake.clear();
         return;
     }
     let Ok(zero_budget) = EnergyBudget::new(0.0) else {
+        spatial_uptake.clear();
         return;
     };
     let placeholder = (
@@ -8753,7 +8809,11 @@ fn partition_spatial_tiles(
     let inv_w = (SPATIAL_NX as f64) / width;
     let inv_h = (SPATIAL_NY as f64) / height;
     set_len_reuse(row_to_spatial, rows.len(), 0);
-    let bin_chunks = worker_budget.min(rows.len().div_ceil(1_024)).max(1);
+    let bin_chunks = worker_budget
+        .saturating_mul(2)
+        .min(64)
+        .min(rows.len().div_ceil(1_024))
+        .max(1);
     let bin_len = rows.len().div_ceil(bin_chunks);
     struct BinTask<'a> {
         rows: &'a [Organism],

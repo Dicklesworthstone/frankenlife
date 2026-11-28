@@ -1835,3 +1835,221 @@ fn reduce_run_single_and_multi_packet_matches_across_carriers_and_sequence_modes
         }
     }
 }
+
+#[test]
+fn bins_group_on_power_of_two_stripes_and_reuse_matches_serial_bit_for_bit() {
+    let limits = BufferLimits::host();
+    let max_buckets = 65_536_usize;
+    let max_items = 30_000_usize;
+    let mut serial = Bins::with_capacity(
+        "serial reuse",
+        max_buckets as u64,
+        max_items as u64,
+        &limits,
+    )
+    .expect("serial cap");
+    let mut par = Bins::with_capacity("par reuse", max_buckets as u64, max_items as u64, &limits)
+        .expect("par cap");
+    let cap_bytes = par.allocated_bytes();
+
+    // Mix non-power-of-two and power-of-two bucket counts across growing and
+    // shrinking item counts (all above PARALLEL_ITEMS_MIN = 24_576) so buffer
+    // reuse of `offsets` and `order` is exercised without clearing in between.
+    let cases: [(usize, usize, u64); 4] = [
+        (300, 28_000, 11),
+        (17_321, 25_000, 29),
+        (65_536, 30_000, 47),
+        (1_000, 26_000, 73),
+    ];
+    for (buckets, items, seed) in cases {
+        let mut rng = lcg(seed);
+        let keys: Vec<usize> = (0..items)
+            .map(|_| ((rng() * (buckets as f64)) as usize).min(buckets - 1))
+            .collect();
+        serial.group(buckets, items, |i| keys[i]).expect("serial");
+        for workers in [2, 4, 8] {
+            par.group_on(buckets, items, workers, |i| keys[i])
+                .expect("parallel");
+            assert_eq!(par.offsets(), serial.offsets(), "b={buckets} w={workers}");
+            assert_eq!(par.order(), serial.order(), "b={buckets} w={workers}");
+            assert_eq!(
+                par.occupied_buckets(),
+                serial.occupied_buckets(),
+                "b={buckets} w={workers}"
+            );
+            assert_eq!(par.largest(), serial.largest(), "b={buckets} w={workers}");
+            assert_eq!(par.allocated_bytes(), cap_bytes, "no heap growth");
+        }
+    }
+
+    // Out-of-bounds item must report exact error and leave `par` completely empty.
+    let err = par
+        .group_on(1_000, 26_000, 4, |i| {
+            if i == 19_123 { 1_000 } else { i % 1_000 }
+        })
+        .expect_err("oob bucket");
+    assert!(matches!(err, CoreError::LayoutMismatch { .. }));
+    assert!(par.offsets().is_empty());
+    assert!(par.order().is_empty());
+    assert!(par.occupied_buckets().is_empty());
+    assert_eq!(par.largest(), 0);
+}
+
+#[test]
+fn resolve_uptake_with_by_demand_matches_reference_across_workers_reuse_and_errors() {
+    use flife_field::{ExchangeKernel, resolve_uptake_with_by_demand_on_workers};
+
+    let g = grid(128, 128);
+    let base = field(g, 99173);
+    let mut rng = lcg(44551);
+    let mut demands_full = Vec::with_capacity(12_000);
+    for i in 0..12_000_u64 {
+        let pos = [
+            rng() * f64::from(g.cells_x()),
+            rng() * f64::from(g.cells_y()),
+        ];
+        let amount = match i % 7 {
+            0 => 0.0,
+            1 => 30.0,
+            _ => 0.05 + rng() * 0.5,
+        };
+        demands_full.push(Demand {
+            organism: OrganismId::new(i + 1),
+            position: pos,
+            amount,
+        });
+    }
+    let demands_shrunk = &demands_full[..9_500];
+    let limits = BufferLimits::host();
+
+    let run_reference = |dem: &[Demand]| {
+        let mut g_ref = Grants::with_capacity(&g, demands_full.len() as u64, &limits).expect("g");
+        let mut b_ref = Bins::with_capacity(
+            "ref by_demand",
+            demands_full.len() as u64,
+            (demands_full.len() * 4) as u64,
+            &limits,
+        )
+        .expect("b");
+        let sum = resolve_uptake(&base, dem, &mut g_ref).expect("ref resolve");
+        let pkts = g_ref.packets();
+        b_ref
+            .group(dem.len(), pkts.len(), |at| pkts[at].demand)
+            .expect("ref group");
+        (sum, g_ref, b_ref)
+    };
+    let (sum1_ref, g1_ref, b1_ref) = run_reference(&demands_full);
+    let (sum2_ref, g2_ref, b2_ref) = run_reference(demands_shrunk);
+
+    for workers in [1, 2, 4, 8] {
+        let mut grants = Grants::with_capacity(&g, demands_full.len() as u64, &limits).expect("g");
+        let mut by_demand = Bins::with_capacity(
+            "par by_demand",
+            demands_full.len() as u64,
+            (demands_full.len() * 4) as u64,
+            &limits,
+        )
+        .expect("b");
+        let g_alloc = grants.allocated_bytes();
+        let b_alloc = by_demand.allocated_bytes();
+
+        // Tick 1: full population (exercises parallel totals + parallel Bins).
+        let sum1 = resolve_uptake_with_by_demand_on_workers(
+            &base,
+            ExchangeKernel::GridCicV1,
+            &demands_full,
+            &mut grants,
+            &mut by_demand,
+            workers,
+        )
+        .expect("tick 1");
+        assert_eq!(
+            format!("{sum1:?}"),
+            format!("{sum1_ref:?}"),
+            "w={workers} t1 sum"
+        );
+        assert_eq!(
+            grants
+                .totals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            g1_ref
+                .totals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            "w={workers} t1 totals"
+        );
+        assert_eq!(grants.packets().len(), g1_ref.packets().len());
+        assert_eq!(
+            by_demand.offsets(),
+            b1_ref.offsets(),
+            "w={workers} t1 offsets"
+        );
+        assert_eq!(by_demand.order(), b1_ref.order(), "w={workers} t1 order");
+        assert_eq!(
+            by_demand.occupied_buckets(),
+            b1_ref.occupied_buckets(),
+            "w={workers} t1 occ"
+        );
+        assert_eq!(grants.allocated_bytes(), g_alloc);
+        assert_eq!(by_demand.allocated_bytes(), b_alloc);
+
+        // Tick 2: shrunk population reusing live `grants` and `by_demand` buffers.
+        let sum2 = resolve_uptake_with_by_demand_on_workers(
+            &base,
+            ExchangeKernel::GridCicV1,
+            demands_shrunk,
+            &mut grants,
+            &mut by_demand,
+            workers,
+        )
+        .expect("tick 2");
+        assert_eq!(
+            format!("{sum2:?}"),
+            format!("{sum2_ref:?}"),
+            "w={workers} t2 sum"
+        );
+        assert_eq!(
+            grants
+                .totals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            g2_ref
+                .totals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            "w={workers} t2 totals"
+        );
+        assert_eq!(
+            by_demand.offsets(),
+            b2_ref.offsets(),
+            "w={workers} t2 offsets"
+        );
+        assert_eq!(by_demand.order(), b2_ref.order(), "w={workers} t2 order");
+        assert_eq!(grants.allocated_bytes(), g_alloc);
+        assert_eq!(by_demand.allocated_bytes(), b_alloc);
+
+        // Error path must clear both `grants` and `by_demand`.
+        let mut bad = demands_shrunk[..16].to_vec();
+        bad[5].amount = f64::NAN;
+        let err = resolve_uptake_with_by_demand_on_workers(
+            &base,
+            ExchangeKernel::GridCicV1,
+            &bad,
+            &mut grants,
+            &mut by_demand,
+            workers,
+        )
+        .expect_err("NaN demand");
+        assert!(matches!(err, CoreError::NumericalInvalid { .. }));
+        assert!(grants.totals().is_empty());
+        assert!(grants.packets().is_empty());
+        assert!(grants.debits().is_empty());
+        assert!(by_demand.offsets().is_empty());
+        assert!(by_demand.order().is_empty());
+    }
+}

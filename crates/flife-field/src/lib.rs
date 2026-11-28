@@ -125,5 +125,6 @@ pub use uptake::{
     CellDebit, Demand, GrantDebit, GrantPacket, Grants, RequestRule, UptakeBackend, UptakeCell,
     UptakeSummary, UptakeWork, apply_grants, apply_grants_on, demand, demand_with,
     demand_with_scratch, demands, demands_on, demands_with, resolve_uptake, resolve_uptake_on,
-    resolve_uptake_on_workers, resolve_uptake_with, resolve_uptake_with_on_workers,
+    resolve_uptake_on_workers, resolve_uptake_with, resolve_uptake_with_by_demand_on_workers,
+    resolve_uptake_with_on_workers,
 };

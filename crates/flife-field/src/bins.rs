@@ -172,7 +172,11 @@ impl Bins {
         if workers <= 1 || items < PARALLEL_ITEMS_MIN || buckets < 256 {
             return self.group(buckets, items, bucket_of);
         }
-        self.clear();
+        // Keep `offsets` and `order` lengths intact for steady-state reuse;
+        // Pass 3 overwrites every element on success and error paths call
+        // `self.clear()`.
+        self.occupied.clear();
+        self.largest = 0;
         let result = self.group_into_parallel(buckets, items, workers, &bucket_of);
         if result.is_err() {
             self.clear();
@@ -182,7 +186,7 @@ impl Bins {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "two-level 64-stripe L1-resident stable parallel counting sort preserving exact serial order"
+        reason = "two-level L1-resident stable parallel counting sort preserving exact serial order"
     )]
     fn group_into_parallel(
         &mut self,
@@ -208,15 +212,27 @@ impl Bins {
             detail: format!("item {item} names bucket {bucket} of {buckets}"),
         };
 
-        self.offsets.resize(buckets + 1, 0);
         if items == 0 {
+            self.offsets.clear();
+            self.offsets.resize(buckets + 1, 0);
+            self.order.clear();
             self.largest = 0;
             return Ok(());
         }
 
-        let stripe_width = buckets.div_ceil(STRIPES).max(1);
+        // Round `stripe_width` up to a power of two so every bucket-to-stripe
+        // and stripe-local bucket lookup compiles to a 1-cycle shift/mask
+        // instead of 64-bit hardware division while keeping `stripe_count <=
+        // STRIPES` and `stripe_width <= STACK_STRIPE_BUCKETS` on 1024x1024.
+        let raw_width = buckets.div_ceil(STRIPES).max(1);
+        let stripe_width = raw_width.checked_next_power_of_two().unwrap_or(raw_width);
+        let stripe_shift = stripe_width.trailing_zeros();
+        let stripe_mask = stripe_width - 1;
         let stripe_count = buckets.div_ceil(stripe_width);
-        let chunk_count = workers.min(items.div_ceil(4_096)).clamp(1, 64);
+        let chunk_count = workers
+            .saturating_mul(2)
+            .min(items.div_ceil(4_096))
+            .clamp(1, 64);
         let chunk_len = items.div_ceil(chunk_count);
 
         // Pass 1: per-chunk coarse stripe histograms + exact lowest-index bounds check.
@@ -246,7 +262,7 @@ impl Bins {
                     if bucket >= buckets {
                         return Err(outside(item, bucket));
                     }
-                    chunk.counts[bucket / stripe_width] += 1;
+                    chunk.counts[bucket >> stripe_shift] += 1;
                 }
                 Ok(())
             },
@@ -332,7 +348,7 @@ impl Bins {
                         if bucket >= buckets {
                             return Err(outside(item, bucket));
                         }
-                        let s = bucket / stripe_width;
+                        let s = bucket >> stripe_shift;
                         let pos = cursors[s];
                         cursors[s] = pos + 1;
                         let Some(slot) = task.dsts[s].get_mut(pos) else {
@@ -351,10 +367,20 @@ impl Bins {
             )?;
         }
 
-        // Pass 3: 128 independent L1-resident local counting sorts directly into
-        // disjoint slices of `self.offsets[1..=buckets]` and `self.order[..items]`.
+        // Pass 3: independent L1-resident local counting sorts directly into
+        // disjoint slices of `self.offsets[1..=buckets]` and `self.order[..items]`,
+        // reusing existing initialized lengths to avoid redundant serial zeroing.
+        if self.offsets.len() > buckets {
+            self.offsets.truncate(buckets + 1);
+        } else {
+            self.offsets.resize(buckets + 1, 0);
+        }
         self.offsets[0] = 0;
-        self.order.resize(items, 0);
+        if self.order.len() >= items {
+            self.order.truncate(items);
+        } else {
+            self.order.resize(items, 0);
+        }
         struct StripeTask<'a> {
             bucket_base: usize,
             item_base: usize,
@@ -368,7 +394,7 @@ impl Bins {
         let mut rem_offsets = &mut self.offsets[1..=buckets];
         let mut rem_order = self.order.as_mut_slice();
         for (s, buf) in stripe_bufs.iter().enumerate() {
-            let bucket_base = s * stripe_width;
+            let bucket_base = s << stripe_shift;
             let bucket_len = (buckets - bucket_base).min(stripe_width);
             let item_base = stripe_bases[s];
             let item_len = buf.len();
@@ -417,7 +443,7 @@ impl Bins {
                     &mut heap_counts
                 };
                 for &(bucket_u32, _) in task.staged {
-                    counts[(bucket_u32 as usize) - task.bucket_base] += 1;
+                    counts[(bucket_u32 as usize) & stripe_mask] += 1;
                 }
                 let mut local_run = 0_u32;
                 let mut largest = 0_u32;
@@ -451,7 +477,7 @@ impl Bins {
                     *out_off = base_u32 + local_run;
                 }
                 for &(bucket_u32, item_u32) in task.staged {
-                    let local_b = (bucket_u32 as usize) - task.bucket_base;
+                    let local_b = (bucket_u32 as usize) & stripe_mask;
                     let dst = counts[local_b] as usize;
                     counts[local_b] = (dst as u32) + 1;
                     task.order_out[dst] = item_u32;

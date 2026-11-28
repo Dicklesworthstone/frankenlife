@@ -407,22 +407,22 @@ impl Grants {
 
     fn reset(&mut self) {
         self.begin_resolve();
+        self.totals.clear();
+        self.bins.clear();
         self.debits.clear();
         self.packets.clear();
         self.staged.clear();
     }
 
-    /// Prepare for a new resolution while preserving `debits`, `packets` and
-    /// `staged` lengths so parallel overwrite paths avoid redundant
-    /// single-threaded zero-fills; every error path still calls
-    /// [`Self::reset`].
+    /// Prepare for a new resolution while preserving `totals`, `bins`,
+    /// `debits`, `packets`, and `staged` lengths so parallel overwrite paths
+    /// avoid redundant single-threaded zero-fills; every error path still
+    /// calls [`Self::reset`].
     fn begin_resolve(&mut self) {
         self.grid = None;
-        self.totals.clear();
         self.summary = UptakeSummary::default();
         self.applied = false;
         self.identities.clear();
-        self.bins.clear();
     }
 }
 
@@ -579,9 +579,35 @@ pub fn resolve_uptake_with_on_workers(
     workers: usize,
 ) -> Result<UptakeSummary, CoreError> {
     grants.begin_resolve();
-    let result = resolve_into(field, kernel, demands, grants, workers);
+    let result = resolve_into(field, kernel, demands, grants, None, workers);
     if result.is_err() {
         grants.reset();
+    }
+    result
+}
+
+/// [`resolve_uptake_with_on_workers`] that also groups the resulting
+/// [`Grants::packets`] into `by_demand` (preserving cell order within each
+/// demand bucket) and computes [`Grants::totals`] directly from `by_demand`
+/// across all `workers` in one pass instead of rescanning the full packet array
+/// per demand band. Produces 0-ULP bit-identical `grants` and `by_demand`.
+///
+/// # Errors
+/// As [`resolve_uptake_with_on_workers`] and [`Bins::group_on`]; on error both
+/// `grants` and `by_demand` are cleared.
+pub fn resolve_uptake_with_by_demand_on_workers(
+    field: &FieldState,
+    kernel: ExchangeKernel,
+    demands: &[Demand],
+    grants: &mut Grants,
+    by_demand: &mut Bins,
+    workers: usize,
+) -> Result<UptakeSummary, CoreError> {
+    grants.begin_resolve();
+    let result = resolve_into(field, kernel, demands, grants, Some(by_demand), workers);
+    if result.is_err() {
+        grants.reset();
+        by_demand.clear();
     }
     result
 }
@@ -591,6 +617,7 @@ fn resolve_into(
     kernel: ExchangeKernel,
     demands: &[Demand],
     grants: &mut Grants,
+    by_demand: Option<&mut Bins>,
     workers: usize,
 ) -> Result<UptakeSummary, CoreError> {
     let grid = *field.grid();
@@ -730,7 +757,11 @@ fn resolve_into(
             tally.record(debit, len);
         }
     }
-    finish(grid, demands.len(), grants, tally, workers)
+    if let Some(by_demand) = by_demand {
+        finish_with_by_demand(grid, demands.len(), grants, by_demand, tally, workers)
+    } else {
+        finish(grid, demands.len(), grants, tally, workers)
+    }
 }
 
 /// Check `demands` and stage their packets in identity order, using up to
@@ -1075,6 +1106,67 @@ fn finish(
         for packet in &grants.packets {
             let total = &mut grants.totals[packet.demand];
             *total = add_down(*total, packet.granted);
+        }
+    }
+    grants.summary = summary;
+    grants.grid = Some(grid);
+    Ok(summary)
+}
+
+/// Group `grants.packets` into `by_demand` (preserving ascending packet/cell
+/// order inside each demand's bucket) and compute `grants.totals` directly
+/// from each demand's bucket across all `workers` — 0-ULP bit-identical to
+/// [`finish`] while touching each packet once instead of `min(workers, 8)`
+/// full-array scans.
+fn finish_with_by_demand(
+    grid: FieldGrid,
+    demands: usize,
+    grants: &mut Grants,
+    by_demand: &mut Bins,
+    tally: Tally,
+    workers: usize,
+) -> Result<UptakeSummary, CoreError> {
+    let mut summary = tally.summary;
+    summary.requested = tally.requested.value();
+    summary.granted = tally.granted.value();
+    let packets: &[GrantPacket] = &grants.packets;
+    by_demand.group_on(demands, packets.len(), workers, |at| {
+        packets.get(at).map_or(usize::MAX, |packet| packet.demand)
+    })?;
+    if grants.totals.len() >= demands {
+        grants.totals.truncate(demands);
+    } else {
+        grants.totals.resize(demands, 0.0);
+    }
+    if workers > 1 && demands >= 4_096 && !packets.is_empty() {
+        let chunk_len = demands.div_ceil(workers.saturating_mul(2)).max(1_024);
+        let by_demand_ref: &Bins = by_demand;
+        flife_core::pool::parallel_chunks_mut(
+            workers,
+            "sum uptake totals",
+            grants.totals.as_mut_slice(),
+            chunk_len,
+            |start, dst| {
+                for (offset, slot) in dst.iter_mut().enumerate() {
+                    let mut total = 0.0;
+                    for &at in by_demand_ref.bucket(start + offset) {
+                        if let Some(packet) = packets.get(at as usize) {
+                            total = add_down(total, packet.granted);
+                        }
+                    }
+                    *slot = total;
+                }
+            },
+        )?;
+    } else {
+        for (demand_idx, slot) in grants.totals.iter_mut().enumerate() {
+            let mut total = 0.0;
+            for &at in by_demand.bucket(demand_idx) {
+                if let Some(packet) = packets.get(at as usize) {
+                    total = add_down(total, packet.granted);
+                }
+            }
+            *slot = total;
         }
     }
     grants.summary = summary;

@@ -543,12 +543,15 @@ impl WorldView {
     }
 
     /// Compile the frame's dots on up to `threads` threads from the next
-    /// [`WorldView::job`] (FL-033); one, the default, compiles them on the
-    /// calling thread. No row depends on it: FrankenManim's
+    /// [`WorldView::job`] (FL-033), and build the field layer's textures on
+    /// as many from its next update (FL-034,
+    /// [`FieldLayer::set_preparation_threads`]); one, the default, does both
+    /// on the calling thread. No row or texel depends on it: FrankenManim's
     /// `ThreeDJob::new_with_threads` gives the rows, any refusal and the
     /// preparation accounting of its one-thread compile.
     pub fn set_preparation_threads(&mut self, threads: NonZeroUsize) {
         self.preparation_threads = threads;
+        self.field.set_preparation_threads(threads);
     }
 
     /// The threads [`WorldView::job`] compiles the frame's dots on.

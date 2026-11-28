@@ -33,6 +33,10 @@
 //! what its texture was built from, and a placement of bitwise the same
 //! values, compositions or components, scale, look and mapping keeps the
 //! texture and rebuilds only the quad (FL-033): a pan or zoom of one epoch.
+//! A texture is built in bands of whole rows on the layer's preparation
+//! threads (FL-034), each texel the one the calling thread would build.
+
+use std::num::NonZeroUsize;
 
 use flife_core::CoreError;
 use flife_render::{COMPONENT_STEPS, FieldTexture};
@@ -198,6 +202,8 @@ pub struct FieldLayer {
     /// The chosen channel's steps it was built from in a component
     /// mapping, one a texel; empty in the others.
     built_component: Vec<i8>,
+    /// The most threads a texture is built on ([`fill_rows`]).
+    preparation_threads: NonZeroUsize,
 }
 
 /// Snapshot of the three independent field display scales.
@@ -299,6 +305,62 @@ pub fn corner_composition(texels: [(f32, [f32; 3]); 4]) -> [f32; 3] {
     }
 }
 
+/// The fewest texels [`fill_rows`] gives a worker: fewer would cost about
+/// as much to hand out as to build. A judgment, not a measured crossover.
+const TEXELS_PER_WORKER: usize = 16_384;
+
+/// The bands of rows [`fill_rows`] cuts for each worker, so a band a busy
+/// core holds back is taken by another.
+const BANDS_PER_WORKER: usize = 4;
+
+/// Write each row of `texels`, `columns` to a row, as `fill(row, its
+/// texels)`, on up to `threads` threads of FrankenLife's worker pool
+/// ([`flife_core::pool::parallel_tasks`]) in bands of whole rows (FL-034).
+/// One call writes each row, so no texel depends on the threads.
+///
+/// # Errors
+/// [`CoreError::StateConflict`] if the pool cannot start or a worker
+/// panics.
+fn fill_rows<F>(
+    texels: &mut [[f32; 4]],
+    columns: usize,
+    threads: NonZeroUsize,
+    fill: F,
+) -> Result<(), CoreError>
+where
+    F: Fn(usize, &mut [[f32; 4]]) + Sync,
+{
+    if columns == 0 {
+        return Ok(());
+    }
+    let rows = texels.len() / columns;
+    let workers = threads
+        .get()
+        .min(texels.len() / TEXELS_PER_WORKER)
+        .clamp(1, rows.max(1));
+    let fill_band = |first: usize, band: &mut [[f32; 4]]| {
+        for (offset, row) in band.chunks_exact_mut(columns).enumerate() {
+            fill(first + offset, row);
+        }
+    };
+    if workers == 1 {
+        fill_band(0, texels);
+        return Ok(());
+    }
+    let band_rows = rows.div_ceil(workers * BANDS_PER_WORKER).max(1);
+    let mut bands: Vec<(usize, &mut [[f32; 4]])> = texels
+        .chunks_mut(band_rows * columns)
+        .enumerate()
+        .map(|(index, band)| (index * band_rows, band))
+        .collect();
+    flife_core::pool::parallel_tasks(
+        workers,
+        "field layer texels",
+        &mut bands,
+        |_, (first, band)| fill_band(*first, band),
+    )
+}
+
 /// Whether `a` and `b` hold the same values bit for bit.
 fn same_bits(a: &[f32], b: &[f32]) -> bool {
     a.len() == b.len()
@@ -326,7 +388,21 @@ impl FieldLayer {
             built_values: Vec::new(),
             built_composition: Vec::new(),
             built_component: Vec::new(),
+            preparation_threads: NonZeroUsize::MIN,
         }
+    }
+
+    /// Build each texture from the next update or placement on up to
+    /// `threads` threads, in bands of whole rows (FL-034); one, the
+    /// default, builds it on the calling thread. No texel depends on it.
+    pub const fn set_preparation_threads(&mut self, threads: NonZeroUsize) {
+        self.preparation_threads = threads;
+    }
+
+    /// The most threads a texture is built on.
+    #[must_use]
+    pub const fn preparation_threads(&self) -> NonZeroUsize {
+        self.preparation_threads
     }
 
     #[inline]
@@ -409,7 +485,8 @@ impl FieldLayer {
     /// components or optional overlay planes do not fill its texels;
     /// [`CoreError::AllocationFailed`] when the texels cannot be reserved;
     /// [`CoreError::NumericalInvalid`] if FrankenManim refuses the texture or
-    /// the quad. The previous texture, quad and display scales are kept on
+    /// the quad; [`CoreError::StateConflict`] if a worker building it
+    /// panics. The previous texture, quad and display scales are kept on
     /// error.
     pub fn update_mapped(
         &mut self,
@@ -518,17 +595,20 @@ impl FieldLayer {
                 bytes: u64::try_from((columns * rows).saturating_mul(size_of::<[f32; 4]>()))
                     .unwrap_or(u64::MAX),
             })?;
+        texels.resize(columns * rows, [0.0; 4]);
         let linear = linear_table();
+        let threads = self.preparation_threads;
         // Hoist the mapping/look dispatch and row/column wrap out of the inner
         // loop so each corner avoids integer divisions while preserving the
-        // exact corner sum and colour arithmetic bit for bit.
+        // exact corner sum and colour arithmetic bit for bit. Each row reads
+        // only the planes, so rows are built in bands on `threads` threads.
         match (mapping, normalized_look) {
             (FieldMapping::Energy, Look::Glow) => {
-                for row in 0..rows {
+                fill_rows(&mut texels, columns, threads, |row, out| {
                     let up_row = if row == 0 { rows - 1 } else { row - 1 };
                     let up_slice = &values[up_row * columns..up_row * columns + columns];
                     let row_slice = &values[row * columns..row * columns + columns];
-                    for column in 0..columns {
+                    for (column, texel) in out.iter_mut().enumerate() {
                         let left = if column == 0 { columns - 1 } else { column - 1 };
                         let mean = (f64::from(up_slice[left])
                             + f64::from(up_slice[column])
@@ -537,16 +617,16 @@ impl FieldLayer {
                             / 4.0;
                         let color =
                             linear_with_table(linear, palette(display_value(mean as f32, scale)));
-                        texels.push([color.r as f32, color.g as f32, color.b as f32, 1.0]);
+                        *texel = [color.r as f32, color.g as f32, color.b as f32, 1.0];
                     }
-                }
+                })?
             }
             (FieldMapping::Energy, Look::Raw | Look::Sphere) => {
-                for row in 0..rows {
+                fill_rows(&mut texels, columns, threads, |row, out| {
                     let up_row = if row == 0 { rows - 1 } else { row - 1 };
                     let up_slice = &values[up_row * columns..up_row * columns + columns];
                     let row_slice = &values[row * columns..row * columns + columns];
-                    for column in 0..columns {
+                    for (column, texel) in out.iter_mut().enumerate() {
                         let left = if column == 0 { columns - 1 } else { column - 1 };
                         let mean = (f64::from(up_slice[left])
                             + f64::from(up_slice[column])
@@ -554,17 +634,17 @@ impl FieldLayer {
                             + f64::from(row_slice[column]))
                             / 4.0;
                         let grey = raw_value(mean as f32, scale) as f32;
-                        texels.push([grey, grey, grey, 1.0]);
+                        *texel = [grey, grey, grey, 1.0];
                     }
-                }
+                })?
             }
             (FieldMapping::Composition, _) => {
                 let glow = normalized_look == Look::Glow;
-                for row in 0..rows {
+                fill_rows(&mut texels, columns, threads, |row, out| {
                     let up_row = if row == 0 { rows - 1 } else { row - 1 };
                     let up_base = up_row * columns;
                     let row_base = row * columns;
-                    for column in 0..columns {
+                    for (column, texel) in out.iter_mut().enumerate() {
                         let left = if column == 0 { columns - 1 } else { column - 1 };
                         let corners = [
                             up_base + left,
@@ -588,24 +668,24 @@ impl FieldLayer {
                                 corners.map(|at| (values[at], composition[at])),
                             )),
                         );
-                        texels.push([
+                        *texel = [
                             (hue.r * level) as f32,
                             (hue.g * level) as f32,
                             (hue.b * level) as f32,
                             1.0,
-                        ]);
+                        ];
                     }
-                }
+                })?;
             }
             (FieldMapping::Component(component), _) => {
                 let glow = normalized_look == Look::Glow;
                 let ch = usize::from(component.channel());
                 let components = field.components();
-                for row in 0..rows {
+                fill_rows(&mut texels, columns, threads, |row, out| {
                     let up_row = if row == 0 { rows - 1 } else { row - 1 };
                     let up_base = up_row * columns;
                     let row_base = row * columns;
-                    for column in 0..columns {
+                    for (column, texel) in out.iter_mut().enumerate() {
                         let left = if column == 0 { columns - 1 } else { column - 1 };
                         let corners = [
                             up_base + left,
@@ -629,14 +709,14 @@ impl FieldLayer {
                                 corners.map(|at| (values[at], components[at][ch])),
                             )),
                         );
-                        texels.push([
+                        *texel = [
                             (hue.r * level) as f32,
                             (hue.g * level) as f32,
                             (hue.b * level) as f32,
                             1.0,
-                        ]);
+                        ];
                     }
-                }
+                })?;
             }
             (FieldMapping::TrailCarrier | FieldMapping::VascularConductance, _) => {
                 let glow = normalized_look == Look::Glow;
@@ -646,11 +726,11 @@ impl FieldLayer {
                 };
                 if let Some(plane) = active_values {
                     if glow {
-                        for row in 0..rows {
+                        fill_rows(&mut texels, columns, threads, |row, out| {
                             let up_row = if row == 0 { rows - 1 } else { row - 1 };
                             let up_slice = &plane[up_row * columns..up_row * columns + columns];
                             let row_slice = &plane[row * columns..row * columns + columns];
-                            for column in 0..columns {
+                            for (column, texel) in out.iter_mut().enumerate() {
                                 let left = if column == 0 { columns - 1 } else { column - 1 };
                                 let mean = (f64::from(up_slice[left])
                                     + f64::from(up_slice[column])
@@ -661,15 +741,15 @@ impl FieldLayer {
                                     linear,
                                     ramp(stops, overlay_log_value(mean as f32, scale)),
                                 );
-                                texels.push([color.r as f32, color.g as f32, color.b as f32, 1.0]);
+                                *texel = [color.r as f32, color.g as f32, color.b as f32, 1.0];
                             }
-                        }
+                        })?;
                     } else {
-                        for row in 0..rows {
+                        fill_rows(&mut texels, columns, threads, |row, out| {
                             let up_row = if row == 0 { rows - 1 } else { row - 1 };
                             let up_slice = &plane[up_row * columns..up_row * columns + columns];
                             let row_slice = &plane[row * columns..row * columns + columns];
-                            for column in 0..columns {
+                            for (column, texel) in out.iter_mut().enumerate() {
                                 let left = if column == 0 { columns - 1 } else { column - 1 };
                                 let mean = (f64::from(up_slice[left])
                                     + f64::from(up_slice[column])
@@ -677,9 +757,9 @@ impl FieldLayer {
                                     + f64::from(row_slice[column]))
                                     / 4.0;
                                 let grey = raw_value(mean as f32, scale) as f32;
-                                texels.push([grey, grey, grey, 1.0]);
+                                *texel = [grey, grey, grey, 1.0];
                             }
-                        }
+                        })?;
                     }
                 } else {
                     let dark = if glow {
@@ -688,7 +768,7 @@ impl FieldLayer {
                     } else {
                         [0.0, 0.0, 0.0, 1.0]
                     };
-                    texels.resize(columns * rows, dark);
+                    texels.fill(dark);
                 }
             }
         }

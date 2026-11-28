@@ -316,7 +316,9 @@ The live ecology enters a FrankenManim scene as a few bulk primitives, never as 
     it refuse the frame. `set_preparation_threads(threads)` (FL-033) has `job()` compile the frame's dots on up to
     that many threads (FrankenManim's `ThreeDJob::new_with_threads`). The job keeps the count
     (`ThreeDJob::preparation_threads`), and the Metal route flattens and checks its triangle rows, and builds its
-    per-tile triangle lists, on as many. One, the default, does all three on the calling thread, and no row, refusal or byte of the accounting depends on it. `frame_bytes()` is the draw list, `JOB_BYTES_PER_DRAW` (1,024) for each draw the view can
+    per-tile triangle lists, on as many. It also has the field layer build each texture on as many threads of
+    `flife_core::pool` in bands of whole rows (FL-034, `FieldLayer::set_preparation_threads`; a worker for each
+    16,384 texels at most). One, the default, does all four on the calling thread, and no row, texel, refusal or byte of the accounting depends on it. `frame_bytes()` is the draw list, `JOB_BYTES_PER_DRAW` (1,024) for each draw the view can
     make (FL-033: what FrankenManim's job holds beyond its preparation accounting, measured at 865 to 872 bytes a
     dot and 1,180 a quad; dots compiled on threads share row blocks since FrankenManim `d670e74e` and hold less;
     plus 1 draw when optional `Epoch::polarities()` are present, `0` otherwise),

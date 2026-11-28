@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::num::NonZeroUsize;
+
 use flife_manim::{
     COMPONENT_PALETTE, FIELD_COMPONENTS, FIELD_PALETTE, FieldComponent, FieldLayer, FieldMapping,
     HALO_ALPHA, Look, ParticleCloud, Particles, SCALE_DECAY, Style, Viewport, WorldView,
@@ -1231,5 +1233,91 @@ fn v2_field_layer_overlays_track_independent_scales_and_wrap_cleanly() {
     for col in 0..8 {
         let px = absent.texture().expect("tex").texel(col, 0).expect("texel");
         assert_eq!([px.r, px.g, px.b, px.a], [0.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+/// FL-034: a texture built on threads is the one built on the calling
+/// thread, texel for texel and bit for bit, in every mapping and look,
+/// with and without the optional overlay planes, on a grid whose rows the
+/// bands do not divide evenly. 512 x 257 texels spread over eight workers
+/// at eight threads and three at three.
+#[test]
+fn a_texture_built_on_threads_is_the_one_built_on_the_calling_thread() {
+    let cells = [512_u32, 257];
+    let count = (cells[0] * cells[1]) as usize;
+    let energy: Vec<f32> = (0..count)
+        .map(|i| 1.0 + ((i * 7_919) % 1_000) as f32 / 10.0)
+        .collect();
+    let mut planes = energy.clone();
+    for channel in 0..usize::from(FIELD_COMPONENTS) {
+        planes.extend((0..count).map(|i| {
+            let tilt = ((i * 31 + channel * 17) % 23) as f32 / 23.0 - 0.5;
+            energy[i] * tilt / 32.0_f32.sqrt()
+        }));
+    }
+    let trail: Vec<f32> = (0..count)
+        .map(|i| ((i * 13) % 101) as f32 / 1_000.0)
+        .collect();
+    let vascular: Vec<f32> = (0..count).map(|i| ((i * 29) % 97) as f32 / 97.0).collect();
+    let overlaid = FieldTexture::from_planes_with_overlays(
+        cells,
+        [1.0, 1.0],
+        &planes,
+        Some(&trail),
+        Some(&vascular),
+    )
+    .expect("a field with both overlays");
+    let bare = FieldTexture::from_planes_with_overlays(cells, [1.0, 1.0], &planes, None, None)
+        .expect("a field without overlays");
+    let viewport = fit([512.0, 257.0], [640, 320]);
+    let mappings = [
+        FieldMapping::Energy,
+        FieldMapping::Composition,
+        FieldMapping::Component(FieldComponent::new(7).expect("a channel")),
+        FieldMapping::TrailCarrier,
+        FieldMapping::VascularConductance,
+    ];
+    let bits = |layer: &FieldLayer| -> Vec<u64> {
+        let texture = layer.texture().expect("a texture");
+        assert_eq!([texture.width(), texture.height()], cells);
+        (0..texture.height())
+            .flat_map(|row| (0..texture.width()).map(move |column| (column, row)))
+            .flat_map(|(column, row)| {
+                let texel = texture.texel(column, row).expect("a texel");
+                [texel.r, texel.g, texel.b, texel.a].map(f64::to_bits)
+            })
+            .collect()
+    };
+    let built = |field: &FieldTexture, look: Look, mapping: FieldMapping, threads: usize| {
+        let mut layer = FieldLayer::new(&viewport);
+        layer.set_preparation_threads(NonZeroUsize::new(threads).expect("threads"));
+        assert_eq!(layer.preparation_threads().get(), threads);
+        layer
+            .update_mapped(field, look, mapping)
+            .expect("a texture built");
+        bits(&layer)
+    };
+    for (name, field) in [("overlaid", &overlaid), ("bare", &bare)] {
+        for mapping in mappings {
+            for look in [Look::Glow, Look::Raw, Look::Sphere] {
+                let one = built(field, look, mapping, 1);
+                // An absent overlay plane is one dark colour, built unbanded.
+                let absent = name == "bare"
+                    && matches!(
+                        mapping,
+                        FieldMapping::TrailCarrier | FieldMapping::VascularConductance
+                    );
+                assert!(
+                    absent || one.chunks(4).any(|texel| texel != one[..4].as_ref()),
+                    "{name} {mapping:?} {look:?}: the texels differ, or no band could be wrong"
+                );
+                for threads in [3, 8] {
+                    assert!(
+                        built(field, look, mapping, threads) == one,
+                        "{name} {mapping:?} {look:?} on {threads} threads"
+                    );
+                }
+            }
+        }
     }
 }

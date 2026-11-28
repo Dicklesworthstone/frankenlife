@@ -579,7 +579,7 @@ pub fn resolve_uptake_with_on_workers(
     workers: usize,
 ) -> Result<UptakeSummary, CoreError> {
     grants.begin_resolve();
-    let result = resolve_into(field, kernel, demands, grants, None, workers);
+    let result = resolve_into(field, kernel, demands, grants, None, true, workers);
     if result.is_err() {
         grants.reset();
     }
@@ -604,7 +604,50 @@ pub fn resolve_uptake_with_by_demand_on_workers(
     workers: usize,
 ) -> Result<UptakeSummary, CoreError> {
     grants.begin_resolve();
-    let result = resolve_into(field, kernel, demands, grants, Some(by_demand), workers);
+    let result = resolve_into(
+        field,
+        kernel,
+        demands,
+        grants,
+        Some(by_demand),
+        true,
+        workers,
+    );
+    if result.is_err() {
+        grants.reset();
+        by_demand.clear();
+    }
+    result
+}
+
+/// [`resolve_uptake_with_by_demand_on_workers`] for callers (such as
+/// `flife-engine`) that settle chemistry per granted packet directly from
+/// `by_demand` and never read [`Grants::totals`]. Populates `grants.packets()`,
+/// `grants.debits()`, `grants.bins()`, `grants.summary()`, and `by_demand`
+/// bit-for-bit identically while leaving `grants.totals()` empty (preserving
+/// its reserved capacity for zero-allocation steady-state footprint).
+///
+/// # Errors
+/// As [`resolve_uptake_with_by_demand_on_workers`]; on error both `grants` and
+/// `by_demand` are cleared.
+pub fn resolve_uptake_packets_with_by_demand_on_workers(
+    field: &FieldState,
+    kernel: ExchangeKernel,
+    demands: &[Demand],
+    grants: &mut Grants,
+    by_demand: &mut Bins,
+    workers: usize,
+) -> Result<UptakeSummary, CoreError> {
+    grants.begin_resolve();
+    let result = resolve_into(
+        field,
+        kernel,
+        demands,
+        grants,
+        Some(by_demand),
+        false,
+        workers,
+    );
     if result.is_err() {
         grants.reset();
         by_demand.clear();
@@ -617,12 +660,23 @@ fn resolve_into(
     kernel: ExchangeKernel,
     demands: &[Demand],
     grants: &mut Grants,
-    by_demand: Option<&mut Bins>,
+    mut by_demand: Option<&mut Bins>,
+    compute_totals: bool,
     workers: usize,
 ) -> Result<UptakeSummary, CoreError> {
     let grid = *field.grid();
-    stage_on(&grid, kernel, demands, grants, workers)?;
-    group_packets(&grid, grants, workers)?;
+    let fused_by_demand_ready = stage_and_group_cic_parallel(
+        &grid,
+        kernel,
+        demands,
+        grants,
+        by_demand.as_deref_mut(),
+        workers,
+    )?;
+    if !fused_by_demand_ready {
+        stage_on(&grid, kernel, demands, grants, workers)?;
+        group_packets(&grid, grants, workers)?;
+    }
 
     let energy = field.energy();
     let Grants {
@@ -757,11 +811,904 @@ fn resolve_into(
             tally.record(debit, len);
         }
     }
-    if let Some(by_demand) = by_demand {
-        finish_with_by_demand(grid, demands.len(), grants, by_demand, tally, workers)
+    if let Some(by_demand) = by_demand.take() {
+        finish_with_by_demand(
+            grid,
+            demands.len(),
+            grants,
+            by_demand,
+            fused_by_demand_ready,
+            compute_totals,
+            tally,
+            workers,
+        )
     } else {
         finish(grid, demands.len(), grants, tally, workers)
     }
+}
+
+/// Fused zero-allocation parallel staging + L2-striped cell grouping + direct
+/// inverse-permutation `by_demand` builder for ascending `grid-cic-v1` demands.
+///
+/// Returns `Ok(true)` when the fused path ran and populated `grants.packets`,
+/// `grants.bins`, and (if `Some`) `by_demand` bit-for-bit identically to
+/// `stage_on` + `group_packets` + `by_demand.group_on`; returns `Ok(false)`
+/// without mutating outputs when preconditions are not met so the caller runs
+/// the standard path.
+#[expect(
+    clippy::too_many_lines,
+    reason = "fused 4-step zero-alloc striped staging, scatter, L2 sort, and inverse permutation preserving 0-ULP bit identity"
+)]
+fn stage_and_group_cic_parallel(
+    grid: &FieldGrid,
+    kernel: ExchangeKernel,
+    demands: &[Demand],
+    grants: &mut Grants,
+    mut by_demand: Option<&mut Bins>,
+    workers: usize,
+) -> Result<bool, CoreError> {
+    const STRIPES: usize = 128;
+
+    if workers <= 1 || demands.len() < 4_096 || !kernel.is_grid_cic() {
+        return Ok(false);
+    }
+    if demands.len() > grants.organisms {
+        return Ok(false);
+    }
+    let Ok(cells) = usize::try_from(grid.cell_count()) else {
+        return Ok(false);
+    };
+    let Some(max_packets) = demands.len().checked_mul(PACKETS_PER_DEMAND as usize) else {
+        return Ok(false);
+    };
+    let (bins_buckets_lim, bins_items_lim) = grants.bins.limits();
+    let (bins_off_cap, bins_ord_cap) = grants.bins.allocated();
+    if cells < 256
+        || cells > bins_buckets_lim
+        || max_packets > bins_items_lim
+        || bins_off_cap <= cells
+        || bins_ord_cap < max_packets
+        || grants.bins.occupied_capacity() < cells.min(max_packets)
+        || grants.staged.capacity() < max_packets
+        || grants.packets.capacity() < max_packets
+        || grants.staged.capacity() != grants.packets.capacity()
+    {
+        return Ok(false);
+    }
+    if let Some(bd) = by_demand.as_deref() {
+        let (bd_buckets_lim, bd_items_lim) = bd.limits();
+        let (bd_off_cap, bd_ord_cap) = bd.allocated();
+        if demands.len() > bd_buckets_lim
+            || max_packets > bd_items_lim
+            || bd_off_cap <= demands.len()
+            || bd_ord_cap < max_packets
+            || bd.occupied_capacity() < demands.len()
+        {
+            return Ok(false);
+        }
+    } else if grants.rank.capacity() < max_packets {
+        return Ok(false);
+    }
+    let strictly_ascending = demands
+        .windows(2)
+        .all(|pair| pair[0].organism < pair[1].organism);
+    if !strictly_ascending {
+        return Ok(false);
+    }
+
+    let raw_width = cells.div_ceil(STRIPES).max(1);
+    let stripe_width = raw_width.checked_next_power_of_two().unwrap_or(raw_width);
+    let stripe_shift = stripe_width.trailing_zeros();
+    let stripe_mask = stripe_width - 1;
+    let stripe_count = cells.div_ceil(stripe_width);
+
+    let blank_packet = GrantPacket {
+        cell: 0,
+        organism: OrganismId::new(0),
+        demand: 0,
+        requested: 0.0,
+        granted: 0.0,
+    };
+    if grants.staged.len() >= max_packets {
+        grants.staged.truncate(max_packets);
+    } else {
+        grants.staged.resize(max_packets, blank_packet);
+    }
+    if let Some(bd) = by_demand.as_deref_mut() {
+        let parts = bd.parts_mut();
+        if parts.offsets.len() > demands.len() {
+            parts.offsets.truncate(demands.len() + 1);
+        } else {
+            parts.offsets.resize(demands.len() + 1, 0);
+        }
+        parts.offsets[0] = 0;
+        parts.occupied.clear();
+        *parts.largest = 0;
+    }
+
+    let tile_count = workers
+        .saturating_mul(2)
+        .min(64)
+        .min(demands.len().div_ceil(512))
+        .max(1);
+    let tile_demands = demands.len().div_ceil(tile_count);
+
+    // Step 1: Parallel stage into `grants.staged` + per-tile 128-stripe cell
+    // histograms + per-demand tile-local cumulative ends in `by_demand.offsets`.
+    struct StageTile<'a> {
+        base_demand: usize,
+        demands: &'a [Demand],
+        out: &'a mut [GrantPacket],
+        demand_ends: Option<&'a mut [u32]>,
+        written: usize,
+        stripe_counts: [usize; STRIPES],
+    }
+    let mut tiles = Vec::with_capacity(tile_count);
+    let mut rem_out = grants.staged.as_mut_slice();
+    let mut rem_demand_ends: Option<&mut [u32]> = by_demand
+        .as_deref_mut()
+        .map(|bd| &mut bd.parts_mut().offsets[1..=demands.len()]);
+    for (t_idx, d_chunk) in demands.chunks(tile_demands).enumerate() {
+        let cap = d_chunk.len() * PACKETS_PER_DEMAND as usize;
+        let (out_head, out_tail) = rem_out.split_at_mut(cap);
+        rem_out = out_tail;
+        let d_ends = rem_demand_ends.take().map(|slice| {
+            let (head, tail) = slice.split_at_mut(d_chunk.len());
+            rem_demand_ends = Some(tail);
+            head
+        });
+        tiles.push(StageTile {
+            base_demand: t_idx * tile_demands,
+            demands: d_chunk,
+            out: out_head,
+            demand_ends: d_ends,
+            written: 0,
+            stripe_counts: [0; STRIPES],
+        });
+    }
+
+    flife_core::pool::try_parallel_tasks(
+        workers,
+        "stage uptake packets",
+        &mut tiles,
+        |_, tile| {
+            let mut cursor = 0_usize;
+            for (offset, demand) in tile.demands.iter().enumerate() {
+                if !demand.amount.is_finite() || demand.amount < 0.0 {
+                    return Err(CoreError::NumericalInvalid {
+                        quantity: "uptake demand",
+                        detail: format!(
+                            "organism {} requests {}",
+                            demand.organism.get(),
+                            demand.amount
+                        ),
+                    });
+                }
+                let stencil = ExchangeStencil::at(grid, demand.position)?;
+                let index = tile.base_demand + offset;
+                for (&cell, &weight) in stencil.cells().iter().zip(stencil.weights()) {
+                    let requested = demand.amount * weight;
+                    if requested > 0.0 {
+                        tile.out[cursor] = GrantPacket {
+                            cell,
+                            organism: demand.organism,
+                            demand: index,
+                            requested,
+                            granted: 0.0,
+                        };
+                        tile.stripe_counts[cell >> stripe_shift] += 1;
+                        cursor += 1;
+                    }
+                }
+                if let Some(ends) = tile.demand_ends.as_deref_mut() {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "cursor <= max_packets <= u32::MAX"
+                    )]
+                    {
+                        ends[offset] = cursor as u32;
+                    }
+                }
+            }
+            tile.written = cursor;
+            Ok(())
+        },
+    )?;
+
+    // Prefix-sum per-tile packet bases and 128-stripe totals (no serial
+    // `copy_within` compaction needed even when some demands emit < 4 packets).
+    let mut tile_meta: Vec<(usize, usize, usize, usize, [usize; STRIPES])> =
+        Vec::with_capacity(tiles.len());
+    let mut total_written = 0_usize;
+    let mut stripe_bases = [0_usize; STRIPES + 1];
+    for tile in &tiles {
+        tile_meta.push((
+            tile.base_demand,
+            tile.demands.len(),
+            total_written,
+            tile.written,
+            tile.stripe_counts,
+        ));
+        total_written += tile.written;
+    }
+    for s in 0..stripe_count {
+        let mut sum = 0_usize;
+        for meta in &tile_meta {
+            sum += meta.4[s];
+        }
+        stripe_bases[s + 1] = stripe_bases[s] + sum;
+    }
+    drop(tiles);
+
+    if total_written == 0 {
+        grants.staged.clear();
+        grants.packets.clear();
+        let b_parts = grants.bins.parts_mut();
+        b_parts.offsets.clear();
+        b_parts.offsets.resize(cells + 1, 0);
+        b_parts.order.clear();
+        b_parts.occupied.clear();
+        *b_parts.largest = 0;
+        if let Some(bd) = by_demand.as_deref_mut() {
+            let bd_parts = bd.parts_mut();
+            bd_parts.offsets.clear();
+            bd_parts.offsets.resize(demands.len() + 1, 0);
+            bd_parts.order.clear();
+            bd_parts.occupied.clear();
+            *bd_parts.largest = 0;
+        }
+        return Ok(true);
+    }
+
+    // Step 2: Zero-allocation parallel stripe scatter from `grants.staged`
+    // (sequential read per tile) directly into 128 disjoint stripes inside
+    // pre-allocated `grants.packets` + `idx_buf` (`by_demand.order` if `Some`,
+    // else `grants.rank`). Concurrently finalizes `by_demand.offsets` and
+    // collects `occupied_demands` per tile.
+    if grants.packets.len() >= total_written {
+        grants.packets.truncate(total_written);
+    } else {
+        grants.packets.resize(total_written, blank_packet);
+    }
+
+    if let Some(bd) = by_demand {
+        let bd_parts = bd.parts_mut();
+        if bd_parts.order.len() >= total_written {
+            bd_parts.order.truncate(total_written);
+        } else {
+            bd_parts.order.resize(total_written, 0);
+        }
+
+        struct ScatterTile<'a> {
+            base_demand: usize,
+            staged_idx_base: usize,
+            staged: &'a [GrantPacket],
+            demand_ends: &'a mut [u32],
+            pkt_dsts: Vec<&'a mut [GrantPacket]>,
+            idx_dsts: Vec<&'a mut [u32]>,
+            occupied_demands: Vec<u32>,
+            largest_demand: u32,
+        }
+        let mut scatter_tiles: Vec<ScatterTile<'_>> = Vec::with_capacity(tile_meta.len());
+        let mut rem_d_ends = &mut bd_parts.offsets[1..=demands.len()];
+        for &(base_demand, d_len, idx_base, written, _) in &tile_meta {
+            let src_start = base_demand * PACKETS_PER_DEMAND as usize;
+            let (d_head, d_tail) = rem_d_ends.split_at_mut(d_len);
+            rem_d_ends = d_tail;
+            scatter_tiles.push(ScatterTile {
+                base_demand,
+                staged_idx_base: idx_base,
+                staged: &grants.staged[src_start..src_start + written],
+                demand_ends: d_head,
+                pkt_dsts: Vec::with_capacity(stripe_count),
+                idx_dsts: Vec::with_capacity(stripe_count),
+                occupied_demands: Vec::new(),
+                largest_demand: 0,
+            });
+        }
+        let mut rem_pkts = grants.packets.as_mut_slice();
+        let mut rem_idxs = bd_parts.order.as_mut_slice();
+        for s in 0..stripe_count {
+            let s_len = stripe_bases[s + 1] - stripe_bases[s];
+            let (mut s_pkts, pkts_tail) = rem_pkts.split_at_mut(s_len);
+            rem_pkts = pkts_tail;
+            let (mut s_idxs, idxs_tail) = rem_idxs.split_at_mut(s_len);
+            rem_idxs = idxs_tail;
+            for (meta, task) in tile_meta.iter().zip(&mut scatter_tiles) {
+                let count = meta.4[s];
+                let (p_head, p_tail) = s_pkts.split_at_mut(count);
+                s_pkts = p_tail;
+                let (i_head, i_tail) = s_idxs.split_at_mut(count);
+                s_idxs = i_tail;
+                task.pkt_dsts.push(p_head);
+                task.idx_dsts.push(i_head);
+            }
+        }
+        let bd_name = bd_parts.name;
+        flife_core::pool::try_parallel_tasks(
+            workers,
+            "scatter uptake stripes",
+            &mut scatter_tiles,
+            |_, task| {
+                let mut cursors = [0_usize; STRIPES];
+                let base_idx = task.staged_idx_base;
+                for (local_i, &pkt) in task.staged.iter().enumerate() {
+                    let s = pkt.cell >> stripe_shift;
+                    let pos = cursors[s];
+                    cursors[s] = pos + 1;
+                    task.pkt_dsts[s][pos] = pkt;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "base_idx + local_i < total_written <= u32::MAX"
+                    )]
+                    {
+                        task.idx_dsts[s][pos] = (base_idx + local_i) as u32;
+                    }
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "base_idx <= total_written <= u32::MAX"
+                )]
+                let base_u32 = base_idx as u32;
+                let mut prev = 0_u32;
+                let mut nonempty = 0_usize;
+                for &local_end in task.demand_ends.iter() {
+                    nonempty += usize::from(local_end > prev);
+                    prev = local_end;
+                }
+                task.occupied_demands
+                    .try_reserve_exact(nonempty)
+                    .map_err(|_| CoreError::AllocationFailed {
+                        buffer: bd_name,
+                        bytes: u64::try_from(nonempty.saturating_mul(std::mem::size_of::<u32>()))
+                            .unwrap_or(u64::MAX),
+                    })?;
+                prev = 0;
+                let mut largest = 0_u32;
+                for (offset, slot) in task.demand_ends.iter_mut().enumerate() {
+                    let local_end = *slot;
+                    let count = local_end - prev;
+                    prev = local_end;
+                    *slot = base_u32 + local_end;
+                    if count > 0 {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "base_demand + offset < demands.len() <= u32::MAX"
+                        )]
+                        task.occupied_demands
+                            .push((task.base_demand + offset) as u32);
+                        largest = largest.max(count);
+                    }
+                }
+                task.largest_demand = largest;
+                Ok(())
+            },
+        )?;
+        let mut bd_largest = 0_u32;
+        for task in &scatter_tiles {
+            bd_parts.occupied.extend_from_slice(&task.occupied_demands);
+            bd_largest = bd_largest.max(task.largest_demand);
+        }
+        *bd_parts.largest = bd_largest as usize;
+        drop(scatter_tiles);
+
+        // Step 3: L2-resident local counting sort per stripe from
+        // `grants.packets` + `bd_parts.order` directly into `grants.staged` +
+        // `bins.order` + `bins.offsets`, simultaneously tallying 32-stripe
+        // inverse-order counts when packed 2-pass inversion into `grants.rank`
+        // is eligible.
+        let use_packed_inv =
+            usize::BITS >= 64 && grants.rank.capacity() >= total_written && total_written >= 16_384;
+        let inv_raw = total_written.div_ceil(INV_STRIPES).max(1);
+        let inv_width = inv_raw.checked_next_power_of_two().unwrap_or(inv_raw);
+        let inv_shift = inv_width.trailing_zeros();
+
+        grants.staged.truncate(total_written);
+        let inv_stripe_counts = sort_uptake_stripes_on(
+            cells,
+            total_written,
+            stripe_width,
+            stripe_shift,
+            stripe_mask,
+            stripe_count,
+            &stripe_bases,
+            &grants.packets,
+            bd_parts.order.as_slice(),
+            &mut grants.staged,
+            &mut grants.bins,
+            use_packed_inv.then_some(inv_shift),
+            workers,
+            |v| v,
+        )?;
+
+        // Step 4: Invert `bins.order` (`pkt_idx -> staged_idx`) directly into
+        // `by_demand.order` (`staged_idx -> pkt_idx`). Because each demand's
+        // CIC cells are already in strictly ascending cell-index order in
+        // `staged`, this bijection is 0-ULP bit-identical to
+        // `by_demand.group_on(demands, packets.len(), ...)` with zero
+        // `GrantPacket` reads and zero heap allocation.
+        if let Some(per_stripe_inv) = inv_stripe_counts {
+            if grants.rank.len() >= total_written {
+                grants.rank.truncate(total_written);
+            } else {
+                grants.rank.resize(total_written, 0);
+            }
+            invert_bins_order_packed_on(
+                grants.bins.order(),
+                &stripe_bases[..=stripe_count],
+                &per_stripe_inv,
+                inv_width,
+                inv_shift,
+                &mut grants.rank,
+                bd_parts.order,
+                workers,
+            )?;
+        } else {
+            invert_bins_order_on(grants.bins.order(), bd_parts.order, workers)?;
+        }
+        std::mem::swap(&mut grants.staged, &mut grants.packets);
+        return Ok(true);
+    }
+
+    // `by_demand` is `None`: reuse pre-allocated `grants.rank` as the
+    // intermediate `staged_idx` buffer.
+    if grants.rank.len() >= total_written {
+        grants.rank.truncate(total_written);
+    } else {
+        grants.rank.resize(total_written, 0);
+    }
+    struct ScatterTileNoDemand<'a> {
+        staged_idx_base: usize,
+        staged: &'a [GrantPacket],
+        pkt_dsts: Vec<&'a mut [GrantPacket]>,
+        idx_dsts: Vec<&'a mut [usize]>,
+    }
+    let mut scatter_tiles: Vec<ScatterTileNoDemand<'_>> = tile_meta
+        .iter()
+        .map(|&(base_demand, _, idx_base, written, _)| {
+            let src_start = base_demand * PACKETS_PER_DEMAND as usize;
+            ScatterTileNoDemand {
+                staged_idx_base: idx_base,
+                staged: &grants.staged[src_start..src_start + written],
+                pkt_dsts: Vec::with_capacity(stripe_count),
+                idx_dsts: Vec::with_capacity(stripe_count),
+            }
+        })
+        .collect();
+    let mut rem_pkts = grants.packets.as_mut_slice();
+    let mut rem_idxs = grants.rank.as_mut_slice();
+    for s in 0..stripe_count {
+        let s_len = stripe_bases[s + 1] - stripe_bases[s];
+        let (mut s_pkts, pkts_tail) = rem_pkts.split_at_mut(s_len);
+        rem_pkts = pkts_tail;
+        let (mut s_idxs, idxs_tail) = rem_idxs.split_at_mut(s_len);
+        rem_idxs = idxs_tail;
+        for (meta, task) in tile_meta.iter().zip(&mut scatter_tiles) {
+            let count = meta.4[s];
+            let (p_head, p_tail) = s_pkts.split_at_mut(count);
+            s_pkts = p_tail;
+            let (i_head, i_tail) = s_idxs.split_at_mut(count);
+            s_idxs = i_tail;
+            task.pkt_dsts.push(p_head);
+            task.idx_dsts.push(i_head);
+        }
+    }
+    flife_core::pool::parallel_tasks(
+        workers,
+        "scatter uptake stripes",
+        &mut scatter_tiles,
+        |_, task| {
+            let mut cursors = [0_usize; STRIPES];
+            let base_idx = task.staged_idx_base;
+            for (local_i, &pkt) in task.staged.iter().enumerate() {
+                let s = pkt.cell >> stripe_shift;
+                let pos = cursors[s];
+                cursors[s] = pos + 1;
+                task.pkt_dsts[s][pos] = pkt;
+                task.idx_dsts[s][pos] = base_idx + local_i;
+            }
+        },
+    )?;
+    drop(scatter_tiles);
+
+    grants.staged.truncate(total_written);
+    sort_uptake_stripes_on(
+        cells,
+        total_written,
+        stripe_width,
+        stripe_shift,
+        stripe_mask,
+        stripe_count,
+        &stripe_bases,
+        &grants.packets,
+        grants.rank.as_slice(),
+        &mut grants.staged,
+        &mut grants.bins,
+        None,
+        workers,
+        |v| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "staged_idx < total_written <= u32::MAX"
+            )]
+            {
+                v as u32
+            }
+        },
+    )?;
+
+    std::mem::swap(&mut grants.staged, &mut grants.packets);
+    Ok(true)
+}
+
+/// Number of L2-resident output stripes used by [`invert_bins_order_packed_on`].
+const INV_STRIPES: usize = 32;
+
+/// Shared L2-resident per-stripe counting sort for [`stage_and_group_cic_parallel`].
+/// When `inv_shift` is `Some(shift)`, simultaneously accumulates each cell
+/// stripe's 32-stripe inverse histogram (`staged_idx >> shift`) inside the
+/// existing scatter loop with zero extra memory reads.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "internal helper factoring shared striped cell counting sort across u32/usize index buffers"
+)]
+fn sort_uptake_stripes_on<I: Copy + Sync>(
+    cells: usize,
+    total_written: usize,
+    stripe_width: usize,
+    stripe_shift: u32,
+    stripe_mask: usize,
+    stripe_count: usize,
+    stripe_bases: &[usize],
+    pkts_in: &[GrantPacket],
+    idxs_in: &[I],
+    pkts_out: &mut [GrantPacket],
+    bins: &mut Bins,
+    inv_shift: Option<u32>,
+    workers: usize,
+    to_u32: fn(I) -> u32,
+) -> Result<Option<Vec<[usize; INV_STRIPES]>>, CoreError> {
+    const STACK_STRIPE_BUCKETS: usize = 8_192;
+
+    let b_parts = bins.parts_mut();
+    if b_parts.offsets.len() > cells {
+        b_parts.offsets.truncate(cells + 1);
+    } else {
+        b_parts.offsets.resize(cells + 1, 0);
+    }
+    b_parts.offsets[0] = 0;
+    if b_parts.order.len() >= total_written {
+        b_parts.order.truncate(total_written);
+    } else {
+        b_parts.order.resize(total_written, 0);
+    }
+    b_parts.occupied.clear();
+
+    struct StripeSortTask<'a, I> {
+        bucket_base: usize,
+        item_base: usize,
+        pkts_in: &'a [GrantPacket],
+        idxs_in: &'a [I],
+        pkts_out: &'a mut [GrantPacket],
+        order_out: &'a mut [u32],
+        offsets_out: &'a mut [u32],
+        occupied: Vec<u32>,
+        largest: u32,
+        inv_counts: [usize; INV_STRIPES],
+    }
+    let mut sort_tasks = Vec::with_capacity(stripe_count);
+    let mut rem_pkts_in = pkts_in;
+    let mut rem_idxs_in = idxs_in;
+    let mut rem_pkts_out = pkts_out;
+    let mut rem_ord_out = b_parts.order.as_mut_slice();
+    let mut rem_off_out = &mut b_parts.offsets[1..=cells];
+    for s in 0..stripe_count {
+        let bucket_base = s << stripe_shift;
+        let bucket_len = (cells - bucket_base).min(stripe_width);
+        let item_base = stripe_bases[s];
+        let item_len = stripe_bases[s + 1] - item_base;
+        let (pi_head, pi_tail) = rem_pkts_in.split_at(item_len);
+        rem_pkts_in = pi_tail;
+        let (ii_head, ii_tail) = rem_idxs_in.split_at(item_len);
+        rem_idxs_in = ii_tail;
+        let (po_head, po_tail) = rem_pkts_out.split_at_mut(item_len);
+        rem_pkts_out = po_tail;
+        let (oo_head, oo_tail) = rem_ord_out.split_at_mut(item_len);
+        rem_ord_out = oo_tail;
+        let (off_head, off_tail) = rem_off_out.split_at_mut(bucket_len);
+        rem_off_out = off_tail;
+        sort_tasks.push(StripeSortTask {
+            bucket_base,
+            item_base,
+            pkts_in: pi_head,
+            idxs_in: ii_head,
+            pkts_out: po_head,
+            order_out: oo_head,
+            offsets_out: off_head,
+            occupied: Vec::new(),
+            largest: 0,
+            inv_counts: [0; INV_STRIPES],
+        });
+    }
+    let bin_name = b_parts.name;
+    flife_core::pool::try_parallel_tasks(
+        workers,
+        "sort uptake stripes",
+        &mut sort_tasks,
+        |_, task| {
+            let b_len = task.offsets_out.len();
+            #[expect(clippy::cast_possible_truncation, reason = "total_written <= u32::MAX")]
+            let base_u32 = task.item_base as u32;
+            if task.pkts_in.is_empty() {
+                task.offsets_out.fill(base_u32);
+                return Ok(());
+            }
+            let mut stack_counts = [0_u32; STACK_STRIPE_BUCKETS];
+            let mut heap_counts = Vec::new();
+            let counts: &mut [u32] = if b_len <= STACK_STRIPE_BUCKETS {
+                &mut stack_counts[..b_len]
+            } else {
+                heap_counts
+                    .try_reserve_exact(b_len)
+                    .map_err(|_| CoreError::AllocationFailed {
+                        buffer: bin_name,
+                        bytes: u64::try_from(b_len.saturating_mul(std::mem::size_of::<u32>()))
+                            .unwrap_or(u64::MAX),
+                    })?;
+                heap_counts.resize(b_len, 0);
+                &mut heap_counts
+            };
+            for pkt in task.pkts_in {
+                counts[pkt.cell & stripe_mask] += 1;
+            }
+            let mut local_run = 0_u32;
+            let mut largest = 0_u32;
+            let mut nonempty = 0_usize;
+            for &c in counts.iter() {
+                nonempty += usize::from(c > 0);
+            }
+            task.occupied
+                .try_reserve_exact(nonempty)
+                .map_err(|_| CoreError::AllocationFailed {
+                    buffer: bin_name,
+                    bytes: u64::try_from(nonempty.saturating_mul(std::mem::size_of::<u32>()))
+                        .unwrap_or(u64::MAX),
+                })?;
+            for (local_b, (count_slot, out_off)) in counts
+                .iter_mut()
+                .zip(task.offsets_out.iter_mut())
+                .enumerate()
+            {
+                let c = *count_slot;
+                *count_slot = local_run;
+                if c > 0 {
+                    #[expect(clippy::cast_possible_truncation, reason = "cells <= u32::MAX")]
+                    task.occupied.push((task.bucket_base + local_b) as u32);
+                    largest = largest.max(c);
+                    local_run += c;
+                }
+                *out_off = base_u32 + local_run;
+            }
+            if let Some(shift) = inv_shift {
+                for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+                    let local_b = pkt.cell & stripe_mask;
+                    let dst = counts[local_b] as usize;
+                    counts[local_b] = (dst as u32) + 1;
+                    let staged_u32 = to_u32(staged_idx);
+                    task.pkts_out[dst] = pkt;
+                    task.order_out[dst] = staged_u32;
+                    task.inv_counts[(staged_u32 as usize) >> shift] += 1;
+                }
+            } else {
+                for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+                    let local_b = pkt.cell & stripe_mask;
+                    let dst = counts[local_b] as usize;
+                    counts[local_b] = (dst as u32) + 1;
+                    task.pkts_out[dst] = pkt;
+                    task.order_out[dst] = to_u32(staged_idx);
+                }
+            }
+            task.largest = largest;
+            Ok(())
+        },
+    )?;
+    let mut bins_largest = 0_u32;
+    let mut out_inv = inv_shift.map(|_| Vec::with_capacity(sort_tasks.len()));
+    for task in &sort_tasks {
+        b_parts.occupied.extend_from_slice(&task.occupied);
+        bins_largest = bins_largest.max(task.largest);
+        if let Some(inv_vec) = out_inv.as_mut() {
+            inv_vec.push(task.inv_counts);
+        }
+    }
+    *b_parts.largest = bins_largest as usize;
+    Ok(out_inv)
+}
+
+/// Branchless, zero-allocation 2-pass parallel permutation inverse
+/// `inv[bins_order[pkt_idx]] = pkt_idx` using pre-allocated 64-bit `scratch`
+/// (`grants.rank`) to pack `(staged_idx << 32) | pkt_idx` into `<= 32`
+/// L2-resident stripes. Reads `bins_order` once (6.4 MB at 400k) instead of
+/// `32×` with zero branch mispredictions.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper taking precomputed stripe histograms and pre-allocated 64-bit scratch"
+)]
+fn invert_bins_order_packed_on(
+    bins_order: &[u32],
+    cell_stripe_bases: &[usize],
+    cell_stripe_inv_counts: &[[usize; INV_STRIPES]],
+    inv_width: usize,
+    inv_shift: u32,
+    scratch: &mut [usize],
+    inv: &mut [u32],
+    workers: usize,
+) -> Result<(), CoreError> {
+    let items = bins_order.len();
+    let inv_stripe_count = items.div_ceil(inv_width);
+    let inv_mask = inv_width - 1;
+    let cell_stripes = cell_stripe_inv_counts.len();
+
+    // Coalesce `<= 128` cell stripes into `<= 32` balanced scatter chunks so
+    // the scatter metadata stays tiny (`<= 32 × 32` slices = 16 KiB).
+    let stripes_per_chunk = cell_stripes.div_ceil(INV_STRIPES).max(1);
+    struct InvScatterChunk<'a> {
+        pkt_base: usize,
+        order_in: &'a [u32],
+        counts: [usize; INV_STRIPES],
+        dsts: Vec<&'a mut [usize]>,
+    }
+    let mut chunks = Vec::with_capacity(INV_STRIPES);
+    let mut s = 0_usize;
+    while s < cell_stripes {
+        let s_end = (s + stripes_per_chunk).min(cell_stripes);
+        let pkt_base = cell_stripe_bases[s];
+        let pkt_end = cell_stripe_bases[s_end];
+        let mut counts = [0_usize; INV_STRIPES];
+        for row in &cell_stripe_inv_counts[s..s_end] {
+            for is in 0..inv_stripe_count {
+                counts[is] += row[is];
+            }
+        }
+        chunks.push(InvScatterChunk {
+            pkt_base,
+            order_in: &bins_order[pkt_base..pkt_end],
+            counts,
+            dsts: Vec::with_capacity(inv_stripe_count),
+        });
+        s = s_end;
+    }
+
+    let mut inv_stripe_bases = [0_usize; INV_STRIPES + 1];
+    for is in 0..inv_stripe_count {
+        let mut sum = 0_usize;
+        for c in &chunks {
+            sum += c.counts[is];
+        }
+        inv_stripe_bases[is + 1] = inv_stripe_bases[is] + sum;
+    }
+
+    // Pass A: scatter packed `(staged_u32 << 32) | pkt_idx` into 32 stripes in `scratch`.
+    {
+        let mut rem_scratch = &mut scratch[..items];
+        for is in 0..inv_stripe_count {
+            let s_len = inv_stripe_bases[is + 1] - inv_stripe_bases[is];
+            let (mut s_slice, tail) = rem_scratch.split_at_mut(s_len);
+            rem_scratch = tail;
+            for chunk in &mut chunks {
+                let count = chunk.counts[is];
+                let (head, rest) = s_slice.split_at_mut(count);
+                s_slice = rest;
+                chunk.dsts.push(head);
+            }
+        }
+        flife_core::pool::parallel_tasks(
+            workers,
+            "invert uptake scatter",
+            &mut chunks,
+            |_, chunk| {
+                let mut cursors = [0_usize; INV_STRIPES];
+                let base_pkt = chunk.pkt_base;
+                for (off, &staged_u32) in chunk.order_in.iter().enumerate() {
+                    let is = (staged_u32 as usize) >> inv_shift;
+                    let pos = cursors[is];
+                    cursors[is] = pos + 1;
+                    chunk.dsts[is][pos] = ((staged_u32 as usize) << 32) | (base_pkt + off);
+                }
+            },
+        )?;
+    }
+
+    // Pass B: branchless L2-resident scatter from each packed stripe into `inv`.
+    let mut write_tasks: Vec<(&[usize], &mut [u32])> = Vec::with_capacity(inv_stripe_count);
+    let mut rem_in = &scratch[..items];
+    let mut rem_out = &mut inv[..items];
+    for is in 0..inv_stripe_count {
+        let s_len = inv_stripe_bases[is + 1] - inv_stripe_bases[is];
+        let (in_head, in_tail) = rem_in.split_at(s_len);
+        rem_in = in_tail;
+        let out_len = inv_width.min(rem_out.len());
+        let (out_head, out_tail) = rem_out.split_at_mut(out_len);
+        rem_out = out_tail;
+        write_tasks.push((in_head, out_head));
+    }
+    flife_core::pool::parallel_tasks(
+        workers,
+        "invert uptake write",
+        &mut write_tasks,
+        |_, (in_packed, out_inv)| {
+            for &packed in *in_packed {
+                let local_staged = (packed >> 32) & inv_mask;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "low 32 bits store pkt_idx < items <= u32::MAX"
+                )]
+                {
+                    out_inv[local_staged] = packed as u32;
+                }
+            }
+        },
+    )
+}
+
+/// Invert the permutation `bins_order[pkt_idx] = staged_idx` into
+/// `inv[staged_idx] = pkt_idx` across L2-resident output bands in parallel
+/// with zero heap allocation.
+fn invert_bins_order_on(
+    bins_order: &[u32],
+    inv: &mut [u32],
+    workers: usize,
+) -> Result<(), CoreError> {
+    let items = bins_order.len();
+    if items == 0 {
+        return Ok(());
+    }
+    let band_count = workers.min(items.div_ceil(16_384)).clamp(1, 32);
+    if band_count <= 1 {
+        for (pkt_idx, &staged_u32) in bins_order.iter().enumerate() {
+            if let Some(slot) = inv.get_mut(staged_u32 as usize) {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "pkt_idx < items <= u32::MAX"
+                )]
+                {
+                    *slot = pkt_idx as u32;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let band_len = items.div_ceil(band_count);
+    let mut bands: Vec<(usize, &mut [u32])> = inv
+        .chunks_mut(band_len)
+        .enumerate()
+        .map(|(idx, slice)| (idx * band_len, slice))
+        .collect();
+    flife_core::pool::parallel_tasks(
+        workers,
+        "invert uptake order",
+        &mut bands,
+        |_, (base, dst)| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "base and dst.len() are bounded by u32::MAX"
+            )]
+            let (base_u32, len_u32) = (*base as u32, dst.len() as u32);
+            for (pkt_idx, &staged_u32) in bins_order.iter().enumerate() {
+                let rel = staged_u32.wrapping_sub(base_u32);
+                if rel < len_u32 {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "pkt_idx < items <= u32::MAX"
+                    )]
+                    {
+                        dst[rel as usize] = pkt_idx as u32;
+                    }
+                }
+            }
+        },
+    )
 }
 
 /// Check `demands` and stage their packets in identity order, using up to
@@ -1113,16 +2060,21 @@ fn finish(
     Ok(summary)
 }
 
-/// Group `grants.packets` into `by_demand` (preserving ascending packet/cell
-/// order inside each demand's bucket) and compute `grants.totals` directly
-/// from each demand's bucket across all `workers` — 0-ULP bit-identical to
-/// [`finish`] while touching each packet once instead of `min(workers, 8)`
-/// full-array scans.
+/// Group `grants.packets` into `by_demand` (unless already built directly by
+/// [`stage_and_group_cic_parallel`]) and, when `compute_totals` is true,
+/// compute `grants.totals` directly from each demand's bucket across all
+/// `workers` — 0-ULP bit-identical to [`finish`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper finishing uptake resolution with optional pre-built by_demand and totals toggle"
+)]
 fn finish_with_by_demand(
     grid: FieldGrid,
     demands: usize,
     grants: &mut Grants,
     by_demand: &mut Bins,
+    by_demand_ready: bool,
+    compute_totals: bool,
     tally: Tally,
     workers: usize,
 ) -> Result<UptakeSummary, CoreError> {
@@ -1130,9 +2082,17 @@ fn finish_with_by_demand(
     summary.requested = tally.requested.value();
     summary.granted = tally.granted.value();
     let packets: &[GrantPacket] = &grants.packets;
-    by_demand.group_on(demands, packets.len(), workers, |at| {
-        packets.get(at).map_or(usize::MAX, |packet| packet.demand)
-    })?;
+    if !by_demand_ready {
+        by_demand.group_on(demands, packets.len(), workers, |at| {
+            packets.get(at).map_or(usize::MAX, |packet| packet.demand)
+        })?;
+    }
+    if !compute_totals {
+        grants.totals.clear();
+        grants.summary = summary;
+        grants.grid = Some(grid);
+        return Ok(summary);
+    }
     if grants.totals.len() >= demands {
         grants.totals.truncate(demands);
     } else {

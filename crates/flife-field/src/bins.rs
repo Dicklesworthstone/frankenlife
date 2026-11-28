@@ -51,7 +51,32 @@ pub struct Bins {
     largest: usize,
 }
 
+/// Crate-internal mutable view of [`Bins`]'s pre-allocated buffers for
+/// zero-allocation fused producers (such as `uptake.rs`'s striped CIC
+/// reduction and inverse-permutation `by_demand` builder).
+pub(crate) struct BinsParts<'a> {
+    pub(crate) name: &'static str,
+    pub(crate) offsets: &'a mut Vec<u32>,
+    pub(crate) order: &'a mut Vec<u32>,
+    pub(crate) occupied: &'a mut Vec<u32>,
+    pub(crate) largest: &'a mut usize,
+}
+
 impl Bins {
+    pub(crate) fn parts_mut(&mut self) -> BinsParts<'_> {
+        BinsParts {
+            name: self.name,
+            offsets: &mut self.offsets,
+            order: &mut self.order,
+            occupied: &mut self.occupied,
+            largest: &mut self.largest,
+        }
+    }
+
+    pub(crate) fn occupied_capacity(&self) -> usize {
+        self.occupied.capacity()
+    }
+
     /// Bytes its offsets, order and occupied bucket list hold (FL-043).
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {

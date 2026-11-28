@@ -1981,7 +1981,28 @@ fn resolve_uptake_with_by_demand_matches_reference_across_workers_reuse_and_erro
                 .collect::<Vec<_>>(),
             "w={workers} t1 totals"
         );
-        assert_eq!(grants.packets().len(), g1_ref.packets().len());
+        assert_eq!(grants.packets(), g1_ref.packets(), "w={workers} t1 pkts");
+        assert_eq!(grants.debits(), g1_ref.debits(), "w={workers} t1 debits");
+        assert_eq!(
+            grants.bins().offsets(),
+            g1_ref.bins().offsets(),
+            "w={workers} t1 cell offsets"
+        );
+        assert_eq!(
+            grants.bins().order(),
+            g1_ref.bins().order(),
+            "w={workers} t1 cell order"
+        );
+        assert_eq!(
+            grants.bins().occupied_buckets(),
+            g1_ref.bins().occupied_buckets(),
+            "w={workers} t1 cell occ"
+        );
+        assert_eq!(
+            grants.bins().largest(),
+            g1_ref.bins().largest(),
+            "w={workers} t1 cell largest"
+        );
         assert_eq!(
             by_demand.offsets(),
             b1_ref.offsets(),
@@ -1992,6 +2013,11 @@ fn resolve_uptake_with_by_demand_matches_reference_across_workers_reuse_and_erro
             by_demand.occupied_buckets(),
             b1_ref.occupied_buckets(),
             "w={workers} t1 occ"
+        );
+        assert_eq!(
+            by_demand.largest(),
+            b1_ref.largest(),
+            "w={workers} t1 largest"
         );
         assert_eq!(grants.allocated_bytes(), g_alloc);
         assert_eq!(by_demand.allocated_bytes(), b_alloc);
@@ -2024,18 +2050,30 @@ fn resolve_uptake_with_by_demand_matches_reference_across_workers_reuse_and_erro
                 .collect::<Vec<_>>(),
             "w={workers} t2 totals"
         );
+        assert_eq!(grants.packets(), g2_ref.packets(), "w={workers} t2 pkts");
+        assert_eq!(grants.debits(), g2_ref.debits(), "w={workers} t2 debits");
+        assert_eq!(
+            grants.bins().order(),
+            g2_ref.bins().order(),
+            "w={workers} t2 cell order"
+        );
         assert_eq!(
             by_demand.offsets(),
             b2_ref.offsets(),
             "w={workers} t2 offsets"
         );
         assert_eq!(by_demand.order(), b2_ref.order(), "w={workers} t2 order");
+        assert_eq!(
+            by_demand.occupied_buckets(),
+            b2_ref.occupied_buckets(),
+            "w={workers} t2 occ"
+        );
         assert_eq!(grants.allocated_bytes(), g_alloc);
         assert_eq!(by_demand.allocated_bytes(), b_alloc);
 
-        // Error path must clear both `grants` and `by_demand`.
-        let mut bad = demands_shrunk[..16].to_vec();
-        bad[5].amount = f64::NAN;
+        // Error path (both small and parallel >= 4096) must clear both `grants` and `by_demand`.
+        let mut bad = demands_shrunk.to_vec();
+        bad[5_123].amount = f64::NAN;
         let err = resolve_uptake_with_by_demand_on_workers(
             &base,
             ExchangeKernel::GridCicV1,
@@ -2044,12 +2082,166 @@ fn resolve_uptake_with_by_demand_matches_reference_across_workers_reuse_and_erro
             &mut by_demand,
             workers,
         )
-        .expect_err("NaN demand");
+        .expect_err("NaN demand in parallel stage");
         assert!(matches!(err, CoreError::NumericalInvalid { .. }));
+        assert!(
+            err.to_string().contains("organism 5124"),
+            "must report lowest-index invalid demand: {err}"
+        );
         assert!(grants.totals().is_empty());
         assert!(grants.packets().is_empty());
         assert!(grants.debits().is_empty());
         assert!(by_demand.offsets().is_empty());
         assert!(by_demand.order().is_empty());
+    }
+}
+
+#[test]
+fn fused_uptake_packets_with_by_demand_sparse_zero_and_no_by_demand_match_serial() {
+    use flife_field::{
+        ExchangeKernel, resolve_uptake_on_workers, resolve_uptake_packets_with_by_demand_on_workers,
+    };
+
+    let g = grid(128, 128);
+    let base = field(g, 77119);
+    let mut rng = lcg(88221);
+    let mut demands = Vec::with_capacity(10_000);
+    for i in 0..10_000_u64 {
+        // Mix exact cell centers (1 packet), edge midpoints (2 packets),
+        // interior positions (4 packets), and zero amounts (0 packets).
+        let pos = match i % 5 {
+            0 => [((i % 128) as f64) + 0.5, (((i / 128) % 128) as f64) + 0.5],
+            1 => [((i % 128) as f64) + 0.5, rng() * 128.0],
+            _ => [rng() * 128.0, rng() * 128.0],
+        };
+        let amount = if i.is_multiple_of(9) {
+            0.0
+        } else {
+            0.02 + rng() * 2.5
+        };
+        demands.push(Demand {
+            organism: OrganismId::new(i + 1),
+            position: pos,
+            amount,
+        });
+    }
+    let zero_demands: Vec<Demand> = demands
+        .iter()
+        .map(|d| Demand { amount: 0.0, ..*d })
+        .collect();
+    let limits = BufferLimits::host();
+
+    let mut g_ref = Grants::with_capacity(&g, demands.len() as u64, &limits).expect("g_ref");
+    let mut b_ref = Bins::with_capacity(
+        "ref by_demand",
+        demands.len() as u64,
+        (demands.len() * 4) as u64,
+        &limits,
+    )
+    .expect("b_ref");
+    let sum_ref = resolve_uptake(&base, &demands, &mut g_ref).expect("ref resolve");
+    let ref_pkts = g_ref.packets();
+    b_ref
+        .group(demands.len(), ref_pkts.len(), |at| ref_pkts[at].demand)
+        .expect("ref group");
+
+    for workers in [1_usize, 2, 4, 8] {
+        // 1. `resolve_uptake_packets_with_by_demand_on_workers` (engine path)
+        let mut grants = Grants::with_capacity(&g, demands.len() as u64, &limits).expect("g");
+        let mut by_demand = Bins::with_capacity(
+            "par by_demand",
+            demands.len() as u64,
+            (demands.len() * 4) as u64,
+            &limits,
+        )
+        .expect("b");
+        let g_alloc = grants.allocated();
+        let b_alloc = by_demand.allocated_bytes();
+
+        let sum = resolve_uptake_packets_with_by_demand_on_workers(
+            &base,
+            ExchangeKernel::GridCicV1,
+            &demands,
+            &mut grants,
+            &mut by_demand,
+            workers,
+        )
+        .expect("packets with by_demand");
+        assert_eq!(format!("{sum:?}"), format!("{sum_ref:?}"));
+        assert!(grants.totals().is_empty(), "totals intentionally skipped");
+        assert_eq!(grants.packets(), g_ref.packets(), "w={workers} packets");
+        assert_eq!(grants.debits(), g_ref.debits(), "w={workers} debits");
+        assert_eq!(
+            grants.bins().offsets(),
+            g_ref.bins().offsets(),
+            "w={workers} cell offsets"
+        );
+        assert_eq!(
+            grants.bins().order(),
+            g_ref.bins().order(),
+            "w={workers} cell order"
+        );
+        assert_eq!(
+            by_demand.offsets(),
+            b_ref.offsets(),
+            "w={workers} demand offsets"
+        );
+        assert_eq!(by_demand.order(), b_ref.order(), "w={workers} demand order");
+        assert_eq!(
+            by_demand.occupied_buckets(),
+            b_ref.occupied_buckets(),
+            "w={workers} demand occ"
+        );
+        assert_eq!(by_demand.largest(), b_ref.largest());
+        assert_eq!(grants.allocated(), g_alloc, "0-entry footprint drift");
+        assert_eq!(by_demand.allocated_bytes(), b_alloc);
+
+        // 2. All-zero demands (`total_written == 0`) reusing live buffers.
+        let zero_sum = resolve_uptake_packets_with_by_demand_on_workers(
+            &base,
+            ExchangeKernel::GridCicV1,
+            &zero_demands,
+            &mut grants,
+            &mut by_demand,
+            workers,
+        )
+        .expect("all-zero demands");
+        assert_eq!(zero_sum.cells, 0);
+        assert_eq!(zero_sum.requested, 0.0);
+        assert_eq!(zero_sum.granted, 0.0);
+        assert!(grants.packets().is_empty());
+        assert!(grants.debits().is_empty());
+        assert_eq!(grants.bins().offsets().len(), g.cell_count() as usize + 1);
+        assert!(grants.bins().offsets().iter().all(|&v| v == 0));
+        assert_eq!(by_demand.offsets().len(), zero_demands.len() + 1);
+        assert!(by_demand.offsets().iter().all(|&v| v == 0));
+        assert!(by_demand.order().is_empty());
+        assert!(by_demand.occupied_buckets().is_empty());
+        assert_eq!(by_demand.largest(), 0);
+        assert_eq!(grants.allocated(), g_alloc);
+        assert_eq!(by_demand.allocated_bytes(), b_alloc);
+
+        // 3. `resolve_uptake_on_workers` (`by_demand = None`, fused rank path).
+        let mut g_plain = Grants::with_capacity(&g, demands.len() as u64, &limits).expect("gp");
+        let gp_alloc = g_plain.allocated();
+        let sum_plain =
+            resolve_uptake_on_workers(&base, &demands, &mut g_plain, workers).expect("plain");
+        assert_eq!(format!("{sum_plain:?}"), format!("{sum_ref:?}"));
+        assert_eq!(g_plain.packets(), g_ref.packets());
+        assert_eq!(g_plain.debits(), g_ref.debits());
+        assert_eq!(g_plain.bins().order(), g_ref.bins().order());
+        assert_eq!(
+            g_plain
+                .totals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            g_ref
+                .totals()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(g_plain.allocated(), gp_alloc);
     }
 }

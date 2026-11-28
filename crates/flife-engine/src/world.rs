@@ -103,7 +103,7 @@ use flife_field::{
     apply_deposit_streams_to_carrier_on, apply_deposits_to_carrier_on, apply_grants_on,
     count_cell_occupancy, demand_with_scratch, demands_on, initial_source,
     reduce_dual_carrier_field_on, reduce_field_on, resolve_uptake_on,
-    resolve_uptake_with_by_demand_on_workers, state::CHANNELS,
+    resolve_uptake_packets_with_by_demand_on_workers, state::CHANNELS,
 };
 use flife_genome::{
     AFFINITY_TERMS, CADHERIN_TERMS, CadherinTraits, CandidateRejection, Genome, GenomeQuota,
@@ -5664,7 +5664,7 @@ fn uptake_with(
                     lanes,
                     lanes.len(),
                 )?;
-                let summary = resolve_uptake_with_by_demand_on_workers(
+                let summary = resolve_uptake_packets_with_by_demand_on_workers(
                     field,
                     rules.exchange,
                     demands,
@@ -5687,7 +5687,7 @@ fn uptake_with(
         lanes,
         lanes.len(),
     )?;
-    resolve_uptake_with_by_demand_on_workers(
+    resolve_uptake_packets_with_by_demand_on_workers(
         field,
         rules.exchange,
         demands,
@@ -6007,7 +6007,7 @@ fn run_overlapped_phase56(
         cpu_workers,
     )
     .and_then(|()| {
-        resolve_uptake_with_by_demand_on_workers(
+        resolve_uptake_packets_with_by_demand_on_workers(
             ov.observed,
             rules.exchange,
             ov.demands,

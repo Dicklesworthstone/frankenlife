@@ -162,6 +162,7 @@ impl MaintenanceCosts {
     /// [`CoreError::NumericalInvalid`] for a nonpositive or nonfinite sensing
     /// scale, a negative or nonfinite `basal_multiplier`, or an overflowing
     /// basal or sensing-scale term.
+    #[inline]
     pub fn bill_with_basal_multiplier(
         &self,
         step: TimeStep,
@@ -170,76 +171,66 @@ impl MaintenanceCosts {
         evaluated: bool,
         basal_multiplier: f64,
     ) -> Result<MaintenanceBill, CoreError> {
+        let seconds = step.seconds_per_tick();
+        let base_basal = seconds * self.basal;
+        self.bill_with_seconds_and_basal_multiplier(
+            seconds,
+            base_basal,
+            sensing_scale,
+            parameters,
+            evaluated,
+            basal_multiplier,
+        )
+    }
+
+    /// As [`Self::bill_with_basal_multiplier`], taking loop-invariant
+    /// `seconds = step.seconds_per_tick()` and `base_basal = seconds * self.basal`
+    /// hoisted outside per-organism loops (0-ULP bit-identical).
+    ///
+    /// # Errors
+    /// As [`Self::bill_with_basal_multiplier`].
+    #[inline]
+    pub(crate) fn bill_with_seconds_and_basal_multiplier(
+        &self,
+        seconds: f64,
+        base_basal: f64,
+        sensing_scale: f64,
+        parameters: u32,
+        evaluated: bool,
+        basal_multiplier: f64,
+    ) -> Result<MaintenanceBill, CoreError> {
         if !sensing_scale.is_finite() || sensing_scale <= 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "sensing scale",
-                detail: format!("{sensing_scale} is not a positive length"),
-            });
+            return Err(err_sensing_scale(sensing_scale));
         }
         if !basal_multiplier.is_finite() || basal_multiplier < 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "basal maintenance multiplier",
-                detail: format!("{basal_multiplier} is not finite and nonnegative"),
-            });
+            return Err(err_basal_multiplier(basal_multiplier));
         }
         let factor = if self.sensor_scale_exponent.to_bits() == 1.0_f64.to_bits() {
-            let ratio = sensing_scale / self.sensor_unit_scale;
+            let ratio = if self.sensor_unit_scale.to_bits() == 1.0_f64.to_bits() {
+                sensing_scale
+            } else {
+                sensing_scale / self.sensor_unit_scale
+            };
             if !ratio.is_finite() {
-                return Err(CoreError::NumericalInvalid {
-                    quantity: "sensor cost",
-                    detail: format!(
-                        "({sensing_scale} / {}) is not finite",
-                        self.sensor_unit_scale
-                    ),
-                });
+                return Err(err_sensor_ratio(sensing_scale, self.sensor_unit_scale));
             }
             ratio
         } else if self.sensor_scale_exponent == 0.0 {
             1.0
         } else {
-            let ratio = sensing_scale / self.sensor_unit_scale;
-            if !ratio.is_finite() {
-                return Err(CoreError::NumericalInvalid {
-                    quantity: "sensor cost",
-                    detail: format!(
-                        "({sensing_scale} / {})^{} is not finite",
-                        self.sensor_unit_scale, self.sensor_scale_exponent
-                    ),
-                });
-            }
-            if ratio == 0.0 {
-                0.0
-            } else {
-                pow_positive(ratio, self.sensor_scale_exponent).ok_or_else(|| {
-                    CoreError::NumericalInvalid {
-                        quantity: "sensor cost",
-                        detail: format!(
-                            "({sensing_scale} / {})^{} overflowed",
-                            self.sensor_unit_scale, self.sensor_scale_exponent
-                        ),
-                    }
-                })?
-            }
+            self.sensor_scale_factor_general(sensing_scale)?
         };
-        let seconds = step.seconds_per_tick();
-        let base_basal = seconds * self.basal;
         let basal = if basal_multiplier.to_bits() == 1.0_f64.to_bits() {
             base_basal
         } else {
             base_basal * basal_multiplier
         };
         if !basal.is_finite() || basal < 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "basal maintenance",
-                detail: format!("{basal} is not finite and nonnegative"),
-            });
+            return Err(err_nonfinite_nonneg("basal maintenance", basal));
         }
         let sensor = seconds * (self.sensor * factor);
         if !sensor.is_finite() || sensor < 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "sensor cost",
-                detail: format!("{sensor} is not finite and nonnegative"),
-            });
+            return Err(err_nonfinite_nonneg("sensor cost", sensor));
         }
         let controller = if evaluated {
             self.neural * f64::from(parameters)
@@ -247,10 +238,7 @@ impl MaintenanceCosts {
             0.0
         };
         if !controller.is_finite() || controller < 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "controller maintenance",
-                detail: format!("{controller} is not finite and nonnegative"),
-            });
+            return Err(err_nonfinite_nonneg("controller maintenance", controller));
         }
         let bill = MaintenanceBill {
             basal,
@@ -258,12 +246,91 @@ impl MaintenanceCosts {
             controller,
         };
         if !bill.total().is_finite() {
-            return Err(CoreError::NumericalInvalid {
-                quantity: "maintenance",
-                detail: format!("total {} is not finite", bill.total()),
-            });
+            return Err(err_total_nonfinite(bill.total()));
         }
         Ok(bill)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sensor_scale_factor_general(&self, sensing_scale: f64) -> Result<f64, CoreError> {
+        let ratio = sensing_scale / self.sensor_unit_scale;
+        if !ratio.is_finite() {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "sensor cost",
+                detail: format!(
+                    "({sensing_scale} / {})^{} is not finite",
+                    self.sensor_unit_scale, self.sensor_scale_exponent
+                ),
+            });
+        }
+        if ratio == 0.0 {
+            Ok(0.0)
+        } else {
+            pow_positive(ratio, self.sensor_scale_exponent).ok_or_else(|| {
+                CoreError::NumericalInvalid {
+                    quantity: "sensor cost",
+                    detail: format!(
+                        "({sensing_scale} / {})^{} overflowed",
+                        self.sensor_unit_scale, self.sensor_scale_exponent
+                    ),
+                }
+            })
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_sensing_scale(sensing_scale: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity: "sensing scale",
+        detail: format!("{sensing_scale} is not a positive length"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_basal_multiplier(basal_multiplier: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity: "basal maintenance multiplier",
+        detail: format!("{basal_multiplier} is not finite and nonnegative"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_sensor_ratio(sensing_scale: f64, sensor_unit_scale: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity: "sensor cost",
+        detail: format!("({sensing_scale} / {sensor_unit_scale}) is not finite"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_nonfinite_nonneg(quantity: &'static str, value: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity,
+        detail: format!("{value} is not finite and nonnegative"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_total_nonfinite(total: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity: "maintenance",
+        detail: format!("total {total} is not finite"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_bill_term(quantity: &'static str, value: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity,
+        detail: format!("{value} is not a finite nonnegative energy"),
     }
 }
 
@@ -321,6 +388,7 @@ pub struct MaintenanceBill {
 
 impl MaintenanceBill {
     /// `(basal + sensor) + controller`.
+    #[inline]
     #[must_use]
     pub fn total(&self) -> f64 {
         (self.basal + self.sensor) + self.controller
@@ -331,18 +399,16 @@ impl MaintenanceBill {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a negative or nonfinite term.
+    #[inline]
     pub fn settle(&self, budget: &mut EnergyBudget) -> Result<MaintenanceSettlement, CoreError> {
-        for (quantity, value) in [
-            ("basal maintenance", self.basal),
-            ("sensor cost", self.sensor),
-            ("controller cost", self.controller),
-        ] {
-            if !(value.is_finite() && value >= 0.0) {
-                return Err(CoreError::NumericalInvalid {
-                    quantity,
-                    detail: format!("{value} is not a finite nonnegative energy"),
-                });
-            }
+        if !(self.basal.is_finite() && self.basal >= 0.0) {
+            return Err(err_bill_term("basal maintenance", self.basal));
+        }
+        if !(self.sensor.is_finite() && self.sensor >= 0.0) {
+            return Err(err_bill_term("sensor cost", self.sensor));
+        }
+        if !(self.controller.is_finite() && self.controller >= 0.0) {
+            return Err(err_bill_term("controller cost", self.controller));
         }
         let cost = budget.pay(self.total())?;
         let basal = cost.paid.min(self.basal);
@@ -375,15 +441,16 @@ impl MaintenanceSettlement {
     ///
     /// # Errors
     /// As [`Ledger::record`].
+    #[inline]
     pub fn record(&self, ledger: &mut impl Ledger) -> Result<(), CoreError> {
-        for (flow, amount) in [
-            (Flow::Maintenance, self.paid.basal),
-            (Flow::SensorCost, self.paid.sensor),
-            (Flow::ControllerCost, self.paid.controller),
-        ] {
-            if amount > 0.0 {
-                ledger.record(flow, amount)?;
-            }
+        if self.paid.basal > 0.0 {
+            ledger.record(Flow::Maintenance, self.paid.basal)?;
+        }
+        if self.paid.sensor > 0.0 {
+            ledger.record(Flow::SensorCost, self.paid.sensor)?;
+        }
+        if self.paid.controller > 0.0 {
+            ledger.record(Flow::ControllerCost, self.paid.controller)?;
         }
         Ok(())
     }

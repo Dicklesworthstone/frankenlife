@@ -7851,6 +7851,8 @@ fn pre_settle_stage123(
         tile.clear();
     }
     let trusted_motion = rules.limits.motion_response_norm() <= rules.motion.response_norm_limit();
+    let step_seconds = rules.step.seconds_per_tick();
+    let base_basal = step_seconds * rules.costs.coefficients().0;
     let mut tasks: Vec<(usize, &mut [Working], &mut SettleTileBuf)> = working
         .chunks_mut(sub_len)
         .zip(settle_tiles[..active_tiles].iter_mut())
@@ -7891,8 +7893,9 @@ fn pre_settle_stage123(
 
                 let maintenance = rules
                     .costs
-                    .bill_with_basal_multiplier(
-                        rules.step,
+                    .bill_with_seconds_and_basal_multiplier(
+                        step_seconds,
+                        base_basal,
                         traits.sensing_scale(),
                         parameters,
                         decision.evaluated,

@@ -1464,3 +1464,109 @@ fn tanh_poly17_boundary_and_timestep_seconds_power_of_two_bit_exact() {
         assert!(age_seconds(Tick::new(20), Tick::new(10), step).is_err());
     }
 }
+
+#[test]
+fn exp_neg_4_expm1_neg_4_and_tanh_4_mixed_regimes_match_scalar_bit_for_bit() {
+    let ln2 = core::f64::consts::LN_2;
+    let half_ln2 = 0.5 * ln2;
+
+    // Nonnegative arguments covering every branch boundary of `exp_neg` and `expm1_neg`.
+    let nonneg = [
+        0.0_f64,
+        -0.0_f64,
+        f64::from_bits(1),
+        1.0e-12,
+        1.0 / 32.0,
+        (1.0 / 16.0_f64).next_down(),
+        1.0 / 16.0,
+        (1.0 / 16.0_f64).next_up(),
+        0.2,
+        ln2.next_down(),
+        ln2,
+        ln2.next_up(),
+        1.5,
+        19.9,
+        39.999,
+        40.0,
+        40.0_f64.next_up(),
+        700.0,
+        745.1,
+        746.0_f64.next_down(),
+        746.0,
+        1.0e9,
+    ];
+    for a in 0..nonneg.len() {
+        for b in (0..nonneg.len()).step_by(3) {
+            let quad = [
+                nonneg[a],
+                nonneg[b],
+                nonneg[(a * 7 + b + 3) % nonneg.len()],
+                nonneg[(a * 11 + b * 5 + 1) % nonneg.len()],
+            ];
+            let got_exp = exp_neg_4(quad).expect("exp_neg_4");
+            let got_expm1 = expm1_neg_4(quad).expect("expm1_neg_4");
+            for (lane, &x) in quad.iter().enumerate() {
+                assert_eq!(
+                    got_exp[lane].to_bits(),
+                    exp_neg(x).expect("exp_neg").to_bits(),
+                    "exp_neg_4 mismatch at lane {lane} in {quad:?}"
+                );
+                assert_eq!(
+                    got_expm1[lane].to_bits(),
+                    expm1_neg(x).expect("expm1_neg").to_bits(),
+                    "expm1_neg_4 mismatch at lane {lane} in {quad:?}"
+                );
+            }
+        }
+    }
+
+    // Signed arguments covering every branch boundary of `tanh` and `tanh_4`.
+    let signed = [
+        0.0_f64,
+        -0.0_f64,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        1.0e-8,
+        -0.1,
+        half_ln2.next_down(),
+        -half_ln2.next_down(),
+        half_ln2,
+        half_ln2.next_up(),
+        -0.7,
+        1.0_f64.next_down(),
+        1.0,
+        -1.0,
+        1.0_f64.next_up(),
+        5.0,
+        -19.0,
+        20.0_f64.next_down(),
+        20.0,
+        -25.0,
+    ];
+    for a in 0..signed.len() {
+        for b in (0..signed.len()).step_by(2) {
+            let quad = [
+                signed[a],
+                signed[b],
+                signed[(a * 5 + b + 3) % signed.len()],
+                signed[(a * 9 + b * 3 + 7) % signed.len()],
+            ];
+            let got = tanh_4(quad).expect("tanh_4");
+            for (lane, &x) in quad.iter().enumerate() {
+                assert_eq!(
+                    got[lane].to_bits(),
+                    tanh(x).expect("tanh").to_bits(),
+                    "tanh_4 mismatch at lane {lane} in {quad:?}"
+                );
+            }
+        }
+    }
+
+    // Reject negative / nonfinite inputs identically.
+    assert!(exp_neg_4([0.1, -1.0e-12, 1.0, 2.0]).is_none());
+    assert!(exp_neg_4([0.1, f64::NAN, 1.0, 2.0]).is_none());
+    assert!(expm1_neg_4([0.1, -1.0e-12, 1.0, 2.0]).is_none());
+    assert!(expm1_neg_4([0.1, f64::INFINITY, 1.0, 2.0]).is_none());
+    assert!(tanh_4([0.1, f64::NAN, -1.0, 25.0]).is_none());
+    assert!(tanh_4([0.1, f64::NEG_INFINITY, -1.0, 25.0]).is_none());
+}

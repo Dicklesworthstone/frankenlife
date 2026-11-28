@@ -243,10 +243,19 @@ impl FieldGrid {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite coordinate.
+    #[inline]
     pub fn wrap_position(&self, position: [f64; 2]) -> Result<[f64; 2], CoreError> {
+        // `self.world_width` and `self.world_height` are validated finite and
+        // strictly positive at construction, so strictly interior coordinates
+        // (`0 < x < L`) bypass the slow wrap/error helper with two comparisons.
+        let x = position[0];
+        let y = position[1];
+        if x > 0.0 && x < self.world_width && y > 0.0 && y < self.world_height {
+            return Ok([x, y]);
+        }
         Ok([
-            wrap_coordinate(position[0], self.world_width)?,
-            wrap_coordinate(position[1], self.world_height)?,
+            wrap_coordinate(x, self.world_width)?,
+            wrap_coordinate(y, self.world_height)?,
         ])
     }
 
@@ -296,15 +305,25 @@ fn wrap_index(coordinate: i64, cells: u32) -> u32 {
 /// # Errors
 /// [`CoreError::NumericalInvalid`] for a nonfinite coordinate or a
 /// nonpositive length.
+#[inline]
 pub fn wrap_coordinate(coordinate: f64, length: f64) -> Result<f64, CoreError> {
+    if coordinate > 0.0 && coordinate < length && length.is_finite() {
+        return Ok(coordinate);
+    }
+    wrap_coordinate_slow(coordinate, length)
+}
+
+#[cold]
+#[inline(never)]
+fn wrap_coordinate_slow(coordinate: f64, length: f64) -> Result<f64, CoreError> {
     if !coordinate.is_finite() || !length.is_finite() || length <= 0.0 {
         return Err(CoreError::NumericalInvalid {
             quantity: "world coordinate",
             detail: format!("{coordinate:?} cannot wrap onto a {length:?} period"),
         });
     }
-    if coordinate >= 0.0 && coordinate < length {
-        return Ok(if coordinate == 0.0 { 0.0 } else { coordinate });
+    if coordinate == 0.0 {
+        return Ok(0.0);
     }
     let wrapped = coordinate.rem_euclid(length);
     if wrapped >= length || wrapped == 0.0 {

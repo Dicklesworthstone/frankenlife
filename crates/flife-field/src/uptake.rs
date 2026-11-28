@@ -889,9 +889,7 @@ fn stage_and_group_cic_parallel(
     } else if grants.rank.capacity() < max_packets {
         return Ok(false);
     }
-    let strictly_ascending = demands
-        .windows(2)
-        .all(|pair| pair[0].organism < pair[1].organism);
+    let strictly_ascending = demands_strictly_ascending_on(demands, workers)?;
     if !strictly_ascending {
         return Ok(false);
     }
@@ -1650,6 +1648,46 @@ fn invert_bins_order_packed_on(
             }
         },
     )
+}
+
+/// Check whether `demands` is in strictly ascending organism order, splitting
+/// the scan across `workers` threads for large populations.
+fn demands_strictly_ascending_on(demands: &[Demand], workers: usize) -> Result<bool, CoreError> {
+    if demands.len() < 2 {
+        return Ok(true);
+    }
+    if workers <= 1 || demands.len() < 16_384 {
+        return Ok(demands
+            .windows(2)
+            .all(|pair| pair[0].organism < pair[1].organism));
+    }
+    let chunks = workers.min(demands.len().div_ceil(4_096)).clamp(1, 32);
+    let chunk_len = demands.len().div_ceil(chunks);
+    let mut tasks: Vec<(&[Demand], bool)> = demands
+        .chunks(chunk_len)
+        .map(|slice| (slice, true))
+        .collect();
+    flife_core::pool::parallel_tasks(
+        workers,
+        "check demand order",
+        &mut tasks,
+        |_, (slice, ok)| {
+            *ok = slice
+                .windows(2)
+                .all(|pair| pair[0].organism < pair[1].organism);
+        },
+    )?;
+    if tasks.iter().any(|&(_, ok)| !ok) {
+        return Ok(false);
+    }
+    for pair in tasks.windows(2) {
+        if let (Some(left), Some(right)) = (pair[0].0.last(), pair[1].0.first())
+            && left.organism >= right.organism
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Invert the permutation `bins_order[pkt_idx] = staged_idx` into

@@ -222,12 +222,116 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             scale_lane(scaled[3], n[3], is_mid[3], xs[3]),
         ]);
     }
-    Some([
-        exp_neg(xs[0])?,
-        exp_neg(xs[1])?,
-        exp_neg(xs[2])?,
-        exp_neg(xs[3])?,
-    ])
+    // Mixed `small` (`0 < x <= REDUCED`) and `mid` (`REDUCED < x < EXP_UNDERFLOWS`)
+    // lanes: share the identical `11..=1` Horner tail in 4-wide lockstep so
+    // `exp_neg_4` never falls back to sequential scalar `exp_neg` on finite
+    // nonnegative inputs, remaining 0-ULP bit-identical per lane.
+    let xm = [
+        if is_mid[0] { xs[0] } else { 1.0 },
+        if is_mid[1] { xs[1] } else { 1.0 },
+        if is_mid[2] { xs[2] } else { 1.0 },
+        if is_mid[3] { xs[3] } else { 1.0 },
+    ];
+    let n = [
+        (xm[0] / core::f64::consts::LN_2).round(),
+        (xm[1] / core::f64::consts::LN_2).round(),
+        (xm[2] / core::f64::consts::LN_2).round(),
+        (xm[3] / core::f64::consts::LN_2).round(),
+    ];
+    let r = [
+        (xm[0] - n[0] * LN2_HI) - n[0] * LN2_LO,
+        (xm[1] - n[1] * LN2_HI) - n[1] * LN2_LO,
+        (xm[2] - n[2] * LN2_HI) - n[2] * LN2_LO,
+        (xm[3] - n[3] * LN2_HI) - n[3] * LN2_LO,
+    ];
+    let y = [
+        if is_small[0] {
+            xs[0]
+        } else if is_mid[0] {
+            r[0]
+        } else {
+            0.0
+        },
+        if is_small[1] {
+            xs[1]
+        } else if is_mid[1] {
+            r[1]
+        } else {
+            0.0
+        },
+        if is_small[2] {
+            xs[2]
+        } else if is_mid[2] {
+            r[2]
+        } else {
+            0.0
+        },
+        if is_small[3] {
+            xs[3]
+        } else if is_mid[3] {
+            r[3]
+        } else {
+            0.0
+        },
+    ];
+    let mut s = [
+        1.0 - y[0] / 15.0,
+        1.0 - y[1] / 15.0,
+        1.0 - y[2] / 15.0,
+        1.0 - y[3] / 15.0,
+    ];
+    for div in [14.0, 13.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for i in 0..4 {
+        let q12 = y[i] / 12.0;
+        s[i] = if is_small[i] {
+            1.0 - q12
+        } else {
+            1.0 - q12 * s[i]
+        };
+    }
+    for div in [11.0, 10.0, 9.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.125) * *si;
+    }
+    for div in [7.0, 6.0, 5.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.25) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi / 3.0) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.5) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - yi * *si;
+    }
+    let finish = |i: usize| {
+        if is_small[i] {
+            s[i]
+        } else if is_mid[i] {
+            let ni = n[i] as i32;
+            let first = ni.min(1000);
+            s[i] * power_of_two(-first) * power_of_two(first - ni)
+        } else if xs[i] == 0.0 {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    Some([finish(0), finish(1), finish(2), finish(3)])
 }
 
 /// Four-lane lockstep [`exp_series_12`], bit-identical per lane.
@@ -540,12 +644,109 @@ pub fn expm1_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             },
         ]);
     }
-    Some([
-        expm1_neg(xs[0])?,
-        expm1_neg(xs[1])?,
-        expm1_neg(xs[2])?,
-        expm1_neg(xs[3])?,
-    ])
+    // Mixed `< ln 2` and `>= ln 2` lanes: share the identical `13..=2` Horner
+    // core in 4-wide lockstep across both regimes (0-ULP bit-identical per
+    // lane, preserving exact `±0.0` at zero).
+    let (m_small, d_mid) = expm1_and_exp_mixed_4(xs);
+    let mut out = [0.0_f64; 4];
+    for i in 0..4 {
+        let x = xs[i];
+        out[i] = if x == 0.0 {
+            x
+        } else if x >= EXPM1_SATURATES {
+            1.0
+        } else if x >= ln2 {
+            1.0 - d_mid[i]
+        } else {
+            m_small[i]
+        };
+    }
+    Some(out)
+}
+
+/// Shared 4-lane lockstep Horner core (`13..=2`) simultaneously producing
+/// `expm1_neg(x)` for lanes with `0 < x < ln 2` (in `.0`) and `exp_neg(x)` for
+/// lanes with `ln 2 <= x < 40.0` (in `.1`), bit-identical to the scalar paths.
+#[inline]
+fn expm1_and_exp_mixed_4(xs: [f64; 4]) -> ([f64; 4], [f64; 4]) {
+    let ln2 = core::f64::consts::LN_2;
+    let is_mid = [
+        xs[0] >= ln2 && xs[0] < EXPM1_SATURATES,
+        xs[1] >= ln2 && xs[1] < EXPM1_SATURATES,
+        xs[2] >= ln2 && xs[2] < EXPM1_SATURATES,
+        xs[3] >= ln2 && xs[3] < EXPM1_SATURATES,
+    ];
+    let is_small = [
+        xs[0] > 0.0 && xs[0] < ln2,
+        xs[1] > 0.0 && xs[1] < ln2,
+        xs[2] > 0.0 && xs[2] < ln2,
+        xs[3] > 0.0 && xs[3] < ln2,
+    ];
+    let mut y = [0.0_f64; 4];
+    let mut hs = [0_u32; 4];
+    let mut n = [0.0_f64; 4];
+    for i in 0..4 {
+        if is_mid[i] {
+            let ni = (xs[i] / ln2).round();
+            n[i] = ni;
+            y[i] = (xs[i] - ni * LN2_HI) - ni * LN2_LO;
+        } else if is_small[i] {
+            let (yi, hi) = reduce(xs[i]);
+            y[i] = yi;
+            hs[i] = hi;
+        }
+    }
+    let s15 = [
+        1.0 - y[0] / 15.0,
+        1.0 - y[1] / 15.0,
+        1.0 - y[2] / 15.0,
+        1.0 - y[3] / 15.0,
+    ];
+    let mut s = [0.0_f64; 4];
+    for i in 0..4 {
+        let q14 = y[i] / 14.0;
+        s[i] = if is_mid[i] {
+            1.0 - q14 * s15[i]
+        } else {
+            1.0 - q14
+        };
+    }
+    for div in [13.0, 12.0, 11.0, 10.0, 9.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.125) * *si;
+    }
+    for div in [7.0, 6.0, 5.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.25) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi / 3.0) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.5) * *si;
+    }
+    let mut m_small = [0.0_f64; 4];
+    let mut d_mid = [0.0_f64; 4];
+    for i in 0..4 {
+        if is_mid[i] {
+            d_mid[i] = (1.0 - y[i] * s[i]) * power_of_two_neg_small(n[i]);
+        } else if is_small[i] {
+            let mut m = y[i] * s[i];
+            for _ in 0..hs[i] {
+                m *= 2.0 - m;
+            }
+            m_small[i] = m;
+        }
+    }
+    (m_small, d_mid)
 }
 
 /// `tanh(x)` for finite `x`, computed identically on every IEEE-754 host.
@@ -734,7 +935,33 @@ fn tanh_4_large(xs: [f64; 4], mags: [f64; 4], two_mags: [f64; 4]) -> Option<[f64
         }
         return Some(out);
     }
-    Some([tanh(xs[0])?, tanh(xs[1])?, tanh(xs[2])?, tanh(xs[3])?])
+    // Mixed `< ln(2)/2` and `>= ln(2)/2` (including `>= 1.0` and `>= 20.0`)
+    // lanes: compute `expm1_neg(2|x|)` for small lanes and `exp_neg(2|x|)` for
+    // `[ln 2, 40)` lanes in one shared 4-wide lockstep Horner pass.
+    let (m_small, d_mid) = expm1_and_exp_mixed_4(two_mags);
+    let mut out = [0.0_f64; 4];
+    for i in 0..4 {
+        let x = xs[i];
+        let mag = mags[i];
+        out[i] = if mag == 0.0 {
+            x
+        } else {
+            let v = if mag >= TANH_SATURATES {
+                1.0
+            } else if mag >= 1.0 {
+                let d = d_mid[i];
+                1.0 - 2.0 * d / (1.0 + d)
+            } else if two_mags[i] >= ln2 {
+                let m = 1.0 - d_mid[i];
+                m / (2.0 - m)
+            } else {
+                let m = m_small[i];
+                m / (2.0 - m)
+            };
+            v.copysign(x)
+        };
+    }
+    Some(out)
 }
 
 /// [`tanh`] of an F32 argument, rounded once to F32: for every `f32` `z`,

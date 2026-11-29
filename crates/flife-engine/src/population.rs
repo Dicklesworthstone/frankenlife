@@ -269,37 +269,8 @@ impl HeldOutput {
         if outputs.len() == ACTION_WIDTH
             && let Some(src) = outputs.first_chunk::<ACTION_WIDTH>()
         {
-            // 4-wide NEON sum-finiteness pre-check across all 36 (`9 × 4`)
-            // outputs; any `NaN`/`±Inf` poisons its lane sum monotonically,
-            // delegating nonfinite or huge-finite overflow to the exact cold
-            // scan.
-            let mut acc = [0.0_f32; 4];
-            for chunk in src.as_chunks::<4>().0 {
-                for (a, &v) in acc.iter_mut().zip(chunk) {
-                    *a += v;
-                }
-            }
-            if !((acc[0] + acc[1]) + (acc[2] + acc[3])).is_finite() {
-                verify_held_outputs_finite(src)?;
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "ACTION_WIDTH (36) <= u8::MAX"
-            )]
-            {
-                self.output_len = ACTION_WIDTH as u8;
-            }
-            self.evaluated_at = Some(tick);
-            if let Some(dst) = self.outputs.first_chunk_mut::<ACTION_WIDTH>() {
-                *dst = *src;
-            }
-            if prev_out > ACTION_WIDTH {
-                self.outputs[ACTION_WIDTH..prev_out].fill(0.0);
-            }
-            if prev_state > 0 {
-                self.state_len = 0;
-                self.state[..prev_state].fill(0.0);
-            }
+            Self::check_v1_outputs_finite(src)?;
+            self.write_v1_evaluated_finite(tick, src);
             return Ok(());
         }
         if let Some(index) = outputs.iter().position(|value| !value.is_finite()) {
@@ -322,6 +293,60 @@ impl HeldOutput {
             self.state[..prev_state].fill(0.0);
         }
         Ok(())
+    }
+
+    /// Check that every element of a baseline 36-element output slice is finite
+    /// using a 4-wide NEON sum-finiteness pre-check with exact cold fallback.
+    ///
+    /// # Errors
+    /// [`CoreError::NumericalInvalid`] naming the lowest index of any nonfinite
+    /// entry.
+    #[inline(always)]
+    pub(crate) fn check_v1_outputs_finite(src: &[f32; ACTION_WIDTH]) -> Result<(), CoreError> {
+        let mut acc = [0.0_f32; 4];
+        for chunk in src.as_chunks::<4>().0 {
+            for (a, &v) in acc.iter_mut().zip(chunk) {
+                *a += v;
+            }
+        }
+        if !((acc[0] + acc[1]) + (acc[2] + acc[3])).is_finite() {
+            verify_held_outputs_finite(src)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_v1_tail_slow(&mut self, prev_out: usize, prev_state: usize) {
+        if prev_out > ACTION_WIDTH {
+            self.outputs[ACTION_WIDTH..prev_out].fill(0.0);
+        }
+        if prev_state > 0 {
+            self.state_len = 0;
+            self.state[..prev_state].fill(0.0);
+        }
+    }
+
+    /// Overwrite `self` in place with a baseline 36-element stateless output
+    /// array already verified finite by [`Self::check_v1_outputs_finite`].
+    #[inline]
+    pub(crate) fn write_v1_evaluated_finite(&mut self, tick: Tick, src: &[f32; ACTION_WIDTH]) {
+        let prev_out = usize::from(self.output_len);
+        let prev_state = usize::from(self.state_len);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "ACTION_WIDTH (36) <= u8::MAX"
+        )]
+        {
+            self.output_len = ACTION_WIDTH as u8;
+        }
+        self.evaluated_at = Some(tick);
+        if let Some(dst) = self.outputs.first_chunk_mut::<ACTION_WIDTH>() {
+            *dst = *src;
+        }
+        if prev_out > ACTION_WIDTH || prev_state > 0 {
+            self.clear_v1_tail_slow(prev_out, prev_state);
+        }
     }
 
     /// Cold fallback for [`HeldOutput::copy_active_from`] handling non-V1

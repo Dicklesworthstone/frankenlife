@@ -169,6 +169,7 @@ pub(super) fn settle_with(
     spatial: super::SpatialSettle<'_>,
     precomputed_fused_chem: bool,
     pre_settled_tiles: usize,
+    fused_flat_values: Option<&[f32]>,
     from: Tick,
     watched: Option<OrganismId>,
     decisions: &[Decision],
@@ -222,6 +223,17 @@ pub(super) fn settle_with(
         && !row_to_spatial.is_empty()
         && pre_settled_tiles <= settle_tiles.len()
     {
+        if let Some(flat_values) = fused_flat_values {
+            return super::finish_pre_settled_stage45_fused(
+                rules,
+                from,
+                flat_values,
+                working,
+                lanes,
+                settle_tiles,
+                pre_settled_tiles,
+            );
+        }
         return super::finish_pre_settled_stage45(
             rules,
             from,

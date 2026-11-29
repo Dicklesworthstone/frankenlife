@@ -13,9 +13,9 @@ use flife_field::sources::unit_direction;
 use flife_field::state::CHANNELS;
 use flife_field::transport::{MAX_SUBSTEPS, transport};
 use flife_field::{
-    BufferLimits, Cell, ConeTolerance, ExchangeStencil, FieldGrid, FieldPair, FieldState,
-    FieldWork, PathSegment, SensorPyramid, SensorQuery, Source, SourceKernel, SourceSupport,
-    TransportPlan, TransportScratch, advance_field, advance_field_on,
+    BufferLimits, Cell, ConeTolerance, DualRawSample, ExchangeStencil, FieldGrid, FieldPair,
+    FieldState, FieldWork, PathSegment, RawSample, SensorPyramid, SensorQuery, Source,
+    SourceKernel, SourceSupport, TransportPlan, TransportScratch, advance_field, advance_field_on,
 };
 
 const PLAN: &str = include_str!("../../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md");
@@ -1587,6 +1587,75 @@ fn pyramid_sample_batch_each_matches_scalar_and_preserves_canonical_error_order(
             want.dy.map(f64::to_bits),
             "np dy[{i}]"
         );
+    }
+
+    // Direct 2-plane `sample_l0_interior_unit` coverage across full 16-query
+    // sub-batches, odd/even partial tails (31 = 16 + 15, 16, 15, 1), and both
+    // odd-plane (33) and even-plane (34) unit-spacing pyramids.
+    for count in [1_usize, 15, 16, 31] {
+        let interior_queries: Vec<SensorQuery> = (0..count)
+            .map(|i| SensorQuery {
+                position: [
+                    2.15 + ((i * 7) % 9) as f64 * 0.91,
+                    2.25 + ((i * 5) % 9) as f64 * 0.87,
+                ],
+                scale: 1.0,
+            })
+            .collect();
+        let mut got_single: Vec<Option<RawSample>> = vec![None; count];
+        view_single
+            .sample_batch_each(&interior_queries, |i, s| {
+                got_single[i] = Some(*s);
+                Ok(())
+            })
+            .expect("single interior batch");
+        for (i, (q, got)) in interior_queries.iter().zip(&got_single).enumerate() {
+            let got = got.expect("single slot filled");
+            let want = view_single.sample(q.position, q.scale).expect("scalar");
+            assert_eq!(
+                got.values.map(f64::to_bits),
+                want.values.map(f64::to_bits),
+                "single interior count={count} values[{i}]"
+            );
+            assert_eq!(
+                got.dx.map(f64::to_bits),
+                want.dx.map(f64::to_bits),
+                "single interior count={count} dx[{i}]"
+            );
+            assert_eq!(
+                got.dy.map(f64::to_bits),
+                want.dy.map(f64::to_bits),
+                "single interior count={count} dy[{i}]"
+            );
+        }
+        let mut got_dual: Vec<Option<DualRawSample>> = vec![None; count];
+        view_dual
+            .sample_dual_batch_each(&interior_queries, |i, s| {
+                got_dual[i] = Some(*s);
+                Ok(())
+            })
+            .expect("dual interior batch");
+        for (i, (q, got)) in interior_queries.iter().zip(&got_dual).enumerate() {
+            let got = got.expect("dual slot filled");
+            let want = view_dual
+                .sample_dual(q.position, q.scale)
+                .expect("dual scalar");
+            assert_eq!(
+                got.values.map(f64::to_bits),
+                want.values.map(f64::to_bits),
+                "dual interior count={count} values[{i}]"
+            );
+            assert_eq!(
+                got.dx.map(f64::to_bits),
+                want.dx.map(f64::to_bits),
+                "dual interior count={count} dx[{i}]"
+            );
+            assert_eq!(
+                got.dy.map(f64::to_bits),
+                want.dy.map(f64::to_bits),
+                "dual interior count={count} dy[{i}]"
+            );
+        }
     }
 
     // Nonfinite field value triggers canonical fallback refusal rather than silent pass.

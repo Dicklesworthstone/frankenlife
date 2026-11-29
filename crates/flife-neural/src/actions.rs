@@ -474,6 +474,20 @@ impl ActionDecoding {
             model.emission.direction_zero_threshold,
         )
     }
+
+    /// Whether decoding the reproduction logits (`REPRODUCTION`, `CHILD_SHARE`)
+    /// is guaranteed to succeed with `attempt_probability ∈ [0, 1]` and
+    /// `child_fraction ∈ (0, 1)` for every finite controller output under `dt`,
+    /// allowing callers whose organism is on cooldown or below minimum attempt
+    /// energy to skip reproduction transcendentals bit-identically.
+    #[must_use]
+    pub fn can_omit_reproduction_for_dt(&self, dt: f64) -> bool {
+        dt.is_finite()
+            && dt > 0.0
+            && (self.maximum_attempt_rate * dt).is_finite()
+            && self.minimum_child_fraction > 0.0
+            && self.maximum_child_fraction < 1.0
+    }
 }
 
 /// An emission proposal, before any budget is consulted.
@@ -1181,6 +1195,84 @@ pub fn decode_with_layout_f32_finite_into(
     decode_with_layout_f32_core::<false>(raw, step, decoding, layout, out)
 }
 
+/// Decode only the baseline-V1 emission proposal from a 36-element `f32`
+/// controller output already verified finite, writing directly into `out` and
+/// returning `Ok(true)` iff emission is active.
+///
+/// Bit-identical (0 ULP) to `decode_with_layout(...).emission` on all finite
+/// `f32` inputs while skipping `sigmoid(REPRODUCTION)`, `sigmoid(CHILD_SHARE)`,
+/// `expm1_neg(attempt_rate * dt)`, and (for `gate_threshold == 0.5` outside
+/// `(0, 1e-9)`) `sigmoid(EMISSION_GATE)`.
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] for an invalid emission spending rate or
+/// direction norm failure. On `Ok(false)` or `Err`, `out` is untouched.
+#[inline]
+pub fn decode_v1_emission_only_f32_finite_into(
+    raw: &[f32; ACTION_WIDTH],
+    dt: f64,
+    decoding: &ActionDecoding,
+    out: &mut Emission,
+) -> Result<bool, CoreError> {
+    let raw_gate = raw[EMISSION_GATE];
+    let gate_open = if decoding.gate_threshold == 0.5 {
+        if raw_gate <= 0.0 {
+            false
+        } else if raw_gate >= 1.0e-9_f32 {
+            true
+        } else {
+            sigmoid(f64::from(raw_gate)).ok_or_else(|| err_sigmoid_undefined(EMISSION_GATE))?
+                > decoding.gate_threshold
+        }
+    } else {
+        sigmoid(f64::from(raw_gate)).ok_or_else(|| err_sigmoid_undefined(EMISSION_GATE))?
+            > decoding.gate_threshold
+    };
+    if !gate_open {
+        return Ok(false);
+    }
+
+    let dir_raw = &raw[EMISSION_DIRECTION..EMISSION_DIRECTION + CHANNELS];
+    let mut squared = 0.0_f64;
+    for &[r0, r1] in dir_raw.as_chunks::<2>().0 {
+        let c0 = f64::from(r0);
+        let c1 = f64::from(r1);
+        squared = (squared + c0 * c0) + c1 * c1;
+    }
+    let norm = squared.sqrt();
+    if !norm.is_finite() {
+        return Err(err_direction_overflow());
+    }
+    if !(norm > decoding.direction_zero_threshold && norm > 0.0) {
+        return Ok(false);
+    }
+
+    let spend_sig = sigmoid(f64::from(raw[EMISSION_SPEND]))
+        .ok_or_else(|| err_sigmoid_undefined(EMISSION_SPEND))?;
+    let spend_rate = decoding.maximum_spend_rate * spend_sig;
+    let spend_fraction =
+        expm1_neg(spend_rate * dt).ok_or_else(|| err_rate_out_of_range(spend_rate))?;
+    let mut unit = [0.0_f64; CHANNELS];
+    let mut sum_sq = 0.0_f64;
+    for (dst, &[r0, r1]) in unit
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(dir_raw.as_chunks::<2>().0)
+    {
+        let u0 = f64::from(r0) / norm;
+        let u1 = f64::from(r1) / norm;
+        *dst = [u0, u1];
+        sum_sq = (sum_sq + u0 * u0) + u1 * u1;
+    }
+    if !(0.0..=1.0).contains(&sum_sq) {
+        shrink_emission_direction(&mut unit)?;
+    }
+    out.direction = unit;
+    out.spend_fraction = spend_fraction;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1249,6 +1341,99 @@ mod tests {
             .expect_err("ref nonfinite refused");
             assert_eq!(err, ref_err);
             assert_eq!(out, snapshot);
+        }
+    }
+
+    #[test]
+    fn decode_v1_emission_only_f32_finite_into_matches_reference() {
+        let step = TimeStep::new(1, 128).expect("step");
+        let dt = step.seconds_per_tick();
+        let layout = ActionLayout::v1();
+
+        for threshold in [0.5_f64, 0.3_f64, 0.75_f64] {
+            let decoding =
+                ActionDecoding::new(1.5, [0.2, 0.7], threshold, 0.8, 1.0e-6).expect("decoding");
+            assert!(decoding.can_omit_reproduction_for_dt(dt));
+            for &gate in &[
+                -100.0_f32,
+                -1.0e-9_f32,
+                -0.0_f32,
+                0.0_f32,
+                f32::from_bits(1),
+                1.0e-16_f32,
+                1.0e-12_f32,
+                1.0e-9_f32,
+                1.0e-8_f32,
+                0.5_f32,
+                50.0_f32,
+            ] {
+                for &mode in &[0_u8, 1, 2, 3] {
+                    let mut raw = [0.0_f32; ACTION_WIDTH];
+                    raw[REPRODUCTION] = 2.5;
+                    raw[CHILD_SHARE] = -1.25;
+                    raw[EMISSION_GATE] = gate;
+                    raw[EMISSION_SPEND] = match mode {
+                        0 => 0.4,
+                        1 => -50.0,
+                        2 => 80.0,
+                        _ => 0.0,
+                    };
+                    match mode {
+                        0 => {
+                            for c in 0..CHANNELS {
+                                raw[EMISSION_DIRECTION + c] =
+                                    (((c as f32) * 0.61 - 3.3).sin()) * 1.7;
+                            }
+                        }
+                        1 => {
+                            // Zero direction: gate may be open, but norm <= threshold.
+                        }
+                        2 => {
+                            // Huge finite values exercising f64 direction normalization.
+                            for c in 0..CHANNELS {
+                                raw[EMISSION_DIRECTION + c] = 3.0e38_f32;
+                            }
+                        }
+                        _ => {
+                            // Dense direction likely to trigger `shrink_emission_direction`.
+                            for c in 0..CHANNELS {
+                                raw[EMISSION_DIRECTION + c] = 1.0_f32 + (c as f32) * 1.0e-6;
+                            }
+                        }
+                    }
+                    let wide: Vec<f64> = raw.iter().copied().map(f64::from).collect();
+                    let expected = decode_with_layout(&wide, step, &decoding, &layout)
+                        .expect("ref decode")
+                        .emission;
+                    let sentinel = Emission {
+                        direction: [42.0; CHANNELS],
+                        spend_fraction: 0.99,
+                    };
+                    let mut got = sentinel;
+                    let active =
+                        decode_v1_emission_only_f32_finite_into(&raw, dt, &decoding, &mut got)
+                            .expect("emission-only decode");
+                    match expected {
+                        Some(ref exp) => {
+                            assert!(
+                                active,
+                                "threshold={threshold} gate={gate:?} mode={mode}: expected active"
+                            );
+                            assert_eq!(got.spend_fraction.to_bits(), exp.spend_fraction.to_bits());
+                            for c in 0..CHANNELS {
+                                assert_eq!(got.direction[c].to_bits(), exp.direction[c].to_bits());
+                            }
+                        }
+                        None => {
+                            assert!(
+                                !active,
+                                "threshold={threshold} gate={gate:?} mode={mode}: expected inactive"
+                            );
+                            assert_eq!(got, sentinel, "inactive decode must leave out untouched");
+                        }
+                    }
+                }
+            }
         }
     }
 }

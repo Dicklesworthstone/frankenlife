@@ -113,10 +113,11 @@ use flife_genome::{
 };
 use flife_neural::actions::EMISSION_SPEND;
 use flife_neural::{
-    ActionDecoding, ArenaSlot, ControllerBackend, ControllerJob, ControllerScratch, DecodedActions,
-    DualObservation, F16TileScratch, FlatControllerJob, FlatOutputs, Intrinsic, MAX_ACTION_WIDTH,
-    MAX_SENSOR_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Observation, RawOutputs, ReferenceController,
-    SENSOR_WIDTH, SensorLayout, SensorScales, decode_with_layout,
+    ACTION_WIDTH, ActionDecoding, ArenaSlot, ControllerBackend, ControllerJob, ControllerScratch,
+    DecodedActions, DualObservation, Emission, F16TileScratch, FlatControllerJob, FlatOutputs,
+    Intrinsic, MAX_ACTION_WIDTH, MAX_SENSOR_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Observation,
+    RawOutputs, ReferenceController, SENSOR_WIDTH, SensorLayout, SensorScales,
+    decode_v1_emission_only_f32_finite_into, decode_with_layout,
     decode_with_layout_f32_finite_into, new_f16_tile_scratch, observe_dual_for_controller,
     observe_dual_for_controller_f32_into, observe_dual_gradients_only_into, observe_for_controller,
     observe_for_controller_f32_checked_into, observe_for_controller_f32_into,
@@ -3316,6 +3317,7 @@ impl World {
                 working_spatial: false,
                 pre_settled_tiles: 0,
                 grants_applied: false,
+                fused_flat_held: false,
             });
         let evaluated = decide_with(
             rules,
@@ -3341,6 +3343,7 @@ impl World {
             precomputed_working_spatial,
             pre_settled_tiles,
             precomputed_grants_applied,
+            fused_flat_held,
         ) = match overlap {
             Some(ov) => (
                 ov.uptake_result,
@@ -3353,8 +3356,9 @@ impl World {
                     0
                 },
                 ov.grants_applied,
+                ov.fused_flat_held && !row_to_spatial.is_empty() && ov.working_spatial,
             ),
-            None => (None, false, None, false, 0, false),
+            None => (None, false, None, false, 0, false, false),
         };
         let observed: &FieldState = &*next;
         let (sensed, sensed_state, sensed_trail, sensed_crowding, sensed_notch_delta) =
@@ -3455,6 +3459,14 @@ impl World {
         }
         let mut transactions = None;
 
+        let fused_flat_values: Option<&[f32]> = (fused_flat_held
+            && pre_settled_tiles > 0
+            && watch.organism.is_none()
+            && settle_state.backend.is_none()
+            && controllers.flat_outputs.output_width == ACTION_WIDTH
+            && controllers.flat_outputs.values.len() == rows.len().saturating_mul(ACTION_WIDTH))
+        .then_some(controllers.flat_outputs.values.as_slice());
+
         // Phases 6 and 7: each organism's ordered budget stages, on the
         // lanes, with phase 6 on the settle backend if the world has one.
         // The tick then takes each lane's ledger flows and staged emissions
@@ -3474,6 +3486,7 @@ impl World {
             },
             precomputed_fused_chem,
             pre_settled_tiles,
+            fused_flat_values,
             from,
             watch.organism,
             decisions,
@@ -3975,7 +3988,95 @@ impl World {
                     |_, tile| {
                         let mut out_iter = tile.out.iter_mut().zip(tile.energies.iter_mut());
                         if plain_v1_survivors {
-                            if let Some(inv_dt) = inv_seconds {
+                            if let Some(flat_values) = fused_flat_values {
+                                if let Some(inv_dt) = inv_seconds {
+                                    for organism in tile.chunk {
+                                        if !organism.vitality.is_alive() {
+                                            continue;
+                                        }
+                                        if let Some((out, out_energy)) = out_iter.next() {
+                                            let energy = organism.budget.remaining();
+                                            let committed = &organism.committed;
+                                            let s_idx = organism.decision_index as usize;
+                                            let raw_arr = flat_values
+                                                .get(
+                                                    s_idx * ACTION_WIDTH
+                                                        ..(s_idx + 1) * ACTION_WIDTH,
+                                                )
+                                                .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
+                                                .ok_or_else(|| CoreError::StateConflict {
+                                                    operation: "phase 8 build survivors",
+                                                    detail: format!(
+                                                        "flat output index {s_idx} out of bounds"
+                                                    ),
+                                                })?;
+                                            out.id = committed.id;
+                                            out.genome = committed.genome;
+                                            out.parent = committed.parent;
+                                            out.lineage = committed.lineage;
+                                            out.generation = committed.generation;
+                                            out.birth_tick = committed.birth_tick;
+                                            out.position = organism.position;
+                                            out.velocity = organism.velocity;
+                                            out.energy = energy;
+                                            out.energy_change_rate =
+                                                (energy - committed.energy) * inv_dt;
+                                            out.held.write_v1_evaluated_finite(to, raw_arr);
+                                            out.phase = committed.phase;
+                                            out.cooldown_deadline = organism.cooldown_deadline;
+                                            out.secretory_readiness = organism.secretory_readiness;
+                                            out.emission_cooldown_deadline =
+                                                organism.emission_cooldown_deadline;
+                                            out.polarity = committed.polarity;
+                                            out.last_neighbor_h0 = 0.0;
+                                            *out_energy = energy;
+                                        }
+                                    }
+                                } else {
+                                    for organism in tile.chunk {
+                                        if !organism.vitality.is_alive() {
+                                            continue;
+                                        }
+                                        if let Some((out, out_energy)) = out_iter.next() {
+                                            let energy = organism.budget.remaining();
+                                            let committed = &organism.committed;
+                                            let s_idx = organism.decision_index as usize;
+                                            let raw_arr = flat_values
+                                                .get(
+                                                    s_idx * ACTION_WIDTH
+                                                        ..(s_idx + 1) * ACTION_WIDTH,
+                                                )
+                                                .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
+                                                .ok_or_else(|| CoreError::StateConflict {
+                                                    operation: "phase 8 build survivors",
+                                                    detail: format!(
+                                                        "flat output index {s_idx} out of bounds"
+                                                    ),
+                                                })?;
+                                            out.id = committed.id;
+                                            out.genome = committed.genome;
+                                            out.parent = committed.parent;
+                                            out.lineage = committed.lineage;
+                                            out.generation = committed.generation;
+                                            out.birth_tick = committed.birth_tick;
+                                            out.position = organism.position;
+                                            out.velocity = organism.velocity;
+                                            out.energy = energy;
+                                            out.energy_change_rate =
+                                                (energy - committed.energy) / seconds;
+                                            out.held.write_v1_evaluated_finite(to, raw_arr);
+                                            out.phase = committed.phase;
+                                            out.cooldown_deadline = organism.cooldown_deadline;
+                                            out.secretory_readiness = organism.secretory_readiness;
+                                            out.emission_cooldown_deadline =
+                                                organism.emission_cooldown_deadline;
+                                            out.polarity = committed.polarity;
+                                            out.last_neighbor_h0 = 0.0;
+                                            *out_energy = energy;
+                                        }
+                                    }
+                                }
+                            } else if let Some(inv_dt) = inv_seconds {
                                 for organism in tile.chunk {
                                     if !organism.vitality.is_alive() {
                                         continue;
@@ -4108,8 +4209,22 @@ impl World {
                                     Some(inv_dt) => (energy - committed.energy) * inv_dt,
                                     None => (energy - committed.energy) / seconds,
                                 };
-                                out.held
-                                    .copy_active_from(&organism.decision(decisions).held);
+                                if let Some(flat_values) = fused_flat_values {
+                                    let s_idx = organism.decision_index as usize;
+                                    let raw_arr = flat_values
+                                        .get(s_idx * ACTION_WIDTH..(s_idx + 1) * ACTION_WIDTH)
+                                        .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
+                                        .ok_or_else(|| CoreError::StateConflict {
+                                            operation: "phase 8 build survivors",
+                                            detail: format!(
+                                                "flat output index {s_idx} out of bounds"
+                                            ),
+                                        })?;
+                                    out.held.write_v1_evaluated_finite(to, raw_arr);
+                                } else {
+                                    out.held
+                                        .copy_active_from(&organism.decision(decisions).held);
+                                }
                                 out.phase = committed.phase;
                                 out.cooldown_deadline = organism.cooldown_deadline;
                                 out.secretory_readiness = organism.secretory_readiness;
@@ -4163,7 +4278,11 @@ impl World {
                         operation: "read genome",
                         detail: format!("{} has no genome", organism.committed.id),
                     })?;
-                let recurrent_h0 = organism.decision(decisions).held.recurrent_state_array()[0];
+                let recurrent_h0 = if fused_flat_values.is_some() {
+                    0.0_f32
+                } else {
+                    organism.decision(decisions).held.recurrent_state_array()[0]
+                };
                 let (death, corpse_dir) = if organism.lysed_residual > 0.0 {
                     let death = Death::lysed(
                         &rows[index],
@@ -4265,6 +4384,21 @@ impl World {
                             .unwrap_or(organism.committed.polarity);
                         let last_neighbor_h0 = next_neighbor_h0.get(index).copied().unwrap_or(0.0);
                         let committed = &organism.committed;
+                        let held = if let Some(flat_values) = fused_flat_values {
+                            let s_idx = organism.decision_index as usize;
+                            let raw_arr = flat_values
+                                .get(s_idx * ACTION_WIDTH..(s_idx + 1) * ACTION_WIDTH)
+                                .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
+                                .ok_or_else(|| CoreError::StateConflict {
+                                    operation: "phase 8 build survivors",
+                                    detail: format!("flat output index {s_idx} out of bounds"),
+                                })?;
+                            let mut h = HeldOutput::INVALID;
+                            h.write_v1_evaluated_finite(to, raw_arr);
+                            h
+                        } else {
+                            organism.decision(decisions).held
+                        };
                         survivors.push(Organism {
                             id: committed.id,
                             genome: committed.genome,
@@ -4276,7 +4410,7 @@ impl World {
                             velocity,
                             energy,
                             energy_change_rate: (energy - committed.energy) / seconds,
-                            held: organism.decision(decisions).held,
+                            held,
                             phase: committed.phase,
                             cooldown_deadline: organism.cooldown_deadline,
                             secretory_readiness: organism.secretory_readiness,
@@ -4293,8 +4427,11 @@ impl World {
                                     detail: format!("{} has no genome", organism.committed.id),
                                 }
                             })?;
-                        let recurrent_h0 =
-                            organism.decision(decisions).held.recurrent_state_array()[0];
+                        let recurrent_h0 = if fused_flat_values.is_some() {
+                            0.0_f32
+                        } else {
+                            organism.decision(decisions).held.recurrent_state_array()[0]
+                        };
                         let (death, corpse_dir) = if organism.lysed_residual > 0.0 {
                             let death = Death::lysed(
                                 &rows[index],
@@ -5954,6 +6091,12 @@ struct OverlapPhase56<'a> {
     /// Whether `apply_grants_on` already debited `observed` (`field.next`)
     /// during the overlap window.
     grants_applied: bool,
+    /// Whether plain-V1 `Pass 2` (`decode controllers spatial`) was deferred to
+    /// [`finish_pre_settled_stage45_fused`] and Phase-8 survivor building,
+    /// reading each organism's 36-element `f32` outputs directly from
+    /// `controllers.flat_outputs.values` (eliminating `decisions` DRAM
+    /// round-trips and the Pass-2 parallel barrier).
+    fused_flat_held: bool,
 }
 
 #[expect(
@@ -7306,37 +7449,18 @@ fn compute_tile_compositions(
         let c_slice = &cells[..batch_count];
         let mut ch = 0_usize;
         while ch < quad_channels {
-            let base = (ch + 1) * total_cells;
-            let p0 = &all_data[base..base + total_cells];
-            let p1 = &all_data[base + total_cells..base + 2 * total_cells];
-            let p2 = &all_data[base + 2 * total_cells..base + 3 * total_cells];
-            let p3 = &all_data[base + 3 * total_cells..base + 4 * total_cells];
-            if contig_in_bounds {
-                divide_plane_contig(
-                    &p0[c0..c0 + batch_count],
-                    e_slice,
-                    &mut plane_tmp[0][..batch_count],
-                );
-                divide_plane_contig(
-                    &p1[c0..c0 + batch_count],
-                    e_slice,
-                    &mut plane_tmp[1][..batch_count],
-                );
-                divide_plane_contig(
-                    &p2[c0..c0 + batch_count],
-                    e_slice,
-                    &mut plane_tmp[2][..batch_count],
-                );
-                divide_plane_contig(
-                    &p3[c0..c0 + batch_count],
-                    e_slice,
-                    &mut plane_tmp[3][..batch_count],
-                );
-            } else {
-                divide_plane_sparse(p0, c_slice, e_slice, &mut plane_tmp[0][..batch_count]);
-                divide_plane_sparse(p1, c_slice, e_slice, &mut plane_tmp[1][..batch_count]);
-                divide_plane_sparse(p2, c_slice, e_slice, &mut plane_tmp[2][..batch_count]);
-                divide_plane_sparse(p3, c_slice, e_slice, &mut plane_tmp[3][..batch_count]);
+            for (p, tmp_row) in plane_tmp.iter_mut().enumerate() {
+                let base = (ch + p + 1) * total_cells;
+                let plane = &all_data[base..base + total_cells];
+                if contig_in_bounds {
+                    divide_plane_contig(
+                        &plane[c0..c0 + batch_count],
+                        e_slice,
+                        &mut tmp_row[..batch_count],
+                    );
+                } else {
+                    divide_plane_sparse(plane, c_slice, e_slice, &mut tmp_row[..batch_count]);
+                }
             }
             if slots_contig {
                 transpose_four_planes_contig(
@@ -8384,6 +8508,284 @@ struct SettleTileTask<'a> {
     run: &'a mut [Working],
     buf: &'a mut SettleTileBuf,
     intents: Vec<(usize, BirthIntent)>,
+}
+
+/// Cold out-of-line baseline-V1 reproduction attempt evaluation for
+/// [`finish_pre_settled_stage45_fused`] (when `rules.v2.feature_bitmask() == 0`,
+/// `finalize_birth_intent` is a no-op so no [`Decision`] lookup is required).
+#[cold]
+#[inline(never)]
+fn finish_pre_settled_try_reproduce_v1(
+    rules: &Rules,
+    organism: &mut Working,
+    from: Tick,
+    attempt_probability: f64,
+    child_fraction: f64,
+    row_idx: usize,
+    intents: &mut Vec<(usize, BirthIntent)>,
+) -> Result<(), CoreError> {
+    if rules
+        .reproduction
+        .attempts(&rules.rng, organism.committed.id, from, attempt_probability)?
+    {
+        let parent = ParentState {
+            id: organism.committed.id,
+            lineage: organism.committed.lineage,
+            generation: organism.committed.generation,
+            position: organism.position,
+            cooldown_deadline: organism.cooldown_deadline,
+        };
+        let proposal =
+            rules
+                .reproduction
+                .attempted(&parent, from, child_fraction, &organism.budget)?;
+        if let ReproductionProposal::Intent(intent) = proposal {
+            organism.has_intent = true;
+            intents.push((row_idx, intent));
+        }
+    }
+    Ok(())
+}
+
+/// Cold out-of-line reproduction-eligible decode + Stages 4–5 path for
+/// [`finish_pre_settled_stage45_fused`], keeping `DecodedActions` and full
+/// `sigmoid_4` / `expm1_neg_2` reproduction decoding out of the hot loop when
+/// an organism is off cooldown and meets `minimum_attempt_energy`.
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cold out-of-line full decode + emit + reproduction proposal for fused Stage 4-5"
+)]
+fn finish_pre_settled_stage45_fused_with_repro(
+    rules: &Rules,
+    action_layout: &flife_neural::ActionLayout,
+    from: Tick,
+    min_attempt_energy: f64,
+    decode_src: &[f32; ACTION_WIDTH],
+    organism: &mut Working,
+    row_idx: usize,
+    emissions: &mut Deposits,
+    intents: &mut Vec<(usize, BirthIntent)>,
+) -> Result<(), CoreError> {
+    let mut actions = DecodedActions::default();
+    decode_with_layout_f32_finite_into(
+        decode_src,
+        rules.step,
+        &rules.decoding,
+        action_layout,
+        &mut actions,
+    )?;
+    if let Some(em) = actions.emission.as_ref() {
+        let mut budget = organism.budget;
+        let emission = rules.emission.emit_v1_grid_cic(
+            &rules.grid,
+            organism.committed.id,
+            organism.position,
+            em,
+            &mut budget,
+            emissions,
+        )?;
+        if emission.emitted() {
+            organism.budget = budget;
+            organism.emission_paid = emission.cost.paid;
+            organism.emitted = true;
+            if !organism
+                .vitality
+                .check(BudgetStage::Emission, &organism.budget)?
+            {
+                return Ok(());
+            }
+        }
+    }
+    let attempt_probability = actions.attempt_probability;
+    if from >= organism.cooldown_deadline {
+        let child_fraction = actions.child_fraction;
+        let skip_attempt = organism.budget.remaining() < min_attempt_energy
+            && (0.0..=1.0).contains(&attempt_probability)
+            && child_fraction > 0.0
+            && child_fraction < 1.0;
+        if !skip_attempt {
+            finish_pre_settled_try_reproduce_v1(
+                rules,
+                organism,
+                from,
+                attempt_probability,
+                child_fraction,
+                row_idx,
+                intents,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Fused plain-V1 Phase-4 decode + Phase-7 Stages 4–5 on `working` and
+/// `settle_tiles[..pre_settled_tiles]`: reads each organism's 36-element `f32`
+/// raw controller outputs directly from SLC-resident `flat_values` (indexed by
+/// `organism.decision_index`), decodes only emission directly into an
+/// L1D-local [`Emission`] when reproduction is guaranteed skipped (cooldown or
+/// below `minimum_attempt_energy`, zero DRAM round-trip through 486 MB
+/// `Scratch::decisions`), and settles emission + reproduction in canonical
+/// identity-ordered tiles.
+#[expect(
+    clippy::too_many_lines,
+    reason = "fused V1 decode + Stage 4-5 settle with canonical lowest-identity finiteness error precedence"
+)]
+fn finish_pre_settled_stage45_fused(
+    rules: &Rules,
+    from: Tick,
+    flat_values: &[f32],
+    working: &mut [Working],
+    lanes: &mut [DecisionLane],
+    settle_tiles: &mut [SettleTileBuf],
+    pre_settled_tiles: usize,
+) -> Result<(usize, Vec<(usize, BirthIntent)>), CoreError> {
+    for lane in lanes.iter_mut() {
+        lane.flows.clear();
+        lane.emissions.clear();
+        if let Some(trail) = lane.trail_emissions.as_mut() {
+            trail.clear();
+        }
+        if let Some(byproducts) = lane.byproducts.as_mut() {
+            byproducts.clear();
+        }
+        lane.transactions = None;
+    }
+    let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), working.len());
+    if active_tiles != pre_settled_tiles || active_tiles > settle_tiles.len() {
+        return Err(CoreError::StateConflict {
+            operation: "settle stages 4-5 fused",
+            detail: format!(
+                "pre-settled tile count {pre_settled_tiles} disagrees with layout {active_tiles}"
+            ),
+        });
+    }
+    for tile in &mut settle_tiles[..active_tiles] {
+        tile.emissions.clear();
+        if let Some(trail) = tile.trail_emissions.as_mut() {
+            trail.clear();
+        }
+        if let Some(byproducts) = tile.byproducts.as_mut() {
+            byproducts.clear();
+        }
+        tile.transactions = None;
+    }
+    let worker_budget = lanes.len();
+    let dt = rules.step.seconds_per_tick();
+    let min_attempt_energy = rules.reproduction.rules().minimum_attempt_energy;
+    let safe_repro_bounds = rules.decoding.can_omit_reproduction_for_dt(dt);
+    let decides_from_zero = rules.variant.decides_from_zero();
+    let action_layout = rules.v2.actions();
+    let mut tasks: Vec<SettleTileTask<'_>> = working
+        .chunks_mut(sub_len)
+        .zip(settle_tiles[..active_tiles].iter_mut())
+        .enumerate()
+        .map(|(idx, (run, buf))| SettleTileTask {
+            start: idx * sub_len,
+            run,
+            buf,
+            intents: Vec::new(),
+        })
+        .collect();
+    let res = flife_core::pool::try_parallel_tasks(
+        worker_budget,
+        "settle stages 4-5 fused",
+        &mut tasks,
+        |_, task| {
+            const ZERO_OUTPUTS: [f32; ACTION_WIDTH] = [0.0; ACTION_WIDTH];
+            let mut emission_buf = Emission {
+                direction: [0.0; CHANNELS],
+                spend_fraction: 0.0,
+            };
+            for (offset, organism) in task.run.iter_mut().enumerate() {
+                let s_idx = organism.decision_index as usize;
+                let raw_start = s_idx * ACTION_WIDTH;
+                let raw_arr = flat_values
+                    .get(raw_start..raw_start + ACTION_WIDTH)
+                    .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
+                    .ok_or_else(|| CoreError::StateConflict {
+                        operation: "settle stages 4-5 fused",
+                        detail: format!("flat output index {s_idx} out of bounds"),
+                    })?;
+                HeldOutput::check_v1_outputs_finite(raw_arr)?;
+                if !organism.vitality.is_alive() {
+                    continue;
+                }
+                let decode_src: &[f32; ACTION_WIDTH] = if decides_from_zero {
+                    &ZERO_OUTPUTS
+                } else {
+                    raw_arr
+                };
+                if safe_repro_bounds
+                    && (from < organism.cooldown_deadline
+                        || organism.budget.remaining() < min_attempt_energy)
+                {
+                    if decode_v1_emission_only_f32_finite_into(
+                        decode_src,
+                        dt,
+                        &rules.decoding,
+                        &mut emission_buf,
+                    )? {
+                        let mut budget = organism.budget;
+                        let emission = rules.emission.emit_v1_grid_cic(
+                            &rules.grid,
+                            organism.committed.id,
+                            organism.position,
+                            &emission_buf,
+                            &mut budget,
+                            &mut task.buf.emissions,
+                        )?;
+                        if emission.emitted() {
+                            organism.budget = budget;
+                            organism.emission_paid = emission.cost.paid;
+                            organism.emitted = true;
+                            let _ = organism
+                                .vitality
+                                .check(BudgetStage::Emission, &organism.budget)?;
+                        }
+                    }
+                } else {
+                    finish_pre_settled_stage45_fused_with_repro(
+                        rules,
+                        &action_layout,
+                        from,
+                        min_attempt_energy,
+                        decode_src,
+                        organism,
+                        task.start + offset,
+                        &mut task.buf.emissions,
+                        &mut task.intents,
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    );
+    if let Err(err) = res {
+        // Preserve exact Pass-2-before-Stage-4 canonical lowest-identity error
+        // precedence if any raw output was nonfinite (unreachable on valid GPU
+        // batches where `valid[i] == 1` guarantees finiteness).
+        for task in &tasks {
+            for organism in task.run.iter() {
+                let s_idx = organism.decision_index as usize;
+                if let Some(raw_arr) = flat_values
+                    .get(s_idx * ACTION_WIDTH..(s_idx + 1) * ACTION_WIDTH)
+                    .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
+                {
+                    HeldOutput::check_v1_outputs_finite(raw_arr)?;
+                }
+            }
+        }
+        return Err(err);
+    }
+    let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
+    let mut intents = Vec::new();
+    reserve_for(&mut intents, total_intents, "birth intents")?;
+    for task in tasks {
+        intents.extend(task.intents);
+    }
+    Ok((active_tiles, intents))
 }
 
 /// Complete Phases 6–7 Stages 4–5 (emission and reproduction proposal) on
@@ -10245,7 +10647,7 @@ fn pass1_flat_f32<'p>(
                 dec.evaluated = true;
             } else {
                 encode_gradients_only_into(rules, organism, raw, from, &mut dec.gradients)?;
-                dec.held = organism.held;
+                dec.held.copy_active_from(&organism.held);
                 dec.evaluated = false;
                 decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
             }
@@ -10567,7 +10969,7 @@ fn decide_batched_flat_f32(
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
     flat_outputs: &mut FlatOutputs,
-    overlap: Option<&mut OverlapPhase56<'_>>,
+    mut overlap: Option<&mut OverlapPhase56<'_>>,
 ) -> Result<Batched, CoreError> {
     row_to_spatial.clear();
     *spatial_tile_offsets = [0; SPATIAL_TILES + 1];
@@ -10805,7 +11207,7 @@ fn decide_batched_flat_f32(
         } else {
             let eval_result = if device.prefers_cpu_overlap()
                 && worker_budget >= 2
-                && let Some(ov) = overlap
+                && let Some(ov) = overlap.as_deref_mut()
             {
                 let flat_jobs_ref: &[FlatControllerJob<'_>] = &flat_jobs;
                 let flat_in_f32_ref: &[f32] = flat_inputs_f32;
@@ -10931,6 +11333,38 @@ fn decide_batched_flat_f32(
                         return Ok(Batched::Device(mismatch));
                     }
                 }
+            }
+
+            let ov_ready = overlap.as_deref().is_some_and(|ov| {
+                ov.pre_settled_tiles > 0
+                    && ov.working_spatial
+                    && ov.watch_organism.is_none()
+                    && ov.run_fused_chem
+                    && ov.working_result.as_ref().is_some_and(Result::is_ok)
+                    && ov.uptake_result.as_ref().is_some_and(Result::is_ok)
+            });
+            let can_fuse_v1_pass2 = ov_ready
+                && recovered_failure.is_none()
+                && rules.v2.feature_bitmask() == 0
+                && rules.contact.is_none()
+                && rules.recurrent_state_width == 0
+                && matches!(rules.exchange, ExchangeKernel::GridCicV1)
+                && raw_output_width == ACTION_WIDTH
+                && flat_jobs.len() == rows.len()
+                && !row_to_spatial.is_empty()
+                && flat_outputs.valid.len() == rows.len()
+                && flat_outputs.values.len() == rows.len().saturating_mul(ACTION_WIDTH)
+                && flat_outputs.valid.iter().all(|&v| v != 0);
+            if can_fuse_v1_pass2 {
+                if let Some(ov) = overlap.as_deref_mut() {
+                    ov.fused_flat_held = true;
+                }
+                let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+                return Ok(Batched::Done {
+                    batched: count(flat_jobs.len()),
+                    deferred: 0,
+                    device_nanoseconds,
+                });
             }
 
             let flat_jobs_slice: &[FlatControllerJob<'_>] = &flat_jobs;
@@ -13225,7 +13659,7 @@ mod tests {
             }
 
             // Build a mixed index sequence exercising:
-            //  1) long contiguous rows (34 cells -> splits into 32 + 2 at row jump),
+            //  1) long contiguous rows (34, 65 odd, 66 full 1024² halo row, 70 > COMP_BATCH=68),
             //  2) short contiguous runs (7 cells) followed by row jump (+64),
             //  3) sparse non-contiguous cells with small gaps (2..5 apart),
             //  4) zero-energy cells (c % 37 == 0) interleaved inside contiguous and sparse runs,
@@ -13233,6 +13667,18 @@ mod tests {
             let mut cells: Vec<u32> = Vec::new();
             // Dense 34-cell row without zeros (avoiding 37*k by starting at 38..72)
             for c in 38..72 {
+                cells.push(c);
+            }
+            // Full 66-cell halo row (256..322, includes zero-energy cells 259 and 296)
+            for c in 256..322 {
+                cells.push(c);
+            }
+            // Odd 65-cell contiguous run (512..577)
+            for c in 512..577 {
+                cells.push(c);
+            }
+            // 70-cell contiguous run crossing COMP_BATCH=68 -> 68 + 2 split (1024..1094)
+            for c in 1024..1094 {
                 cells.push(c);
             }
             // Row jump to row 2 (130..164)
@@ -13244,7 +13690,7 @@ mod tests {
                 cells.push(c);
             }
             // Sparse gaps 2..5 apart (includes multiples of 37 -> zero-energy!)
-            let mut cur = 290_u32;
+            let mut cur = 1500_u32;
             for step in 0..45_u32 {
                 cells.push(cur);
                 cur += 2 + (step % 4);
@@ -13283,5 +13729,206 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fused_v1_pass2_stage45_matches_reference_and_enforces_finiteness() {
+        use super::{
+            ACTION_WIDTH, Arrangement, ControllerBackend, ControllerJob, ControllerScratch,
+            CoreError, FlatControllerJob, FlatOutputs, NumericalProfile, RawOutputs, Stepped,
+            ValidatedConfig, World,
+        };
+        use std::num::NonZeroUsize;
+
+        #[derive(Debug)]
+        struct MockOverlapFlatBackend {
+            poison_nan: Option<(usize, usize)>,
+        }
+
+        impl ControllerBackend for MockOverlapFlatBackend {
+            fn describe(&self) -> String {
+                "mock-overlap-flat-f32".to_owned()
+            }
+            fn resident_bytes(&self) -> u64 {
+                0
+            }
+            fn forget(&mut self) {}
+            fn supports_flat_f32(&self) -> bool {
+                true
+            }
+            fn prefers_cpu_overlap(&self) -> bool {
+                true
+            }
+            fn evaluate(
+                &mut self,
+                _jobs: &[ControllerJob<'_>],
+                _outputs: &mut Vec<Option<RawOutputs>>,
+            ) -> Result<(), CoreError> {
+                Err(CoreError::MissingCapability {
+                    capability: "legacy evaluate unused".to_owned(),
+                })
+            }
+            fn evaluate_flat_f32(
+                &mut self,
+                jobs: &[FlatControllerJob<'_>],
+                input_width: usize,
+                inputs_f32: &[f32],
+                _inputs_finite: &[u8],
+                outputs: &mut FlatOutputs,
+            ) -> Result<(), CoreError> {
+                outputs.prepare(jobs.len(), ACTION_WIDTH)?;
+                let mut scratch = ControllerScratch::default();
+                let mut wide = vec![0.0_f64; input_width];
+                for (i, job) in jobs.iter().enumerate() {
+                    let row = &inputs_f32[i * input_width..(i + 1) * input_width];
+                    for (dst, &v) in wide.iter_mut().zip(row) {
+                        *dst = f64::from(v);
+                    }
+                    let raw = job.controller.evaluate_raw(&wide, &mut scratch)?;
+                    outputs.values[i * ACTION_WIDTH..(i + 1) * ACTION_WIDTH]
+                        .copy_from_slice(raw.as_slice());
+                    outputs.valid[i] = 1;
+                }
+                if let Some((row, col)) = self.poison_nan
+                    && row < jobs.len()
+                    && col < ACTION_WIDTH
+                {
+                    outputs.values[row * ACTION_WIDTH + col] = f32::NAN;
+                }
+                Ok(())
+            }
+        }
+
+        const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
+        // High maintenance + low founder energy forces Stage 1-3 deaths alongside
+        // live emitters while `grid >= 32_768`, `initial_count >= 8_192`, and
+        // `maximum_count = 24_576` activate spatial Pass 1 + `pre_settle_stage123`
+        // + fused V1 Pass-2/Stage 4-5.
+        let toml = PRESET
+            .replace("width = 128.0", "width = 256.0")
+            .replace("grid_width = 128", "grid_width = 256")
+            .replace("initial_count = 4096", "initial_count = 8192")
+            .replace("maximum_count = 16384", "maximum_count = 24576")
+            .replace("initial_energy = 2.0", "initial_energy = 0.05")
+            .replace(
+                "basal_energy_per_second = 0.8",
+                "basal_energy_per_second = 4.0",
+            );
+        let validated = ValidatedConfig::from_toml(&toml).expect("validate config");
+        let profile = NumericalProfile::reference_f32().expect("profile");
+
+        let mut reference =
+            World::found(&validated, Arrangement::FreeList, profile).expect("ref world");
+        reference
+            .set_cpu_workers(NonZeroUsize::new(1).expect("1"))
+            .expect("1 worker");
+
+        let mut fused =
+            World::found(&validated, Arrangement::FreeList, profile).expect("fused world");
+        fused
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4 workers");
+        fused.set_controller_backend(Some(Box::new(MockOverlapFlatBackend { poison_nan: None })));
+        assert!(
+            !fused.scratch.settle_tiles.is_empty(),
+            "test world must activate settle_tiles for pre_settle_stage123"
+        );
+        // Pre-populate `decisions` to full initial length so step 0 also proves
+        // Pass 2 never overwrites `decisions[..].actions`.
+        fused
+            .scratch
+            .decisions
+            .resize(fused.population.len(), super::Decision::empty());
+
+        let mut saw_death = false;
+        let mut saw_emission = false;
+        let mut fused_steps = 0_usize;
+        for step_idx in 0..3 {
+            let live_before = fused.population.len();
+            // Poison `decisions[..].actions.attempt_probability` so any run that
+            // actually skips Pass 2 proves `decisions.actions` was untouched.
+            for dec in &mut fused.scratch.decisions {
+                dec.actions.attempt_probability = f64::NAN;
+            }
+            let Stepped::Published(ref_rep) = reference.step().expect("ref step") else {
+                panic!("ref paused");
+            };
+            let Stepped::Published(fused_rep) = fused.step().expect("fused step") else {
+                panic!("fused paused");
+            };
+            if live_before >= super::SPATIAL_PASS1_MIN_ROWS {
+                assert!(
+                    fused
+                        .scratch
+                        .decisions
+                        .iter()
+                        .all(|d| d.actions.attempt_probability.is_nan()),
+                    "step {step_idx}: Pass 2 should have been skipped on fused V1 path"
+                );
+                fused_steps += 1;
+            }
+            assert_eq!(
+                fused.digest(),
+                reference.digest(),
+                "step {step_idx}: digest mismatch"
+            );
+            assert_eq!(fused_rep.deaths, ref_rep.deaths, "step {step_idx}: deaths");
+            assert_eq!(
+                fused_rep.emitted, ref_rep.emitted,
+                "step {step_idx}: emitters"
+            );
+            assert_eq!(
+                fused.population.len(),
+                reference.population.len(),
+                "step {step_idx}: live count"
+            );
+            for (f_org, r_org) in fused.population.iter().zip(reference.population.iter()) {
+                assert_eq!(
+                    f_org.held, r_org.held,
+                    "step {step_idx}: held output mismatch for {}",
+                    f_org.id
+                );
+            }
+            saw_death |= !fused_rep.deaths.is_empty();
+            saw_emission |= fused_rep.emitted > 0;
+        }
+        assert!(
+            fused_steps >= 2,
+            "expected at least 2 fused steps, saw {fused_steps}"
+        );
+        assert!(
+            saw_death,
+            "expected at least one death to exercise dead-row path"
+        );
+        assert!(saw_emission, "expected at least one emission");
+
+        // Adversarial backend returning `valid = 1` with `NaN` in `values` on a
+        // fresh fused world must refuse with canonical `held controller output`
+        // error and preserve committed state.
+        let mut fault_world =
+            World::found(&validated, Arrangement::FreeList, profile).expect("fault world");
+        fault_world
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4 workers");
+        let before_digest = fault_world.digest();
+        let before_tick = fault_world.tick();
+        fault_world.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
+            poison_nan: Some((5, 17)),
+        })));
+        let err = fault_world
+            .advance()
+            .expect_err("NaN output with valid=1 must be refused");
+        assert!(
+            matches!(
+                err,
+                CoreError::NumericalInvalid {
+                    quantity: "held controller output",
+                    ..
+                }
+            ),
+            "expected held controller output error, got: {err:?}"
+        );
+        assert_eq!(fault_world.tick(), before_tick);
+        assert_eq!(fault_world.digest(), before_digest);
     }
 }

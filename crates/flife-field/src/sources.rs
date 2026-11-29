@@ -245,6 +245,14 @@ impl SourceKernel {
             // maximum `(col, row)` once proves every `(col, row)` cell index
             // fits in `usize` without per-cell `Option` checks or stack reloads.
             let fast_index = grid.cell_index(max_col_u32, max_row_u32).is_some();
+            // Stage 16 four-cell `exp_neg_4` groups (64 cells = 512 B indices +
+            // 512 B weights in L1D) before flushing to `cell_indices` /
+            // `cell_weights`, cutting `Vec` capacity checks and metadata
+            // reloads 16× while keeping exact cell order and `w_sum` bits.
+            const OUT_BATCH: usize = 64;
+            let mut out_idx = [0_usize; OUT_BATCH];
+            let mut out_weights = [0.0_f64; OUT_BATCH];
+            let mut out_len = 0_usize;
             let mut batch_idx = [0_usize; 4];
             let mut batch_dist_sq = [0.0_f64; 4];
             let mut batch_len = 0_usize;
@@ -294,8 +302,15 @@ impl SourceKernel {
                             }
                             fallback
                         };
-                        cell_indices.extend_from_slice(&batch_idx);
-                        cell_weights.extend_from_slice(&weights);
+                        let slot = (out_len >> 2) & ((OUT_BATCH / 4) - 1);
+                        out_idx.as_chunks_mut::<4>().0[slot] = batch_idx;
+                        out_weights.as_chunks_mut::<4>().0[slot] = weights;
+                        out_len += 4;
+                        if out_len == OUT_BATCH {
+                            cell_indices.extend_from_slice(&out_idx);
+                            cell_weights.extend_from_slice(&out_weights);
+                            out_len = 0;
+                        }
                         w_sum += weights[0];
                         w_sum += weights[1];
                         w_sum += weights[2];
@@ -303,6 +318,10 @@ impl SourceKernel {
                         batch_len = 0;
                     }
                 }
+            }
+            if out_len > 0 {
+                cell_indices.extend_from_slice(&out_idx[..out_len]);
+                cell_weights.extend_from_slice(&out_weights[..out_len]);
             }
             for lane in 0..batch_len {
                 let distance_squared = batch_dist_sq[lane];

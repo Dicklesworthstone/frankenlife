@@ -2159,9 +2159,11 @@ struct PackedCoarse<'a> {
 const SAMPLE_SUB_BATCH: usize = 16;
 
 /// Out-of-line leaf kernel for interior level-0 unit-spacing sub-batches
-/// (`x0 + 1 < cx`). Keeping the 33-plane loop in a small leaf function shrinks
-/// the stack frame and keeps `finite_acc` and SoA geometry pointers in
-/// registers across all planes with zero stack spills.
+/// (`x0 + 1 < cx`). Processes two adjacent planes per sweep (`write_plane_pair`
+/// -> three contiguous 16-byte `str q` stores per query) so power-of-two grids
+/// use only 2 of 8 L1D ways (avoiding 4-plane set-conflict thrashing) while
+/// halving `samples` sweeps, index clamps, and `(fx, fy)` loads with zero
+/// stack spills.
 #[expect(
     clippy::too_many_arguments,
     reason = "out-of-line SoA leaf kernel passing pre-extracted geometry slices in registers"
@@ -2178,6 +2180,7 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
     samples: &mut [S; SAMPLE_SUB_BATCH],
 ) -> [f64; 4] {
     let mut finite_lo = [0.0_f64; 2];
+    let mut finite_hi = [0.0_f64; 2];
     let mut tail_acc = 0.0_f64;
     if cells0 < 2 {
         return [0.0; 4];
@@ -2187,13 +2190,61 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
     if field_data.len() < total_needed {
         return [0.0; 4];
     }
+    let pairs = P / 2;
 
     if n == SAMPLE_SUB_BATCH {
         let i00_pairs = soa_lo_i00.as_chunks::<2>().0;
         let i01_pairs = soa_lo_i01.as_chunks::<2>().0;
         let fx_pairs = soa_lo_fx.as_chunks::<2>().0;
         let fy_pairs = soa_lo_fy.as_chunks::<2>().0;
-        for plane in 0..P {
+        for pair in 0..pairs {
+            let base = (pair * 2) * cells0;
+            let p0 = &field_data[base..base + cells0];
+            let p1 = &field_data[base + cells0..base + 2 * cells0];
+            let max_p = max_i
+                .min(p0.len().saturating_sub(2))
+                .min(p1.len().saturating_sub(2));
+            let s_pairs = samples.as_chunks_mut::<2>().0;
+            for (([s0, s1], &[i00_0, i00_1]), (&[i01_0, i01_1], (&fx, &fy))) in s_pairs
+                .iter_mut()
+                .zip(i00_pairs)
+                .zip(i01_pairs.iter().zip(fx_pairs.iter().zip(fy_pairs)))
+            {
+                let a0 = (i00_0 as usize).min(max_p);
+                let b0 = (i01_0 as usize).min(max_p);
+                let (v0, dx0, dy0) = bilinear_raw_2_same_f(
+                    [f64::from(p0[a0]), f64::from(p1[a0])],
+                    [f64::from(p0[a0 + 1]), f64::from(p1[a0 + 1])],
+                    [f64::from(p0[b0]), f64::from(p1[b0])],
+                    [f64::from(p0[b0 + 1]), f64::from(p1[b0 + 1])],
+                    fx[0],
+                    fy[0],
+                );
+                finite_lo = [
+                    finite_lo[0] + ((v0[0] + dx0[0]) + dy0[0]),
+                    finite_lo[1] + ((v0[1] + dx0[1]) + dy0[1]),
+                ];
+                s0.write_plane_pair(pair, v0, dx0, dy0);
+
+                let a1 = (i00_1 as usize).min(max_p);
+                let b1 = (i01_1 as usize).min(max_p);
+                let (v1, dx1, dy1) = bilinear_raw_2_same_f(
+                    [f64::from(p0[a1]), f64::from(p1[a1])],
+                    [f64::from(p0[a1 + 1]), f64::from(p1[a1 + 1])],
+                    [f64::from(p0[b1]), f64::from(p1[b1])],
+                    [f64::from(p0[b1 + 1]), f64::from(p1[b1 + 1])],
+                    fx[1],
+                    fy[1],
+                );
+                finite_hi = [
+                    finite_hi[0] + ((v1[0] + dx1[0]) + dy1[0]),
+                    finite_hi[1] + ((v1[1] + dx1[1]) + dy1[1]),
+                ];
+                s1.write_plane_pair(pair, v1, dx1, dy1);
+            }
+        }
+        if !P.is_multiple_of(2) {
+            let plane = pairs * 2;
             let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
             let max_p = max_i.min(plane_slice.len().saturating_sub(2));
             let s_pairs = samples.as_chunks_mut::<2>().0;
@@ -2228,17 +2279,52 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
                 s1.write_plane(plane, v[1], dx[1], dy[1]);
             }
         }
-        return [finite_lo[0], finite_lo[1], 0.0, 0.0];
+        return [finite_lo[0], finite_lo[1], finite_hi[0], finite_hi[1]];
     }
 
     let n = n.min(SAMPLE_SUB_BATCH);
-    let (i00_pairs, i00_rem) = soa_lo_i00[..n].as_chunks::<2>();
-    let (i01_pairs, i01_rem) = soa_lo_i01[..n].as_chunks::<2>();
-    let (fx_pairs, fx_rem) = soa_lo_fx[..n].as_chunks::<2>();
-    let (fy_pairs, fy_rem) = soa_lo_fy[..n].as_chunks::<2>();
-    for plane in 0..P {
+    let i00_slice = &soa_lo_i00[..n];
+    let i01_slice = &soa_lo_i01[..n];
+    let fx_slice = &soa_lo_fx[..n];
+    let fy_slice = &soa_lo_fy[..n];
+    for pair in 0..pairs {
+        let base = (pair * 2) * cells0;
+        let p0 = &field_data[base..base + cells0];
+        let p1 = &field_data[base + cells0..base + 2 * cells0];
+        let max_p = max_i
+            .min(p0.len().saturating_sub(2))
+            .min(p1.len().saturating_sub(2));
+        for (((slot, &i00), &i01), (&fx, &fy)) in samples[..n]
+            .iter_mut()
+            .zip(i00_slice)
+            .zip(i01_slice)
+            .zip(fx_slice.iter().zip(fy_slice))
+        {
+            let a = (i00 as usize).min(max_p);
+            let b = (i01 as usize).min(max_p);
+            let (v, dx, dy) = bilinear_raw_2_same_f(
+                [f64::from(p0[a]), f64::from(p1[a])],
+                [f64::from(p0[a + 1]), f64::from(p1[a + 1])],
+                [f64::from(p0[b]), f64::from(p1[b])],
+                [f64::from(p0[b + 1]), f64::from(p1[b + 1])],
+                fx,
+                fy,
+            );
+            finite_lo = [
+                finite_lo[0] + ((v[0] + dx[0]) + dy[0]),
+                finite_lo[1] + ((v[1] + dx[1]) + dy[1]),
+            ];
+            slot.write_plane_pair(pair, v, dx, dy);
+        }
+    }
+    if !P.is_multiple_of(2) {
+        let plane = pairs * 2;
         let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
         let max_p = max_i.min(plane_slice.len().saturating_sub(2));
+        let (i00_pairs, i00_rem) = i00_slice.as_chunks::<2>();
+        let (i01_pairs, i01_rem) = i01_slice.as_chunks::<2>();
+        let (fx_pairs, fx_rem) = fx_slice.as_chunks::<2>();
+        let (fy_pairs, fy_rem) = fy_slice.as_chunks::<2>();
         let (s_pairs, s_rem) = samples[..n].as_chunks_mut::<2>();
         for (([s0, s1], &[i00_0, i00_1]), (&[i01_0, i01_1], (&fx, &fy))) in s_pairs
             .iter_mut()
@@ -2263,9 +2349,9 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
                 fx,
                 fy,
             );
-            finite_lo = [
-                finite_lo[0] + ((v[0] + dx[0]) + dy[0]),
-                finite_lo[1] + ((v[1] + dx[1]) + dy[1]),
+            finite_hi = [
+                finite_hi[0] + ((v[0] + dx[0]) + dy[0]),
+                finite_hi[1] + ((v[1] + dx[1]) + dy[1]),
             ];
             s0.write_plane(plane, v[0], dx[0], dy[0]);
             s1.write_plane(plane, v[1], dx[1], dy[1]);
@@ -2290,7 +2376,12 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
             slot.write_plane(plane, value, dx, dy);
         }
     }
-    [finite_lo[0] + tail_acc, finite_lo[1], 0.0, 0.0]
+    [
+        finite_lo[0] + tail_acc,
+        finite_lo[1],
+        finite_hi[0],
+        finite_hi[1],
+    ]
 }
 
 /// Out-of-line leaf kernel for interior level-0/1 blended unit-spacing
@@ -3042,6 +3133,8 @@ trait SampleSlot<const P: usize>: Copy {
 
     fn write_plane(&mut self, plane: usize, value: f64, dx: f64, dy: f64);
 
+    fn write_plane_pair(&mut self, pair: usize, value: [f64; 2], dx: [f64; 2], dy: [f64; 2]);
+
     fn write_plane_quad(&mut self, quad: usize, value: [f64; 4], dx: [f64; 4], dy: [f64; 4]);
 }
 
@@ -3057,6 +3150,13 @@ impl SampleSlot<PLANES> for RawSample {
         self.values[plane] = value;
         self.dx[plane] = dx;
         self.dy[plane] = dy;
+    }
+
+    #[inline(always)]
+    fn write_plane_pair(&mut self, pair: usize, value: [f64; 2], dx: [f64; 2], dy: [f64; 2]) {
+        self.values.as_chunks_mut::<2>().0[pair] = value;
+        self.dx.as_chunks_mut::<2>().0[pair] = dx;
+        self.dy.as_chunks_mut::<2>().0[pair] = dy;
     }
 
     #[inline(always)]
@@ -3082,6 +3182,13 @@ impl SampleSlot<MAX_PLANES> for DualRawSample {
     }
 
     #[inline(always)]
+    fn write_plane_pair(&mut self, pair: usize, value: [f64; 2], dx: [f64; 2], dy: [f64; 2]) {
+        self.values.as_chunks_mut::<2>().0[pair] = value;
+        self.dx.as_chunks_mut::<2>().0[pair] = dx;
+        self.dy.as_chunks_mut::<2>().0[pair] = dy;
+    }
+
+    #[inline(always)]
     fn write_plane_quad(&mut self, quad: usize, value: [f64; 4], dx: [f64; 4], dy: [f64; 4]) {
         self.values.as_chunks_mut::<4>().0[quad] = value;
         self.dx.as_chunks_mut::<4>().0[quad] = dx;
@@ -3101,6 +3208,22 @@ fn bilinear_raw(v00: f64, v10: f64, v01: f64, v11: f64, fx: f64, fy: f64) -> (f6
     let dx_num = across_lower + fy * (across_upper - across_lower);
     let dy_num = up_left + fx * (up_right - up_left);
     (value, dx_num, dy_num)
+}
+
+/// Two-plane lockstep [`bilinear_raw`] sharing one query's `(fx, fy)` across
+/// two adjacent planes `plane..plane+2` so NEON writes three contiguous
+/// 16-byte `str q` vectors (`values`, `dx`, `dy`) directly with zero lane
+/// extraction and only 2 L1D cache ways active.
+#[inline(always)]
+fn bilinear_raw_2_same_f(
+    v00: [f64; 2],
+    v10: [f64; 2],
+    v01: [f64; 2],
+    v11: [f64; 2],
+    fx: f64,
+    fy: f64,
+) -> ([f64; 2], [f64; 2], [f64; 2]) {
+    bilinear_raw_2(v00, v10, v01, v11, [fx, fx], [fy, fy])
 }
 
 /// Two-lane lockstep [`bilinear_raw`] matching native 128-bit NEON FP64

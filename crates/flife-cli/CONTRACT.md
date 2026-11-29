@@ -128,6 +128,17 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     held applied control and damaged-checkpoint replay; `tests/branch.rs` checks exact boundary timing,
     isolation, and refusal without creating an output directory.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
+  It also accepts the founding command's seven intervention flags: `--inject`, `--inject-material`, `--remove`,
+  `--introduce`, `--inject-region`, `--inject-material-region`, and `--edit-source`. Targets are absolute
+  committed boundaries. A new command may target the current boundary when it is still open, or a future one.
+  The complete requested batch is validated against the journal-replayed world before accepting any new command.
+  IDs append after every recovered command, including journal-only acceptances after the restored checkpoint.
+  `--command-id-start ID` chooses the first ID explicitly; repeating that ID and the same payloads is an
+  idempotent retry even after application. A reused ID with different content refuses the batch. Record the
+  explicit first ID before submission when a lost response must be retried safely. A storage failure can retain
+  a durable prefix, which the same IDs resume without applying accepted commands twice.
+  Accepting new commands without advancing the world still publishes a checkpoint, so volatile future commands
+  survive reopening. A batch containing only matching retries does not force an unchanged checkpoint.
 - `flife step DIR --ticks N` (plan §12.3, §14.6; N at least 1, default 1; zero is refused by the argument parser,
   exit 2) is `flife resume` to N ticks past the tick the run resumes at, once its journal is replayed: the newest
   durable tick, which only the session knows. Its start record's `ticks` is that resolved tick. `--every`
@@ -135,6 +146,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   (exit 0 reached, 1 stopped early, 2 refused, as resume). It takes resume's other flags.
 - In the library: `run_with(config, options, scheduled, persistence, emit)` and `resume(dir, ResumeOptions,
   emit)`, where `ResumeOptions::until` is an `Until`: `Tick(t)`, or `Past(n)` for `flife step`.
+  `resume_with(dir, options, &ResumeCommands { first_id, commands }, emit)` adds interventions; `resume` remains
+  the same operation with an empty batch.
   `Persistence::new(dir, config)` gives the configured defaults. `scheduled` is a list of `ScheduledCommand`s (`Inject(Injection)`, `Material(Material)`, `Remove(Removal)` or
   `Introduce(Introduction)`, FL-022); `ScheduledCommand::listed(injections, materials, removals, introductions)`
   numbers the legacy groups. `listed_with_regions` appends `InjectRegion(RegionInjection)` and
@@ -224,8 +237,12 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - In the library: `transplant(package, &host, dir, &TransplantOptions { at, name, durability })` returns the
     `Record::Transplant`.
 - `flife inspect DIR --at T --field --weights ID… --diagnostics [--diameter D]` (plan §14.6; FL-048's raw state; FL-021's on-demand weight
-  dump, §14.2; `V2-10` / `V2-17` diagnostics). `DIR` is a run directory no process holds; `--at` the committed tick of one of its checkpoints, the
-  newest that restores by default; `--weights` (repeatable) names organisms whose whole controller to print; `--diagnostics` computes read-only periodic tissue geometry (using `[contact] diameter`, or `--diameter D` when supplied) and `so2-motor` neural-agency correlations directly from the restored committed world (including persisted `energy_change_rate`). In the
+  dump, §14.2; `V2-10` / `V2-17` diagnostics). `DIR` is a run directory no process holds; `--at` reconstructs an exact tick
+  from the latest suitable checkpoint and recorded commands, including later acceptances and cancellations.
+  Without `--at`, inspection reads the newest checkpoint that restores. Founded runs can reconstruct retired
+  ticks from their configuration; branches and transplants require a retained checkpoint at or before the target.
+  As with `render --at`, a tick beyond saved history continues known pending commands. No new checkpoint or command
+  is written. `--weights` (repeatable) names organisms whose whole controller to print; `--diagnostics` computes read-only periodic tissue geometry (using `[contact] diameter`, or `--diameter D` when supplied) and `so2-motor` neural-agency correlations directly from the inspected committed world (including persisted `energy_change_rate`). In the
   library: `inspect(dir, InspectOptions { at, field, weights, diagnostics, diameter })` returns an `Inspection`.
 - `flife capabilities --config C --ticks N --cpu-workers W` (plan §14.6, §20.5), every flag optional. C is a
   configuration to run instead of the compiled-in reference preset; N (at least 1) the ticks each route runs,
@@ -251,6 +268,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     - `resume` (after `start`, from `flife resume`): the checkpoint recovered (sequence and tick, or null for the
       founding world), every newer one passed over with its error kind and reason, the committed tick and digest
       after replaying the journal, and the journal's durable watermarks;
+    - `command-accepted`: each resumed command's session, ID, admission order, effective boundary, durability,
+      and `retry` flag. Write-ahead acceptances are emitted only after their journal receipts;
     - `end.persisted`: the run directory, the command durability, the newest checkpoint, and the journal's final
       durable watermarks.
   - FL-039, `branch` (the only record of `flife branch`):
@@ -468,7 +487,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   `flife branch`, and `flife transplant`). A branch's catalog also records
   its lineage and its origin: the name, the parent run, the parent checkpoint's sequence and the creation time.
 - In `flife-core`, FL-015 adds `CoreError::kind`, a stable kebab-case class name, distinct for every variant.
-- `frankenlife.inspect.v1` (`flife inspect`): an `inspect` record (the checkpoint's sequence, tick and SHA-256, the
+- `frankenlife.inspect.v1` (`flife inspect`): an `inspect` record (the actual inspected `tick`, the source
+  checkpoint's sequence, tick and SHA-256, or `checkpoint: null` for founding reconstruction, the
   world's digest, model, size and grid, the live count, and the energy the field and the organisms hold), one
   `organism` record per live organism in identity order (identity, genome, lineage, generation, parent, birth
   tick, position, velocity, energy, topology index, parameter count, affinity, the 33 motion-response
@@ -1433,17 +1453,23 @@ Eleven planted mutants were run against `tests/experiment.rs` (the two model mut
 - `chemistry-only` decoding the controller's output and `fresh-offspring` inheriting the parent's genome (the
   ablation test here, and each model's own evidence test in `tests/ablation.rs`).
 
-`tests/inspect.rs` (3 tests): `inspection_reports_the_committed_world_as_a_direct_world_holds_it` runs the
+`tests/inspect.rs`: `inspection_reports_the_committed_world_as_a_direct_world_holds_it` runs the
 48-founder ecology to tick 30 with checkpoints every 7 ticks; the newest inspection is tick 30 with the run's last
-digest, and inspections at 28 and 21 equal a world founded and stepped directly in the test, organism by organism
-bit for bit, every field cell, the digest and both energy totals; ticks 7 (retired) and 29 (never taken) are
-refused. `a_directory_without_a_run_is_refused_untouched`. Six planted mutants (the tick ignored, velocity for
+digest, and inspections at checkpoint ticks 28 and 21, replayed ticks 29 and 31, and reconstructed founding
+ticks 0 and 7 equal a world founded and stepped directly in the test, organism by organism, every field cell,
+the digest and both energy totals. Source checkpoint provenance is kept distinct from the inspected tick.
+`tests/history.rs::inspection_replays_late_commands_and_cancellations_without_changing_saved_run` checks both
+durability modes against directly recorded worlds, including commands admitted after the source checkpoint,
+cancelled commands, and pending commands beyond the saved end. The saved checkpoints and command catalog stay
+unchanged. The history tests also cover damaged checkpoint fallback, founding reconstruction, branch boundaries
+and refusal while another writer holds the store.
+`a_directory_without_a_run_is_refused_untouched`. Six planted mutants (the tick ignored, velocity for
 position, the field plane reversed, affinity left out, a founder its own parent, organism energy doubled) were each
-caught. `a_weight_dump_prints_an_organisms_whole_controller`: a run like the first, inspected at tick 28 with
+caught. `a_weight_dump_prints_an_organisms_whole_controller`: a run like the first, inspected at replayed tick 29 with
 `--weights` for its newest and oldest organisms, prints two `weights` records after every other record, in that
 order; each
 one's identity, genome, topology and parameter count, and its layers' rows of weights then biases, read back as
-`f32`, are its genome's parameters in a world stepped directly to tick 28, bit for bit, 104 inputs into the first
+`f32`, are its genome's parameters in a world stepped directly to tick 29, bit for bit, 104 inputs into the first
 layer, each fan-in the last fan-out and 36 outputs from the last; an organism the world does not hold is refused
 (`state-conflict`, exit 2). Planted bugs, each caught: the rows cut at the fan-out, the dumps in reverse order,
 the biases left out, the parameter count the layer count, an unknown organism skipped, the dumps not printed, and
@@ -1676,9 +1702,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - Power loss is FL-035's protocol (flush order), exercised by publishing under `power-loss`, never by cutting
     power. Kills are tested at whatever point the process reached, not at every step of a checkpoint (FL-035 and
     FL-036 test those).
-  - Commands come from `--inject`, `--inject-material`, `--remove`, `--introduce`, `--inject-region` and
-    `--inject-material-region` at the start of a run
-    or branch. Commands submitted to a resumed run, and the other interventions, are FL-022.
+  - Intervention batches are accepted before a run, branch, resume or step begins stepping. Interactive
+    submission during an active CLI run is not exposed; Studio uses the session command port for live controls.
   - Retention is by count. Pinned discoveries and journal compaction (§16.7) are later, and the catalog's
     checkpoint index keeps rows for retired manifests.
 - FL-038 evidence (`tests/checkpoint_memory.rs`, a counting global allocator, `peak_alloc`, test only; and

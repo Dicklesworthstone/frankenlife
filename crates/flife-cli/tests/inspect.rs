@@ -1,5 +1,5 @@
 //! `flife inspect` (plan §14.6; FL-048's raw state): a run directory's
-//! committed world at one checkpoint, organism by organism and cell by
+//! committed world at an exact tick, organism by organism and cell by
 //! cell, and on demand an organism's whole controller (plan §14.2). The
 //! oracle is a world founded and stepped directly in this process, never
 //! the checkpoint the command restores.
@@ -141,8 +141,9 @@ fn direct(tick: u64) -> World {
 /// one asked for, exactly as a world stepped directly to that tick holds
 /// it: every organism's identities, ancestry, position, velocity, energy,
 /// topology, parameter count and affinity bit for bit, in identity order,
-/// and with `--field` every cell's energy. A retired or never-taken tick
-/// is refused.
+/// and with `--field` every cell's energy. A tick between checkpoints is
+/// replayed, and a retired checkpoint can be reconstructed from founding.
+/// The source checkpoint's provenance stays distinct from the inspected tick.
 #[test]
 fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
     let config = config_file();
@@ -172,10 +173,18 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
     let header = &newest[0];
     assert_eq!(header["record"], "inspect");
     assert_eq!(header["schema"], flife_cli::INSPECT_SCHEMA);
+    assert_eq!(header["tick"], 30);
     assert_eq!(header["checkpoint"]["tick"], 30);
     assert_eq!(header["digest"], end["digest"], "the run's last world");
 
-    for tick in [28_u64, 21] {
+    for (tick, checkpoint_tick) in [
+        (28_u64, Some(28)),
+        (21, Some(21)),
+        (29, Some(28)),
+        (7, None),
+        (0, None),
+        (31, Some(30)),
+    ] {
         let (status, records, err) = flife(&[
             "inspect",
             text(&run_dir),
@@ -186,7 +195,20 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
         assert_eq!(status, Some(0), "{err:?}");
         let world = direct(tick);
         let header = &records[0];
-        assert_eq!(header["checkpoint"]["tick"], tick);
+        assert_eq!(header["tick"], tick);
+        match checkpoint_tick {
+            Some(source_tick) => {
+                assert_eq!(header["checkpoint"]["tick"], source_tick);
+                assert_eq!(
+                    header["checkpoint"]["sha256"].as_str().expect("hash").len(),
+                    64
+                );
+            }
+            None => assert!(
+                header["checkpoint"].is_null(),
+                "founding has no stored checkpoint"
+            ),
+        }
         assert_eq!(header["digest"], world.digest().to_hex());
         assert_eq!(header["model"], world.config().config().model);
         let grid = world.field().grid();
@@ -298,12 +320,6 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
             world.field().energy_total().to_bits()
         );
     }
-
-    for tick in ["7", "29"] {
-        let (status, out, err) = flife(&["inspect", text(&run_dir), "--at", tick]);
-        assert_eq!(status, Some(2), "{out:?}");
-        assert_eq!(err[0]["kind"], "state-conflict", "{err:?}");
-    }
 }
 
 /// A directory that holds no run is refused and left as it was: no store
@@ -324,7 +340,7 @@ fn a_directory_without_a_run_is_refused_untouched() {
 /// the first, each fan-in the last fan-out, 36 outputs from the last), whose
 /// rows of weights then biases, read back as `f32`, are its genome's
 /// parameters in a world stepped directly to that tick, bit for bit. An
-/// organism the checkpoint's world does not hold is refused.
+/// organism the inspected world's exact tick does not hold is refused.
 #[test]
 fn a_weight_dump_prints_an_organisms_whole_controller() {
     let config = config_file();
@@ -344,7 +360,7 @@ fn a_weight_dump_prints_an_organisms_whole_controller() {
         "process-crash",
     ]);
     assert_eq!(status, Some(0), "{err:?}");
-    let world = direct(28);
+    let world = direct(29);
     let population = world.population();
     let ids: Vec<_> = population.ids().collect();
     let named = [*ids.last().expect("organisms"), ids[0]];
@@ -352,7 +368,7 @@ fn a_weight_dump_prints_an_organisms_whole_controller() {
         "inspect",
         text(&run_dir),
         "--at",
-        "28",
+        "29",
         "--weights",
         &named[0].get().to_string(),
         "--weights",
@@ -411,7 +427,7 @@ fn a_weight_dump_prints_an_organisms_whole_controller() {
         "inspect",
         text(&run_dir),
         "--at",
-        "28",
+        "29",
         "--weights",
         &(1_u64 << 40).to_string(),
     ]);

@@ -1,10 +1,11 @@
 //! Inspection of a run directory's committed state (plan §14.6's
 //! `inspect`, §15.1's raw state; FL-048's H1 and H4).
 //!
-//! [`inspect`] restores one checkpoint of a run directory (the newest that
-//! restores, or the one at the requested tick) and reports its committed
-//! world as records:
-//! - one [`Inspected`] header: the checkpoint, the world's digest, its size
+//! [`inspect`] restores the newest valid checkpoint, or reconstructs an
+//! exact requested tick from a checkpoint and the recorded command history,
+//! and reports its committed world as records:
+//! - one [`Inspected`] header: the inspected tick, the source checkpoint
+//!   when one was restored, the world's digest, its size
 //!   and grid, the live count and the energy the field and the organisms
 //!   hold;
 //! - one [`InspectedOrganism`] per live organism, in identity order: its
@@ -19,7 +20,7 @@
 //!   order named (plan §14.2's on-demand weight dump): its whole controller,
 //!   each layer's `weights[out][in]` and `biases[out]` as stored.
 //!
-//! Every number is the stored value: nothing is resampled or summarized.
+//! Every number is the committed value: nothing is resampled or summarized.
 //! The run directory is checked (its configuration and catalog) before its
 //! store is opened, and the store is opened as `flife resume` and `flife
 //! branch` open it: as its writer, so a run another process holds is
@@ -36,7 +37,7 @@ use flife_genome::CADHERIN_TERMS;
 use flife_store::{ChunkStore, Durability};
 use serde::Serialize;
 
-use crate::persist::{STORE_DIR, read_config, restorable, run_identity};
+use crate::persist::{STORE_DIR, read_config, recover_at, restorable, run_identity};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
 /// The inspection records' schema.
@@ -45,8 +46,8 @@ pub const INSPECT_SCHEMA: &str = "frankenlife.inspect.v1";
 /// What to inspect.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct InspectOptions {
-    /// The committed tick of the checkpoint; the newest that restores if
-    /// `None`.
+    /// The exact tick to reconstruct using recorded commands and
+    /// cancellations; the newest checkpoint that restores if `None`.
     pub at: Option<u64>,
     /// Whether to report the field's energy plane.
     pub field: bool,
@@ -93,8 +94,11 @@ pub struct Inspected {
     pub schema: &'static str,
     /// The run directory, as given.
     pub run_dir: String,
-    /// The checkpoint restored.
-    pub checkpoint: InspectedCheckpoint,
+    /// The committed tick being inspected, including replayed ticks.
+    pub tick: u64,
+    /// The checkpoint restored before replay; none when reconstruction
+    /// starts from the run's founding world.
+    pub checkpoint: Option<InspectedCheckpoint>,
     /// The committed world's digest.
     pub digest: String,
     /// The model it runs.
@@ -299,16 +303,17 @@ fn conflict(detail: String) -> CoreError {
     }
 }
 
-/// Inspect the run in `run_dir` at the checkpoint `options` names.
+/// Inspect the run in `run_dir` at the exact tick `options` names, or its
+/// newest restorable checkpoint when no tick is requested.
 ///
 /// # Errors
 /// As [`read_config`] and the catalog for a directory that holds no run;
 /// [`CoreError::NumericalInvalid`] when `options.diameter` is given without
 /// `options.diagnostics` or is nonfinite/non-positive;
-/// [`CoreError::StateConflict`] when no checkpoint restores (at the
-/// requested tick, if one is given), another process holds the run, or an
-/// organism whose weights are asked for is not in the restored world; the
-/// store's errors.
+/// [`CoreError::StateConflict`] when no checkpoint restores and no founding
+/// reconstruction is available, another process holds the run, or an
+/// organism whose weights are asked for is not in the inspected world;
+/// [`recover_at`]'s replay and memory admission errors; the store's errors.
 pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, CoreError> {
     if let Some(diameter) = options.diameter {
         if !options.diagnostics {
@@ -324,6 +329,23 @@ pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, Co
             });
         }
     }
+    if let Some(at) = options.at {
+        let historical = recover_at(run_dir, at)?;
+        let checkpoint = match (historical.from, historical.from_sha256) {
+            (Some(from), Some(sha256)) => Some(InspectedCheckpoint {
+                sequence: from.sequence,
+                tick: from.tick,
+                sha256: sha256.to_hex(),
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(conflict(
+                    "historical checkpoint identity is incomplete".to_owned(),
+                ));
+            }
+        };
+        return of(run_dir, checkpoint, &historical.world, &options);
+    }
     let config = read_config(run_dir)?;
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
@@ -334,19 +356,12 @@ pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, Co
     let recovered =
         store.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
             let restored = restorable(held, genomes, profile, revision, session)?;
-            let tick = restored.world.tick().get();
-            if options.at.is_some_and(|at| at != tick) {
-                return Err(conflict(format!("it holds tick {tick}")));
-            }
             Ok((restored.world, store.verify(sequence)?))
         })?;
     let Some((sequence, (world, sha256))) = recovered.latest else {
         return Err(conflict(format!(
-            "{} holds no checkpoint that restores{}",
-            run_dir.display(),
-            options
-                .at
-                .map_or_else(String::new, |at| format!(" at tick {at}"))
+            "{} holds no checkpoint that restores",
+            run_dir.display()
         )));
     };
     // FL-043: admit the restored world against `[execution] maximum_total_bytes`.
@@ -356,7 +371,7 @@ pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, Co
         tick: world.tick().get(),
         sha256: sha256.to_hex(),
     };
-    of(run_dir, checkpoint, &world, &options)
+    of(run_dir, Some(checkpoint), &world, &options)
 }
 
 /// `id`'s whole controller in committed `world`.
@@ -418,10 +433,10 @@ impl InspectedWeights {
     }
 }
 
-/// The records of committed `world`, restored from `checkpoint`.
+/// The records of committed `world`, restored or replayed from `checkpoint`.
 fn of(
     run_dir: &Path,
-    checkpoint: InspectedCheckpoint,
+    checkpoint: Option<InspectedCheckpoint>,
     world: &World,
     options: &InspectOptions,
 ) -> Result<Inspection, CoreError> {
@@ -524,6 +539,7 @@ fn of(
         record: "inspect",
         schema: INSPECT_SCHEMA,
         run_dir: run_dir.display().to_string(),
+        tick: world.tick().get(),
         checkpoint,
         digest: world.digest().to_hex(),
         model: world.config().config().model.clone(),

@@ -758,7 +758,7 @@ flife validate <config>     # range-check a config (with optional founding V2 to
 flife capabilities          # what this machine and build can run, each route run against the reference, with explicit refusals (exists)
 flife run <config>          # a headless run; accepts founding --disable/--enable/--v1-compat (exists)
 flife step <run-dir>        # advance a run N ticks (default 1) past its newest durable tick, its journal replayed first (exists; refuses V2 toggles, INV-14)
-flife inspect               # a run directory's committed world at one checkpoint, every organism and cell (exists)
+flife inspect               # a saved run's exact tick, replayed when needed; every organism and cell (exists)
 flife run --run-dir | resume  # durable, verified world state and exact resumption (exists; resume refuses V2 toggles, INV-14)
 flife branch                # control and intervention branches from one checkpoint (exists)
 flife experiment            # seed ensembles, sweeps and ablations against a control, every run cataloged (exists)
@@ -768,6 +768,24 @@ flife analyze <dir> <dir>…  # experiments' cataloged effects pooled by conditi
 flife render | export       # simulation-time frames and video through FrankenManim (including 4K60 and V2 overlays); render --run-dir continues from checkpoint (render exists)
 flife-studio <preset>       # the interactive microscope + headless 1080p/4K Cinema --export (exists, macOS)
 ```
+
+Saved runs accept new interventions through `resume` and `step`, using the same energy, material, removal,
+introduction, region and source-edit flags as `run`. Each target is an absolute committed boundary; a brush
+targeting tick 256 applies during the step from 256 to 257. New IDs follow the recovered command history.
+Use `--command-id-start` to choose IDs that can be retried with identical payloads after a lost response;
+the emitted `command-accepted` records report each ID, effective boundary and retry status.
+
+```bash
+flife run presets/reference-small-world.toml --ticks 256 --run-dir runs/colony --checkpoint-every 64
+flife resume runs/colony --until 384 --inject-region '256:64,64:8:10' --command-id-start 100
+flife step runs/colony --ticks 16 --edit-source '384:0:0:0=0'
+flife inspect runs/colony --at 300 --field
+```
+
+`inspect --at` reconstructs the requested tick using checkpoints and recorded commands, including cancellations.
+Its header reports the actual inspected `tick` separately from the source `checkpoint`; reconstruction from a
+founded run's initial state reports `checkpoint: null`. Inspection does not change the saved run. Without
+`--at`, it reads the newest valid checkpoint.
 
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and

@@ -444,7 +444,7 @@ enum Command {
         #[arg(required = true, num_args = 2..)]
         experiments: Vec<PathBuf>,
     },
-    /// Print a run directory's committed state at one of its checkpoints
+    /// Print a run directory's committed state at an exact historical tick
     /// as NDJSON: a header, every live organism in identity order, with
     /// `--field` the field's energy plane, with `--weights` an organism's
     /// whole controller, and with `--diagnostics` read-only V2 tissue
@@ -452,8 +452,8 @@ enum Command {
     Inspect {
         /// The run directory.
         run_dir: PathBuf,
-        /// The committed tick of the checkpoint; the newest that restores
-        /// if omitted.
+        /// An exact committed tick, replayed from retained checkpoints and
+        /// command history; the newest checkpoint that restores if omitted.
         #[arg(long)]
         at: Option<u64>,
         /// Also print the field's energy plane, row-major.

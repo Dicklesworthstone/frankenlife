@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flife_cli::{
-    BranchOptions, CATALOG_FILE, RUN_SESSION, STORE_DIR, StoreDurability, branch, create, found,
-    recover_at,
+    BranchOptions, CATALOG_FILE, InspectOptions, RUN_SESSION, STORE_DIR, StoreDurability, branch,
+    create, found, inspect, recover_at,
 };
 use flife_core::ids::CommandId;
 use flife_core::{CoreError, RunConfig, Sha256Digest, Tick, ValidatedConfig, validate};
@@ -74,7 +74,9 @@ fn admit(
     tick: u64,
     intervention: Intervention,
 ) {
-    world.check_intervention(&intervention).expect("valid intervention");
+    world
+        .check_intervention(&intervention)
+        .expect("valid intervention");
     let command = Command {
         session: RUN_SESSION,
         id: CommandId::new(id),
@@ -85,8 +87,11 @@ fn admit(
         expected_revision: Some(world.config().config_hash()),
         intervention,
     };
-    let Admission::Accepted { accepted, retry: false, .. } =
-        book.admit(command, world.tick(), world.field().grid(), false)
+    let Admission::Accepted {
+        accepted,
+        retry: false,
+        ..
+    } = book.admit(command, world.tick(), world.field().grid(), false)
     else {
         panic!("command {id} must be accepted");
     };
@@ -102,7 +107,10 @@ fn append_outcomes(book: &CommandBook, journal: &mut CommandJournal, from: u64) 
         for cursor in from..book.outcome_cursor() {
             let (id, outcome) = book.outcome_at(cursor).expect("terminal outcome");
             journal
-                .append(&JournalRecord::Ended { id, outcome: outcome.clone() })
+                .append(&JournalRecord::Ended {
+                    id,
+                    outcome: outcome.clone(),
+                })
                 .expect("durable outcome");
         }
     }
@@ -110,7 +118,10 @@ fn append_outcomes(book: &CommandBook, journal: &mut CommandJournal, from: u64) 
 
 fn advance(world: &mut World, book: &mut CommandBook) {
     let sealed = book.seal(world.tick()).expect("seal");
-    let interventions: Vec<_> = sealed.iter().map(|(_, intervention)| *intervention).collect();
+    let interventions: Vec<_> = sealed
+        .iter()
+        .map(|(_, intervention)| *intervention)
+        .collect();
     let Stepped::Published(report) = world.step_with(&interventions).expect("step") else {
         panic!("small world must not pause");
     };
@@ -137,12 +148,21 @@ fn recorded(mode: Durability, checkpoint_ticks: &[u64]) -> Recorded {
     let mut book = CommandBook::new(RUN_SESSION, config.config_hash(), limits.command_capacity);
     book.set_durability(mode);
     let mut journal = CommandJournal::open(&dir.join(CATALOG_FILE)).expect("catalog");
-    journal.open_run(RUN_SESSION, config.config_hash()).expect("run");
-    let mut store = ChunkStore::open(dir.join(STORE_DIR), StoreDurability::ProcessCrash)
-        .expect("store");
+    journal
+        .open_run(RUN_SESSION, config.config_hash())
+        .expect("run");
+    let mut store =
+        ChunkStore::open(dir.join(STORE_DIR), StoreDurability::ProcessCrash).expect("store");
     admit(
-        &world, &mut book, &mut journal, 1, 2,
-        Intervention::InjectEnergy { cell: [4, 4], amount: 8.0 },
+        &world,
+        &mut book,
+        &mut journal,
+        1,
+        2,
+        Intervention::InjectEnergy {
+            cell: [4, 4],
+            amount: 8.0,
+        },
     );
     let mut digests = BTreeMap::new();
     let mut checkpoints = BTreeMap::new();
@@ -153,22 +173,39 @@ fn recorded(mode: Durability, checkpoint_ticks: &[u64]) -> Recorded {
             let bytes = checkpoint(&world, &book).expect("checkpoint");
             let publication = store.publish(&bytes).expect("publish checkpoint");
             let digest = store.verify(publication.sequence).expect("verify");
-            journal.index_checkpoint(IndexedCheckpoint {
-                sequence: publication.sequence,
-                tick: world.tick(),
-                epoch: world.epoch(),
-                digest,
-            }).expect("index checkpoint");
+            journal
+                .index_checkpoint(IndexedCheckpoint {
+                    sequence: publication.sequence,
+                    tick: world.tick(),
+                    epoch: world.epoch(),
+                    digest,
+                })
+                .expect("index checkpoint");
             checkpoints.insert(tick, publication.sequence);
         }
         if tick == 4 {
             admit(
-                &world, &mut book, &mut journal, 2, 6,
-                Intervention::EditSource { source: 0, power: 0.0, direction: direction(-0.5) },
+                &world,
+                &mut book,
+                &mut journal,
+                2,
+                6,
+                Intervention::EditSource {
+                    source: 0,
+                    power: 0.0,
+                    direction: direction(-0.5),
+                },
             );
             admit(
-                &world, &mut book, &mut journal, 3, 9,
-                Intervention::InjectEnergy { cell: [5, 5], amount: 128.0 },
+                &world,
+                &mut book,
+                &mut journal,
+                3,
+                9,
+                Intervention::InjectEnergy {
+                    cell: [5, 5],
+                    amount: 128.0,
+                },
             );
         }
         if tick == 7 {
@@ -181,14 +218,28 @@ fn recorded(mode: Durability, checkpoint_ticks: &[u64]) -> Recorded {
         }
         if tick == 8 {
             admit(
-                &world, &mut book, &mut journal, 4, 10,
+                &world,
+                &mut book,
+                &mut journal,
+                4,
+                10,
                 Intervention::InjectEnergyRegion {
-                    center: [15.5, 0.5], radius: 2.0, amount: 12.0,
+                    center: [15.5, 0.5],
+                    radius: 2.0,
+                    amount: 12.0,
                 },
             );
             admit(
-                &world, &mut book, &mut journal, 5, 16,
-                Intervention::EditSource { source: 0, power: 24.0, direction: direction(0.75) },
+                &world,
+                &mut book,
+                &mut journal,
+                5,
+                16,
+                Intervention::EditSource {
+                    source: 0,
+                    power: 24.0,
+                    direction: direction(0.75),
+                },
             );
         }
         if tick == CONTINUED {
@@ -200,7 +251,13 @@ fn recorded(mode: Durability, checkpoint_ticks: &[u64]) -> Recorded {
             append_outcomes(&book, &mut journal, cursor);
         }
     }
-    Recorded { dir, config, digests, checkpoints, continued: book.history() }
+    Recorded {
+        dir,
+        config,
+        digests,
+        checkpoints,
+        continued: book.history(),
+    }
 }
 
 fn damage(recorded: &Recorded, tick: u64) -> u64 {
@@ -215,7 +272,9 @@ fn damage(recorded: &Recorded, tick: u64) -> u64 {
 /// while a reader opens the catalog.
 fn held(recorded: &Recorded) -> (String, Vec<(u64, Sha256Digest)>) {
     let mut journal = CommandJournal::open(&recorded.dir.join(CATALOG_FILE)).expect("catalog");
-    let history = journal.open_run(RUN_SESSION, recorded.config.config_hash()).expect("run");
+    let history = journal
+        .open_run(RUN_SESSION, recorded.config.config_hash())
+        .expect("run");
     let catalog = format!(
         "{:?} {:?} {:?} {:?}",
         journal.runs().expect("runs"),
@@ -225,7 +284,10 @@ fn held(recorded: &Recorded) -> (String, Vec<(u64, Sha256Digest)>) {
     );
     let store = ChunkStore::open(recorded.dir.join(STORE_DIR), StoreDurability::ProcessCrash)
         .expect("store");
-    let checkpoints = store.sequences().expect("sequences").into_iter()
+    let checkpoints = store
+        .sequences()
+        .expect("sequences")
+        .into_iter()
         .map(|sequence| (sequence, store.verify(sequence).expect("intact checkpoint")))
         .collect();
     (catalog, checkpoints)
@@ -239,10 +301,17 @@ fn exact_history_and_continued_cursor_preserve_late_commands_and_cancellations()
         for tick in [0, 2, 3, 5, 6, 7, 9, 10, 11, 12, 20] {
             let recovered = recover_at(&recorded.dir, tick).expect("exact historical state");
             assert_eq!(recovered.world.tick(), Tick::new(tick));
-            assert_eq!(recovered.world.digest(), recorded.digests[&tick], "{mode:?} tick {tick}");
+            assert_eq!(
+                recovered.world.digest(),
+                recorded.digests[&tick],
+                "{mode:?} tick {tick}"
+            );
             assert_eq!(recovered.book.durability(), mode);
             if mode == Durability::Volatile {
-                assert_eq!(recovered.history_from.expect("history checkpoint").tick, SAVED);
+                assert_eq!(
+                    recovered.history_from.expect("history checkpoint").tick,
+                    SAVED
+                );
                 assert!(recovered.journal.is_none());
             } else {
                 assert!(recovered.history_from.is_none());
@@ -253,15 +322,22 @@ fn exact_history_and_continued_cursor_preserve_late_commands_and_cancellations()
 
         let mut recovered = recover_at(&recorded.dir, 5).expect("start at five");
         assert_eq!(recovered.from.expect("old checkpoint").tick, 4);
-        assert_eq!(recovered.book.status(CommandId::new(2)), Some(&CommandStatus::Pending));
-        assert_eq!(recovered.book.status(CommandId::new(3)), Some(&CommandStatus::Pending));
+        assert_eq!(
+            recovered.book.status(CommandId::new(2)),
+            Some(&CommandStatus::Pending)
+        );
+        assert_eq!(
+            recovered.book.status(CommandId::new(3)),
+            Some(&CommandStatus::Pending)
+        );
         // Retaining the cursor matters: a future cancellation must remain
         // pending until seven, and commands accepted after checkpoint four
         // must still apply at six, ten, and sixteen.
         for tick in [6, 7, 9, 10, 11, 12, 20] {
-            recovered.replay.advance_to(
-                &mut recovered.world, &mut recovered.book, Tick::new(tick),
-            ).expect("continue historical interval");
+            recovered
+                .replay
+                .advance_to(&mut recovered.world, &mut recovered.book, Tick::new(tick))
+                .expect("continue historical interval");
             assert_eq!(recovered.world.digest(), recorded.digests[&tick]);
             if tick >= 7 {
                 assert!(matches!(
@@ -272,7 +348,51 @@ fn exact_history_and_continued_cursor_preserve_late_commands_and_cancellations()
             }
         }
         assert_eq!(recovered.book.history(), recorded.continued);
-        assert_eq!(held(&recorded), before, "historical reads do not change the saved run");
+        assert_eq!(
+            held(&recorded),
+            before,
+            "historical reads do not change the saved run"
+        );
+    }
+}
+
+#[test]
+fn inspection_replays_late_commands_and_cancellations_without_changing_saved_run() {
+    for mode in [Durability::Volatile, Durability::WriteAhead] {
+        let recorded = recorded(mode, &[0, 4, 8, 12]);
+        let before = held(&recorded);
+        for (tick, source_tick) in [(5, 4), (9, 8), (11, 8), (20, 12)] {
+            let inspected = inspect(
+                &recorded.dir,
+                InspectOptions {
+                    at: Some(tick),
+                    field: true,
+                    ..InspectOptions::default()
+                },
+            )
+            .expect("inspect an exact historical state");
+            assert_eq!(inspected.inspected.tick, tick);
+            assert_eq!(inspected.inspected.digest, recorded.digests[&tick].to_hex());
+            let checkpoint = inspected.inspected.checkpoint.expect("source checkpoint");
+            let source_sequence = recorded.checkpoints[&source_tick];
+            assert_eq!(
+                (checkpoint.sequence, checkpoint.tick),
+                (source_sequence, source_tick)
+            );
+            let source_hash = before
+                .1
+                .iter()
+                .find(|(sequence, _)| *sequence == source_sequence)
+                .expect("source checkpoint hash")
+                .1;
+            assert_eq!(checkpoint.sha256, source_hash.to_hex());
+            assert_eq!(inspected.field.expect("field plane").energy.len(), 16 * 16);
+        }
+        assert_eq!(
+            held(&recorded),
+            before,
+            "inspection leaves saved state and commands untouched"
+        );
     }
 }
 
@@ -284,9 +404,36 @@ fn damaged_old_state_falls_back_without_losing_newer_history() {
         let recovered = recover_at(&recorded.dir, 5).expect("fallback through older checkpoint");
         assert_eq!(recovered.from.expect("tick zero checkpoint").tick, 0);
         assert_eq!(recovered.world.digest(), recorded.digests[&5]);
-        assert!(recovered.skipped.iter().any(|entry| entry.sequence == damaged));
-        let sequences: Vec<_> = recovered.skipped.iter().map(|entry| entry.sequence).collect();
+        assert!(
+            recovered
+                .skipped
+                .iter()
+                .any(|entry| entry.sequence == damaged)
+        );
+        let sequences: Vec<_> = recovered
+            .skipped
+            .iter()
+            .map(|entry| entry.sequence)
+            .collect();
         assert!(sequences.windows(2).all(|pair| pair[0] > pair[1]));
+        let inspected = inspect(
+            &recorded.dir,
+            InspectOptions {
+                at: Some(5),
+                ..InspectOptions::default()
+            },
+        )
+        .expect("inspect through an older intact checkpoint");
+        assert_eq!(inspected.inspected.tick, 5);
+        assert_eq!(inspected.inspected.digest, recorded.digests[&5].to_hex());
+        assert_eq!(
+            inspected
+                .inspected
+                .checkpoint
+                .expect("source checkpoint")
+                .tick,
+            0
+        );
     }
 }
 
@@ -297,14 +444,42 @@ fn founded_history_can_precede_retained_checkpoints_but_a_branch_cannot() {
         let recovered = recover_at(&recorded.dir, 5).expect("reconstruct founded run");
         assert!(recovered.from.is_none());
         assert_eq!(recovered.world.digest(), recorded.digests[&5]);
+        let inspected = inspect(
+            &recorded.dir,
+            InspectOptions {
+                at: Some(5),
+                ..InspectOptions::default()
+            },
+        )
+        .expect("inspect reconstructed founding history");
+        assert!(inspected.inspected.checkpoint.is_none());
+        assert_eq!(inspected.inspected.digest, recorded.digests[&5].to_hex());
         let branch_dir = fresh("branch");
-        branch(&recorded.dir, &branch_dir, &BranchOptions {
-            at: Some(8),
-            name: Some("historical-boundary".into()),
-            commands: Vec::new(),
-            durability: StoreDurability::ProcessCrash,
-        }).expect("branch");
-        assert!(matches!(recover_at(&branch_dir, 7), Err(CoreError::StateConflict { .. })));
+        branch(
+            &recorded.dir,
+            &branch_dir,
+            &BranchOptions {
+                at: Some(8),
+                name: Some("historical-boundary".into()),
+                commands: Vec::new(),
+                durability: StoreDurability::ProcessCrash,
+            },
+        )
+        .expect("branch");
+        assert!(matches!(
+            recover_at(&branch_dir, 7),
+            Err(CoreError::StateConflict { .. })
+        ));
+        assert!(matches!(
+            inspect(
+                &branch_dir,
+                InspectOptions {
+                    at: Some(7),
+                    ..InspectOptions::default()
+                }
+            ),
+            Err(CoreError::StateConflict { .. })
+        ));
         let recovered = recover_at(&branch_dir, 8).expect("branch founding boundary");
         assert_eq!(recovered.world.digest(), recorded.digests[&8]);
         assert_eq!(recovered.from.expect("branch checkpoint").tick, 8);
@@ -325,11 +500,17 @@ fn write_ahead_history_survives_missing_checkpoints_and_volatile_history_require
     assert_eq!(recovered.world.digest(), durable.digests[&11]);
 
     let volatile = recorded(Durability::Volatile, &[]);
-    assert!(matches!(recover_at(&volatile.dir, 5), Err(CoreError::StateConflict { .. })));
+    assert!(matches!(
+        recover_at(&volatile.dir, 5),
+        Err(CoreError::StateConflict { .. })
+    ));
 
     let volatile = recorded(Durability::Volatile, &[12]);
     damage(&volatile, 12);
-    assert!(matches!(recover_at(&volatile.dir, 5), Err(CoreError::StateConflict { .. })));
+    assert!(matches!(
+        recover_at(&volatile.dir, 5),
+        Err(CoreError::StateConflict { .. })
+    ));
 }
 
 #[test]
@@ -337,10 +518,26 @@ fn a_live_writer_refuses_historical_reconstruction() {
     let recorded = recorded(Durability::WriteAhead, &[0, 12]);
     let held = ChunkStore::open(recorded.dir.join(STORE_DIR), StoreDurability::ProcessCrash)
         .expect("hold store");
-    assert!(matches!(recover_at(&recorded.dir, 5), Err(CoreError::StateConflict { .. })));
+    assert!(matches!(
+        recover_at(&recorded.dir, 5),
+        Err(CoreError::StateConflict { .. })
+    ));
+    assert!(matches!(
+        inspect(
+            &recorded.dir,
+            InspectOptions {
+                at: Some(5),
+                ..InspectOptions::default()
+            }
+        ),
+        Err(CoreError::StateConflict { .. })
+    ));
     drop(held);
     assert_eq!(
-        recover_at(&recorded.dir, 5).expect("writer released").world.digest(),
+        recover_at(&recorded.dir, 5)
+            .expect("writer released")
+            .world
+            .digest(),
         recorded.digests[&5]
     );
 }

@@ -1631,7 +1631,7 @@ fn branch_and_inspect_refuse_over_budget_without_creating_files() {
 
     let inspected = flife_cli::inspect(&tight_branch_dir, flife_cli::InspectOptions::default())
         .expect("inspect fits below branch_peak");
-    assert_eq!(inspected.inspected.checkpoint.tick, 4);
+    assert_eq!(inspected.inspected.tick, 4);
 
     let child_dir = fresh("branch-inspect-admit-child");
     let branch_err = branch(

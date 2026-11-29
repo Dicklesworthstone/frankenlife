@@ -803,7 +803,7 @@ fn studio_resumes(durability: &str) {
         "{resumed_kept:?} after {last:?}"
     );
     let inspection = flife_cli::inspect(&dir, InspectOptions::default()).expect("inspects");
-    assert_eq!(inspection.inspected.checkpoint.tick, until.get());
+    assert_eq!(inspection.inspected.tick, until.get());
     assert_eq!(inspection.inspected.digest, uninterrupted.digest().to_hex());
     // Not recording, it pinned nothing (FL-023's pin is a timeline's).
     let store = flife_store::ChunkStore::open(

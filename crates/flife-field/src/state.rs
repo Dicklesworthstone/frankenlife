@@ -254,6 +254,7 @@ impl FieldState {
     }
 
     /// Plane `plane` as a row-major image, or `None` past the last plane.
+    #[inline]
     #[must_use]
     pub fn plane(&self, plane: u32) -> Option<&[f32]> {
         let range = self.plane_range(plane)?;
@@ -283,6 +284,7 @@ impl FieldState {
     }
 
     /// Carrier 0's energy plane (`e_0`).
+    #[inline]
     #[must_use]
     pub fn energy(&self) -> &[f32] {
         self.plane(ENERGY_PLANE).unwrap_or(&[])
@@ -628,6 +630,7 @@ impl FieldState {
         })
     }
 
+    #[inline]
     fn plane_range(&self, plane: u32) -> Option<std::ops::Range<usize>> {
         if plane >= self.layout.planes() {
             return None;

@@ -29,6 +29,7 @@
 //! until it is inside, so the bound holds exactly as computed.
 
 use flife_core::ledger::{EnergyBudget, Payment};
+use flife_core::numerics::{is_finite_nonneg, is_positive_normal};
 use flife_core::{CoreError, TimeStep, ValidatedConfig};
 use flife_field::FieldGrid;
 use flife_field::numerics::{exp_neg, expm1_neg};
@@ -657,6 +658,15 @@ pub struct MotionSettlement {
     pub scaled: bool,
 }
 
+#[cold]
+#[inline(never)]
+fn err_uptake_ratio_input(quantity: &'static str, value: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity,
+        detail: format!("{value} is not a finite nonnegative amount"),
+    }
+}
+
 /// `g_u = U / (Δt U_max)`: actual granted uptake as a fraction of capacity,
 /// zero at zero capacity. Grants are whole field quanta, so a ratio can
 /// exceed one by rounding; it is clamped to `[0, 1]`.
@@ -664,21 +674,20 @@ pub struct MotionSettlement {
 /// # Errors
 /// [`CoreError::NumericalInvalid`] for a negative or nonfinite uptake or
 /// capacity.
+#[inline]
 pub fn uptake_ratio(
     absorbed: f64,
     step: TimeStep,
     capacity_per_second: f64,
 ) -> Result<f64, CoreError> {
-    for (quantity, value) in [
-        ("absorbed uptake", absorbed),
-        ("chemistry.uptake_capacity_per_second", capacity_per_second),
-    ] {
-        if !value.is_finite() || value < 0.0 {
-            return Err(CoreError::NumericalInvalid {
-                quantity,
-                detail: format!("{value} is not a finite nonnegative amount"),
-            });
-        }
+    if !is_finite_nonneg(absorbed) {
+        return Err(err_uptake_ratio_input("absorbed uptake", absorbed));
+    }
+    if !is_finite_nonneg(capacity_per_second) {
+        return Err(err_uptake_ratio_input(
+            "chemistry.uptake_capacity_per_second",
+            capacity_per_second,
+        ));
     }
     if capacity_per_second == 0.0 {
         return Ok(0.0);
@@ -725,7 +734,7 @@ fn clamp_radius(quantity: &'static str, v: [f64; 2], limit: f64) -> Result<[f64;
     // For finite normal `bound`, `squared.is_finite()` implies both `v[0]` and
     // `v[1]` are finite (`NaN` or `±Inf` produces nonfinite `squared`), so the
     // common path inlines cleanly with zero call overhead or error formatting.
-    if bound >= f64::MIN_POSITIVE && bound.is_finite() {
+    if is_positive_normal(bound) {
         if squared <= bound {
             return Ok(v);
         }

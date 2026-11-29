@@ -37,6 +37,46 @@ const EXP_OVERFLOWS: f64 = 710.0;
 /// the first omitted cosine term below `x^20/20! ≈ 3e-21`.
 const TRIG_TERMS: u32 = 9;
 
+/// Bit-exact check for `value.is_finite() && value >= 0.0` (accepting `-0.0`)
+/// using unsigned IEEE-754 bit comparison.
+///
+/// Avoids LLVM's `InstCombine` lowering of `x.is_finite() && x >= 0.0` /
+/// `(0.0..f64::INFINITY).contains(&x)` into a 14-instruction `llvm.is.fpclass`
+/// integer sequence on AArch64.
+#[inline(always)]
+#[must_use]
+pub const fn is_finite_nonneg(value: f64) -> bool {
+    let bits = value.to_bits();
+    bits < f64::INFINITY.to_bits() || bits == (-0.0_f64).to_bits()
+}
+
+/// Bit-exact check for `value.is_finite() && value >= 0.0`, returning `Some(value + 0.0)`
+/// (folding `-0.0` to `+0.0`) via unsigned IEEE-754 bit ordering without
+/// triggering `llvm.is.fpclass`.
+#[inline(always)]
+#[must_use]
+pub fn fold_nonneg_finite(value: f64) -> Option<f64> {
+    let folded = value + 0.0;
+    (folded.to_bits() < f64::INFINITY.to_bits()).then_some(folded)
+}
+
+/// Bit-exact check for `value.is_finite() && value > 0.0` using unsigned
+/// IEEE-754 bit ordering (`bits.wrapping_sub(1) < INF_BITS - 1`).
+#[inline(always)]
+#[must_use]
+pub const fn is_finite_positive(value: f64) -> bool {
+    value.to_bits().wrapping_sub(1) < (f64::INFINITY.to_bits() - 1)
+}
+
+/// Bit-exact check for `value.is_finite() && value >= f64::MIN_POSITIVE`
+/// (strictly positive normal `f64`) using unsigned IEEE-754 bit ordering.
+#[inline(always)]
+#[must_use]
+pub const fn is_positive_normal(value: f64) -> bool {
+    value.to_bits().wrapping_sub(f64::MIN_POSITIVE.to_bits())
+        < (f64::INFINITY.to_bits() - f64::MIN_POSITIVE.to_bits())
+}
+
 /// `exp(−x)` for finite `x ≥ 0`, computed identically on every IEEE-754 host.
 ///
 /// For `x ≤ 1/16` the series `Σ (−x)^i / i!` is evaluated directly by
@@ -827,19 +867,23 @@ fn exp_neg_small_4(xs: [f64; 4]) -> [f64; 4] {
 #[inline]
 #[must_use]
 pub fn tanh_4(xs: [f64; 4]) -> Option<[f64; 4]> {
-    if !xs[0].is_finite() || !xs[1].is_finite() || !xs[2].is_finite() || !xs[3].is_finite() {
+    let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
+    if !((mags[0] < f64::INFINITY)
+        & (mags[1] < f64::INFINITY)
+        & (mags[2] < f64::INFINITY)
+        & (mags[3] < f64::INFINITY))
+    {
         return None;
     }
-    let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
     let two_mags = [2.0 * mags[0], 2.0 * mags[1], 2.0 * mags[2], 2.0 * mags[3]];
-    if mags[0] >= 1.0
-        && mags[0] < TANH_SATURATES
-        && mags[1] >= 1.0
-        && mags[1] < TANH_SATURATES
-        && mags[2] >= 1.0
-        && mags[2] < TANH_SATURATES
-        && mags[3] >= 1.0
-        && mags[3] < TANH_SATURATES
+    if (mags[0] >= 1.0)
+        & (mags[0] < TANH_SATURATES)
+        & (mags[1] >= 1.0)
+        & (mags[1] < TANH_SATURATES)
+        & (mags[2] >= 1.0)
+        & (mags[2] < TANH_SATURATES)
+        & (mags[3] >= 1.0)
+        & (mags[3] < TANH_SATURATES)
     {
         let d = exp_neg_small_4(two_mags);
         return Some([
@@ -849,9 +893,10 @@ pub fn tanh_4(xs: [f64; 4]) -> Option<[f64; 4]> {
             (1.0 - 2.0 * d[3] / (1.0 + d[3])).copysign(xs[3]),
         ]);
     }
-    if mags[0] < 1.0 && mags[1] < 1.0 && mags[2] < 1.0 && mags[3] < 1.0 {
+    if (mags[0] < 1.0) & (mags[1] < 1.0) & (mags[2] < 1.0) & (mags[3] < 1.0) {
         let ln2 = core::f64::consts::LN_2;
-        if two_mags[0] >= ln2 && two_mags[1] >= ln2 && two_mags[2] >= ln2 && two_mags[3] >= ln2 {
+        if (two_mags[0] >= ln2) & (two_mags[1] >= ln2) & (two_mags[2] >= ln2) & (two_mags[3] >= ln2)
+        {
             let d = exp_neg_small_4(two_mags);
             let m = [1.0 - d[0], 1.0 - d[1], 1.0 - d[2], 1.0 - d[3]];
             return Some([
@@ -872,11 +917,14 @@ pub fn tanh_4(xs: [f64; 4]) -> Option<[f64; 4]> {
         }
         return Some(out);
     }
-    tanh_4_large(xs, mags, two_mags)
+    Some(tanh_4_large(xs[0], xs[1], xs[2], xs[3]))
 }
 
 #[inline(never)]
-fn tanh_4_large(xs: [f64; 4], mags: [f64; 4], two_mags: [f64; 4]) -> Option<[f64; 4]> {
+fn tanh_4_large(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
+    let xs = [x0, x1, x2, x3];
+    let mags = [x0.abs(), x1.abs(), x2.abs(), x3.abs()];
+    let two_mags = [2.0 * mags[0], 2.0 * mags[1], 2.0 * mags[2], 2.0 * mags[3]];
     let ln2 = core::f64::consts::LN_2;
     // Both `ln(2)/2 ≤ |x| < 1` (`m = 1 - exp_neg(2|x|); m/(2 - m)`) and
     // `1 ≤ |x| < 20` (`d = exp_neg(2|x|); 1 - 2d/(1 + d)`) evaluate the exact
@@ -894,7 +942,7 @@ fn tanh_4_large(xs: [f64; 4], mags: [f64; 4], two_mags: [f64; 4]) -> Option<[f64
             mags[3] > 0.0 && mags[3] < TANH_SATURATES,
         ];
         if !(active[0] | active[1] | active[2] | active[3]) {
-            return Some([
+            return [
                 if mags[0] == 0.0 {
                     xs[0]
                 } else {
@@ -915,7 +963,7 @@ fn tanh_4_large(xs: [f64; 4], mags: [f64; 4], two_mags: [f64; 4]) -> Option<[f64
                 } else {
                     1.0_f64.copysign(xs[3])
                 },
-            ]);
+            ];
         }
         let d = exp_neg_small_4([
             if active[0] { two_mags[0] } else { 1.0 },
@@ -939,7 +987,7 @@ fn tanh_4_large(xs: [f64; 4], mags: [f64; 4], two_mags: [f64; 4]) -> Option<[f64
                 v.copysign(x)
             };
         }
-        return Some(out);
+        return out;
     }
     // Mixed `< ln(2)/2` and `>= ln(2)/2` (including `>= 1.0` and `>= 20.0`)
     // lanes: compute `expm1_neg(2|x|)` for small lanes and `exp_neg(2|x|)` for
@@ -967,7 +1015,7 @@ fn tanh_4_large(xs: [f64; 4], mags: [f64; 4], two_mags: [f64; 4]) -> Option<[f64
             v.copysign(x)
         };
     }
-    Some(out)
+    out
 }
 
 /// [`tanh`] of an F32 argument, rounded once to F32: for every `f32` `z`,
@@ -2424,6 +2472,61 @@ mod batch_tests {
             assert_eq!(exp_neg_4([1.0, bad, 2.0, 3.0]), None);
             assert_eq!(exp_neg_4([1.0, 2.0, bad, 3.0]), None);
             assert_eq!(exp_neg_4([1.0, 2.0, 3.0, bad]), None);
+        }
+    }
+
+    #[test]
+    fn bit_order_f64_guards_match_std_across_special_bit_patterns() {
+        let cases: [f64; 18] = [
+            0.0,
+            -0.0,
+            f64::from_bits(1),
+            f64::from_bits(0x8000_0000_0000_0001),
+            f64::MIN_POSITIVE.next_down(),
+            -f64::MIN_POSITIVE.next_down(),
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            1.0,
+            -1.0,
+            f64::MAX,
+            -f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            -f64::NAN,
+            f64::from_bits(0x7ff0_0000_0000_0001),
+            f64::from_bits(0xfff0_0000_0000_0001),
+        ];
+        for v in cases {
+            let exp_nonneg = v.is_finite() && v >= 0.0;
+            let exp_pos = v.is_finite() && v > 0.0;
+            let exp_norm = v.is_finite() && v >= f64::MIN_POSITIVE;
+            assert_eq!(
+                is_finite_nonneg(v),
+                exp_nonneg,
+                "is_finite_nonneg bits=0x{:016x}",
+                v.to_bits()
+            );
+            assert_eq!(
+                is_finite_positive(v),
+                exp_pos,
+                "is_finite_positive bits=0x{:016x}",
+                v.to_bits()
+            );
+            assert_eq!(
+                is_positive_normal(v),
+                exp_norm,
+                "is_positive_normal bits=0x{:016x}",
+                v.to_bits()
+            );
+            match fold_nonneg_finite(v) {
+                Some(folded) => {
+                    assert!(exp_nonneg);
+                    assert_eq!(folded.to_bits(), (v + 0.0).to_bits());
+                    assert_ne!(folded.to_bits(), (-0.0_f64).to_bits());
+                }
+                None => assert!(!exp_nonneg),
+            }
         }
     }
 }

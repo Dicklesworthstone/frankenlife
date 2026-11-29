@@ -3294,6 +3294,7 @@ impl RequestRule {
     ///
     /// # Errors
     /// As [`saturating_request`].
+    #[inline]
     pub fn request(&self, density: f64) -> Result<f64, CoreError> {
         saturating_request(
             self.step,
@@ -3381,6 +3382,7 @@ pub fn demand_with(
 ///
 /// # Errors
 /// As [`demand`].
+#[inline]
 pub fn demand_with_scratch(
     field: &FieldState,
     rule: &RequestRule,

@@ -23,6 +23,7 @@
 //! kernel.
 
 use flife_core::memory::{bytes_for, capacity_bytes, total};
+use flife_core::numerics::{is_finite_nonneg, is_finite_positive};
 use flife_core::{CoreError, TimeStep, ValidatedConfig};
 
 use crate::grid::{FieldGrid, minimum_image};
@@ -424,6 +425,7 @@ impl ExchangeKernel {
     ///
     /// # Errors
     /// As [`ExchangeKernel::footprint_into`] and [`ExchangeStencil::density`].
+    #[inline]
     pub fn density_with_scratch(
         self,
         field: &FieldState,
@@ -431,25 +433,31 @@ impl ExchangeKernel {
         scratch: &mut ExchangeScratch,
     ) -> Result<f64, CoreError> {
         match self {
-            Self::GridCicV1 => ExchangeStencil::at(field.grid(), position)?.density(field),
+            Self::GridCicV1 => density_cic(field, position),
             Self::FixedWorldGaussianV1 { .. } => {
-                self.footprint_into(field.grid(), position, scratch)?;
-                let energy = field.energy();
-                let mut amount = 0.0;
-                for &(cell, weight) in scratch.cells() {
-                    let value =
-                        energy
-                            .get(cell)
-                            .copied()
-                            .ok_or_else(|| CoreError::LayoutMismatch {
-                                buffer: "field",
-                                detail: format!("exchange cell {cell} is not in this field"),
-                            })?;
-                    amount += weight * f64::from(value);
-                }
-                Ok(amount / field.grid().cell_area())
+                self.density_gaussian_with_scratch(field, position, scratch)
             }
         }
+    }
+
+    #[inline(never)]
+    fn density_gaussian_with_scratch(
+        self,
+        field: &FieldState,
+        position: [f64; 2],
+        scratch: &mut ExchangeScratch,
+    ) -> Result<f64, CoreError> {
+        self.footprint_into(field.grid(), position, scratch)?;
+        let energy = field.energy();
+        let mut amount = 0.0;
+        for &(cell, weight) in scratch.cells() {
+            let value = energy
+                .get(cell)
+                .copied()
+                .ok_or_else(|| err_exchange_cell_oob(cell))?;
+            amount += weight * f64::from(value);
+        }
+        Ok(amount / field.grid().cell_area())
     }
 
     /// Local energy density `Σ w_c e_c / (h_x h_y)` at `position` on `field`.
@@ -539,6 +547,68 @@ pub struct ExchangeStencil {
     len: usize,
 }
 
+#[cold]
+#[inline(never)]
+fn err_exchange_cell_oob(cell: usize) -> CoreError {
+    CoreError::LayoutMismatch {
+        buffer: "field",
+        detail: format!("exchange cell {cell} is not in this field"),
+    }
+}
+
+/// Direct 4-corner interior `grid-cic-v1` energy density, bit-identical to
+/// `ExchangeStencil::at(field.grid(), position)?.density(field)` without
+/// materializing an 80-byte [`ExchangeStencil`] on the ~99.8% interior path.
+#[inline]
+fn density_cic(field: &FieldState, position: [f64; 2]) -> Result<f64, CoreError> {
+    let grid = field.grid();
+    let [x, y] = grid.wrap_position(position)?;
+    let (column, fx) = split(x / grid.cell_width() - 0.5);
+    let (row, fy) = split(y / grid.cell_height() - 0.5);
+    let cx_u32 = grid.cells_x();
+    let cy_u32 = grid.cells_y();
+    if cx_u32 >= 2 && cy_u32 >= 2 && usize::try_from(grid.cell_count()).is_ok() {
+        let cx_i = i64::from(cx_u32);
+        let cy_i = i64::from(cy_u32);
+        if column >= 0 && column + 1 < cx_i && row >= 0 && row + 1 < cy_i {
+            let one_minus_fx = 1.0 - fx;
+            let one_minus_fy = 1.0 - fy;
+            let w00 = one_minus_fx * one_minus_fy;
+            let w10 = fx * one_minus_fy;
+            let w01 = one_minus_fx * fy;
+            let w11 = fx * fy;
+            if w00 > 0.0 && w10 > 0.0 && w01 > 0.0 && w11 > 0.0 {
+                #[expect(
+                    clippy::cast_sign_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "column in 0..cx_i-1 and row in 0..cy_i-1 fit in usize"
+                )]
+                let (x0, y0) = (column as usize, row as usize);
+                let cx = cx_u32 as usize;
+                let row0 = y0 * cx;
+                let row1 = (y0 + 1) * cx;
+                let energy = field.energy();
+                if row1 + x0 + 1 < energy.len() {
+                    let r0 = &energy[row0 + x0..row0 + x0 + 2];
+                    let r1 = &energy[row1 + x0..row1 + x0 + 2];
+                    let mut amount = 0.0_f64;
+                    amount += w00 * f64::from(r0[0]);
+                    amount += w10 * f64::from(r0[1]);
+                    amount += w01 * f64::from(r1[0]);
+                    amount += w11 * f64::from(r1[1]);
+                    return Ok(amount / grid.cell_area());
+                }
+            }
+        }
+    }
+    density_cic_fallback(field, position)
+}
+
+#[inline(never)]
+fn density_cic_fallback(field: &FieldState, position: [f64; 2]) -> Result<f64, CoreError> {
+    ExchangeStencil::at(field.grid(), position)?.density(field)
+}
+
 impl ExchangeStencil {
     /// The `grid-cic-v1` footprint at `position`, which is wrapped onto the
     /// torus first.
@@ -553,91 +623,120 @@ impl ExchangeStencil {
         let cx_u32 = grid.cells_x();
         let cy_u32 = grid.cells_y();
         // Fast path for non-degenerate grids (`cells_x >= 2`, `cells_y >= 2`):
-        // all four corners are guaranteed distinct and interior positions
-        // (`x0 < x1`, `y0 < y1`, `fx > 0`, `fy > 0`, ~99%+ of calls) are
-        // already in strictly ascending cell-index order with zero `rem_euclid`
-        // divisions, dedup scans, or insertion sort.
+        // interior positions (`0 <= column < cx - 1`, `0 <= row < cy - 1`, all
+        // 4 weights > 0, ~99%+ of calls) are already in strictly ascending
+        // cell-index order with zero `rem_euclid` divisions, dedup scans, or
+        // sorting, and outline edge/small-grid fallbacks to keep this frame tiny.
         if cx_u32 >= 2 && cy_u32 >= 2 && usize::try_from(grid.cell_count()).is_ok() {
             let cx_i = i64::from(cx_u32);
             let cy_i = i64::from(cy_u32);
-            if (-1..=cx_i).contains(&column) && (-1..=cy_i).contains(&row) {
-                let cx = cx_u32 as usize;
-                let cy = cy_u32 as usize;
-                #[expect(
-                    clippy::cast_sign_loss,
-                    clippy::cast_possible_truncation,
-                    reason = "column is checked in 0..cx_i <= u32::MAX"
-                )]
-                let x0 = if column < 0 {
-                    cx - 1
-                } else if column >= cx_i {
-                    0
-                } else {
-                    column as usize
-                };
-                let x1 = if x0 + 1 < cx { x0 + 1 } else { 0 };
-                #[expect(
-                    clippy::cast_sign_loss,
-                    clippy::cast_possible_truncation,
-                    reason = "row is checked in 0..cy_i <= u32::MAX"
-                )]
-                let y0 = if row < 0 {
-                    cy - 1
-                } else if row >= cy_i {
-                    0
-                } else {
-                    row as usize
-                };
-                let y1 = if y0 + 1 < cy { y0 + 1 } else { 0 };
+            if column >= 0 && column + 1 < cx_i && row >= 0 && row + 1 < cy_i {
                 let one_minus_fx = 1.0 - fx;
                 let one_minus_fy = 1.0 - fy;
                 let w00 = one_minus_fx * one_minus_fy;
                 let w10 = fx * one_minus_fy;
                 let w01 = one_minus_fx * fy;
                 let w11 = fx * fy;
-                let row0 = y0 * cx;
-                let row1 = y1 * cx;
-                if x0 < x1 && y0 < y1 && w00 > 0.0 && w10 > 0.0 && w01 > 0.0 && w11 > 0.0 {
+                if w00 > 0.0 && w10 > 0.0 && w01 > 0.0 && w11 > 0.0 {
+                    #[expect(
+                        clippy::cast_sign_loss,
+                        clippy::cast_possible_truncation,
+                        reason = "column in 0..cx_i-1 and row in 0..cy_i-1 fit in usize"
+                    )]
+                    let (x0, y0) = (column as usize, row as usize);
+                    let cx = cx_u32 as usize;
+                    let row0 = y0 * cx;
+                    let row1 = (y0 + 1) * cx;
                     return Ok(Self {
-                        cells: [row0 + x0, row0 + x1, row1 + x0, row1 + x1],
+                        cells: [row0 + x0, row0 + x0 + 1, row1 + x0, row1 + x0 + 1],
                         weights: [w00, w10, w01, w11],
                         len: 4,
                     });
                 }
-                // Edge-wrapped or zero-weight corner on a `>= 2x2` grid: all
-                // corners remain distinct; arrange rows then columns in
-                // ascending cell order without `rem_euclid` or dedup.
-                let (xa, xb, wx_a, wx_b) = if x0 < x1 {
-                    (x0, x1, one_minus_fx, fx)
-                } else {
-                    (x1, x0, fx, one_minus_fx)
-                };
-                let (ra, rb, wy_a, wy_b) = if y0 < y1 {
-                    (row0, row1, one_minus_fy, fy)
-                } else {
-                    (row1, row0, fy, one_minus_fy)
-                };
-                let ordered = [
-                    (ra + xa, wx_a * wy_a),
-                    (ra + xb, wx_b * wy_a),
-                    (rb + xa, wx_a * wy_b),
-                    (rb + xb, wx_b * wy_b),
-                ];
-                let mut stencil = Self {
-                    cells: [0; 4],
-                    weights: [0.0; 4],
-                    len: 0,
-                };
-                for (cell, weight) in ordered {
-                    if weight != 0.0 {
-                        stencil.cells[stencil.len] = cell;
-                        stencil.weights[stencil.len] = weight;
-                        stencil.len += 1;
-                    }
-                }
-                return Ok(stencil);
+            }
+            if (-1..=cx_i).contains(&column) && (-1..=cy_i).contains(&row) {
+                return Ok(Self::at_edge(cx_u32, cy_u32, column, row, fx, fy));
             }
         }
+        Self::at_slow(grid, column, row, fx, fy)
+    }
+
+    #[inline(never)]
+    fn at_edge(cx_u32: u32, cy_u32: u32, column: i64, row: i64, fx: f64, fy: f64) -> Self {
+        let cx_i = i64::from(cx_u32);
+        let cy_i = i64::from(cy_u32);
+        let cx = cx_u32 as usize;
+        let cy = cy_u32 as usize;
+        #[expect(
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation,
+            reason = "column is checked in -1..=cx_i"
+        )]
+        let x0 = if column < 0 {
+            cx - 1
+        } else if column >= cx_i {
+            0
+        } else {
+            column as usize
+        };
+        let x1 = if x0 + 1 < cx { x0 + 1 } else { 0 };
+        #[expect(
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation,
+            reason = "row is checked in -1..=cy_i"
+        )]
+        let y0 = if row < 0 {
+            cy - 1
+        } else if row >= cy_i {
+            0
+        } else {
+            row as usize
+        };
+        let y1 = if y0 + 1 < cy { y0 + 1 } else { 0 };
+        let one_minus_fx = 1.0 - fx;
+        let one_minus_fy = 1.0 - fy;
+        let row0 = y0 * cx;
+        let row1 = y1 * cx;
+        let (xa, xb, wx_a, wx_b) = if x0 < x1 {
+            (x0, x1, one_minus_fx, fx)
+        } else {
+            (x1, x0, fx, one_minus_fx)
+        };
+        let (ra, rb, wy_a, wy_b) = if y0 < y1 {
+            (row0, row1, one_minus_fy, fy)
+        } else {
+            (row1, row0, fy, one_minus_fy)
+        };
+        let ordered = [
+            (ra + xa, wx_a * wy_a),
+            (ra + xb, wx_b * wy_a),
+            (rb + xa, wx_a * wy_b),
+            (rb + xb, wx_b * wy_b),
+        ];
+        let mut stencil = Self {
+            cells: [0; 4],
+            weights: [0.0; 4],
+            len: 0,
+        };
+        for (cell, weight) in ordered {
+            if weight != 0.0 {
+                stencil.cells[stencil.len] = cell;
+                stencil.weights[stencil.len] = weight;
+                stencil.len += 1;
+            }
+        }
+        stencil
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn at_slow(
+        grid: &FieldGrid,
+        column: i64,
+        row: i64,
+        fx: f64,
+        fy: f64,
+    ) -> Result<Self, CoreError> {
         let corners = [
             (0, 0, (1.0 - fx) * (1.0 - fy)),
             (1, 0, fx * (1.0 - fy)),
@@ -699,6 +798,7 @@ impl ExchangeStencil {
     /// # Errors
     /// [`CoreError::LayoutMismatch`] when a footprint cell is not in
     /// `field`, which means the stencil was made for another grid.
+    #[inline]
     pub fn density(&self, field: &FieldState) -> Result<f64, CoreError> {
         let energy = field.energy();
         let mut amount = 0.0;
@@ -706,10 +806,7 @@ impl ExchangeStencil {
             let value = energy
                 .get(cell)
                 .copied()
-                .ok_or_else(|| CoreError::LayoutMismatch {
-                    buffer: "field",
-                    detail: format!("exchange cell {cell} is not in this field"),
-                })?;
+                .ok_or_else(|| err_exchange_cell_oob(cell))?;
             amount += weight * f64::from(value);
         }
         Ok(amount / field.grid().cell_area())
@@ -725,6 +822,7 @@ impl ExchangeStencil {
 /// # Errors
 /// [`CoreError::NumericalInvalid`] unless `U_max` and `r` are finite and
 /// nonnegative and `K` is finite and positive.
+#[inline]
 pub fn saturating_request(
     step: TimeStep,
     capacity_per_second: f64,
@@ -736,16 +834,13 @@ pub fn saturating_request(
         / (half_saturation_density + density))
 }
 
-/// [`saturating_request`]'s checks alone, which a device computing the
-/// request applies to its own density (FL-031).
-///
-/// # Errors
-/// As [`saturating_request`].
-pub fn check_request(
+#[cold]
+#[inline(never)]
+fn err_request_out_of_range(
     capacity_per_second: f64,
     half_saturation_density: f64,
     density: f64,
-) -> Result<(), CoreError> {
+) -> CoreError {
     for (quantity, value, positive) in [
         (
             "chemistry.uptake_capacity_per_second",
@@ -761,19 +856,92 @@ pub fn check_request(
     ] {
         let admissible = value.is_finite() && if positive { value > 0.0 } else { value >= 0.0 };
         if !admissible {
-            return Err(CoreError::NumericalInvalid {
+            return CoreError::NumericalInvalid {
                 quantity,
                 detail: format!("{value} is out of range"),
-            });
+            };
         }
+    }
+    CoreError::NumericalInvalid {
+        quantity: "local energy density",
+        detail: format!("{density} is out of range"),
+    }
+}
+
+/// [`saturating_request`]'s checks alone, which a device computing the
+/// request applies to its own density (FL-031).
+///
+/// # Errors
+/// As [`saturating_request`].
+#[inline]
+pub fn check_request(
+    capacity_per_second: f64,
+    half_saturation_density: f64,
+    density: f64,
+) -> Result<(), CoreError> {
+    if !(is_finite_nonneg(capacity_per_second)
+        & is_finite_positive(half_saturation_density)
+        & is_finite_nonneg(density))
+    {
+        return Err(err_request_out_of_range(
+            capacity_per_second,
+            half_saturation_density,
+            density,
+        ));
     }
     Ok(())
 }
 
 /// The floor of a continuous index and its fractional part.
+#[inline]
 pub(crate) fn split(continuous: f64) -> (i64, f64) {
     let floor = continuous.floor();
     // `continuous` lies in `[−½, G − ½]` with `G < 2^32`, so the floor is
     // an exact small integer.
     (floor as i64, continuous - floor)
+}
+
+#[cfg(test)]
+mod density_cic_tests {
+    use super::*;
+
+    #[test]
+    fn density_cic_matches_stencil_density_bit_for_bit_across_grid_regions() {
+        let grid = FieldGrid::new(8, 8, 8.0, 8.0).expect("grid");
+        let mut field = FieldState::zeroed(grid);
+        for (i, slot) in field.energy_mut().iter_mut().enumerate() {
+            *slot = ((i * 37 + 11) % 251) as f32 * 0.125;
+        }
+        let mut scratch = ExchangeScratch::new();
+        let positions = [
+            [0.0, 0.0],
+            [0.25, 0.25],
+            [0.5, 0.5],
+            [3.73, 5.19],
+            [7.99, 7.99],
+            [7.5, 0.0],
+            [0.0, 7.5],
+            [-0.1, 8.2],
+            [4.0, 4.0],
+        ];
+        for pos in positions {
+            let fast = ExchangeKernel::GridCicV1
+                .density_with_scratch(&field, pos, &mut scratch)
+                .expect("fast cic");
+            let reference = ExchangeStencil::at(&grid, pos)
+                .expect("stencil")
+                .density(&field)
+                .expect("ref density");
+            assert_eq!(
+                fast.to_bits(),
+                reference.to_bits(),
+                "density_cic mismatch at {pos:?}: fast={fast:e} vs ref={reference:e}"
+            );
+        }
+        assert!(
+            ExchangeKernel::GridCicV1
+                .density_with_scratch(&field, [f64::NAN, 1.0], &mut scratch)
+                .is_err()
+        );
+    }
 }

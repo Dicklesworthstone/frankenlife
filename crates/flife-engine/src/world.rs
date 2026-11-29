@@ -698,6 +698,7 @@ impl Rules {
     /// §5.4's response gain `g_u` for a tick whose uptake absorbed
     /// `absorbed`: the uptake ratio `U / (Δt U_max)`, or exactly 1 under
     /// `field-ecology-v1-ungated-motion`.
+    #[inline]
     fn response_gain(&self, absorbed: f64) -> Result<f64, CoreError> {
         let ratio = uptake_ratio(absorbed, self.step, self.uptake_capacity)?;
         Ok(if self.variant == ModelVariant::UngatedMotion {
@@ -3735,6 +3736,10 @@ impl World {
                 }
             }
         }
+        // Row `idx` of `working` is the population's `idx`-th slot in
+        // identity order unless phase 1 removed organisms from `rows`
+        // (`Intervention::RemoveOrganisms`); then the genome is looked up by
+        // identity.
         let ordered_slots = population.ordered_slots();
         let mut requests = Vec::new();
         reserve_for(&mut requests, intent_indices.len(), "birth requests")?;
@@ -3749,6 +3754,7 @@ impl World {
                             .then(|| population.genome_and_arena_at_slot(s).0)
                             .flatten()
                     })
+                    .or_else(|| population.genome(intent.parent))
                     .ok_or_else(|| CoreError::StateConflict {
                         operation: "read genome",
                         detail: format!("{} has no genome", intent.parent),
@@ -4145,6 +4151,7 @@ impl World {
             }
             for (index, stage) in die_list {
                 let organism = &working[index];
+                // By identity after a removal, as for the births above.
                 let genome = ordered_slots
                     .get(index)
                     .copied()
@@ -4154,6 +4161,7 @@ impl World {
                             .then(|| population.genome_and_arena_at_slot(s).0)
                             .flatten()
                     })
+                    .or_else(|| population.genome(organism.committed.id))
                     .ok_or_else(|| CoreError::StateConflict {
                         operation: "read genome",
                         detail: format!("{} has no genome", organism.committed.id),

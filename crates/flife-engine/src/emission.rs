@@ -844,7 +844,7 @@ impl EmissionPolicy {
             }
         }
 
-        if !energy_floor.is_finite() || energy_floor < 0.0 {
+        if !flife_core::numerics::is_finite_nonneg(energy_floor) {
             return Err(err_invalid_floor(energy_floor));
         }
         let available = budget.remaining();

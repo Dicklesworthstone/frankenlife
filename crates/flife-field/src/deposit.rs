@@ -733,10 +733,10 @@ impl Deposits {
         if self.entries.len() >= self.organisms {
             return Err(err_budget_exhausted(self.entries.len(), self.organisms));
         }
-        if !(0.0..f64::INFINITY).contains(&paid) {
+        if !flife_core::numerics::is_finite_nonneg(paid) {
             return Err(err_invalid_amount("deposit payment", paid));
         }
-        if !(0.0..f64::INFINITY).contains(&offered) {
+        if !flife_core::numerics::is_finite_nonneg(offered) {
             return Err(err_invalid_amount("deposit offer", offered));
         }
         if offered > paid {
@@ -797,7 +797,13 @@ impl Deposits {
                 count += 1;
             }
         }
-        self.packets.extend_from_slice(&batch[..count]);
+        match count {
+            0 => {}
+            1 => self.packets.extend_from_slice(&batch[..1]),
+            2 => self.packets.extend_from_slice(&batch[..2]),
+            3 => self.packets.extend_from_slice(&batch[..3]),
+            _ => self.packets.extend_from_slice(&batch),
+        }
         self.entries.push(Entry {
             organism,
             paid: paid + 0.0,

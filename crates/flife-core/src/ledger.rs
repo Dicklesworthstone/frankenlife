@@ -33,6 +33,7 @@
 
 use crate::clock::Tick;
 use crate::error::CoreError;
+use crate::numerics::{fold_nonneg_finite, is_finite_nonneg};
 
 /// The class of a [`Flow`] (§4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1035,14 +1036,14 @@ impl LedgerLog {
         let has_motion = motion_paid != 0.0;
 
         let uptake_ok = !has_uptake
-            || ((0.0..f64::INFINITY).contains(&uptake_absorbed)
-                & (0.0..f64::INFINITY).contains(&uptake_gain)
+            || (is_finite_nonneg(uptake_absorbed)
+                & is_finite_nonneg(uptake_gain)
                 & (uptake_gain <= uptake_absorbed));
-        let flows_ok = (!has_toxicity || (0.0..f64::INFINITY).contains(&toxicity_paid))
-            & (!has_basal || maintenance_basal < f64::INFINITY)
-            & (!has_sensor || maintenance_sensor < f64::INFINITY)
-            & (!has_controller || maintenance_controller < f64::INFINITY)
-            & (!has_motion || (0.0..f64::INFINITY).contains(&motion_paid));
+        let flows_ok = (!has_toxicity || is_finite_nonneg(toxicity_paid))
+            & (!has_basal || maintenance_basal.to_bits() < f64::INFINITY.to_bits())
+            & (!has_sensor || maintenance_sensor.to_bits() < f64::INFINITY.to_bits())
+            & (!has_controller || maintenance_controller.to_bits() < f64::INFINITY.to_bits())
+            & (!has_motion || is_finite_nonneg(motion_paid));
 
         if !(uptake_ok & flows_ok) {
             return self.record_stage123_flows_slow(
@@ -1082,7 +1083,18 @@ impl LedgerLog {
             batch[n] = Logged::Flow(Flow::MotionCost, motion_paid + 0.0);
             n += 1;
         }
-        self.entries.extend_from_slice(&batch[..n]);
+        // Dispatch on constant slice lengths (`1..=6`) so LLVM lowers each
+        // copy to inline NEON `stp q` stores instead of calling external
+        // `_platform_memmove` on every organism.
+        match n {
+            0 => {}
+            1 => self.entries.extend_from_slice(&batch[..1]),
+            2 => self.entries.extend_from_slice(&batch[..2]),
+            3 => self.entries.extend_from_slice(&batch[..3]),
+            4 => self.entries.extend_from_slice(&batch[..4]),
+            5 => self.entries.extend_from_slice(&batch[..5]),
+            _ => self.entries.extend_from_slice(&batch),
+        }
         Ok(())
     }
 
@@ -1855,15 +1867,7 @@ fn transfer_creates_energy_error(quantity: &'static str, credited: f64, debited:
 /// `value` as a finite nonnegative energy, with `-0.0` folded to `0.0`.
 #[inline]
 fn energy(quantity: &'static str, value: f64) -> Result<f64, CoreError> {
-    // `value >= 0.0 && value < f64::INFINITY` is bit-identical to
-    // `value.is_finite() && value >= 0.0` across all IEEE-754 `f64` patterns
-    // (including `NaN`, `±Inf`, `±0.0`, and subnormals) while compiling to two
-    // `fcmp`s instead of an `llvm.is.fpclass` bit-twiddling sequence.
-    if (0.0..f64::INFINITY).contains(&value) {
-        Ok(value + 0.0)
-    } else {
-        Err(invalid_energy_error(quantity, value))
-    }
+    fold_nonneg_finite(value).ok_or_else(|| invalid_energy_error(quantity, value))
 }
 
 /// A transfer's `debited` and `credited` amounts, if both are finite and

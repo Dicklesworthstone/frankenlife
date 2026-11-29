@@ -21,7 +21,7 @@
 //! recorded as dissipation.
 
 use flife_core::ledger::{EnergyBudget, Ledger, Payment, sub_down};
-use flife_core::numerics::pow_positive;
+use flife_core::numerics::{is_finite_nonneg, is_finite_positive, pow_positive};
 use flife_core::{CoreError, Flow, TimeStep, ValidatedConfig};
 
 /// The cost coefficients of `[costs]` that maintenance uses.
@@ -199,10 +199,10 @@ impl MaintenanceCosts {
         evaluated: bool,
         basal_multiplier: f64,
     ) -> Result<MaintenanceBill, CoreError> {
-        if !sensing_scale.is_finite() || sensing_scale <= 0.0 {
+        if !is_finite_positive(sensing_scale) {
             return Err(err_sensing_scale(sensing_scale));
         }
-        if !basal_multiplier.is_finite() || basal_multiplier < 0.0 {
+        if !is_finite_nonneg(basal_multiplier) {
             return Err(err_basal_multiplier(basal_multiplier));
         }
         let factor = if self.sensor_scale_exponent.to_bits() == 1.0_f64.to_bits() {
@@ -225,11 +225,11 @@ impl MaintenanceCosts {
         } else {
             base_basal * basal_multiplier
         };
-        if !basal.is_finite() || basal < 0.0 {
+        if !is_finite_nonneg(basal) {
             return Err(err_nonfinite_nonneg("basal maintenance", basal));
         }
         let sensor = seconds * (self.sensor * factor);
-        if !sensor.is_finite() || sensor < 0.0 {
+        if !is_finite_nonneg(sensor) {
             return Err(err_nonfinite_nonneg("sensor cost", sensor));
         }
         let controller = if evaluated {
@@ -237,7 +237,7 @@ impl MaintenanceCosts {
         } else {
             0.0
         };
-        if !controller.is_finite() || controller < 0.0 {
+        if !is_finite_nonneg(controller) {
             return Err(err_nonfinite_nonneg("controller maintenance", controller));
         }
         let bill = MaintenanceBill {
@@ -401,13 +401,13 @@ impl MaintenanceBill {
     /// [`CoreError::NumericalInvalid`] for a negative or nonfinite term.
     #[inline]
     pub fn settle(&self, budget: &mut EnergyBudget) -> Result<MaintenanceSettlement, CoreError> {
-        if !(self.basal.is_finite() && self.basal >= 0.0) {
+        if !is_finite_nonneg(self.basal) {
             return Err(err_bill_term("basal maintenance", self.basal));
         }
-        if !(self.sensor.is_finite() && self.sensor >= 0.0) {
+        if !is_finite_nonneg(self.sensor) {
             return Err(err_bill_term("sensor cost", self.sensor));
         }
-        if !(self.controller.is_finite() && self.controller >= 0.0) {
+        if !is_finite_nonneg(self.controller) {
             return Err(err_bill_term("controller cost", self.controller));
         }
         let cost = budget.pay(self.total())?;

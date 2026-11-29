@@ -923,14 +923,13 @@ fn settle_4_efficiencies_trusted(
     efficiencies: [f64; 4],
     budget: &mut EnergyBudget,
 ) -> Result<UptakeSettlement, CoreError> {
-    let valid = (grants[0] >= 0.0)
-        & (grants[0] < f64::INFINITY)
-        & (grants[1] >= 0.0)
-        & (grants[1] < f64::INFINITY)
-        & (grants[2] >= 0.0)
-        & (grants[2] < f64::INFINITY)
-        & (grants[3] >= 0.0)
-        & (grants[3] < f64::INFINITY)
+    const INF_BITS: u64 = f64::INFINITY.to_bits();
+    let max_grant_bits = (grants[0] + 0.0)
+        .to_bits()
+        .max((grants[1] + 0.0).to_bits())
+        .max((grants[2] + 0.0).to_bits())
+        .max((grants[3] + 0.0).to_bits());
+    let valid = (max_grant_bits < INF_BITS)
         & (efficiencies[0].abs() <= 1.0)
         & (efficiencies[1].abs() <= 1.0)
         & (efficiencies[2].abs() <= 1.0)

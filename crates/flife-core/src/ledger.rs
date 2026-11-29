@@ -1180,7 +1180,7 @@ impl LedgerLog {
         clippy::too_many_arguments,
         reason = "batched per-organism Stages 1-3 settlement terms in exact stage order"
     )]
-    #[inline]
+    #[inline(always)]
     pub fn record_stage123_flows(
         &mut self,
         uptake_absorbed: f64,

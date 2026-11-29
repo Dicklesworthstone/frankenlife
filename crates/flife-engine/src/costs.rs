@@ -189,7 +189,7 @@ impl MaintenanceCosts {
     ///
     /// # Errors
     /// As [`Self::bill_with_basal_multiplier`].
-    #[inline]
+    #[inline(always)]
     pub(crate) fn bill_with_seconds_and_basal_multiplier(
         &self,
         seconds: f64,
@@ -399,7 +399,7 @@ impl MaintenanceBill {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a negative or nonfinite term.
-    #[inline]
+    #[inline(always)]
     pub fn settle(&self, budget: &mut EnergyBudget) -> Result<MaintenanceSettlement, CoreError> {
         if !is_finite_nonneg(self.basal) {
             return Err(err_bill_term("basal maintenance", self.basal));

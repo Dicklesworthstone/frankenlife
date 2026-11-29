@@ -244,6 +244,40 @@ impl Motion {
         )
     }
 
+    /// Compute chemical acceleration from a pre-accumulated left-to-right
+    /// `motion_response · gradients` sum whose underlying gradients were
+    /// already verified finite during sensor encoding.
+    ///
+    /// Bit-identical (0 ULP) to [`Motion::acceleration_slice`] on finite
+    /// gradients.
+    ///
+    /// # Errors
+    /// [`CoreError::NumericalInvalid`] for an out-of-range uptake ratio or
+    /// nonfinite scaled acceleration.
+    #[inline(always)]
+    pub fn acceleration_from_sum(
+        &self,
+        uptake_ratio: f64,
+        sum: [f64; 2],
+    ) -> Result<[f64; 2], CoreError> {
+        #[cold]
+        #[inline(never)]
+        fn err_uptake_ratio(uptake_ratio: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity: "uptake ratio",
+                detail: format!("{uptake_ratio} is outside [0, 1]"),
+            }
+        }
+        if !(0.0..=1.0).contains(&uptake_ratio) {
+            return Err(err_uptake_ratio(uptake_ratio));
+        }
+        clamp_radius(
+            "chemical acceleration",
+            [uptake_ratio * sum[0], uptake_ratio * sum[1]],
+            self.maximum_acceleration,
+        )
+    }
+
     /// `V2-05` (`so2-motor`) SO(2)-equivariant neural acceleration: splits
     /// `g_E = χ_e ∇q` and `g_C = Σ_{k=1..33} χ_k ∇Z_k`, applies chiral contour
     /// `g_perp = [-g_sum.y, g_sum.x]` and energy-scaled guarded heading
@@ -461,7 +495,7 @@ impl Motion {
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite velocity, acceleration,
     /// or proposed velocity.
-    #[inline]
+    #[inline(always)]
     pub fn propose(
         &self,
         velocity: [f64; 2],
@@ -494,7 +528,7 @@ impl Motion {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite velocity.
-    #[inline]
+    #[inline(always)]
     pub fn settle(
         &self,
         proposed: [f64; 2],

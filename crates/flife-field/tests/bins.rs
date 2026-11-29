@@ -2492,9 +2492,10 @@ fn reset_and_append_all_on_matches_serial_and_reuses_capacity() {
 fn large_grid_vectorized_apply_grants_on_preserves_negative_zero_and_matches_serial() {
     // 128×128 = 16,384 cells with >= 4,096 debits triggers the vectorized
     // `GrantBandTask` fast path in `apply_grants_on` (`GROUP_PLANES=8`,
-    // `MAX_BANDS=32`, 64-debit batching). Seed both positive/negative moments,
-    // explicit `-0.0_f32` moments, drained cells (`energy_after == 0.0`),
-    // contiguous 64-cell runs, and sparse non-contiguous gaps.
+    // `MAX_BANDS=32`, 128-debit batching with disjoint `zero_idxs`). Seed both
+    // positive/negative moments, explicit `-0.0_f32` moments, an all-drained
+    // >128-cell run (`count == 0 && zero_count == 128`), mixed contiguous +
+    // drained runs, and sparse non-contiguous gaps.
     let g = grid(128, 128);
     let mut base = field(g, 41);
     let mut next = lcg(99);
@@ -2512,10 +2513,21 @@ fn large_grid_vectorized_apply_grants_on_preserves_negative_zero_and_matches_ser
         }
     }
 
-    // Dense contiguous region (top half) + sparse region (bottom half) + drained hotspot.
-    let mut demands = Vec::with_capacity(9_000);
+    // All-drained >128-cell contiguous strip (`y = 0..3`), mixed dense
+    // contiguous + drained region (`y = 3..64`), and sparse region (`y = 64..128`).
+    let mut demands = Vec::with_capacity(9_500);
     let mut id = 1_u64;
-    for y in 0_u32..64 {
+    for y in 0_u32..3 {
+        for x in 0_u32..128 {
+            demands.push(Demand {
+                organism: OrganismId::new(id),
+                position: [f64::from(x) + 0.5, f64::from(y) + 0.5],
+                amount: 100.0,
+            });
+            id += 1;
+        }
+    }
+    for y in 3_u32..64 {
         for x in (0_u32..128).step_by(2) {
             demands.push(Demand {
                 organism: OrganismId::new(id),

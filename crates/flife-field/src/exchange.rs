@@ -563,8 +563,12 @@ fn err_exchange_cell_oob(cell: usize) -> CoreError {
 fn density_cic(field: &FieldState, position: [f64; 2]) -> Result<f64, CoreError> {
     let grid = field.grid();
     let [x, y] = grid.wrap_position(position)?;
-    let (column, fx) = split(x / grid.cell_width() - 0.5);
-    let (row, fy) = split(y / grid.cell_height() - 0.5);
+    let cw = grid.cell_width();
+    let ch = grid.cell_height();
+    let sx = if cw == 1.0 { x } else { x / cw };
+    let sy = if ch == 1.0 { y } else { y / ch };
+    let (column, fx) = split(sx - 0.5);
+    let (row, fy) = split(sy - 0.5);
     let cx_u32 = grid.cells_x();
     let cy_u32 = grid.cells_y();
     if cx_u32 >= 2 && cy_u32 >= 2 && usize::try_from(grid.cell_count()).is_ok() {
@@ -596,7 +600,8 @@ fn density_cic(field: &FieldState, position: [f64; 2]) -> Result<f64, CoreError>
                     amount += w10 * f64::from(r0[1]);
                     amount += w01 * f64::from(r1[0]);
                     amount += w11 * f64::from(r1[1]);
-                    return Ok(amount / grid.cell_area());
+                    let area = grid.cell_area();
+                    return Ok(if area == 1.0 { amount } else { amount / area });
                 }
             }
         }
@@ -618,8 +623,12 @@ impl ExchangeStencil {
     #[inline(always)]
     pub fn at(grid: &FieldGrid, position: [f64; 2]) -> Result<Self, CoreError> {
         let [x, y] = grid.wrap_position(position)?;
-        let (column, fx) = split(x / grid.cell_width() - 0.5);
-        let (row, fy) = split(y / grid.cell_height() - 0.5);
+        let cw = grid.cell_width();
+        let ch = grid.cell_height();
+        let sx = if cw == 1.0 { x } else { x / cw };
+        let sy = if ch == 1.0 { y } else { y / ch };
+        let (column, fx) = split(sx - 0.5);
+        let (row, fy) = split(sy - 0.5);
         let cx_u32 = grid.cells_x();
         let cy_u32 = grid.cells_y();
         // Fast path for non-degenerate grids (`cells_x >= 2`, `cells_y >= 2`):

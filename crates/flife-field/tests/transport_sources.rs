@@ -1886,3 +1886,136 @@ fn overlapped_energy_and_moment_deposit_with_zero_power_sources_matches_serial_b
         );
     }
 }
+
+#[test]
+fn sample_batch_each_with_scratch_and_fused_transport_deposit_edge_cases_match_serial() {
+    let limits = BufferLimits::host();
+    // 1. `SampleBatchScratch` reuse across multiple batches (L0, L0/L1, coarse,
+    //    >512 queries) and canonical error-order fallback.
+    let g = FieldGrid::new(64, 64, 64.0, 64.0).expect("64x64 grid");
+    let mut state = FieldState::zeroed(g, &limits).expect("field");
+    let mut seed = 0x51a7_9921_u64;
+    let mut next_f = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 11) as f64) / ((1_u64 << 53) as f64)
+    };
+    for slot in state.as_mut_slice() {
+        *slot = (next_f() * 4.0 - 1.0) as f32;
+    }
+    let mut pyr = flife_field::SensorPyramid::new(g, 3, &limits).expect("pyr");
+    let view = pyr.build_on(&state, 4).expect("build");
+    let mut scratch = flife_field::SampleBatchScratch::new();
+    for batch_len in [17_usize, 512, 600] {
+        let mut queries = Vec::with_capacity(batch_len);
+        for i in 0..batch_len {
+            let scale = match i % 4 {
+                0 | 1 => 1.0,
+                2 => 1.0 + next_f() * 0.99,
+                _ => 2.1 + next_f() * 5.0,
+            };
+            queries.push(flife_field::SensorQuery {
+                position: [next_f() * 64.0, next_f() * 64.0],
+                scale,
+            });
+        }
+        let mut got = vec![None; batch_len];
+        view.sample_batch_each_with_scratch(&queries, &mut scratch, |qi, s| {
+            got[qi] = Some(*s);
+            Ok(())
+        })
+        .expect("reused scratch batch");
+        for (i, q) in queries.iter().enumerate() {
+            let g_s = got[i].expect("written");
+            let w_s = view.sample(q.position, q.scale).expect("scalar");
+            assert_eq!(g_s.values.map(f64::to_bits), w_s.values.map(f64::to_bits));
+            assert_eq!(g_s.dx.map(f64::to_bits), w_s.dx.map(f64::to_bits));
+            assert_eq!(g_s.dy.map(f64::to_bits), w_s.dy.map(f64::to_bits));
+        }
+    }
+    // Canonical error fallback on reused scratch (bad scale at index 7 before index 19).
+    let mut bad_q = vec![
+        flife_field::SensorQuery {
+            position: [12.3, 45.6],
+            scale: 1.0,
+        };
+        24
+    ];
+    bad_q[7].scale = -1.0;
+    bad_q[19].position = [f64::NAN, 1.0];
+    let err = view
+        .sample_batch_each_with_scratch(&bad_q, &mut scratch, |_, _| Ok(()))
+        .expect_err("must report canonical first error");
+    let scalar_err = view
+        .sample(bad_q[7].position, bad_q[7].scale)
+        .expect_err("scalar error");
+    assert_eq!(format!("{err}"), format!("{scalar_err}"));
+
+    // 2. Fused single-substep transport + deposit on non-power-of-two grid
+    //    (150x120 = 18,000 >= 16,384 cells), zero decay and nonzero decay, and
+    //    140 sources (> SRC_BATCH=128) matching serial advance_field_on bit-for-bit.
+    let rect = FieldGrid::new(150, 120, 150.0, 120.0).expect("rect grid");
+    let step = TimeStep::new(1, 128).expect("step");
+    let kernel = SourceKernel::new(2.0, 3.0).expect("kernel");
+    let mut sources = Vec::with_capacity(140);
+    for idx in 0..140_u32 {
+        let mut dir = [0.0_f64; 32];
+        dir[(idx as usize) % 32] = if idx % 2 == 0 { 0.8 } else { -0.8 };
+        dir[((idx as usize) + 7) % 32] = 0.6;
+        let power = if idx % 19 == 0 {
+            0.0
+        } else {
+            0.5 + f64::from(idx % 5) * 0.25
+        };
+        sources.push(
+            Source::new(
+                SourceId::new(idx + 1),
+                [
+                    (f64::from(idx) * 13.7) % 150.0,
+                    (f64::from(idx) * 7.3) % 120.0,
+                ],
+                dir,
+                power,
+            )
+            .expect("source"),
+        );
+    }
+    for decay_rate in [0.0, 0.05] {
+        let plan = TransportPlan::new(&rect, step, 0.15, decay_rate).expect("plan");
+        assert_eq!(plan.substeps(), 1);
+        let mut serial = FieldPair::zeroed(rect, &limits).expect("serial");
+        let mut par = FieldPair::zeroed(rect, &limits).expect("par");
+        for (i, slot) in serial.current_mut().as_mut_slice().iter_mut().enumerate() {
+            *slot = ((i % 29) as f32) * 0.03125;
+        }
+        par.current_mut()
+            .as_mut_slice()
+            .copy_from_slice(serial.current().as_slice());
+
+        let mut w1 =
+            FieldWork::new(&rect, &limits, std::num::NonZeroUsize::new(1).expect("1")).expect("w1");
+        let mut w4 =
+            FieldWork::new(&rect, &limits, std::num::NonZeroUsize::new(4).expect("4")).expect("w4");
+        let rep1 = advance_field_on(&mut serial, &plan, &kernel, &sources, step, &mut w1)
+            .expect("serial step");
+        let rep4 = advance_field_on(&mut par, &plan, &kernel, &sources, step, &mut w4)
+            .expect("parallel fused step");
+        serial.commit();
+        par.commit();
+        assert_eq!(format!("{rep4:?}"), format!("{rep1:?}"));
+        let b1: Vec<u32> = serial
+            .current()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        let b4: Vec<u32> = par
+            .current()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert!(b4 == b1, "decay={decay_rate} field bits differ");
+    }
+}

@@ -2324,7 +2324,17 @@ fn flush_quad_contig(plane: &mut [f32], i0: usize, added: [f64; 4]) {
         chunk[2] = s1[0] as f32;
         chunk[3] = s1[1] as f32;
     } else {
-        flush_quad_scalar(plane, i0, i0 + 1, i0 + 2, i0 + 3, a0, a1, a2, a3);
+        flush_quad_scalar(
+            plane,
+            i0,
+            i0.saturating_add(1),
+            i0.saturating_add(2),
+            i0.saturating_add(3),
+            a0,
+            a1,
+            a2,
+            a3,
+        );
     }
 }
 
@@ -3343,5 +3353,11 @@ mod flush_tests {
         }
         check_flush::<CHANNELS>(CHANNELS, 15, true);
         check_flush::<CHANNELS>(7, 11, true);
+
+        // Defensive overflow guard: `flush_quad_contig` with `i0 >= usize::MAX - 3`
+        // must never wrap around and corrupt low cell indices.
+        let mut guard_plane = [1.5_f32, 2.5, 3.5, 4.5];
+        super::flush_quad_contig(&mut guard_plane, usize::MAX - 2, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(guard_plane, [1.5_f32, 2.5, 3.5, 4.5]);
     }
 }

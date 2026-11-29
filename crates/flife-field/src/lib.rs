@@ -88,8 +88,8 @@ pub use partition::{
     resolve_partitioned_uptake, transport_partitioned,
 };
 pub use pyramid::{
-    Corners, DualRawSample, LevelGrid, MAX_PLANES, PyramidView, RawSample, SensorBackend,
-    SensorPyramid, SensorQuery,
+    Corners, DualRawSample, LevelGrid, MAX_PLANES, PyramidView, RawSample, SampleBatchScratch,
+    SensorBackend, SensorPyramid, SensorQuery,
 };
 pub use seeding::{
     SEEDED_SMOOTH_TORUS_V1, SEEDED_UNIT_VECTORS, SeededPath, chemical_direction, initial_center,

@@ -17,13 +17,14 @@ use crate::layout::overflow;
 use crate::sources::{
     DepositReport, Source, SourceKernel, SourceSupport, component, deposit, deposit_energy,
     deposit_energy_fused, deposit_energy_prepared_slice, deposit_moment, deposit_moment_band_group,
-    deposit_moments_fused,
+    deposit_moments_fused, transport_and_deposit_moment_band_group,
 };
 use crate::state::{FieldPair, FieldState};
 use crate::transport::{
     CarrierTransport, FluxEdges, TightJunctions, TransportPlan, TransportReport, TransportScratch,
-    VascularField, count_cell_occupancy, transport, transport_dual_carrier_on, transport_flux_on,
-    transport_on,
+    VascularField, count_cell_occupancy, sum as transport_sum, transport,
+    transport_dual_carrier_on, transport_energy_single_substep_report, transport_flux_on,
+    transport_on, validate_single_substep_transport,
 };
 use crate::uptake::{Grants, apply_grants_on};
 
@@ -104,12 +105,19 @@ pub fn step_report(
     deposits: Vec<DepositReport>,
     next: &FieldState,
 ) -> FieldStepReport {
+    step_report_with_energy_after(transport, deposits, next.energy_total())
+}
+
+fn step_report_with_energy_after(
+    transport: TransportReport,
+    deposits: Vec<DepositReport>,
+    energy_after: f64,
+) -> FieldStepReport {
     let (mut injected_declared, mut injected_applied) = (0.0, 0.0);
     for report in &deposits {
         injected_declared += report.declared;
         injected_applied += report.applied;
     }
-    let energy_after = next.energy_total();
     let residual =
         (energy_after - transport.energy_before) - (injected_declared - transport.decay_removed);
     FieldStepReport {
@@ -916,6 +924,198 @@ pub fn advance_field_wave2_on(
             "current and candidate field states disagree on carrier layout".into(),
         ));
     }
+
+    // Fused single-substep Phase-2 fast path: when uniform single-substep
+    // transport and non-fused sources run on a multi-worker 33-plane grid,
+    // validate transport first (preserving exact error precedence), prepare
+    // source supports (which depend only on grid/sources), and then execute
+    // transport + decay + source deposition in ONE parallel L1D-resident row
+    // band wave — eliminating 256 MB/tick of moment DRAM re-read/re-write,
+    // a 32-thread barrier, and both serial 4 MiB energy sums.
+    let worker_budget = scratches.len();
+    let fused = kernel.is_fused();
+    let can_try_fused_transport_deposit = !fused
+        && current.carrier1().is_none()
+        && phase2.carrier0_edges.is_none()
+        && phase2.vascular.is_none()
+        && worker_budget > 1
+        && !sources.is_empty();
+    let mut precomputed_supports = false;
+    let mut precomputed_refused: Option<(usize, CoreError)> = None;
+    if can_try_fused_transport_deposit
+        && let Some(spec) = validate_single_substep_transport(plan, current, next, scratches)?
+    {
+        let channels = next.carrier0_moments_count();
+        if spec.cells >= 16_384 && channels >= 4 && spec.planes == 1 + channels {
+            if supports.len() < sources.len() {
+                supports.resize_with(sources.len(), SourceSupport::new);
+            }
+            let sup_slice = &mut supports[..sources.len()];
+            let grid = *next.grid();
+            precomputed_refused = supports_on(
+                kernel,
+                phase2.source_kernels,
+                &grid,
+                sources,
+                sup_slice,
+                Some(step),
+                worker_budget,
+            )?;
+            precomputed_supports = true;
+            if precomputed_refused.is_none()
+                && sources
+                    .iter()
+                    .zip(sup_slice.iter())
+                    .all(|(src, sup)| sup.is_prepared_for_runs(src, step, spec.cells))
+            {
+                let width = spec.coefficients.width;
+                let height = spec.coefficients.height;
+                let cells = spec.cells;
+                let (src_energy, src_moments_all) = current.as_slice().split_at(cells);
+                let (dst_energy, dst_moments_all) = next.as_mut_slice().split_at_mut(cells);
+                let src_moments = &src_moments_all[..channels * cells];
+                let dst_moments = &mut dst_moments_all[..channels * cells];
+                let sup_ref: &[SourceSupport] = sup_slice;
+
+                // Row-aligned L1D bands (~64 KiB = 16,384 cells per plane band).
+                const MAX_GROUP_PLANES: usize = 8;
+                let band_rows = (16_384 / width.max(1)).clamp(1, height.max(1));
+                let bands = height.div_ceil(band_rows);
+                let group_planes = if bands < 32 { 4 } else { MAX_GROUP_PLANES };
+                let band_len = band_rows * width;
+
+                enum FusedStepTask<'a> {
+                    Energy {
+                        src: &'a [f32],
+                        dst: &'a mut [f32],
+                        transport: Option<TransportReport>,
+                        reports: Vec<DepositReport>,
+                        energy_after: f64,
+                    },
+                    MomentBand {
+                        row_start: usize,
+                        band_start: usize,
+                        band_end: usize,
+                        channel_base: usize,
+                        src_planes: [&'a [f32]; MAX_GROUP_PLANES],
+                        dst_planes: [&'a mut [f32]; MAX_GROUP_PLANES],
+                        plane_count: usize,
+                    },
+                }
+
+                let group_count = channels.div_ceil(group_planes);
+                let mut tasks: Vec<FusedStepTask<'_>> = Vec::with_capacity(1 + group_count * bands);
+                tasks.push(FusedStepTask::Energy {
+                    src: src_energy,
+                    dst: dst_energy,
+                    transport: None,
+                    reports: Vec::new(),
+                    energy_after: 0.0,
+                });
+                for (group_idx, (src_group, dst_group)) in src_moments
+                    .chunks(group_planes * cells)
+                    .zip(dst_moments.chunks_mut(group_planes * cells))
+                    .enumerate()
+                {
+                    let channel_base = group_idx * group_planes;
+                    let src_slices: Vec<&[f32]> = src_group.chunks_exact(cells).collect();
+                    let mut dst_iters: Vec<_> = dst_group
+                        .chunks_exact_mut(cells)
+                        .map(|p| p.chunks_mut(band_len))
+                        .collect();
+                    let mut row_start = 0_usize;
+                    while row_start < height {
+                        let cur_rows = (height - row_start).min(band_rows);
+                        let band_start = row_start * width;
+                        let band_end = band_start + cur_rows * width;
+                        let mut band_src: [&[f32]; MAX_GROUP_PLANES] = [&[]; MAX_GROUP_PLANES];
+                        let mut band_dst: [&mut [f32]; MAX_GROUP_PLANES] =
+                            std::array::from_fn(|_| <&mut [f32]>::default());
+                        let mut filled = 0_usize;
+                        for (src_p, dst_iter) in src_slices.iter().zip(&mut dst_iters) {
+                            if let Some(slice) = dst_iter.next() {
+                                band_src[filled] = src_p;
+                                band_dst[filled] = slice;
+                                filled += 1;
+                            }
+                        }
+                        tasks.push(FusedStepTask::MomentBand {
+                            row_start,
+                            band_start,
+                            band_end,
+                            channel_base,
+                            src_planes: band_src,
+                            dst_planes: band_dst,
+                            plane_count: filled,
+                        });
+                        row_start += cur_rows;
+                    }
+                }
+                flife_core::pool::try_parallel_tasks(
+                    worker_budget,
+                    "transport and deposit",
+                    &mut tasks,
+                    |_, task| match task {
+                        FusedStepTask::Energy {
+                            src,
+                            dst,
+                            transport,
+                            reports,
+                            energy_after,
+                        } => {
+                            *transport = Some(transport_energy_single_substep_report(
+                                plan, &spec, src, dst,
+                            ));
+                            reports.reserve(sources.len());
+                            for (source, support) in sources.iter().zip(sup_ref) {
+                                reports.push(deposit_energy_prepared_slice(
+                                    dst, source, step, support,
+                                )?);
+                            }
+                            *energy_after = transport_sum(dst);
+                            Ok(())
+                        }
+                        FusedStepTask::MomentBand {
+                            row_start,
+                            band_start,
+                            band_end,
+                            channel_base,
+                            src_planes,
+                            dst_planes,
+                            plane_count,
+                        } => transport_and_deposit_moment_band_group(
+                            &spec,
+                            *row_start,
+                            *band_start,
+                            *band_end,
+                            *channel_base,
+                            &src_planes[..*plane_count],
+                            &mut dst_planes[..*plane_count],
+                            sources,
+                            sup_ref,
+                        ),
+                    },
+                )?;
+                return match tasks.into_iter().next() {
+                    Some(FusedStepTask::Energy {
+                        transport: Some(transported),
+                        reports,
+                        energy_after,
+                        ..
+                    }) => Ok(step_report_with_energy_after(
+                        transported,
+                        reports,
+                        energy_after,
+                    )),
+                    _ => Err(CoreError::StateConflict {
+                        operation: "transport and deposit",
+                        detail: "missing energy transport/deposit task".to_owned(),
+                    }),
+                };
+            }
+        }
+    }
+
     let transported = if let Some(carrier1) = current.carrier1() {
         let Some(trail_plan) = phase2.trail_plan else {
             return Err(CoreError::LayoutMismatch {
@@ -965,21 +1165,23 @@ pub fn advance_field_wave2_on(
     }
     let supports = &mut supports[..sources.len()];
     let grid = *next.grid();
-    let fused = kernel.is_fused();
-    let refused = supports_on(
-        kernel,
-        phase2.source_kernels,
-        &grid,
-        sources,
-        supports,
-        (!fused).then_some(step),
-        scratches.len(),
-    )?;
+    let refused = if precomputed_supports {
+        precomputed_refused
+    } else {
+        supports_on(
+            kernel,
+            phase2.source_kernels,
+            &grid,
+            sources,
+            supports,
+            (!fused).then_some(step),
+            scratches.len(),
+        )?
+    };
     let supported = refused.as_ref().map_or(sources.len(), |(index, _)| *index);
     let cells = usize::try_from(grid.cell_count()).map_err(|_| overflow())?;
     let channels = next.carrier0_moments_count();
 
-    let worker_budget = scratches.len();
     let can_overlap_energy_and_moments = !fused
         && refused.is_none()
         && !sources.is_empty()

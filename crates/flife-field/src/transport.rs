@@ -337,7 +337,6 @@ pub fn transport_on(
         return Err(missing_plane());
     }
 
-    let energy_before = sum(current.energy());
     let worker_budget = scratches.len();
     let used = worker_budget.min(planes).min(64);
     if used == 0 {
@@ -348,10 +347,10 @@ pub fn transport_on(
     }
     // Single-substep fast path: fuse stencil + decay into one write pass per
     // plane (eliminating a full 264 MB DRAM read/write decay sweep on 1024²)
-    // and split moment planes into row bands so 33 planes never suffer a
-    // `33 mod 32 = 1` / `33 mod 16 = 1` single-plane straggler tail.
+    // and compute `energy_before` inside Task 0 concurrently with moment bands
+    // (eliminating the serial 4 MiB pre-barrier energy scan).
     if plan.substeps <= 1 {
-        let energy = transport_on_single_substep(
+        let (energy_before, energy) = transport_on_single_substep(
             &coefficients,
             plan.decay_factor,
             planes,
@@ -362,6 +361,7 @@ pub fn transport_on(
         )?;
         return Ok(report(plan, energy_before, energy));
     }
+    let energy_before = sum(current.energy());
     struct PlaneTask<'a> {
         plane: usize,
         source: &'a [f32],
@@ -602,6 +602,88 @@ fn transport_plane(
 /// Single-substep parallel transport across all `planes`: runs the full energy
 /// plane first (single-pass fused stencil + exact sequential F64 energy sums)
 /// and splits each moment plane into row bands with fused stencil + decay.
+/// Validated single-substep transport parameters for the fused Phase-2
+/// transport + source-deposition wave in [`crate::step::advance_field_wave2_on`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SingleSubstepSpec {
+    pub(crate) coefficients: Coefficients,
+    pub(crate) decay_factor: f64,
+    pub(crate) cells: usize,
+    pub(crate) planes: usize,
+}
+
+/// Validate [`transport_on`]'s preconditions for a single-substep 33-plane
+/// field. Returns `Ok(Some(spec))` when eligible for single-substep fusion,
+/// `Ok(None)` when `plan.substeps > 1`, or the exact error [`transport_on`]
+/// would return.
+pub(crate) fn validate_single_substep_transport(
+    plan: &TransportPlan,
+    current: &FieldState,
+    next: &FieldState,
+    scratches: &[TransportScratch],
+) -> Result<Option<SingleSubstepSpec>, CoreError> {
+    let expected = crate::layout::FieldLayout::planar(plan.grid)?;
+    expected.ensure_compatible(current.layout())?;
+    expected.ensure_compatible(next.layout())?;
+    let cells = usize::try_from(plan.grid.cell_count()).map_err(|_| overflow())?;
+    for scratch in scratches {
+        if scratch.cells != scratch.first.len()
+            || scratch.cells != scratch.second.len()
+            || scratch.cells != cells
+        {
+            return Err(mismatch(format!(
+                "transport scratch for {} cells on a grid of {}",
+                scratch.cells,
+                plan.grid.cell_count()
+            )));
+        }
+    }
+    let width = usize::try_from(plan.grid.cells_x()).map_err(|_| overflow())?;
+    let height = usize::try_from(plan.grid.cells_y()).map_err(|_| overflow())?;
+    let planes = usize::try_from(FIELD_PLANES).map_err(|_| overflow())?;
+    if cells == 0
+        || current.as_slice().len() != cells * planes
+        || next.as_slice().len() != cells * planes
+    {
+        return Err(missing_plane());
+    }
+    if scratches.is_empty() {
+        return Err(CoreError::StateConflict {
+            operation: "transport",
+            detail: "no transport scratch".to_owned(),
+        });
+    }
+    if plan.substeps > 1 {
+        return Ok(None);
+    }
+    Ok(Some(SingleSubstepSpec {
+        coefficients: Coefficients {
+            center: plan.center,
+            r_x: plan.r_x,
+            r_y: plan.r_y,
+            width,
+            height,
+        },
+        decay_factor: plan.decay_factor,
+        cells,
+        planes,
+    }))
+}
+
+/// Run single-substep energy-plane transport + decay and return the exact
+/// [`TransportReport`] (0-ULP bit-identical to [`transport_on`], folding
+/// `energy_before = sum(source)` into the single row pass over `source`).
+pub(crate) fn transport_energy_single_substep_report(
+    plan: &TransportPlan,
+    spec: &SingleSubstepSpec,
+    source: &[f32],
+    target: &mut [f32],
+) -> TransportReport {
+    let (energy_before, terms) =
+        transport_energy_single_substep(&spec.coefficients, spec.decay_factor, source, target);
+    report(plan, energy_before, terms)
+}
+
 fn transport_on_single_substep(
     coefficients: &Coefficients,
     decay_factor: f64,
@@ -610,7 +692,7 @@ fn transport_on_single_substep(
     source: &[f32],
     target: &mut [f32],
     worker_budget: usize,
-) -> Result<EnergyTerms, CoreError> {
+) -> Result<(f64, EnergyTerms), CoreError> {
     let width = coefficients.width;
     let height = coefficients.height;
     let moment_bands = if worker_budget <= 1 {
@@ -626,7 +708,7 @@ fn transport_on_single_substep(
         Energy {
             source: &'a [f32],
             target: &'a mut [f32],
-            terms: Option<EnergyTerms>,
+            result: Option<(f64, EnergyTerms)>,
         },
         MomentBand {
             source: &'a [f32],
@@ -647,7 +729,7 @@ fn transport_on_single_substep(
             energy_task = Some(SingleSubstepTask::Energy {
                 source: src_plane,
                 target: dst_plane,
-                terms: None,
+                result: None,
             });
         } else if moment_bands == 1 {
             moment_tasks.push(SingleSubstepTask::MomentBand {
@@ -684,9 +766,9 @@ fn transport_on_single_substep(
             SingleSubstepTask::Energy {
                 source,
                 target,
-                terms,
+                result,
             } => {
-                *terms = Some(transport_energy_single_substep(
+                *result = Some(transport_energy_single_substep(
                     coefficients,
                     decay_factor,
                     source,
@@ -711,24 +793,24 @@ fn transport_on_single_substep(
     tasks
         .into_iter()
         .find_map(|task| match task {
-            SingleSubstepTask::Energy { terms, .. } => terms,
+            SingleSubstepTask::Energy { result, .. } => result,
             SingleSubstepTask::MomentBand { .. } => None,
         })
         .ok_or_else(missing_plane)
 }
 
 /// Single-substep five-point stencil and optional decay fused row-by-row for
-/// the energy plane: computes each row's diffused values into `target` using
-/// the exact vectorized stencil, then immediately sums `transported`, applies
-/// `decay_factor`, and sums `decay_removed` / `after` in strict ascending cell
-/// order while the row is hot in L1D (0-ULP bit-identical to `stencil_rows`
-/// followed by `energy_terms`).
+/// the energy plane: sums `energy_before` from each L1D-hot source row in
+/// exact ascending cell order, computes the exact vectorized stencil into
+/// `target`, then immediately sums `transported`, applies `decay_factor`, and
+/// sums `decay_removed` / `after` in strict ascending cell order (0-ULP
+/// bit-identical to `sum(source)` + `stencil_rows` + `energy_terms`).
 fn transport_energy_single_substep(
     coefficients: &Coefficients,
     decay_factor: f64,
     source: &[f32],
     target: &mut [f32],
-) -> EnergyTerms {
+) -> (f64, EnergyTerms) {
     let Coefficients {
         center,
         r_x,
@@ -738,14 +820,16 @@ fn transport_energy_single_substep(
     } = *coefficients;
     let cells = width.checked_mul(height);
     if !matches!(cells, Some(c) if width > 0 && source.len() == c && target.len() == c) {
+        let before = sum(source);
         stencil_checked(coefficients, source, target);
-        return energy_terms(decay_factor, target);
+        return (before, energy_terms(decay_factor, target));
     }
     let value = |c: f32, w: f32, e: f32, s: f32, n: f32| {
         (center * f64::from(c)
             + r_x * (f64::from(w) + f64::from(e))
             + r_y * (f64::from(s) + f64::from(n))) as f32
     };
+    let mut energy_before = 0.0_f64;
     let mut transported = 0.0_f64;
     let mut decay_removed = 0.0_f64;
     let mut after_sum = 0.0_f64;
@@ -756,6 +840,9 @@ fn transport_energy_single_substep(
         let row = &source[y * width..][..width];
         let row_south = &source[south * width..][..width];
         let row_north = &source[north * width..][..width];
+        for &v in row {
+            energy_before += f64::from(v);
+        }
         let edge = |x: usize| {
             let west = if x == 0 { width - 1 } else { x - 1 };
             let east = if x + 1 == width { 0 } else { x + 1 };
@@ -796,18 +883,21 @@ fn transport_energy_single_substep(
             }
         }
     }
-    EnergyTerms {
-        transported,
-        decay_removed,
-        after: after_sum,
-    }
+    (
+        energy_before,
+        EnergyTerms {
+            transported,
+            decay_removed,
+            after: after_sum,
+        },
+    )
 }
 
 /// Single-substep five-point stencil and optional decay fused into one write
 /// pass over a contiguous row band `[row_start .. row_start + band_rows)` of a
 /// moment plane (0-ULP bit-identical to `stencil_rows` followed by `decay`,
 /// rounding to F32 after diffusion and again after decay).
-fn stencil_rows_band_decayed(
+pub(crate) fn stencil_rows_band_decayed(
     coefficients: &Coefficients,
     source: &[f32],
     target_band: &mut [f32],
@@ -915,12 +1005,13 @@ fn energy_terms(decay_factor: f64, plane: &mut [f32]) -> EnergyTerms {
     }
 }
 
-struct Coefficients {
-    center: f64,
-    r_x: f64,
-    r_y: f64,
-    width: usize,
-    height: usize,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Coefficients {
+    pub(crate) center: f64,
+    pub(crate) r_x: f64,
+    pub(crate) r_y: f64,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
 }
 
 /// `substeps` applications of the stencil from `source` into `target`,

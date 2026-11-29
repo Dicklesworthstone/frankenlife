@@ -1128,36 +1128,48 @@ const TANH_RAT78_Q: [f64; 4] = [
     4.596_795_534_754_085e-7,
 ];
 
-/// Upper magnitude bound for the compact 4-term zero-division degree-9 Estrin
-/// fast path in [`tanh_f64_as_f32_4`]. Over `[0, 0.20]`, `a + (a * t) * P_3(t)`
-/// stays within `16,030` F64 ulps of correctly rounded `tanh` (`< 25%` of the
-/// `65,536`-ulp double-rounding tie margin, `< 0.025%` tie fallback rate) using
-/// only 4 constants and zero stack spills inside fused sensor-encoding loops.
-const TANH_POLY9_MAX: f64 = 0.20;
+/// Upper magnitude bound for the compact 5-term zero-division degree-11 Estrin
+/// fast path in [`tanh_f64_as_f32_4`] and
+/// [`tanh_poly9_f64_as_f32_4_branchless`]. Over `[0, 0.34]`,
+/// `a + (a * t) * P_4(t)` stays within `34,075` F64 ulps of correctly rounded
+/// `tanh` (`< 52%` of the `65,536`-ulp double-rounding tie margin, `< 0.025%`
+/// tie fallback rate) while the 1-constant shift-only tie guard frees two NEON
+/// registers inside fused sensor-encoding loops.
+const TANH_POLY9_MAX: f64 = 0.34;
 
-/// Relative-error minimax odd polynomial coefficients `c_0..c_3` for
-/// `tanh(a) ≈ a + (a * t) * Σ_{k=0..3} c_k t^k` (`t = a²`) over `[0, 0.20]`.
-const TANH_POLY9: [f64; 4] = [
-    -3.333_333_318_131_397_3e-1,
-    1.333_329_632_785_074e-1,
-    -5.394_019_977_063_649e-2,
-    2.102_753_794_148_055_2e-2,
+/// Relative-error minimax odd polynomial coefficients `c_0..c_4` for
+/// `tanh(a) ≈ a + (a * t) * Σ_{k=0..4} c_k t^k` (`t = a²`) over `[0, 0.34]`.
+const TANH_POLY9: [f64; 5] = [
+    -3.333_333_317_418_289e-1,
+    1.333_331_373_434_785_4e-1,
+    -5.396_038_997_910_527e-2,
+    2.173_093_991_012_680_5e-2,
+    -7.738_757_549_926_682e-3,
 ];
 
-/// Double-rounding tie margin in F64 ulps for [`tanh_poly9_4`] (`> 4×` the
-/// `16,030`-ulp worst-case polynomial error, `< 0.025%` tie fallback rate).
-const TANH_POLY9_TIE_MARGIN: u64 = 65_536;
+/// Shift-only double-rounding tie guard constants for `MARGIN = 65_536` (`2^16`,
+/// `> 1.92×` the `34,075`-ulp worst-case polynomial error, `< 0.025%` tie
+/// fallback rate). Shifting `b << 35` moves the 29 low mantissa bits into bits
+/// `35..64` (putting the midpoint tie `1 << 28` at bit 63) so adding
+/// `TANH_POLY9_TIE_SHIFTED_OFFSET` maps the forbidden band
+/// `[TIE - MARGIN, TIE + MARGIN - 1]` to `[0, (2 * MARGIN) << 35)`, which is
+/// cleared iff `((b << 35).wrapping_add(OFFSET) >> 52) != 0` using only ONE
+/// constant register (eliminating both `LOW_MASK` and `2 * MARGIN` spills).
+const TANH_POLY9_TIE_SHIFT: u32 = 35;
+const TANH_POLY9_TIE_SHIFTED_OFFSET: u64 = (1_u64 << 63) + (1_u64 << (35 + 16));
+const TANH_POLY9_TIE_CLEAR_SHR: u32 = 36 + 16;
 
-/// Four-lane lockstep zero-division degree-9 Estrin approximation of `tanh(a)`
-/// for `0 ≤ a ≤ 0.20`, auto-vectorized into 4 `fmul.2d` + 4 `fadd.2d` pairs
-/// with only 4 constants and zero stack spills.
+/// Four-lane lockstep zero-division degree-11 Estrin approximation of `tanh(a)`
+/// for `0 ≤ a ≤ 0.34`, auto-vectorized into pure `fmul.2d` / `fadd.2d` with
+/// zero divisions and zero FMA contraction.
 #[inline(always)]
 fn tanh_poly9_4(a: [f64; 4]) -> [f64; 4] {
     let mut out = [0.0_f64; 4];
     for (dst, &ai) in out.iter_mut().zip(&a) {
         let t = ai * ai;
         let t2 = t * t;
-        let p = (TANH_POLY9[0] + TANH_POLY9[1] * t) + (TANH_POLY9[2] + TANH_POLY9[3] * t) * t2;
+        let p = ((TANH_POLY9[0] + TANH_POLY9[1] * t) + (TANH_POLY9[2] + TANH_POLY9[3] * t) * t2)
+            + TANH_POLY9[4] * (t2 * t2);
         *dst = ai + (ai * t) * p;
     }
     out
@@ -1385,7 +1397,7 @@ fn tanh_f64_as_f32_fallback(x: f64) -> Option<f32> {
 }
 
 /// Pure leaf fast path for [`tanh_f64_as_f32_4`]: evaluates 4 lanes when all
-/// satisfy `|x| <= TANH_POLY9_MAX` (`0.20`) and clear the F32 midpoint tie
+/// satisfy `|x| <= TANH_POLY9_MAX` (`0.34`) and clear the F32 midpoint tie
 /// guard, returning `None` for any lane needing the medium/large/slow paths.
 ///
 /// Contains **zero** function calls (`bl`) so callers running tight vector
@@ -1404,9 +1416,6 @@ pub fn tanh_poly9_f64_as_f32_4_fast(xs: [f64; 4]) -> Option<[f32; 4]> {
     }
     let approx = tanh_poly9_4(mags);
 
-    const TIE: u64 = 1 << 28;
-    const LOW_MASK: u64 = (1 << 29) - 1;
-    const MARGIN: u64 = TANH_POLY9_TIE_MARGIN;
     const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
     let b0 = approx[0].to_bits();
     let b1 = approx[1].to_bits();
@@ -1416,10 +1425,18 @@ pub fn tanh_poly9_f64_as_f32_4_fast(xs: [f64; 4]) -> Option<[f32; 4]> {
         & (b1.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
         & (b2.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
         & (b3.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
-        & ((b0 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b1 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & (((b0 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b1 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b2 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b3 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
     {
         return Some([
             approx[0].copysign(xs[0]) as f32,
@@ -1431,7 +1448,7 @@ pub fn tanh_poly9_f64_as_f32_4_fast(xs: [f64; 4]) -> Option<[f32; 4]> {
     None
 }
 
-/// Branchless 4-lane degree-9 `tanh(x) as f32` evaluation returning
+/// Branchless 4-lane degree-11 `tanh(x) as f32` evaluation returning
 /// `(values, all_fast_ok)`.
 ///
 /// Unconditionally evaluates the zero-division Estrin polynomial (never
@@ -1447,9 +1464,6 @@ pub fn tanh_poly9_f64_as_f32_4_branchless(xs: [f64; 4]) -> ([f32; 4], bool) {
     let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
     let approx = tanh_poly9_4(mags);
 
-    const TIE: u64 = 1 << 28;
-    const LOW_MASK: u64 = (1 << 29) - 1;
-    const MARGIN: u64 = TANH_POLY9_TIE_MARGIN;
     const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
     let b0 = approx[0].to_bits();
     let b1 = approx[1].to_bits();
@@ -1463,10 +1477,18 @@ pub fn tanh_poly9_f64_as_f32_4_branchless(xs: [f64; 4]) -> ([f32; 4], bool) {
         & (b1.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
         & (b2.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
         & (b3.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
-        & ((b0 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b1 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN);
+        & (((b0 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b1 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b2 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b3 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0);
     let out = [
         approx[0].copysign(xs[0]) as f32,
         approx[1].copysign(xs[1]) as f32,
@@ -1479,22 +1501,23 @@ pub fn tanh_poly9_f64_as_f32_4_branchless(xs: [f64; 4]) -> ([f32; 4], bool) {
 /// Four-lane batch [`tanh_f64_as_f32`], bit-identical to
 /// `[tanh_f64_as_f32(xs[0])?, tanh_f64_as_f32(xs[1])?, tanh_f64_as_f32(xs[2])?, tanh_f64_as_f32(xs[3])?]`.
 ///
-/// Uses an inlined branchless zero-division 4-lane degree-17 Estrin odd
-/// polynomial covering every lane in `[0, 0.75]` (`max error ≤ 44,989` F64
-/// ulps, `< 35%` of the `131,072`-ulp tie margin) and delegates any lane
-/// outside `[-0.75, 0.75]` to an out-of-line scalar-register helper running
-/// `[7/8]` rational (`≤ 2.25`) and Cody–Waite Estrin (`< 20`). Passing scalar
-/// `f64`s (not `[f64; 4]`) to out-of-line helpers keeps all arguments in
-/// `d0..d7` on AArch64 so the hot loop emits zero stack spills. Every lane
-/// passes the exact double-rounding tie guard and falls back to scalar
-/// [`tanh`] on ties or F32 subnormals. Returns `None` if any lane is nonfinite.
+/// Uses an inlined branchless zero-division 4-lane degree-11 Estrin odd
+/// polynomial covering every lane in `[0, 0.34]` (`max error ≤ 34,075` F64
+/// ulps, `< 52%` of the `65,536`-ulp tie margin) and delegates any lane
+/// outside `[-0.34, 0.34]` to an out-of-line scalar-register helper running
+/// degree-17 (`≤ 0.75`), `[7/8]` rational (`≤ 2.25`), and Cody–Waite Estrin
+/// (`< 20`). Passing scalar `f64`s (not `[f64; 4]`) to out-of-line helpers
+/// keeps all arguments in `d0..d7` on AArch64 so the hot loop emits zero stack
+/// spills. Every lane passes the exact double-rounding tie guard and falls back
+/// to scalar [`tanh`] on ties or F32 subnormals. Returns `None` if any lane is
+/// nonfinite.
 #[inline(always)]
 #[must_use]
 pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
     let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
-    // IEEE-754 `<= TANH_POLY9_MAX` is false for NaN, ±Inf, and > 0.20, keeping
-    // the 4-term zero-division small-gradient hot path to a single branch with
-    // only 4 constants live in registers (zero stack spills in fused sensor loops).
+    // IEEE-754 `<= TANH_POLY9_MAX` is false for NaN, ±Inf, and > 0.34, keeping
+    // the 5-term zero-division small-gradient hot path to a single branch with
+    // zero stack spills in fused sensor loops.
     if !((mags[0] <= TANH_POLY9_MAX)
         & (mags[1] <= TANH_POLY9_MAX)
         & (mags[2] <= TANH_POLY9_MAX)
@@ -1505,9 +1528,6 @@ pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
     }
     let approx = tanh_poly9_4(mags);
 
-    const TIE: u64 = 1 << 28;
-    const LOW_MASK: u64 = (1 << 29) - 1;
-    const MARGIN: u64 = TANH_POLY9_TIE_MARGIN;
     const MIN_NORMAL_BITS: u64 = (2.0 * (f32::MIN_POSITIVE as f64)).to_bits();
     let b0 = approx[0].to_bits();
     let b1 = approx[1].to_bits();
@@ -1517,10 +1537,18 @@ pub fn tanh_f64_as_f32_4(xs: [f64; 4]) -> Option<[f32; 4]> {
         & (b1.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
         & (b2.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
         & (b3.wrapping_sub(1) >= MIN_NORMAL_BITS - 1)
-        & ((b0 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b1 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b2 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
-        & ((b3 & LOW_MASK).wrapping_sub(TIE - MARGIN) > 2 * MARGIN)
+        & (((b0 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b1 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b2 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
+        & (((b3 << TANH_POLY9_TIE_SHIFT).wrapping_add(TANH_POLY9_TIE_SHIFTED_OFFSET)
+            >> TANH_POLY9_TIE_CLEAR_SHR)
+            != 0)
     {
         return Some([
             approx[0].copysign(xs[0]) as f32,
@@ -2557,6 +2585,98 @@ mod batch_tests {
                 }
                 None => assert!(!exp_nonneg),
             }
+        }
+    }
+
+    #[test]
+    fn tanh_poly9_branchless_deg11_matches_scalar_across_dense_sweep_and_ties() {
+        // Dense sweep across `[0, 0.34]` plus outside `0.34`, `-0.0`, subnormals,
+        // nonfinite values, and adversarial F32 midpoint tie neighborhoods.
+        let n = 50_000_usize;
+        let mut fast_hits = 0_usize;
+        for i in 0..n {
+            let x0 = (i as f64) * (0.34 / (n as f64));
+            let x1 = -x0;
+            let x2 = (0.34 - x0).max(0.0);
+            let x3 = -x2;
+            let xs = [x0, x1, x2, x3];
+            let (out, ok) = tanh_poly9_f64_as_f32_4_branchless(xs);
+            let fast = tanh_poly9_f64_as_f32_4_fast(xs);
+            let full = tanh_f64_as_f32_4(xs).expect("finite tanh_f64_as_f32_4");
+            assert_eq!(ok, fast.is_some(), "branchless vs fast mask for {xs:?}");
+            if ok {
+                fast_hits += 1;
+                assert_eq!(
+                    out.map(f32::to_bits),
+                    fast.expect("fast Some").map(f32::to_bits)
+                );
+                for (lane, &x) in xs.iter().enumerate() {
+                    let expected = tanh(x).expect("scalar tanh") as f32;
+                    assert_eq!(
+                        out[lane].to_bits(),
+                        expected.to_bits(),
+                        "deg-11 fast mismatch at lane {lane} x={x:.17e}"
+                    );
+                }
+            }
+            for (lane, &x) in xs.iter().enumerate() {
+                let expected = tanh(x).expect("scalar tanh") as f32;
+                assert_eq!(
+                    full[lane].to_bits(),
+                    expected.to_bits(),
+                    "full mismatch at lane {lane} x={x:.17e}"
+                );
+            }
+        }
+        assert!(
+            fast_hits > n * 99 / 100,
+            "expected >99% fast-path hit rate over [0, 0.34], got {fast_hits}/{n}"
+        );
+
+        // Adversarial exact midpoint ties `y = f32_val + 0.5 ulp_f32` -> `x = atanh(y)`:
+        // the shift-only tie guard MUST force fallback or match bit-exact.
+        for exp in 118_u32..126_u32 {
+            for mant in [0_u32, 1, 0x3f_ffff, 0x7f_ffff] {
+                let f = f32::from_bits((exp << 23) | mant);
+                let mid = 0.5 * (f64::from(f) + f64::from(f.next_up()));
+                if mid >= 0.325 {
+                    continue;
+                }
+                let x_tie = mid.atanh();
+                for delta_ulps in -12_i64..=12_i64 {
+                    let x = f64::from_bits(x_tie.to_bits().wrapping_add_signed(delta_ulps));
+                    let xs = [x, -x, 0.0, -0.0];
+                    let (out, ok) = tanh_poly9_f64_as_f32_4_branchless(xs);
+                    if ok {
+                        for (lane, &xi) in xs.iter().enumerate() {
+                            let expected = tanh(xi).expect("scalar tanh") as f32;
+                            assert_eq!(
+                                out[lane].to_bits(),
+                                expected.to_bits(),
+                                "tie mismatch at x={xi:.17e}"
+                            );
+                        }
+                    }
+                    let full = tanh_f64_as_f32_4(xs).expect("finite tie");
+                    for (lane, &xi) in xs.iter().enumerate() {
+                        let expected = tanh(xi).expect("scalar tanh") as f32;
+                        assert_eq!(full[lane].to_bits(), expected.to_bits());
+                    }
+                }
+            }
+        }
+
+        // Subnormals, > 0.34, and nonfinite must reject on fast path.
+        for bad in [
+            f64::from(f32::MIN_POSITIVE) * 0.5,
+            0.340_000_1,
+            -0.340_000_1,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            let (_, ok) = tanh_poly9_f64_as_f32_4_branchless([bad, 0.1, -0.1, 0.2]);
+            assert!(!ok, "expected fallback for {bad:?}");
         }
     }
 }

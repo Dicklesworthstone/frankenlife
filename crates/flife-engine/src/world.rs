@@ -8618,6 +8618,7 @@ fn gather_and_pre_settle_stage123_fused(
         || spatial_uptake.len() != rows.len()
         || meta.len() != rows.len()
         || rules.v2.feature_bitmask() != 0
+        || rules.contact.is_some()
         || !matches!(rules.exchange, ExchangeKernel::GridCicV1)
         || u32::try_from(rows.len()).is_err()
     {
@@ -11392,9 +11393,9 @@ const PASS1_FUSED_BATCH: usize = 512;
 static PASS1_ZERO_RESPONSE: [f64; RESPONSE_TERMS] = [0.0; RESPONSE_TERMS];
 
 /// Per-worker reusable stack scratch for [`pass1_flat_f32_spatial_fused_accel`],
-/// initialized once per participating Rayon thread via
+/// initialized lazily per Rayon work-stealing folder via
 /// [`flife_core::pool::try_parallel_tasks_with_init`] instead of probing and
-/// zeroing ~36 KiB on every one of the 256 spatial macro-tiles.
+/// zeroing 36 KiB on every one of the 256 spatial macro-tiles.
 struct Pass1FusedBuf<'p> {
     queries: [SensorQuery; PASS1_FUSED_BATCH],
     intrinsics: [Intrinsic; PASS1_FUSED_BATCH],
@@ -11403,7 +11404,6 @@ struct Pass1FusedBuf<'p> {
 }
 
 impl Pass1FusedBuf<'_> {
-    #[inline]
     fn new() -> Self {
         Self {
             queries: [SensorQuery {
@@ -11448,7 +11448,13 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
     buf: &mut Pass1FusedBuf<'p>,
 ) -> Result<(), CoreError> {
     let step_seconds = rules.step.seconds_per_tick();
+    let step_is_unit_pow2 =
+        rules.step.numerator() == 1 && rules.step.denominator().is_power_of_two();
+    let from_raw = from.get();
     let base_basal = step_seconds * rules.costs.coefficients().0;
+    // Reuse one ~60 KiB sampler scratch across all 512-query chunks in this
+    // spatial tile (leaf stack frame only, never nested across Rayon splits).
+    let mut sample_scratch = flife_field::SampleBatchScratch::new();
 
     for (chunk_idx, idx_chunk) in row_indices.chunks(PASS1_FUSED_BATCH).enumerate() {
         let count = idx_chunk.len();
@@ -11487,35 +11493,48 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 detail: format!("{} holds no arena slot", organism.id),
             })?;
             let controller = genome.controller(&rules.catalog, &rules.limits)?;
-            let parameters =
-                u32::try_from(controller.topology().parameter_count()).map_err(|_| {
-                    CoreError::Overflow {
-                        quantity: "controller parameter count",
-                    }
-                })?;
             let traits = genome.traits();
             let sensing_scale = traits.sensing_scale();
-            let bill = rules.costs.bill_with_seconds_and_basal_multiplier(
-                step_seconds,
-                base_basal,
-                sensing_scale,
-                parameters,
-                true,
-                1.0,
-            )?;
+            // Defer maintenance-bill overflow via `NaN` so Stage 2 validates
+            // it only if the organism survives Stage 1 chemistry (preserving
+            // canonical stage precedence and avoiding needless Phase-3 aborts).
+            let (sensor_cost, controller_cost) =
+                match u32::try_from(controller.topology().parameter_count())
+                    .ok()
+                    .and_then(|parameters| {
+                        rules
+                            .costs
+                            .bill_with_seconds_and_basal_multiplier(
+                                step_seconds,
+                                base_basal,
+                                sensing_scale,
+                                parameters,
+                                true,
+                                1.0,
+                            )
+                            .ok()
+                    }) {
+                    Some(bill) => (bill.sensor, bill.controller),
+                    None => (f64::NAN, f64::NAN),
+                };
             buf.queries[i] = SensorQuery {
                 position: organism.position,
                 scale: sensing_scale,
             };
+            let age_secs = if step_is_unit_pow2 && from_raw >= organism.birth_tick.get() {
+                ((from_raw - organism.birth_tick.get()) as f64) * step_seconds
+            } else {
+                age_seconds(organism.birth_tick, from, rules.step)?
+            };
             buf.intrinsics[i] = Intrinsic {
                 energy: organism.energy,
-                age_seconds: age_seconds(organism.birth_tick, from, rules.step)?,
+                age_seconds: age_secs,
                 velocity: organism.velocity,
                 energy_change_per_second: organism.energy_change_rate,
             };
             buf.responses[i] = traits.motion_response();
-            chunk_meta[i][2] = bill.sensor;
-            chunk_meta[i][3] = bill.controller;
+            chunk_meta[i][2] = sensor_cost;
+            chunk_meta[i][3] = controller_cost;
             jobs_chunk[i] = FlatControllerJob {
                 genome: organism.genome,
                 slot: arena_slot,
@@ -11534,7 +11553,13 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 operation: "controller batch",
                 detail: "flat finite flag buffer shorter than organism chunk".to_owned(),
             })?;
-        view.sample_batch_each(&buf.queries[..count], |i, raw| {
+        let Pass1FusedBuf {
+            queries,
+            intrinsics,
+            responses,
+            grads_scratch,
+        } = buf;
+        view.sample_batch_each_with_scratch(&queries[..count], &mut sample_scratch, |i, raw| {
             let dst = &mut chunk_in_f32[i * SENSOR_WIDTH..(i + 1) * SENSOR_WIDTH];
             let base_arr: &mut [f32; SENSOR_WIDTH] =
                 dst.try_into().map_err(|_| CoreError::StateConflict {
@@ -11543,10 +11568,10 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 })?;
             let (accel_sum, base_finite) = encode_for_controller_f32_checked_with_accel_into(
                 rules,
-                &buf.intrinsics[i],
+                &intrinsics[i],
                 raw,
-                buf.responses[i],
-                &mut buf.grads_scratch,
+                responses[i],
+                grads_scratch,
                 base_arr,
             )?;
             chunk_in_fin[i] = u8::from(base_finite);
@@ -11933,7 +11958,7 @@ fn decide_batched_flat_f32(
                 ) {
                     Ok(staged) => {
                         let decisions_ref: &[Decision] = decisions.as_slice();
-                        let (eval_res, ()) = flife_core::pool::overlap_off_cpu(
+                        let (eval_res, ()) = match flife_core::pool::overlap_off_cpu(
                             worker_budget,
                             "overlap controllers and phase 5-6",
                             || {
@@ -11992,7 +12017,16 @@ fn decide_batched_flat_f32(
                                     ov,
                                 );
                             },
-                        )?;
+                        ) {
+                            Ok(pair) => pair,
+                            Err(error) => {
+                                if ov.grants_applied {
+                                    return Ok(Batched::Fatal(error));
+                                }
+                                ov.reset_for_fallback();
+                                return Err(error);
+                            }
+                        };
                         grants_applied = ov.grants_applied;
                         match eval_res {
                             Ok(true) => device.collect_staged_flat_f32(

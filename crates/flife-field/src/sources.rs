@@ -1669,6 +1669,115 @@ pub(crate) fn deposit_moment_band_group(
     Ok(())
 }
 
+/// Fused single-substep moment transport, decay, and source deposition over one
+/// L1D-resident row band (`band_start..band_end`, `~64 KiB` per plane) across a
+/// group of moment planes.
+///
+/// Filters active sources for `[band_start, band_end)` once on the stack, then
+/// for each plane in the group runs [`crate::transport::stencil_rows_band_decayed`]
+/// straight into the L1D-resident target band and immediately deposits the
+/// band's active sources onto that hot slice — eliminating the `256 MB/tick`
+/// DRAM re-read + re-write of 32 moment planes between transport and deposition
+/// (0-ULP bit-identical to `transport_on` followed by `deposit_moment_band_group`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "private fused single-substep Phase-2 moment band kernel taking pre-split source/target planes"
+)]
+pub(crate) fn transport_and_deposit_moment_band_group(
+    spec: &crate::transport::SingleSubstepSpec,
+    row_start: usize,
+    band_start: usize,
+    band_end: usize,
+    channel_base: usize,
+    src_planes: &[&[f32]],
+    dst_planes: &mut [&mut [f32]],
+    sources: &[Source],
+    supports: &[SourceSupport],
+) -> Result<(), CoreError> {
+    const SRC_BATCH: usize = 128;
+    if src_planes.len() != dst_planes.len() {
+        return Err(crate::layout::mismatch(format!(
+            "fused transport+deposit plane count mismatch: {} source vs {} destination",
+            src_planes.len(),
+            dst_planes.len()
+        )));
+    }
+    if band_start >= band_end || dst_planes.is_empty() {
+        return Ok(());
+    }
+    let total_sources = sources.len().min(supports.len());
+    let mut active = [(0_usize, 0_usize); SRC_BATCH];
+    let mut active_len = 0_usize;
+    let mut src_cursor = 0_usize;
+    while src_cursor < total_sources && active_len < SRC_BATCH {
+        let idx = src_cursor;
+        src_cursor += 1;
+        let support = &supports[idx];
+        let runs = &support.runs;
+        if runs.is_empty()
+            || support.amounts.len() < support.cell_indices.len()
+            || support.max_cell < band_start
+            || runs[0].cell_start >= band_end
+        {
+            continue;
+        }
+        let first_run = runs.partition_point(|r| r.cell_start + r.len <= band_start);
+        if first_run >= runs.len() || runs[first_run].cell_start >= band_end {
+            continue;
+        }
+        active[active_len] = (idx, first_run);
+        active_len += 1;
+    }
+    let all_fit = src_cursor == total_sources;
+    for (offset, (&src_plane, dst_band)) in src_planes.iter().zip(dst_planes.iter_mut()).enumerate()
+    {
+        crate::transport::stencil_rows_band_decayed(
+            &spec.coefficients,
+            src_plane,
+            dst_band,
+            row_start,
+            spec.decay_factor,
+        );
+        let ch = channel_base + offset;
+        for &(idx, first_run) in &active[..active_len] {
+            let c = component(&sources[idx], ch);
+            if c == 0.0 {
+                continue;
+            }
+            let support = &supports[idx];
+            let amounts = &support.amounts;
+            for &run in &support.runs[first_run..] {
+                if run.cell_start >= band_end {
+                    break;
+                }
+                let s = run.cell_start.max(band_start);
+                let e = (run.cell_start + run.len).min(band_end);
+                if s >= e {
+                    continue;
+                }
+                let ls = s - band_start;
+                let le = e - band_start;
+                let a_s = run.offset + (s - run.cell_start);
+                let a_e = a_s + (e - s);
+                for (slot, &amount) in dst_band[ls..le].iter_mut().zip(&amounts[a_s..a_e]) {
+                    *slot = (f64::from(*slot) + amount * c) as f32;
+                }
+            }
+        }
+        if !all_fit {
+            deposit_moment_band_group(
+                band_start,
+                band_end,
+                ch,
+                &mut [*dst_band],
+                &sources[src_cursor..],
+                &supports[src_cursor..],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[cold]
 #[inline(never)]
 fn alloc_dx_sq_buffer(len: usize) -> Result<Vec<f64>, CoreError> {

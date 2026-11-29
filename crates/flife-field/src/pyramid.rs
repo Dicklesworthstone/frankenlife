@@ -61,6 +61,146 @@ pub struct LevelGrid {
     pub spacing_y: f64,
 }
 
+/// Maximum supported pyramid levels (`0..=31`).
+const MAX_LEVELS: usize = 32;
+
+/// Number of queries processed per chunk inside [`SampleBatchScratch`].
+const SAMPLE_BATCH: usize = 512;
+
+/// Coarse/fine tile bucket count for spatially sorting batched queries.
+const SAMPLE_TILES: usize = 32;
+
+/// Sentinel level index indicating no upper blend level (`t == 0.0`).
+const NO_LEVEL: u8 = u8::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LevelMeta {
+    cx: usize,
+    cy: usize,
+    cells: usize,
+    spacing_x: f64,
+    spacing_y: f64,
+    inv_sx: Option<f64>,
+    inv_sy: Option<f64>,
+    valid: bool,
+}
+
+impl LevelMeta {
+    const EMPTY: Self = Self {
+        cx: 0,
+        cy: 0,
+        cells: 0,
+        spacing_x: 1.0,
+        spacing_y: 1.0,
+        inv_sx: None,
+        inv_sy: None,
+        valid: false,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct PreparedQuery {
+    lo: PackedCorners,
+    hi: PackedCorners,
+    t: f64,
+    lo_level: u8,
+    hi_level: u8,
+    tile: u8,
+    fine_tile: u8,
+}
+
+struct SampleBatchScratchInner<const P: usize, S: SampleSlot<P>> {
+    prepared: [PreparedQuery; SAMPLE_BATCH],
+    l0_idx: [u16; SAMPLE_BATCH],
+    l0_sorted: [u16; SAMPLE_BATCH],
+    l01_idx: [u16; SAMPLE_BATCH],
+    l01_sorted: [u16; SAMPLE_BATCH],
+    other_idx: [u16; SAMPLE_BATCH],
+    other_sorted: [u16; SAMPLE_BATCH],
+    sub_lo: [PackedCorners; SAMPLE_SUB_BATCH],
+    sub_blend: [PackedBlend; SAMPLE_SUB_BATCH],
+    soa_lo_i00: [u32; SAMPLE_SUB_BATCH],
+    soa_lo_i01: [u32; SAMPLE_SUB_BATCH],
+    soa_lo_fx: [f64; SAMPLE_SUB_BATCH],
+    soa_lo_fy: [f64; SAMPLE_SUB_BATCH],
+    soa_hi_i00: [u32; SAMPLE_SUB_BATCH],
+    soa_hi_i01: [u32; SAMPLE_SUB_BATCH],
+    soa_hi_fx: [f64; SAMPLE_SUB_BATCH],
+    soa_hi_fy: [f64; SAMPLE_SUB_BATCH],
+    soa_t: [f64; SAMPLE_SUB_BATCH],
+    samples: [S; SAMPLE_SUB_BATCH],
+}
+
+impl<const P: usize, S: SampleSlot<P>> SampleBatchScratchInner<P, S> {
+    #[inline]
+    fn new() -> Self {
+        let zero_corners = PackedCorners {
+            i00: 0,
+            i10: 0,
+            i01: 0,
+            i11: 0,
+            fx: 0.0,
+            fy: 0.0,
+        };
+        let zero_blend = PackedBlend {
+            lo: zero_corners,
+            hi: zero_corners,
+            t: 0.0,
+        };
+        let zero_prepared = PreparedQuery {
+            lo: zero_corners,
+            hi: zero_corners,
+            t: 0.0,
+            lo_level: 0,
+            hi_level: 0,
+            tile: 0,
+            fine_tile: 0,
+        };
+        Self {
+            prepared: [zero_prepared; SAMPLE_BATCH],
+            l0_idx: [0; SAMPLE_BATCH],
+            l0_sorted: [0; SAMPLE_BATCH],
+            l01_idx: [0; SAMPLE_BATCH],
+            l01_sorted: [0; SAMPLE_BATCH],
+            other_idx: [0; SAMPLE_BATCH],
+            other_sorted: [0; SAMPLE_BATCH],
+            sub_lo: [zero_corners; SAMPLE_SUB_BATCH],
+            sub_blend: [zero_blend; SAMPLE_SUB_BATCH],
+            soa_lo_i00: [0; SAMPLE_SUB_BATCH],
+            soa_lo_i01: [0; SAMPLE_SUB_BATCH],
+            soa_lo_fx: [0.0; SAMPLE_SUB_BATCH],
+            soa_lo_fy: [0.0; SAMPLE_SUB_BATCH],
+            soa_hi_i00: [0; SAMPLE_SUB_BATCH],
+            soa_hi_i01: [0; SAMPLE_SUB_BATCH],
+            soa_hi_fx: [0.0; SAMPLE_SUB_BATCH],
+            soa_hi_fy: [0.0; SAMPLE_SUB_BATCH],
+            soa_t: [0.0; SAMPLE_SUB_BATCH],
+            samples: [S::ZERO; SAMPLE_SUB_BATCH],
+        }
+    }
+}
+
+/// Reusable per-worker stack scratch for [`PyramidView::sample_batch_each_with_scratch`],
+/// avoiding repeated ~60 KiB stack probes and zero-initialization across
+/// fine-grained spatial sensor batches (zero heap allocation).
+pub struct SampleBatchScratch(SampleBatchScratchInner<PLANES, RawSample>);
+
+impl SampleBatchScratch {
+    /// Allocate a zero-initialized batch sampling scratch buffer.
+    #[inline]
+    #[must_use]
+    pub fn new() -> Self {
+        Self(SampleBatchScratchInner::new())
+    }
+}
+
+impl Default for SampleBatchScratch {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Reusable storage for the coarse levels of one grid's pyramid (`33` planes
 /// single-carrier or `34` planes dual-carrier, `V2-15`).
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +210,12 @@ pub struct SensorPyramid {
     levels: u32,
     /// `coarse[l − 1]` holds level `l` as planar `[plane, y, x]` densities.
     coarse: Vec<Vec<f64>>,
+    /// Precomputed per-level dimensions and exact reciprocals, populated once
+    /// at pyramid construction instead of on every 512-query batch call.
+    level_meta: [LevelMeta; MAX_LEVELS],
+    inv_area: Option<f64>,
+    unit_l0: bool,
+    all_exact_recip: bool,
 }
 
 impl SensorPyramid {
@@ -139,11 +285,54 @@ impl SensorPyramid {
             plane.resize(elements, 0.0);
             coarse.push(plane);
         }
+        let mut level_meta = [LevelMeta::EMPTY; MAX_LEVELS];
+        let mut all_exact_recip = true;
+        for level in 0..=levels {
+            let factor = f64::from(1_u32 << level);
+            let cx_u32 = grid.cells_x() >> level;
+            let cy_u32 = grid.cells_y() >> level;
+            let spacing_x = grid.cell_width() * factor;
+            let spacing_y = grid.cell_height() * factor;
+            if let (Ok(cx), Ok(cy)) = (usize::try_from(cx_u32), usize::try_from(cy_u32))
+                && let Some(cells) = cx.checked_mul(cy)
+                && u32::try_from(cells).is_ok()
+                && let Some(total_needed) = planes.checked_mul(cells)
+            {
+                let has_data = if level == 0 {
+                    true
+                } else {
+                    coarse
+                        .get((level - 1) as usize)
+                        .is_some_and(|stored| stored.len() >= total_needed)
+                };
+                let inv_sx = exact_reciprocal(spacing_x);
+                let inv_sy = exact_reciprocal(spacing_y);
+                all_exact_recip &= inv_sx.is_some() && inv_sy.is_some();
+                level_meta[level as usize] = LevelMeta {
+                    cx,
+                    cy,
+                    cells,
+                    spacing_x,
+                    spacing_y,
+                    inv_sx,
+                    inv_sy,
+                    valid: has_data,
+                };
+            }
+        }
+        let area = grid.cell_area();
+        let inv_area = exact_reciprocal(area);
+        let meta0 = level_meta[0];
+        let unit_l0 = area == 1.0 && meta0.spacing_x == 1.0 && meta0.spacing_y == 1.0;
         Ok(Self {
             grid,
             planes,
             levels,
             coarse,
+            level_meta,
+            inv_area,
+            unit_l0,
+            all_exact_recip,
         })
     }
 
@@ -842,6 +1031,22 @@ impl PyramidView<'_> {
         queries: &[SensorQuery],
         on_sample: impl FnMut(usize, &RawSample) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
+        let mut scratch = SampleBatchScratch::new();
+        self.sample_batch_each_with_scratch(queries, &mut scratch, on_sample)
+    }
+
+    /// As [`PyramidView::sample_batch_each`], reusing caller-supplied
+    /// [`SampleBatchScratch`] across multiple spatial query chunks on the same
+    /// worker thread to avoid repeated ~60 KiB stack initialization.
+    ///
+    /// # Errors
+    /// As [`PyramidView::sample_batch_each`].
+    pub fn sample_batch_each_with_scratch(
+        &self,
+        queries: &[SensorQuery],
+        scratch: &mut SampleBatchScratch,
+        on_sample: impl FnMut(usize, &RawSample) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
         if self.pyramid.planes != PLANES {
             return Err(CoreError::LayoutMismatch {
                 buffer: "sensor pyramid",
@@ -851,8 +1056,9 @@ impl PyramidView<'_> {
                 ),
             });
         }
-        self.sample_batch_planes_each::<PLANES, RawSample>(
+        self.sample_batch_planes_each_with_scratch::<PLANES, RawSample>(
             queries,
+            &mut scratch.0,
             |q| self.sample(q.position, q.scale),
             on_sample,
         )
@@ -862,9 +1068,10 @@ impl PyramidView<'_> {
         clippy::too_many_lines,
         reason = "plane-major batched bilinear sampler partitioned into level-0, level-0/1 blend, and coarse-level fast paths with SoA L1D staging and hoisted invariants"
     )]
-    fn sample_batch_planes_each<const P: usize, S: SampleSlot<P>>(
+    fn sample_batch_planes_each_with_scratch<const P: usize, S: SampleSlot<P>>(
         &self,
         queries: &[SensorQuery],
+        scratch: &mut SampleBatchScratchInner<P, S>,
         fallback: impl Fn(&SensorQuery) -> Result<S, CoreError>,
         mut on_sample: impl FnMut(usize, &S) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
@@ -874,33 +1081,10 @@ impl PyramidView<'_> {
         // 512 queries partitioned across 32 (8x4) spatial tiles yields ~16
         // queries per tile — matching SUB_BATCH = 16 so every plane loop writes
         // 3 contiguous 128 B Apple Silicon cache lines (v, dx, dy) in SoA
-        // layout while keeping the entire stack frame (~60 KiB) inside L1D.
-        const BATCH: usize = 512;
+        // layout while keeping the entire reusable scratch inside L1D.
+        const BATCH: usize = SAMPLE_BATCH;
         const SUB_BATCH: usize = SAMPLE_SUB_BATCH;
-        const TILES: usize = 32;
-        const NO_LEVEL: u8 = u8::MAX;
-
-        #[derive(Clone, Copy)]
-        struct LevelMeta {
-            cx: usize,
-            cy: usize,
-            cells: usize,
-            spacing_x: f64,
-            spacing_y: f64,
-            inv_sx: Option<f64>,
-            inv_sy: Option<f64>,
-            valid: bool,
-        }
-        #[derive(Clone, Copy)]
-        struct PreparedQuery {
-            lo: PackedCorners,
-            hi: PackedCorners,
-            t: f64,
-            lo_level: u8,
-            hi_level: u8,
-            tile: u8,
-            fine_tile: u8,
-        }
+        const TILES: usize = SAMPLE_TILES;
 
         let sort_by_tile =
             |indices: &[u16], prepared: &[PreparedQuery], use_fine: bool, sorted: &mut [u16]| {
@@ -934,61 +1118,23 @@ impl PyramidView<'_> {
                 }
             };
 
-        const MAX_LEVELS: usize = 32;
-        let empty_meta = LevelMeta {
-            cx: 0,
-            cy: 0,
-            cells: 0,
-            spacing_x: 1.0,
-            spacing_y: 1.0,
-            inv_sx: None,
-            inv_sy: None,
-            valid: false,
-        };
         let field_data = self.field.as_slice();
-        let mut level_meta = [empty_meta; MAX_LEVELS];
-        let mut all_exact_recip = true;
-        let max_level = self.pyramid.levels.min(31);
-        for level in 0..=max_level {
-            if let Some(geometry) = self.pyramid.level_grid(level)
-                && let (Ok(cx), Ok(cy)) = (
-                    usize::try_from(geometry.cells_x),
-                    usize::try_from(geometry.cells_y),
-                )
-                && let Some(cells) = cx.checked_mul(cy)
-                && u32::try_from(cells).is_ok()
-                && let Some(total_needed) = P.checked_mul(cells)
-            {
-                let has_data = if level == 0 {
-                    field_data.len() >= total_needed
-                } else {
-                    self.pyramid
-                        .coarse
-                        .get((level - 1) as usize)
-                        .is_some_and(|stored| stored.len() >= total_needed)
-                };
-                let inv_sx = exact_reciprocal(geometry.spacing_x);
-                let inv_sy = exact_reciprocal(geometry.spacing_y);
-                all_exact_recip &= inv_sx.is_some() && inv_sy.is_some();
-                level_meta[level as usize] = LevelMeta {
-                    cx,
-                    cy,
-                    cells,
-                    spacing_x: geometry.spacing_x,
-                    spacing_y: geometry.spacing_y,
-                    inv_sx,
-                    inv_sy,
-                    valid: has_data,
-                };
-            }
-        }
+        let level_meta = &self.pyramid.level_meta;
+        let all_exact_recip = self.pyramid.all_exact_recip;
+        let area = self.area;
+        let inv_area = self.pyramid.inv_area;
+        let meta0 = level_meta[0];
+        let l0_has_data = meta0.valid
+            && P.checked_mul(meta0.cells)
+                .is_some_and(|need| field_data.len() >= need);
+        let unit_l0 = self.pyramid.unit_l0;
 
         let prepare_level = |level: u32, wrapped: [f64; 2]| -> Option<(PackedCorners, u8, u8)> {
             if level > self.pyramid.levels {
                 return None;
             }
             let meta = *level_meta.get(level as usize)?;
-            if !meta.valid {
+            if !meta.valid || (level == 0 && !l0_has_data) {
                 return None;
             }
             let [x, y] = wrapped;
@@ -1027,11 +1173,6 @@ impl PyramidView<'_> {
             ))
         };
 
-        let area = self.area;
-        let inv_area = exact_reciprocal(area);
-        let meta0 = level_meta[0];
-        let unit_l0 = area == 1.0 && meta0.spacing_x == 1.0 && meta0.spacing_y == 1.0;
-
         let dummy_corners = PackedCorners {
             i00: 0,
             i10: 0,
@@ -1040,60 +1181,27 @@ impl PyramidView<'_> {
             fx: 0.0,
             fy: 0.0,
         };
-        let dummy_blend = PackedBlend {
-            lo: dummy_corners,
-            hi: dummy_corners,
-            t: 0.0,
-        };
-        let dummy_coarse_level = PackedCoarseLevel {
-            corners: dummy_corners,
-            data: &[],
-            cells: 0,
-            spacing_x: 1.0,
-            spacing_y: 1.0,
-            inv_sx: None,
-            inv_sy: None,
-        };
-        let mut prepared = [PreparedQuery {
-            lo: dummy_corners,
-            hi: dummy_corners,
-            t: 0.0,
-            lo_level: 0,
-            hi_level: NO_LEVEL,
-            tile: 0,
-            fine_tile: 0,
-        }; BATCH];
-        let mut l0_idx = [0_u16; BATCH];
-        let mut l0_sorted = [0_u16; BATCH];
-        let mut l01_idx = [0_u16; BATCH];
-        let mut l01_sorted = [0_u16; BATCH];
-        let mut other_idx = [0_u16; BATCH];
-        let mut other_sorted = [0_u16; BATCH];
-        // Compact L1D-resident output staging (`SUB_BATCH * sizeof(S) ≈ 12.7 KiB`)
-        // hoisted outside the chunk loop. Writing each plane straight into the
-        // `SUB_BATCH` final `S` slots keeps plane-major field reads without a
-        // 792 B/organism SoA-to-AoS transpose copy (`~79 MB/tick` saved at 100k).
-        let mut sub_lo = [dummy_corners; SUB_BATCH];
-        let mut sub_blend = [dummy_blend; SUB_BATCH];
-        // SoA sub-batch geometry (`16` queries = 512 B in L1D) so 33-plane
-        // loops load contiguous `[fx; 4]` / `[fy; 4]` via `ldp q, q` (zero
-        // per-plane `ld1.d` gathers) and interior sub-batches (`x0 + 1 < cx`)
-        // load adjacent `[c00, c10]` / `[c01, c11]` pairs in single 64-bit loads.
-        let mut soa_lo_i00 = [0_u32; SUB_BATCH];
-        let mut soa_lo_i01 = [0_u32; SUB_BATCH];
-        let mut soa_lo_fx = [0.0_f64; SUB_BATCH];
-        let mut soa_lo_fy = [0.0_f64; SUB_BATCH];
-        let mut soa_hi_i00 = [0_u32; SUB_BATCH];
-        let mut soa_hi_i01 = [0_u32; SUB_BATCH];
-        let mut soa_hi_fx = [0.0_f64; SUB_BATCH];
-        let mut soa_hi_fy = [0.0_f64; SUB_BATCH];
-        let mut soa_t = [0.0_f64; SUB_BATCH];
-        let mut sub_coarse = [PackedCoarse {
-            lo: dummy_coarse_level,
-            hi: None,
-            t: 0.0,
-        }; SUB_BATCH];
-        let mut samples = [S::ZERO; SUB_BATCH];
+        let SampleBatchScratchInner {
+            prepared,
+            l0_idx,
+            l0_sorted,
+            l01_idx,
+            l01_sorted,
+            other_idx,
+            other_sorted,
+            sub_lo,
+            sub_blend,
+            soa_lo_i00,
+            soa_lo_i01,
+            soa_lo_fx,
+            soa_lo_fy,
+            soa_hi_i00,
+            soa_hi_i01,
+            soa_hi_fx,
+            soa_hi_fy,
+            soa_t,
+            samples,
+        } = scratch;
 
         for (chunk_idx, q_chunk) in queries.chunks(BATCH).enumerate() {
             let chunk_base = chunk_idx * BATCH;
@@ -1187,7 +1295,7 @@ impl PyramidView<'_> {
                 let ordered = if n_l0 > SUB_BATCH {
                     sort_by_tile(
                         &l0_idx[..n_l0],
-                        &prepared,
+                        prepared,
                         l0_maj_balance.saturating_mul(4) >= n_l0.saturating_mul(3),
                         &mut l0_sorted[..n_l0],
                     );
@@ -1212,14 +1320,8 @@ impl PyramidView<'_> {
                         }
                         if all_interior {
                             finite_acc = sample_l0_interior_unit::<P, S>(
-                                field_data,
-                                cells0,
-                                &soa_lo_i00,
-                                &soa_lo_i01,
-                                &soa_lo_fx,
-                                &soa_lo_fy,
-                                n,
-                                &mut samples,
+                                field_data, cells0, soa_lo_i00, soa_lo_i01, soa_lo_fx, soa_lo_fy,
+                                n, samples,
                             );
                             used_interior_unit = true;
                         }
@@ -1461,7 +1563,7 @@ impl PyramidView<'_> {
                 let ordered = if n_l01 > SUB_BATCH {
                     sort_by_tile(
                         &l01_idx[..n_l01],
-                        &prepared,
+                        prepared,
                         l01_maj_balance.saturating_mul(4) >= n_l01.saturating_mul(3),
                         &mut l01_sorted[..n_l01],
                     );
@@ -1497,23 +1599,9 @@ impl PyramidView<'_> {
                     if unit_l0 && let (Some(rx1), Some(ry1)) = (meta1.inv_sx, meta1.inv_sy) {
                         if all_interior && cells0 >= 2 && cells1 >= 2 {
                             finite_acc = sample_l01_interior_unit::<P, S>(
-                                field_data,
-                                cells0,
-                                coarse1,
-                                cells1,
-                                rx1,
-                                ry1,
-                                &soa_lo_i00,
-                                &soa_lo_i01,
-                                &soa_lo_fx,
-                                &soa_lo_fy,
-                                &soa_hi_i00,
-                                &soa_hi_i01,
-                                &soa_hi_fx,
-                                &soa_hi_fy,
-                                &soa_t,
-                                n,
-                                &mut samples,
+                                field_data, cells0, coarse1, cells1, rx1, ry1, soa_lo_i00,
+                                soa_lo_i01, soa_lo_fx, soa_lo_fy, soa_hi_i00, soa_hi_i01,
+                                soa_hi_fx, soa_hi_fy, soa_t, n, samples,
                             );
                         } else if pow2_both {
                             for plane in 0..P {
@@ -1757,6 +1845,20 @@ impl PyramidView<'_> {
             // Bucket 3: coarse-level queries (`lo_level >= 1`), tile-sorted and
             // evaluated plane-outer across 16-query L1D staging sub-batches.
             if !need_fallback && n_other > 0 {
+                let dummy_coarse_level = PackedCoarseLevel {
+                    corners: dummy_corners,
+                    data: &[],
+                    cells: 0,
+                    spacing_x: 1.0,
+                    spacing_y: 1.0,
+                    inv_sx: None,
+                    inv_sy: None,
+                };
+                let mut sub_coarse = [PackedCoarse {
+                    lo: dummy_coarse_level,
+                    hi: None,
+                    t: 0.0,
+                }; SUB_BATCH];
                 let pack_coarse = |level: u8, corners: PackedCorners| -> PackedCoarseLevel<'_> {
                     let meta = level_meta[level as usize];
                     PackedCoarseLevel {
@@ -1772,7 +1874,7 @@ impl PyramidView<'_> {
                 let indices = if n_other > 8 {
                     sort_by_tile(
                         &other_idx[..n_other],
-                        &prepared,
+                        prepared,
                         false,
                         &mut other_sorted[..n_other],
                     );
@@ -2111,8 +2213,10 @@ impl PyramidView<'_> {
                 ),
             });
         }
-        self.sample_batch_planes_each::<MAX_PLANES, DualRawSample>(
+        let mut scratch = SampleBatchScratchInner::<MAX_PLANES, DualRawSample>::new();
+        self.sample_batch_planes_each_with_scratch::<MAX_PLANES, DualRawSample>(
             queries,
+            &mut scratch,
             |q| self.sample_dual(q.position, q.scale),
             on_sample,
         )

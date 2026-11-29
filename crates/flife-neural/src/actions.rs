@@ -488,6 +488,18 @@ impl ActionDecoding {
             && self.minimum_child_fraction > 0.0
             && self.maximum_child_fraction < 1.0
     }
+
+    /// Whether every finite baseline-V1 `[f32; ACTION_WIDTH]` output is
+    /// guaranteed to decode without rate-overflow errors under `dt`, allowing
+    /// fused Pass-2/Stage-4–5 execution to preserve exact Pass-2-before-Stage-4
+    /// error precedence solely by scanning raw output finiteness.
+    #[must_use]
+    pub fn can_decode_v1_finite_f32_for_dt(&self, dt: f64) -> bool {
+        dt.is_finite()
+            && dt > 0.0
+            && (self.maximum_attempt_rate * dt).is_finite()
+            && (self.maximum_spend_rate * dt).is_finite()
+    }
 }
 
 /// An emission proposal, before any budget is consulted.

@@ -421,6 +421,37 @@ where
     );
 }
 
+/// [`join_indexed_capped`] variant that constructs one per-leaf scratch value
+/// `S` via `init()` at each leaf (`<= budget` times total), avoiding repeated
+/// stack initialization on every task.
+fn join_indexed_capped_with_init<T, S, I, F>(
+    base: usize,
+    tasks: &mut [T],
+    budget: usize,
+    init: &I,
+    f: &F,
+) where
+    T: Send,
+    I: Fn() -> S + Sync,
+    F: Fn(usize, &mut T, &mut S) + Sync,
+{
+    if budget <= 1 || tasks.len() <= 1 {
+        let mut state = init();
+        for (offset, task) in tasks.iter_mut().enumerate() {
+            f(base + offset, task, &mut state);
+        }
+        return;
+    }
+    let mid = tasks.len() / 2;
+    let left_budget = budget / 2;
+    let right_budget = budget - left_budget;
+    let (left, right) = tasks.split_at_mut(mid);
+    rayon::join(
+        || join_indexed_capped_with_init(base, left, left_budget, init, f),
+        || join_indexed_capped_with_init(base + mid, right, right_budget, init, f),
+    );
+}
+
 /// Single-mutex checkout stack for reusable per-worker scratch lanes in
 /// [`try_parallel_tasks_with_lanes`]. One `Mutex` total (instead of one per
 /// worker shard) eliminates per-shard `OnceBox<pthread_mutex_t>` allocations
@@ -681,6 +712,94 @@ where
             });
             for (offset, task) in head.iter_mut().enumerate() {
                 if let Err(error) = f_ref(offset, task) {
+                    first_error_ref.record(offset, error);
+                }
+            }
+        });
+    }))
+    .map_err(|_| worker_panicked(operation))?;
+    first_error.into_result()
+}
+
+/// Fallible dynamic work-stealing over `tasks` with per-worker stack-local
+/// scratch initialized lazily once per participating thread via `init`
+/// (`for_each_init` / `join_indexed_capped_with_init`), eliminating repeated
+/// multi-kilobyte stack probes and zero-initialization across hundreds of
+/// fine-grained tasks while preserving deterministic lowest-index error order.
+///
+/// # Errors
+/// Returns the lowest-index error produced by `f`, or
+/// [`CoreError::StateConflict`] if pool creation fails or any worker panics.
+pub fn try_parallel_tasks_with_init<T, S, I, F>(
+    workers: usize,
+    operation: &'static str,
+    tasks: &mut [T],
+    init: I,
+    f: F,
+) -> Result<(), CoreError>
+where
+    T: Send,
+    I: Fn() -> S + Sync,
+    F: Fn(usize, &mut T, &mut S) -> Result<(), CoreError> + Sync,
+{
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let pool = if workers <= 1 || tasks.len() == 1 || in_worker_dispatch() {
+        None
+    } else {
+        pool_for(workers, operation)?
+    };
+    let free = pool.as_ref().map_or(0, |p| free_pool_threads(p));
+    let active = workers.min(tasks.len()).min(free.saturating_add(1)).max(1);
+    let Some(pool) = pool.filter(|_| active > 1) else {
+        return catch_unwind(AssertUnwindSafe(|| {
+            let mut state = init();
+            for (index, task) in tasks.iter_mut().enumerate() {
+                f(index, task, &mut state)?;
+            }
+            Ok(())
+        }))
+        .map_err(|_| worker_panicked(operation))?;
+    };
+    let bg = active - 1;
+    let head_len = (tasks.len() / active).max(1).min(tasks.len() - 1);
+    let (head, rest) = tasks.split_at_mut(head_len);
+    let first_error = FirstError::new();
+    let first_error_ref = &first_error;
+    let init_ref = &init;
+    let f_ref = &f;
+    catch_unwind(AssertUnwindSafe(|| {
+        pool.in_place_scope(|scope| {
+            let _guard = DispatchGuard::enter();
+            scope.spawn(move |_| {
+                if bg >= free {
+                    rest.par_iter_mut()
+                        .enumerate()
+                        .with_min_len(1)
+                        .for_each_init(init_ref, |state, (offset, task)| {
+                            let index = head_len + offset;
+                            if let Err(error) = f_ref(index, task, state) {
+                                first_error_ref.record(index, error);
+                            }
+                        });
+                } else {
+                    join_indexed_capped_with_init(
+                        head_len,
+                        rest,
+                        bg,
+                        init_ref,
+                        &|index, task, state| {
+                            if let Err(error) = f_ref(index, task, state) {
+                                first_error_ref.record(index, error);
+                            }
+                        },
+                    );
+                }
+            });
+            let mut state = init_ref();
+            for (offset, task) in head.iter_mut().enumerate() {
+                if let Err(error) = f_ref(offset, task, &mut state) {
                     first_error_ref.record(offset, error);
                 }
             }
@@ -1630,5 +1749,100 @@ mod tests {
         let mut all_tids: HashSet<_> = lane_tids.into_iter().flatten().collect();
         all_tids.insert(off_tid);
         assert!(all_tids.len() <= workers);
+    }
+
+    #[test]
+    fn try_parallel_tasks_with_init_reuses_worker_state_and_orders_errors() {
+        let init_calls = AtomicUsize::new(0);
+        let mut out = vec![0_usize; 64];
+        try_parallel_tasks_with_init(
+            4,
+            "init reuse test",
+            &mut out,
+            || {
+                init_calls.fetch_add(1, Ordering::Relaxed);
+                100_usize
+            },
+            |index, slot, state| {
+                *state += 1;
+                *slot = index + 1;
+                Ok(())
+            },
+        )
+        .expect("init parallel tasks succeed");
+        for (i, &v) in out.iter().enumerate() {
+            assert_eq!(v, i + 1);
+        }
+        let calls = init_calls.load(Ordering::Relaxed);
+        assert!(
+            (1..=32).contains(&calls),
+            "expected per-split init reuse (<= 32 of 64 tasks), got {calls}"
+        );
+
+        // Lowest-index error wins deterministically across workers.
+        let mut err_tasks = vec![0_usize; 32];
+        let err = try_parallel_tasks_with_init(
+            4,
+            "init error order",
+            &mut err_tasks,
+            || 0_usize,
+            |index, _, _| {
+                if index == 7 || index == 19 || index == 29 {
+                    Err(CoreError::StateConflict {
+                        operation: "init error order",
+                        detail: format!("task {index}"),
+                    })
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("must report lowest failing task");
+        assert!(
+            err.to_string().contains("task 7"),
+            "expected task 7, got {err}"
+        );
+
+        // Capped path inside `overlap_off_cpu` (`bg < free` ->
+        // `join_indexed_capped_with_init` calls `init` at most `workers` times).
+        let capped_inits = AtomicUsize::new(0);
+        let sync = Barrier::new(2);
+        let sync_ref = &sync;
+        let (_, capped_out) = overlap_off_cpu(
+            6,
+            "overlap init test",
+            || {
+                sync_ref.wait();
+                sync_ref.wait();
+            },
+            |_| {
+                sync_ref.wait();
+                let mut tasks = vec![0_usize; 32];
+                try_parallel_tasks_with_init(
+                    3,
+                    "inner capped init",
+                    &mut tasks,
+                    || {
+                        capped_inits.fetch_add(1, Ordering::Relaxed);
+                        0_usize
+                    },
+                    |idx, slot, _| {
+                        *slot = idx + 1;
+                        Ok(())
+                    },
+                )
+                .expect("capped init succeeds");
+                sync_ref.wait();
+                tasks
+            },
+        )
+        .expect("overlap_off_cpu succeeds");
+        for (i, &v) in capped_out.iter().enumerate() {
+            assert_eq!(v, i + 1);
+        }
+        assert!(
+            capped_inits.load(Ordering::Relaxed) <= 3,
+            "capped path must init at most worker-budget leaves"
+        );
     }
 }

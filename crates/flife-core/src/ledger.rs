@@ -33,7 +33,7 @@
 
 use crate::clock::Tick;
 use crate::error::CoreError;
-use crate::numerics::{fold_nonneg_finite, is_finite_nonneg};
+use crate::numerics::fold_nonneg_finite;
 
 /// The class of a [`Flow`] (§4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1191,24 +1191,20 @@ impl LedgerLog {
         maintenance_controller: f64,
         motion_paid: f64,
     ) -> Result<(), CoreError> {
-        let has_uptake = uptake_absorbed != 0.0 || uptake_gain != 0.0;
-        let has_toxicity = toxicity_paid != 0.0;
-        let has_basal = maintenance_basal > 0.0;
-        let has_sensor = maintenance_sensor > 0.0;
-        let has_controller = maintenance_controller > 0.0;
-        let has_motion = motion_paid != 0.0;
-
-        let uptake_ok = !has_uptake
-            || (is_finite_nonneg(uptake_absorbed)
-                & is_finite_nonneg(uptake_gain)
-                & (uptake_gain <= uptake_absorbed));
-        let flows_ok = (!has_toxicity || is_finite_nonneg(toxicity_paid))
-            & (!has_basal || maintenance_basal.to_bits() < f64::INFINITY.to_bits())
-            & (!has_sensor || maintenance_sensor.to_bits() < f64::INFINITY.to_bits())
-            & (!has_controller || maintenance_controller.to_bits() < f64::INFINITY.to_bits())
-            & (!has_motion || is_finite_nonneg(motion_paid));
-
-        if !(uptake_ok & flows_ok) {
+        // Fast bit-order check: an IEEE-754 `f64` has `to_bits() < INF_BITS`
+        // iff it is finite and `>= +0.0` (strictly rejecting `-0.0`, all
+        // negatives, `±Inf`, and `NaN` in one unsigned max). Any `-0.0` or
+        // invalid input falls through to `record_stage123_flows_slow`, which
+        // handles `-0.0` folding and exact stage-order errors identically.
+        let max_bits = uptake_absorbed
+            .to_bits()
+            .max(uptake_gain.to_bits())
+            .max(toxicity_paid.to_bits())
+            .max(maintenance_basal.to_bits())
+            .max(maintenance_sensor.to_bits())
+            .max(maintenance_controller.to_bits())
+            .max(motion_paid.to_bits());
+        if max_bits >= f64::INFINITY.to_bits() || uptake_gain > uptake_absorbed {
             return self.record_stage123_flows_slow(
                 uptake_absorbed,
                 uptake_gain,
@@ -1220,36 +1216,40 @@ impl LedgerLog {
             );
         }
 
+        // Every argument is finite and `>= +0.0` (never `-0.0`), and
+        // `0.0 <= uptake_gain <= uptake_absorbed`, so `uptake_absorbed != 0.0`
+        // iff `has_uptake`, and no `+ 0.0` sign folding is needed.
         let mut added = 0_usize;
-        if has_uptake {
-            let d = uptake_absorbed + 0.0;
-            let c = uptake_gain + 0.0;
+        if uptake_absorbed != 0.0 {
             if !self.has_mixed_uptake_loss {
-                self.uptake.push((d, c));
+                self.uptake.push((uptake_absorbed, uptake_gain));
             } else {
-                self.other.push(Logged::Transfer(Transfer::Uptake, d, c));
+                self.other.push(Logged::Transfer(
+                    Transfer::Uptake,
+                    uptake_absorbed,
+                    uptake_gain,
+                ));
             }
             added += 1;
         }
-        if has_toxicity {
-            self.other
-                .push(Logged::Flow(Flow::Toxicity, toxicity_paid + 0.0));
+        if toxicity_paid != 0.0 {
+            self.other.push(Logged::Flow(Flow::Toxicity, toxicity_paid));
             added += 1;
         }
-        if has_basal {
+        if maintenance_basal != 0.0 {
             self.maintenance.push(maintenance_basal);
             added += 1;
         }
-        if has_sensor {
+        if maintenance_sensor != 0.0 {
             self.sensor.push(maintenance_sensor);
             added += 1;
         }
-        if has_controller {
+        if maintenance_controller != 0.0 {
             self.controller.push(maintenance_controller);
             added += 1;
         }
-        if has_motion {
-            self.motion.push(motion_paid + 0.0);
+        if motion_paid != 0.0 {
+            self.motion.push(motion_paid);
             added += 1;
         }
         self.len += added;

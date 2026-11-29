@@ -725,12 +725,13 @@ pub fn observe_for_controller_f32_checked_into(
     // Single fused branch-free NEON pass over the 16 chemical channel pairs
     // (`1..33`, which LLVM auto-vectorizes 2× to 4 channels/iter with all 4
     // poly9 constants + 5 tie/subnormal constants live in NEON registers):
-    // tracks one nonnegative `z_abs_sum` instead of separate `val_acc` +
-    // `z_abs_max` accumulators, eliminating `c3` constant spills, `fminnm`/
-    // `fmaxnm`, and stack allocas. Since every `|z_k| >= 0`,
-    // `z_abs_sum[0] + z_abs_sum[1] < F32_FINITE_LIMIT` proves every `z_k` is
-    // finite in both F64 and F32; rare extreme sums fall back to
-    // `verify_f32_finite_slow` for exact checks.
+    // tracks unsigned F32 magnitude bits `z_max_bits` directly from the
+    // narrowed `f32` outputs (`mag < 0x7f80_0000` iff finite in BOTH F64 and
+    // F32), fitting in one NEON vector without scalar `z_abs_sum` stack spills.
+    // Non-finite or F32-overflowing values fall back to `verify_f32_finite_slow`
+    // for exact error checks.
+    const F32_MAG_MASK: u32 = 0x7fff_ffff;
+    const F32_INF_BITS: u32 = 0x7f80_0000;
     let val_pairs = value_slots[1..].as_chunks_mut::<2>().0;
     let x_pairs = x_slots[1..].as_chunks_mut::<2>().0;
     let y_pairs = y_slots[1..].as_chunks_mut::<2>().0;
@@ -738,9 +739,9 @@ pub fn observe_for_controller_f32_checked_into(
     let m_pairs = moments.as_chunks::<2>().0;
     let mx_pairs = moments_x.as_chunks::<2>().0;
     let my_pairs = moments_y.as_chunks::<2>().0;
-    let (slow_mask, z_abs_sum) = if unit_l {
+    let (slow_mask, z_f32_ok) = if unit_l {
         let mut mask = 0_u16;
-        let mut z_abs_sum = [0.0_f64; 2];
+        let mut z_max_bits = [0_u32; 2];
         for (pair_idx, ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my)) in val_pairs
             .iter_mut()
             .zip(x_pairs.iter_mut())
@@ -753,8 +754,13 @@ pub fn observe_for_controller_f32_checked_into(
         {
             let z0 = m[0] / regularized;
             let z1 = m[1] / regularized;
-            *dst_f32 = [z0 as f32, z1 as f32];
-            z_abs_sum = [z_abs_sum[0] + z0.abs(), z_abs_sum[1] + z1.abs()];
+            let z0_f32 = z0 as f32;
+            let z1_f32 = z1 as f32;
+            *dst_f32 = [z0_f32, z1_f32];
+            z_max_bits = [
+                z_max_bits[0].max(z0_f32.to_bits() & F32_MAG_MASK),
+                z_max_bits[1].max(z1_f32.to_bits() & F32_MAG_MASK),
+            ];
             let g0x = (mx[0] - z0 * density_x) / regularized;
             let g1x = (mx[1] - z1 * density_x) / regularized;
             let g0y = (my[0] - z0 * density_y) / regularized;
@@ -767,9 +773,9 @@ pub fn observe_for_controller_f32_checked_into(
             *y_pair = [sy0, sy1];
             mask |= u16::from(!ok) << pair_idx;
         }
-        (mask, z_abs_sum)
+        (mask, z_max_bits[0].max(z_max_bits[1]) < F32_INF_BITS)
     } else {
-        encode_scaled_channel_pairs(
+        let (mask, z_abs_sum) = encode_scaled_channel_pairs(
             l,
             regularized,
             density_x,
@@ -781,7 +787,8 @@ pub fn observe_for_controller_f32_checked_into(
             m_pairs,
             mx_pairs,
             my_pairs,
-        )
+        );
+        (mask, z_abs_sum[0] + z_abs_sum[1] < F32_FINITE_LIMIT)
     };
     if slow_mask != 0 {
         saturate_slow_pairs(slow_mask, l, unit_l, out_gradients, x_slots, y_slots)?;
@@ -791,9 +798,8 @@ pub fn observe_for_controller_f32_checked_into(
     let de = tanh_f64_as_f32(de_arg).ok_or_else(|| err_tanh_undef(de_arg))?;
     let energy_norm = intrinsic.energy / energy_denom;
     let age_norm = intrinsic.age_seconds / age_denom;
-    let z_total = z_abs_sum[0] + z_abs_sum[1];
     let scalar_sum = (q0 + (gx0 + gy0)) + (energy_norm + age_norm);
-    let fast_ok = (z_total < F32_FINITE_LIMIT)
+    let fast_ok = z_f32_ok
         & ((scalar_sum.to_bits() & 0x7fff_ffff_ffff_ffff) < f64::INFINITY.to_bits())
         & (q0.abs() < F32_FINITE_LIMIT)
         & (energy_norm.abs() < F32_FINITE_LIMIT)

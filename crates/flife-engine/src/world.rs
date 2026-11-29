@@ -133,7 +133,7 @@ use crate::contact::{
     ContactRules, ContactV2Buffers, ContactV2Sweep, ContactWork, CrowdingWork, PcpSweepParams,
     TROPHALLAXIS_QUANTUM, TrophallaxisSweepParams, VelocityAlignmentSweepParams,
 };
-use crate::costs::{MaintenanceCosts, MaintenanceSettlement};
+use crate::costs::{MaintenanceBill, MaintenanceCosts, MaintenanceSettlement};
 use crate::emission::{
     CachedFootprint, EmissionContext, EmissionPolicy, EmissionSettlement,
     INITIAL_SECRETORY_READINESS,
@@ -6099,12 +6099,28 @@ struct OverlapPhase56<'a> {
     /// round-trips and the Pass-2 parallel barrier).
     fused_flat_held: bool,
     /// When `Some(comp_prefix)`, Pass 1 fused `motion_response · gradients`
-    /// directly into the unused tail `compositions[comp_prefix..]` (`0 B` extra
-    /// memory) instead of writing 528-byte gradients into `decisions`. Phase 6
-    /// fused chemistry uses only `compositions[..comp_prefix]`, and
-    /// [`pre_settle_stage123`] reads the 16-byte pre-accumulated sums from the
-    /// disjoint tail.
+    /// and plain-V1 maintenance bill terms (`[ax, ay, sensor_cost,
+    /// controller_cost]`, 32 B/org) directly into the unused tail
+    /// `compositions[comp_prefix..]` (`0 B` extra memory) instead of writing
+    /// 528-byte gradients into `decisions`. Phase 6 fused chemistry uses only
+    /// `compositions[..comp_prefix]`, and [`gather_and_pre_settle_stage123_fused`]
+    /// consumes the 32-byte metadata in a single pass over `rows`/`working`
+    /// with zero `population.genomes` lookups.
     fused_accel_prefix: Option<usize>,
+}
+
+impl OverlapPhase56<'_> {
+    /// Clear all speculative overlap outputs before returning a non-mutating
+    /// fallback (`Batched::Device` or `Err`) to [`decide_with`].
+    fn reset_for_fallback(&mut self) {
+        self.uptake_result = None;
+        self.fused_chem_done = false;
+        self.working_result = None;
+        self.working_spatial = false;
+        self.pre_settled_tiles = 0;
+        self.fused_flat_held = false;
+        self.fused_accel_prefix = None;
+    }
 }
 
 #[expect(
@@ -6362,6 +6378,50 @@ fn run_overlapped_phase56(
             );
         }
     }
+    let pre_meta: Option<&[[f64; 4]]> = match ov.fused_accel_prefix {
+        Some(comp_prefix) => ov
+            .compositions
+            .get(comp_prefix..)
+            .and_then(|tail| tail.as_flattened().as_chunks::<4>().0.get(..rows.len())),
+        None => None,
+    };
+    if let Some(meta) = pre_meta
+        && ov.fused_chem_done
+        && !row_to_spatial.is_empty()
+        && ov.watch_organism.is_none()
+        && rules.v2.feature_bitmask() == 0
+        && !ov.settle_tiles.is_empty()
+        && ov.spatial_uptake.len() == rows.len()
+        && row_to_spatial.len() == rows.len()
+    {
+        match gather_and_pre_settle_stage123_fused(
+            rules,
+            rows,
+            (row_to_spatial, ov.spatial_uptake.as_slice()),
+            meta,
+            ov.working,
+            ov.settle_tiles,
+            cpu_workers,
+        ) {
+            Ok(active_tiles) => {
+                ov.working_spatial = true;
+                ov.working_result = Some(Ok(()));
+                ov.pre_settled_tiles = active_tiles;
+                if ov.can_apply_grants && active_tiles > 0 {
+                    // `apply_grants_on` validates everything before mutating
+                    // `observed`; on `Err` nothing is written and Phase 9
+                    // reproduces the exact error.
+                    ov.grants_applied = apply_grants_on(observed, ov.grants, cpu_workers).is_ok();
+                }
+            }
+            Err(_) => {
+                ov.working_spatial = false;
+                ov.working_result = None;
+                ov.pre_settled_tiles = 0;
+            }
+        }
+        return;
+    }
     ov.working_spatial = !row_to_spatial.is_empty();
     ov.working_result = Some(gather_working_rows(
         rules,
@@ -6373,17 +6433,9 @@ fn run_overlapped_phase56(
         ov.working,
         cpu_workers,
     ));
-    let pre_accel: Option<&[[f64; 2]]> = match ov.fused_accel_prefix {
-        Some(comp_prefix) => ov
-            .compositions
-            .get(comp_prefix..)
-            .and_then(|tail| tail.as_flattened().as_chunks::<2>().0.get(..rows.len())),
-        None => None,
-    };
-    let pre_accel_ready = ov.fused_accel_prefix.is_none() || pre_accel.is_some();
-    if ov.fused_chem_done
+    if ov.fused_accel_prefix.is_none()
+        && ov.fused_chem_done
         && ov.working_spatial
-        && pre_accel_ready
         && matches!(ov.working_result, Some(Ok(())))
         && ov.watch_organism.is_none()
         && rules.v2.motor().is_none()
@@ -6399,7 +6451,6 @@ fn run_overlapped_phase56(
             population,
             (row_to_spatial, ov.spatial_uptake.as_slice()),
             decisions,
-            pre_accel,
             ov.working.as_mut_slice(),
             ov.settle_tiles,
             cpu_workers,
@@ -6621,27 +6672,26 @@ fn encode_for_controller_f32_checked_into(
     )
 }
 
-/// Fused counterpart to [`encode_for_controller_f32_checked_into`] that stages
-/// unsaturated gradients in an L1D-local 528-byte buffer (preserving the
-/// 2×-unrolled 4-channel/iter NEON `tanh_poly9` loop with all 32 NEON registers
-/// free) and immediately reduces `motion_response · gradients` in exact
-/// left-to-right 2-wide NEON order, eliminating all 528-byte DRAM writes to
-/// `Scratch::decisions`.
+/// Fused counterpart to [`encode_for_controller_f32_checked_into`] that takes
+/// a pre-extracted [`Intrinsic`] (avoiding a second random read of 448-byte
+/// `rows[row_idx]` inside `sample_batch_each`), stages unsaturated gradients
+/// in an L1D-local 528-byte buffer (preserving the 2×-unrolled 4-channel/iter
+/// NEON `tanh_poly9` loop with all 32 NEON registers free), and immediately
+/// reduces `motion_response · gradients` in exact left-to-right 2-wide NEON
+/// order, eliminating all 528-byte DRAM writes to `Scratch::decisions`.
 #[inline(never)]
 fn encode_for_controller_f32_checked_with_accel_into(
     rules: &Rules,
-    organism: &Organism,
+    intrinsic: &Intrinsic,
     raw: &RawSample,
-    from: Tick,
     motion_response: &[f64; RESPONSE_TERMS],
     grads_scratch: &mut [[f64; 2]; RESPONSE_TERMS],
     out_inputs_f32: &mut [f32; SENSOR_WIDTH],
 ) -> Result<([f64; 2], bool), CoreError> {
-    let finite = encode_for_controller_f32_checked_into(
-        rules,
-        organism,
+    let finite = observe_for_controller_f32_checked_into(
         raw,
-        from,
+        intrinsic,
+        &rules.scales,
         out_inputs_f32,
         grads_scratch,
     )?;
@@ -7605,9 +7655,10 @@ fn compute_tile_compositions(
 /// compositions (`66 × 66 = 4,356` on `1024²`).
 const MAX_HALO_CELLS: usize = 4_608;
 
-/// Compute `(comp_prefix, accel_slots)` inside `Scratch::compositions` when
+/// Compute `(comp_prefix, meta_slots)` inside `Scratch::compositions` when
 /// the unused tail beyond `workers * halo_cells` can store `rows_len`
-/// pre-accumulated `[f64; 2]` motion-gradient sums with zero extra memory.
+/// 32-byte `[accel_x, accel_y, sensor_cost, controller_cost]` metadata records
+/// (`[f64; 4]`) with zero extra memory.
 fn fused_accel_layout(
     rules: &Rules,
     workers: usize,
@@ -7636,14 +7687,14 @@ fn fused_accel_layout(
     }
     let comp_prefix = workers.checked_mul(halo_cells)?;
     let total_u32_slots = workers.checked_mul(halo_cells.checked_mul(2)?)?;
-    let pairs_per_slot = CHANNELS / 2;
-    let accel_slots = rows_len.div_ceil(pairs_per_slot);
-    if comp_prefix.checked_add(accel_slots)? > compositions_cap
+    let meta_per_slot = CHANNELS / 4;
+    let meta_slots = rows_len.div_ceil(meta_per_slot);
+    if comp_prefix.checked_add(meta_slots)? > compositions_cap
         || total_u32_slots > packet_compositions_cap
     {
         return None;
     }
-    Some((comp_prefix, accel_slots))
+    Some((comp_prefix, meta_slots))
 }
 
 #[expect(
@@ -7667,7 +7718,12 @@ fn spatial_chemistry_prepass_fused(
     let grid = observed.grid();
     let gx = grid.cells_x() as usize;
     let gy = grid.cells_y() as usize;
-    if workers <= 1 || gx < SPATIAL_NX || gy < SPATIAL_NY {
+    if workers <= 1
+        || !gx.is_power_of_two()
+        || !gy.is_power_of_two()
+        || gx < SPATIAL_NX
+        || gy < SPATIAL_NY
+    {
         spatial_uptake.clear();
         return false;
     }
@@ -8444,100 +8500,197 @@ fn err_pre_settle_slot(id: OrganismId) -> CoreError {
     }
 }
 
-/// Fused Stage 1–3 tile kernel reading 16-byte pre-accumulated
-/// `motion_response · gradients` sums directly from SLC-resident `accel_sums`
-/// (zero `Scratch::decisions` reads, zero `traits.motion_response()` loads).
-/// Kept in its own compact leaf function so LLVM inlines `MaintenanceCosts`,
-/// `Motion::propose`/`settle`/`displace`, and `LedgerLog::record_stage123_flows`.
+#[cold]
+#[inline(never)]
+fn err_pre_settle_decision_index(dec_idx: u32, decision_count: usize) -> CoreError {
+    CoreError::StateConflict {
+        operation: "gather decisions",
+        detail: format!("decision index {dec_idx} out of bounds for {decision_count}"),
+    }
+}
+
+/// Single-pass plain-V1 fused Working-gather + Stages 1–3 tile kernel: reads
+/// `rows` sequentially, consumes 32-byte SLC-resident Pass-1 metadata
+/// `[accel_x, accel_y, sensor_cost, controller_cost]` (`meta[s_idx]`) and
+/// precomputed `(UptakeSettlement, EnergyBudget)` (`spatial_uptake[s_idx]`),
+/// settles Stages 1–3 in registers, and writes each `Working` row exactly once
+/// — eliminating the separate `gather_working_rows` pass (160 MB/tick `Working`
+/// write+read traffic + barrier) and all 214 MB/tick random `population.genomes`
+/// lookups.
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
     reason = "out-of-line leaf tile runner keeping IR compact for full callee inlining"
 )]
-fn pre_settle_stage123_fused_tile(
+fn gather_and_pre_settle_stage123_fused_tile(
     rules: &Rules,
-    population: &Population,
-    ordered_slots: &[u32],
     row_to_spatial: &[u32],
     spatial_uptake: &[PrecomputedUptake],
-    accel_sums: &[[f64; 2]],
-    step_seconds: f64,
+    meta: &[[f64; 4]],
     base_basal: f64,
     start: usize,
+    row_run: &[Organism],
     sub_run: &mut [Working],
     buf: &mut SettleTileBuf,
 ) -> Result<(), CoreError> {
-    for (offset, organism) in sub_run.iter_mut().enumerate() {
+    let decision_count = row_to_spatial.len();
+    for (offset, (committed_org, slot)) in row_run.iter().zip(sub_run.iter_mut()).enumerate() {
         let row_idx = start + offset;
-        let phys_slot = ordered_slots[row_idx] as usize;
-        let Some((slot_id, genome)) = population.id_and_genome_at_slot(phys_slot) else {
-            return Err(err_pre_settle_slot(organism.committed.id));
-        };
-        if slot_id != organism.committed.id {
-            return Err(err_pre_settle_slot(organism.committed.id));
+        let dec_idx = row_to_spatial[row_idx];
+        let s_idx = dec_idx as usize;
+        if s_idx >= decision_count {
+            return Err(err_pre_settle_decision_index(dec_idx, decision_count));
         }
-        let sensing_scale = genome.traits().sensing_scale();
-        let parameters = parameter_count(&rules.catalog, genome)?;
-        let s_idx = row_to_spatial[row_idx] as usize;
         let (uptake, mut budget) = spatial_uptake[s_idx];
-        let mut vitality = organism.vitality;
+        let mut vitality = Vitality::new();
+        let mut velocity = committed_org.velocity;
+        let mut position = committed_org.position;
 
         if !vitality.check(BudgetStage::Chemistry, &budget)? {
             uptake.record(&mut buf.flows)?;
-            organism.budget = budget;
-            organism.vitality = vitality;
-            continue;
-        }
-
-        let maintenance = rules
-            .costs
-            .bill_with_seconds_and_basal_multiplier(
-                step_seconds,
-                base_basal,
-                sensing_scale,
-                parameters,
-                true,
-                organism.basal_multiplier,
-            )?
+        } else {
+            let [ax, ay, sensor_cost, controller_cost] = meta[s_idx];
+            let maintenance = MaintenanceBill {
+                basal: base_basal,
+                sensor: sensor_cost,
+                controller: controller_cost,
+            }
             .settle(&mut budget)?;
-        if !vitality.check(BudgetStage::Maintenance, &budget)? {
-            uptake.record(&mut buf.flows)?;
-            maintenance.record(&mut buf.flows)?;
-            organism.budget = budget;
-            organism.vitality = vitality;
-            continue;
+            if !vitality.check(BudgetStage::Maintenance, &budget)? {
+                uptake.record(&mut buf.flows)?;
+                maintenance.record(&mut buf.flows)?;
+            } else {
+                let ratio = rules.response_gain(uptake.absorbed)?;
+                let acceleration = rules.motion.acceleration_from_sum(ratio, [ax, ay])?;
+                let proposed = rules.motion.propose(velocity, acceleration)?;
+                let moved = rules.motion.settle(proposed, &mut budget)?;
+                buf.flows.record_stage123_flows(
+                    uptake.absorbed,
+                    uptake.gain,
+                    uptake.toxicity.paid,
+                    maintenance.paid.basal,
+                    maintenance.paid.sensor,
+                    maintenance.paid.controller,
+                    moved.cost.paid,
+                )?;
+                velocity = moved.velocity;
+                position = rules.motion.displace(&rules.grid, position, velocity)?;
+                let _ = vitality.check(BudgetStage::Motion, &budget)?;
+            }
         }
 
-        let ratio = rules.response_gain(uptake.absorbed)?;
-        let acceleration = rules
-            .motion
-            .acceleration_from_sum(ratio, accel_sums[s_idx])?;
-        let proposed = rules.motion.propose(organism.velocity, acceleration)?;
-        let moved = rules.motion.settle(proposed, &mut budget)?;
-        buf.flows.record_stage123_flows(
-            uptake.absorbed,
-            uptake.gain,
-            uptake.toxicity.paid,
-            maintenance.paid.basal,
-            maintenance.paid.sensor,
-            maintenance.paid.controller,
-            moved.cost.paid,
-        )?;
-        let velocity = moved.velocity;
-        let position = rules
-            .motion
-            .displace(&rules.grid, organism.position, velocity)?;
-        let _ = vitality.check(BudgetStage::Motion, &budget)?;
-        organism.budget = budget;
-        organism.vitality = vitality;
-        organism.velocity = velocity;
-        organism.position = position;
+        slot.committed = CommittedRow::from_organism(committed_org);
+        slot.budget = budget;
+        slot.vitality = vitality;
+        slot.decision_index = dec_idx;
+        slot.basal_multiplier = 1.0;
+        slot.local_crowding = 0;
+        slot.position = position;
+        slot.velocity = velocity;
+        slot.cooldown_deadline = committed_org.cooldown_deadline;
+        slot.secretory_readiness = committed_org.secretory_readiness;
+        slot.emission_cooldown_deadline = committed_org.emission_cooldown_deadline;
+        slot.emitted = false;
+        slot.has_intent = false;
+        slot.emission_paid = 0.0;
+        slot.lysed_residual = 0.0;
     }
     Ok(())
 }
 
+/// Fused Working-gather + Stages 1–3 overlap runner for plain-V1 all-due
+/// worlds whose Pass 1 produced 32-byte `meta` entries in the unused tail of
+/// `Scratch::compositions`.
+fn gather_and_pre_settle_stage123_fused(
+    rules: &Rules,
+    rows: &[Organism],
+    spatial_precomputed: (&[u32], &[PrecomputedUptake]),
+    meta: &[[f64; 4]],
+    working: &mut Vec<Working>,
+    settle_tiles: &mut [SettleTileBuf],
+    workers: usize,
+) -> Result<usize, CoreError> {
+    let (row_to_spatial, spatial_uptake) = spatial_precomputed;
+    if workers <= 1
+        || rows.is_empty()
+        || settle_tiles.is_empty()
+        || row_to_spatial.len() != rows.len()
+        || spatial_uptake.len() != rows.len()
+        || meta.len() != rows.len()
+        || rules.v2.feature_bitmask() != 0
+        || !matches!(rules.exchange, ExchangeKernel::GridCicV1)
+        || u32::try_from(rows.len()).is_err()
+    {
+        return Err(CoreError::StateConflict {
+            operation: "pre-settle stages 1-3",
+            detail: "fused pre-settle preconditions not met".to_owned(),
+        });
+    }
+    let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), rows.len());
+    if active_tiles == 0 || active_tiles > settle_tiles.len() {
+        return Err(CoreError::StateConflict {
+            operation: "pre-settle stages 1-3",
+            detail: "pre-settle tile count exceeds pre-reserved tiles".to_owned(),
+        });
+    }
+    for tile in &mut settle_tiles[..active_tiles] {
+        if tile.rows < sub_len || tile.trail_emissions.is_some() || tile.byproducts.is_some() {
+            return Err(CoreError::StateConflict {
+                operation: "pre-settle stages 1-3",
+                detail: "settle tile buffer requires resize".to_owned(),
+            });
+        }
+        tile.clear();
+    }
+    let placeholder = Working {
+        committed: CommittedRow::from_organism(&rows[0]),
+        budget: EnergyBudget::new(0.0)?,
+        vitality: Vitality::new(),
+        decision_index: 0,
+        basal_multiplier: 1.0,
+        local_crowding: 0,
+        position: [0.0, 0.0],
+        velocity: [0.0, 0.0],
+        cooldown_deadline: Tick::new(0),
+        secretory_readiness: 0.0,
+        emission_cooldown_deadline: Tick::new(0),
+        emitted: false,
+        has_intent: false,
+        emission_paid: 0.0,
+        lysed_residual: 0.0,
+    };
+    set_len_reuse(working, rows.len(), placeholder);
+    let base_basal = rules.step.seconds_per_tick() * rules.costs.coefficients().0;
+    let mut tasks: Vec<(usize, &[Organism], &mut [Working], &mut SettleTileBuf)> = rows
+        .chunks(sub_len)
+        .zip(working.chunks_mut(sub_len))
+        .zip(settle_tiles[..active_tiles].iter_mut())
+        .enumerate()
+        .map(|(idx, ((row_run, sub_run), buf))| (idx * sub_len, row_run, sub_run, buf))
+        .collect();
+    flife_core::pool::try_parallel_tasks(
+        workers,
+        "pre-settle stages 1-3",
+        &mut tasks,
+        |_, (start, row_run, sub_run, buf)| {
+            gather_and_pre_settle_stage123_fused_tile(
+                rules,
+                row_to_spatial,
+                spatial_uptake,
+                meta,
+                base_basal,
+                *start,
+                row_run,
+                sub_run,
+                buf,
+            )
+        },
+    )?;
+    Ok(active_tiles)
+}
+
 /// Legacy Stage 1–3 tile kernel reading full `Decision::gradients` when
-/// pre-accumulated acceleration sums were not fused in Pass 1 (for example on
+/// pre-accumulated metadata was not fused in Pass 1 (for example on
 /// multi-rate cadence or V2 worlds).
 #[cold]
 #[inline(never)]
@@ -8635,16 +8788,11 @@ fn pre_settle_stage123_decisions_tile(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private Stage 1-3 overlap runner dispatching compact leaf tile functions"
-)]
 fn pre_settle_stage123(
     rules: &Rules,
     population: &Population,
     spatial_precomputed: (&[u32], &[PrecomputedUptake]),
     decisions: &[Decision],
-    pre_accel: Option<&[[f64; 2]]>,
     working: &mut [Working],
     settle_tiles: &mut [SettleTileBuf],
     workers: usize,
@@ -8657,7 +8805,6 @@ fn pre_settle_stage123(
         || ordered_slots.len() != working.len()
         || row_to_spatial.len() != working.len()
         || spatial_uptake.len() != working.len()
-        || pre_accel.is_some_and(|accel| accel.len() != working.len())
         || !matches!(rules.exchange, ExchangeKernel::GridCicV1)
     {
         return Err(CoreError::StateConflict {
@@ -8700,36 +8847,20 @@ fn pre_settle_stage123(
         "pre-settle stages 1-3",
         &mut tasks,
         |_, (start, sub_run, buf)| {
-            if let Some(accel_sums) = pre_accel {
-                pre_settle_stage123_fused_tile(
-                    rules,
-                    population,
-                    ordered_slots,
-                    row_to_spatial,
-                    spatial_uptake,
-                    accel_sums,
-                    step_seconds,
-                    base_basal,
-                    *start,
-                    sub_run,
-                    buf,
-                )
-            } else {
-                pre_settle_stage123_decisions_tile(
-                    rules,
-                    population,
-                    ordered_slots,
-                    row_to_spatial,
-                    spatial_uptake,
-                    decisions,
-                    trusted_motion,
-                    step_seconds,
-                    base_basal,
-                    *start,
-                    sub_run,
-                    buf,
-                )
-            }
+            pre_settle_stage123_decisions_tile(
+                rules,
+                population,
+                ordered_slots,
+                row_to_spatial,
+                spatial_uptake,
+                decisions,
+                trusted_motion,
+                step_seconds,
+                base_basal,
+                *start,
+                sub_run,
+                buf,
+            )
         },
     )?;
     Ok(active_tiles)
@@ -11257,14 +11388,50 @@ fn pass1_flat_f32_spatial<'p>(
     Ok(())
 }
 
+const PASS1_FUSED_BATCH: usize = 512;
+static PASS1_ZERO_RESPONSE: [f64; RESPONSE_TERMS] = [0.0; RESPONSE_TERMS];
+
+/// Per-worker reusable stack scratch for [`pass1_flat_f32_spatial_fused_accel`],
+/// initialized once per participating Rayon thread via
+/// [`flife_core::pool::try_parallel_tasks_with_init`] instead of probing and
+/// zeroing ~36 KiB on every one of the 256 spatial macro-tiles.
+struct Pass1FusedBuf<'p> {
+    queries: [SensorQuery; PASS1_FUSED_BATCH],
+    intrinsics: [Intrinsic; PASS1_FUSED_BATCH],
+    responses: [&'p [f64; RESPONSE_TERMS]; PASS1_FUSED_BATCH],
+    grads_scratch: [[f64; 2]; RESPONSE_TERMS],
+}
+
+impl Pass1FusedBuf<'_> {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            queries: [SensorQuery {
+                position: [0.0, 0.0],
+                scale: 0.0,
+            }; PASS1_FUSED_BATCH],
+            intrinsics: [Intrinsic {
+                energy: 0.0,
+                age_seconds: 0.0,
+                velocity: [0.0, 0.0],
+                energy_change_per_second: 0.0,
+            }; PASS1_FUSED_BATCH],
+            responses: [&PASS1_ZERO_RESPONSE; PASS1_FUSED_BATCH],
+            grads_scratch: [[0.0_f64; 2]; RESPONSE_TERMS],
+        }
+    }
+}
+
 /// Plain-V1 all-due spatial Pass-1 kernel that fuses `motion_response ·
-/// gradients` directly into 16-byte `accel_out` entries (carved from the unused
-/// tail of `Scratch::compositions`), eliminating all 528-byte `decisions`
-/// gradient stores (211 MB/tick at 400k) and touching zero bytes of
-/// `Scratch::decisions`.
+/// gradients` and maintenance bill terms `[ax, ay, sensor_cost,
+/// controller_cost]` directly into 32-byte `meta_out` entries (carved from the
+/// unused tail of `Scratch::compositions`), while staging 40-byte [`Intrinsic`]
+/// records in the worker-local [`Pass1FusedBuf`] so `sample_batch_each` never
+/// re-touches the 179 MB `rows` array and zero bytes of `Scratch::decisions`
+/// are touched.
 #[expect(
     clippy::too_many_arguments,
-    reason = "plain-V1 spatial Pass-1 tile worker taking pre-split output buffers"
+    reason = "plain-V1 spatial Pass-1 tile worker taking pre-split output buffers and worker scratch"
 )]
 fn pass1_flat_f32_spatial_fused_accel<'p>(
     rules: &'p Rules,
@@ -11277,27 +11444,26 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut [FlatControllerJob<'p>],
-    accel_out: &mut [[f64; 2]],
+    meta_out: &mut [[f64; 4]],
+    buf: &mut Pass1FusedBuf<'p>,
 ) -> Result<(), CoreError> {
-    const FLAT_SAMPLE_BATCH: usize = 512;
-    static ZERO_RESPONSE: [f64; RESPONSE_TERMS] = [0.0; RESPONSE_TERMS];
+    let step_seconds = rules.step.seconds_per_tick();
+    let base_basal = step_seconds * rules.costs.coefficients().0;
 
-    let mut queries = [SensorQuery {
-        position: [0.0, 0.0],
-        scale: 1.0,
-    }; FLAT_SAMPLE_BATCH];
-    let mut responses: [&'p [f64; RESPONSE_TERMS]; FLAT_SAMPLE_BATCH] =
-        [&ZERO_RESPONSE; FLAT_SAMPLE_BATCH];
-    let mut grads_scratch = [[0.0_f64; 2]; RESPONSE_TERMS];
-
-    for (chunk_idx, idx_chunk) in row_indices.chunks(FLAT_SAMPLE_BATCH).enumerate() {
+    for (chunk_idx, idx_chunk) in row_indices.chunks(PASS1_FUSED_BATCH).enumerate() {
         let count = idx_chunk.len();
-        let local_base = chunk_idx * FLAT_SAMPLE_BATCH;
+        let local_base = chunk_idx * PASS1_FUSED_BATCH;
         let jobs_chunk = jobs_out
             .get_mut(local_base..local_base + count)
             .ok_or_else(|| CoreError::StateConflict {
                 operation: "controller batch",
                 detail: "flat job buffer shorter than organism chunk".to_owned(),
+            })?;
+        let chunk_meta = meta_out
+            .get_mut(local_base..local_base + count)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "controller batch",
+                detail: "fused metadata buffer shorter than organism chunk".to_owned(),
             })?;
         for i in 0..count {
             let row_idx = idx_chunk[i] as usize;
@@ -11320,16 +11486,40 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 operation: "controller batch",
                 detail: format!("{} holds no arena slot", organism.id),
             })?;
+            let controller = genome.controller(&rules.catalog, &rules.limits)?;
+            let parameters =
+                u32::try_from(controller.topology().parameter_count()).map_err(|_| {
+                    CoreError::Overflow {
+                        quantity: "controller parameter count",
+                    }
+                })?;
             let traits = genome.traits();
-            queries[i] = SensorQuery {
+            let sensing_scale = traits.sensing_scale();
+            let bill = rules.costs.bill_with_seconds_and_basal_multiplier(
+                step_seconds,
+                base_basal,
+                sensing_scale,
+                parameters,
+                true,
+                1.0,
+            )?;
+            buf.queries[i] = SensorQuery {
                 position: organism.position,
-                scale: traits.sensing_scale(),
+                scale: sensing_scale,
             };
-            responses[i] = traits.motion_response();
+            buf.intrinsics[i] = Intrinsic {
+                energy: organism.energy,
+                age_seconds: age_seconds(organism.birth_tick, from, rules.step)?,
+                velocity: organism.velocity,
+                energy_change_per_second: organism.energy_change_rate,
+            };
+            buf.responses[i] = traits.motion_response();
+            chunk_meta[i][2] = bill.sensor;
+            chunk_meta[i][3] = bill.controller;
             jobs_chunk[i] = FlatControllerJob {
                 genome: organism.genome,
                 slot: arena_slot,
-                controller: genome.controller(&rules.catalog, &rules.limits)?,
+                controller,
             };
         }
         let chunk_in_f32 = in_f32
@@ -11344,15 +11534,7 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 operation: "controller batch",
                 detail: "flat finite flag buffer shorter than organism chunk".to_owned(),
             })?;
-        let chunk_accel = accel_out
-            .get_mut(local_base..local_base + count)
-            .ok_or_else(|| CoreError::StateConflict {
-                operation: "controller batch",
-                detail: "fused acceleration buffer shorter than organism chunk".to_owned(),
-            })?;
-        view.sample_batch_each(&queries[..count], |i, raw| {
-            let row_idx = idx_chunk[i] as usize;
-            let organism = &rows[row_idx];
+        view.sample_batch_each(&buf.queries[..count], |i, raw| {
             let dst = &mut chunk_in_f32[i * SENSOR_WIDTH..(i + 1) * SENSOR_WIDTH];
             let base_arr: &mut [f32; SENSOR_WIDTH] =
                 dst.try_into().map_err(|_| CoreError::StateConflict {
@@ -11361,15 +11543,15 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 })?;
             let (accel_sum, base_finite) = encode_for_controller_f32_checked_with_accel_into(
                 rules,
-                organism,
+                &buf.intrinsics[i],
                 raw,
-                from,
-                responses[i],
-                &mut grads_scratch,
+                buf.responses[i],
+                &mut buf.grads_scratch,
                 base_arr,
             )?;
             chunk_in_fin[i] = u8::from(base_finite);
-            chunk_accel[i] = accel_sum;
+            chunk_meta[i][0] = accel_sum[0];
+            chunk_meta[i][1] = accel_sum[1];
             Ok(())
         })?;
     }
@@ -11615,26 +11797,26 @@ fn decide_batched_flat_f32(
 
         {
             let view = pyramid.view(&*observed)?;
-            if let (Some((comp_prefix, accel_slots)), Some(ov)) =
+            if let (Some((comp_prefix, meta_slots)), Some(ov)) =
                 (fused_accel_cfg, overlap.as_deref_mut())
             {
-                set_len_reuse(ov.compositions, comp_prefix + accel_slots, [0.0; CHANNELS]);
-                let (_, accel_tail) = ov.compositions.split_at_mut(comp_prefix);
-                let accel_all =
-                    &mut accel_tail.as_flattened_mut().as_chunks_mut::<2>().0[..rows.len()];
+                set_len_reuse(ov.compositions, comp_prefix + meta_slots, [0.0; CHANNELS]);
+                let (_, meta_tail) = ov.compositions.split_at_mut(comp_prefix);
+                let meta_all =
+                    &mut meta_tail.as_flattened_mut().as_chunks_mut::<4>().0[..rows.len()];
                 struct Pass1FusedAccelTile<'a, 'p> {
                     row_indices: &'a [u32],
                     in_f32: &'a mut [f32],
                     in_fin: &'a mut [u8],
                     jobs: &'a mut [FlatControllerJob<'p>],
-                    accel: &'a mut [[f64; 2]],
+                    meta: &'a mut [[f64; 4]],
                 }
                 let mut tiles: Vec<Pass1FusedAccelTile<'_, '_>> =
                     Vec::with_capacity(sub_specs.len());
                 let mut rem_f32 = flat_inputs_f32.as_mut_slice();
                 let mut rem_fin = flat_inputs_finite.as_mut_slice();
                 let mut rem_jobs = flat_jobs.as_mut_slice();
-                let mut rem_accel = accel_all;
+                let mut rem_meta = meta_all;
                 for spec in &sub_specs {
                     let (my_f32, next_f32) = rem_f32.split_at_mut(spec.len * SENSOR_WIDTH);
                     rem_f32 = next_f32;
@@ -11642,21 +11824,22 @@ fn decide_batched_flat_f32(
                     rem_fin = next_fin;
                     let (my_jobs, next_jobs) = rem_jobs.split_at_mut(spec.len);
                     rem_jobs = next_jobs;
-                    let (my_accel, next_accel) = rem_accel.split_at_mut(spec.len);
-                    rem_accel = next_accel;
+                    let (my_meta, next_meta) = rem_meta.split_at_mut(spec.len);
+                    rem_meta = next_meta;
                     tiles.push(Pass1FusedAccelTile {
                         row_indices: &spatial_rows[spec.start..spec.start + spec.len],
                         in_f32: my_f32,
                         in_fin: my_fin,
                         jobs: my_jobs,
-                        accel: my_accel,
+                        meta: my_meta,
                     });
                 }
-                flife_core::pool::try_parallel_tasks(
+                flife_core::pool::try_parallel_tasks_with_init(
                     worker_budget,
                     "decide spatial fused accel",
                     &mut tiles,
-                    |_, tile| {
+                    Pass1FusedBuf::new,
+                    |_, tile, buf| {
                         pass1_flat_f32_spatial_fused_accel(
                             rules,
                             population,
@@ -11668,7 +11851,8 @@ fn decide_batched_flat_f32(
                             tile.in_f32,
                             tile.in_fin,
                             tile.jobs,
-                            tile.accel,
+                            tile.meta,
+                            buf,
                         )
                     },
                 )?;
@@ -11837,7 +12021,7 @@ fn decide_batched_flat_f32(
                     recovered_failure = Some(error);
                 } else {
                     if let Some(ov) = overlap.as_deref_mut() {
-                        ov.fused_accel_prefix = None;
+                        ov.reset_for_fallback();
                     }
                     return Ok(Batched::Device(error));
                 }
@@ -11862,7 +12046,7 @@ fn decide_batched_flat_f32(
                         recovered_failure = Some(mismatch);
                     } else {
                         if let Some(ov) = overlap.as_deref_mut() {
-                            ov.fused_accel_prefix = None;
+                            ov.reset_for_fallback();
                         }
                         return Ok(Batched::Device(mismatch));
                     }
@@ -11878,11 +12062,7 @@ fn decide_batched_flat_f32(
                 // (`observed` is untouched); retry via canonical `decide_all`
                 // so full `decisions[..].gradients` are available for `settle_all`.
                 if let Some(ov) = overlap.as_deref_mut() {
-                    ov.uptake_result = None;
-                    ov.fused_chem_done = false;
-                    ov.working_result = None;
-                    ov.pre_settled_tiles = 0;
-                    ov.fused_accel_prefix = None;
+                    ov.reset_for_fallback();
                 }
                 return Err(CoreError::StateConflict {
                     operation: "decide spatial fused accel",
@@ -11898,12 +12078,14 @@ fn decide_batched_flat_f32(
                     && ov.working_result.as_ref().is_some_and(Result::is_ok)
                     && ov.uptake_result.as_ref().is_some_and(Result::is_ok)
             });
+            let dt = rules.step.seconds_per_tick();
             let can_fuse_v1_pass2 = ov_ready
                 && recovered_failure.is_none()
                 && rules.v2.feature_bitmask() == 0
                 && rules.contact.is_none()
                 && rules.recurrent_state_width == 0
                 && matches!(rules.exchange, ExchangeKernel::GridCicV1)
+                && rules.decoding.can_decode_v1_finite_f32_for_dt(dt)
                 && raw_output_width == ACTION_WIDTH
                 && flat_jobs.len() == rows.len()
                 && !row_to_spatial.is_empty()
@@ -12007,6 +12189,9 @@ fn decide_batched_flat_f32(
             );
             if let Err(err) = pass2_res {
                 if !grants_applied {
+                    if let Some(ov) = overlap.as_deref_mut() {
+                        ov.reset_for_fallback();
+                    }
                     return Err(err);
                 }
                 // `observed` was already debited during the overlap window, so
@@ -12233,7 +12418,7 @@ fn decide_batched_flat_f32(
     } else {
         let eval_result = if device.prefers_cpu_overlap()
             && worker_budget >= 2
-            && let Some(ov) = overlap
+            && let Some(ov) = overlap.as_deref_mut()
         {
             let flat_jobs_ref: &[FlatControllerJob<'_>] = &flat_jobs;
             let flat_in_f32_ref: &[f32] = flat_inputs_f32;
@@ -12328,6 +12513,9 @@ fn decide_batched_flat_f32(
         };
         if let Err(error) = eval_result {
             flat_outputs.clear();
+            if let Some(ov) = overlap.as_deref_mut() {
+                ov.reset_for_fallback();
+            }
             return Ok(Batched::Device(error));
         }
         device_nanoseconds = device.last_device_nanoseconds();
@@ -12335,6 +12523,9 @@ fn decide_batched_flat_f32(
             || flat_outputs.output_width != raw_output_width
             || flat_outputs.values.len() != flat_jobs.len().saturating_mul(raw_output_width)
         {
+            if let Some(ov) = overlap {
+                ov.reset_for_fallback();
+            }
             return Ok(Batched::Device(CoreError::StateConflict {
                 operation: "batch controllers",
                 detail: format!(
@@ -14217,7 +14408,7 @@ mod tests {
             }
 
             // Build a mixed index sequence exercising:
-            //  1) long contiguous rows (34, 65 odd, 66 full 1024² halo row, 70 > COMP_BATCH=68),
+            //  1) long contiguous rows (34, 65 odd, 66 full 1024² halo row, 70 > COMP_BATCH=32),
             //  2) short contiguous runs (7 cells) followed by row jump (+64),
             //  3) sparse non-contiguous cells with small gaps (2..5 apart),
             //  4) zero-energy cells (c % 37 == 0) interleaved inside contiguous and sparse runs,
@@ -14235,7 +14426,7 @@ mod tests {
             for c in 512..577 {
                 cells.push(c);
             }
-            // 70-cell contiguous run crossing COMP_BATCH=68 -> 68 + 2 split (1024..1094)
+            // 70-cell contiguous run crossing COMP_BATCH=32 -> 32 + 32 + 6 split (1024..1094)
             for c in 1024..1094 {
                 cells.push(c);
             }
@@ -14302,6 +14493,7 @@ mod tests {
         struct MockOverlapFlatBackend {
             poison_nan: Option<(usize, usize)>,
             defer_row: Option<usize>,
+            fail_eval: bool,
         }
 
         impl ControllerBackend for MockOverlapFlatBackend {
@@ -14335,6 +14527,11 @@ mod tests {
                 _inputs_finite: &[u8],
                 outputs: &mut FlatOutputs,
             ) -> Result<(), CoreError> {
+                if self.fail_eval {
+                    return Err(CoreError::MissingCapability {
+                        capability: "simulated mid-tick device failure".to_owned(),
+                    });
+                }
                 outputs.prepare(jobs.len(), ACTION_WIDTH)?;
                 let mut scratch = ControllerScratch::default();
                 let mut wide = vec![0.0_f64; input_width];
@@ -14390,6 +14587,7 @@ mod tests {
         fused.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
             poison_nan: None,
             defer_row: None,
+            fail_eval: false,
         })));
         assert!(
             !fused.scratch.settle_tiles.is_empty(),
@@ -14489,10 +14687,68 @@ mod tests {
         defer_world.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
             poison_nan: None,
             defer_row: Some(13),
+            fail_eval: false,
         })));
         let _ = defer_ref.step().expect("defer ref step");
         let _ = defer_world.step().expect("defer world step");
         assert_eq!(defer_world.digest(), defer_ref.digest());
+
+        // Mid-tick device error under `fused_v1_accel`: both normal V1
+        // (`grants_applied == true` -> `Batched::Recovered`) and
+        // `field-ecology-v1-chemistry-only` (`grants_applied == false` ->
+        // `Batched::Device` + `reset_for_fallback`) must fall back cleanly to
+        // reference execution and match 1-worker digests bit-for-bit.
+        let mut fail_world =
+            World::found(&validated, Arrangement::FreeList, profile).expect("fail world");
+        fail_world
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4");
+        fail_world.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
+            poison_nan: None,
+            defer_row: None,
+            fail_eval: true,
+        })));
+        let _ = fail_world.step().expect("fail recover step");
+        assert_eq!(fail_world.digest(), defer_ref.digest());
+        assert!(fail_world.controller_report().failure.is_some());
+
+        let chem_only_toml = toml.replace(
+            "model = \"field-ecology-v1\"",
+            "model = \"field-ecology-v1-chemistry-only\"",
+        );
+        let chem_validated =
+            ValidatedConfig::from_toml(&chem_only_toml).expect("validate chemistry-only");
+        let mut chem_ref =
+            World::found(&chem_validated, Arrangement::FreeList, profile).expect("chem ref");
+        chem_ref
+            .set_cpu_workers(NonZeroUsize::new(1).expect("1"))
+            .expect("1");
+        let mut chem_ok =
+            World::found(&chem_validated, Arrangement::FreeList, profile).expect("chem ok");
+        chem_ok
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4");
+        chem_ok.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
+            poison_nan: None,
+            defer_row: None,
+            fail_eval: false,
+        })));
+        let mut chem_fail =
+            World::found(&chem_validated, Arrangement::FreeList, profile).expect("chem fail");
+        chem_fail
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4");
+        chem_fail.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
+            poison_nan: None,
+            defer_row: None,
+            fail_eval: true,
+        })));
+        let _ = chem_ref.step().expect("chem ref step");
+        let _ = chem_ok.step().expect("chem ok step");
+        let _ = chem_fail.step().expect("chem fail step");
+        assert_eq!(chem_ok.digest(), chem_ref.digest());
+        assert_eq!(chem_fail.digest(), chem_ref.digest());
+        assert!(chem_fail.controller_report().failure.is_some());
 
         // Adversarial backend returning `valid = 1` with `NaN` in `values` on a
         // fresh fused world must refuse with canonical `held controller output`
@@ -14507,6 +14763,7 @@ mod tests {
         fault_world.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
             poison_nan: Some((5, 17)),
             defer_row: None,
+            fail_eval: false,
         })));
         let err = fault_world
             .advance()

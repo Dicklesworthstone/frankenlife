@@ -26,7 +26,7 @@
 use std::ops::Range;
 
 use flife_core::numerics::{
-    expm1_neg, shrink_to_left_fold_norm_limit, sigmoid, sigmoid_4, tanh, tanh_4,
+    expm1_neg, expm1_neg_2, shrink_to_left_fold_norm_limit, sigmoid, sigmoid_4, tanh, tanh_4,
 };
 use flife_core::{CoreError, TimeStep, V2Abi, ValidatedConfig};
 use flife_field::settle::{EmissionAction, MotorSteeringInputs};
@@ -263,6 +263,13 @@ impl ActionLayout {
     #[must_use]
     pub const fn action_width(&self) -> usize {
         self.action_width
+    }
+
+    /// Whether this layout includes any `field-ecology-v2` action slots beyond
+    /// the 36 baseline `field-ecology-v1` outputs.
+    #[must_use]
+    pub const fn has_v2_slots(&self) -> bool {
+        self.action_width > ACTION_WIDTH
     }
 
     /// Recurrent internal state width `S` (`0..=16`).
@@ -898,79 +905,21 @@ fn shrink_emission_direction(unit: &mut [f64; CHANNELS]) -> Result<(), CoreError
     })
 }
 
-/// In-place F32-input counterpart to [`decode_with_layout`], writing directly
-/// into `out` to eliminate per-organism `f64` widening buffers (`384 B`),
-/// closed-gate emission-direction norm work, and `DecodedActions` return-value
-/// copies (`336 B`).
-///
-/// Bit-identical (0 ULP) to widening `raw` to `f64` and calling
-/// [`decode_with_layout`]: because every finite `f32` satisfies
-/// `32 * f32::MAX² << f64::MAX`, the 32-channel emission norm can never
-/// overflow `f64::MAX`, so closed-gate organisms (`emission_gate <= threshold`)
-/// skip direction normalization identically.
-///
-/// # Errors
-/// As [`decode_with_layout`]. On error, `out` is left unchanged.
-#[inline]
-pub fn decode_with_layout_f32_into(
-    raw: &[f32],
-    step: TimeStep,
-    decoding: &ActionDecoding,
-    layout: &ActionLayout,
-    out: &mut DecodedActions,
-) -> Result<(), CoreError> {
-    let required = layout.action_width();
-    if raw.len() < required {
-        return Err(err_short_outputs(required, raw.len()));
-    }
-    // 4-wide NEON sum-finiteness pre-check: any `NaN` or `±Inf` poisons the
-    // lane sum monotonically, so a finite reduced sum guarantees every element
-    // of `raw` is finite. A nonfinite sum (including rare huge finite values
-    // that overflow `f32`) delegates to the exact-index cold scan.
-    let mut acc = [0.0_f32; 4];
-    let (chunks, rem) = raw.as_chunks::<4>();
-    for chunk in chunks {
-        for (a, &v) in acc.iter_mut().zip(chunk) {
-            *a += v;
-        }
-    }
-    let mut tail = 0.0_f32;
-    for &v in rem {
-        tail += v;
-    }
-    if !(((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail).is_finite() {
-        verify_raw_outputs_finite(raw)?;
-    }
+type V2DecodedActions = (
+    Option<MotorSteering>,
+    Option<BuddingSteering>,
+    Option<f64>,
+    Option<f64>,
+);
 
-    let dt = step.seconds_per_tick();
+#[cold]
+#[inline(never)]
+fn decode_v2_actions_f32(
+    raw: &[f32],
+    layout: &ActionLayout,
+) -> Result<V2DecodedActions, CoreError> {
     let output = |index: usize| raw.get(index).copied().map_or(0.0, f64::from);
     let squash = |index: usize| sigmoid(output(index)).ok_or_else(|| err_sigmoid_undefined(index));
-
-    let (sig_repro, sig_child, emission_gate, sig_spend) = match sigmoid_4([
-        output(REPRODUCTION),
-        output(CHILD_SHARE),
-        output(EMISSION_GATE),
-        output(EMISSION_SPEND),
-    ]) {
-        Some([r, c, g, s]) => (r, c, g, Some(s)),
-        None => (
-            squash(REPRODUCTION)?,
-            squash(CHILD_SHARE)?,
-            squash(EMISSION_GATE)?,
-            None,
-        ),
-    };
-
-    let attempt_rate = decoding.maximum_attempt_rate * sig_repro;
-    let Some(attempt_probability) = expm1_neg(attempt_rate * dt) else {
-        return Err(err_rate_out_of_range(attempt_rate));
-    };
-    let span = decoding.maximum_child_fraction - decoding.minimum_child_fraction;
-    let child_fraction = (decoding.minimum_child_fraction + span * sig_child).clamp(
-        decoding.minimum_child_fraction,
-        decoding.maximum_child_fraction,
-    );
-
     let motor = match layout.motor_slots() {
         Some(slots) => {
             let start = slots.start;
@@ -998,15 +947,98 @@ pub fn decode_with_layout_f32_into(
         Some(slot) => Some(tanh(output(slot)).ok_or_else(|| err_wake_pump_undefined(slot))?),
         None => None,
     };
+    Ok((motor, budding, emt_gate, wake_pump))
+}
+
+#[cold]
+#[inline(never)]
+fn sigmoid_4_fallback_f32(
+    base: &[f32; ACTION_WIDTH],
+) -> Result<(f64, f64, f64, Option<f64>), CoreError> {
+    let squash =
+        |index: usize| sigmoid(f64::from(base[index])).ok_or_else(|| err_sigmoid_undefined(index));
+    Ok((
+        squash(REPRODUCTION)?,
+        squash(CHILD_SHARE)?,
+        squash(EMISSION_GATE)?,
+        None,
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn expm1_neg_2_error(attempt_rate: f64, spend_rate: f64, dt: f64) -> Result<(f64, f64), CoreError> {
+    let attempt_probability =
+        expm1_neg(attempt_rate * dt).ok_or_else(|| err_rate_out_of_range(attempt_rate))?;
+    let spend_fraction =
+        expm1_neg(spend_rate * dt).ok_or_else(|| err_rate_out_of_range(spend_rate))?;
+    Ok((attempt_probability, spend_fraction))
+}
+
+#[inline(always)]
+fn decode_with_layout_f32_core<const CHECK_FINITE: bool>(
+    raw: &[f32],
+    step: TimeStep,
+    decoding: &ActionDecoding,
+    layout: &ActionLayout,
+    out: &mut DecodedActions,
+) -> Result<(), CoreError> {
+    let required = layout.action_width();
+    if raw.len() < required {
+        return Err(err_short_outputs(required, raw.len()));
+    }
+    if CHECK_FINITE {
+        // 4-wide NEON sum-finiteness pre-check: any `NaN` or `±Inf` poisons the
+        // lane sum monotonically, so a finite reduced sum guarantees every
+        // element of `raw` is finite. A nonfinite sum (including rare huge
+        // finite values that overflow `f32`) delegates to the exact-index cold
+        // scan.
+        let mut acc = [0.0_f32; 4];
+        let (chunks, rem) = raw.as_chunks::<4>();
+        for chunk in chunks {
+            for (a, &v) in acc.iter_mut().zip(chunk) {
+                *a += v;
+            }
+        }
+        let mut tail = 0.0_f32;
+        for &v in rem {
+            tail += v;
+        }
+        if !(((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail).is_finite() {
+            verify_raw_outputs_finite(raw)?;
+        }
+    }
+    let Some(base) = raw.first_chunk::<ACTION_WIDTH>() else {
+        return Err(err_short_outputs(required, raw.len()));
+    };
+
+    let dt = step.seconds_per_tick();
+    let (sig_repro, sig_child, emission_gate, sig_spend) = match sigmoid_4([
+        f64::from(base[REPRODUCTION]),
+        f64::from(base[CHILD_SHARE]),
+        f64::from(base[EMISSION_GATE]),
+        f64::from(base[EMISSION_SPEND]),
+    ]) {
+        Some([r, c, g, s]) => (r, c, g, Some(s)),
+        None => sigmoid_4_fallback_f32(base)?,
+    };
+
+    let attempt_rate = decoding.maximum_attempt_rate * sig_repro;
+    let span = decoding.maximum_child_fraction - decoding.minimum_child_fraction;
+    let child_fraction = (decoding.minimum_child_fraction + span * sig_child).clamp(
+        decoding.minimum_child_fraction,
+        decoding.maximum_child_fraction,
+    );
 
     // Only compute the 32-channel norm and unit direction when the emission
     // gate is open; finite `f32` inputs cannot overflow `f64` norm.
     if emission_gate > decoding.gate_threshold {
-        let dir_raw = &raw[EMISSION_DIRECTION..EMISSION_DIRECTION + CHANNELS];
+        let dir_raw = &base[EMISSION_DIRECTION..EMISSION_DIRECTION + CHANNELS];
         let mut squared = 0.0_f64;
-        for &raw_c in dir_raw {
-            let c = f64::from(raw_c);
-            squared += c * c;
+        for &[r0, r1] in dir_raw.as_chunks::<2>().0 {
+            let c0 = f64::from(r0);
+            let c1 = f64::from(r1);
+            squared = (squared + c0 * c0) + c1 * c1;
         }
         let norm = squared.sqrt();
         if !norm.is_finite() {
@@ -1015,23 +1047,36 @@ pub fn decode_with_layout_f32_into(
         if norm > decoding.direction_zero_threshold && norm > 0.0 {
             let spend_sig = match sig_spend {
                 Some(s) => s,
-                None => squash(EMISSION_SPEND)?,
+                None => sigmoid(f64::from(base[EMISSION_SPEND]))
+                    .ok_or_else(|| err_sigmoid_undefined(EMISSION_SPEND))?,
             };
             let spend_rate = decoding.maximum_spend_rate * spend_sig;
-            let Some(spend_fraction) = expm1_neg(spend_rate * dt) else {
-                return Err(err_rate_out_of_range(spend_rate));
-            };
+            let (attempt_probability, spend_fraction) =
+                match expm1_neg_2([attempt_rate * dt, spend_rate * dt]) {
+                    Some([attempt_p, spend_f]) => (attempt_p, spend_f),
+                    None => expm1_neg_2_error(attempt_rate, spend_rate, dt)?,
+                };
             let mut unit = [0.0_f64; CHANNELS];
-            for (dst, &raw_c) in unit.iter_mut().zip(dir_raw) {
-                *dst = f64::from(raw_c) / norm;
-            }
             let mut sum_sq = 0.0_f64;
-            for &u in &unit {
-                sum_sq += u * u;
+            for (dst, &[r0, r1]) in unit
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(dir_raw.as_chunks::<2>().0)
+            {
+                let u0 = f64::from(r0) / norm;
+                let u1 = f64::from(r1) / norm;
+                *dst = [u0, u1];
+                sum_sq = (sum_sq + u0 * u0) + u1 * u1;
             }
             if !(0.0..=1.0).contains(&sum_sq) {
                 shrink_emission_direction(&mut unit)?;
             }
+            let (motor, budding, emt_gate, wake_pump) = if layout.has_v2_slots() {
+                decode_v2_actions_f32(raw, layout)?
+            } else {
+                (None, None, None, None)
+            };
             out.attempt_rate = attempt_rate;
             out.attempt_probability = attempt_probability;
             out.child_fraction = child_fraction;
@@ -1056,6 +1101,14 @@ pub fn decode_with_layout_f32_into(
         }
     }
 
+    let Some(attempt_probability) = expm1_neg(attempt_rate * dt) else {
+        return Err(err_rate_out_of_range(attempt_rate));
+    };
+    let (motor, budding, emt_gate, wake_pump) = if layout.has_v2_slots() {
+        decode_v2_actions_f32(raw, layout)?
+    } else {
+        (None, None, None, None)
+    };
     out.attempt_rate = attempt_rate;
     out.attempt_probability = attempt_probability;
     out.child_fraction = child_fraction;
@@ -1066,6 +1119,54 @@ pub fn decode_with_layout_f32_into(
     out.emt_gate = emt_gate;
     out.wake_pump = wake_pump;
     Ok(())
+}
+
+/// In-place F32-input counterpart to [`decode_with_layout`], writing directly
+/// into `out` to eliminate per-organism `f64` widening buffers (`384 B`),
+/// closed-gate emission-direction norm work, and `DecodedActions` return-value
+/// copies (`336 B`).
+///
+/// Bit-identical (0 ULP) to widening `raw` to `f64` and calling
+/// [`decode_with_layout`]: because every finite `f32` satisfies
+/// `32 * f32::MAX² << f64::MAX`, the 32-channel emission norm can never
+/// overflow `f64::MAX`, so closed-gate organisms (`emission_gate <= threshold`)
+/// skip direction normalization identically.
+///
+/// # Errors
+/// As [`decode_with_layout`]. On error, `out` is left unchanged.
+#[inline]
+pub fn decode_with_layout_f32_into(
+    raw: &[f32],
+    step: TimeStep,
+    decoding: &ActionDecoding,
+    layout: &ActionLayout,
+    out: &mut DecodedActions,
+) -> Result<(), CoreError> {
+    decode_with_layout_f32_core::<true>(raw, step, decoding, layout, out)
+}
+
+/// Trusted-finite counterpart to [`decode_with_layout_f32_into`] for callers
+/// whose `raw` slice is already guaranteed to contain only finite `f32` values
+/// (for example `HeldOutput::outputs`, whose constructors reject nonfinite
+/// entries before storage).
+///
+/// Bit-identical (0 ULP) to [`decode_with_layout_f32_into`] on all finite
+/// inputs while skipping the redundant 36-element finiteness pre-scan on every
+/// tick's action decode.
+///
+/// # Errors
+/// [`CoreError::LayoutMismatch`] if `raw.len() < layout.action_width()`;
+/// [`CoreError::NumericalInvalid`] for any invalid decoded rate, direction
+/// norm overflow, or nonfinite active slot. On error, `out` is left unchanged.
+#[inline]
+pub fn decode_with_layout_f32_finite_into(
+    raw: &[f32],
+    step: TimeStep,
+    decoding: &ActionDecoding,
+    layout: &ActionLayout,
+    out: &mut DecodedActions,
+) -> Result<(), CoreError> {
+    decode_with_layout_f32_core::<false>(raw, step, decoding, layout, out)
 }
 
 #[cfg(test)]

@@ -64,6 +64,18 @@ use crate::reproduction::{Birth, Newborn};
 /// The canonical digest's schema line.
 pub const POPULATION_DIGEST_SCHEMA: &str = "frankenlife.population-state.v1";
 
+#[cold]
+#[inline(never)]
+fn verify_held_outputs_finite(outputs: &[f32]) -> Result<(), CoreError> {
+    if let Some(index) = outputs.iter().position(|value| !value.is_finite()) {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "held controller output",
+            detail: format!("output {index} is {}", outputs[index]),
+        });
+    }
+    Ok(())
+}
+
 /// A controller's held raw outputs (§6.6) and, for
 /// `independent-recurrent-mlp-v1` / `epigenetic-recurrence` (FL-054, V2-01,
 /// V2-12), its bounded internal recurrent state `h ∈ [-1, 1]^S`. An invalid
@@ -250,11 +262,18 @@ impl HeldOutput {
         if outputs.len() == ACTION_WIDTH
             && let Some(src) = outputs.first_chunk::<ACTION_WIDTH>()
         {
-            if let Some(index) = src.iter().position(|value| !value.is_finite()) {
-                return Err(CoreError::NumericalInvalid {
-                    quantity: "held controller output",
-                    detail: format!("output {index} is {}", src[index]),
-                });
+            // 4-wide NEON sum-finiteness pre-check across all 36 (`9 × 4`)
+            // outputs; any `NaN`/`±Inf` poisons its lane sum monotonically,
+            // delegating nonfinite or huge-finite overflow to the exact cold
+            // scan.
+            let mut acc = [0.0_f32; 4];
+            for chunk in src.as_chunks::<4>().0 {
+                for (a, &v) in acc.iter_mut().zip(chunk) {
+                    *a += v;
+                }
+            }
+            if !((acc[0] + acc[1]) + (acc[2] + acc[3])).is_finite() {
+                verify_held_outputs_finite(src)?;
             }
             #[expect(
                 clippy::cast_possible_truncation,
@@ -2809,5 +2828,34 @@ mod tests {
             dst,
             HeldOutput::evaluated(Tick::new(8), v1_vals).expect("expected v1")
         );
+
+        // Huge finite f32 values whose 4-wide sum overflows `f32::MAX` still
+        // pass via the exact cold scan and match `HeldOutput::evaluated`.
+        let huge_vals = [3.0e38_f32; ACTION_WIDTH];
+        dst.write_evaluated_slice(Tick::new(9), &huge_vals)
+            .expect("huge finite passes");
+        assert_eq!(
+            dst,
+            HeldOutput::evaluated(Tick::new(9), huge_vals).expect("expected huge")
+        );
+
+        // Nonfinite entries at any lane are rejected with exact index and leave `dst` intact.
+        let snapshot = dst;
+        for (idx, bad) in [
+            (0, f32::NAN),
+            (17, f32::INFINITY),
+            (ACTION_WIDTH - 1, f32::NEG_INFINITY),
+        ] {
+            let mut invalid = v1_vals;
+            invalid[idx] = bad;
+            let err = dst
+                .write_evaluated_slice(Tick::new(10), &invalid)
+                .expect_err("nonfinite rejected");
+            assert!(
+                format!("{err}").contains(&format!("output {idx}")),
+                "unexpected error {err}"
+            );
+            assert_eq!(dst, snapshot);
+        }
     }
 }

@@ -9,8 +9,9 @@
 use flife_core::numerics::{sigmoid, tanh};
 use flife_core::{CoreError, TimeStep};
 use flife_neural::{
-    ACTION_WIDTH, ActionDecoding, ActionLayout, BuddingSteering, MotorSteering,
+    ACTION_WIDTH, ActionDecoding, ActionLayout, BuddingSteering, DecodedActions, MotorSteering,
     SO2_BUDDING_OUTPUTS, SO2_MOTOR_OUTPUTS, decode, decode_slice, decode_with_layout,
+    decode_with_layout_f32_finite_into, decode_with_layout_f32_into,
 };
 
 fn test_decoding() -> ActionDecoding {
@@ -74,6 +75,7 @@ fn action_layout_slot_accessors_match_canonical_abi_order() -> Result<(), CoreEr
                         }
 
                         assert_eq!(layout.action_width(), cursor);
+                        assert_eq!(layout.has_v2_slots(), motor || budding || emt || pump);
                         assert_eq!(layout.raw_output_width(), cursor + 2 * state_width);
                         assert_eq!(layout.recurrent_tail(), cursor..(cursor + 2 * state_width));
                     }
@@ -295,5 +297,63 @@ fn decode_with_layout_refuses_short_slice_and_nonfinite_values() -> Result<(), C
             "expected NumericalInvalid for NaN at index {bad_idx}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn decode_with_layout_f32_finite_into_matches_f64_across_v1_and_v2_layouts() -> Result<(), CoreError>
+{
+    let decoding = test_decoding();
+    let step = TimeStep::new(1, 128)?;
+
+    for (motor, budding, emt, pump) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, true),
+        (true, true, true, true),
+    ] {
+        let layout = ActionLayout::new(motor, budding, emt, pump, 0)?;
+        for gate_logit in [1.4_f32, -1.4_f32] {
+            let mut raw_f32 = vec![0.0_f32; layout.action_width()];
+            raw_f32[0] = 0.65;
+            raw_f32[1] = -0.35;
+            raw_f32[2] = gate_logit;
+            for (i, slot) in raw_f32[3..35].iter_mut().enumerate() {
+                *slot = ((i as f32) * 0.41 - 1.9).sin() * 1.3;
+            }
+            raw_f32[35] = 0.85;
+            for (j, slot) in raw_f32[36..].iter_mut().enumerate() {
+                *slot = ((j as f32) * 0.73 - 0.5).cos() * 1.6;
+            }
+            let raw_f64: Vec<f64> = raw_f32.iter().copied().map(f64::from).collect();
+            let want = decode_with_layout(&raw_f64, step, &decoding, &layout)?;
+            let mut got_checked = DecodedActions::default();
+            let mut got_finite = DecodedActions::default();
+            decode_with_layout_f32_into(&raw_f32, step, &decoding, &layout, &mut got_checked)?;
+            decode_with_layout_f32_finite_into(
+                &raw_f32,
+                step,
+                &decoding,
+                &layout,
+                &mut got_finite,
+            )?;
+            assert_eq!(got_checked, want);
+            assert_eq!(got_finite, want);
+        }
+    }
+
+    // Error on a V2 slot leaves `out` untouched on both `f32_into` and `f32_finite_into`.
+    let all = ActionLayout::new(true, true, true, true, 0)?;
+    let mut bad = vec![0.25_f32; all.action_width()];
+    bad[all.action_width() - 1] = f32::NAN;
+    let mut out = DecodedActions::default();
+    out.attempt_rate = 0.42;
+    let snapshot = out;
+    assert!(matches!(
+        decode_with_layout_f32_finite_into(&bad, step, &decoding, &all, &mut out),
+        Err(CoreError::NumericalInvalid { .. })
+    ));
+    assert_eq!(out, snapshot);
     Ok(())
 }

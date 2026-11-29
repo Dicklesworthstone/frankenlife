@@ -116,16 +116,16 @@ use flife_neural::{
     ActionDecoding, ArenaSlot, ControllerBackend, ControllerJob, ControllerScratch, DecodedActions,
     DualObservation, F16TileScratch, FlatControllerJob, FlatOutputs, Intrinsic, MAX_ACTION_WIDTH,
     MAX_SENSOR_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Observation, RawOutputs, ReferenceController,
-    SENSOR_WIDTH, SensorLayout, SensorScales, decode_with_layout, decode_with_layout_f32_into,
-    new_f16_tile_scratch, observe_dual_for_controller, observe_dual_for_controller_f32_into,
-    observe_dual_gradients_only_into, observe_for_controller,
+    SENSOR_WIDTH, SensorLayout, SensorScales, decode_with_layout,
+    decode_with_layout_f32_finite_into, new_f16_tile_scratch, observe_dual_for_controller,
+    observe_dual_for_controller_f32_into, observe_dual_gradients_only_into, observe_for_controller,
     observe_for_controller_f32_checked_into, observe_for_controller_f32_into,
     observe_gradients_only_into, update_recurrent_state, widen_slice,
 };
 
 use crate::ancestry::{Ancestry, AncestryHeld, Followed};
 use crate::chemistry::{
-    Affinity, Chemistry, UptakeSettlement, composition, corpse_affinity_direction,
+    Affinity, Chemistry, Org4Input, UptakeSettlement, composition, corpse_affinity_direction,
     effective_affinity, symplectic_waste_direction,
 };
 use crate::contact::{
@@ -6617,7 +6617,7 @@ fn decode_held_into(
     } else {
         outputs
     };
-    decode_with_layout_f32_into(slice, rules.step, &rules.decoding, &rules.v2.actions(), out)
+    decode_with_layout_f32_finite_into(slice, rules.step, &rules.decoding, &rules.v2.actions(), out)
 }
 
 /// Decode `held` into [`DecodedActions`] for this tick.
@@ -7792,13 +7792,6 @@ fn spatial_chemistry_prepass_fused_inner(
                 comps_ready.get(local_idx)
             }
 
-            type LoadedOrg4<'a, 'c> = (
-                &'a [f64; CHANNELS],
-                [f64; 4],
-                [&'c [f64; CHANNELS]; 4],
-                EnergyBudget,
-            );
-
             #[inline(always)]
             #[expect(
                 clippy::too_many_arguments,
@@ -7813,7 +7806,7 @@ fn spatial_chemistry_prepass_fused_inner(
                 halo_map: &[u32],
                 comps_ready: &'c [[f64; CHANNELS]],
                 geom: HaloGeom,
-            ) -> Option<LoadedOrg4<'a, 'c>> {
+            ) -> Option<Org4Input<'a, 'c>> {
                 let row_idx = row_u32 as usize;
                 let &[at0, at1, at2, at3] = by_demand.bucket(row_idx) else {
                     return None;
@@ -7829,12 +7822,12 @@ fn spatial_chemistry_prepass_fused_inner(
                 let c2 = map_halo_comp(p2.cell, halo_map, comps_ready, geom)?;
                 let c3 = map_halo_comp(p3.cell, halo_map, comps_ready, geom)?;
                 let budget = EnergyBudget::new(energy).ok()?;
-                Some((
-                    genome.traits().affinity(),
-                    [p0.granted, p1.granted, p2.granted, p3.granted],
-                    [c0, c1, c2, c3],
+                Some(Org4Input {
+                    aff: genome.traits().affinity(),
+                    grants: [p0.granted, p1.granted, p2.granted, p3.granted],
+                    comps: [c0, c1, c2, c3],
                     budget,
-                ))
+                })
             }
 
             let geom = HaloGeom {
@@ -7849,13 +7842,12 @@ fn spatial_chemistry_prepass_fused_inner(
                 tile_distinct,
             };
 
-            let (row_pairs, row_rem) = tile.row_indices.as_chunks::<2>();
-            let (out_pairs, out_rem) = tile.out.as_chunks_mut::<2>();
-            for (&[row_a, row_b], [out_a, out_b]) in row_pairs.iter().zip(out_pairs.iter_mut()) {
-                if let (
-                    Some((aff_a, grants_a, comps_a, budget_a)),
-                    Some((aff_b, grants_b, comps_b, budget_b)),
-                ) = (
+            let (row_triples, row_rem) = tile.row_indices.as_chunks::<3>();
+            let (out_triples, out_rem) = tile.out.as_chunks_mut::<3>();
+            for (&[row_a, row_b, row_c], out_triple) in
+                row_triples.iter().zip(out_triples.iter_mut())
+            {
+                if let (Some(in_a), Some(in_b), Some(in_c)) = (
                     load_org_4(
                         row_a,
                         ordered_slots,
@@ -7868,6 +7860,16 @@ fn spatial_chemistry_prepass_fused_inner(
                     ),
                     load_org_4(
                         row_b,
+                        ordered_slots,
+                        population,
+                        by_demand,
+                        granted,
+                        halo_map,
+                        comps_ready,
+                        geom,
+                    ),
+                    load_org_4(
+                        row_c,
                         ordered_slots,
                         population,
                         by_demand,
@@ -7877,22 +7879,72 @@ fn spatial_chemistry_prepass_fused_inner(
                         geom,
                     ),
                 ) {
-                    rules.chemistry.settle_pair_4_refs_into(
-                        aff_a, grants_a, comps_a, budget_a, aff_b, grants_b, comps_b, budget_b,
-                        out_a, out_b,
-                    )?;
+                    rules
+                        .chemistry
+                        .settle_triple_4_refs_into(&[in_a, in_b, in_c], out_triple)?;
                 } else {
-                    let mut a = load_org(
+                    for (&row_u32, out_slot) in
+                        [row_a, row_b, row_c].iter().zip(out_triple.iter_mut())
+                    {
+                        let mut org = load_org(
+                            row_u32,
+                            ordered_slots,
+                            population,
+                            by_demand,
+                            granted,
+                            halo_map,
+                            geom,
+                        )?;
+                        let settlement = rules.chemistry.settle_indexed_slice(
+                            org.aff,
+                            &org.pkts[..org.n],
+                            comps_ready,
+                            &mut org.budget,
+                        )?;
+                        *out_slot = (settlement, org.budget);
+                    }
+                }
+            }
+            if let (&[row_a, row_b], [out_a, out_b]) = (row_rem, &mut *out_rem)
+                && let (Some(in_a), Some(in_b)) = (
+                    load_org_4(
                         row_a,
                         ordered_slots,
                         population,
                         by_demand,
                         granted,
                         halo_map,
+                        comps_ready,
                         geom,
-                    )?;
-                    let mut b = load_org(
+                    ),
+                    load_org_4(
                         row_b,
+                        ordered_slots,
+                        population,
+                        by_demand,
+                        granted,
+                        halo_map,
+                        comps_ready,
+                        geom,
+                    ),
+                )
+            {
+                rules.chemistry.settle_pair_4_refs_into(
+                    in_a.aff,
+                    in_a.grants,
+                    in_a.comps,
+                    in_a.budget,
+                    in_b.aff,
+                    in_b.grants,
+                    in_b.comps,
+                    in_b.budget,
+                    out_a,
+                    out_b,
+                )?;
+            } else {
+                for (&row_u32, out_slot) in row_rem.iter().zip(out_rem.iter_mut()) {
+                    let mut org = load_org(
+                        row_u32,
                         ordered_slots,
                         population,
                         by_demand,
@@ -7900,39 +7952,14 @@ fn spatial_chemistry_prepass_fused_inner(
                         halo_map,
                         geom,
                     )?;
-                    let sa = rules.chemistry.settle_indexed_slice(
-                        a.aff,
-                        &a.pkts[..a.n],
+                    let settlement = rules.chemistry.settle_indexed_slice(
+                        org.aff,
+                        &org.pkts[..org.n],
                         comps_ready,
-                        &mut a.budget,
+                        &mut org.budget,
                     )?;
-                    let sb = rules.chemistry.settle_indexed_slice(
-                        b.aff,
-                        &b.pkts[..b.n],
-                        comps_ready,
-                        &mut b.budget,
-                    )?;
-                    *out_a = (sa, a.budget);
-                    *out_b = (sb, b.budget);
+                    *out_slot = (settlement, org.budget);
                 }
-            }
-            for (&row_u32, out_slot) in row_rem.iter().zip(out_rem.iter_mut()) {
-                let mut org = load_org(
-                    row_u32,
-                    ordered_slots,
-                    population,
-                    by_demand,
-                    granted,
-                    halo_map,
-                    geom,
-                )?;
-                let settlement = rules.chemistry.settle_indexed_slice(
-                    org.aff,
-                    &org.pkts[..org.n],
-                    comps_ready,
-                    &mut org.budget,
-                )?;
-                *out_slot = (settlement, org.budget);
             }
 
             Ok(())

@@ -161,113 +161,68 @@ pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
     Some(exp_neg_4_general(xs[0], xs[1], xs[2], xs[3]))
 }
 
+#[cold]
+#[inline(never)]
+fn exp_neg_4_huge(xs: [f64; 4]) -> [f64; 4] {
+    [
+        exp_neg(xs[0]).unwrap_or(0.0),
+        exp_neg(xs[1]).unwrap_or(0.0),
+        exp_neg(xs[2]).unwrap_or(0.0),
+        exp_neg(xs[3]).unwrap_or(0.0),
+    ]
+}
+
 /// Out-of-line general path for [`exp_neg_4`] when at least one lane is
 /// `<= REDUCED` or `>= 693.0`. Passes and returns four `f64` lanes in
-/// AArch64 FP registers (`d0..d3`) with no `Option` stack spill.
+/// AArch64 FP registers with no `Option` stack spill.
 #[inline(never)]
 fn exp_neg_4_general(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
     let xs = [x0, x1, x2, x3];
-    let is_small = [
-        xs[0] > 0.0 && xs[0] <= REDUCED,
-        xs[1] > 0.0 && xs[1] <= REDUCED,
-        xs[2] > 0.0 && xs[2] <= REDUCED,
-        xs[3] > 0.0 && xs[3] <= REDUCED,
-    ];
+    if !((xs[0] < 693.0) & (xs[1] < 693.0) & (xs[2] < 693.0) & (xs[3] < 693.0)) {
+        return exp_neg_4_huge(xs);
+    }
+    // Every lane now satisfies `0.0 <= xs[i] < 693.0 < EXP_UNDERFLOWS`.
     let is_mid = [
-        xs[0] > REDUCED && xs[0] < EXP_UNDERFLOWS,
-        xs[1] > REDUCED && xs[1] < EXP_UNDERFLOWS,
-        xs[2] > REDUCED && xs[2] < EXP_UNDERFLOWS,
-        xs[3] > REDUCED && xs[3] < EXP_UNDERFLOWS,
+        xs[0] > REDUCED,
+        xs[1] > REDUCED,
+        xs[2] > REDUCED,
+        xs[3] > REDUCED,
+    ];
+    let is_small = [
+        (xs[0] > 0.0) & !is_mid[0],
+        (xs[1] > 0.0) & !is_mid[1],
+        (xs[2] > 0.0) & !is_mid[2],
+        (xs[3] > 0.0) & !is_mid[3],
     ];
     if !(is_mid[0] | is_mid[1] | is_mid[2] | is_mid[3]) {
         if !(is_small[0] | is_small[1] | is_small[2] | is_small[3]) {
-            return [
-                if xs[0] == 0.0 { 1.0 } else { 0.0 },
-                if xs[1] == 0.0 { 1.0 } else { 0.0 },
-                if xs[2] == 0.0 { 1.0 } else { 0.0 },
-                if xs[3] == 0.0 { 1.0 } else { 0.0 },
-            ];
+            return [1.0; 4];
         }
-        let y = [
-            if is_small[0] { xs[0] } else { 0.0 },
-            if is_small[1] { xs[1] } else { 0.0 },
-            if is_small[2] { xs[2] } else { 0.0 },
-            if is_small[3] { xs[3] } else { 0.0 },
-        ];
-        let s = exp_series_12_4(y);
-        return [
-            if is_small[0] {
-                s[0]
-            } else if xs[0] == 0.0 {
-                1.0
-            } else {
-                0.0
-            },
-            if is_small[1] {
-                s[1]
-            } else if xs[1] == 0.0 {
-                1.0
-            } else {
-                0.0
-            },
-            if is_small[2] {
-                s[2]
-            } else if xs[2] == 0.0 {
-                1.0
-            } else {
-                0.0
-            },
-            if is_small[3] {
-                s[3]
-            } else if xs[3] == 0.0 {
-                1.0
-            } else {
-                0.0
-            },
-        ];
+        // `exp_series_12(±0.0) == +1.0` bit-identically, so all four lanes
+        // (small or zero) run directly in 2×2 NEON.
+        return exp_series_12_4(xs);
     }
     if !(is_small[0] | is_small[1] | is_small[2] | is_small[3]) {
-        // Only `mid`, `0.0`, and underflowing lanes: vectorize the mid lanes
-        // without scalar fallback.
+        // Only `mid` and `±0.0` lanes: run `exp_neg_small_4` directly on
+        // valid mid values and select `1.0` on zero lanes.
         let xm = [
             if is_mid[0] { xs[0] } else { 1.0 },
             if is_mid[1] { xs[1] } else { 1.0 },
             if is_mid[2] { xs[2] } else { 1.0 },
             if is_mid[3] { xs[3] } else { 1.0 },
         ];
-        let n = [
-            (xm[0] / core::f64::consts::LN_2).round(),
-            (xm[1] / core::f64::consts::LN_2).round(),
-            (xm[2] / core::f64::consts::LN_2).round(),
-            (xm[3] / core::f64::consts::LN_2).round(),
+        let d = exp_neg_small_4(xm);
+        return [
+            if is_mid[0] { d[0] } else { 1.0 },
+            if is_mid[1] { d[1] } else { 1.0 },
+            if is_mid[2] { d[2] } else { 1.0 },
+            if is_mid[3] { d[3] } else { 1.0 },
         ];
-        let r = [
-            (xm[0] - n[0] * LN2_HI) - n[0] * LN2_LO,
-            (xm[1] - n[1] * LN2_HI) - n[1] * LN2_LO,
-            (xm[2] - n[2] * LN2_HI) - n[2] * LN2_LO,
-            (xm[3] - n[3] * LN2_HI) - n[3] * LN2_LO,
-        ];
-        let scaled = exp_series_15_4(r);
-        let mut out = [0.0_f64; 4];
-        for i in 0..4 {
-            out[i] = if is_mid[i] {
-                if xs[i] < 693.0 {
-                    scaled[i] * power_of_two_neg_small(n[i])
-                } else {
-                    scale_pow2_two_step(scaled[i], n[i])
-                }
-            } else if xs[i] == 0.0 {
-                1.0
-            } else {
-                0.0
-            };
-        }
-        return out;
     }
-    // Mixed `small` (`0 < x <= REDUCED`) and `mid` (`REDUCED < x < EXP_UNDERFLOWS`)
-    // lanes: share the identical `11..=1` Horner tail in 4-wide lockstep so
-    // `exp_neg_4` never falls back to sequential scalar `exp_neg` on finite
-    // nonnegative inputs, remaining 0-ULP bit-identical per lane.
+    // Mixed `small` (`0 <= x <= REDUCED`) and `mid` (`REDUCED < x < 693.0`)
+    // lanes: keep the entire `15..=1` Horner chain in 2×2 NEON (`fdiv.2d` /
+    // `fmul.2d` / `fsub.2d`) by injecting `1.0` at term 12 on `!is_mid` lanes
+    // (bit-identical to `exp_series_12`, including `+1.0` for `±0.0`).
     let xm = [
         if is_mid[0] { xs[0] } else { 1.0 },
         if is_mid[1] { xs[1] } else { 1.0 },
@@ -287,170 +242,109 @@ fn exp_neg_4_general(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
         (xm[3] - n[3] * LN2_HI) - n[3] * LN2_LO,
     ];
     let y = [
-        if is_small[0] {
-            xs[0]
-        } else if is_mid[0] {
-            r[0]
-        } else {
-            0.0
-        },
-        if is_small[1] {
-            xs[1]
-        } else if is_mid[1] {
-            r[1]
-        } else {
-            0.0
-        },
-        if is_small[2] {
-            xs[2]
-        } else if is_mid[2] {
-            r[2]
-        } else {
-            0.0
-        },
-        if is_small[3] {
-            xs[3]
-        } else if is_mid[3] {
-            r[3]
-        } else {
-            0.0
-        },
+        if is_mid[0] { r[0] } else { xs[0] },
+        if is_mid[1] { r[1] } else { xs[1] },
+        if is_mid[2] { r[2] } else { xs[2] },
+        if is_mid[3] { r[3] } else { xs[3] },
     ];
-    let mut s = [
-        1.0 - y[0] / 15.0,
-        1.0 - y[1] / 15.0,
-        1.0 - y[2] / 15.0,
-        1.0 - y[3] / 15.0,
+    let s_lo = exp_series_mixed_2([y[0], y[1]], [!is_mid[0], !is_mid[1]]);
+    let s_hi = exp_series_mixed_2([y[2], y[3]], [!is_mid[2], !is_mid[3]]);
+    let s = [s_lo[0], s_lo[1], s_hi[0], s_hi[1]];
+    let pow2 = [
+        power_of_two_neg_small(n[0]),
+        power_of_two_neg_small(n[1]),
+        power_of_two_neg_small(n[2]),
+        power_of_two_neg_small(n[3]),
     ];
-    for div in [14.0, 13.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for i in 0..4 {
-        let q12 = y[i] / 12.0;
-        s[i] = if is_small[i] {
-            1.0 - q12
-        } else {
-            1.0 - q12 * s[i]
-        };
-    }
+    [
+        s[0] * if is_mid[0] { pow2[0] } else { 1.0 },
+        s[1] * if is_mid[1] { pow2[1] } else { 1.0 },
+        s[2] * if is_mid[2] { pow2[2] } else { 1.0 },
+        s[3] * if is_mid[3] { pow2[3] } else { 1.0 },
+    ]
+}
+
+/// Two-lane lockstep [`exp_series_12`], matching AArch64's native 2×f64 NEON
+/// vector width so LLVM emits pure `fdiv.2d` / `fmul.2d` / `fsub.2d`.
+#[inline(always)]
+fn exp_series_12_2(y: [f64; 2]) -> [f64; 2] {
+    let mut s = [1.0 - y[0] / 12.0, 1.0 - y[1] / 12.0];
     for div in [11.0, 10.0, 9.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.125) * *si;
-    }
+    s = [1.0 - (y[0] * 0.125) * s[0], 1.0 - (y[1] * 0.125) * s[1]];
     for div in [7.0, 6.0, 5.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.25) * *si;
+    s = [1.0 - (y[0] * 0.25) * s[0], 1.0 - (y[1] * 0.25) * s[1]];
+    s = [1.0 - (y[0] / 3.0) * s[0], 1.0 - (y[1] / 3.0) * s[1]];
+    s = [1.0 - (y[0] * 0.5) * s[0], 1.0 - (y[1] * 0.5) * s[1]];
+    [1.0 - y[0] * s[0], 1.0 - y[1] * s[1]]
+}
+
+/// Two-lane lockstep [`exp_series_15`], matching AArch64's native 2×f64 NEON
+/// vector width so LLVM emits pure `fdiv.2d` / `fmul.2d` / `fsub.2d`.
+#[inline(always)]
+fn exp_series_15_2(y: [f64; 2]) -> [f64; 2] {
+    let mut s = [1.0 - y[0] / 15.0, 1.0 - y[1] / 15.0];
+    for div in [14.0, 13.0, 12.0, 11.0, 10.0, 9.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi / 3.0) * *si;
+    s = [1.0 - (y[0] * 0.125) * s[0], 1.0 - (y[1] * 0.125) * s[1]];
+    for div in [7.0, 6.0, 5.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.5) * *si;
+    s = [1.0 - (y[0] * 0.25) * s[0], 1.0 - (y[1] * 0.25) * s[1]];
+    s = [1.0 - (y[0] / 3.0) * s[0], 1.0 - (y[1] / 3.0) * s[1]];
+    s = [1.0 - (y[0] * 0.5) * s[0], 1.0 - (y[1] * 0.5) * s[1]];
+    [1.0 - y[0] * s[0], 1.0 - y[1] * s[1]]
+}
+
+/// Two-lane lockstep mixed `exp_series_12` / `exp_series_15` Horner chain:
+/// `is_small[i]` lanes inject `1.0` at term 12 (`1 - (y/12) * 1.0 == 1 - y/12`,
+/// bit-identical to `exp_series_12`), while non-small lanes carry the `15..=13`
+/// terms, keeping every division in 2-wide NEON `fdiv.2d`.
+#[inline(always)]
+fn exp_series_mixed_2(y: [f64; 2], is_small: [bool; 2]) -> [f64; 2] {
+    let mut s = [1.0 - y[0] / 15.0, 1.0 - y[1] / 15.0];
+    for div in [14.0, 13.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - yi * *si;
+    let s12_in = [
+        if is_small[0] { 1.0 } else { s[0] },
+        if is_small[1] { 1.0 } else { s[1] },
+    ];
+    s = [
+        1.0 - (y[0] / 12.0) * s12_in[0],
+        1.0 - (y[1] / 12.0) * s12_in[1],
+    ];
+    for div in [11.0, 10.0, 9.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    let mut out = [0.0_f64; 4];
-    for i in 0..4 {
-        out[i] = if is_small[i] {
-            s[i]
-        } else if is_mid[i] {
-            if xs[i] < 693.0 {
-                s[i] * power_of_two_neg_small(n[i])
-            } else {
-                scale_pow2_two_step(s[i], n[i])
-            }
-        } else if xs[i] == 0.0 {
-            1.0
-        } else {
-            0.0
-        };
+    s = [1.0 - (y[0] * 0.125) * s[0], 1.0 - (y[1] * 0.125) * s[1]];
+    for div in [7.0, 6.0, 5.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
     }
-    out
+    s = [1.0 - (y[0] * 0.25) * s[0], 1.0 - (y[1] * 0.25) * s[1]];
+    s = [1.0 - (y[0] / 3.0) * s[0], 1.0 - (y[1] / 3.0) * s[1]];
+    s = [1.0 - (y[0] * 0.5) * s[0], 1.0 - (y[1] * 0.5) * s[1]];
+    [1.0 - y[0] * s[0], 1.0 - y[1] * s[1]]
 }
 
 /// Four-lane lockstep [`exp_series_12`], bit-identical per lane.
-#[inline]
+#[inline(always)]
 fn exp_series_12_4(y: [f64; 4]) -> [f64; 4] {
-    let mut s = [
-        1.0 - y[0] / 12.0,
-        1.0 - y[1] / 12.0,
-        1.0 - y[2] / 12.0,
-        1.0 - y[3] / 12.0,
-    ];
-    for div in [11.0, 10.0, 9.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.125) * *si;
-    }
-    for div in [7.0, 6.0, 5.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.25) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi / 3.0) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.5) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - yi * *si;
-    }
-    s
+    let lo = exp_series_12_2([y[0], y[1]]);
+    let hi = exp_series_12_2([y[2], y[3]]);
+    [lo[0], lo[1], hi[0], hi[1]]
 }
 
 /// Four-lane lockstep [`exp_series_15`], bit-identical per lane.
 #[inline(always)]
 fn exp_series_15_4(y: [f64; 4]) -> [f64; 4] {
-    let mut s = [
-        1.0 - y[0] / 15.0,
-        1.0 - y[1] / 15.0,
-        1.0 - y[2] / 15.0,
-        1.0 - y[3] / 15.0,
-    ];
-    for div in [14.0, 13.0, 12.0, 11.0, 10.0, 9.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.125) * *si;
-    }
-    for div in [7.0, 6.0, 5.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.25) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi / 3.0) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.5) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - yi * *si;
-    }
-    s
+    let lo = exp_series_15_2([y[0], y[1]]);
+    let hi = exp_series_15_2([y[2], y[3]]);
+    [lo[0], lo[1], hi[0], hi[1]]
 }
 
 /// `Σ_{i ≤ 12} (−y)^i / i!` by Horner's rule from the highest term.
@@ -527,34 +421,8 @@ fn power_of_two(k: i32) -> f64 {
     f64::from_bits(biased << 52)
 }
 
-/// `1 − exp(−x) = −expm1(−x)` for finite `x ≥ 0`, within 2 ulp of the
-/// correctly rounded result (measured) even when `x` is tiny, where
-/// `1 − exp_neg(x)` would cancel to nothing (plan C.11).
-///
-/// For `x ≥ ln 2`, `e^(−x) ≤ 1/2` and `1 − exp_neg(x)` cannot cancel.
-/// Below that, the argument is reduced to `y = x / 2^k ≤ 1/16` with `k ≤ 4`.
-/// The series `m = y(1 − y/2(1 − y/3(…)))` gives `1 − e^(−y)`, and the
-/// doubling identity `1 − e^(−2y) = m(2 − m)` is applied `k` times; unlike
-/// squaring, doubling does not amplify relative error. Returns `None` for a
-/// negative or nonfinite argument.
-#[inline]
-#[must_use]
-pub fn expm1_neg(x: f64) -> Option<f64> {
-    if !is_finite_nonneg(x) {
-        return None;
-    }
-    if x == 0.0 {
-        return Some(x);
-    }
-    if x >= EXPM1_SATURATES {
-        return Some(1.0);
-    }
-    if x >= core::f64::consts::LN_2 {
-        // `e^(−x) ≤ 1/2`, so `1 − e^(−x)` cannot cancel: its half-ulp
-        // rounding plus a quarter ulp from `exp_neg` stays within 1 ulp.
-        return Some(1.0 - exp_neg(x)?);
-    }
-    let (y, halvings) = reduce(x);
+#[inline(always)]
+fn expm1_series_14(y: f64) -> f64 {
     let q14 = y / 14.0;
     let q13 = y / 13.0;
     let q12 = y / 12.0;
@@ -581,11 +449,87 @@ pub fn expm1_neg(x: f64) -> Option<f64> {
     let s = 1.0 - q4 * s;
     let s = 1.0 - q3 * s;
     let series = 1.0 - q2 * s;
-    let mut m = y * series;
+    y * series
+}
+
+#[inline(always)]
+fn expm1_series_14_2(y: [f64; 2]) -> [f64; 2] {
+    let mut s = [1.0 - y[0] / 14.0, 1.0 - y[1] / 14.0];
+    for div in [13.0, 12.0, 11.0, 10.0, 9.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
+    }
+    s = [1.0 - (y[0] * 0.125) * s[0], 1.0 - (y[1] * 0.125) * s[1]];
+    for div in [7.0, 6.0, 5.0] {
+        s = [1.0 - (y[0] / div) * s[0], 1.0 - (y[1] / div) * s[1]];
+    }
+    s = [1.0 - (y[0] * 0.25) * s[0], 1.0 - (y[1] * 0.25) * s[1]];
+    s = [1.0 - (y[0] / 3.0) * s[0], 1.0 - (y[1] / 3.0) * s[1]];
+    s = [1.0 - (y[0] * 0.5) * s[0], 1.0 - (y[1] * 0.5) * s[1]];
+    [y[0] * s[0], y[1] * s[1]]
+}
+
+#[inline(never)]
+fn expm1_neg_large(x: f64) -> Option<f64> {
+    if x >= EXPM1_SATURATES {
+        return Some(1.0);
+    }
+    if x >= core::f64::consts::LN_2 {
+        // `e^(−x) ≤ 1/2`, so `1 − e^(−x)` cannot cancel: its half-ulp
+        // rounding plus a quarter ulp from `exp_neg` stays within 1 ulp.
+        return Some(1.0 - exp_neg(x)?);
+    }
+    let (y, halvings) = reduce(x);
+    let mut m = expm1_series_14(y);
     for _ in 0..halvings {
         m *= 2.0 - m;
     }
     Some(m)
+}
+
+/// `1 − exp(−x) = −expm1(−x)` for finite `x ≥ 0`, within 2 ulp of the
+/// correctly rounded result (measured) even when `x` is tiny, where
+/// `1 − exp_neg(x)` would cancel to nothing (plan C.11).
+///
+/// For `x ≥ ln 2`, `e^(−x) ≤ 1/2` and `1 − exp_neg(x)` cannot cancel.
+/// Below that, the argument is reduced to `y = x / 2^k ≤ 1/16` with `k ≤ 4`.
+/// The series `m = y(1 − y/2(1 − y/3(…)))` gives `1 − e^(−y)`, and the
+/// doubling identity `1 − e^(−2y) = m(2 − m)` is applied `k` times; unlike
+/// squaring, doubling does not amplify relative error. Returns `None` for a
+/// negative or nonfinite argument.
+#[inline]
+#[must_use]
+pub fn expm1_neg(x: f64) -> Option<f64> {
+    if !is_finite_nonneg(x) {
+        return None;
+    }
+    if x == 0.0 {
+        return Some(x);
+    }
+    if x <= REDUCED {
+        return Some(expm1_series_14(x));
+    }
+    expm1_neg_large(x)
+}
+
+#[cold]
+#[inline(never)]
+fn expm1_neg_2_slow(x0: f64, x1: f64) -> Option<[f64; 2]> {
+    Some([expm1_neg(x0)?, expm1_neg(x1)?])
+}
+
+/// Two-lane lockstep [`expm1_neg`], bit-identical per lane to
+/// `[expm1_neg(xs[0])?, expm1_neg(xs[1])?]`.
+///
+/// Fast-paths the common `0 ≤ x ≤ 1/16` hazard regime (`attempt_rate * dt`,
+/// `spend_rate * dt` in action decoding) in a single 2-wide NEON degree-14
+/// Horner evaluation with zero halvings or out-of-line calls.
+#[inline]
+#[must_use]
+pub fn expm1_neg_2(xs: [f64; 2]) -> Option<[f64; 2]> {
+    if is_finite_nonneg(xs[0]) & is_finite_nonneg(xs[1]) & (xs[0] <= REDUCED) & (xs[1] <= REDUCED) {
+        return Some(expm1_series_14_2(xs));
+    }
+    expm1_neg_2_slow(xs[0], xs[1])
 }
 
 /// Shared 4-lane lockstep Horner core for terms `13..=2`:

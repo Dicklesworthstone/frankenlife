@@ -3,9 +3,10 @@
 //! `libm`, and the domain and symmetry each function promises.
 
 use flife_core::numerics::{
-    exp, exp_neg, exp_neg_4, expm1_neg, expm1_neg_4, ln, log2, normalize_turns, pow_positive,
-    shrink_to_left_fold_norm_limit, sigmoid, sigmoid_4, sin_cos_turns, symplectic_rotate_channels,
-    tanh, tanh_4, tanh_f32, tanh_f32_4, tanh_f64_as_f32, tanh_f64_as_f32_4,
+    exp, exp_neg, exp_neg_4, expm1_neg, expm1_neg_2, expm1_neg_4, ln, log2, normalize_turns,
+    pow_positive, shrink_to_left_fold_norm_limit, sigmoid, sigmoid_4, sin_cos_turns,
+    symplectic_rotate_channels, tanh, tanh_4, tanh_f32, tanh_f32_4, tanh_f64_as_f32,
+    tanh_f64_as_f32_4,
 };
 
 /// A total order on finite `f64` in which adjacent values differ by one.
@@ -1683,5 +1684,74 @@ fn exp_neg_4_expm1_neg_4_and_tanh_4_mixed_regimes_match_scalar_bit_for_bit() {
         [0.5, 1.0, f64::NEG_INFINITY, 1.5],
     ] {
         assert_eq!(flife_core::numerics::tanh_4(bad), None, "tanh_4({bad:?})");
+    }
+
+    // `exp_neg_4` across all mixed-regime branches in `exp_neg_4_general`:
+    // zero/underflow-only, small+zero/underflow, mid+zero/underflow, and
+    // mixed small+mid (both `< 693.0` fast-scale and `>= 693.0` two-step).
+    for quad in [
+        [0.0, -0.0, 746.0, 1000.0],
+        [0.0, 1.0e-12, 0.0625, -0.0],
+        [0.01, 0.0625, 746.0, 900.0],
+        [0.0, 0.5, 8.0, 692.5],
+        [-0.0, 0.5, 700.0, 746.0],
+        [1.0e-9, 0.0625, 0.0625_f64.next_up(), 8.0],
+        [0.02, 0.0, 1.25, 50.0],
+        [0.05, 692.9, 693.0, 745.1],
+        [0.03, 0.0, 700.0, 746.0],
+    ] {
+        let got = exp_neg_4(quad).expect("exp_neg_4 mixed");
+        for (lane, &x) in quad.iter().enumerate() {
+            assert_eq!(
+                got[lane].to_bits(),
+                exp_neg(x).expect("exp_neg").to_bits(),
+                "exp_neg_4 mixed mismatch at lane {lane} in {quad:?}"
+            );
+        }
+    }
+
+    // `expm1_neg_2` bit-exact across fast (`<= 0.0625`, including `±0.0` sign
+    // preservation and subnormals), boundary, slow, mixed, saturated, and
+    // invalid pairs.
+    let expm1_pts = [
+        0.0_f64,
+        -0.0_f64,
+        f64::from_bits(1),
+        1.0e-12,
+        0.01 / 128.0,
+        0.0625_f64.next_down(),
+        0.0625,
+        0.0625_f64.next_up(),
+        0.2,
+        core::f64::consts::LN_2.next_down(),
+        core::f64::consts::LN_2,
+        2.5,
+        39.99,
+        40.0,
+        100.0,
+    ];
+    for &a in &expm1_pts {
+        for &b in &expm1_pts {
+            let got = expm1_neg_2([a, b]).expect("expm1_neg_2 valid");
+            assert_eq!(
+                got[0].to_bits(),
+                expm1_neg(a).expect("expm1_neg a").to_bits(),
+                "expm1_neg_2 lane 0 mismatch on [{a:?}, {b:?}]"
+            );
+            assert_eq!(
+                got[1].to_bits(),
+                expm1_neg(b).expect("expm1_neg b").to_bits(),
+                "expm1_neg_2 lane 1 mismatch on [{a:?}, {b:?}]"
+            );
+        }
+    }
+    for bad in [
+        [-1.0e-300, 0.01],
+        [0.01, -0.001],
+        [f64::NAN, 0.0],
+        [0.0, f64::INFINITY],
+        [f64::NEG_INFINITY, 0.02],
+    ] {
+        assert_eq!(expm1_neg_2(bad), None, "expm1_neg_2({bad:?})");
     }
 }

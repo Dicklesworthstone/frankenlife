@@ -88,6 +88,128 @@ fn err_invalid_efficiency(efficiency: f64) -> CoreError {
     }
 }
 
+/// Pre-resolved inputs for one 4-packet organism settled in a batched kernel.
+#[derive(Clone, Copy)]
+pub(crate) struct Org4Input<'a, 'c> {
+    pub(crate) aff: &'a [f64; CHANNELS],
+    pub(crate) grants: [f64; 4],
+    pub(crate) comps: [&'c [f64; CHANNELS]; 4],
+    pub(crate) budget: EnergyBudget,
+}
+
+/// Triple four-packet exact channel-order (`0..32`) dot products for three
+/// organisms simultaneously: `([a·xa0..a·xa3], [b·xb0..b·xb3], [c·xc0..c·xc3])`.
+///
+/// Interleaving three organisms' 4-packet dot products exposes 6 independent
+/// NEON `fadd.2d` dependency chains (hiding Apple Silicon's 3-cycle FP add
+/// latency across 4 FP pipes while fitting all 15 array pointers in GPRs with
+/// zero spills), summing every dot product strictly in channel order `0..32`
+/// (0-ULP bit-identical to three sequential [`dot4_channels`] calls).
+#[inline(always)]
+fn dot4_channels_triple(
+    a: &Org4Input<'_, '_>,
+    b: &Org4Input<'_, '_>,
+    c: &Org4Input<'_, '_>,
+) -> ([f64; 4], [f64; 4], [f64; 4]) {
+    let mut da = [0.0_f64; 4];
+    let mut db = [0.0_f64; 4];
+    let mut dc = [0.0_f64; 4];
+    let iter_a = a
+        .aff
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(a.comps[0].as_chunks::<2>().0)
+        .zip(a.comps[1].as_chunks::<2>().0)
+        .zip(
+            a.comps[2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(a.comps[3].as_chunks::<2>().0),
+        );
+    let iter_b = b
+        .aff
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(b.comps[0].as_chunks::<2>().0)
+        .zip(b.comps[1].as_chunks::<2>().0)
+        .zip(
+            b.comps[2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(b.comps[3].as_chunks::<2>().0),
+        );
+    let iter_c = c
+        .aff
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(c.comps[0].as_chunks::<2>().0)
+        .zip(c.comps[1].as_chunks::<2>().0)
+        .zip(
+            c.comps[2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(c.comps[3].as_chunks::<2>().0),
+        );
+    for (
+        ((((&aa, &xa0), &xa1), (&xa2, &xa3)), (((&ab, &xb0), &xb1), (&xb2, &xb3))),
+        (((&ac, &xc0), &xc1), (&xc2, &xc3)),
+    ) in iter_a.zip(iter_b).zip(iter_c)
+    {
+        // Channel 2*i across A, B, C first so channel 2*i + 1 never stalls on
+        // the immediately preceding 3-cycle `fadd.2d`.
+        let a_0 = aa[0];
+        let b_0 = ab[0];
+        let c_0 = ac[0];
+        da = [
+            da[0] + a_0 * xa0[0],
+            da[1] + a_0 * xa1[0],
+            da[2] + a_0 * xa2[0],
+            da[3] + a_0 * xa3[0],
+        ];
+        db = [
+            db[0] + b_0 * xb0[0],
+            db[1] + b_0 * xb1[0],
+            db[2] + b_0 * xb2[0],
+            db[3] + b_0 * xb3[0],
+        ];
+        dc = [
+            dc[0] + c_0 * xc0[0],
+            dc[1] + c_0 * xc1[0],
+            dc[2] + c_0 * xc2[0],
+            dc[3] + c_0 * xc3[0],
+        ];
+
+        let a_1 = aa[1];
+        let b_1 = ab[1];
+        let c_1 = ac[1];
+        da = [
+            da[0] + a_1 * xa0[1],
+            da[1] + a_1 * xa1[1],
+            da[2] + a_1 * xa2[1],
+            da[3] + a_1 * xa3[1],
+        ];
+        db = [
+            db[0] + b_1 * xb0[1],
+            db[1] + b_1 * xb1[1],
+            db[2] + b_1 * xb2[1],
+            db[3] + b_1 * xb3[1],
+        ];
+        dc = [
+            dc[0] + c_1 * xc0[1],
+            dc[1] + c_1 * xc1[1],
+            dc[2] + c_1 * xc2[1],
+            dc[3] + c_1 * xc3[1],
+        ];
+    }
+    (da, db, dc)
+}
+
 /// Paired four-packet exact channel-order (`0..32`) dot products for two
 /// organisms simultaneously: `([a·x0..a·x3], [b·y0..b·y3])`.
 ///
@@ -132,22 +254,35 @@ fn dot4_channels_pair(
                 .zip(b2.as_chunks::<2>().0.iter().zip(b3.as_chunks::<2>().0)),
         )
     {
-        for k in 0..2 {
-            let a_k = aa[k];
-            let b_k = ab[k];
-            da = [
-                da[0] + a_k * x0[k],
-                da[1] + a_k * x1[k],
-                da[2] + a_k * x2[k],
-                da[3] + a_k * x3[k],
-            ];
-            db = [
-                db[0] + b_k * y0[k],
-                db[1] + b_k * y1[k],
-                db[2] + b_k * y2[k],
-                db[3] + b_k * y3[k],
-            ];
-        }
+        let a_0 = aa[0];
+        let b_0 = ab[0];
+        da = [
+            da[0] + a_0 * x0[0],
+            da[1] + a_0 * x1[0],
+            da[2] + a_0 * x2[0],
+            da[3] + a_0 * x3[0],
+        ];
+        db = [
+            db[0] + b_0 * y0[0],
+            db[1] + b_0 * y1[0],
+            db[2] + b_0 * y2[0],
+            db[3] + b_0 * y3[0],
+        ];
+
+        let a_1 = aa[1];
+        let b_1 = ab[1];
+        da = [
+            da[0] + a_1 * x0[1],
+            da[1] + a_1 * x1[1],
+            da[2] + a_1 * x2[1],
+            da[3] + a_1 * x3[1],
+        ];
+        db = [
+            db[0] + b_1 * y0[1],
+            db[1] + b_1 * y1[1],
+            db[2] + b_1 * y2[1],
+            db[3] + b_1 * y3[1],
+        ];
     }
     (da, db)
 }
@@ -512,6 +647,62 @@ impl Chemistry {
             &mut scored
         };
         settle_efficiencies_trusted(self.toxicity_sensitivity, list, budget)
+    }
+
+    #[inline(always)]
+    fn settle_one_4_ref(
+        &self,
+        input: &Org4Input<'_, '_>,
+        dots: [f64; 4],
+    ) -> Result<(UptakeSettlement, EnergyBudget), CoreError> {
+        let max_eff = self.maximum_efficiency;
+        let args = [
+            self.gain * dots[0] - self.threshold,
+            self.gain * dots[1] - self.threshold,
+            self.gain * dots[2] - self.threshold,
+            self.gain * dots[3] - self.threshold,
+        ];
+        let resp = match tanh_4(args) {
+            Some(r) => r,
+            None => eval_tanh_4_fallback(args, dots)?,
+        };
+        let mut bud = input.budget;
+        let settle = settle_4_efficiencies_trusted(
+            self.toxicity_sensitivity,
+            input.grants,
+            [
+                max_eff * resp[0],
+                max_eff * resp[1],
+                max_eff * resp[2],
+                max_eff * resp[3],
+            ],
+            &mut bud,
+        )?;
+        Ok((settle, bud))
+    }
+
+    /// Settle three 4-packet organisms simultaneously given already-resolved
+    /// composition references, writing directly into `out` while preserving
+    /// 0-ULP bit-exact identity with three sequential
+    /// [`Chemistry::settle_indexed_slice`] calls.
+    ///
+    /// # Errors
+    /// Returns the first error encountered in organism `0`, then `1`, then `2`,
+    /// matching sequential evaluation. On error, `out` is left unchanged.
+    #[inline(never)]
+    pub(crate) fn settle_triple_4_refs_into(
+        &self,
+        inputs: &[Org4Input<'_, '_>; 3],
+        out: &mut [(UptakeSettlement, EnergyBudget); 3],
+    ) -> Result<(), CoreError> {
+        let (da, db, dc) = dot4_channels_triple(&inputs[0], &inputs[1], &inputs[2]);
+        let res_a = self.settle_one_4_ref(&inputs[0], da)?;
+        let res_b = self.settle_one_4_ref(&inputs[1], db)?;
+        let res_c = self.settle_one_4_ref(&inputs[2], dc)?;
+        out[0] = res_a;
+        out[1] = res_b;
+        out[2] = res_c;
+        Ok(())
     }
 
     /// Settle two 4-packet organisms simultaneously given already-resolved
@@ -1241,6 +1432,200 @@ mod tests {
             .settle_indexed_pair_4(&aff_a, bad_a, &mut ba, &aff_b, bad_b, &mut bb, &comps)
             .expect_err("oob must fail");
         assert!(format!("{err}").contains("99"));
+    }
+
+    #[test]
+    fn settle_triple_4_refs_into_matches_scalar_settle_bit_for_bit() {
+        let chem = Chemistry::new(0.85, 3.2, 0.25, 1.4, 1.0).expect("valid chemistry");
+        let make_aff = |phase: f64, freq: f64, radius: f64| {
+            let mut aff = [0.0_f64; CHANNELS];
+            let mut norm_sq = 0.0_f64;
+            for (c, slot) in aff.iter_mut().enumerate() {
+                *slot = ((c as f64) * freq + phase).sin();
+                norm_sq += *slot * *slot;
+            }
+            let scale = radius / norm_sq.sqrt();
+            for slot in &mut aff {
+                *slot *= scale;
+            }
+            aff
+        };
+        let aff_a = make_aff(-5.1, 0.37, 0.9);
+        let aff_b = make_aff(1.3, 0.71, 0.85);
+        let aff_c = make_aff(2.7, 1.13, 0.78);
+        let affinity_a = Affinity::new(aff_a, &chem).expect("aff_a");
+        let affinity_b = Affinity::new(aff_b, &chem).expect("aff_b");
+        let affinity_c = Affinity::new(aff_c, &chem).expect("aff_c");
+
+        let mut comps = [[0.0_f64; CHANNELS]; 8];
+        for (idx, comp) in comps.iter_mut().enumerate() {
+            if idx == 0 {
+                continue;
+            }
+            for (c, slot) in comp.iter_mut().enumerate() {
+                *slot = (((idx * 31 + c * 17) as f64) * 0.23).sin() * 0.15;
+            }
+        }
+
+        let pkts_a = [(0.125, 1_u32), (0.0, 0_u32), (0.375, 2_u32), (0.5, 3_u32)];
+        let pkts_b = [(0.4, 4_u32), (0.2, 5_u32), (0.1, 1_u32), (0.3, 0_u32)];
+        let pkts_c = [(0.05, 6_u32), (0.65, 7_u32), (0.15, 2_u32), (0.25, 5_u32)];
+        let to_chem = |pkts: [(f64, u32); 4]| -> Vec<ChemicalPacket> {
+            pkts.iter()
+                .map(|&(granted, idx)| ChemicalPacket {
+                    granted,
+                    composition: comps[idx as usize],
+                })
+                .collect()
+        };
+        let chem_pkts_a = to_chem(pkts_a);
+        let chem_pkts_b = to_chem(pkts_b);
+        let chem_pkts_c = to_chem(pkts_c);
+
+        for &[start_a, start_b, start_c] in
+            &[[10.0, 10.0, 10.0], [0.01, 5.0, 0.002], [5.0, 0.005, 8.0]]
+        {
+            let mut ref_ba = EnergyBudget::new(start_a).expect("ba");
+            let mut ref_bb = EnergyBudget::new(start_b).expect("bb");
+            let mut ref_bc = EnergyBudget::new(start_c).expect("bc");
+            let ref_sa = chem
+                .settle(&affinity_a, &chem_pkts_a, &mut ref_ba)
+                .expect("ref_sa");
+            let ref_sb = chem
+                .settle(&affinity_b, &chem_pkts_b, &mut ref_bb)
+                .expect("ref_sb");
+            let ref_sc = chem
+                .settle(&affinity_c, &chem_pkts_c, &mut ref_bc)
+                .expect("ref_sc");
+
+            let inputs = [
+                Org4Input {
+                    aff: &aff_a,
+                    grants: [pkts_a[0].0, pkts_a[1].0, pkts_a[2].0, pkts_a[3].0],
+                    comps: [
+                        &comps[pkts_a[0].1 as usize],
+                        &comps[pkts_a[1].1 as usize],
+                        &comps[pkts_a[2].1 as usize],
+                        &comps[pkts_a[3].1 as usize],
+                    ],
+                    budget: EnergyBudget::new(start_a).expect("tba"),
+                },
+                Org4Input {
+                    aff: &aff_b,
+                    grants: [pkts_b[0].0, pkts_b[1].0, pkts_b[2].0, pkts_b[3].0],
+                    comps: [
+                        &comps[pkts_b[0].1 as usize],
+                        &comps[pkts_b[1].1 as usize],
+                        &comps[pkts_b[2].1 as usize],
+                        &comps[pkts_b[3].1 as usize],
+                    ],
+                    budget: EnergyBudget::new(start_b).expect("tbb"),
+                },
+                Org4Input {
+                    aff: &aff_c,
+                    grants: [pkts_c[0].0, pkts_c[1].0, pkts_c[2].0, pkts_c[3].0],
+                    comps: [
+                        &comps[pkts_c[0].1 as usize],
+                        &comps[pkts_c[1].1 as usize],
+                        &comps[pkts_c[2].1 as usize],
+                        &comps[pkts_c[3].1 as usize],
+                    ],
+                    budget: EnergyBudget::new(start_c).expect("tbc"),
+                },
+            ];
+            let placeholder = (
+                UptakeSettlement {
+                    absorbed: 0.0,
+                    gain: 0.0,
+                    toxicity: Payment {
+                        requested: 0.0,
+                        paid: 0.0,
+                    },
+                },
+                EnergyBudget::new(1.0).expect("placeholder"),
+            );
+            let mut out = [placeholder; 3];
+            chem.settle_triple_4_refs_into(&inputs, &mut out)
+                .expect("triple");
+
+            for ((got_s, got_b), (ref_s, ref_b)) in
+                out.iter()
+                    .zip([(ref_sa, ref_ba), (ref_sb, ref_bb), (ref_sc, ref_bc)])
+            {
+                assert_eq!(got_s.absorbed.to_bits(), ref_s.absorbed.to_bits());
+                assert_eq!(got_s.gain.to_bits(), ref_s.gain.to_bits());
+                assert_eq!(
+                    got_s.toxicity.requested.to_bits(),
+                    ref_s.toxicity.requested.to_bits()
+                );
+                assert_eq!(got_s.toxicity.paid.to_bits(), ref_s.toxicity.paid.to_bits());
+                assert_eq!(got_b.remaining().to_bits(), ref_b.remaining().to_bits());
+            }
+        }
+
+        // Verify exact error priority (0 before 1 before 2) and that `out` is untouched on error.
+        let sentinel = (
+            UptakeSettlement {
+                absorbed: 42.0,
+                gain: 7.0,
+                toxicity: Payment {
+                    requested: 1.0,
+                    paid: 1.0,
+                },
+            },
+            EnergyBudget::new(9.0).expect("sentinel"),
+        );
+        fn mk_in<'a, 'c>(
+            aff: &'a [f64; CHANNELS],
+            grants: [f64; 4],
+            comps: &'c [[f64; CHANNELS]; 8],
+        ) -> Org4Input<'a, 'c> {
+            Org4Input {
+                aff,
+                grants,
+                comps: [&comps[1], &comps[2], &comps[3], &comps[4]],
+                budget: EnergyBudget::new(2.0).expect("bud"),
+            }
+        }
+        let mut out = [sentinel; 3];
+        let err_0 = chem
+            .settle_triple_4_refs_into(
+                &[
+                    mk_in(&aff_a, [-1.0, 0.1, 0.1, 0.1], &comps),
+                    mk_in(&aff_b, [-2.0, 0.1, 0.1, 0.1], &comps),
+                    mk_in(&aff_c, [-3.0, 0.1, 0.1, 0.1], &comps),
+                ],
+                &mut out,
+            )
+            .expect_err("org 0 invalid");
+        assert!(format!("{err_0}").contains("-1"));
+        assert_eq!(out, [sentinel; 3]);
+
+        let err_1 = chem
+            .settle_triple_4_refs_into(
+                &[
+                    mk_in(&aff_a, [0.1, 0.1, 0.1, 0.1], &comps),
+                    mk_in(&aff_b, [-2.0, 0.1, 0.1, 0.1], &comps),
+                    mk_in(&aff_c, [-3.0, 0.1, 0.1, 0.1], &comps),
+                ],
+                &mut out,
+            )
+            .expect_err("org 1 invalid");
+        assert!(format!("{err_1}").contains("-2"));
+        assert_eq!(out, [sentinel; 3]);
+
+        let err_2 = chem
+            .settle_triple_4_refs_into(
+                &[
+                    mk_in(&aff_a, [0.1, 0.1, 0.1, 0.1], &comps),
+                    mk_in(&aff_b, [0.1, 0.1, 0.1, 0.1], &comps),
+                    mk_in(&aff_c, [-3.0, 0.1, 0.1, 0.1], &comps),
+                ],
+                &mut out,
+            )
+            .expect_err("org 2 invalid");
+        assert!(format!("{err_2}").contains("-3"));
+        assert_eq!(out, [sentinel; 3]);
     }
 
     #[test]

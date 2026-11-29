@@ -8500,10 +8500,11 @@ fn finish_pre_settled_stage45(
                     // energy is strictly below `minimum_attempt_energy` and both
                     // decoded reproduction parameters are valid.
                     let child_fraction = decision.actions.child_fraction;
-                    let needs_attempt_eval = organism.budget.remaining() >= min_attempt_energy
-                        || !(0.0..=1.0).contains(&attempt_probability)
-                        || !(child_fraction > 0.0 && child_fraction < 1.0);
-                    if needs_attempt_eval {
+                    let skip_attempt = organism.budget.remaining() < min_attempt_energy
+                        && (0.0..=1.0).contains(&attempt_probability)
+                        && child_fraction > 0.0
+                        && child_fraction < 1.0;
+                    if !skip_attempt {
                         finish_pre_settled_try_reproduce(
                             rules,
                             organism,
@@ -8521,7 +8522,8 @@ fn finish_pre_settled_stage45(
         },
     )?;
     let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
-    let mut intents = Vec::with_capacity(total_intents);
+    let mut intents = Vec::new();
+    reserve_for(&mut intents, total_intents, "birth intents")?;
     for task in tasks {
         intents.extend(task.intents);
     }
@@ -8697,7 +8699,8 @@ fn settle_all(
             },
         )?;
         let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
-        let mut intents = Vec::with_capacity(total_intents);
+        let mut intents = Vec::new();
+        reserve_for(&mut intents, total_intents, "birth intents")?;
         for task in tasks {
             intents.extend(task.intents);
         }
@@ -8792,7 +8795,8 @@ fn settle_all(
         Ok(local_intents)
     })?;
     let total_intents: usize = lane_intents.iter().map(Vec::len).sum();
-    let mut intents = Vec::with_capacity(total_intents);
+    let mut intents = Vec::new();
+    reserve_for(&mut intents, total_intents, "birth intents")?;
     for local in lane_intents {
         intents.extend(local);
     }

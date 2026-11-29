@@ -2581,3 +2581,152 @@ fn large_grid_vectorized_apply_grants_on_preserves_negative_zero_and_matches_ser
         );
     }
 }
+
+#[test]
+fn deposit_batch_128_mixed_contig_scatter_zero_delta_and_neg_zero_matches_independent_oracle() {
+    // 163 occupied cells on a 32×16 grid: spans > REDUCE_BATCH (128) cells
+    // with interleaved contiguous 4-cell quads, scattered 4-cell quads,
+    // multi-packet cells, zero channel deltas (hitting `flush_quad_scalar`),
+    // and pre-existing `-0.0` field moments that must survive `delta == 0.0`
+    // bit-for-bit.
+    let g = FieldGrid::new(32, 16, 32.0, 16.0).expect("grid");
+    let limits = BufferLimits::host();
+    let mut base = FieldState::zeroed(g, &limits).expect("field");
+    let cells = g.cell_count() as usize;
+    for c in 0..cells {
+        base.energy_mut()[c] = ((c % 17) as f32) * 0.05 + 0.1;
+    }
+    // Plant `-0.0` across select cells and moment planes to verify zero deltas
+    // never flip `-0.0` to `+0.0`.
+    for ch in 0..CHANNELS {
+        let plane = base.plane_mut((ch + 1) as u32).expect("moment plane");
+        for c in (0..cells).step_by(3) {
+            plane[c] = -0.0_f32;
+        }
+    }
+
+    // Build 163 strictly ascending occupied cell indices mixing contiguous
+    // runs (4-cell blocks) and scattered gaps.
+    let mut occupied: Vec<usize> = Vec::new();
+    let mut cursor = 0_usize;
+    let mut block_idx = 0_usize;
+    while occupied.len() < 163 && cursor + 4 < cells {
+        if block_idx.is_multiple_of(2) {
+            for k in 0..4 {
+                if occupied.len() < 163 {
+                    occupied.push(cursor + k);
+                }
+            }
+            cursor += 6;
+        } else {
+            for k in 0..4 {
+                if occupied.len() < 163 {
+                    occupied.push(cursor + k * 2);
+                }
+            }
+            cursor += 9;
+        }
+        block_idx += 1;
+    }
+    assert_eq!(occupied.len(), 163);
+
+    // Stage 190 deposits via `push_split` (some cells get 2 packets, some get 1)
+    // with exact known packets so an independent per-cell oracle can verify
+    // every single bit.
+    let mut packets_by_cell: Vec<Vec<(f64, [f64; CHANNELS])>> = vec![Vec::new(); cells];
+    let mut staged: Vec<(OrganismId, usize, f64, [f64; CHANNELS])> = Vec::new();
+    let mut next_id = 1_u64;
+    for (idx, &cell) in occupied.iter().enumerate() {
+        let packets_for_cell = if idx.is_multiple_of(6) { 2 } else { 1 };
+        for p in 0..packets_for_cell {
+            let mut dir = [0.0_f64; CHANNELS];
+            let zero_some_channels = idx.is_multiple_of(5);
+            let mut sq = 0.0_f64;
+            for (ch, slot) in dir.iter_mut().enumerate() {
+                if zero_some_channels && (ch == 0 || ch == 13 || ch == 31) {
+                    *slot = 0.0;
+                } else {
+                    let sign = if (idx + ch + p).is_multiple_of(2) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let val = sign * (0.02 + ((idx * 7 + ch * 3 + p) % 19) as f64 * 0.004);
+                    *slot = val;
+                    sq += val * val;
+                }
+            }
+            let scale = 0.85 / sq.sqrt();
+            for slot in &mut dir {
+                *slot *= scale;
+            }
+            let amount = 0.04 + ((idx + p * 5) % 11) as f64 * 0.007;
+            staged.push((OrganismId::new(next_id), cell, amount, dir));
+            packets_by_cell[cell].push((amount, dir));
+            next_id += 1;
+        }
+    }
+
+    // Independent per-cell reference oracle (no production batching/transposing).
+    let oracle_round_down_f32 = |value: f64| -> f32 {
+        let nearest = value as f32;
+        if f64::from(nearest) > value {
+            nearest.next_down()
+        } else {
+            nearest
+        }
+    };
+    let mut oracle_field = base.clone();
+    for (cell, pkts) in packets_by_cell.iter().enumerate() {
+        if pkts.is_empty() {
+            continue;
+        }
+        let before = oracle_field.energy()[cell];
+        let mut total = 0.0_f64;
+        let mut moment = [0.0_f64; CHANNELS];
+        for (amount, dir) in pkts {
+            total = flife_core::ledger::add_down(total, *amount);
+            for (m, &d) in moment.iter_mut().zip(dir) {
+                *m += *amount * d;
+            }
+        }
+        let after = oracle_round_down_f32(flife_core::ledger::add_down(f64::from(before), total));
+        let received = f64::from(after) - f64::from(before);
+        let factor = if total > 0.0 && total.is_finite() {
+            received / total
+        } else {
+            0.0
+        };
+        oracle_field.energy_mut()[cell] = after;
+        if factor != 0.0 {
+            for (ch, &m) in moment.iter().enumerate() {
+                let delta = m * factor;
+                if delta != 0.0 {
+                    let plane = oracle_field.plane_mut((ch + 1) as u32).expect("plane");
+                    plane[cell] = (f64::from(plane[cell]) + delta) as f32;
+                }
+            }
+        }
+    }
+    let oracle_bits: Vec<u32> = oracle_field
+        .as_slice()
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+
+    for workers in [1_usize, 4] {
+        let mut field = base.clone();
+        let mut dep = Deposits::with_capacity(&g, staged.len() as u64, &limits).expect("dep");
+        for &(org, cell, amount, ref dir) in &staged {
+            dep.push_split(&g, org, amount, amount, dir, &[(cell, amount)])
+                .expect("push_split");
+        }
+        let sum = apply_deposits_on(&mut field, &mut dep, workers).expect("apply");
+        assert_eq!(sum.cells, occupied.len());
+        let got_bits: Vec<u32> = field.as_slice().iter().map(|v| v.to_bits()).collect();
+        assert_eq!(
+            got_bits, oracle_bits,
+            "workers={workers}: deposit batch 128 bit mismatch against independent oracle"
+        );
+    }
+}

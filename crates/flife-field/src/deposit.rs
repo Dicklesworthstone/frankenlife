@@ -2258,18 +2258,39 @@ struct Run<'a> {
 }
 
 /// Occupied cells accumulated before flushing moment writes plane-by-plane
-/// in [`reduce_run`]. Stored as 16 four-cell blocks `[[[f64; 4]; M]; 16]`
-/// (`16 KiB` for 32 channels, each 4-cell block only `1 KiB` = 8 L1D cache
-/// lines) so per-cell scaling auto-vectorizes via `fmul.2d` without 512-byte
-/// power-of-two cache-set aliasing while [`flush_moment_batch_const`] loads
-/// four contiguous `f64` updates per quad with `ldp q, q`.
-const REDUCE_BATCH: usize = 64;
+/// in [`reduce_run`]. Stored as 32 four-cell blocks `[[[f64; 4]; M]; 32]`
+/// (`32 KiB` for 32 channels, fitting comfortably in 128 KiB L1D while halving
+/// 32-plane 4 MiB-strided sweeps) so per-cell scaling auto-vectorizes via
+/// `fmul.2d` while [`flush_moment_batch_const`] loads four contiguous `f64`
+/// updates per quad with `ldp q, q`.
+const REDUCE_BATCH: usize = 128;
 const REDUCE_QUADS: usize = REDUCE_BATCH / 4;
+const _: () = assert!(
+    REDUCE_BATCH.is_multiple_of(4) && REDUCE_QUADS.is_power_of_two() && REDUCE_QUADS <= 256,
+    "REDUCE_QUADS must be a power of two <= 256 for u8 quad indices and mask indexing"
+);
+
+/// Cold scalar quad fallback for [`flush_moment_batch_const`] when a quad has
+/// a zero channel delta, out-of-range cell, or non-ascending batch order,
+/// preserving exact `-0.0` semantics (`delta != 0.0`).
+#[cold]
+#[inline(never)]
+fn flush_quad_scalar(plane: &mut [f32], cells: [usize; 4], added: [f64; 4]) {
+    for (cell, delta) in cells.into_iter().zip(added) {
+        if delta != 0.0
+            && let Some(slot) = plane.get_mut(cell)
+        {
+            *slot = (f64::from(*slot) + delta) as f32;
+        }
+    }
+}
 
 /// Flush `count` pre-scaled cell updates into `moments`, one plane at a time.
-/// Classifies contiguous 4-cell quads once before the plane loop so dense
-/// runs emit contiguous 16-byte NEON `ldr q` / `fcvtl` / `fadd.2d` / `fcvtn`
-/// / `str q` updates while preserving exact `-0.0` semantics (`added != 0.0`).
+/// Partitions strictly ascending batches once before the plane loop into
+/// contiguous 4-cell quads and scattered 4-cell quads so neither hot plane
+/// loop suffers 32×-amplified quad-kind branch mispredictions, while testing
+/// `all_nonzero` with branchless paired zero checks (`fcmeq.2d` + `uzp1.4s` +
+/// `xtn.4h`) and preserving exact `-0.0` semantics (`added != 0.0`).
 #[inline(never)]
 fn flush_moment_batch_const<const M: usize>(
     moments: &mut [&mut [f32]],
@@ -2279,60 +2300,104 @@ fn flush_moment_batch_const<const M: usize>(
 ) {
     let quads = count / 4;
     let tail_start = quads * 4;
-    // Classify each 4-cell quad once across all `M` planes:
-    // `2` = 4 contiguous cells (`i0..i0+4`), `1` = strictly ascending distinct, `0` = general.
-    let mut quad_kind = [0_u8; REDUCE_QUADS];
-    for (q, kind) in quad_kind.iter_mut().enumerate().take(quads) {
+    // Partition quads once across all `M` planes when all `4 * quads` cell
+    // indices are strictly ascending (hence pairwise disjoint, so updating
+    // contiguous quads before scattered quads writes strictly disjoint cells).
+    let mut contig_quads = [0_u8; REDUCE_QUADS];
+    let mut contig_len = 0_usize;
+    let mut scatter_quads = [0_u8; REDUCE_QUADS];
+    let mut scatter_len = 0_usize;
+    let mut strictly_ascending = true;
+    let mut prev_max: Option<usize> = None;
+    for q in 0..quads {
         let b = q * 4;
         let i0 = cell_at[b];
         let i1 = cell_at[b + 1];
         let i2 = cell_at[b + 2];
         let i3 = cell_at[b + 3];
-        if i0 + 1 == i1 && i1 + 1 == i2 && i2 + 1 == i3 {
-            *kind = 2;
-        } else if i0 < i1 && i1 < i2 && i2 < i3 {
-            *kind = 1;
+        if prev_max.is_some_and(|prev| i0 <= prev) || !(i0 < i1 && i1 < i2 && i2 < i3) {
+            strictly_ascending = false;
+            break;
+        }
+        prev_max = Some(i3);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "q < REDUCE_QUADS (32) <= u8::MAX"
+        )]
+        let q_u8 = q as u8;
+        if i0.checked_add(3) == Some(i3) {
+            contig_quads[contig_len] = q_u8;
+            contig_len += 1;
+        } else {
+            scatter_quads[scatter_len] = q_u8;
+            scatter_len += 1;
         }
     }
+
     for (ch, plane_slot) in moments.iter_mut().take(M).enumerate() {
         let plane: &mut [f32] = plane_slot;
         let plane_len = plane.len();
-        for (q, &kind) in quad_kind.iter().enumerate().take(quads) {
-            let b = q * 4;
-            let [a0, a1, a2, a3] = accum[q][ch];
-            let all_nonzero = (a0 != 0.0) & (a1 != 0.0) & (a2 != 0.0) & (a3 != 0.0);
-            if kind == 2 && all_nonzero {
+        if strictly_ascending {
+            for &q_u8 in &contig_quads[..contig_len] {
+                let q = usize::from(q_u8) & (REDUCE_QUADS - 1);
+                let b = q * 4;
+                let [a0, a1, a2, a3] = accum[q][ch];
+                // Paired 2-wide `== 0.0` reduction maps cleanly onto NEON
+                // `fcmeq.2d` + `uzp1.4s` + `xtn.4h` without `fminnm`
+                // NaN-canonicalization, preserving exact `-0.0` semantics
+                // across all IEEE-754 inputs.
+                let z = [
+                    u64::from(a0 == 0.0) | u64::from(a2 == 0.0),
+                    u64::from(a1 == 0.0) | u64::from(a3 == 0.0),
+                ];
+                let all_nonzero = (z[0] | z[1]) == 0;
                 let i0 = cell_at[b];
-                if let Some(chunk) = plane.get_mut(i0..i0 + 4) {
+                if all_nonzero
+                    && let Some(end) = i0.checked_add(4)
+                    && let Some(chunk) = plane.get_mut(i0..end)
+                {
                     let s0 = [f64::from(chunk[0]) + a0, f64::from(chunk[1]) + a1];
                     let s1 = [f64::from(chunk[2]) + a2, f64::from(chunk[3]) + a3];
                     chunk[0] = s0[0] as f32;
                     chunk[1] = s0[1] as f32;
                     chunk[2] = s1[0] as f32;
                     chunk[3] = s1[1] as f32;
-                    continue;
+                } else {
+                    flush_quad_scalar(plane, [i0, i0 + 1, i0 + 2, i0 + 3], [a0, a1, a2, a3]);
                 }
-            } else if kind == 1 && all_nonzero {
+            }
+            for &q_u8 in &scatter_quads[..scatter_len] {
+                let q = usize::from(q_u8) & (REDUCE_QUADS - 1);
+                let b = q * 4;
+                let [a0, a1, a2, a3] = accum[q][ch];
+                let z = [
+                    u64::from(a0 == 0.0) | u64::from(a2 == 0.0),
+                    u64::from(a1 == 0.0) | u64::from(a3 == 0.0),
+                ];
+                let all_nonzero = (z[0] | z[1]) == 0;
                 let i0 = cell_at[b];
                 let i1 = cell_at[b + 1];
                 let i2 = cell_at[b + 2];
                 let i3 = cell_at[b + 3];
-                if (i0 < i1) & (i1 < i2) & (i2 < i3) & (i3 < plane_len) {
+                if all_nonzero && (i0 < i1) & (i1 < i2) & (i2 < i3) & (i3 < plane_len) {
                     let v01 = [f64::from(plane[i0]) + a0, f64::from(plane[i1]) + a1];
                     let v23 = [f64::from(plane[i2]) + a2, f64::from(plane[i3]) + a3];
                     plane[i0] = v01[0] as f32;
                     plane[i1] = v01[1] as f32;
                     plane[i2] = v23[0] as f32;
                     plane[i3] = v23[1] as f32;
-                    continue;
+                } else {
+                    flush_quad_scalar(plane, [i0, i1, i2, i3], [a0, a1, a2, a3]);
                 }
             }
-            for (k, added) in [a0, a1, a2, a3].into_iter().enumerate() {
-                if added != 0.0
-                    && let Some(slot) = plane.get_mut(cell_at[b + k])
-                {
-                    *slot = (f64::from(*slot) + added) as f32;
-                }
+        } else {
+            for (q, quad_accum) in accum.iter().enumerate().take(quads) {
+                let b = q * 4;
+                flush_quad_scalar(
+                    plane,
+                    [cell_at[b], cell_at[b + 1], cell_at[b + 2], cell_at[b + 3]],
+                    quad_accum[ch],
+                );
             }
         }
         if tail_start < count {
@@ -2351,9 +2416,11 @@ fn flush_moment_batch_const<const M: usize>(
 
 /// Transpose a contiguous 4-cell × `M`-channel scratch block into `accum`'s
 /// `M`-channel × 4-cell layout so `reduce_run_const_inner` scales channels with
-/// contiguous 2-wide NEON `fmul.2d` + `stp q, q` while `flush_moment_batch_const`
-/// reads contiguous 4-cell quads per channel.
-#[inline(always)]
+/// contiguous 2-wide NEON `fmul.2d` and `stp q, q` while
+/// `flush_moment_batch_const` reads contiguous 4-cell quads per channel.
+/// Outlined (`#[inline(never)]`) so LLVM avoids caller register-pressure spills
+/// inside `reduce_run_const_inner`.
+#[inline(never)]
 fn transpose_quad_into<const M: usize>(quad: &[[f64; M]; 4], dst: &mut [[f64; 4]; M]) {
     let [q0, q1, q2, q3] = quad;
     let (q0_p, q0_r) = q0.as_chunks::<2>();

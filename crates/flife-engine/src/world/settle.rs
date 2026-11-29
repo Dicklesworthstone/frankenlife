@@ -54,8 +54,8 @@ use flife_neural::{DenseTopology, WeightDtype, Weights};
 
 use super::{
     Decision, DecisionLane, ModelVariant, PACKETS_PER_ORGANISM, Rules, SettleReport, SettleTileBuf,
-    Settled, Stages, Working, compositions_into, fit, in_runs_mut, parameter_count, settle_all,
-    settle_stages,
+    Settled, Stages, Working, compositions_into, fit, in_runs_mut, parameter_count, reserve_for,
+    settle_all, settle_stages,
 };
 use crate::chemistry::{UptakeSettlement, effective_affinity};
 use crate::costs::{MaintenanceBill, MaintenanceSettlement};
@@ -611,7 +611,8 @@ fn settle_on(
         settled.apply(organism);
     }
     let total_intents: usize = lane_intents.iter().map(Vec::len).sum();
-    let mut intents = Vec::with_capacity(total_intents);
+    let mut intents = Vec::new();
+    reserve_for(&mut intents, total_intents, "birth intents")?;
     for local in lane_intents {
         intents.extend(local);
     }

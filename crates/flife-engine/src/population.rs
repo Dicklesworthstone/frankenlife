@@ -80,12 +80,19 @@ fn verify_held_outputs_finite(outputs: &[f32]) -> Result<(), CoreError> {
 /// `independent-recurrent-mlp-v1` / `epigenetic-recurrence` (FL-054, V2-01,
 /// V2-12), its bounded internal recurrent state `h ∈ [-1, 1]^S`. An invalid
 /// output cannot be read, so a stale one can never be decoded.
+///
+/// `#[repr(C)]` keeps `evaluated_at`, `output_len`, `state_len`, and the V1
+/// active outputs `outputs[..ACTION_WIDTH]` contiguous in the front 164 bytes
+/// (`0x00..0xa4`) without changing total size (`280 B`), so V1 copies and
+/// decodes never fault in the unused trailing V2/recurrent cache line
+/// (`0xa4..0x118`).
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeldOutput {
     evaluated_at: Option<Tick>,
     output_len: u8,
-    outputs: [f32; MAX_ACTION_WIDTH],
     state_len: u8,
+    outputs: [f32; MAX_ACTION_WIDTH],
     state: [f32; MAXIMUM_RECURRENT_STATE_WIDTH],
 }
 
@@ -317,30 +324,14 @@ impl HeldOutput {
         Ok(())
     }
 
-    /// Copy `src` into `self`, moving only the active output/state prefix and
-    /// clearing any shrunk tail so the canonical zero-tail invariant holds
-    /// bit-for-bit without copying unused V2/recurrent slots on V1 worlds.
-    #[inline]
-    pub fn copy_active_from(&mut self, src: &Self) {
-        let prev_out = usize::from(self.output_len);
-        let prev_state = usize::from(self.state_len);
+    /// Cold fallback for [`HeldOutput::copy_active_from`] handling non-V1
+    /// output widths, recurrent states, invalid outputs, or tail zeroing so
+    /// the hot V1 fast path inlines cleanly with zero callee-saved spills.
+    #[cold]
+    #[inline(never)]
+    fn copy_active_slow(&mut self, src: &Self, prev_out: usize, prev_state: usize) {
         let src_out = usize::from(src.output_len);
         let src_state = usize::from(src.state_len);
-        self.evaluated_at = src.evaluated_at;
-        self.output_len = src.output_len;
-        self.state_len = src.state_len;
-        if src_out == ACTION_WIDTH
-            && prev_out <= ACTION_WIDTH
-            && src_state == 0
-            && prev_state == 0
-            && let (Some(dst), Some(src_arr)) = (
-                self.outputs.first_chunk_mut::<ACTION_WIDTH>(),
-                src.outputs.first_chunk::<ACTION_WIDTH>(),
-            )
-        {
-            *dst = *src_arr;
-            return;
-        }
         if src_out > 0 {
             self.outputs[..src_out].copy_from_slice(&src.outputs[..src_out]);
         }
@@ -353,6 +344,32 @@ impl HeldOutput {
         if prev_state > src_state {
             self.state[src_state..prev_state].fill(0.0);
         }
+    }
+
+    /// Copy `src` into `self`, moving only the active output/state prefix and
+    /// clearing any shrunk tail so the canonical zero-tail invariant holds
+    /// bit-for-bit without copying unused V2/recurrent slots on V1 worlds.
+    #[inline(always)]
+    pub fn copy_active_from(&mut self, src: &Self) {
+        let prev_out = usize::from(self.output_len);
+        let prev_state = usize::from(self.state_len);
+        let src_out = usize::from(src.output_len);
+        let src_state = usize::from(src.state_len);
+        self.evaluated_at = src.evaluated_at;
+        self.output_len = src.output_len;
+        self.state_len = src.state_len;
+        if src_out == ACTION_WIDTH
+            && prev_out <= ACTION_WIDTH
+            && (src_state | prev_state) == 0
+            && let (Some(dst), Some(src_arr)) = (
+                self.outputs.first_chunk_mut::<ACTION_WIDTH>(),
+                src.outputs.first_chunk::<ACTION_WIDTH>(),
+            )
+        {
+            *dst = *src_arr;
+            return;
+        }
+        self.copy_active_slow(src, prev_out, prev_state);
     }
 
     /// Overwrite `self` in place with variable-width `outputs` and bounded
@@ -2795,6 +2812,14 @@ mod tests {
 
     #[test]
     fn held_output_copy_active_from_and_write_evaluated_slice_preserve_exact_zero_tails() {
+        assert_eq!(std::mem::size_of::<HeldOutput>(), 280);
+        assert!(std::mem::offset_of!(HeldOutput, output_len) < 24);
+        assert!(std::mem::offset_of!(HeldOutput, state_len) < 24);
+        assert!(
+            std::mem::offset_of!(HeldOutput, outputs) + ACTION_WIDTH * std::mem::size_of::<f32>()
+                <= 168
+        );
+
         // Start from a wider V2 recurrent HeldOutput with nonzero tail & state.
         let wide_out = [1.25_f32; MAX_ACTION_WIDTH];
         let full_state = [0.5_f32; MAXIMUM_RECURRENT_STATE_WIDTH];

@@ -662,9 +662,9 @@ fn check_range_dual_scalar(
 }
 
 /// Check cells `range` on a 34-plane dual-carrier field in cell-index order,
-/// using 64-cell plane-major blocks for both Carrier 0 and Carrier 1 to avoid
-/// 34-way cross-plane cache thrashing while preserving exact channel-order sums,
-/// error reporting, and `bounds.trigger` detection.
+/// using `CHECK_BLOCK`-cell plane-major blocks for both Carrier 0 and Carrier 1
+/// to avoid 34-way cross-plane cache thrashing while preserving exact
+/// channel-order sums, error reporting, and `bounds.trigger` detection.
 fn check_range_dual(
     e0: &[f32],
     m0: &[&[f32]],
@@ -802,12 +802,13 @@ fn check_range_dual(
     Ok(summary)
 }
 
-/// Cells checked per cache-friendly plane-major block in [`check_range`] and
-/// [`check_range_dual`]. Accumulating squares plane by plane over 64
-/// consecutive cells eliminates 33/34-way L1D cache-set conflict misses on
-/// power-of-two grids (e.g., 512² where each plane is 1 MiB) while preserving
-/// exact channel-order sums.
-const CHECK_BLOCK: usize = 64;
+/// Cells checked per cache-friendly plane-major block in [`check_range`],
+/// [`check_range_dual`], and [`contract_lane`]. Accumulating 4 planes at a time
+/// over 256 consecutive cells (`1 KiB` = 8 cache lines per plane; `4 KiB` stack
+/// scratch for `energies` + `squares` in [`check_range`]) cuts `squares` L1D
+/// traffic ~4× and avoids 32-way L1D set-conflict thrashing on power-of-two
+/// grids while preserving exact IEEE-754 channel-order sums.
+const CHECK_BLOCK: usize = 256;
 
 /// Exact scalar fallback over `range` for [`check_range`].
 fn check_range_scalar(
@@ -848,18 +849,24 @@ fn check_range(
     let mut summary = RangeSummary::default();
     let end = range.end.min(energy.len());
     let mut base = range.start;
+    let mut energies = [0.0_f64; CHECK_BLOCK];
+    let mut squares = [0.0_f64; CHECK_BLOCK];
+    let (plane_quads, plane_rem) = moments.as_chunks::<4>();
     while base < end {
         let len = (end - base).min(CHECK_BLOCK);
         let energy_block = energy.get(base..base + len).unwrap_or(&[]);
         let mut bad_energy = energy_block.len() != len;
-        let mut energies = [0.0_f64; CHECK_BLOCK];
-        for (slot, &cell_energy) in energies[..len].iter_mut().zip(energy_block) {
-            let e = f64::from(cell_energy);
-            if !e.is_finite() || e < 0.0 {
-                bad_energy = true;
-                break;
+        if !bad_energy {
+            // Branchless IEEE-754 F32 validity check matching
+            // `!e.is_finite() || e < 0.0` across all 2^32 bit patterns
+            // (including `-0.0`, whose bits `0x8000_0000` are finite and `== 0.0`).
+            let mut bad_bits = 0_u32;
+            for (slot, &cell_energy) in energies[..len].iter_mut().zip(energy_block) {
+                let bits = cell_energy.to_bits();
+                bad_bits |= u32::from((bits >= 0x7f80_0000) & (bits != 0x8000_0000));
+                *slot = f64::from(cell_energy);
             }
-            *slot = e;
+            bad_energy = bad_bits != 0;
         }
         if bad_energy {
             check_range_scalar(
@@ -874,16 +881,64 @@ fn check_range(
             continue;
         }
 
-        let mut squares = [0.0_f64; CHECK_BLOCK];
         let mut short_plane = false;
-        for plane in moments {
-            let Some(slice) = plane.get(base..base + len) else {
+        if let Some(([p0, p1, p2, p3], rest_quads)) = plane_quads.split_first() {
+            if let (Some(s0), Some(s1), Some(s2), Some(s3)) = (
+                p0.get(base..base + len),
+                p1.get(base..base + len),
+                p2.get(base..base + len),
+                p3.get(base..base + len),
+            ) {
+                // `a * a` is nonnegative (never `-0.0`) for every F32, so
+                // `0.0 + a * a == a * a` bit-for-bit across all finite/Inf values,
+                // overwriting `squares[..len]` without an initial zero-fill or read.
+                for ((((square, &m0), &m1), &m2), &m3) in
+                    squares[..len].iter_mut().zip(s0).zip(s1).zip(s2).zip(s3)
+                {
+                    let a = f64::from(m0);
+                    let b = f64::from(m1);
+                    let c = f64::from(m2);
+                    let d = f64::from(m3);
+                    *square = ((a * a + b * b) + c * c) + d * d;
+                }
+            } else {
                 short_plane = true;
-                break;
-            };
-            for (square, &m_raw) in squares[..len].iter_mut().zip(slice) {
-                let m = f64::from(m_raw);
-                *square += m * m;
+            }
+            if !short_plane {
+                for [p0, p1, p2, p3] in rest_quads {
+                    let (Some(s0), Some(s1), Some(s2), Some(s3)) = (
+                        p0.get(base..base + len),
+                        p1.get(base..base + len),
+                        p2.get(base..base + len),
+                        p3.get(base..base + len),
+                    ) else {
+                        short_plane = true;
+                        break;
+                    };
+                    for ((((square, &m0), &m1), &m2), &m3) in
+                        squares[..len].iter_mut().zip(s0).zip(s1).zip(s2).zip(s3)
+                    {
+                        let a = f64::from(m0);
+                        let b = f64::from(m1);
+                        let c = f64::from(m2);
+                        let d = f64::from(m3);
+                        *square = (((*square + a * a) + b * b) + c * c) + d * d;
+                    }
+                }
+            }
+        } else {
+            squares[..len].fill(0.0);
+        }
+        if !short_plane {
+            for plane in plane_rem {
+                let Some(slice) = plane.get(base..base + len) else {
+                    short_plane = true;
+                    break;
+                };
+                for (square, &m_raw) in squares[..len].iter_mut().zip(slice) {
+                    let m = f64::from(m_raw);
+                    *square += m * m;
+                }
             }
         }
         if short_plane {
@@ -899,11 +954,24 @@ fn check_range(
             continue;
         }
 
+        // Branch-free vectorizable pre-scan: `e` came from a finite `f32`
+        // (<= 24 significand bits), so `e * e` is exact in `f64` (<= 48 bits,
+        // no overflow/underflow) and `sq <= e * e` iff `sqrt(sq) <= e`
+        // (residual 0), while `NaN`/`+Inf` compare false and trigger the exact
+        // per-cell loop below.
+        let mut all_within = true;
+        let mut block_empty = 0_u64;
+        for (&e, &sq) in energies[..len].iter().zip(&squares[..len]) {
+            all_within &= sq <= e * e;
+            block_empty += u64::from(e == 0.0);
+        }
+        if all_within {
+            summary.empty_cells += block_empty;
+            base += len;
+            continue;
+        }
+
         for (offset, (&e, &sq)) in energies.iter().zip(&squares).enumerate().take(len) {
-            // `e` came from a finite `f32` (<= 24 significand bits), so `e * e`
-            // is exact in `f64` (<= 48 bits, no overflow/underflow): `sq <= e * e`
-            // iff `sqrt(sq) <= e`, skipping `fsqrt` on 99.9%+ of valid cells
-            // while `NaN`/`+Inf` compare false and fall through to `check_cell`.
             if sq <= e * e {
                 if e == 0.0 {
                     summary.empty_cells += 1;
@@ -1080,8 +1148,8 @@ fn contract_carrier_on(
 }
 
 /// Contract every cell in `lane` whose cone residual strictly exceeds
-/// `trigger`, using the same cache-friendly 64-cell plane-major block scan as
-/// [`check_range`]. Leaves energy untouched.
+/// `trigger`, using the same cache-friendly `CHECK_BLOCK`-cell plane-major
+/// block scan as [`check_range`]. Leaves energy untouched.
 fn contract_lane(
     lane: &mut ContractionLane<'_>,
     trigger: ConeTolerance,
@@ -1171,4 +1239,182 @@ fn contract_lane(
         base += len;
     }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_range_matches_scalar(
+        energy: &[f32],
+        moments: &[&[f32]],
+        range: Range<usize>,
+        bounds: CheckBounds,
+        width: u64,
+    ) {
+        let fast = check_range(energy, moments, range.clone(), bounds, width);
+        let mut scalar_summary = RangeSummary::default();
+        let scalar = check_range_scalar(energy, moments, range, bounds, width, &mut scalar_summary)
+            .map(|()| scalar_summary);
+        match (fast, scalar) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(
+                    a.max_cone_residual.to_bits(),
+                    b.max_cone_residual.to_bits(),
+                    "max_cone_residual bits mismatch"
+                );
+                assert_eq!(a.max_cone_residual_cell, b.max_cone_residual_cell);
+                assert_eq!(a.empty_cells, b.empty_cells);
+                assert_eq!(a.any_exceeds_trigger, b.any_exceeds_trigger);
+            }
+            (Err(a), Err(b)) => {
+                assert_eq!(format!("{a}"), format!("{b}"));
+            }
+            (a, b) => panic!("check_range ({a:?}) != check_range_scalar ({b:?})"),
+        }
+    }
+
+    #[test]
+    fn check_range_matches_scalar_across_plane_counts_blocks_and_edge_cases() {
+        let tolerance = ConeTolerance::new(1.0e-5, 1.0e-4).expect("tolerance");
+        let trigger = ConeTolerance::new(1.0e-6, 1.0e-5).expect("trigger");
+        let bounds = CheckBounds { tolerance, trigger };
+        let width = 16_u64;
+
+        let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        // 1. Clean blocks + residual-within-trigger + residual-above-trigger + exact boundary + ±0.0
+        for planes in [0_usize, 1, 3, 4, 7, 32] {
+            for len in [0_usize, 1, 63, 256, 300] {
+                let mut energy = vec![0.0_f32; len];
+                let mut moment_bufs: Vec<Vec<f32>> = vec![vec![0.0_f32; len]; planes];
+                for i in 0..len {
+                    if i.is_multiple_of(11) {
+                        energy[i] = 0.0;
+                    } else if i % 11 == 5 {
+                        energy[i] = -0.0;
+                    } else {
+                        let e = 0.25 + ((next_u64() % 10_000) as f32) * 1.0e-4;
+                        energy[i] = e;
+                        if planes > 0 {
+                            let scale = e / ((planes as f32).sqrt() * 1.05);
+                            for (p, buf) in moment_bufs.iter_mut().enumerate() {
+                                let sign = if (next_u64() & 1) == 0 { 1.0 } else { -1.0 };
+                                let mag = ((next_u64() % 1000) as f32) * 1.0e-3 * scale;
+                                buf[i] = if p == 0 && i == len / 2 {
+                                    -0.0
+                                } else {
+                                    sign * mag
+                                };
+                            }
+                        }
+                    }
+                }
+                // Exact boundary `sq == e * e`, within-trigger residual, and above-trigger residual.
+                if planes >= 1 && len >= 3 {
+                    energy[0] = 1.0;
+                    for buf in &mut moment_bufs {
+                        buf[0] = 0.0;
+                    }
+                    moment_bufs[0][0] = 1.0;
+
+                    energy[1] = 1.0;
+                    for buf in &mut moment_bufs {
+                        buf[1] = 0.0;
+                    }
+                    moment_bufs[0][1] = 1.0 + 2.0e-6;
+
+                    energy[2] = 1.0;
+                    for buf in &mut moment_bufs {
+                        buf[2] = 0.0;
+                    }
+                    moment_bufs[0][2] = 1.0 + 5.0e-5;
+                }
+                let slices: Vec<&[f32]> = moment_bufs.iter().map(Vec::as_slice).collect();
+                assert_range_matches_scalar(&energy, &slices, 0..len, bounds, width);
+                if len > 17 {
+                    assert_range_matches_scalar(&energy, &slices, 7..len - 3, bounds, width);
+                }
+                // Also verify a 100%-clean block (all `sq <= e * e`, hits the fast skip path).
+                if planes >= 1 && len >= 3 {
+                    moment_bufs[0][1] = 0.5;
+                    moment_bufs[0][2] = 0.5;
+                    let clean_slices: Vec<&[f32]> = moment_bufs.iter().map(Vec::as_slice).collect();
+                    assert_range_matches_scalar(&energy, &clean_slices, 0..len, bounds, width);
+                }
+            }
+        }
+
+        // 2. Invalid energies: negative subnormal, negative normal, ±Inf, ±NaN,
+        //    and priority when an earlier cell in the same 256-cell block has a NaN moment.
+        let bad_energies = [
+            -f32::from_bits(1),
+            -1.0e-7,
+            -1.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0xffff_ffff),
+        ];
+        for bad in bad_energies {
+            let mut energy = vec![1.0_f32; 260];
+            let mut m0 = vec![0.0_f32; 260];
+            let m_rest = vec![0.0_f32; 260];
+            energy[250] = bad;
+            let slices = [
+                m0.as_slice(),
+                m_rest.as_slice(),
+                m_rest.as_slice(),
+                m_rest.as_slice(),
+                m_rest.as_slice(),
+            ];
+            assert_range_matches_scalar(&energy, &slices, 0..260, bounds, width);
+
+            // Earlier cell has a NaN moment in the same block: scalar and fast must both report cell 12 first.
+            m0[12] = f32::NAN;
+            let slices_both = [
+                m0.as_slice(),
+                m_rest.as_slice(),
+                m_rest.as_slice(),
+                m_rest.as_slice(),
+                m_rest.as_slice(),
+            ];
+            assert_range_matches_scalar(&energy, &slices_both, 0..260, bounds, width);
+        }
+
+        // 3. Invalid moments (NaN, ±Inf) across quad 0, rest quad, and tail plane,
+        //    plus tolerance failure and -0.0 energy with nonzero moment.
+        for bad_plane in [0_usize, 3, 4, 6] {
+            for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2.0] {
+                let energy = vec![1.0_f32; 270];
+                let mut bufs = vec![vec![0.0_f32; 270]; 7];
+                bufs[bad_plane][259] = bad_val;
+                let slices: Vec<&[f32]> = bufs.iter().map(Vec::as_slice).collect();
+                assert_range_matches_scalar(&energy, &slices, 0..270, bounds, width);
+            }
+        }
+        {
+            let mut energy = vec![1.0_f32; 260];
+            energy[5] = -0.0;
+            let mut bufs = vec![vec![0.0_f32; 260]; 5];
+            bufs[4][5] = 1.0e-3;
+            let slices: Vec<&[f32]> = bufs.iter().map(Vec::as_slice).collect();
+            assert_range_matches_scalar(&energy, &slices, 0..260, bounds, width);
+        }
+
+        // 4. Truncated moment plane in quad 0, rest quad, and tail plane.
+        for short_idx in [0_usize, 3, 5, 6] {
+            let energy = vec![1.0_f32; 260];
+            let mut bufs = vec![vec![0.0_f32; 260]; 7];
+            bufs[short_idx].truncate(200);
+            let slices: Vec<&[f32]> = bufs.iter().map(Vec::as_slice).collect();
+            assert_range_matches_scalar(&energy, &slices, 0..260, bounds, width);
+        }
+    }
 }

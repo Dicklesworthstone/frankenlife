@@ -176,7 +176,7 @@ Tests compare every committed world with one stepped directly. Under retained, s
 | Does the stack compose? | **Yes (FL-001, FL-018).** One `Cargo.lock` resolves a single Asupersync v0.6.2 package, which took upstream repins in FrankenManim and others (§12.8). Every probe matches its independent oracle: NumPy-exact RNG and array layout, an exact FrankenTorch matmul, Asupersync lab replay, a byte-identical certified FrankenManim frame and an exact Metal kernel. The native presenter now delivers typed pointer, button, scroll, key, modifier, focus, capture-loss and resize events (FL-018 added the bridge upstream in FrankenTorch), and a real window probe qualifies it. Linux x86_64 also qualifies, with Metal reported unavailable, and its certified frame is byte-identical to the Mac's |
 | Has the screenshot behaviour been reproduced? | **No.** The visual gate (G5) and the ecological gate (G9) are separate. G5 was decided on the owner's delegation by Claude's review (FL-024, 2026-11-25) of Studio frames of the small profile and the 262,144-organism confluent world against the plan's account of the references (§1.1, §2.3): a pass with one limit, raw density bins that do not refine with zoom. No human has yet compared the Studio with the screenshots, and a visual pass shows only that the images have the intended character. G9 has not run |
 | Has anything been benchmarked? | **Measured; one gate qualified at the small profile.** Tick rates, frame times and memory peaks below were measured on named hosts (an M5 Ultra; x86-64 Linux) under the conditions stated with each. G6 has passed at the small profile only, in a real window on a 2× Retina display during live inference (FL-024, commit 576b51c): 30 fps, with a p95 camera-latency bound of 43 to 49 ms at 1080p and 4K. G6 at the 25k and 100k profiles (FL-034), G7 and G8 have not run. The profile table and the scale arithmetic are **Targets** and **Derived** estimates |
-| Is there a work plan? | **Yes.** 58 numbered plan items (FL-001 … FL-058) with dependencies and completion evidence, seven milestones (M0–M6) and 14 architecture decisions (§22–§26). They are instantiated as 61 beads (FL-001 … FL-058 plus 3 follow-on items) in `.beads/` for `br` |
+| Is there a work plan? | **Yes.** 58 numbered plan items (FL-001 … FL-058) with dependencies and completion evidence, seven milestones (M0–M6) and 14 architecture decisions (§22–§26). They are instantiated in `.beads/` for `br` (84 beads: FL-001 … FL-058 plus V2 and follow-on items) |
 
 ---
 
@@ -421,7 +421,7 @@ The proposed workspace (§18.1). A crate is created only when a milestone needs 
 | `flife-runtime` | Asupersync session ownership, commands, supervision, queue policies |
 | `flife-render`, `flife-manim` | Compact render projections and colour semantics; the bulk FrankenManim adapter |
 | `flife-store` | Chunk store and atomic checkpoint manifests (FL-035); run catalog, command journal and checkpoint index (FL-036); lineage later |
-| `flife-analysis`, `flife-experiments` | Metrics and controlled comparisons; seed ensembles, sweeps, branches |
+| `flife-analysis`, `flife-experiments` | Metrics, controlled comparisons, seed ensembles, sweeps and branches (currently consolidated in `flife-cli` and `flife-store`, keeping the workspace lean per §17.6) |
 | `flife-cli`, `flife-studio` | The `flife` command line and the interactive application |
 
 Every FrankenLife crate uses `#![forbid(unsafe_code)]`. The dependency graph is not unsafe-free (CPU SIMD and Metal
@@ -439,7 +439,7 @@ FFI sit in reviewed upstream boundary crates), and the project does not claim it
 | **M3** Qualified acceleration | CPU/Metal parity, persistent buffers, fused population inference, variable topology and births | G4 |
 | **M4** Screenshot-scale world | 400k independent networks near 10k parameters on a 1024² field, rendered interactively with honest clocks | G7, G8 |
 | **M5** Scientific and visual release | A seed gallery, ablations, experiment reports, reliable Cinema export, extension examples | G9, G10 |
-| **M6** Additional model families | Modular `field-ecology-v2` (21 toggleable mechanisms, Bundles A & B): registry, verified field/neural modules (`V2-02`, `V2-06`, `V2-09`), `V2-16` visuals and quickie harness landed; remaining engine modules in flight; empirical verification pending | Per extension |
+| **M6** Additional model families | Modular `field-ecology-v2` (21 toggleable mechanisms, Bundles A & B): `V2-01`–`V2-17` implemented and verified end-to-end (`104/104` Stage-2 runs in `experiments/v2-emergence/README.md`; `flife-cli::v2_presets` passing across CPU/Torch/Metal) | Per extension |
 
 The gates: **G0** stack compiles at one lockset and its probes pass · **G1** hand fixtures and arithmetic ·
 **G2** a first world that lives, renders and pauses · **G3** checkpoint replay and crash/retry recovery ·
@@ -505,6 +505,8 @@ second with `--controllers metal` on 16 workers, over the same ticks on a shared
 before them. Since `024cd5d` that is `auto`'s choice on 16 workers of a Mac.
 That is still short of 30, so it is a world to study, not yet one to watch at frame rate.
 
+Beside the Desktop profile sit two additional scale presets: `presets/desktop-multirate-4t.toml` (`FL-046`, the separately named 4-tick multi-rate profile, `experiments/fl046/README.md`) and `presets/screenshot-world.toml` (`FL-045`, 400,000 founders with 9,988 independent F16 parameters each = 4.00 billion parameters on a 1024 × 1024 × 33 field, `experiments/fl044/README.md`, `experiments/fl045/README.md`). On Apple M5 Ultra, the fused Metal controller kernel sweeps all 400,000 independent networks in 14.54 ms/tick (68.8 sweeps/s, 549.4 GB/s), while full-tick 400k throughput remains host-CPU-bound below Gate G7's 30 ticks/s target (`flife-5ux`).
+
 `presets/confluent-world.toml` is the world the website's film shows: the contact model, below, at a finer
 scale than `contact-world`. Its field cells are a quarter of `contact-world`'s width (320 × 320 on an 80-unit
 torus), so each holds about 2.6 organisms where `contact-world`'s hold about ten, and every speed,
@@ -558,8 +560,7 @@ the search's first choice: membranes, rings and crescents, which inherited chemi
 networks. `experiments/showcase/README.md` states every selection, every sample's score and the held-out
 seeds.
 
-Two authored `field-ecology-v2` presets (`V2-17` Stage-2 candidates; **awaiting `V2-10`/`V2-17` multi-seed
-verification — not yet verified ecological results**) sit beside them:
+Two authored `field-ecology-v2` presets (`V2-17` Stage-2 bundles; **Observed** 104/104 Stage-2 runs and honest Four-Claims results + residuals in `experiments/v2-emergence/README.md`) sit beside them:
 - `presets/morphogenesis-tissue-v2.toml` (Bundle A, `tissue`, `[contact]`): 10,954 founders, ceiling 262,144,
   320 × 320 × 33 field on an 80-unit torus, 14 active features (108 inputs, 40 actions, 44 raw outputs), drawn in
   `cell-state-v1`.
@@ -765,7 +766,7 @@ flife experiment            # seed ensembles, sweeps and ablations against a con
 flife discover              # a pinned discovery bundle: reference, selection, thumbnail, full-world export, local package (exists)
 flife transplant            # a local package grafted into a founded host, as a run that resumes (exists)
 flife analyze <dir> <dir>…  # experiments' cataloged effects pooled by condition, refused unless comparable (exists)
-flife render | export       # simulation-time frames and video through FrankenManim (including 4K60 and V2 overlays); render --run-dir continues from checkpoint (render exists)
+flife render                # simulation-time frames and video through FrankenManim (including 4K60 and V2 overlays); render --run-dir continues from checkpoint (exists)
 flife-studio <preset>       # the interactive microscope + headless 1080p/4K Cinema --export (exists, macOS)
 ```
 
@@ -832,14 +833,16 @@ crates/flife-manim/                                   FL-018 FrankenManim adapte
 crates/flife-studio/                                  FL-018 native Studio: typed input controls, session thread, Metal presentation, live e2e test
 crates/flife-backend-cpu/                             FL-025 FrankenTorch CPU controller route: the serial population kernel on the world's lanes, bit-identical to the reference; FL-026 per-topology packed shards
 crates/flife-backend-metal/                           FL-030 fused Metal controller kernel, bit-identical to the reference; FL-026 per-topology parameter shards, each genome uploaded once, behind the engine's controller port; FL-031–FL-032 field step, sensor pyramid, uptake and settle phases behind the engine's ports
-presets/                                              FL-015 reference-small-world, FL-034 Interactive and Desktop worlds, showcase worlds (experiments/showcase), and authored V2-17 presets (morphogenesis-tissue-v2, supercolony-v2; awaiting verification)
-experiments/v2-quickies/                              V2-10 preregistered Arm 1 (neural agency) and Arm 2 (tissue morphogenesis + H4) verification configs and runner
+presets/                                              FL-015 reference-small-world, FL-034 Interactive and Desktop worlds, FL-045 screenshot-world (400k), FL-046 desktop-multirate-4t, showcase worlds (experiments/showcase), and V2-17 presets (morphogenesis-tissue-v2, supercolony-v2; experiments/v2-emergence)
+experiments/                                          declared experiment specs and records (fl034, fl044, fl045, fl046, fl047, fl048, fl058, showcase, v2-quickies, v2-emergence)
+gallery/                                              FL-049 provenance-backed visual gallery manifest and documentation (gallery/manifest.json)
+ios/                                                  companion native iOS / iPadOS SwiftUI app (recorded playback + viewer)
 scripts/                                              local macOS Studio launcher (studio.sh) and FL-051 offline app/CLI packager & capability smoke verifier (package-offline.sh)
 crates/flife-genome/                                  FL-009 topology catalog, immutable genomes, genome quotas, width/depth transition maps; FL-010 founders and mutation; FL-026 arena slots
 crates/flife-neural/                                  FL-007 104-input sensor encoding and 36-output action decoding; FL-008 reference controller; FL-030 controller backend port
 crates/flife-probes/                                  FL-001 capability probes and the flife-probe binary
 web/                                                  the project's website (Next.js, Cloudflare), showing films flife render drew, each one 4K60 MP4 served from Cloudflare R2 (web/README.md)
-.beads/                                               the work graph: 61 beads (FL-001 … FL-058 plus 3 follow-on items; JSONL is truth)
+.beads/                                               the work graph: 84 beads (FL-001 … FL-058 plus V2 and follow-on items; JSONL is truth)
 ```
 
 Code, small independent fixtures, presets, benchmark definitions and compact gallery manifests will live here.

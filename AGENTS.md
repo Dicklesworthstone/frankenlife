@@ -333,8 +333,8 @@ outside this map without explicit user approval.
 | `flife-render` | Compact render projections and visual mapping semantics |
 | `flife-manim` | Bulk world adapter, camera/timeline, overlays, export integration |
 | `flife-store` | Chunk format, checkpoint transactions, run/lineage catalog |
-| `flife-analysis` | Metrics, controlled comparisons, graph/column analysis |
-| `flife-experiments` | Seed ensembles, sweeps, branching, experiment reports |
+| `flife-analysis` | Metrics, controlled comparisons, graph/column analysis *(currently consolidated in `flife-cli` + `flife-store`)* |
+| `flife-experiments` | Seed ensembles, sweeps, branching, experiment reports *(currently consolidated in `flife-cli` + `flife-store`)* |
 | `flife-cli` | Local and machine interfaces |
 | `flife-studio` | Interactive application shell |
 
@@ -624,7 +624,7 @@ The repository holds:
 - the comprehensive plan (v0.2, §1–§28, Appendices A–E);
 - this file, the README and the license;
 - the toolchain pin and lint settings (`rust-toolchain.toml`, `.rustfmt.toml`, `clippy.toml`);
-- the work graph in `.beads/` (61 beads: FL-001 … FL-058 plus follow-on items, prefix `flife`);
+- the work graph in `.beads/` (84 beads: FL-001 … FL-058 plus V2 and follow-on items, prefix `flife`);
 - the Cargo workspace (`Cargo.toml`, `Cargo.lock`) and `franken-stack.lock`;
 - `crates/flife-probes` (FL-001), `crates/flife-core` (FL-002, plus the FL-005 ledger and FL-006/FL-007
   numerics), `crates/flife-field` (FL-003–FL-005, the FL-007 pyramid, FL-011 deposits and FL-027 bins), `crates/flife-engine`
@@ -643,6 +643,9 @@ The repository holds:
   that push apart and alike chemistry that adheres, declared in a `[contact]` table), and
   `presets/confluent-world.toml`, the website film's world, `contact-world` on a field four times finer,
   fed to its ceiling and with scattered offspring (stage E);
+  `presets/screenshot-world.toml` (FL-045, 400k × 9,988 F16 on 1024² × 33), `presets/desktop-multirate-4t.toml`
+  (FL-046, 4-tick multi-rate), and `presets/morphogenesis-tissue-v2.toml` + `presets/supercolony-v2.toml` (V2-17);
+  `gallery/` holds the FL-049 provenance-backed gallery manifest, `ios/` the native iOS/iPadOS viewer, and
   `experiments/` holds each declared experiment's base, specifications and records.
 
 `flife-probes` qualifies the dependency closure. Its probes cover the closure itself, the Asupersync runtime and

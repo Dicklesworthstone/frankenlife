@@ -1,0 +1,498 @@
+//! FL-039: paired branches are compared at the same scientific boundaries,
+//! including pending interventions, cancellations, and private continuation.
+
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test assertions"
+)]
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use flife_cli::{
+    BranchOptions, CATALOG_FILE, CompareOptions, ComparisonState, Injection, Introduction,
+    MAX_COMPARISON_SAMPLES, RUN_SESSION, STORE_DIR, ScheduledCommand, StoreDurability, branch,
+    compare, create, found, recover_at,
+};
+use flife_core::ids::CommandId;
+use flife_core::{CoreError, RunConfig, Sha256Digest, Tick, ValidatedConfig, validate};
+use flife_engine::{Intervention, Stepped, World};
+use flife_runtime::{
+    Admission, Cancellation, Command, CommandBook, Durability, Journal as _, JournalRecord,
+    SessionConfig, Target, checkpoint,
+};
+use flife_store::{CommandJournal, IndexedCheckpoint};
+use serde_json::Value;
+
+const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
+
+// Library recovery opens store locks too. Keep this binary's CLI fork
+// separate from every fixture, including locks opened inside the library.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn fresh(name: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "flife-compare-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn config(mode: Durability) -> ValidatedConfig {
+    let mut cfg = RunConfig::from_toml(PRESET).expect("preset");
+    cfg.world.width = 16.0;
+    cfg.world.height = 16.0;
+    cfg.world.grid_width = 16;
+    cfg.world.grid_height = 16;
+    cfg.population.initial_count = 8;
+    cfg.population.maximum_count = 64;
+    cfg.population.initial_energy = 3.0;
+    cfg.sources.count = 2;
+    cfg.sources.power_per_source = 12.0;
+    cfg.sources.sigma_world_units = 1.5;
+    cfg.execution.cpu_workers = 1;
+    cfg.execution.command_durability = match mode {
+        Durability::Volatile => "volatile-in-memory",
+        Durability::WriteAhead => "write-ahead-before-apply",
+    }
+    .into();
+    cfg.persistence.retain_recent_checkpoints = 16;
+    validate(cfg).expect("small paired ecology")
+}
+
+fn save(dir: &Path, world: &World, book: &CommandBook) -> u64 {
+    let mut store =
+        common::open_store(dir.join(STORE_DIR), StoreDurability::ProcessCrash).expect("store");
+    let bytes = checkpoint(world, book).expect("checkpoint");
+    let publication = store.publish(&bytes).expect("publish");
+    let digest = store.verify(publication.sequence).expect("verify");
+    let mut journal = CommandJournal::open(&dir.join(CATALOG_FILE)).expect("catalog");
+    journal
+        .open_run(book.session(), world.config().config_hash())
+        .expect("bind run");
+    journal
+        .index_checkpoint(IndexedCheckpoint {
+            sequence: publication.sequence,
+            tick: world.tick(),
+            epoch: world.epoch(),
+            digest,
+        })
+        .expect("index");
+    publication.sequence
+}
+
+fn parent(config: &ValidatedConfig) -> PathBuf {
+    let dir = fresh("parent");
+    create(&dir, config).expect("run directory");
+    let limits = SessionConfig::from_config(RUN_SESSION, config).expect("limits");
+    let mut world = found(config).expect("world");
+    let mut book = CommandBook::new(RUN_SESSION, config.config_hash(), limits.command_capacity);
+    book.set_durability(limits.durability);
+    let command = Command {
+        session: RUN_SESSION,
+        id: CommandId::new(1),
+        target: Target::At {
+            tick: Tick::new(10),
+            retarget: false,
+        },
+        expected_revision: None,
+        intervention: Intervention::InjectEnergy {
+            cell: [4, 4],
+            amount: 2.0,
+        },
+    };
+    let Admission::Accepted {
+        accepted,
+        retry: false,
+        ..
+    } = book.admit(command, world.tick(), world.field().grid(), false)
+    else {
+        panic!("the inherited command is accepted");
+    };
+    let mut journal = CommandJournal::open(&dir.join(CATALOG_FILE)).expect("catalog");
+    journal
+        .open_run(RUN_SESSION, config.config_hash())
+        .expect("open run");
+    if limits.durability == Durability::WriteAhead {
+        journal
+            .append(&JournalRecord::Accepted { command, accepted })
+            .expect("acceptance");
+    }
+    drop(journal);
+    while world.tick().get() < 8 {
+        let sealed = book.seal(world.tick()).expect("seal");
+        let interventions: Vec<_> = sealed.iter().map(|(_, value)| *value).collect();
+        let Stepped::Published(report) = world.step_with(&interventions).expect("step") else {
+            panic!("small world must advance");
+        };
+        book.published(&report, &sealed).expect("book");
+        if [4, 8].contains(&world.tick().get()) {
+            save(&dir, &world, &book);
+        }
+    }
+    dir
+}
+
+fn fork(parent: &Path, name: &str, tick: u64, commands: Vec<ScheduledCommand>) -> PathBuf {
+    let dir = fresh(name);
+    branch(
+        parent,
+        &dir,
+        &BranchOptions {
+            at: Some(tick),
+            name: Some(name.into()),
+            commands,
+            durability: StoreDurability::ProcessCrash,
+        },
+    )
+    .expect("branch");
+    dir
+}
+
+fn treatment(parent: &Path) -> PathBuf {
+    let dir = fork(
+        parent,
+        "intervention",
+        4,
+        vec![
+            ScheduledCommand::Inject(Injection {
+                tick: 6,
+                cell: [3, 3],
+                amount: 8.0,
+            }),
+            ScheduledCommand::Introduce(Introduction {
+                tick: 8,
+                cell: [5, 5],
+                count: 2,
+                energy: 3.0,
+            }),
+            ScheduledCommand::Inject(Injection {
+                tick: 9,
+                cell: [6, 6],
+                amount: 1024.0,
+            }),
+        ],
+    );
+    // Save an independently constructed real cancellation history at tick 7.
+    // The energy brush at 6 has applied; the large brush at 9 must never apply.
+    let mut run = recover_at(&dir, 7).expect("reach cancellation boundary");
+    assert!(matches!(
+        run.book.cancel(CommandId::new(4), run.world.tick()),
+        Cancellation::Cancelled { .. }
+    ));
+    if run.book.durability() == Durability::WriteAhead {
+        let mut journal = CommandJournal::open(&dir.join(CATALOG_FILE)).expect("catalog");
+        let history = journal
+            .open_run(run.book.session(), run.config.config_hash())
+            .expect("branch journal");
+        for cursor in history.outcomes.len() as u64..run.book.outcome_cursor() {
+            let (id, outcome) = run.book.outcome_at(cursor).expect("outcome");
+            journal
+                .append(&JournalRecord::Ended {
+                    id,
+                    outcome: outcome.clone(),
+                })
+                .expect("durable outcome");
+        }
+    }
+    save(&dir, &run.world, &run.book);
+    dir
+}
+
+fn held(dir: &Path, config: &ValidatedConfig) -> (String, Vec<(u64, Sha256Digest)>) {
+    let mut journal = CommandJournal::open(&dir.join(CATALOG_FILE)).expect("catalog");
+    let runs = journal.runs().expect("runs");
+    let history = journal
+        .open_run(runs[0].0, config.config_hash())
+        .expect("history");
+    let catalog = format!(
+        "{runs:?} {history:?} {:?} {:?}",
+        journal.lineage().expect("lineage"),
+        journal.checkpoints().expect("index"),
+    );
+    let store =
+        common::open_store(dir.join(STORE_DIR), StoreDurability::ProcessCrash).expect("store");
+    let checkpoints = store
+        .sequences()
+        .expect("sequences")
+        .into_iter()
+        .map(|sequence| (sequence, store.verify(sequence).expect("checkpoint digest")))
+        .collect();
+    (catalog, checkpoints)
+}
+
+/// The oracle takes the known surviving interventions directly, without
+/// a command book, saved history, historical cursor or comparison helpers.
+fn direct_step(world: &mut World, treatment: bool) {
+    let mut commands = Vec::new();
+    match world.tick().get() {
+        6 if treatment => commands.push(Intervention::InjectEnergy {
+            cell: [3, 3],
+            amount: 8.0,
+        }),
+        8 if treatment => commands.push(Intervention::IntroduceOrganisms {
+            cell: [5, 5],
+            count: 2,
+            energy: 3.0,
+        }),
+        10 => commands.push(Intervention::InjectEnergy {
+            cell: [4, 4],
+            amount: 2.0,
+        }),
+        _ => {}
+    }
+    assert!(matches!(
+        world.step_with(&commands).expect("reference step"),
+        Stepped::Published(_)
+    ));
+}
+
+fn assert_state(actual: ComparisonState, world: &World) {
+    let lineages: BTreeSet<_> = world.population().iter().map(|row| row.lineage).collect();
+    let founders = world
+        .population()
+        .iter()
+        .filter(|row| row.parent.is_none())
+        .count() as u64;
+    let parameters: u64 = world
+        .population()
+        .iter_with_genomes()
+        .map(|(_, genome)| genome.expect("live genome").parameters().len() as u64)
+        .sum();
+    assert_eq!(actual.counts.live, world.population().len() as u64);
+    assert_eq!(actual.counts.founders_alive, founders);
+    assert_eq!(
+        actual.counts.descendants_alive,
+        actual.counts.live - founders
+    );
+    assert_eq!(actual.counts.lineages_alive, lineages.len() as u64);
+    assert_eq!(actual.counts.neural_parameters, parameters);
+    assert_eq!(
+        actual.counts.max_generation,
+        world
+            .population()
+            .iter()
+            .map(|row| u64::from(row.generation.get()))
+            .max()
+            .unwrap_or(0)
+    );
+    let field: f64 = world.field().energy().iter().map(|&x| f64::from(x)).sum();
+    let organisms: f64 = world.population().iter().map(|row| row.energy).sum();
+    assert!((actual.energy.field - field).abs() < 1e-10);
+    assert!((actual.energy.organisms - organisms).abs() < 1e-10);
+    assert_eq!(actual.energy.total, world.ledger().holdings().total());
+    assert_eq!(actual.energy.injected, world.ledger().report().injected);
+    assert_eq!(actual.energy.removed, world.ledger().report().removed);
+    assert_eq!(actual.energy.dissipated, world.ledger().report().dissipated);
+    assert_eq!(actual.energy.residual, world.ledger().report().residual);
+    assert_eq!(actual.faulted, world.fault().is_some());
+}
+
+#[test]
+fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_saved_runs() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    for mode in [Durability::Volatile, Durability::WriteAhead] {
+        let config = config(mode);
+        let parent = parent(&config);
+        let control = fork(&parent, "control", 4, Vec::new());
+        let treatment = treatment(&parent);
+        let before = (held(&control, &config), held(&treatment, &config));
+        let options = CompareOptions {
+            at: 4,
+            until: Some(13),
+            every: NonZeroU64::new(2).expect("interval"),
+        };
+        let paired = compare(&control, &treatment, &options).expect("paired observations");
+        assert_eq!(paired.schema, flife_cli::COMPARISON_SCHEMA);
+        assert_eq!(paired.fork.tick, 4);
+        assert_eq!(paired.config_hash, config.config_hash().to_hex());
+        assert_ne!(paired.control.session, paired.treatment.session);
+        assert_eq!(
+            paired
+                .samples
+                .iter()
+                .map(|sample| sample.tick)
+                .collect::<Vec<_>>(),
+            [4, 6, 8, 10, 12, 13]
+        );
+        let mut left = found(&config).expect("direct control");
+        let mut right = found(&config).expect("direct intervention");
+        for sample in &paired.samples {
+            while left.tick().get() < sample.tick {
+                direct_step(&mut left, false);
+                direct_step(&mut right, true);
+            }
+            assert_state(sample.control, &left);
+            assert_state(sample.treatment, &right);
+            assert_eq!(
+                sample.count_difference.live,
+                right.population().len() as i128 - left.population().len() as i128
+            );
+            assert_eq!(
+                sample.energy_difference.injected,
+                right.ledger().report().injected - left.ledger().report().injected
+            );
+            if sample.tick <= 6 {
+                assert_eq!(sample.control, sample.treatment);
+            }
+            if sample.tick == 4 {
+                assert_eq!(paired.control.start_digest, left.digest().to_hex());
+                assert_eq!(paired.treatment.start_digest, right.digest().to_hex());
+            }
+        }
+        assert_eq!(paired.control.end_digest, left.digest().to_hex());
+        assert_eq!(paired.treatment.end_digest, right.digest().to_hex());
+        assert_ne!(paired.control.end_digest, paired.treatment.end_digest);
+        assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
+
+        let repeated = compare(&control, &treatment, &options).expect("repeat");
+        assert_eq!(
+            serde_json::to_vec(&paired).expect("JSON"),
+            serde_json::to_vec(&repeated).expect("JSON")
+        );
+        let swapped = compare(&treatment, &control, &options).expect("reverse pair");
+        for (forward, reverse) in paired.samples.iter().zip(&swapped.samples) {
+            assert_eq!(forward.control, reverse.treatment);
+            assert_eq!(forward.treatment, reverse.control);
+            assert_eq!(
+                forward.count_difference.live,
+                -reverse.count_difference.live
+            );
+            assert_eq!(
+                forward.energy_difference.injected,
+                -reverse.energy_difference.injected
+            );
+        }
+
+        let command = common::output(
+            ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                .arg("compare")
+                .arg(&control)
+                .arg(&treatment)
+                .args(["--at", "4", "--until", "13", "--every", "2"]),
+        );
+        assert!(command.status.success(), "{:?}", command);
+        let output: Value = serde_json::from_slice(&command.stdout).expect("one JSON record");
+        assert_eq!(output, serde_json::to_value(&paired).expect("library JSON"));
+        assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
+    }
+}
+
+#[test]
+fn branch_comparisons_require_a_common_fork_and_valid_bounded_interval() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = config(Durability::Volatile);
+    let parent = parent(&config);
+    let left = fork(&parent, "left", 4, Vec::new());
+    let right = fork(&parent, "right", 4, Vec::new());
+    let later = fork(&parent, "later", 8, Vec::new());
+    let one = CompareOptions {
+        at: 9,
+        ..CompareOptions::default()
+    };
+    let equal = compare(&left, &right, &one).expect("single aligned sample");
+    assert_eq!(equal.samples.len(), 1);
+    assert_eq!(equal.samples[0].control, equal.samples[0].treatment);
+    assert_eq!(equal.control.end_digest, equal.treatment.end_digest);
+    for (control, treatment) in [(&left, &left), (&parent, &right), (&left, &later)] {
+        assert!(matches!(
+            compare(control, treatment, &one),
+            Err(CoreError::StateConflict { .. })
+        ));
+    }
+    for options in [
+        CompareOptions { at: 3, ..one },
+        CompareOptions {
+            until: Some(8),
+            ..one
+        },
+    ] {
+        assert!(matches!(
+            compare(&left, &right, &options),
+            Err(CoreError::StateConflict { .. })
+        ));
+    }
+    let absent = fresh("absent");
+    assert!(matches!(
+        compare(
+            &absent,
+            &absent,
+            &CompareOptions {
+                at: 0,
+                until: Some(MAX_COMPARISON_SAMPLES),
+                every: NonZeroU64::MIN,
+            }
+        ),
+        Err(CoreError::BudgetExhausted { .. })
+    ));
+    assert!(!absent.exists());
+    assert!(matches!(
+        compare(
+            &absent,
+            &absent,
+            &CompareOptions {
+                at: 0,
+                until: Some(u64::MAX),
+                every: NonZeroU64::MIN,
+            }
+        ),
+        Err(CoreError::Overflow { .. })
+    ));
+    let held = common::open_store(left.join(STORE_DIR), StoreDurability::ProcessCrash)
+        .expect("active writer");
+    assert!(matches!(
+        compare(&left, &right, &one),
+        Err(CoreError::StateConflict { .. })
+    ));
+    drop(held);
+}
+
+#[test]
+fn a_damaged_state_checkpoint_falls_back_without_fabricating_comparison_history() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    for mode in [Durability::Volatile, Durability::WriteAhead] {
+        let config = config(mode);
+        let parent = parent(&config);
+        let left = fork(&parent, "damaged", 4, Vec::new());
+        let right = fork(&parent, "intact", 4, Vec::new());
+        let replayed = recover_at(&left, 8).expect("later state");
+        let sequence = save(&left, &replayed.world, &replayed.book);
+        drop(replayed);
+        let store =
+            common::open_store(left.join(STORE_DIR), StoreDurability::ProcessCrash).expect("store");
+        fs::write(store.manifest_path(sequence), b"damaged test checkpoint")
+            .expect("damage fixture");
+        drop(store);
+        let paired = compare(
+            &left,
+            &right,
+            &CompareOptions {
+                at: 11,
+                ..CompareOptions::default()
+            },
+        )
+        .expect("fall back to founding branch checkpoint");
+        assert_eq!(
+            paired.control.checkpoint.as_ref().expect("checkpoint").tick,
+            4
+        );
+        assert!(
+            paired
+                .control
+                .skipped
+                .iter()
+                .any(|skip| skip.sequence == sequence)
+        );
+        assert_eq!(paired.control.end_digest, paired.treatment.end_digest);
+        assert_eq!(paired.samples[0].control, paired.samples[0].treatment);
+    }
+}

@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use flife_cli::{
-    BranchOptions, CancelToken, CheckpointMode, ColorMapping, ControllerChoice, DiscoverOptions,
-    Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment,
-    FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles, Persistence,
-    RegionInjection, RegionMaterial, Removal, ResumeCommands, ResumeOptions, RunOptions,
-    ScheduledCommand, Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style,
+    BranchOptions, CancelToken, CheckpointMode, ColorMapping, CompareOptions, ControllerChoice,
+    DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage,
+    Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles,
+    Persistence, RegionInjection, RegionMaterial, Removal, ResumeCommands, ResumeOptions,
+    RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style,
     TransplantOptions, Until, Validation,
 };
 
@@ -393,6 +393,24 @@ enum Command {
         /// atomic renames.
         #[arg(long, default_value = "power-loss", value_parser = parse_durability)]
         checkpoint_durability: StoreDurability,
+    },
+    /// Compare sibling branches at aligned committed ticks without changing
+    /// either saved run. Differences are treatment minus control.
+    Compare {
+        /// The control branch's run directory.
+        control: PathBuf,
+        /// The treatment branch's run directory, sharing the control's fork.
+        treatment: PathBuf,
+        /// First committed tick to compare, at or after the shared fork.
+        #[arg(long)]
+        at: u64,
+        /// Final committed tick, included even between sampling intervals.
+        /// Omit to compare only --at.
+        #[arg(long)]
+        until: Option<u64>,
+        /// Sample every this many ticks relative to --at.
+        #[arg(long, default_value = "1")]
+        every: NonZeroU64,
     },
     /// Run an experiment specification's conditions over its discovery
     /// and held-out seeds into an experiment directory, cataloging every
@@ -939,6 +957,19 @@ fn main() -> ExitCode {
         ) {
             Ok(record) => {
                 print(&record);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+        Command::Compare {
+            control,
+            treatment,
+            at,
+            until,
+            every,
+        } => match flife_cli::compare(&control, &treatment, &CompareOptions { at, until, every }) {
+            Ok(comparison) => {
+                print(&comparison);
                 ExitCode::SUCCESS
             }
             Err(error) => fail(error.kind(), error.to_string()),

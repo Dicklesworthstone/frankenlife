@@ -762,6 +762,7 @@ flife inspect               # a saved run's exact tick, replayed when needed; ev
 flife commands <run-dir>    # inspect accepted interventions, payloads, pending work and terminal outcomes (exists)
 flife run --run-dir | resume  # durable, verified world state and exact resumption (exists; resume refuses V2 toggles, INV-14)
 flife branch                # control and intervention branches from one checkpoint (exists)
+flife compare <control> <treatment> # aligned branch trajectories and treatment-minus-control differences (exists)
 flife experiment            # seed ensembles, sweeps and ablations against a control, every run cataloged (exists)
 flife discover              # a pinned discovery bundle: reference, selection, thumbnail, full-world export, local package (exists)
 flife transplant            # a local package grafted into a founded host, as a run that resumes (exists)
@@ -799,6 +800,23 @@ flife commands runs/colony --id 200
 Its header reports the actual inspected `tick` separately from the source `checkpoint`; reconstruction from a
 founded run's initial state reports `checkpoint: null`. Inspection does not change the saved run. Without
 `--at`, it reads the newest valid checkpoint.
+
+Compare sibling branches at matching committed ticks, including their recorded interventions and cancellations.
+The comparison can privately continue both branches beyond their last saved state; it changes no saved
+checkpoint, command outcome or manifest. Counts and energy flows are reported for both sides, with exact signed
+count differences and treatment-minus-control energy differences. The JSON also identifies the shared fork,
+reconstruction checkpoints and start/end scientific digests.
+
+```bash
+# Continue the saved-run example above, whose latest checkpoint is at tick 400.
+flife branch runs/colony runs/control --at 400 --name control
+flife branch runs/colony runs/treatment --at 400 --name treatment --inject-region '400:64,64:8:10'
+flife compare runs/control runs/treatment --at 400 --until 512 --every 16
+```
+
+Both branches must share the same configuration and fork checkpoint. The final tick is always sampled;
+increase `--every` for trajectories that would exceed 4,096 samples. A paired trajectory describes this
+branch experiment; seed-ensemble effect estimates remain the job of `experiment` and `analyze`.
 
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and

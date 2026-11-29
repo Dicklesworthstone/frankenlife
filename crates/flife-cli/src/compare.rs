@@ -1,0 +1,457 @@
+//! Read-only, simulation-time-aligned comparisons of sibling branches
+//! (FL-039; plan §14.4, §15.3). Each side is reconstructed independently
+//! from its retained command history. Only compact measurements survive
+//! between sides: comparing two worlds never holds two genome banks.
+//!
+//! Differences are treatment minus control. These are observations of one
+//! paired experiment, not a statistical effect estimate. Organism IDs are
+//! never paired across branches: different birth histories can issue the
+//! same numeric ID to different descendants.
+
+use std::num::NonZeroU64;
+use std::path::Path;
+
+use flife_core::ids::SessionId;
+use flife_core::{CoreError, Sha256Digest, Tick};
+use flife_engine::World;
+use flife_runtime::Fork;
+use serde::Serialize;
+
+use crate::branch::ForkRecord;
+use crate::inspect::InspectedCheckpoint;
+use crate::persist::{read_config, recover_at, run_identity};
+use crate::run::{CheckpointAt, JournalMarks, SkippedCheckpoint};
+
+/// The branch comparison record's schema.
+pub const COMPARISON_SCHEMA: &str = "frankenlife.branch-comparison.v1";
+/// Bound on retained comparison rows. Increase the sampling interval for
+/// longer trajectories; no scientific ticks are skipped during replay.
+pub const MAX_COMPARISON_SAMPLES: u64 = 4096;
+
+/// Exact committed boundaries to compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompareOptions {
+    /// First committed tick, at or after the shared fork.
+    pub at: u64,
+    /// Last committed tick, included even when not on the sample interval.
+    /// `None` compares only `at`.
+    pub until: Option<u64>,
+    /// Sample every this many ticks relative to `at`.
+    pub every: NonZeroU64,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        Self {
+            at: 0,
+            until: None,
+            every: NonZeroU64::MIN,
+        }
+    }
+}
+
+/// Exact live-state counts; no genome parameter values are read to compute
+/// these measurements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ComparisonCounts<T> {
+    /// Live organisms.
+    pub live: T,
+    /// Live founders, including organisms introduced as founders.
+    pub founders_alive: T,
+    /// Live organisms with a parent.
+    pub descendants_alive: T,
+    /// Distinct live founder lineages.
+    pub lineages_alive: T,
+    /// Highest live generation; zero for an empty world.
+    pub max_generation: T,
+    /// Logical parameters of the live independent controllers.
+    pub neural_parameters: T,
+}
+
+impl ComparisonCounts<u64> {
+    fn difference(self, control: Self) -> ComparisonCounts<i128> {
+        ComparisonCounts {
+            live: i128::from(self.live) - i128::from(control.live),
+            founders_alive: i128::from(self.founders_alive) - i128::from(control.founders_alive),
+            descendants_alive: i128::from(self.descendants_alive)
+                - i128::from(control.descendants_alive),
+            lineages_alive: i128::from(self.lineages_alive) - i128::from(control.lineages_alive),
+            max_generation: i128::from(self.max_generation) - i128::from(control.max_generation),
+            neural_parameters: i128::from(self.neural_parameters)
+                - i128::from(control.neural_parameters),
+        }
+    }
+}
+
+/// Committed energy holdings and cumulative ledger flows since founding.
+/// The shared pre-fork ledger cancels in treatment-minus-control differences.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ComparisonEnergy {
+    /// Energy held in all field carriers.
+    pub field: f64,
+    /// Energy held by live organisms.
+    pub organisms: f64,
+    /// Field plus organism holdings.
+    pub total: f64,
+    /// Cumulative declared external injection.
+    pub injected: f64,
+    /// Cumulative declared external removal.
+    pub removed: f64,
+    /// Cumulative paid dissipation.
+    pub dissipated: f64,
+    /// Cumulative signed numerical residual.
+    pub residual: f64,
+}
+
+impl ComparisonEnergy {
+    fn difference(self, control: Self) -> Result<Self, CoreError> {
+        let difference = Self {
+            field: self.field - control.field,
+            organisms: self.organisms - control.organisms,
+            total: self.total - control.total,
+            injected: self.injected - control.injected,
+            removed: self.removed - control.removed,
+            dissipated: self.dissipated - control.dissipated,
+            residual: self.residual - control.residual,
+        };
+        if ![
+            difference.field,
+            difference.organisms,
+            difference.total,
+            difference.injected,
+            difference.removed,
+            difference.dissipated,
+            difference.residual,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "branch comparison energy difference",
+                detail: "a treatment-minus-control difference is not finite".into(),
+            });
+        }
+        Ok(difference)
+    }
+}
+
+/// One side's measurements at an exact committed tick.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ComparisonState {
+    /// Exact population and controller counts.
+    pub counts: ComparisonCounts<u64>,
+    /// Holdings and recorded cumulative energy flows.
+    pub energy: ComparisonEnergy,
+    /// Whether a recorded numerical fault stopped this world.
+    pub faulted: bool,
+}
+
+/// One aligned pair, including signed treatment-minus-control differences.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ComparisonSample {
+    /// Both worlds' committed tick.
+    pub tick: u64,
+    /// Control measurements.
+    pub control: ComparisonState,
+    /// Treatment measurements.
+    pub treatment: ComparisonState,
+    /// Exact signed count differences, without conversion to floating point.
+    pub count_difference: ComparisonCounts<i128>,
+    /// Signed energy differences in ecological energy units.
+    pub energy_difference: ComparisonEnergy,
+}
+
+/// The state and history actually used for one side of a comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ComparisonSource {
+    /// The branch's session identity.
+    pub session: u64,
+    /// State checkpoint restored before replay.
+    pub checkpoint: Option<InspectedCheckpoint>,
+    /// Newest valid checkpoint supplying volatile command history.
+    pub history_checkpoint: Option<CheckpointAt>,
+    /// Full write-ahead journal watermarks when that is the history source.
+    pub journal: Option<JournalMarks>,
+    /// Checkpoints passed over during reconstruction.
+    pub skipped: Vec<SkippedCheckpoint>,
+    /// Scientific state digest at the first compared tick.
+    pub start_digest: String,
+    /// Scientific state digest at the final compared tick.
+    pub end_digest: String,
+}
+
+/// Deterministic paired measurements of sibling branches. Paths, host and
+/// wall time are excluded; no saved checkpoint or command is changed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Comparison {
+    /// `comparison`.
+    pub record: &'static str,
+    /// [`COMPARISON_SCHEMA`].
+    pub schema: &'static str,
+    /// The branches' common canonical configuration hash.
+    pub config_hash: String,
+    /// The shared scientific model.
+    pub model: String,
+    /// Simulation seconds per tick as an exact rational.
+    pub timestep: [u64; 2],
+    /// The common parent checkpoint, independently retained in both lineages.
+    pub fork: ForkRecord,
+    /// First sample tick.
+    pub at: u64,
+    /// Final sample tick.
+    pub until: u64,
+    /// Requested sampling interval, relative to `at`.
+    pub every: u64,
+    /// Control reconstruction provenance.
+    pub control: ComparisonSource,
+    /// Treatment reconstruction provenance.
+    pub treatment: ComparisonSource,
+    /// Aligned samples, increasing in simulation time.
+    pub samples: Vec<ComparisonSample>,
+}
+
+fn refused(detail: impl Into<String>) -> CoreError {
+    CoreError::StateConflict {
+        operation: "compare branches",
+        detail: detail.into(),
+    }
+}
+
+fn sample_count(options: CompareOptions) -> Result<usize, CoreError> {
+    let until = options.until.unwrap_or(options.at);
+    let span = until
+        .checked_sub(options.at)
+        .ok_or_else(|| refused("the final tick is before the first compared tick"))?;
+    let count = (span / options.every.get())
+        .checked_add(1)
+        .and_then(|count| count.checked_add(u64::from(span % options.every.get() != 0)))
+        .ok_or(CoreError::Overflow {
+            quantity: "branch comparison samples",
+        })?;
+    if count > MAX_COMPARISON_SAMPLES {
+        return Err(CoreError::BudgetExhausted {
+            budget: "branch comparison samples; increase --every",
+            required: count,
+            available: MAX_COMPARISON_SAMPLES,
+        });
+    }
+    usize::try_from(count).map_err(|_| CoreError::Overflow {
+        quantity: "branch comparison samples",
+    })
+}
+
+fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), CoreError> {
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "branch comparison observations",
+            bytes: (count as u64).saturating_mul(size_of::<T>() as u64),
+        })
+}
+
+fn measure(world: &World, lineages: &mut Vec<u64>) -> Result<ComparisonState, CoreError> {
+    lineages.clear();
+    reserve(lineages, world.population().len())?;
+    let mut founders_alive = 0;
+    let mut max_generation = 0;
+    for organism in world.population().iter() {
+        founders_alive += u64::from(organism.parent.is_none());
+        max_generation = max_generation.max(u64::from(organism.generation.get()));
+        lineages.push(organism.lineage.get());
+    }
+    lineages.sort_unstable();
+    lineages.dedup();
+    let live = u64::try_from(world.population().len()).map_err(|_| CoreError::Overflow {
+        quantity: "compared live population",
+    })?;
+    let holdings = world.ledger().holdings();
+    let ledger = world.ledger().report();
+    Ok(ComparisonState {
+        counts: ComparisonCounts {
+            live,
+            founders_alive,
+            descendants_alive: live - founders_alive,
+            lineages_alive: lineages.len() as u64,
+            max_generation,
+            neural_parameters: world.quota().logical_bytes() / world.quota().dtype().bytes(),
+        },
+        energy: ComparisonEnergy {
+            field: holdings.field(),
+            organisms: holdings.organisms(),
+            total: holdings.total(),
+            injected: ledger.injected,
+            removed: ledger.removed,
+            dissipated: ledger.dissipated,
+            residual: ledger.residual,
+        },
+        faulted: world.fault().is_some(),
+    })
+}
+
+fn collect(
+    run_dir: &Path,
+    options: CompareOptions,
+    count: usize,
+    revision: Sha256Digest,
+    session: SessionId,
+    lineage: &[Fork],
+) -> Result<(ComparisonSource, Vec<ComparisonState>), CoreError> {
+    let mut run = recover_at(run_dir, options.at)?;
+    if run.config.config_hash() != revision
+        || run.book.session() != session
+        || run.book.lineage() != lineage
+    {
+        return Err(refused(
+            "a branch's identity changed while preparing the comparison",
+        ));
+    }
+    // At peak, both compact series and the output rows can coexist. One
+    // population-sized lineage scratch vector is reused; no genomes are copied.
+    let rows = (count as u64)
+        .saturating_mul((2 * size_of::<ComparisonState>() + size_of::<ComparisonSample>()) as u64);
+    let scratch =
+        (run.world.population().capacity() as u64).saturating_mul(size_of::<u64>() as u64);
+    run.world.admit_memory(
+        false,
+        crate::checkpointing::CHECKPOINT_FIXED_BYTES,
+        rows.saturating_add(scratch),
+    )?;
+    let mut states = Vec::new();
+    reserve(&mut states, count)?;
+    let mut lineages = Vec::new();
+    let start_digest = run.world.digest().to_hex();
+    let until = options.until.unwrap_or(options.at);
+    let mut tick = options.at;
+    loop {
+        run.replay
+            .advance_to(&mut run.world, &mut run.book, Tick::new(tick))?;
+        states.push(measure(&run.world, &mut lineages)?);
+        if tick == until {
+            break;
+        }
+        tick += (until - tick).min(options.every.get());
+    }
+    let end_digest = if options.at == until {
+        start_digest.clone()
+    } else {
+        run.world.digest().to_hex()
+    };
+    let checkpoint = run
+        .from
+        .zip(run.from_sha256)
+        .map(|(at, digest)| InspectedCheckpoint {
+            sequence: at.sequence,
+            tick: at.tick,
+            sha256: digest.to_hex(),
+        });
+    Ok((
+        ComparisonSource {
+            session: session.get(),
+            checkpoint,
+            history_checkpoint: run.history_from,
+            journal: run.journal,
+            skipped: run.skipped,
+            start_digest,
+            end_digest,
+        },
+        states,
+    ))
+}
+
+/// Compare two independently named branches of the same parent checkpoint
+/// at exact simulation ticks. Recorded interventions and cancellations are
+/// replayed at their original boundaries. A requested interval beyond the
+/// saved history continues each branch's known pending commands privately.
+///
+/// The first world is released before loading the second. Saved run files
+/// are unchanged. An active writer, incompatible histories, a capacity pause
+/// or a numerical fault preventing the requested tick is an error; a partial
+/// trajectory is never presented as a complete paired result.
+///
+/// # Errors
+/// Recovery and replay errors; different configurations, sessions that are
+/// not distinct sibling branches, a target before the fork, a reversed
+/// interval, more than [`MAX_COMPARISON_SAMPLES`] rows, or insufficient memory.
+pub fn compare(
+    control: &Path,
+    treatment: &Path,
+    options: &CompareOptions,
+) -> Result<Comparison, CoreError> {
+    let count = sample_count(*options)?;
+    let config = read_config(control)?;
+    let treatment_config = read_config(treatment)?;
+    let revision = config.config_hash();
+    if treatment_config.config_hash() != revision {
+        return Err(refused("the branches run different configurations"));
+    }
+    let (control_session, lineage) = run_identity(control, revision)?;
+    let (treatment_session, treatment_lineage) = run_identity(treatment, revision)?;
+    let Some(fork) = lineage.last() else {
+        return Err(refused("the control is not a checkpoint branch"));
+    };
+    if control_session == treatment_session || lineage != treatment_lineage {
+        return Err(refused(
+            "comparison requires distinct sibling branches of one checkpoint",
+        ));
+    }
+    if options.at < fork.tick.get() {
+        return Err(refused(format!(
+            "tick {} precedes the shared fork at tick {}",
+            options.at,
+            fork.tick.get()
+        )));
+    }
+    let (control_source, control_states) = collect(
+        control,
+        *options,
+        count,
+        revision,
+        control_session,
+        &lineage,
+    )?;
+    let (treatment_source, treatment_states) = collect(
+        treatment,
+        *options,
+        count,
+        revision,
+        treatment_session,
+        &lineage,
+    )?;
+    let until = options.until.unwrap_or(options.at);
+    let mut tick = options.at;
+    let mut samples = Vec::new();
+    reserve(&mut samples, count)?;
+    for (control, treatment) in control_states.into_iter().zip(treatment_states) {
+        samples.push(ComparisonSample {
+            tick,
+            control,
+            treatment,
+            count_difference: treatment.counts.difference(control.counts),
+            energy_difference: treatment.energy.difference(control.energy)?,
+        });
+        tick += (until - tick).min(options.every.get());
+    }
+    let timestep = config.report().timestep;
+    Ok(Comparison {
+        record: "comparison",
+        schema: COMPARISON_SCHEMA,
+        config_hash: revision.to_hex(),
+        model: config.config().model.clone(),
+        timestep: [
+            u64::from(timestep.numerator()),
+            u64::from(timestep.denominator()),
+        ],
+        fork: ForkRecord {
+            parent: fork.parent.get(),
+            admitted: fork.admitted,
+            tick: fork.tick.get(),
+            sha256: fork.checkpoint.to_hex(),
+        },
+        at: options.at,
+        until,
+        every: options.every.get(),
+        control: control_source,
+        treatment: treatment_source,
+        samples,
+    })
+}

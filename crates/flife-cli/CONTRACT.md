@@ -16,6 +16,8 @@ FL-039 (`flife-05q`) adds `flife branch` (plan §14.4, §15.3, §16.3, §16.7, B
 directory that starts from a durable checkpoint of another run directory, as a new session. A control branch has no
 commands of its own; an intervention branch schedules its own. Each branch shares the parent's immutable chunk files
 and keeps its own command history, and runs on with `flife resume` independently of its parent and its siblings.
+`flife compare`, in `compare`, reconstructs sibling branches at aligned committed boundaries and reports paired
+population, controller and energy measurements without changing their saved scientific state or command histories.
 
 FL-040 (`flife-aex`) adds incremental metrics and lineage summaries (plan §15.2, §7.7, §16.8), in `metrics`. A run
 given `--metrics-every M` folds every published report into a `Tracker` and emits a `metrics` record at every
@@ -180,6 +182,32 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     `--introduce` (FL-022) its own introductions, then the region energy and region material groups, followed
     by `--edit-source` replacements, in that order.
   - In the library: `branch(parent, dir, &BranchOptions { at, name, commands, durability })`.
+
+- FL-039: `flife compare CONTROL TREATMENT --at T [--until U] [--every K]` emits one
+  `frankenlife.branch-comparison.v1` JSON record. In the library:
+  `compare(control, treatment, &CompareOptions { at, until, every })`.
+  - The directories must identify distinct sibling sessions with identical full fork lineage and canonical
+    configuration. Their common fork checkpoint, including its digest, is reported. A parent/child pair,
+    different forks, the same session twice, targets before the fork and reversed intervals are refused.
+  - `--at` is required; omitting `--until` compares that one boundary. `--every` is positive and defaults to 1.
+    Samples start at T, then advance by K ticks, and always include U. No scientific tick is skipped during replay.
+    Overflow and more than 4,096 samples are refused before opening a run.
+  - Each branch uses exact historical recovery, preserving recorded interventions, cancellations, damaged-checkpoint
+    fallback and private continuation of known pending commands beyond saved outcomes. A failure to reach a target,
+    including capacity pause or numerical fault, refuses the entire comparison rather than emitting a partial pair.
+  - Each sample holds both branches' live/founder/descendant/lineage counts, highest generation, logical controller
+    parameter count, field and organism energy, total holdings, and cumulative injected/removed/dissipated/residual
+    energy. Differences are treatment minus control; count differences use signed 128-bit integers, never floats.
+  - The header records the model, exact rational timestep, configuration, common fork and sampling interval. Each
+    source identifies its session, verified state checkpoint, command-history checkpoint or journal watermarks,
+    skipped checkpoints, and scientific digests at the first and last sample. It contains no path, host or wall time.
+  - The control world is dropped before loading the treatment world. Compact measurement rows and a reusable
+    population-sized lineage buffer enter memory admission; no second live genome bank or per-sample genome copy
+    is needed. Start/end digests are computed once each, not for every sampled boundary.
+  - A run held by an active writer is refused. Store opening can clean a crashed writer's temporary files, as
+    inspection does; comparison publishes no checkpoint, acceptance, outcome or manifest.
+  - No organisms are paired across branches by numeric identity, and no shared random-number coupling or
+    statistical significance is inferred after birth histories diverge.
 
 - FL-041: `flife experiment SPEC --out DIR --cpu-workers W --controllers C`. `DIR` is new, empty, or holds this
   experiment's catalog; W and C are as for `run` and change no reported byte. `SPEC` is TOML
@@ -1632,7 +1660,7 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
     tick in which every live organism of half the capacity attempts (all born, or all rejected after every
     candidate) its birth part.
   - Shards are never freed before `forget`, so a backend stays at its peak (FL-026); the budget bounds that peak.
-- Only `validate`, `capabilities`, `run`, `resume`, `step`, `commands`, `render`, `branch`, `experiment`, `analyze`, `inspect`,
+- Only `validate`, `capabilities`, `run`, `resume`, `step`, `commands`, `render`, `branch`, `compare`, `experiment`, `analyze`, `inspect`,
   `discover` and `transplant`. A separate `export` is a later item (§14.6): frames come from `render`, a world from
   `discover`'s full-world export and the Studio's timeline export.
 - `flife render --run-dir` gaps:
@@ -1698,10 +1726,10 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - Nothing unpins: deleting a bundle leaves its pin in the source store.
   - A lineage selection is recorded, not drawn: its thumbnail is the whole world, unframed and unhighlighted.
 - FL-039 gaps:
-  - §14.4's synchronized simulation-time views and paired metrics are not here: a branch's paired comparison is two
-    `flife resume` runs and their records. Experiment reports (FL-041) compare runs founded afresh per seed, not
-    branches, and side-by-side views are the studio's. Nothing assumes common random numbers stay coupled after the
-    branches' births differ.
+  - §14.4's aligned paired measurements are available through `flife compare`; synchronized side-by-side Studio
+    views are not implemented here. Comparison currently requires sibling branches, not parent/child or cousin
+    histories. Experiment reports (FL-041) provide seed-ensemble statistics for runs founded afresh per seed.
+    Nothing assumes common random numbers stay coupled after the branches' births differ.
   - A branch runs the parent's configuration. Changing parameters at a fork (an intervention that is not a
     command) is not supported.
   - Sharing is hard links, so the parent and the branch must be on one file system. Across file systems the

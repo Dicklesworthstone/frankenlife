@@ -11,6 +11,10 @@
 //!   directory from a checkpoint of another, as a new session that
 //!   inherits its commands and shares its stored chunks; each branch then
 //!   resumes on its own.
+//! - [`mod@compare`]: paired observations of sibling branches (FL-039).
+//!   [`compare()`] reconstructs both histories at aligned committed ticks
+//!   and reports exact count and energy differences without changing the
+//!   saved runs.
 //! - [`checkpointing`]: how a run directory's checkpoints are taken
 //!   (FL-038): `pause-and-stream`, streamed into the chunk store a page at
 //!   a time while the run waits, or `bounded-background`, drained by a
@@ -64,6 +68,7 @@
 //! `flife render (<config> | --run-dir DIR [--at T]) --ticks N --out FRAMES [--video V]`,
 //! `flife resume DIR --until T`, `flife step DIR [--ticks N]`,
 //! `flife branch PARENT DIR [--at T] [--name N] [--inject …] [--remove …]`,
+//! `flife compare CONTROL TREATMENT --at T [--until U] [--every K]`,
 //! `flife inspect DIR [--at T] [--field]`,
 //! `flife commands DIR [--id ID] [--pending]`,
 //! `flife discover DIR BUNDLE [--at T] [--region X,Y,R | --lineage L]`,
@@ -79,6 +84,7 @@ pub mod camera;
 pub mod capabilities;
 pub mod checkpointing;
 pub mod commands;
+pub mod compare;
 pub mod discovery;
 pub mod experiment;
 pub mod features;
@@ -113,6 +119,10 @@ pub use checkpointing::{
 pub use commands::{
     COMMANDS_SCHEMA, CommandIntervention, CommandListing, CommandState, CommandTarget,
     CommandsOptions, ListedCommand, commands,
+};
+pub use compare::{
+    COMPARISON_SCHEMA, CompareOptions, Comparison, ComparisonCounts, ComparisonEnergy,
+    ComparisonSample, ComparisonSource, ComparisonState, MAX_COMPARISON_SAMPLES, compare,
 };
 pub use discovery::{
     Camera, DESCRIPTION_MAX_BYTES, DISCOVERY_FILE, DISCOVERY_SCHEMA, DiscoverOptions, Discovery,

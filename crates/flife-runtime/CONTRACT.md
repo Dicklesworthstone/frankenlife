@@ -249,7 +249,11 @@ inherits every command and outcome, records the fork, and from then on admits on
   holds the current one.
 - A cancellation is answered once its record is durable. One that wins at the cancellation boundary discards the
   candidate first, and the candidate is rebuilt without the command only once the record is durable.
-- Outcomes are journaled as they occur without holding the boundary; one lost in a crash is reproduced by replay.
+  A duplicate cancellation shares the original pending receipt, even though the book already contains a terminal
+  cancellation. All callers receive the append error if persistence remains uncertain; retries append no new
+  outcome. Requests queued behind close follow the same rule for its session-closed cancellation records.
+- Applied and failed outcomes are journaled as they occur without holding the boundary; one lost in a crash is
+  reproduced by replay. Cancellation outcomes hold the boundary until their receipt.
   `durable_outcome` answers only once the outcome's cursor is below the durable outcome watermark.
 - Appends are idempotent by identity, and each record must be the next of its kind (admission order, outcome
   cursor), so the journal never holds a record without every earlier one. The writer retries a failed append

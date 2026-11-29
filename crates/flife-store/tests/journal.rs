@@ -763,6 +763,20 @@ impl Journal for Gated {
     }
 }
 
+/// Poll a request without yielding, so it is enqueued ahead of the next
+/// FIFO inspection. Poll it again after that inspection to prove that an
+/// owner which has processed the request still owes its durable reply.
+async fn assert_waiting<F: Future>(mut request: std::pin::Pin<&mut F>) {
+    std::future::poll_fn(|task| {
+        assert!(
+            request.as_mut().poll(task).is_pending(),
+            "a reply arrived before its journal receipt"
+        );
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
 /// §12.3–§12.4: while an acceptance waits for its receipt, the boundary it
 /// is due at is held, a step requested there waits with it, and the control
 /// lane (inspection, status, pause) answers meanwhile. Once the receipt
@@ -907,7 +921,7 @@ fn a_cancellation_holds_the_boundary_until_its_receipt() {
     let y = command(1, at(2), inject([7, 7], 4.0));
     let runtime = RuntimeBuilder::current_thread().build().expect("runtime");
     let spawner = runtime.handle();
-    let closed = runtime.block_on(async move {
+    let (closed, outcome) = runtime.block_on(async move {
         let owner = spawner
             .try_spawn(async move { owner.run(&cx()).await })
             .expect("owner");
@@ -933,6 +947,18 @@ fn a_cancellation_holds_the_boundary_until_its_receipt() {
         };
         let journal = waiting.journal.expect("journaled");
         assert_eq!((journal.durable.outcomes, journal.waiting), (0, 1));
+
+        // A repeated cancellation sees the terminal book entry, but cannot
+        // promise that it will survive recovery until the same receipt.
+        let mut retry = Box::pin(handle.cancel(&cx, y.id));
+        let mut second_retry = Box::pin(handle.cancel(&cx, y.id));
+        assert_waiting(retry.as_mut()).await;
+        assert_waiting(second_retry.as_mut()).await;
+        let waiting = handle.inspect(&cx).await.expect("FIFO inspection");
+        assert_eq!(waiting.journal.expect("journaled").waiting, 1);
+        assert_waiting(retry.as_mut()).await;
+        assert_waiting(second_retry.as_mut()).await;
+
         let stepper = handle.clone();
         let stepped = spawner
             .try_spawn(async move { stepper.step(&Cx::current().expect("a task context")).await })
@@ -946,13 +972,26 @@ fn a_cancellation_holds_the_boundary_until_its_receipt() {
             handle.status(&cx, y.id).await.expect("status"),
             Some(CommandStatus::Terminal(Outcome::Cancelled { .. }))
         ));
-        // Let the cancellation through: the canceller hears, then the step.
+        // One record releases every canceller, then the step.
         open.send(()).expect("opens the gate");
-        let decision = cancelled.await.expect("durable");
-        assert!(
-            matches!(decision, Cancellation::Cancelled { sealed: false, .. }),
-            "{decision:?}"
+        let outcome = Outcome::Cancelled {
+            boundary: Tick::new(0),
+            reason: CancelReason::Requested,
+            cursor: 0,
+        };
+        assert_eq!(
+            cancelled.await.expect("durable"),
+            Cancellation::Cancelled {
+                outcome: outcome.clone(),
+                sealed: false,
+            }
         );
+        for decision in [retry.await, second_retry.await] {
+            assert_eq!(
+                decision.expect("the same receipt is durable"),
+                Cancellation::AlreadyTerminal(outcome.clone())
+            );
+        }
         let step = stepped.await.expect("steps");
         let StepOutcome::Published { applied, .. } = step else {
             panic!("not published: {step:?}");
@@ -960,7 +999,7 @@ fn a_cancellation_holds_the_boundary_until_its_receipt() {
         assert!(applied.is_empty());
         drop(open);
         handle.close(&cx).await.expect("closes");
-        owner.await
+        (owner.await, outcome)
     });
     assert_eq!(closed.world.digest(), reference(&config, 1, &[]).digest());
     assert_eq!(
@@ -970,6 +1009,278 @@ fn a_cancellation_holds_the_boundary_until_its_receipt() {
             outcomes: 1
         }
     );
+    let saved = contents(&config, &catalog);
+    assert_eq!(saved.accepted.len(), 1);
+    assert_eq!(saved.outcomes, vec![(y.id, outcome.clone())]);
+
+    // Reopening the journal must preserve what all three callers heard.
+    let (owner, handle) = journaled(&config, catalog_at(&catalog), found(&config), book(&config));
+    let (_, resumed) = drive(owner, handle, move |handle| async move {
+        let cx = cx();
+        assert_eq!(
+            handle.cancel(&cx, y.id).await.expect("durable retry"),
+            Cancellation::AlreadyTerminal(outcome)
+        );
+        assert!(matches!(
+            handle.run_until(&cx, Tick::new(4)).await.expect("runs"),
+            RunEnd::Reached(_)
+        ));
+        handle.close(&cx).await.expect("closes");
+    });
+    assert_eq!(resumed.world.digest(), reference(&config, 4, &[]).digest());
+    assert_eq!(
+        contents(&config, &catalog),
+        saved,
+        "retries append no outcomes"
+    );
+}
+
+/// A cancellation append that either never writes or loses every receipt
+/// after writing. Acceptances are durable normally; cancellations wait for
+/// the test to release the writer before reporting an uncertain failure.
+struct FailsCancellation {
+    inner: CommandJournal,
+    gate: std_mpsc::Receiver<()>,
+    persist: bool,
+}
+
+impl Journal for FailsCancellation {
+    fn open_run(
+        &mut self,
+        session: SessionId,
+        revision: Sha256Digest,
+    ) -> Result<JournalContents, CoreError> {
+        self.inner.open_run(session, revision)
+    }
+
+    fn append(&mut self, record: &JournalRecord) -> Result<Watermarks, CoreError> {
+        if matches!(
+            record,
+            JournalRecord::Ended {
+                outcome: Outcome::Cancelled { .. },
+                ..
+            }
+        ) {
+            let _ = self.gate.recv();
+            if self.persist {
+                self.inner.append(record)?;
+            }
+            return Err(CoreError::StorageFailed {
+                operation: "append cancellation",
+                path: self.inner.path().display().to_string(),
+                reason: "the cancellation receipt is uncertain".into(),
+            });
+        }
+        self.inner.append(record)
+    }
+}
+
+/// No retry can announce a cancellation while its write is uncertain.
+/// Recovery decides from the real journal whether it survived, including
+/// the case where every receipt was lost after the record persisted.
+#[test]
+fn cancellation_retries_share_append_failure_and_reconcile_after_restart() {
+    let config = ecology();
+    let y = command(1, at(2), inject([7, 7], 4.0));
+    for persist in [false, true] {
+        let dir = fresh(if persist {
+            "cancel-retry-lost-receipt"
+        } else {
+            "cancel-retry-refused"
+        });
+        let catalog = dir.join("catalog.db");
+        let path = catalog.clone();
+        let (open, gate) = std_mpsc::channel::<()>();
+        let (owner, handle) = journaled(
+            &config,
+            move || {
+                Ok(Box::new(FailsCancellation {
+                    inner: CommandJournal::open(&path)?,
+                    gate,
+                    persist,
+                }) as Box<dyn Journal>)
+            },
+            found(&config),
+            book(&config),
+        );
+        let runtime = RuntimeBuilder::current_thread().build().expect("runtime");
+        let spawner = runtime.handle();
+        let closed = runtime.block_on(async move {
+            let owner = spawner
+                .try_spawn(async move { owner.run(&cx()).await })
+                .expect("owner");
+            let cx = cx();
+            accepted(&handle.submit(&cx, y).await.expect("durable acceptance"));
+            let canceller = handle.clone();
+            let cancelled = spawner
+                .try_spawn(async move {
+                    canceller
+                        .cancel(&Cx::current().expect("a task context"), y.id)
+                        .await
+                })
+                .expect("canceller");
+            loop {
+                if handle.inspect(&cx).await.expect("inspect").outcomes == 1 {
+                    break;
+                }
+                yield_now().await;
+            }
+            let mut retry = Box::pin(handle.cancel(&cx, y.id));
+            assert_waiting(retry.as_mut()).await;
+            let held = handle.inspect(&cx).await.expect("FIFO inspection");
+            assert_eq!(held.boundary.tick, Tick::new(0));
+            let journal = held.journal.expect("journaled");
+            assert_eq!((journal.durable.outcomes, journal.waiting), (0, 1));
+            assert_waiting(retry.as_mut()).await;
+
+            // Disconnecting the gate releases every bounded writer retry.
+            drop(open);
+            let failure = cancelled
+                .await
+                .expect_err("the first caller hears uncertainty");
+            assert!(
+                matches!(failure, CoreError::StorageFailed { .. }),
+                "{failure:?}"
+            );
+            assert_eq!(
+                retry.await,
+                Err(failure.clone()),
+                "the retry cannot report AlreadyTerminal success"
+            );
+            assert_eq!(handle.cancel(&cx, y.id).await, Err(failure));
+            handle.close(&cx).await.expect("closes");
+            owner.await
+        });
+        assert_eq!(closed.world.digest(), found(&config).digest());
+        let journal = closed.journal.expect("journaled");
+        assert!(journal.failed.is_some());
+        assert_eq!(
+            journal.durable,
+            Watermarks {
+                admitted: 1,
+                outcomes: 0
+            }
+        );
+        let saved = contents(&config, &catalog);
+        assert_eq!(saved.accepted.len(), 1);
+        assert_eq!(saved.outcomes.len(), if persist { 1 } else { 0 });
+
+        let (owner, handle) =
+            journaled(&config, catalog_at(&catalog), found(&config), book(&config));
+        let (_, resumed) = drive(owner, handle, move |handle| async move {
+            let cx = cx();
+            if persist {
+                assert_eq!(
+                    handle
+                        .cancel(&cx, y.id)
+                        .await
+                        .expect("reconciles persisted cancellation"),
+                    Cancellation::AlreadyTerminal(Outcome::Cancelled {
+                        boundary: Tick::new(0),
+                        reason: CancelReason::Requested,
+                        cursor: 0,
+                    })
+                );
+            } else {
+                assert_eq!(
+                    handle.status(&cx, y.id).await.expect("status"),
+                    Some(CommandStatus::Pending)
+                );
+            }
+            assert!(matches!(
+                handle.run_until(&cx, Tick::new(4)).await.expect("runs"),
+                RunEnd::Reached(_)
+            ));
+            if !persist {
+                assert!(matches!(
+                    handle.cancel(&cx, y.id).await.expect("already applied"),
+                    Cancellation::TooLate(Outcome::Applied { tick, .. }) if tick == Tick::new(2)
+                ));
+            }
+            handle.close(&cx).await.expect("closes");
+        });
+        let schedule = if persist {
+            Vec::new()
+        } else {
+            vec![(2, y.intervention)]
+        };
+        assert_eq!(
+            resumed.world.digest(),
+            reference(&config, 4, &schedule).digest(),
+            "the recovered world follows the actual journal, persisted={persist}"
+        );
+        assert_eq!(contents(&config, &catalog).outcomes.len(), 1);
+    }
+}
+
+/// A cancellation queued behind close observes the session-closed outcome
+/// only after that outcome's receipt, just like a requested cancellation.
+#[test]
+fn a_cancel_queued_behind_close_waits_for_the_cancellation_receipt() {
+    let config = ecology();
+    let dir = fresh("close-cancel-receipt");
+    let catalog = dir.join("catalog.db");
+    let path = catalog.clone();
+    let (open, gate) = std_mpsc::channel::<()>();
+    let (owner, handle) = journaled(
+        &config,
+        move || {
+            Ok(Box::new(Gated {
+                inner: CommandJournal::open(&path)?,
+                gate,
+            }) as Box<dyn Journal>)
+        },
+        found(&config),
+        book(&config),
+    );
+    let y = command(1, at(2), inject([7, 7], 4.0));
+    let runtime = RuntimeBuilder::current_thread().build().expect("runtime");
+    let spawner = runtime.handle();
+    let (closed, outcome) = runtime.block_on(async move {
+        let owner = spawner
+            .try_spawn(async move { owner.run(&cx()).await })
+            .expect("owner");
+        let cx = cx();
+        open.send(()).expect("opens acceptance");
+        accepted(&handle.submit(&cx, y).await.expect("durable"));
+
+        // These polls enqueue close and cancel on the current-thread
+        // runtime without yielding between them. Inspect is queued after
+        // both, so its snapshot comes from shut_down's queued-control drain.
+        let mut closing = Box::pin(handle.close(&cx));
+        let mut cancelled = Box::pin(handle.cancel(&cx, y.id));
+        assert_waiting(closing.as_mut()).await;
+        assert_waiting(cancelled.as_mut()).await;
+        let waiting = handle.inspect(&cx).await.expect("queued inspection");
+        assert_eq!(waiting.outcomes, 1);
+        let journal = waiting.journal.expect("journaled");
+        assert_eq!((journal.durable.outcomes, journal.waiting), (0, 1));
+        assert_waiting(cancelled.as_mut()).await;
+        assert_waiting(closing.as_mut()).await;
+
+        open.send(()).expect("opens cancellation");
+        let outcome = Outcome::Cancelled {
+            boundary: Tick::new(0),
+            reason: CancelReason::SessionClosed,
+            cursor: 0,
+        };
+        assert_eq!(
+            cancelled.await.expect("durable close cancellation"),
+            Cancellation::AlreadyTerminal(outcome.clone())
+        );
+        closing.await.expect("closed after drain");
+        drop(open);
+        (owner.await, outcome)
+    });
+    assert_eq!(closed.world.digest(), found(&config).digest());
+    assert_eq!(
+        closed.journal.expect("journaled").durable,
+        Watermarks {
+            admitted: 1,
+            outcomes: 1
+        }
+    );
+    assert_eq!(contents(&config, &catalog).outcomes, vec![(y.id, outcome)]);
 }
 
 /// A journal that persists a record and then reports a failure, as a lost

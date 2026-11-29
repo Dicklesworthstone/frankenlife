@@ -503,7 +503,8 @@ impl SessionHandle {
     }
 
     /// Cancel a command. Under `write-ahead-before-apply` a cancellation
-    /// that wins is answered once its record is durable.
+    /// that wins, and every retry observing it, is answered once its record
+    /// is durable.
     ///
     /// # Errors
     /// As [`SessionHandle::submit`].
@@ -921,11 +922,12 @@ enum Waiter {
         effective: Tick,
         replies: Vec<(AdmissionReply, bool)>,
     },
-    /// A cancellation, answered once durable. Every boundary is held until
-    /// then, so no candidate is built without knowing it.
+    /// A cancellation, answered to every canceller of its identity once
+    /// durable. Every boundary is held until then, so no candidate is built
+    /// without knowing it.
     Cancellation {
-        reply: CancelReply,
-        decision: Cancellation,
+        id: CommandId,
+        replies: Vec<(CancelReply, Cancellation)>,
     },
     /// An outcome nobody waits for.
     Outcome,
@@ -974,8 +976,10 @@ impl Durable {
                     let _ = reply.send_blocking(Err(error.clone()));
                 }
             }
-            Waiter::Cancellation { reply, .. } => {
-                let _ = reply.send_blocking(Err(error.clone()));
+            Waiter::Cancellation { replies, .. } => {
+                for (reply, _) in replies {
+                    let _ = reply.send_blocking(Err(error.clone()));
+                }
             }
             Waiter::Outcome => {}
         }
@@ -1021,8 +1025,10 @@ impl Durable {
                             }
                         }
                     }
-                    Waiter::Cancellation { reply, decision } => {
-                        let _ = reply.send_blocking(Ok(decision));
+                    Waiter::Cancellation { replies, .. } => {
+                        for (reply, decision) in replies {
+                            let _ = reply.send_blocking(Ok(decision));
+                        }
                     }
                     Waiter::Outcome => {}
                 }
@@ -1045,23 +1051,66 @@ impl Durable {
     fn outcomes(&mut self, book: &CommandBook, from: u64) {
         for cursor in from..book.outcome_cursor() {
             if let Some((id, outcome)) = book.outcome_at(cursor) {
+                let waiter = if matches!(outcome, Outcome::Cancelled { .. }) {
+                    Waiter::Cancellation {
+                        id,
+                        replies: Vec::new(),
+                    }
+                } else {
+                    Waiter::Outcome
+                };
                 self.send(
                     JournalRecord::Ended {
                         id,
                         outcome: outcome.clone(),
                     },
-                    Waiter::Outcome,
+                    waiter,
                 );
             }
         }
     }
 
+    /// Answer an existing decision, sharing a pending cancellation's
+    /// receipt with its first caller. A terminal book entry alone does not
+    /// promise that recovery will preserve the cancellation.
+    fn answer_cancellation(&mut self, id: CommandId, decision: Cancellation, reply: CancelReply) {
+        if let Cancellation::AlreadyTerminal(Outcome::Cancelled { cursor, .. }) = &decision
+            && *cursor >= self.durable.outcomes
+        {
+            if let Some(error) = &self.failed {
+                let _ = reply.send_blocking(Err(error.clone()));
+                return;
+            }
+            let waiting = self.waiting.iter_mut().find_map(|waiter| match waiter {
+                Waiter::Cancellation {
+                    id: waiting_id,
+                    replies,
+                } if *waiting_id == id => Some(replies),
+                _ => None,
+            });
+            match waiting {
+                Some(replies) => replies.push((reply, decision)),
+                None => {
+                    let _ = reply.send_blocking(Err(CoreError::StateConflict {
+                        operation: "cancel command",
+                        detail: format!(
+                            "{id}'s cancellation has no durable receipt or pending record"
+                        ),
+                    }));
+                }
+            }
+        } else {
+            let _ = reply.send_blocking(Ok(decision));
+        }
+    }
+
     /// Answer a cancellation `decision` made with the outcome cursor at
-    /// `from`: once its record is durable if it ended the command, at once
-    /// otherwise.
+    /// `from`: once its record is durable if it ended the command, sharing
+    /// that receipt when an earlier cancellation is still waiting.
     fn cancelled(
         &mut self,
         book: &CommandBook,
+        id: CommandId,
         from: u64,
         decision: Cancellation,
         reply: CancelReply,
@@ -1072,11 +1121,12 @@ impl Durable {
                     id,
                     outcome: outcome.clone(),
                 },
-                Waiter::Cancellation { reply, decision },
+                Waiter::Cancellation {
+                    id,
+                    replies: vec![(reply, decision)],
+                },
             ),
-            _ => {
-                let _ = reply.send_blocking(Ok(decision));
-            }
+            _ => self.answer_cancellation(id, decision, reply),
         }
     }
 
@@ -1232,7 +1282,7 @@ fn cancel_into(
             let from = book.outcome_cursor();
             let decision = book.cancel(id, committed);
             let sealed = matches!(decision, Cancellation::Cancelled { sealed: true, .. });
-            journal.cancelled(book, from, decision, reply);
+            journal.cancelled(book, id, from, decision, reply);
             sealed
         }
         None => {
@@ -2599,7 +2649,14 @@ impl SessionOwner {
                         Some(CommandStatus::Pending | CommandStatus::Sealed) => Err(closed()),
                         None => Ok(Cancellation::Unknown),
                     };
-                    let _ = reply.send_blocking(answer);
+                    match (&mut self.journal, answer) {
+                        (Some(journal), Ok(decision)) => {
+                            journal.answer_cancellation(id, decision, reply);
+                        }
+                        (_, answer) => {
+                            let _ = reply.send_blocking(answer);
+                        }
+                    }
                 }
                 Control::Status { id, reply } => {
                     let _ = reply.send_blocking(self.book.status(id).cloned());

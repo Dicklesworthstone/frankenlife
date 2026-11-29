@@ -515,15 +515,14 @@ impl Controls {
             InputEvent::FocusLost => {
                 self.tally.focus_lost += 1;
                 self.focused = false;
+                // The window gets no release once it has lost focus, so a
+                // press still held is lost, as with a lost capture.
+                self.lose_press();
                 None
             }
             InputEvent::PointerCaptureLost { .. } => {
                 self.tally.capture_lost += 1;
-                self.buttons = ButtonSet::EMPTY;
-                // A lost press is neither a click nor the rest of a drag.
-                self.press = None;
-                self.dragging = false;
-                self.drawing = None;
+                self.lose_press();
                 None
             }
             InputEvent::Resized(metrics) => {
@@ -691,6 +690,15 @@ impl Controls {
     #[must_use]
     pub const fn dragging(&self) -> bool {
         self.dragging
+    }
+
+    /// Forget the held buttons and the press: a lost press is neither a
+    /// click nor the rest of a drag, and draws no disk.
+    fn lose_press(&mut self) {
+        self.buttons = ButtonSet::EMPTY;
+        self.press = None;
+        self.dragging = false;
+        self.drawing = None;
     }
 
     /// Where the drag drawing a disk pressed, its centre, while it is held

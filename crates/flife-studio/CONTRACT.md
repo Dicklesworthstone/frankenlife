@@ -545,7 +545,7 @@ directory, with its pending commands and its checkpoint chain.
   thread's event buffer is reserved once at 1024 events. An intent refused because the lane
   is full is counted, and a refused resume leaves the controls paused.
 - *Capture safety.* Losing focus with buttons held delivers `PointerCaptureLost` before `FocusLost`, and the controls
-  clear the held buttons.
+  clear the held buttons. Either event alone drops a held press: no click, no rest of a drag, no drawn disk.
 - *Same science.* A live session's committed world equals the same configuration stepped directly to the same tick,
   with the same interventions at the same ticks.
 - *No unsafe.* The crate is `forbid(unsafe_code)`. All AppKit and Core Graphics FFI is in frankentorch's reviewed

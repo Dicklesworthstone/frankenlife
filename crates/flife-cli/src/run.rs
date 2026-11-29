@@ -26,17 +26,19 @@ use std::time::Instant;
 use asupersync::Cx;
 use asupersync::runtime::RuntimeBuilder;
 use flife_backend_metal::{BackendBudget, ControllerChoice};
-use flife_core::ids::SessionId;
+use flife_core::ids::{CommandId, SessionId};
 use flife_core::{CoreError, ValidatedConfig};
 use flife_engine::{Arrangement, CPU_REFERENCE, ControllerReport, NumericalProfile, World};
 use flife_runtime::{
-    Admission, Command, CommandBook, Durability, SessionClosed, SessionConfig, SessionHandle,
-    SessionOwner, StepOutcome, VOLATILE_IN_MEMORY, WRITE_AHEAD_BEFORE_APPLY, open_with,
+    Admission, CancelReason, Cancellation, Command, CommandBook, Durability, Outcome,
+    SessionClosed, SessionConfig, SessionHandle, SessionOwner, StepOutcome, VOLATILE_IN_MEMORY,
+    WRITE_AHEAD_BEFORE_APPLY, open_with,
 };
 use serde::Serialize;
 
 use crate::branch::{BranchParent, ForkRecord, FoundingChunks, Inherited};
 use crate::checkpointing::CheckpointAdmission;
+use crate::commands::{CommandState, durability_name};
 use crate::memory::MemoryAdmission;
 use crate::metrics::{Declaration, Metrics, Tracker};
 use crate::observe::{Survey, Tally};
@@ -363,6 +365,28 @@ pub enum Record {
         /// Whether this repeats an earlier acceptance unchanged.
         retry: bool,
         /// How the acceptance is held.
+        durability: &'static str,
+        /// Its present status; a retry can already have a terminal outcome.
+        status: CommandState,
+    },
+    /// A requested cancellation acknowledged by the owner, after its durable
+    /// receipt for a write-ahead session.
+    CommandCancelled {
+        /// [`RUN_SCHEMA`].
+        schema: &'static str,
+        /// The current session in which cancellation was requested.
+        session: u64,
+        /// The cancelled command's stable identity.
+        id: u64,
+        /// The committed boundary at which the original cancellation won.
+        boundary: u64,
+        /// The original cancellation's position in the outcome stream.
+        cursor: u64,
+        /// Whether this repeats an earlier requested cancellation.
+        retry: bool,
+        /// Whether this request invalidated a sealed candidate.
+        sealed: bool,
+        /// How the cancellation is held.
         durability: &'static str,
     },
 }
@@ -758,6 +782,9 @@ pub(crate) struct Driven<E> {
 pub enum Until {
     /// At this committed tick.
     Tick(u64),
+    /// At the boundary the session opens at after journal replay, without
+    /// publishing another world tick (`flife step --ticks 0`).
+    Current,
     /// This many ticks past the committed tick the session opens at, after
     /// a resumed run has replayed its journal (`flife step`).
     Past(NonZeroU64),
@@ -769,6 +796,7 @@ impl Until {
     pub const fn resolve(self, committed: u64) -> u64 {
         match self {
             Self::Tick(tick) => tick,
+            Self::Current => committed,
             Self::Past(ticks) => committed.saturating_add(ticks.get()),
         }
     }
@@ -810,220 +838,294 @@ where
             .map_err(|error| missing(format!("the owner task: {error}")))?;
         let client = spawner
             .try_spawn(async move {
-                let cx = Cx::current().ok_or_else(|| missing("a task context".into()))?;
+                // Keep a control handle until every client error has had a
+                // chance to suspend a saved run. Dropping the last handle
+                // closes the book and would cancel unrelated pending commands.
+                let preserve_pending = checkpoints.is_some();
+                let recovery_handle = handle.clone();
+                // Retain the store's writer lock through error suspension
+                // and journal drain, even when the client work fails early.
                 let mut checkpoints = checkpoints;
-                let mut metrics = plan.metrics;
-                let viewer = match metrics {
-                    Some(_) => Some(handle.feed().viewer(1)?),
-                    None => None,
-                };
-                let snapshot = handle.inspect(&cx).await?;
-                let mut committed = snapshot.boundary.tick.get();
-                let until = plan.until.resolve(committed);
-                if until < committed {
-                    return Err(CoreError::StateConflict {
-                        operation: "continue the run",
-                        detail: format!(
-                            "the run is already at tick {committed}, past tick {until}"
-                        ),
-                    });
-                }
-                // A checkpoint may predate later durable acceptances and
-                // outcomes. Number and validate only against the replayed
-                // owner's state, without admitting a prefix on refusal.
-                let resuming_commands = plan.resumed_commands.is_some();
-                let commands = match plan.resumed_commands {
-                    Some(requested) if !requested.commands.is_empty() => {
-                        handle
-                            .checkpoint_with(&cx, move |world, book, _| {
-                                crate::persist::prepare_resume_commands(world, book, &requested)
-                            })
-                            .await??
-                    }
-                    Some(_) => Vec::new(),
-                    None => plan.commands,
-                };
-                let mut start = plan.start;
-                if let Record::Start { ticks, .. } = &mut start {
-                    *ticks = until;
-                }
-                if let (
-                    Record::Start {
-                        checkpoints: admitted,
-                        ..
-                    },
-                    Some(checkpoints),
-                ) = (&mut start, &checkpoints)
-                {
-                    *admitted = Some(checkpoints.admission().clone());
-                }
-                emit(&start);
-                if let Some((checkpoint, skipped)) = plan.resumed {
-                    emit(&Record::Resume {
-                        schema: RUN_SCHEMA,
-                        checkpoint,
-                        skipped,
-                        tick: committed,
-                        digest: snapshot.digest.to_hex(),
-                        journal: snapshot.journal.map(|journal| JournalMarks {
-                            admitted: journal.durable.admitted,
-                            outcomes: journal.durable.outcomes,
-                        }),
-                    });
-                }
-                if let Some(tracker) = metrics.take() {
-                    metrics = Some(if tracker.tick() == committed {
-                        tracker
-                    } else {
-                        // Re-found from the committed world itself, read
-                        // where a checkpoint would be: no copy of it.
-                        handle
-                            .checkpoint_with(&cx, move |world, _, _| {
-                                let mut tracker = tracker;
-                                tracker.refound(world).map(|()| tracker)
-                            })
-                            .await??
-                    });
-                }
-                let mut commands_uncheckpointed = false;
-                for command in commands {
-                    let admission = handle.submit(&cx, command).await?;
-                    match admission {
-                        Admission::Accepted {
-                            accepted, retry, ..
-                        } if resuming_commands || !retry => {
-                            commands_uncheckpointed |= !retry;
-                            if resuming_commands {
-                                emit(&Record::CommandAccepted {
-                                    schema: RUN_SCHEMA,
-                                    session: command.session.get(),
-                                    id: command.id.get(),
-                                    order: accepted.order,
-                                    effective_tick: accepted.effective.get(),
-                                    retry,
-                                    durability: match accepted.durability {
-                                        Durability::Volatile => VOLATILE_IN_MEMORY,
-                                        Durability::WriteAhead => WRITE_AHEAD_BEFORE_APPLY,
-                                    },
-                                });
-                            }
-                        }
-                        refused => {
-                            return Err(CoreError::StateConflict {
-                                operation: "submit a scheduled command",
-                                detail: format!("{} was not admitted: {refused:?}", command.id),
-                            });
-                        }
-                    }
-                }
-                // The starting state, commands included, when it is due and
-                // not already stored.
-                if let Some(checkpoints) = &mut checkpoints
-                    && checkpoints.due(committed)
-                    && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
-                {
-                    for record in checkpoints.take(&handle, &cx).await? {
-                        emit(&record);
-                    }
-                    commands_uncheckpointed = false;
-                }
-                let mut tally = Tally::default();
-                let cancel = plan.cancel;
-                let stop = loop {
-                    if committed >= until {
-                        break Stop::Reached;
-                    }
-                    if cancel
-                        .as_ref()
-                        .is_some_and(|flag| flag.load(Ordering::Acquire))
-                    {
-                        handle.close(&cx).await?;
-                        return Err(CoreError::Cancelled {
-                            reason: format!("run cancelled at committed tick {committed}"),
+                let result = async {
+                    let cx = Cx::current().ok_or_else(|| missing("a task context".into()))?;
+                    let mut metrics = plan.metrics;
+                    let viewer = match metrics {
+                        Some(_) => Some(handle.feed().viewer(1)?),
+                        None => None,
+                    };
+                    let snapshot = handle.inspect(&cx).await?;
+                    let mut committed = snapshot.boundary.tick.get();
+                    let until = plan.until.resolve(committed);
+                    if until < committed {
+                        return Err(CoreError::StateConflict {
+                            operation: "continue the run",
+                            detail: format!(
+                                "the run is already at tick {committed}, past tick {until}"
+                            ),
                         });
                     }
-                    let next_tick = committed.saturating_add(1);
-                    let need_render = metrics
-                        .as_ref()
-                        .is_some_and(|tracker| tracker.due(next_tick) || next_tick == until);
-                    match handle.step_with_render(&cx, need_render).await? {
-                        StepOutcome::Published { report, .. } => {
-                            tally.record(&report);
-                            committed = report.tick.get();
-                            if let Some(tracker) = &mut metrics {
-                                tracker.record(&report)?;
-                                if tracker.due(committed)
-                                    && let Some(viewer) = &viewer
-                                {
-                                    let epoch = viewer.latest()?;
-                                    emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
-                                }
-                            }
-                            if plan.every > 0 && committed.is_multiple_of(plan.every) {
-                                emit(&Record::Progress {
-                                    schema: RUN_SCHEMA,
-                                    tick: committed,
-                                    live: report.live,
-                                    tally: Box::new(tally.clone()),
-                                    wall_seconds: clock.elapsed().as_secs_f64(),
+                    // A checkpoint may predate later durable acceptances and
+                    // outcomes. Number and validate only against the replayed
+                    // owner's state, without admitting a prefix on refusal.
+                    let resuming_commands = plan.resumed_commands.is_some();
+                    let (commands, cancellations) = match plan.resumed_commands {
+                        Some(requested)
+                            if !requested.commands.is_empty()
+                                || !requested.cancellations.is_empty() =>
+                        {
+                            handle
+                                .checkpoint_with(&cx, move |world, book, _| {
+                                    crate::persist::prepare_resume_commands(world, book, &requested)
+                                        .map(|commands| {
+                                            let cancellations = requested
+                                                .cancellations
+                                                .iter()
+                                                .map(|&id| {
+                                                    (
+                                                        CommandId::new(id),
+                                                        book.session(),
+                                                        book.durability(),
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>();
+                                            (commands, cancellations)
+                                        })
+                                })
+                                .await??
+                        }
+                        Some(_) => (Vec::new(), Vec::new()),
+                        None => (plan.commands, Vec::new()),
+                    };
+                    let mut start = plan.start;
+                    if let Record::Start { ticks, .. } = &mut start {
+                        *ticks = until;
+                    }
+                    if let (
+                        Record::Start {
+                            checkpoints: admitted,
+                            ..
+                        },
+                        Some(checkpoints),
+                    ) = (&mut start, &checkpoints)
+                    {
+                        *admitted = Some(checkpoints.admission().clone());
+                    }
+                    emit(&start);
+                    if let Some((checkpoint, skipped)) = plan.resumed {
+                        emit(&Record::Resume {
+                            schema: RUN_SCHEMA,
+                            checkpoint,
+                            skipped,
+                            tick: committed,
+                            digest: snapshot.digest.to_hex(),
+                            journal: snapshot.journal.map(|journal| JournalMarks {
+                                admitted: journal.durable.admitted,
+                                outcomes: journal.durable.outcomes,
+                            }),
+                        });
+                    }
+                    if let Some(tracker) = metrics.take() {
+                        metrics = Some(if tracker.tick() == committed {
+                            tracker
+                        } else {
+                            // Re-found from the committed world itself, read
+                            // where a checkpoint would be: no copy of it.
+                            handle
+                                .checkpoint_with(&cx, move |world, _, _| {
+                                    let mut tracker = tracker;
+                                    tracker.refound(world).map(|()| tracker)
+                                })
+                                .await??
+                        });
+                    }
+                    let mut commands_uncheckpointed = false;
+                    // The complete cancellation-and-addition batch has passed
+                    // preflight. Free pending capacity before accepting additions.
+                    for (id, session, durability) in cancellations {
+                        let cancellation = handle.cancel(&cx, id).await?;
+                        let (boundary, cursor, retry, sealed) = match cancellation {
+                            Cancellation::Cancelled {
+                                outcome:
+                                    Outcome::Cancelled {
+                                        boundary,
+                                        reason: CancelReason::Requested,
+                                        cursor,
+                                    },
+                                sealed,
+                            } => (boundary, cursor, false, sealed),
+                            Cancellation::AlreadyTerminal(Outcome::Cancelled {
+                                boundary,
+                                reason: CancelReason::Requested,
+                                cursor,
+                            }) => (boundary, cursor, true, false),
+                            refused => {
+                                return Err(CoreError::StateConflict {
+                                    operation: "cancel a saved command",
+                                    detail: format!("{id} was not cancelled: {refused:?}"),
                                 });
                             }
-                            if let Some(checkpoints) = &mut checkpoints
-                                && checkpoints.due(committed)
-                            {
-                                for record in checkpoints.take(&handle, &cx).await? {
-                                    emit(&record);
+                        };
+                        commands_uncheckpointed |= !retry;
+                        emit(&Record::CommandCancelled {
+                            schema: RUN_SCHEMA,
+                            session: session.get(),
+                            id: id.get(),
+                            boundary: boundary.get(),
+                            cursor,
+                            retry,
+                            sealed,
+                            durability: durability_name(durability),
+                        });
+                    }
+                    for command in commands {
+                        let admission = handle.submit(&cx, command).await?;
+                        match admission {
+                            Admission::Accepted {
+                                accepted,
+                                status,
+                                retry,
+                            } if resuming_commands || !retry => {
+                                commands_uncheckpointed |= !retry;
+                                if resuming_commands {
+                                    emit(&Record::CommandAccepted {
+                                        schema: RUN_SCHEMA,
+                                        session: command.session.get(),
+                                        id: command.id.get(),
+                                        order: accepted.order,
+                                        effective_tick: accepted.effective.get(),
+                                        retry,
+                                        durability: durability_name(accepted.durability),
+                                        status: (&status).into(),
+                                    });
                                 }
-                                commands_uncheckpointed = false;
+                            }
+                            refused => {
+                                return Err(CoreError::StateConflict {
+                                    operation: "submit a scheduled command",
+                                    detail: format!("{} was not admitted: {refused:?}", command.id),
+                                });
                             }
                         }
-                        StepOutcome::Paused { shortfall, .. } => {
-                            break Stop::CapacityPaused {
-                                detail: format!("{shortfall:?}"),
-                            };
+                    }
+                    // The starting state, commands included, when it is due and
+                    // not already stored.
+                    if let Some(checkpoints) = &mut checkpoints
+                        && checkpoints.due(committed)
+                        && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
+                    {
+                        for record in checkpoints.take(&handle, &cx).await? {
+                            emit(&record);
                         }
-                        StepOutcome::Failed { error, stopped, .. } => {
-                            break Stop::Failed {
-                                kind: error.kind(),
-                                detail: error.to_string(),
-                                stopped,
-                            };
+                        commands_uncheckpointed = false;
+                    }
+                    let mut tally = Tally::default();
+                    let cancel = plan.cancel;
+                    let stop = loop {
+                        if committed >= until {
+                            break Stop::Reached;
+                        }
+                        if cancel
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(Ordering::Acquire))
+                        {
+                            handle.close(&cx).await?;
+                            return Err(CoreError::Cancelled {
+                                reason: format!("run cancelled at committed tick {committed}"),
+                            });
+                        }
+                        let next_tick = committed.saturating_add(1);
+                        let need_render = metrics
+                            .as_ref()
+                            .is_some_and(|tracker| tracker.due(next_tick) || next_tick == until);
+                        match handle.step_with_render(&cx, need_render).await? {
+                            StepOutcome::Published { report, .. } => {
+                                tally.record(&report);
+                                committed = report.tick.get();
+                                if let Some(tracker) = &mut metrics {
+                                    tracker.record(&report)?;
+                                    if tracker.due(committed)
+                                        && let Some(viewer) = &viewer
+                                    {
+                                        let epoch = viewer.latest()?;
+                                        emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
+                                    }
+                                }
+                                if plan.every > 0 && committed.is_multiple_of(plan.every) {
+                                    emit(&Record::Progress {
+                                        schema: RUN_SCHEMA,
+                                        tick: committed,
+                                        live: report.live,
+                                        tally: Box::new(tally.clone()),
+                                        wall_seconds: clock.elapsed().as_secs_f64(),
+                                    });
+                                }
+                                if let Some(checkpoints) = &mut checkpoints
+                                    && checkpoints.due(committed)
+                                {
+                                    for record in checkpoints.take(&handle, &cx).await? {
+                                        emit(&record);
+                                    }
+                                    commands_uncheckpointed = false;
+                                }
+                            }
+                            StepOutcome::Paused { shortfall, .. } => {
+                                break Stop::CapacityPaused {
+                                    detail: format!("{shortfall:?}"),
+                                };
+                            }
+                            StepOutcome::Failed { error, stopped, .. } => {
+                                break Stop::Failed {
+                                    kind: error.kind(),
+                                    detail: error.to_string(),
+                                    stopped,
+                                };
+                            }
+                        }
+                    };
+                    // The last window, when ticks remain in it.
+                    if let Some(tracker) = &mut metrics
+                        && tracker.pending() > 0
+                        && let Some(viewer) = &viewer
+                    {
+                        let epoch = viewer.latest()?;
+                        emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
+                    }
+                    // The last committed state, unless a fault stopped the run.
+                    if let Some(checkpoints) = &mut checkpoints
+                        && !matches!(stop, Stop::Failed { stopped: true, .. })
+                        && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
+                    {
+                        for record in checkpoints.take(&handle, &cx).await? {
+                            emit(&record);
                         }
                     }
-                };
-                // The last window, when ticks remain in it.
-                if let Some(tracker) = &mut metrics
-                    && tracker.pending() > 0
-                    && let Some(viewer) = &viewer
-                {
-                    let epoch = viewer.latest()?;
-                    emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
-                }
-                // The last committed state, unless a fault stopped the run.
-                if let Some(checkpoints) = &mut checkpoints
-                    && !matches!(stop, Stop::Failed { stopped: true, .. })
-                    && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
-                {
-                    for record in checkpoints.take(&handle, &cx).await? {
-                        emit(&record);
+                    // A background checkpoint still in flight is published
+                    // before the run ends.
+                    if let Some(checkpoints) = &mut checkpoints {
+                        for record in checkpoints.drain(&handle, &cx).await? {
+                            emit(&record);
+                        }
                     }
-                }
-                // A background checkpoint still in flight is published
-                // before the run ends.
-                if let Some(checkpoints) = &mut checkpoints {
-                    for record in checkpoints.drain(&handle, &cx).await? {
-                        emit(&record);
+                    // A kept run is suspended, not closed: commands still
+                    // pending stay pending in its checkpoint and journal, to
+                    // apply when it is resumed past their ticks.
+                    if checkpoints.is_some() {
+                        handle.suspend(&cx).await?;
+                    } else {
+                        handle.close(&cx).await?;
                     }
+                    Ok::<_, CoreError>((stop, tally, emit))
                 }
-                // A kept run is suspended, not closed: commands still
-                // pending stay pending in its checkpoint and journal, to
-                // apply when it is resumed past their ticks.
-                if checkpoints.is_some() {
-                    handle.suspend(&cx).await?;
-                } else {
-                    handle.close(&cx).await?;
+                .await;
+                if preserve_pending
+                    && result.is_err()
+                    && let Some(cx) = Cx::current()
+                {
+                    // An explicit close or a failed owner may already have
+                    // ended. Preserve the original error in that case.
+                    let _suspended = recovery_handle.suspend(&cx).await;
                 }
-                Ok::<_, CoreError>((stop, tally, emit, checkpoints))
+                result.map(|(stop, tally, emit)| (stop, tally, emit, checkpoints))
             })
             .map_err(|error| missing(format!("the client task: {error}")))?;
         let client = client.await;

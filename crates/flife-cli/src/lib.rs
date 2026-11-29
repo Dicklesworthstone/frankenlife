@@ -65,6 +65,7 @@
 //! `flife resume DIR --until T`, `flife step DIR [--ticks N]`,
 //! `flife branch PARENT DIR [--at T] [--name N] [--inject …] [--remove …]`,
 //! `flife inspect DIR [--at T] [--field]`,
+//! `flife commands DIR [--id ID] [--pending]`,
 //! `flife discover DIR BUNDLE [--at T] [--region X,Y,R | --lineage L]`,
 //! `flife transplant PACKAGE DIR --config HOST --at X,Y [--name N]`,
 //! `flife experiment SPEC --out DIR` and `flife analyze DIR DIR…`. The
@@ -77,6 +78,7 @@ pub mod branch;
 pub mod camera;
 pub mod capabilities;
 pub mod checkpointing;
+pub mod commands;
 pub mod discovery;
 pub mod experiment;
 pub mod features;
@@ -107,6 +109,10 @@ pub use capabilities::{
 pub use checkpointing::{
     BOUNDED_BACKGROUND, CHECKPOINT_FIXED_BYTES, CheckpointAdmission, CheckpointMode,
     PAUSE_AND_STREAM, admit,
+};
+pub use commands::{
+    COMMANDS_SCHEMA, CommandIntervention, CommandListing, CommandState, CommandTarget,
+    CommandsOptions, ListedCommand, commands,
 };
 pub use discovery::{
     Camera, DESCRIPTION_MAX_BYTES, DISCOVERY_FILE, DISCOVERY_SCHEMA, DiscoverOptions, Discovery,

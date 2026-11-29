@@ -131,28 +131,43 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   It also accepts the founding command's seven intervention flags: `--inject`, `--inject-material`, `--remove`,
   `--introduce`, `--inject-region`, `--inject-material-region`, and `--edit-source`. Targets are absolute
   committed boundaries. A new command may target the current boundary when it is still open, or a future one.
-  The complete requested batch is validated against the journal-replayed world before accepting any new command.
+  The complete requested batch is validated against the journal-replayed world before accepting any new command
+  or cancellation. Invalid invocations suspend the saved owner before releasing its final client handle, so a
+  refused batch cannot implicitly close the session and cancel unrelated pending work.
   IDs append after every recovered command, including journal-only acceptances after the restored checkpoint.
   `--command-id-start ID` chooses the first ID explicitly; repeating that ID and the same payloads is an
   idempotent retry even after application. A reused ID with different content refuses the batch. Record the
   explicit first ID before submission when a lost response must be retried safely. A storage failure can retain
   a durable prefix, which the same IDs resume without applying accepted commands twice.
-  Accepting new commands without advancing the world still publishes a checkpoint, so volatile future commands
-  survive reopening. A batch containing only matching retries does not force an unchanged checkpoint.
-- `flife step DIR --ticks N` (plan §12.3, §14.6; N at least 1, default 1; zero is refused by the argument parser,
-  exit 2) is `flife resume` to N ticks past the tick the run resumes at, once its journal is replayed: the newest
+  Repeatable `--cancel-command ID` cancels accepted unfinished commands before additions are admitted, so a full
+  queue can be replaced in the same invocation. Unknown IDs and commands already applied, failed or cancelled by
+  session close refuse the whole validation batch. Repeating a requested cancellation is an idempotent retry,
+  retaining its original boundary and outcome cursor. A cancelled identity cannot be reused with another payload.
+  New admissions or cancellations without advancing the world still publish a checkpoint, so volatile pending
+  state and outcomes survive reopening. A batch containing only matching retries forces no unchanged checkpoint.
+- `flife step DIR --ticks N` (plan §12.3, §14.6; default 1) is `flife resume` to N ticks past the tick the run
+  resumes at, once its journal is replayed: the newest
   durable tick, which only the session knows. Its start record's `ticks` is that resolved tick. `--every`
   defaults to 1, so a progress record reports each committed tick, and the end record whether the last one did
-  (exit 0 reached, 1 stopped early, 2 refused, as resume). It takes resume's other flags.
+  (exit 0 reached, 1 stopped early, 2 refused, as resume). It takes resume's other flags. Zero ticks are accepted
+  for saving interventions or cancellations without scientific advancement.
 - In the library: `run_with(config, options, scheduled, persistence, emit)` and `resume(dir, ResumeOptions,
-  emit)`, where `ResumeOptions::until` is an `Until`: `Tick(t)`, or `Past(n)` for `flife step`.
-  `resume_with(dir, options, &ResumeCommands { first_id, commands }, emit)` adds interventions; `resume` remains
-  the same operation with an empty batch.
+  emit)`, where `ResumeOptions::until` is an `Until`: `Tick(t)`, `Past(n)` for positive `flife step --ticks n`, or `Current` for a zero-tick step at the replayed committed boundary.
+  `resume_with(dir, options, &ResumeCommands { first_id, cancellations, commands }, emit)` changes recorded
+  interventions; `resume` remains the same operation with an empty batch.
   `Persistence::new(dir, config)` gives the configured defaults. `scheduled` is a list of `ScheduledCommand`s (`Inject(Injection)`, `Material(Material)`, `Remove(Removal)` or
   `Introduce(Introduction)`, FL-022); `ScheduledCommand::listed(injections, materials, removals, introductions)`
   numbers the legacy groups. `listed_with_regions` appends `InjectRegion(RegionInjection)` and
   `MaterialRegion(RegionMaterial)` in the command line's order. `listed_with_sources` takes those groups
   followed by `SourceEdit`s, appending `EditSource(SourceEdit)` commands without changing existing identities.
+- `flife commands DIR [--id ID ...] [--pending]` reports `frankenlife.commands.v1` from the same recovered state
+  a resume opens, verifying recorded journal outcomes without opening a session or publishing new history.
+  The header identifies the current session, configuration, replayed tick, source checkpoint, skipped checkpoints,
+  durability and acceptance/outcome/pending counts. Rows follow admission order and include the original admitting
+  session, ID, content hash, boundary request, payload, effective tick and pending/sealed/applied/cancelled/failed
+  status. Unknown requested IDs are refused; repeated IDs appear once; `--pending` includes sealed unfinished work.
+  Reading keeps the source store locked while it restores the world and reads/replays history, as inspection does.
+  It can clear a crashed writer's temporary files but changes no saved checkpoint, command outcome or manifest.
 - FL-040: `--metrics-every M` on `flife run` and `flife resume`, 0 (none) by default; `RunOptions::metrics_every`
   and `ResumeOptions::metrics_every` in the library. `Tracker::new(world, M)`, `Tracker::record(report)` and
   `Tracker::sample(epoch)` are public, so a client that steps a world itself can use them.
@@ -269,7 +284,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
       founding world), every newer one passed over with its error kind and reason, the committed tick and digest
       after replaying the journal, and the journal's durable watermarks;
     - `command-accepted`: each resumed command's session, ID, admission order, effective boundary, durability,
-      and `retry` flag. Write-ahead acceptances are emitted only after their journal receipts;
+      `retry` flag and current status. Write-ahead acceptances are emitted only after their journal receipts;
+    - `command-cancelled`: current session, command ID, original cancellation boundary and outcome cursor,
+      `retry`, whether this request invalidated a sealed candidate, and durability. A write-ahead cancellation
+      is emitted only after the owner acknowledges its journal receipt;
     - `end.persisted`: the run directory, the command durability, the newest checkpoint, and the journal's final
       durable watermarks.
   - FL-039, `branch` (the only record of `flife branch`):
@@ -1614,7 +1632,7 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
     tick in which every live organism of half the capacity attempts (all born, or all rejected after every
     candidate) its birth part.
   - Shards are never freed before `forget`, so a backend stays at its peak (FL-026); the budget bounds that peak.
-- Only `validate`, `capabilities`, `run`, `resume`, `step`, `render`, `branch`, `experiment`, `analyze`, `inspect`,
+- Only `validate`, `capabilities`, `run`, `resume`, `step`, `commands`, `render`, `branch`, `experiment`, `analyze`, `inspect`,
   `discover` and `transplant`. A separate `export` is a later item (§14.6): frames come from `render`, a world from
   `discover`'s full-world export and the Studio's timeline export.
 - `flife render --run-dir` gaps:

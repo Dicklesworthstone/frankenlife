@@ -65,9 +65,10 @@ use flife_core::ids::{CommandId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
 use flife_runtime::{
-    Admission, Boundary, Command, CommandBook, Durability, Fork, Journal, JournalReplay,
-    JournalWriter, Restored, SESSION_CHECKPOINT_CHUNKS, SessionConfig, SessionHandle, SessionOwner,
-    Target, checkpoint_into, open_journaled, open_restored, restore_from,
+    Admission, Boundary, CancelReason, Cancellation, Command, CommandBook, Durability, Fork,
+    Journal, JournalReplay, JournalWriter, Restored, SESSION_CHECKPOINT_CHUNKS, SessionConfig,
+    SessionHandle, SessionOwner, Target, checkpoint_into, open_journaled, open_restored,
+    restore_from,
 };
 use flife_store::{ChunkStore, CommandJournal, IndexedCheckpoint, Publication, Stream};
 
@@ -2191,6 +2192,10 @@ pub struct ResumeCommands {
     /// the same first identity and payload again retries the original batch;
     /// it never applies an accepted command twice.
     pub first_id: Option<u64>,
+    /// Accepted command identities to cancel before admitting additions.
+    /// A repeat of an earlier requested cancellation is an idempotent retry.
+    /// Unknown identities and other terminal outcomes refuse the whole batch.
+    pub cancellations: Vec<u64>,
     /// Commands to preflight as a batch before the first resumed step. Targets
     /// name absolute committed boundaries, including the current boundary
     /// when it is still open.
@@ -2204,6 +2209,27 @@ pub(crate) fn prepare_resume_commands(
     book: &CommandBook,
     requested: &ResumeCommands,
 ) -> Result<Vec<Command>, CoreError> {
+    let mut staged = book.clone();
+    for &id in &requested.cancellations {
+        let cancellation = staged.cancel(CommandId::new(id), world.tick());
+        if !matches!(
+            cancellation,
+            Cancellation::Cancelled { .. }
+                | Cancellation::AlreadyTerminal(flife_runtime::Outcome::Cancelled {
+                    reason: CancelReason::Requested,
+                    ..
+                })
+        ) {
+            return Err(CoreError::StateConflict {
+                operation: "cancel resumed commands",
+                detail: format!(
+                    "command {id} was refused at tick {}: {cancellation:?}; no requested \
+                     cancellation or new command was admitted",
+                    world.tick().get()
+                ),
+            });
+        }
+    }
     if requested.commands.is_empty() {
         return Ok(Vec::new());
     }
@@ -2219,7 +2245,6 @@ pub(crate) fn prepare_resume_commands(
     };
     let count = u64::try_from(requested.commands.len()).map_err(|_| overflow())?;
     first.checked_add(count - 1).ok_or_else(overflow)?;
-    let mut staged = book.clone();
     let mut commands = Vec::with_capacity(requested.commands.len());
     for (offset, requested) in requested.commands.iter().enumerate() {
         let command = Command {
@@ -2283,18 +2308,22 @@ pub fn resume(
 }
 
 /// Resume with additional recorded interventions. The complete batch is
-/// checked against the journal-replayed world before any new acceptance is
-/// written. Existing matching identities are idempotent retries, even after
+/// checked against the journal-replayed world before any requested cancellation
+/// or new acceptance is written. Cancellations free queue capacity before
+/// additions are admitted. Existing matching identities are idempotent retries, even after
 /// their target boundary has passed. New identities must target an open
 /// current or future boundary.
 ///
 /// Every acceptance is reported as [`Record::CommandAccepted`], including its
 /// identity and whether it was a retry. Keep `first_id` when retrying after a
 /// lost response; omitting it always allocates a new batch.
+/// Requested cancellations are reported as [`Record::CommandCancelled`];
+/// repeating one preserves its original boundary and outcome cursor.
 ///
 /// # Errors
 /// [`resume`]'s errors; invalid commands, late targets, conflicting identity
-/// reuse, queue exhaustion, or command identity overflow. A validation
+/// reuse, queue exhaustion, command identity overflow, unknown cancellations,
+/// or commands already applied or otherwise ended. A validation
 /// refusal admits none of the requested batch. A storage failure can leave a
 /// durable prefix; retry it with the original `first_id`.
 pub fn resume_with(
@@ -2403,7 +2432,7 @@ pub fn resume_with(
     let driven = drive(owner, handle, plan, Some(checkpoints), emit, clock)?;
     let kind = match options.until {
         Until::Tick(_) => "resume",
-        Until::Past(_) => "step",
+        Until::Current | Until::Past(_) => "step",
     };
     finish(
         driven,

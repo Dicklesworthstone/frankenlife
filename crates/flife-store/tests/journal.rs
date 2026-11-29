@@ -665,25 +665,28 @@ fn reopening_repairs_a_partially_journaled_tick_before_later_outcomes() {
     let mut commands = book(&config);
     commands.set_durability(flife_runtime::Durability::WriteAhead);
     for command in [a, b, c] {
-        let (_, retry) = accepted(&commands.admit(
-            command,
-            world.tick(),
-            world.field().grid(),
-            false,
-        ));
+        let (_, retry) =
+            accepted(&commands.admit(command, world.tick(), world.field().grid(), false));
         assert!(!retry);
     }
     let sealed = commands.seal(world.tick()).expect("seal");
-    let interventions: Vec<_> = sealed.iter().map(|&(_, intervention)| intervention).collect();
+    let interventions: Vec<_> = sealed
+        .iter()
+        .map(|&(_, intervention)| intervention)
+        .collect();
     let Stepped::Published(report) = world.step_with(&interventions).expect("publish tick") else {
         panic!("the two injections fit");
     };
-    commands.published(&report, &sealed).expect("record whole tick");
+    commands
+        .published(&report, &sealed)
+        .expect("record whole tick");
     let complete = commands.history();
     assert_eq!(complete.outcomes.len(), 2);
     {
         let mut journal = CommandJournal::open(&catalog).expect("catalog");
-        journal.open_run(SESSION, config.config_hash()).expect("run");
+        journal
+            .open_run(SESSION, config.config_hash())
+            .expect("run");
         for (command, accepted) in &complete.accepted {
             journal
                 .append(&JournalRecord::Accepted {
@@ -712,7 +715,10 @@ fn reopening_repairs_a_partially_journaled_tick_before_later_outcomes() {
             "the missing suffix is either queued or already durable"
         );
         assert!(matches!(
-            handle.durable_outcome(&cx, b.id).await.expect("repaired receipt"),
+            handle
+                .durable_outcome(&cx, b.id)
+                .await
+                .expect("repaired receipt"),
             Some(Outcome::Applied { cursor: 1, .. })
         ));
         let end = handle.run_until(&cx, Tick::new(4)).await.expect("continue");
@@ -722,7 +728,11 @@ fn reopening_repairs_a_partially_journaled_tick_before_later_outcomes() {
     let expected = reference(
         &config,
         4,
-        &[(0, a.intervention), (0, b.intervention), (3, c.intervention)],
+        &[
+            (0, a.intervention),
+            (0, b.intervention),
+            (3, c.intervention),
+        ],
     );
     assert_eq!(closed.world.digest(), expected.digest());
     assert!(closed.journal.expect("journaled").failed.is_none());
@@ -730,7 +740,10 @@ fn reopening_repairs_a_partially_journaled_tick_before_later_outcomes() {
     assert_eq!(held.accepted.len(), 3);
     assert_eq!(held.outcomes.len(), 3);
     assert_eq!(
-        held.outcomes.iter().map(|(id, outcome)| (*id, outcome.cursor())).collect::<Vec<_>>(),
+        held.outcomes
+            .iter()
+            .map(|(id, outcome)| (*id, outcome.cursor()))
+            .collect::<Vec<_>>(),
         vec![(a.id, 0), (b.id, 1), (c.id, 2)]
     );
 
@@ -739,7 +752,11 @@ fn reopening_repairs_a_partially_journaled_tick_before_later_outcomes() {
         handle.close(&cx()).await.expect("close again");
     });
     assert_eq!(reopened.world.digest(), expected.digest());
-    assert_eq!(contents(&config, &catalog), held, "reopen writes no duplicate outcome");
+    assert_eq!(
+        contents(&config, &catalog),
+        held,
+        "reopen writes no duplicate outcome"
+    );
 }
 
 /// A journal whose appends wait until the test lets each one through.

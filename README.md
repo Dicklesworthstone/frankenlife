@@ -759,6 +759,7 @@ flife capabilities          # what this machine and build can run, each route ru
 flife run <config>          # a headless run; accepts founding --disable/--enable/--v1-compat (exists)
 flife step <run-dir>        # advance a run N ticks (default 1) past its newest durable tick, its journal replayed first (exists; refuses V2 toggles, INV-14)
 flife inspect               # a saved run's exact tick, replayed when needed; every organism and cell (exists)
+flife commands <run-dir>    # inspect accepted interventions, payloads, pending work and terminal outcomes (exists)
 flife run --run-dir | resume  # durable, verified world state and exact resumption (exists; resume refuses V2 toggles, INV-14)
 flife branch                # control and intervention branches from one checkpoint (exists)
 flife experiment            # seed ensembles, sweeps and ablations against a control, every run cataloged (exists)
@@ -773,13 +774,25 @@ Saved runs accept new interventions through `resume` and `step`, using the same 
 introduction, region and source-edit flags as `run`. Each target is an absolute committed boundary; a brush
 targeting tick 256 applies during the step from 256 to 257. New IDs follow the recovered command history.
 Use `--command-id-start` to choose IDs that can be retried with identical payloads after a lost response;
-the emitted `command-accepted` records report each ID, effective boundary and retry status.
+the emitted `command-accepted` records report each ID, effective boundary, retry flag and current status.
 
 ```bash
 flife run presets/reference-small-world.toml --ticks 256 --run-dir runs/colony --checkpoint-every 64
 flife resume runs/colony --until 384 --inject-region '256:64,64:8:10' --command-id-start 100
 flife step runs/colony --ticks 16 --edit-source '384:0:0:0=0'
 flife inspect runs/colony --at 300 --field
+```
+
+Use `commands` to reconcile an uncertain response or inspect future interventions. Cancel pending work with
+`--cancel-command ID` on `resume` or `step`; a zero-tick step saves the cancellation without advancing the world.
+Cancellations and additions are checked together, and cancelling a queued command can free capacity for its
+replacement. Repeating a requested cancellation returns its original outcome without applying or recording it again.
+
+```bash
+flife step runs/colony --ticks 0 --inject '500:20,20:4' --command-id-start 200
+flife commands runs/colony --pending
+flife step runs/colony --ticks 0 --cancel-command 200
+flife commands runs/colony --id 200
 ```
 
 `inspect --at` reconstructs the requested tick using checkpoints and recorded commands, including cancellations.

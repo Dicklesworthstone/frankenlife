@@ -1549,7 +1549,9 @@ impl JournalReplay {
                     .try_for_each(|(command, _)| world.check_intervention(&command.intervention))
             })
             .map_err(|error| {
-                replay_conflict(format!("a command payload disagrees with the world: {error}"))
+                replay_conflict(format!(
+                    "a command payload disagrees with the world: {error}"
+                ))
             })?;
         let outcomes = book.recover_with_durability(journal, world.tick(), durability)?;
         book.set_durability(durability);
@@ -1602,11 +1604,7 @@ impl JournalReplay {
     ///
     /// # Errors
     /// As [`Self::advance_to`], without a backwards-target error.
-    pub fn finish(
-        &mut self,
-        world: &mut World,
-        book: &mut CommandBook,
-    ) -> Result<(), CoreError> {
+    pub fn finish(&mut self, world: &mut World, book: &mut CommandBook) -> Result<(), CoreError> {
         self.check_owner(world, book)?;
         self.drive(world, book, None)
     }
@@ -1672,9 +1670,9 @@ impl JournalReplay {
                     Outcome::Cancelled { boundary, .. } => *boundary,
                     // Failure records have no boundary. The actual fault
                     // must occur at or before this command's effective tick.
-                    Outcome::Failed { .. } => {
-                        book.accepted(*id).map_or(committed, |accepted| accepted.effective)
-                    }
+                    Outcome::Failed { .. } => book
+                        .accepted(*id)
+                        .map_or(committed, |accepted| accepted.effective),
                 };
                 if committed > due {
                     return Err(replay_conflict(format!(

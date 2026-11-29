@@ -130,6 +130,11 @@ struct ResumeCommandFlags {
     /// without applying its accepted commands twice.
     #[arg(long = "command-id-start", value_name = "ID")]
     first_id: Option<u64>,
+    /// Cancel an accepted command before it applies; repeatable. Cancellations
+    /// run before additions and persist even with --ticks 0. Repeating an
+    /// already requested cancellation is safe; applied or unknown IDs fail.
+    #[arg(long = "cancel-command", value_name = "ID")]
+    cancellations: Vec<u64>,
     /// Inject energy at an absolute committed boundary. The current boundary
     /// is allowed when still open. Repeatable; numbered first.
     #[arg(long = "inject", value_name = "TICK:X,Y:AMOUNT")]
@@ -154,6 +159,7 @@ impl ResumeCommandFlags {
     fn commands(&self) -> ResumeCommands {
         ResumeCommands {
             first_id: self.first_id,
+            cancellations: self.cancellations.clone(),
             commands: ScheduledCommand::listed_with_sources(
                 &self.injections,
                 &self.materials,
@@ -311,9 +317,10 @@ enum Command {
     Step {
         /// The run directory `flife run --run-dir` made.
         run_dir: PathBuf,
-        /// Committed ticks to advance; at least 1.
-        #[arg(long, default_value = "1")]
-        ticks: NonZeroU64,
+        /// Committed ticks to advance; 0 saves command changes at the
+        /// recovered boundary without advancing beyond journal replay.
+        #[arg(long, default_value_t = 1)]
+        ticks: u64,
         /// Print a progress record at every multiple of this tick; 0 for
         /// none.
         #[arg(long, default_value_t = 1)]
@@ -472,6 +479,18 @@ enum Command {
         /// diagnostics (defaults to `[contact] diameter` when configured).
         #[arg(long, value_name = "WORLD_UNITS", requires = "diagnostics")]
         diameter: Option<f64>,
+    },
+    /// List accepted commands, original payloads and terminal outcomes from
+    /// a run's recovered checkpoint and journal, without advancing the run.
+    Commands {
+        /// The run directory.
+        run_dir: PathBuf,
+        /// Select an accepted identity; repeatable. Unknown identities fail.
+        #[arg(long = "id", value_name = "ID")]
+        ids: Vec<u64>,
+        /// Show only unfinished commands, including sealed commands.
+        #[arg(long)]
+        pending: bool,
     },
     /// Save a discovery (plan §14.5) of a run directory's checkpoint into a
     /// new bundle directory: `discovery.json` (source reference,
@@ -1024,6 +1043,17 @@ fn main() -> ExitCode {
                 Err(error) => fail(error.kind(), error.to_string()),
             }
         }
+        Command::Commands {
+            run_dir,
+            ids,
+            pending,
+        } => match flife_cli::commands(&run_dir, &flife_cli::CommandsOptions { ids, pending }) {
+            Ok(listing) => {
+                print(&listing);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
         Command::Inspect {
             run_dir,
             at,
@@ -1159,7 +1189,7 @@ fn main() -> ExitCode {
             exit(flife_cli::resume_with(
                 &run_dir,
                 &ResumeOptions {
-                    until: Until::Past(ticks),
+                    until: NonZeroU64::new(ticks).map_or(Until::Current, Until::Past),
                     every,
                     cpu_workers,
                     controllers,

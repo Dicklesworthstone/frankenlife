@@ -860,7 +860,7 @@ impl EmissionPolicy {
             return Ok(nothing);
         };
         let fraction = emission.spend_fraction;
-        if !(0.0..=1.0).contains(&fraction) {
+        if fraction.to_bits() > 1.0_f64.to_bits() && fraction != 0.0 {
             return Err(err_invalid_fraction(fraction));
         }
         if budget.is_exhausted() {

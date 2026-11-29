@@ -1409,3 +1409,72 @@ fn observe_for_controller_f32_into_slow_mask_matches_reference_bit_for_bit() {
         );
     }
 }
+
+#[test]
+fn observe_for_controller_f32_checked_into_tracks_f32_finiteness_exactly() {
+    use flife_neural::{observe_for_controller, observe_for_controller_f32_checked_into};
+
+    let scales =
+        SensorScales::new([1.0, 1.0, 1.0e-6, 4.0, 60.0, 4.0, 1.0], 1.0, 1.0).expect("scales");
+    let intrinsic = Intrinsic {
+        energy: 2.0,
+        age_seconds: 12.5,
+        velocity: [0.5, -0.75],
+        energy_change_per_second: 0.25,
+    };
+    let mut raw = RawSample {
+        values: [0.0; PLANES],
+        dx: [0.0; PLANES],
+        dy: [0.0; PLANES],
+    };
+    raw.values[0] = 0.5;
+    raw.dx[0] = 0.1;
+    raw.dy[0] = -0.2;
+    for ch in 1..PLANES {
+        raw.values[ch] = ((ch as f64) - 16.0) * 0.02;
+        raw.dx[ch] = if ch % 5 == 0 { 0.85 } else { 0.03 };
+        raw.dy[ch] = if ch % 7 == 0 { -1.25 } else { -0.04 };
+    }
+
+    let expected = observe_for_controller(&raw, &intrinsic, &scales).expect("ref normal");
+    let mut out_f32 = [-1.0_f32; SENSOR_WIDTH];
+    let mut out_grad = [[-1.0_f64; 2]; PLANES];
+    let all_fin = observe_for_controller_f32_checked_into(
+        &raw,
+        &intrinsic,
+        &scales,
+        &mut out_f32,
+        &mut out_grad,
+    )
+    .expect("checked normal");
+    assert!(all_fin);
+    assert_eq!(all_fin, out_f32.iter().all(|v| v.is_finite()));
+    for k in 0..SENSOR_WIDTH {
+        assert_eq!(out_f32[k].to_bits(), (expected.inputs[k] as f32).to_bits());
+    }
+    for p in 0..PLANES {
+        assert_eq!(out_grad[p][0].to_bits(), expected.gradients[p][0].to_bits());
+        assert_eq!(out_grad[p][1].to_bits(), expected.gradients[p][1].to_bits());
+    }
+
+    // Finite f64 moment whose regularized composition overflows f32 (> f32::MAX)
+    // still succeeds in f64 normalization while reporting `all_f32_finite == false`.
+    let mut huge_raw = raw;
+    huge_raw.values[17] = 1.0e100;
+    let huge_ref = observe_for_controller(&huge_raw, &intrinsic, &scales).expect("ref huge");
+    let mut huge_f32 = [0.0_f32; SENSOR_WIDTH];
+    let mut huge_grad = [[0.0_f64; 2]; PLANES];
+    let huge_fin = observe_for_controller_f32_checked_into(
+        &huge_raw,
+        &intrinsic,
+        &scales,
+        &mut huge_f32,
+        &mut huge_grad,
+    )
+    .expect("checked huge");
+    assert!(!huge_fin);
+    assert_eq!(huge_fin, huge_f32.iter().all(|v| v.is_finite()));
+    for k in 0..SENSOR_WIDTH {
+        assert_eq!(huge_f32[k].to_bits(), (huge_ref.inputs[k] as f32).to_bits());
+    }
+}

@@ -118,7 +118,8 @@ use flife_neural::{
     MAX_SENSOR_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Observation, RawOutputs, ReferenceController,
     SENSOR_WIDTH, SensorLayout, SensorScales, decode_with_layout, decode_with_layout_f32_into,
     new_f16_tile_scratch, observe_dual_for_controller, observe_dual_for_controller_f32_into,
-    observe_dual_gradients_only_into, observe_for_controller, observe_for_controller_f32_into,
+    observe_dual_gradients_only_into, observe_for_controller,
+    observe_for_controller_f32_checked_into, observe_for_controller_f32_into,
     observe_gradients_only_into, update_recurrent_state, widen_slice,
 };
 
@@ -711,6 +712,7 @@ impl Rules {
     /// Effective reproduction attempt probability for `organism`, applying
     /// `V2-07` Hippo-YAP local crowding arrest when enabled and returning the
     /// baseline decoded `attempt_probability` bit-identically when disabled.
+    #[inline]
     pub(super) fn effective_attempt_probability(
         &self,
         organism: &Working,
@@ -6418,6 +6420,33 @@ fn encode_dual_for_controller(
 }
 
 /// Direct F32 sensor encoding into `out_inputs_f32` and `out_gradients` with
+/// zero intermediate `[f64; 104]` or 528-byte gradient return copies, returning
+/// `Ok(all_f32_finite)` tracked in registers while narrowing `f64 -> f32`.
+#[inline]
+fn encode_for_controller_f32_checked_into(
+    rules: &Rules,
+    organism: &Organism,
+    raw: &RawSample,
+    from: Tick,
+    out_inputs_f32: &mut [f32; SENSOR_WIDTH],
+    out_gradients: &mut [[f64; 2]; RESPONSE_TERMS],
+) -> Result<bool, CoreError> {
+    let intrinsic = Intrinsic {
+        energy: organism.energy,
+        age_seconds: age_seconds(organism.birth_tick, from, rules.step)?,
+        velocity: organism.velocity,
+        energy_change_per_second: organism.energy_change_rate,
+    };
+    observe_for_controller_f32_checked_into(
+        raw,
+        &intrinsic,
+        &rules.scales,
+        out_inputs_f32,
+        out_gradients,
+    )
+}
+
+/// Direct F32 sensor encoding into `out_inputs_f32` and `out_gradients` with
 /// zero intermediate `[f64; 104]` or 528-byte gradient return copies.
 #[inline]
 fn encode_for_controller_f32_into(
@@ -8285,27 +8314,34 @@ fn finish_pre_settled_stage45(
                 {
                     continue;
                 }
-                let parent = ParentState {
-                    id: organism.committed.id,
-                    lineage: organism.committed.lineage,
-                    generation: organism.committed.generation,
-                    position,
-                    cooldown_deadline: organism.cooldown_deadline,
-                };
                 let attempt_probability =
                     rules.effective_attempt_probability(organism, decision)?;
-                let proposal = rules.reproduction.propose_with_probability(
-                    &rules.rng,
-                    &parent,
-                    from,
-                    attempt_probability,
-                    decision.actions.child_fraction,
-                    &organism.budget,
-                )?;
-                if let ReproductionProposal::Intent(intent) = proposal {
-                    organism.intent = Some(finalize_birth_intent(
-                        rules, organism, decision, None, velocity, intent,
-                    )?);
+                if from >= organism.cooldown_deadline
+                    && rules.reproduction.attempts(
+                        &rules.rng,
+                        organism.committed.id,
+                        from,
+                        attempt_probability,
+                    )?
+                {
+                    let parent = ParentState {
+                        id: organism.committed.id,
+                        lineage: organism.committed.lineage,
+                        generation: organism.committed.generation,
+                        position,
+                        cooldown_deadline: organism.cooldown_deadline,
+                    };
+                    let proposal = rules.reproduction.attempted(
+                        &parent,
+                        from,
+                        decision.actions.child_fraction,
+                        &organism.budget,
+                    )?;
+                    if let ReproductionProposal::Intent(intent) = proposal {
+                        organism.intent = Some(finalize_birth_intent(
+                            rules, organism, decision, None, velocity, intent,
+                        )?);
+                    }
                 }
             }
             Ok(())
@@ -9986,7 +10022,7 @@ fn pass1_flat_f32<'p>(
                         operation: "controller batch",
                         detail: "flat input slice narrower than SENSOR_WIDTH".to_owned(),
                     })?;
-                encode_for_controller_f32_into(
+                let base_finite = encode_for_controller_f32_checked_into(
                     rules,
                     organism,
                     raw,
@@ -9994,7 +10030,11 @@ fn pass1_flat_f32<'p>(
                     base_arr,
                     &mut dec.gradients,
                 )?;
-                finish_due_row(dst, &mut chunk_in_fin[d], base + i, organism, None);
+                if needs_expanded {
+                    finish_due_row(dst, &mut chunk_in_fin[d], base + i, organism, None);
+                } else {
+                    chunk_in_fin[d] = u8::from(base_finite);
+                }
                 chunk_jobs[d] = Some(build_job(organism, genome, slot)?);
                 // Pass 2 overwrites `dec.held` for every evaluated organism.
                 dec.evaluated = true;
@@ -10258,7 +10298,7 @@ fn pass1_flat_f32_spatial<'p>(
                             operation: "controller batch",
                             detail: "flat input slice narrower than SENSOR_WIDTH".to_owned(),
                         })?;
-                    encode_for_controller_f32_into(
+                    let base_finite = encode_for_controller_f32_checked_into(
                         rules,
                         organism,
                         raw,
@@ -10269,7 +10309,7 @@ fn pass1_flat_f32_spatial<'p>(
                     if needs_expanded {
                         finish_due_row(dst, &mut chunk_in_fin[d], row_idx, organism, None);
                     } else {
-                        chunk_in_fin[d] = u8::from(all_f32_finite(dst));
+                        chunk_in_fin[d] = u8::from(base_finite);
                     }
                     chunk_jobs[d] = build_job(organism, genome, slot)?;
                     // Pass 2 overwrites `dec.held` for every evaluated organism.

@@ -407,20 +407,36 @@ impl SensorPyramid {
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite scale, or one outside
     /// `[s_0, s_L]`.
+    #[inline]
     pub fn blend(&self, scale: f64) -> Result<(u32, f64), CoreError> {
-        let finest = self.finest_scale();
-        let coarsest = finest * f64::from(1_u32 << self.levels);
-        let ratio = scale / finest;
-        if !scale.is_finite() || !(1.0..=f64::from(1_u32 << self.levels)).contains(&ratio) {
-            return Err(CoreError::NumericalInvalid {
+        #[cold]
+        #[inline(never)]
+        fn err_scale_out_of_range(scale: f64, finest: f64, levels: u32) -> CoreError {
+            let coarsest = finest * f64::from(1_u32 << levels);
+            CoreError::NumericalInvalid {
                 quantity: "sensing scale",
                 detail: format!("{scale} is outside the pyramid's [{finest}, {coarsest}]"),
-            });
+            }
         }
-        let log = log2(ratio).ok_or_else(|| CoreError::NumericalInvalid {
-            quantity: "sensing scale",
-            detail: format!("log₂({ratio}) is undefined"),
-        })?;
+        #[cold]
+        #[inline(never)]
+        fn err_log2_undef(ratio: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity: "sensing scale",
+                detail: format!("log₂({ratio}) is undefined"),
+            }
+        }
+        let finest = self.finest_scale();
+        // Dominant fast path: founders and finest-scale queries sit exactly at
+        // `finest` (`ratio == 1.0`, `log₂(1.0) == 0.0`, exact `(0, 0.0)`).
+        if scale == finest {
+            return Ok((0, 0.0));
+        }
+        let ratio = scale / finest;
+        if !scale.is_finite() || !(1.0..=f64::from(1_u32 << self.levels)).contains(&ratio) {
+            return Err(err_scale_out_of_range(scale, finest, self.levels));
+        }
+        let log = log2(ratio).ok_or_else(|| err_log2_undef(ratio))?;
         // `0 ≤ log ≤ L < 32`: the floor is an exact small integer and
         // `log − floor` is exact.
         let floor = log.floor();
@@ -626,6 +642,7 @@ impl PyramidView<'_> {
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite scale, or one outside
     /// `[s_0, s_L]`.
+    #[inline]
     pub fn blend(&self, scale: f64) -> Result<(u32, f64), CoreError> {
         self.pyramid.blend(scale)
     }
@@ -1083,10 +1100,10 @@ impl PyramidView<'_> {
             let mut n_l0 = 0_usize;
             let mut n_l01 = 0_usize;
             let mut n_other = 0_usize;
-            let mut l0_tile_or = 0_u8;
-            let mut l0_tile_and = u8::MAX;
-            let mut l01_tile_or = 0_u8;
-            let mut l01_tile_and = u8::MAX;
+            let mut l0_first_tile = 0_u8;
+            let mut l0_tile_mismatches = 0_usize;
+            let mut l01_first_tile = 0_u8;
+            let mut l01_tile_mismatches = 0_usize;
             let mut need_fallback = false;
             for (qi, (slot, query)) in prepared.iter_mut().zip(q_chunk).enumerate() {
                 let Ok((level, t)) = self.blend(query.scale) else {
@@ -1121,15 +1138,21 @@ impl PyramidView<'_> {
                 let (qi_u16, lo_level) = (qi as u16, level as u8);
                 if lo_level == 0 {
                     if hi_level == NO_LEVEL {
+                        if n_l0 == 0 {
+                            l0_first_tile = tile;
+                        } else {
+                            l0_tile_mismatches += usize::from(tile != l0_first_tile);
+                        }
                         l0_idx[n_l0] = qi_u16;
                         n_l0 += 1;
-                        l0_tile_or |= tile;
-                        l0_tile_and &= tile;
                     } else {
+                        if n_l01 == 0 {
+                            l01_first_tile = tile;
+                        } else {
+                            l01_tile_mismatches += usize::from(tile != l01_first_tile);
+                        }
                         l01_idx[n_l01] = qi_u16;
                         n_l01 += 1;
-                        l01_tile_or |= tile;
-                        l01_tile_and &= tile;
                     }
                 } else {
                     other_idx[n_other] = qi_u16;
@@ -1147,18 +1170,19 @@ impl PyramidView<'_> {
             }
 
             // Fast bucket 1: level-0-only queries grouped by 8x4 coarse tile
-            // (or 2-row fine strip when already inside one macro-tile) into
-            // 16-query L1D staging sub-batches. Power-of-two grids mask cell
-            // indices against `cells0 - 1` (algebraically `< p0.len()`, eliding
-            // 132 bounds checks/organism in safe Rust while identical for every
-            // validated index `< cells0`).
+            // (or 2-row fine strip when already inside one macro-tile, tolerating
+            // minor left/top torus wrap-around) into 16-query L1D staging
+            // sub-batches. Power-of-two grids mask cell indices against
+            // `cells0 - 1` (algebraically `< p0.len()`, eliding 132 bounds
+            // checks/organism in safe Rust while identical for every validated
+            // index `< cells0`).
             if !need_fallback && n_l0 > 0 {
                 let cells0 = meta0.cells;
                 let ordered = if n_l0 > SUB_BATCH {
                     sort_by_tile(
                         &l0_idx[..n_l0],
                         &prepared,
-                        l0_tile_or == l0_tile_and,
+                        l0_tile_mismatches.saturating_mul(8) <= n_l0,
                         &mut l0_sorted[..n_l0],
                     );
                     &l0_sorted[..n_l0]
@@ -1167,20 +1191,20 @@ impl PyramidView<'_> {
                 };
                 for sub in ordered.chunks(SUB_BATCH) {
                     let n = sub.len();
-                    let mut all_interior = true;
-                    for (j, &qi) in sub.iter().enumerate() {
-                        let lo = prepared[qi as usize].lo;
-                        sub_lo[j] = lo;
-                        soa_lo_i00[j] = lo.i00;
-                        soa_lo_i01[j] = lo.i01;
-                        soa_lo_fx[j] = lo.fx;
-                        soa_lo_fy[j] = lo.fy;
-                        all_interior &=
-                            (lo.i10 == lo.i00.wrapping_add(1)) & (lo.i11 == lo.i01.wrapping_add(1));
-                    }
                     let mut finite_acc = [0.0_f64; 4];
-                    if unit_l0 {
-                        if all_interior && cells0 >= 2 {
+                    let mut used_interior_unit = false;
+                    if unit_l0 && cells0 >= 2 {
+                        let mut all_interior = true;
+                        for (j, &qi) in sub.iter().enumerate() {
+                            let lo = prepared[qi as usize].lo;
+                            soa_lo_i00[j] = lo.i00;
+                            soa_lo_i01[j] = lo.i01;
+                            soa_lo_fx[j] = lo.fx;
+                            soa_lo_fy[j] = lo.fy;
+                            all_interior &= (lo.i10 == lo.i00.wrapping_add(1))
+                                & (lo.i11 == lo.i01.wrapping_add(1));
+                        }
+                        if all_interior {
                             finite_acc = sample_l0_interior_unit::<P, S>(
                                 field_data,
                                 cells0,
@@ -1191,7 +1215,18 @@ impl PyramidView<'_> {
                                 n,
                                 &mut samples,
                             );
-                        } else if cells0.is_power_of_two() {
+                            used_interior_unit = true;
+                        }
+                    }
+                    if !used_interior_unit {
+                        for (j, &qi) in sub.iter().enumerate() {
+                            sub_lo[j] = prepared[qi as usize].lo;
+                        }
+                    }
+                    if used_interior_unit {
+                        // Already sampled via `sample_l0_interior_unit`.
+                    } else if unit_l0 {
+                        if cells0.is_power_of_two() {
                             for plane in 0..P {
                                 let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
                                 let plane_len = plane_slice.len();
@@ -1423,7 +1458,7 @@ impl PyramidView<'_> {
                     sort_by_tile(
                         &l01_idx[..n_l01],
                         &prepared,
-                        l01_tile_or == l01_tile_and,
+                        l01_tile_mismatches.saturating_mul(8) <= n_l01,
                         &mut l01_sorted[..n_l01],
                     );
                     &l01_sorted[..n_l01]
@@ -2142,26 +2177,36 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
     n: usize,
     samples: &mut [S; SAMPLE_SUB_BATCH],
 ) -> [f64; 4] {
-    // Keep 2-wide pair accumulators separate from `tail_acc` so the scalar tail
-    // loop never poisons LLVM's SLP vectorizer on `[0, 1]` and `[2, 3]` pairs.
     let mut finite_lo = [0.0_f64; 2];
-    let mut finite_hi = [0.0_f64; 2];
     let mut tail_acc = 0.0_f64;
+    if cells0 < 2 {
+        return [0.0; 4];
+    }
     let max_i = cells0 - 2;
-    let quads = n / 4;
-    let tail_start = quads * 4;
-    for plane in 0..P {
-        let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
-        if plane_slice.len() >= 2 {
-            let max_p = max_i.min(plane_slice.len() - 2);
-            let s_quads = samples[..tail_start].as_chunks_mut::<4>().0;
-            for (q, [s0, s1, s2, s3]) in s_quads.iter_mut().enumerate() {
-                let b = q * 4;
-                let a0 = (soa_lo_i00[b] as usize).min(max_p);
-                let a1 = (soa_lo_i00[b + 1] as usize).min(max_p);
-                let b0 = (soa_lo_i01[b] as usize).min(max_p);
-                let b1 = (soa_lo_i01[b + 1] as usize).min(max_p);
-                let (v01, dx01, dy01) = bilinear_raw_2(
+    let total_needed = P.saturating_mul(cells0);
+    if field_data.len() < total_needed {
+        return [0.0; 4];
+    }
+
+    if n == SAMPLE_SUB_BATCH {
+        let i00_pairs = soa_lo_i00.as_chunks::<2>().0;
+        let i01_pairs = soa_lo_i01.as_chunks::<2>().0;
+        let fx_pairs = soa_lo_fx.as_chunks::<2>().0;
+        let fy_pairs = soa_lo_fy.as_chunks::<2>().0;
+        for plane in 0..P {
+            let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
+            let max_p = max_i.min(plane_slice.len().saturating_sub(2));
+            let s_pairs = samples.as_chunks_mut::<2>().0;
+            for (([s0, s1], &[i00_0, i00_1]), (&[i01_0, i01_1], (&fx, &fy))) in s_pairs
+                .iter_mut()
+                .zip(i00_pairs)
+                .zip(i01_pairs.iter().zip(fx_pairs.iter().zip(fy_pairs)))
+            {
+                let a0 = (i00_0 as usize).min(max_p);
+                let a1 = (i00_1 as usize).min(max_p);
+                let b0 = (i01_0 as usize).min(max_p);
+                let b1 = (i01_1 as usize).min(max_p);
+                let (v, dx, dy) = bilinear_raw_2(
                     [f64::from(plane_slice[a0]), f64::from(plane_slice[a1])],
                     [
                         f64::from(plane_slice[a0 + 1]),
@@ -2172,64 +2217,80 @@ fn sample_l0_interior_unit<const P: usize, S: SampleSlot<P>>(
                         f64::from(plane_slice[b0 + 1]),
                         f64::from(plane_slice[b1 + 1]),
                     ],
-                    [soa_lo_fx[b], soa_lo_fx[b + 1]],
-                    [soa_lo_fy[b], soa_lo_fy[b + 1]],
+                    fx,
+                    fy,
                 );
                 finite_lo = [
-                    finite_lo[0] + ((v01[0] + dx01[0]) + dy01[0]),
-                    finite_lo[1] + ((v01[1] + dx01[1]) + dy01[1]),
+                    finite_lo[0] + ((v[0] + dx[0]) + dy[0]),
+                    finite_lo[1] + ((v[1] + dx[1]) + dy[1]),
                 ];
-                s0.write_plane(plane, v01[0], dx01[0], dy01[0]);
-                s1.write_plane(plane, v01[1], dx01[1], dy01[1]);
-
-                let a2 = (soa_lo_i00[b + 2] as usize).min(max_p);
-                let a3 = (soa_lo_i00[b + 3] as usize).min(max_p);
-                let b2 = (soa_lo_i01[b + 2] as usize).min(max_p);
-                let b3 = (soa_lo_i01[b + 3] as usize).min(max_p);
-                let (v23, dx23, dy23) = bilinear_raw_2(
-                    [f64::from(plane_slice[a2]), f64::from(plane_slice[a3])],
-                    [
-                        f64::from(plane_slice[a2 + 1]),
-                        f64::from(plane_slice[a3 + 1]),
-                    ],
-                    [f64::from(plane_slice[b2]), f64::from(plane_slice[b3])],
-                    [
-                        f64::from(plane_slice[b2 + 1]),
-                        f64::from(plane_slice[b3 + 1]),
-                    ],
-                    [soa_lo_fx[b + 2], soa_lo_fx[b + 3]],
-                    [soa_lo_fy[b + 2], soa_lo_fy[b + 3]],
-                );
-                finite_hi = [
-                    finite_hi[0] + ((v23[0] + dx23[0]) + dy23[0]),
-                    finite_hi[1] + ((v23[1] + dx23[1]) + dy23[1]),
-                ];
-                s2.write_plane(plane, v23[0], dx23[0], dy23[0]);
-                s3.write_plane(plane, v23[1], dx23[1], dy23[1]);
-            }
-            for (j, slot) in samples[tail_start..n].iter_mut().enumerate() {
-                let idx = tail_start + j;
-                let a = (soa_lo_i00[idx] as usize).min(max_p);
-                let b = (soa_lo_i01[idx] as usize).min(max_p);
-                let (value, dx, dy) = bilinear_raw(
-                    f64::from(plane_slice[a]),
-                    f64::from(plane_slice[a + 1]),
-                    f64::from(plane_slice[b]),
-                    f64::from(plane_slice[b + 1]),
-                    soa_lo_fx[idx],
-                    soa_lo_fy[idx],
-                );
-                tail_acc += (value + dx) + dy;
-                slot.write_plane(plane, value, dx, dy);
+                s0.write_plane(plane, v[0], dx[0], dy[0]);
+                s1.write_plane(plane, v[1], dx[1], dy[1]);
             }
         }
+        return [finite_lo[0], finite_lo[1], 0.0, 0.0];
     }
-    [
-        finite_lo[0] + tail_acc,
-        finite_lo[1],
-        finite_hi[0],
-        finite_hi[1],
-    ]
+
+    let n = n.min(SAMPLE_SUB_BATCH);
+    let (i00_pairs, i00_rem) = soa_lo_i00[..n].as_chunks::<2>();
+    let (i01_pairs, i01_rem) = soa_lo_i01[..n].as_chunks::<2>();
+    let (fx_pairs, fx_rem) = soa_lo_fx[..n].as_chunks::<2>();
+    let (fy_pairs, fy_rem) = soa_lo_fy[..n].as_chunks::<2>();
+    for plane in 0..P {
+        let plane_slice = &field_data[plane * cells0..(plane + 1) * cells0];
+        let max_p = max_i.min(plane_slice.len().saturating_sub(2));
+        let (s_pairs, s_rem) = samples[..n].as_chunks_mut::<2>();
+        for (([s0, s1], &[i00_0, i00_1]), (&[i01_0, i01_1], (&fx, &fy))) in s_pairs
+            .iter_mut()
+            .zip(i00_pairs)
+            .zip(i01_pairs.iter().zip(fx_pairs.iter().zip(fy_pairs)))
+        {
+            let a0 = (i00_0 as usize).min(max_p);
+            let a1 = (i00_1 as usize).min(max_p);
+            let b0 = (i01_0 as usize).min(max_p);
+            let b1 = (i01_1 as usize).min(max_p);
+            let (v, dx, dy) = bilinear_raw_2(
+                [f64::from(plane_slice[a0]), f64::from(plane_slice[a1])],
+                [
+                    f64::from(plane_slice[a0 + 1]),
+                    f64::from(plane_slice[a1 + 1]),
+                ],
+                [f64::from(plane_slice[b0]), f64::from(plane_slice[b1])],
+                [
+                    f64::from(plane_slice[b0 + 1]),
+                    f64::from(plane_slice[b1 + 1]),
+                ],
+                fx,
+                fy,
+            );
+            finite_lo = [
+                finite_lo[0] + ((v[0] + dx[0]) + dy[0]),
+                finite_lo[1] + ((v[1] + dx[1]) + dy[1]),
+            ];
+            s0.write_plane(plane, v[0], dx[0], dy[0]);
+            s1.write_plane(plane, v[1], dx[1], dy[1]);
+        }
+        for (((slot, &i00), &i01), (&fx, &fy)) in s_rem
+            .iter_mut()
+            .zip(i00_rem)
+            .zip(i01_rem)
+            .zip(fx_rem.iter().zip(fy_rem))
+        {
+            let a = (i00 as usize).min(max_p);
+            let b = (i01 as usize).min(max_p);
+            let (value, dx, dy) = bilinear_raw(
+                f64::from(plane_slice[a]),
+                f64::from(plane_slice[a + 1]),
+                f64::from(plane_slice[b]),
+                f64::from(plane_slice[b + 1]),
+                fx,
+                fy,
+            );
+            tail_acc += (value + dx) + dy;
+            slot.write_plane(plane, value, dx, dy);
+        }
+    }
+    [finite_lo[0] + tail_acc, finite_lo[1], 0.0, 0.0]
 }
 
 /// Out-of-line leaf kernel for interior level-0/1 blended unit-spacing

@@ -1457,18 +1457,23 @@ impl Genome {
     /// # Errors
     /// [`CoreError::LayoutMismatch`] for a catalog without this member;
     /// otherwise as [`ReferenceController::new`].
+    #[inline]
     pub fn controller<'a>(
         &'a self,
         catalog: &'a TopologyCatalog,
         limits: &TraitLimits,
     ) -> Result<ReferenceController<'a>, CoreError> {
-        let topology =
-            catalog
-                .topology(self.topology)
-                .ok_or_else(|| CoreError::LayoutMismatch {
-                    buffer: "genome parameters",
-                    detail: format!("member {} is not in the catalog", self.topology.index()),
-                })?;
+        #[cold]
+        #[inline(never)]
+        fn err_missing_topology(index: usize) -> CoreError {
+            CoreError::LayoutMismatch {
+                buffer: "genome parameters",
+                detail: format!("member {index} is not in the catalog"),
+            }
+        }
+        let topology = catalog
+            .topology(self.topology)
+            .ok_or_else(|| err_missing_topology(self.topology.index()))?;
         // Sealing checked every parameter against `sealed_bound`, and they
         // are immutable, so under the same or a looser bound only the layout
         // needs checking again. A tighter bound rescans them.

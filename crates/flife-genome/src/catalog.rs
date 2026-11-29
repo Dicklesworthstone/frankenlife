@@ -293,6 +293,7 @@ impl TopologyCatalog {
     }
 
     /// The member's topology.
+    #[inline]
     #[must_use]
     pub fn topology(&self, id: TopologyId) -> Option<&DenseTopology> {
         self.members.get(id.index())

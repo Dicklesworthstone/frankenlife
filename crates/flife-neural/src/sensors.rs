@@ -21,7 +21,7 @@
 use std::ops::Range;
 
 use flife_core::numerics::{
-    tanh_f64_as_f32, tanh_f64_as_f32_4, tanh_poly9_f64_as_f32_4_branchless,
+    is_finite_nonneg, tanh_f64_as_f32, tanh_f64_as_f32_4, tanh_poly9_f64_as_f32_4_branchless,
 };
 use flife_core::{CoreError, V2Abi, ValidatedConfig};
 use flife_field::grid::{
@@ -601,6 +601,27 @@ pub fn observe_for_controller_f32_into(
     out_inputs_f32: &mut [f32; SENSOR_WIDTH],
     out_gradients: &mut [[f64; 2]; PLANES],
 ) -> Result<(), CoreError> {
+    observe_for_controller_f32_checked_into(raw, intrinsic, scales, out_inputs_f32, out_gradients)
+        .map(|_| ())
+}
+
+/// Same bit-exact encoding as [`observe_for_controller_f32_into`], returning
+/// `Ok(all_f32_finite)` tracked in registers while narrowing `f64 -> f32` so
+/// callers on the flat-F32 path avoid re-reading 416 bytes of just-written
+/// controller inputs (eliminating store-forwarding stalls).
+///
+/// # Errors
+/// As [`observe`].
+#[inline]
+pub fn observe_for_controller_f32_checked_into(
+    raw: &RawSample,
+    intrinsic: &Intrinsic,
+    scales: &SensorScales,
+    out_inputs_f32: &mut [f32; SENSOR_WIDTH],
+    out_gradients: &mut [[f64; 2]; PLANES],
+) -> Result<bool, CoreError> {
+    const F32_EXP_MASK: u32 = 0x7F80_0000;
+
     let (observed, own) = out_inputs_f32.split_at_mut(3 * PLANES);
     let (value_slots, derivative_slots) = observed.split_at_mut(PLANES);
     let (x_slots, y_slots) = derivative_slots.split_at_mut(PLANES);
@@ -613,7 +634,8 @@ pub fn observe_for_controller_f32_into(
     let q0 = density / shifted;
     let gx0 = slope * density_x;
     let gy0 = slope * density_y;
-    value_slots[0] = q0 as f32;
+    let q0_f32 = q0 as f32;
+    value_slots[0] = q0_f32;
     out_gradients[0] = [gx0, gy0];
 
     let l = scales.gradient_length;
@@ -627,17 +649,13 @@ pub fn observe_for_controller_f32_into(
     x_slots[0] = ex;
     y_slots[0] = ey;
 
-    // Two branch-free NEON passes over chemical channel pairs (`1..33`, 16
-    // pairs = 32 channels):
-    // 1. Compute all 16 independent `z = m / regularized` 2-wide divisions
-    //    without blocking on gradient divides or saturation checks.
-    // 2. Compute all 32 independent `gx`/`gy` divisions and evaluate degree-9
-    //    `tanh` unconditionally with a branchless `slow_mask` bit accumulation,
-    //    eliminating pipeline flushes on ~3–5% `|g| > 0.20` channel pairs.
-    // Any pair failing the degree-9 range/subnormal/tie guard is overwritten
-    // in exact ascending channel order by the cold `saturate_slow_pairs` pass.
+    // Single fused branch-free NEON pass over the 16 chemical channel pairs
+    // (`1..33`): keeps `[z0, z1]` live in one NEON register without spilling a
+    // 256-byte `zs` array to the stack, evaluates `gx`/`gy` and degree-9
+    // `tanh` with a branchless `slow_mask`, and tracks `f64 -> f32` finiteness
+    // in registers (`tanh` outputs are guaranteed finite in `[-1, 1]`).
     let mut val_acc = [q0 + (gx0 + gy0), 0.0];
-    let mut zs = [[0.0_f64; 2]; (PLANES - 1) / 2];
+    let mut f32_bad = u32::from((q0_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK);
     let val_pairs = value_slots[1..].as_chunks_mut::<2>().0;
     let x_pairs = x_slots[1..].as_chunks_mut::<2>().0;
     let y_pairs = y_slots[1..].as_chunks_mut::<2>().0;
@@ -645,24 +663,26 @@ pub fn observe_for_controller_f32_into(
     let m_pairs = moments.as_chunks::<2>().0;
     let mx_pairs = moments_x.as_chunks::<2>().0;
     let my_pairs = moments_y.as_chunks::<2>().0;
-    for ((z_slot, dst_f32), &m) in zs.iter_mut().zip(val_pairs.iter_mut()).zip(m_pairs) {
-        let z0 = m[0] / regularized;
-        let z1 = m[1] / regularized;
-        *z_slot = [z0, z1];
-        *dst_f32 = [z0 as f32, z1 as f32];
-        val_acc = [val_acc[0] + z0, val_acc[1] + z1];
-    }
     let mut slow_mask = 0_u16;
     if unit_l {
-        for (pair_idx, (((((x_pair, y_pair), gc), &[z0, z1]), &mx), &my)) in x_pairs
+        for (pair_idx, ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my)) in val_pairs
             .iter_mut()
+            .zip(x_pairs.iter_mut())
             .zip(y_pairs.iter_mut())
             .zip(grad_pairs.iter_mut())
-            .zip(&zs)
+            .zip(m_pairs)
             .zip(mx_pairs)
             .zip(my_pairs)
             .enumerate()
         {
+            let z0 = m[0] / regularized;
+            let z1 = m[1] / regularized;
+            let z0_f32 = z0 as f32;
+            let z1_f32 = z1 as f32;
+            *dst_f32 = [z0_f32, z1_f32];
+            val_acc = [val_acc[0] + z0, val_acc[1] + z1];
+            f32_bad |= u32::from((z0_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK)
+                | u32::from((z1_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK);
             let g0x = (mx[0] - z0 * density_x) / regularized;
             let g1x = (mx[1] - z1 * density_x) / regularized;
             let g0y = (my[0] - z0 * density_y) / regularized;
@@ -676,15 +696,24 @@ pub fn observe_for_controller_f32_into(
             slow_mask |= u16::from(!ok) << pair_idx;
         }
     } else {
-        for (pair_idx, (((((x_pair, y_pair), gc), &[z0, z1]), &mx), &my)) in x_pairs
+        for (pair_idx, ((((((dst_f32, x_pair), y_pair), gc), &m), &mx), &my)) in val_pairs
             .iter_mut()
+            .zip(x_pairs.iter_mut())
             .zip(y_pairs.iter_mut())
             .zip(grad_pairs.iter_mut())
-            .zip(&zs)
+            .zip(m_pairs)
             .zip(mx_pairs)
             .zip(my_pairs)
             .enumerate()
         {
+            let z0 = m[0] / regularized;
+            let z1 = m[1] / regularized;
+            let z0_f32 = z0 as f32;
+            let z1_f32 = z1 as f32;
+            *dst_f32 = [z0_f32, z1_f32];
+            val_acc = [val_acc[0] + z0, val_acc[1] + z1];
+            f32_bad |= u32::from((z0_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK)
+                | u32::from((z1_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK);
             let g0x = (mx[0] - z0 * density_x) / regularized;
             let g1x = (mx[1] - z1 * density_x) / regularized;
             let g0y = (my[0] - z0 * density_y) / regularized;
@@ -706,8 +735,11 @@ pub fn observe_for_controller_f32_into(
     let de = tanh_f64_as_f32(de_arg).ok_or_else(|| err_tanh_undef(de_arg))?;
     let energy_norm = intrinsic.energy / energy_denom;
     let age_norm = intrinsic.age_seconds / age_denom;
-    let val_finite_ok = val_acc[0].is_finite() & val_acc[1].is_finite();
-    if !(val_finite_ok && (energy_norm + age_norm).is_finite()) {
+    // Any nonfinite `val_acc[0]`, `val_acc[1]`, `energy_norm`, or `age_norm`
+    // poisons their sum to `±Inf` or `NaN`, checked via unsigned abs-bit order
+    // without emitting `llvm.is.fpclass`.
+    let finite_sum = (val_acc[0] + val_acc[1]) + (energy_norm + age_norm);
+    if (finite_sum.to_bits() & 0x7fff_ffff_ffff_ffff) >= f64::INFINITY.to_bits() {
         check_finite_single_from_raw_slow(
             raw,
             intrinsic,
@@ -717,8 +749,12 @@ pub fn observe_for_controller_f32_into(
             out_gradients,
         )?;
     }
-    own.copy_from_slice(&[energy_norm as f32, age_norm as f32, vx, vy, de]);
-    Ok(())
+    let e_f32 = energy_norm as f32;
+    let a_f32 = age_norm as f32;
+    f32_bad |= u32::from((e_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK)
+        | u32::from((a_f32.to_bits() & F32_EXP_MASK) == F32_EXP_MASK);
+    own.copy_from_slice(&[e_f32, a_f32, vx, vy, de]);
+    Ok(f32_bad == 0)
 }
 
 /// Encode `raw` and `intrinsic` directly into a controller's F32 input buffer
@@ -911,13 +947,14 @@ fn validate_single_denoms(
     let regularized = density + scales.composition_floor;
     let energy_denom = intrinsic.energy + scales.internal_energy;
     let age_denom = intrinsic.age_seconds + scales.age_seconds;
-    let ok = (density >= 0.0)
-        & (intrinsic.energy >= 0.0)
-        & (intrinsic.age_seconds >= 0.0)
-        & shifted.is_finite()
-        & regularized.is_finite()
-        & energy_denom.is_finite()
-        & age_denom.is_finite();
+    let inf_bits = f64::INFINITY.to_bits();
+    let ok = is_finite_nonneg(density)
+        & is_finite_nonneg(intrinsic.energy)
+        & is_finite_nonneg(intrinsic.age_seconds)
+        & (shifted.to_bits() < inf_bits)
+        & (regularized.to_bits() < inf_bits)
+        & (energy_denom.to_bits() < inf_bits)
+        & (age_denom.to_bits() < inf_bits);
     if ok {
         Ok((shifted, regularized, energy_denom, age_denom))
     } else {

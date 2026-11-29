@@ -745,7 +745,11 @@ impl Deposits {
         let squared = direction
             .iter()
             .fold(0.0, |total, &component| total + component * component);
-        if !(squared.is_finite() && squared <= 1.0) {
+        // `squared` is a sum of squares starting from `+0.0`, so it is either
+        // `+0.0`, positive finite, `+Inf`, or `NaN` — unsigned bit comparison
+        // accepts `[+0.0, 1.0]` and rejects `> 1.0`, `+Inf`, and `NaN` without
+        // emitting `llvm.is.fpclass`.
+        if squared.to_bits() > 1.0_f64.to_bits() {
             return Err(err_invalid_direction(squared));
         }
         Ok(())
@@ -1281,27 +1285,33 @@ fn add_up(a: f64, b: f64) -> f64 {
     -add_down(-a, -b)
 }
 
+#[cold]
+#[inline(never)]
+fn round_down_f32_neg(value: f64) -> f32 {
+    let nearest = value as f32;
+    if f64::from(nearest) > value {
+        nearest.next_down()
+    } else {
+        nearest
+    }
+}
+
 /// The largest F32 value at or below `value`, for `value ≥ 0`.
 #[inline]
 pub(crate) fn round_down_f32(value: f64) -> f32 {
     if value >= f64::from(f32::MAX) {
         return f32::MAX;
     }
-    let nearest = value as f32;
     if value < 0.0 {
-        if f64::from(nearest) > value {
-            nearest.next_down()
-        } else {
-            nearest
-        }
-    } else {
-        // Branchless `if f64::from(nearest) > value { nearest.next_down() } else { nearest }`
-        // for `0 <= value < f32::MAX`: `nearest > 0` whenever `nearest > value >= 0`,
-        // so subtracting 1 from its IEEE-754 bit pattern is exact across normals
-        // and subnormals down to `+0.0`.
-        let dec = u32::from(f64::from(nearest) > value);
-        f32::from_bits(nearest.to_bits().wrapping_sub(dec))
+        return round_down_f32_neg(value);
     }
+    let nearest = value as f32;
+    // Branchless `if f64::from(nearest) > value { nearest.next_down() } else { nearest }`
+    // for `0 <= value < f32::MAX`: `nearest > 0` whenever `nearest > value >= 0`,
+    // so subtracting 1 from its IEEE-754 bit pattern is exact across normals
+    // and subnormals down to `+0.0`.
+    let dec = u32::from(f64::from(nearest) > value);
+    f32::from_bits(nearest.to_bits().wrapping_sub(dec))
 }
 
 /// The fewest packets one thread of [`apply_deposits_on`] reduces: a smaller
@@ -2339,6 +2349,33 @@ fn flush_moment_batch_const<const M: usize>(
     }
 }
 
+/// Transpose a contiguous 4-cell × `M`-channel scratch block into `accum`'s
+/// `M`-channel × 4-cell layout so `reduce_run_const_inner` scales channels with
+/// contiguous 2-wide NEON `fmul.2d` + `stp q, q` while `flush_moment_batch_const`
+/// reads contiguous 4-cell quads per channel.
+#[inline(always)]
+fn transpose_quad_into<const M: usize>(quad: &[[f64; M]; 4], dst: &mut [[f64; 4]; M]) {
+    let [q0, q1, q2, q3] = quad;
+    let (q0_p, q0_r) = q0.as_chunks::<2>();
+    let (q1_p, q1_r) = q1.as_chunks::<2>();
+    let (q2_p, q2_r) = q2.as_chunks::<2>();
+    let (q3_p, q3_r) = q3.as_chunks::<2>();
+    let (d_p, d_r) = dst.as_chunks_mut::<2>();
+    for ([d0, d1], (((&[a0, a1], &[b0, b1]), &[c0, c1]), &[e0, e1])) in d_p
+        .iter_mut()
+        .zip(q0_p.iter().zip(q1_p).zip(q2_p).zip(q3_p))
+    {
+        *d0 = [a0, b0, c0, e0];
+        *d1 = [a1, b1, c1, e1];
+    }
+    for (d, (((&a, &b), &c), &e)) in d_r
+        .iter_mut()
+        .zip(q0_r.iter().zip(q1_r).zip(q2_r).zip(q3_r))
+    {
+        *d = [a, b, c, e];
+    }
+}
+
 /// Fixed-channel specialization of [`reduce_run`] iterating only occupied cells
 /// with compile-time channel count `M` (`32` single-carrier, `24` Carrier 0,
 /// `8` Carrier 1) and compile-time `HAS_SEQ` specialization (hoisting the
@@ -2359,6 +2396,7 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
     let mut batch_len = 0_usize;
     let mut cell_at = [0_usize; REDUCE_BATCH];
     let mut accum = [[[0.0_f64; 4]; M]; REDUCE_QUADS];
+    let mut quad_buf = [[0.0_f64; M]; 4];
     let mut moment = [0.0_f64; M];
     let cell_base = run.cell_base;
     let energy_len = run.energy.len();
@@ -2386,16 +2424,16 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
 
         if slice.len() == 1 {
             // Fast path for single-packet cells: compute `after`, `received`,
-            // and `factor` before touching `accum`, then scale contiguously in
-            // `moment` via NEON `fmul.2d` (`(total * component) * factor`,
-            // exact IEEE-754 order) and scatter into the 1 KiB 4-cell block.
+            // and `factor` before touching `quad_buf`, then scale contiguously
+            // via 2-wide NEON `fmul.2d` (`(total * component) * factor`, exact
+            // IEEE-754 order) and transpose every 4 cells into `accum`.
             let ord = slice[0] as usize;
             let pkt_idx = if HAS_SEQ { sequence[ord] as usize } else { ord };
             let packet = &packets[pkt_idx];
             let total = packet.amount;
             let after = round_down_f32(add_down(f64::from(before), total));
             let received = f64::from(after) - f64::from(before);
-            let factor = if total > 0.0 && total.is_finite() {
+            let factor = if flife_core::numerics::is_finite_positive(total) {
                 received / total
             } else {
                 0.0
@@ -2408,20 +2446,15 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
 
             if factor != 0.0 {
                 let dir = &directions[packet.entry as usize][..M];
-                let blk = &mut accum[batch_len >> 2];
                 let lane = batch_len & 3;
-                let (dir_pairs, dir_rem) = dir.as_chunks::<2>();
-                let (blk_pairs, blk_rem) = blk.as_chunks_mut::<2>();
-                for ([r0, r1], &[d0, d1]) in blk_pairs.iter_mut().zip(dir_pairs) {
-                    let p = [total * d0, total * d1];
-                    let v = [p[0] * factor, p[1] * factor];
-                    r0[lane] = v[0];
-                    r1[lane] = v[1];
-                }
-                for (row, &component) in blk_rem.iter_mut().zip(dir_rem) {
-                    row[lane] = (total * component) * factor;
+                let lane_dst = &mut quad_buf[lane];
+                for (dst, &component) in lane_dst.iter_mut().zip(dir) {
+                    *dst = (total * component) * factor;
                 }
                 cell_at[batch_len] = at;
+                if lane == 3 {
+                    transpose_quad_into::<M>(&quad_buf, &mut accum[batch_len >> 2]);
+                }
                 batch_len += 1;
                 if batch_len == REDUCE_BATCH {
                     flush_moment_batch_const::<M>(
@@ -2451,7 +2484,7 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         }
         let after = round_down_f32(add_down(f64::from(before), total));
         let received = f64::from(after) - f64::from(before);
-        let factor = if total > 0.0 && total.is_finite() {
+        let factor = if flife_core::numerics::is_finite_positive(total) {
             received / total
         } else {
             0.0
@@ -2463,19 +2496,15 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         occupied += 1;
 
         if factor != 0.0 {
-            let blk = &mut accum[batch_len >> 2];
             let lane = batch_len & 3;
-            let (mom_pairs, mom_rem) = moment.as_chunks::<2>();
-            let (blk_pairs, blk_rem) = blk.as_chunks_mut::<2>();
-            for ([r0, r1], &[m0, m1]) in blk_pairs.iter_mut().zip(mom_pairs) {
-                let v = [m0 * factor, m1 * factor];
-                r0[lane] = v[0];
-                r1[lane] = v[1];
-            }
-            for (row, &m) in blk_rem.iter_mut().zip(mom_rem) {
-                row[lane] = m * factor;
+            let lane_dst = &mut quad_buf[lane];
+            for (dst, &m) in lane_dst.iter_mut().zip(&moment) {
+                *dst = m * factor;
             }
             cell_at[batch_len] = at;
+            if lane == 3 {
+                transpose_quad_into::<M>(&quad_buf, &mut accum[batch_len >> 2]);
+            }
             batch_len += 1;
             if batch_len == REDUCE_BATCH {
                 flush_moment_batch_const::<M>(&mut run.moments[..M], batch_len, &cell_at, &accum);
@@ -2484,6 +2513,15 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         }
     }
     if batch_len > 0 {
+        let rem = batch_len & 3;
+        if rem > 0 {
+            let tail_blk = &mut accum[batch_len >> 2];
+            for (ch, row) in tail_blk.iter_mut().enumerate() {
+                for (slot, lane_row) in row.iter_mut().zip(&quad_buf[..rem]) {
+                    *slot = lane_row[ch];
+                }
+            }
+        }
         flush_moment_batch_const::<M>(&mut run.moments[..M], batch_len, &cell_at, &accum);
     }
     occupied

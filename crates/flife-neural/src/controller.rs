@@ -903,20 +903,22 @@ impl<'a> ReferenceController<'a> {
     /// # Errors
     /// [`CoreError::LayoutMismatch`] for a parameter count the topology does
     /// not have.
+    #[inline]
     pub fn sealed(
         topology: &'a DenseTopology,
         parameters: impl Into<Weights<'a>>,
     ) -> Result<Self, CoreError> {
+        #[cold]
+        #[inline(never)]
+        fn err_param_count(actual: usize, expected: usize) -> CoreError {
+            CoreError::LayoutMismatch {
+                buffer: "controller parameters",
+                detail: format!("{actual} values for a topology of {expected} parameters"),
+            }
+        }
         let parameters = parameters.into();
         if parameters.len() != topology.parameters {
-            return Err(CoreError::LayoutMismatch {
-                buffer: "controller parameters",
-                detail: format!(
-                    "{} values for a topology of {} parameters",
-                    parameters.len(),
-                    topology.parameters
-                ),
-            });
+            return Err(err_param_count(parameters.len(), topology.parameters));
         }
         Ok(Self {
             topology,

@@ -245,6 +245,7 @@ impl Reproduction {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] unless `0 ≤ p ≤ 1`.
+    #[inline]
     pub fn attempts(
         &self,
         rng: &SemanticRng,
@@ -253,6 +254,10 @@ impl Reproduction {
         probability: f64,
     ) -> Result<bool, CoreError> {
         check_probability(probability)?;
+        // `half_open_unit(word) >= 0.0` always, so `p == 0.0` can never succeed.
+        if probability == 0.0 {
+            return Ok(false);
+        }
         let [word, ..] = birth_block(rng, parent, tick, LaneKind::Attempt)?;
         Ok(bernoulli(word, probability))
     }
@@ -682,6 +687,7 @@ impl Reproduction {
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for an invalid probability or share,
     /// and [`CoreError::Overflow`] for a child generation past `u32::MAX`.
+    #[inline]
     pub fn propose_with_probability(
         &self,
         rng: &SemanticRng,
@@ -712,6 +718,7 @@ impl Reproduction {
     /// # Errors
     /// As [`Self::split`]; [`CoreError::Overflow`] for a child generation
     /// past `u32::MAX`.
+    #[inline(never)]
     pub(crate) fn attempted(
         &self,
         parent: &ParentState,
@@ -736,18 +743,25 @@ impl Reproduction {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn err_invalid_probability(probability: f64) -> CoreError {
+    CoreError::NumericalInvalid {
+        quantity: "reproduction attempt probability",
+        detail: format!("{probability} is outside [0, 1]"),
+    }
+}
+
 /// [`Reproduction::attempts`]' check of an attempt probability.
 ///
 /// # Errors
 /// [`CoreError::NumericalInvalid`] unless `0 ≤ p ≤ 1`.
+#[inline]
 pub(crate) fn check_probability(probability: f64) -> Result<(), CoreError> {
-    if (0.0..=1.0).contains(&probability) {
+    if probability.to_bits() <= 1.0_f64.to_bits() || probability == 0.0 {
         Ok(())
     } else {
-        Err(CoreError::NumericalInvalid {
-            quantity: "reproduction attempt probability",
-            detail: format!("{probability} is outside [0, 1]"),
-        })
+        Err(err_invalid_probability(probability))
     }
 }
 

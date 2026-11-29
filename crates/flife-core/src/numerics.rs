@@ -92,7 +92,7 @@ pub const fn is_positive_normal(value: f64) -> bool {
 #[inline]
 #[must_use]
 pub fn exp_neg(x: f64) -> Option<f64> {
-    if !x.is_finite() || x < 0.0 {
+    if !is_finite_nonneg(x) {
         return None;
     }
     if x == 0.0 {
@@ -137,10 +137,10 @@ fn scale_pow2_two_step(scaled: f64, nf: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn exp_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
-    if !((0.0..f64::INFINITY).contains(&xs[0])
-        & (0.0..f64::INFINITY).contains(&xs[1])
-        & (0.0..f64::INFINITY).contains(&xs[2])
-        & (0.0..f64::INFINITY).contains(&xs[3]))
+    if !(is_finite_nonneg(xs[0])
+        & is_finite_nonneg(xs[1])
+        & is_finite_nonneg(xs[2])
+        & is_finite_nonneg(xs[3]))
     {
         return None;
     }
@@ -540,7 +540,7 @@ fn power_of_two(k: i32) -> f64 {
 #[inline]
 #[must_use]
 pub fn expm1_neg(x: f64) -> Option<f64> {
-    if !x.is_finite() || x < 0.0 {
+    if !is_finite_nonneg(x) {
         return None;
     }
     if x == 0.0 {
@@ -598,14 +598,10 @@ pub fn expm1_neg(x: f64) -> Option<f64> {
 #[inline]
 #[must_use]
 pub fn expm1_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
-    if !xs[0].is_finite()
-        || xs[0] < 0.0
-        || !xs[1].is_finite()
-        || xs[1] < 0.0
-        || !xs[2].is_finite()
-        || xs[2] < 0.0
-        || !xs[3].is_finite()
-        || xs[3] < 0.0
+    if !(is_finite_nonneg(xs[0])
+        & is_finite_nonneg(xs[1])
+        & is_finite_nonneg(xs[2])
+        & is_finite_nonneg(xs[3]))
     {
         return None;
     }

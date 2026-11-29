@@ -615,7 +615,7 @@ impl ExchangeStencil {
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a nonfinite coordinate.
-    #[inline]
+    #[inline(always)]
     pub fn at(grid: &FieldGrid, position: [f64; 2]) -> Result<Self, CoreError> {
         let [x, y] = grid.wrap_position(position)?;
         let (column, fx) = split(x / grid.cell_width() - 0.5);
@@ -627,7 +627,7 @@ impl ExchangeStencil {
         // 4 weights > 0, ~99%+ of calls) are already in strictly ascending
         // cell-index order with zero `rem_euclid` divisions, dedup scans, or
         // sorting, and outline edge/small-grid fallbacks to keep this frame tiny.
-        if cx_u32 >= 2 && cy_u32 >= 2 && usize::try_from(grid.cell_count()).is_ok() {
+        let stencil = if cx_u32 >= 2 && cy_u32 >= 2 && usize::try_from(grid.cell_count()).is_ok() {
             let cx_i = i64::from(cx_u32);
             let cy_i = i64::from(cy_u32);
             if column >= 0 && column + 1 < cx_i && row >= 0 && row + 1 < cy_i {
@@ -647,18 +647,23 @@ impl ExchangeStencil {
                     let cx = cx_u32 as usize;
                     let row0 = y0 * cx;
                     let row1 = (y0 + 1) * cx;
-                    return Ok(Self {
+                    Self {
                         cells: [row0 + x0, row0 + x0 + 1, row1 + x0, row1 + x0 + 1],
                         weights: [w00, w10, w01, w11],
                         len: 4,
-                    });
+                    }
+                } else {
+                    Self::at_edge(cx_u32, cy_u32, column, row, fx, fy)
                 }
+            } else if (-1..=cx_i).contains(&column) && (-1..=cy_i).contains(&row) {
+                Self::at_edge(cx_u32, cy_u32, column, row, fx, fy)
+            } else {
+                Self::at_slow(grid, column, row, fx, fy)?
             }
-            if (-1..=cx_i).contains(&column) && (-1..=cy_i).contains(&row) {
-                return Ok(Self::at_edge(cx_u32, cy_u32, column, row, fx, fy));
-            }
-        }
-        Self::at_slow(grid, column, row, fx, fy)
+        } else {
+            Self::at_slow(grid, column, row, fx, fy)?
+        };
+        Ok(stencil)
     }
 
     #[inline(never)]

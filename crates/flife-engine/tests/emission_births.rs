@@ -464,6 +464,111 @@ fn an_emission_that_spends_everything_exhausts_the_emitter_and_its_deposit_stand
     assert_eq!(world.energy_total(), 0.625);
 }
 
+#[test]
+fn emit_v1_grid_cic_matches_emit_bit_for_bit() {
+    let mut world_ref = field(8, 0.0);
+    let mut world_fast = field(8, 0.0);
+    let grid = *world_ref.grid();
+    let policy = EmissionPolicy::new(0.9).expect("policy");
+
+    for (id, pos, start_e, proposal) in [
+        (1_u64, [2.3, 5.7], 4.0, emission(&[0.6, 0.8], 0.25)),
+        (2_u64, [0.1, 7.9], 2.0, emission(&[-0.5, 0.5, 0.5], 0.0)),
+        (3_u64, [4.0, 4.0], 0.0, emission(&[1.0], 0.5)),
+        (4_u64, [3.5, 1.2], 1.25, emission(&[0.0, -1.0], 1.0)),
+    ] {
+        let mut b_ref = budget(start_e);
+        let mut b_fast = budget(start_e);
+        let mut d_ref = Deposits::new();
+        let mut d_fast = Deposits::new();
+        let s_ref = policy
+            .emit(
+                &grid,
+                OrganismId::new(id),
+                pos,
+                Some(&proposal),
+                &mut b_ref,
+                &mut d_ref,
+            )
+            .expect("ref emit");
+        let s_fast = policy
+            .emit_v1_grid_cic(
+                &grid,
+                OrganismId::new(id),
+                pos,
+                &proposal,
+                &mut b_fast,
+                &mut d_fast,
+            )
+            .expect("fast emit");
+        assert_eq!(s_fast, s_ref);
+        assert_eq!(b_fast.remaining().to_bits(), b_ref.remaining().to_bits());
+        assert_eq!(b_fast.is_exhausted(), b_ref.is_exhausted());
+        let sum_ref = apply_deposits(&mut world_ref, &mut d_ref).expect("apply ref");
+        let sum_fast = apply_deposits(&mut world_fast, &mut d_fast).expect("apply fast");
+        assert_eq!(sum_fast, sum_ref);
+    }
+    assert_eq!(world_fast.as_slice(), world_ref.as_slice());
+
+    // Error paths refuse identically and mutate neither budget nor deposits.
+    let valid = emission(&[1.0], 0.5);
+    let mut outside = valid;
+    outside.direction[0] = 1.5;
+    for (pos, proposal) in [
+        (
+            [2.0, 2.0],
+            Emission {
+                spend_fraction: 1.5,
+                ..valid
+            },
+        ),
+        (
+            [2.0, 2.0],
+            Emission {
+                spend_fraction: -0.1,
+                ..valid
+            },
+        ),
+        (
+            [2.0, 2.0],
+            Emission {
+                spend_fraction: f64::NAN,
+                ..valid
+            },
+        ),
+        ([f64::NAN, 2.0], valid),
+        ([2.0, 2.0], outside),
+    ] {
+        let mut b_ref = budget(2.0);
+        let mut b_fast = budget(2.0);
+        let mut d_ref = Deposits::new();
+        let mut d_fast = Deposits::new();
+        let e_ref = policy
+            .emit(
+                &grid,
+                OrganismId::new(9),
+                pos,
+                Some(&proposal),
+                &mut b_ref,
+                &mut d_ref,
+            )
+            .expect_err("ref err");
+        let e_fast = policy
+            .emit_v1_grid_cic(
+                &grid,
+                OrganismId::new(9),
+                pos,
+                &proposal,
+                &mut b_fast,
+                &mut d_fast,
+            )
+            .expect_err("fast err");
+        assert_eq!(e_fast.to_string(), e_ref.to_string());
+        assert_eq!(b_fast.remaining(), 2.0);
+        assert!(d_fast.is_empty());
+    }
+}
+
 /// Organism 1 emits at `at`, while organisms 1 and 2 both demand uptake
 /// there. Returns the grants they received and the next tick's density.
 #[expect(

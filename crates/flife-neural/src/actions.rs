@@ -477,13 +477,19 @@ impl ActionDecoding {
 }
 
 /// An emission proposal, before any budget is consulted.
+///
+/// `#[repr(C)]` keeps `spend_fraction` ahead of `direction` (no padding: both
+/// have 8-byte alignment) so `Option<Emission>` keeps its discriminant and
+/// spending fraction in the same cache line as [`DecodedActions`]'s
+/// reproduction scalars.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Emission {
-    /// The unit direction, `||a||₂ ≤ 1` as computed.
-    pub direction: [f64; CHANNELS],
     /// `f = 1 − e^(−r_max σ(o) Δt)`: the fraction of the energy available
     /// at the emission stage to spend.
     pub spend_fraction: f64,
+    /// The unit direction, `||a||₂ ≤ 1` as computed.
+    pub direction: [f64; CHANNELS],
 }
 
 impl From<Emission> for EmissionAction {
@@ -642,14 +648,20 @@ impl BuddingSteering {
 }
 
 /// One tick's decoded actions.
+///
+/// `#[repr(C)]` keeps the Phase-7 Stage 4/5 hot scalars (`attempt_probability`,
+/// `child_fraction`, and `emission`'s discriminant + `spend_fraction`) inside
+/// one 64-byte half-cache-line with zero added padding (every field is 8-byte
+/// aligned).
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct DecodedActions {
-    /// `λ = λ_max σ(o_split)`, attempts per second.
-    pub attempt_rate: f64,
     /// `p = 1 − e^(−λΔt)`, the probability of one attempt this tick.
     pub attempt_probability: f64,
     /// `β`, the child's share of the energy after the birth cost.
     pub child_fraction: f64,
+    /// `λ = λ_max σ(o_split)`, attempts per second.
+    pub attempt_rate: f64,
     /// `σ(o_gate)`.
     pub emission_gate: f64,
     /// The emission proposal: present when the gate is open and the

@@ -1398,6 +1398,10 @@ struct Working {
     secretory_readiness: f32,
     emission_cooldown_deadline: Tick,
     emitted: bool,
+    /// Whether Phase 7 produced a [`BirthIntent`] for this organism (the
+    /// ~192-byte intent itself is returned out-of-band in step-scoped staging
+    /// instead of bloating every `Working` row by ~200 B).
+    has_intent: bool,
     /// Exact emission payment settled by phase 7 for this organism, summed in
     /// canonical ascending identity order when dual-carrier trails are active
     /// so `Transfer::Emission` is independent of worker count and tiling.
@@ -1405,7 +1409,6 @@ struct Working {
     /// Residual energy captured by `V2-11` viability-floor lysis in Phase 8
     /// `clear_tiny`, handed to `Recycling` without `Flow::TinyReservoir`.
     lysed_residual: f64,
-    intent: Option<BirthIntent>,
 }
 
 impl Working {
@@ -3457,7 +3460,7 @@ impl World {
         // The tick then takes each lane's ledger flows and staged emissions
         // in lane order: what one thread settling every organism in identity
         // order would have recorded, in its order.
-        let active_settle_tiles = settle_with(
+        let (active_settle_tiles, tick_intents) = settle_with(
             rules,
             population,
             observed,
@@ -3581,9 +3584,9 @@ impl World {
         // Phase 8: the last stages of organisms that do not reproduce, then
         // the births as one transaction, then the parents' last stages.
         // On parallel worlds (`working.len() >= 1_024 && lanes.len() > 1`),
-        // `SplitTile` collects `intent_indices`, `emitted`, and settled fates
-        // in one parallel pass over `working`, eliminating three redundant
-        // serial scans of `working` and a second parallel fate scan.
+        // `SplitTile` collects `emitted` and settled fates in one parallel
+        // pass over `working`, eliminating redundant serial scans of `working`
+        // and a second parallel fate scan.
         struct PrecomputedFates {
             tile_len: usize,
             tile_specs: Vec<(usize, usize, usize)>,
@@ -3592,7 +3595,6 @@ impl World {
         }
         let mut live = 0_u64;
         let mut emitted = 0_usize;
-        let mut intent_indices: Vec<usize> = Vec::new();
         let mut precomputed_fates: Option<PrecomputedFates> = None;
         let mut late_dies = false;
         if working.len() >= 1_024 && lanes.len() > 1 {
@@ -3611,7 +3613,6 @@ impl World {
                 emitted: usize,
                 survivors: usize,
                 tiny_indices: Vec<usize>,
-                intent_indices: Vec<usize>,
                 dies: Vec<(usize, BudgetStage)>,
             }
             let mut tiles: Vec<SplitTile<'_>> = working
@@ -3624,7 +3625,6 @@ impl World {
                     emitted: 0,
                     survivors: 0,
                     tiny_indices: Vec::new(),
-                    intent_indices: Vec::new(),
                     dies: Vec::new(),
                 })
                 .collect();
@@ -3639,9 +3639,8 @@ impl World {
                     for (offset, organism) in tile.chunk.iter_mut().enumerate() {
                         let idx = tile.base + offset;
                         tile_emitted += usize::from(organism.emitted);
-                        if organism.intent.is_some() {
+                        if organism.has_intent {
                             count += 1;
-                            tile.intent_indices.push(idx);
                         } else if organism.vitality.is_alive() {
                             organism
                                 .vitality
@@ -3684,7 +3683,6 @@ impl World {
                 total_survivors += tile.survivors;
                 tile_specs.push((tile.base, tile.chunk.len(), tile.survivors));
                 tiny_indices.extend(tile.tiny_indices);
-                intent_indices.extend(tile.intent_indices);
                 die_list.extend(tile.dies);
             }
             for idx in tiny_indices {
@@ -3715,10 +3713,9 @@ impl World {
                 die_list,
             });
         } else {
-            for (idx, organism) in working.iter_mut().enumerate() {
-                if organism.intent.is_some() {
+            for organism in working.iter_mut() {
+                if organism.has_intent {
                     live += 1;
-                    intent_indices.push(idx);
                 } else if organism.vitality.is_alive() {
                     organism
                         .vitality
@@ -3737,28 +3734,36 @@ impl World {
         // Row `idx` of `working` is the population's `idx`-th slot in
         // identity order unless phase 1 removed organisms from `rows`
         // (`Intervention::RemoveOrganisms`); then the genome is looked up by
-        // identity.
+        // identity. Consume `tick_intents` here so its staging is freed before
+        // `resolve_births_with_wave_preparer` allocates birth outcomes.
         let ordered_slots = population.ordered_slots();
+        let mut intent_indices = Vec::new();
+        reserve_for(&mut intent_indices, tick_intents.len(), "birth indices")?;
         let mut requests = Vec::new();
-        reserve_for(&mut requests, intent_indices.len(), "birth requests")?;
-        for &idx in &intent_indices {
-            if let Some(intent) = working[idx].intent {
-                let genome = ordered_slots
-                    .get(idx)
-                    .copied()
-                    .and_then(|slot| {
-                        let s = slot as usize;
-                        (population.id_at_slot(s) == Some(intent.parent))
-                            .then(|| population.genome_and_arena_at_slot(s).0)
-                            .flatten()
-                    })
-                    .or_else(|| population.genome(intent.parent))
-                    .ok_or_else(|| CoreError::StateConflict {
-                        operation: "read genome",
-                        detail: format!("{} has no genome", intent.parent),
-                    })?;
-                requests.push(BirthRequest { intent, genome });
+        reserve_for(&mut requests, tick_intents.len(), "birth requests")?;
+        let mut watched_intent: Option<BirthIntent> = None;
+        for (idx, intent) in tick_intents {
+            debug_assert!(working[idx].has_intent);
+            debug_assert_eq!(working[idx].committed.id, intent.parent);
+            if watch.organism == Some(intent.parent) {
+                watched_intent = Some(intent);
             }
+            intent_indices.push(idx);
+            let genome = ordered_slots
+                .get(idx)
+                .copied()
+                .and_then(|slot| {
+                    let s = slot as usize;
+                    (population.id_at_slot(s) == Some(intent.parent))
+                        .then(|| population.genome_and_arena_at_slot(s).0)
+                        .flatten()
+                })
+                .or_else(|| population.genome(intent.parent))
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "read genome",
+                    detail: format!("{} has no genome", intent.parent),
+                })?;
+            requests.push(BirthRequest { intent, genome });
         }
         let mutator = Mutator::new(rules.rng, rules.mutation, &rules.catalog, rules.limits)?;
         let context = BirthContext {
@@ -3816,13 +3821,7 @@ impl World {
                 organism.cooldown_deadline = birth.parent_cooldown_deadline;
             }
         }
-        if let (Some(record), Some(intent)) = (
-            transactions.as_mut(),
-            watch
-                .organism
-                .and_then(|id| find(working, id))
-                .and_then(|organism| organism.intent),
-        ) {
+        if let (Some(record), Some(intent)) = (transactions.as_mut(), watched_intent) {
             record.reproduction = Some(attempted(&births, &intent)?);
         }
         for &idx in &intent_indices {
@@ -6002,9 +6001,9 @@ fn gather_working_rows(
             secretory_readiness: 0.0,
             emission_cooldown_deadline: Tick::new(0),
             emitted: false,
+            has_intent: false,
             emission_paid: 0.0,
             lysed_residual: 0.0,
-            intent: None,
         };
         set_len_reuse(working, rows.len(), placeholder);
         let tile_count = workers
@@ -6081,9 +6080,9 @@ fn gather_working_rows(
                     slot.secretory_readiness = organism.secretory_readiness;
                     slot.emission_cooldown_deadline = organism.emission_cooldown_deadline;
                     slot.emitted = false;
+                    slot.has_intent = false;
                     slot.emission_paid = 0.0;
                     slot.lysed_residual = 0.0;
-                    slot.intent = None;
                 }
                 Ok(())
             },
@@ -6126,9 +6125,9 @@ fn gather_working_rows(
                 secretory_readiness: organism.secretory_readiness,
                 emission_cooldown_deadline: organism.emission_cooldown_deadline,
                 emitted: false,
+                has_intent: false,
                 emission_paid: 0.0,
                 lysed_residual: 0.0,
-                intent: None,
             });
         }
     }
@@ -7001,17 +7000,18 @@ where
 
 /// [`in_runs`] over rows that `work` changes: the same split into
 /// contiguous identity-ordered runs, one per lane, each with the index of
-/// its first row, and the first error in identity order. `operation` names
-/// the phase in its own refusals.
-fn in_runs_mut<T, F>(
+/// its first row, returning each lane's output in lane order or the first
+/// error in identity order. `operation` names the phase in its own refusals.
+fn in_runs_mut<T, R, F>(
     rows: &mut [T],
     lanes: &mut [DecisionLane],
     operation: &'static str,
     work: &F,
-) -> Result<(), CoreError>
+) -> Result<Vec<R>, CoreError>
 where
     T: Send,
-    F: Fn(usize, &mut [T], &mut DecisionLane) -> Result<(), CoreError> + Sync,
+    R: Send,
+    F: Fn(usize, &mut [T], &mut DecisionLane) -> Result<R, CoreError> + Sync,
 {
     let worker_budget = lanes.len();
     let used = worker_budget
@@ -7024,14 +7024,15 @@ where
         });
     };
     if used == 1 {
-        return work(0, rows, first);
+        return Ok(vec![work(0, rows, first)?]);
     }
     let length = rows.len().div_ceil(used);
     let mut runs = rows.chunks_mut(length);
     let head = runs.next().unwrap_or_default();
     let tail_count = runs.len();
-    let mut tail_results: Vec<Result<(), CoreError>> = (0..tail_count).map(|_| Ok(())).collect();
-    let mut head_result = Ok(());
+    let mut tail_results: Vec<Option<Result<R, CoreError>>> =
+        (0..tail_count).map(|_| None).collect();
+    let mut head_result: Option<Result<R, CoreError>> = None;
     flife_core::pool::scope_workers(worker_budget, operation, |scope| {
         for (index, ((run, lane), slot)) in runs
             .zip(others.iter_mut())
@@ -7039,16 +7040,19 @@ where
             .enumerate()
         {
             scope.spawn(move || {
-                *slot = work((index + 1) * length, run, lane);
+                *slot = Some(work((index + 1) * length, run, lane));
             });
         }
-        head_result = work(0, head, first);
+        head_result = Some(work(0, head, first));
     })?;
-    head_result?;
-    for result in tail_results {
-        result?;
+    let mut outputs = Vec::with_capacity(1 + tail_count);
+    if let Some(result) = head_result {
+        outputs.push(result?);
     }
-    Ok(())
+    for result in tail_results.into_iter().flatten() {
+        outputs.push(result?);
+    }
+    Ok(outputs)
 }
 
 /// Target number of dynamic work-stealing settle tiles for `workers` CPU
@@ -8288,9 +8292,104 @@ fn pre_settle_stage123(
     Ok(active_tiles)
 }
 
+/// Cold out-of-line V2 / non-`GridCicV1` emission stage for
+/// [`finish_pre_settled_stage45`], keeping the baseline V1 loop body compact
+/// so `emit_v1_grid_cic` + `ExchangeStencil::at` inline cleanly in registers.
+#[cold]
+#[inline(never)]
+fn finish_pre_settled_v2_emission(
+    rules: &Rules,
+    organism: &mut Working,
+    decision: &Decision,
+    from: Tick,
+    emissions: &mut Deposits,
+    trail_emissions: Option<&mut Deposits>,
+    exchange: &mut ExchangeScratch,
+) -> Result<bool, CoreError> {
+    let mut footprint = CachedFootprint::new();
+    let position = organism.position;
+    let velocity = organism.velocity;
+    let mut budget = organism.budget;
+    let (emission, next_readiness, next_cooldown_deadline) = reference_emission(
+        rules,
+        organism,
+        decision,
+        position,
+        velocity,
+        from,
+        &mut budget,
+        emissions,
+        trail_emissions,
+        exchange,
+        &mut footprint,
+    )?;
+    organism.budget = budget;
+    organism.emission_paid = emission.cost.paid;
+    organism.emitted = emission.emitted();
+    organism.secretory_readiness = next_readiness;
+    organism.emission_cooldown_deadline = next_cooldown_deadline;
+    organism
+        .vitality
+        .check(BudgetStage::Emission, &organism.budget)
+}
+
+/// Cold out-of-line reproduction attempt evaluation for
+/// [`finish_pre_settled_stage45`] (reached only when an organism is off
+/// cooldown and meets `minimum_attempt_energy` or has an out-of-range decoded
+/// parameter).
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cold out-of-line reproduction proposal path for finish_pre_settled_stage45"
+)]
+fn finish_pre_settled_try_reproduce(
+    rules: &Rules,
+    organism: &mut Working,
+    decision: &Decision,
+    from: Tick,
+    attempt_probability: f64,
+    child_fraction: f64,
+    row_idx: usize,
+    intents: &mut Vec<(usize, BirthIntent)>,
+) -> Result<(), CoreError> {
+    if rules
+        .reproduction
+        .attempts(&rules.rng, organism.committed.id, from, attempt_probability)?
+    {
+        let parent = ParentState {
+            id: organism.committed.id,
+            lineage: organism.committed.lineage,
+            generation: organism.committed.generation,
+            position: organism.position,
+            cooldown_deadline: organism.cooldown_deadline,
+        };
+        let proposal =
+            rules
+                .reproduction
+                .attempted(&parent, from, child_fraction, &organism.budget)?;
+        if let ReproductionProposal::Intent(intent) = proposal {
+            let finalized =
+                finalize_birth_intent(rules, organism, decision, None, organism.velocity, intent)?;
+            organism.has_intent = true;
+            intents.push((row_idx, finalized));
+        }
+    }
+    Ok(())
+}
+
+/// One work-stealing Phase 6–7 settle tile task with step-scoped birth intents.
+struct SettleTileTask<'a> {
+    start: usize,
+    run: &'a mut [Working],
+    buf: &'a mut SettleTileBuf,
+    intents: Vec<(usize, BirthIntent)>,
+}
+
 /// Complete Phases 6–7 Stages 4–5 (emission and reproduction proposal) on
 /// `working` and `settle_tiles[..pre_settled_tiles]` whose Stages 1–3 already
 /// finished inside [`pre_settle_stage123`] during the off-CPU GPU overlap.
+/// Returns `(active_tiles, intents)` with `intents` in ascending identity order.
 fn finish_pre_settled_stage45(
     rules: &Rules,
     from: Tick,
@@ -8299,7 +8398,7 @@ fn finish_pre_settled_stage45(
     lanes: &mut [DecisionLane],
     settle_tiles: &mut [SettleTileBuf],
     pre_settled_tiles: usize,
-) -> Result<usize, CoreError> {
+) -> Result<(usize, Vec<(usize, BirthIntent)>), CoreError> {
     for lane in lanes.iter_mut() {
         lane.flows.clear();
         lane.emissions.clear();
@@ -8331,84 +8430,102 @@ fn finish_pre_settled_stage45(
         tile.transactions = None;
     }
     let worker_budget = lanes.len();
-    let mut tasks: Vec<(&mut [Working], &mut SettleTileBuf)> = working
+    let v1_plain_grid_cic = rules.v2.dual_carrier().is_none()
+        && !rules.v2.emission().any_enabled()
+        && matches!(rules.exchange, ExchangeKernel::GridCicV1);
+    let min_attempt_energy = rules.reproduction.rules().minimum_attempt_energy;
+    let mut tasks: Vec<SettleTileTask<'_>> = working
         .chunks_mut(sub_len)
         .zip(settle_tiles[..active_tiles].iter_mut())
+        .enumerate()
+        .map(|(idx, (run, buf))| SettleTileTask {
+            start: idx * sub_len,
+            run,
+            buf,
+            intents: Vec::new(),
+        })
         .collect();
     flife_core::pool::try_parallel_tasks_with_lanes(
         worker_budget,
         "settle stages 4-5",
         lanes,
         &mut tasks,
-        |_, (sub_run, buf), lane| {
+        |_, task, lane| {
             let exchange = &mut lane.exchange;
-            for organism in sub_run.iter_mut() {
+            for (offset, organism) in task.run.iter_mut().enumerate() {
                 if !organism.vitality.is_alive() {
                     continue;
                 }
                 let decision = organism.decision(decisions);
-                let mut footprint = CachedFootprint::new();
-                let position = organism.position;
-                let velocity = organism.velocity;
-                let mut budget = organism.budget;
-                let (emission, next_readiness, next_cooldown_deadline) = reference_emission(
+                if v1_plain_grid_cic {
+                    if let Some(em) = decision.actions.emission.as_ref() {
+                        let mut budget = organism.budget;
+                        let emission = rules.emission.emit_v1_grid_cic(
+                            &rules.grid,
+                            organism.committed.id,
+                            organism.position,
+                            em,
+                            &mut budget,
+                            &mut task.buf.emissions,
+                        )?;
+                        if emission.emitted() {
+                            organism.budget = budget;
+                            organism.emission_paid = emission.cost.paid;
+                            organism.emitted = true;
+                            if !organism
+                                .vitality
+                                .check(BudgetStage::Emission, &organism.budget)?
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                } else if !finish_pre_settled_v2_emission(
                     rules,
                     organism,
                     decision,
-                    position,
-                    velocity,
                     from,
-                    &mut budget,
-                    &mut buf.emissions,
-                    buf.trail_emissions.as_mut(),
+                    &mut task.buf.emissions,
+                    task.buf.trail_emissions.as_mut(),
                     exchange,
-                    &mut footprint,
-                )?;
-                organism.budget = budget;
-                organism.emission_paid = emission.cost.paid;
-                organism.emitted = emission.emitted();
-                organism.secretory_readiness = next_readiness;
-                organism.emission_cooldown_deadline = next_cooldown_deadline;
-                if !organism
-                    .vitality
-                    .check(BudgetStage::Emission, &organism.budget)?
-                {
+                )? {
                     continue;
                 }
                 let attempt_probability =
                     rules.effective_attempt_probability(organism, decision)?;
-                if from >= organism.cooldown_deadline
-                    && rules.reproduction.attempts(
-                        &rules.rng,
-                        organism.committed.id,
-                        from,
-                        attempt_probability,
-                    )?
-                {
-                    let parent = ParentState {
-                        id: organism.committed.id,
-                        lineage: organism.committed.lineage,
-                        generation: organism.committed.generation,
-                        position,
-                        cooldown_deadline: organism.cooldown_deadline,
-                    };
-                    let proposal = rules.reproduction.attempted(
-                        &parent,
-                        from,
-                        decision.actions.child_fraction,
-                        &organism.budget,
-                    )?;
-                    if let ReproductionProposal::Intent(intent) = proposal {
-                        organism.intent = Some(finalize_birth_intent(
-                            rules, organism, decision, None, velocity, intent,
-                        )?);
+                if from >= organism.cooldown_deadline {
+                    // `finish_pre_settled_stage45` runs only with `watched.is_none()`,
+                    // so `NoAttempt` and `Unviable(BelowAttemptEnergy)` have identical
+                    // state transitions; skip the 10-round Philox draw when remaining
+                    // energy is strictly below `minimum_attempt_energy` and both
+                    // decoded reproduction parameters are valid.
+                    let child_fraction = decision.actions.child_fraction;
+                    let needs_attempt_eval = organism.budget.remaining() >= min_attempt_energy
+                        || !(0.0..=1.0).contains(&attempt_probability)
+                        || !(child_fraction > 0.0 && child_fraction < 1.0);
+                    if needs_attempt_eval {
+                        finish_pre_settled_try_reproduce(
+                            rules,
+                            organism,
+                            decision,
+                            from,
+                            attempt_probability,
+                            child_fraction,
+                            task.start + offset,
+                            &mut task.intents,
+                        )?;
                     }
                 }
             }
             Ok(())
         },
     )?;
-    Ok(active_tiles)
+    let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
+    let mut intents = Vec::with_capacity(total_intents);
+    for task in tasks {
+        intents.extend(task.intents);
+    }
+    Ok((active_tiles, intents))
 }
 
 /// Phases 6 and 7 for every working organism, on the lanes (or pre-reserved
@@ -8433,7 +8550,7 @@ fn settle_all(
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
-) -> Result<usize, CoreError> {
+) -> Result<(usize, Vec<(usize, BirthIntent)>), CoreError> {
     let (by_demand, granted, compositions, packet_compositions) = grants;
     let (row_to_spatial, spatial_uptake) = spatial_precomputed;
     let use_precomputed = !spatial_uptake.is_empty()
@@ -8480,27 +8597,33 @@ fn settle_all(
                 tile.clear();
             }
         }
-        let mut tasks: Vec<(usize, &mut [Working], &mut SettleTileBuf)> = working
+        let mut tasks: Vec<SettleTileTask<'_>> = working
             .chunks_mut(sub_len)
             .zip(settle_tiles[..active_tiles].iter_mut())
             .enumerate()
-            .map(|(idx, (sub_run, buf))| (idx * sub_len, sub_run, buf))
+            .map(|(idx, (run, buf))| SettleTileTask {
+                start: idx * sub_len,
+                run,
+                buf,
+                intents: Vec::new(),
+            })
             .collect();
         flife_core::pool::try_parallel_tasks_with_lanes(
             worker_budget,
             "settle",
             lanes,
             &mut tasks,
-            |_, (start, sub_run, buf), lane| {
+            |_, task, lane| {
                 let DecisionLane {
                     exchange, packets, ..
                 } = lane;
-                let mut live = sub_run
+                let mut live = task
+                    .run
                     .first()
                     .map(|first| population.ascending_from(first.committed.id));
                 let mut stack_packets = [(0.0_f64, 0_u32); PACKETS_PER_ORGANISM];
-                for (offset, organism) in sub_run.iter_mut().enumerate() {
-                    let row_idx = *start + offset;
+                for (offset, organism) in task.run.iter_mut().enumerate() {
+                    let row_idx = task.start + offset;
                     let precomputed_uptake: Option<PrecomputedUptake> =
                         use_precomputed.then(|| spatial_uptake[row_to_spatial[row_idx] as usize]);
                     let packet_slice: &[(f64, u32)] = if precomputed_uptake.is_some() {
@@ -8549,30 +8672,38 @@ fn settle_all(
                         compositions,
                         precomputed_uptake,
                     };
-                    let record =
-                        (watched == Some(organism.committed.id)).then_some(&mut buf.transactions);
-                    settle_stages(
+                    let record = (watched == Some(organism.committed.id))
+                        .then_some(&mut task.buf.transactions);
+                    let (settled, intent) = settle_stages(
                         rules,
                         organism,
                         decision,
                         traits,
                         &mut stages,
                         from,
-                        &mut buf.flows,
-                        &mut buf.emissions,
-                        buf.trail_emissions.as_mut(),
-                        buf.byproducts.as_mut(),
+                        &mut task.buf.flows,
+                        &mut task.buf.emissions,
+                        task.buf.trail_emissions.as_mut(),
+                        task.buf.byproducts.as_mut(),
                         exchange,
                         record,
-                    )?
-                    .apply(organism);
+                    )?;
+                    settled.apply(organism);
+                    if let Some(intent) = intent {
+                        task.intents.push((row_idx, intent));
+                    }
                 }
                 Ok(())
             },
         )?;
-        return Ok(active_tiles);
+        let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
+        let mut intents = Vec::with_capacity(total_intents);
+        for task in tasks {
+            intents.extend(task.intents);
+        }
+        return Ok((active_tiles, intents));
     }
-    in_runs_mut(working, lanes, "settle", &|start, run, lane| {
+    let lane_intents = in_runs_mut(working, lanes, "settle", &|start, run, lane| {
         let DecisionLane {
             exchange,
             packets,
@@ -8587,6 +8718,7 @@ fn settle_all(
             .first()
             .map(|first| population.ascending_from(first.committed.id));
         let mut stack_packets = [(0.0_f64, 0_u32); PACKETS_PER_ORGANISM];
+        let mut local_intents = Vec::new();
         for (offset, organism) in run.iter_mut().enumerate() {
             let row_idx = start + offset;
             let precomputed_uptake: Option<PrecomputedUptake> =
@@ -8638,7 +8770,7 @@ fn settle_all(
                 precomputed_uptake,
             };
             let record = (watched == Some(organism.committed.id)).then_some(&mut *transactions);
-            settle_stages(
+            let (settled, intent) = settle_stages(
                 rules,
                 organism,
                 decision,
@@ -8651,12 +8783,20 @@ fn settle_all(
                 byproducts.as_mut(),
                 exchange,
                 record,
-            )?
-            .apply(organism);
+            )?;
+            settled.apply(organism);
+            if let Some(intent) = intent {
+                local_intents.push((row_idx, intent));
+            }
         }
-        Ok(())
+        Ok(local_intents)
     })?;
-    Ok(0)
+    let total_intents: usize = lane_intents.iter().map(Vec::len).sum();
+    let mut intents = Vec::with_capacity(total_intents);
+    for local in lane_intents {
+        intents.extend(local);
+    }
+    Ok((0, intents))
 }
 
 /// The fewest unique debited cells a lane takes in [`compositions_into`].
@@ -11887,8 +12027,9 @@ fn attempted(births: &Births, intent: &BirthIntent) -> Result<ReproductionOutcom
 }
 
 /// What phases 6 and 7 change of one working organism: its budget and
-/// vitality, its velocity and position, whether it emitted, and its birth
-/// intent. [`settle_stages`] computes it without
+/// vitality, its velocity and position, whether it emitted, and whether it
+/// proposed a birth (the ~192-byte [`BirthIntent`] itself is returned
+/// out-of-band alongside [`Settled`]). [`settle_stages`] computes it without
 /// writing the row, so a backend's phase 6 writes no row until every
 /// organism has settled (FL-032).
 #[derive(Debug, Clone, Copy)]
@@ -11900,8 +12041,8 @@ struct Settled {
     secretory_readiness: f32,
     emission_cooldown_deadline: Tick,
     emitted: bool,
+    has_intent: bool,
     emission_paid: f64,
-    intent: Option<BirthIntent>,
 }
 
 impl Settled {
@@ -11915,8 +12056,8 @@ impl Settled {
             secretory_readiness: organism.secretory_readiness,
             emission_cooldown_deadline: organism.emission_cooldown_deadline,
             emitted: organism.emitted,
+            has_intent: organism.has_intent,
             emission_paid: organism.emission_paid,
-            intent: organism.intent,
         }
     }
 
@@ -11929,8 +12070,8 @@ impl Settled {
         organism.secretory_readiness = self.secretory_readiness;
         organism.emission_cooldown_deadline = self.emission_cooldown_deadline;
         organism.emitted = self.emitted;
+        organism.has_intent = self.has_intent;
         organism.emission_paid = self.emission_paid;
-        organism.intent = self.intent;
     }
 }
 
@@ -12810,7 +12951,7 @@ fn settle_stages(
     byproducts: Option<&mut Deposits>,
     exchange_scratch: &mut ExchangeScratch,
     record: Option<&mut Option<Transactions>>,
-) -> Result<Settled, CoreError> {
+) -> Result<(Settled, Option<BirthIntent>), CoreError> {
     let mut settled = Settled::of(organism);
     let mut footprint = CachedFootprint::new();
     let opening = settled.budget.remaining();
@@ -12877,7 +13018,7 @@ fn settle_stages(
         .vitality
         .check(BudgetStage::Chemistry, &settled.budget)?
     {
-        return Ok(settled);
+        return Ok((settled, None));
     }
     let maintenance = stages.maintenance(rules, organism, &mut settled.budget)?;
     maintenance.record(ledger)?;
@@ -12888,7 +13029,7 @@ fn settle_stages(
         .vitality
         .check(BudgetStage::Maintenance, &settled.budget)?
     {
-        return Ok(settled);
+        return Ok((settled, None));
     }
 
     let moved = stages.movement(rules, organism, absorbed, &mut settled.budget)?;
@@ -12904,7 +13045,7 @@ fn settle_stages(
         .vitality
         .check(BudgetStage::Motion, &settled.budget)?
     {
-        return Ok(settled);
+        return Ok((settled, None));
     }
 
     let (emission, next_readiness, next_cooldown_deadline) = stages.emission(
@@ -12930,7 +13071,7 @@ fn settle_stages(
         .vitality
         .check(BudgetStage::Emission, &settled.budget)?
     {
-        return Ok(settled);
+        return Ok((settled, None));
     }
 
     let parent = ParentState {
@@ -12952,24 +13093,55 @@ fn settle_stages(
             ReproductionProposal::Exhausted | ReproductionProposal::Intent(_) => None,
         };
     }
-    if let ReproductionProposal::Intent(intent) = proposal {
-        settled.intent = Some(finalize_birth_intent(
+    let finalized_intent = if let ReproductionProposal::Intent(intent) = proposal {
+        let finalized = finalize_birth_intent(
             rules,
             organism,
             decision,
             Some(traits),
             settled.velocity,
             intent,
-        )?);
-    }
-    Ok(settled)
+        )?;
+        settled.has_intent = true;
+        Some(finalized)
+    } else {
+        None
+    };
+    Ok((settled, finalized_intent))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{all_f32_finite, compute_tile_compositions};
+    use super::{Settled, Working, all_f32_finite, compute_tile_compositions};
     use flife_field::state::CHANNELS;
     use flife_field::{BufferLimits, FieldGrid, FieldState};
+    use flife_neural::{DecodedActions, Emission};
+
+    #[test]
+    fn working_settled_and_emission_layouts_stay_compact() {
+        // `Working` and `Settled` must stay compact by keeping `BirthIntent`
+        // out-of-band (200 B/organism saved in `Scratch::working`).
+        assert!(
+            size_of::<Working>() <= 208,
+            "Working grew to {} bytes",
+            size_of::<Working>()
+        );
+        assert!(
+            size_of::<Settled>() <= 112,
+            "Settled grew to {} bytes",
+            size_of::<Settled>()
+        );
+        assert_eq!(
+            core::mem::offset_of!(Emission, spend_fraction),
+            0,
+            "Emission::spend_fraction should sit ahead of direction for cache locality"
+        );
+        assert_eq!(size_of::<Emission>(), 264);
+        assert!(
+            core::mem::offset_of!(DecodedActions, emission) <= 32,
+            "DecodedActions::emission should share the front cache line with attempt_probability"
+        );
+    }
 
     #[test]
     fn all_f32_finite_matches_std_across_special_values_and_lengths() {

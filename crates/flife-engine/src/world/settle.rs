@@ -64,7 +64,7 @@ use crate::lifecycle::{BudgetStage, Vitality};
 use crate::motion::MotionSettlement;
 use crate::population::Population;
 use crate::reproduction::{
-    BirthRequest, ParentState, ReproductionProposal, Unviable, check_probability,
+    BirthIntent, BirthRequest, ParentState, ReproductionProposal, Unviable, check_probability,
 };
 
 /// The world's phase 6 backend and the host's lists for it.
@@ -176,7 +176,7 @@ pub(super) fn settle_with(
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
     settle: &mut Settle,
-) -> Result<usize, CoreError> {
+) -> Result<(usize, Vec<(usize, BirthIntent)>), CoreError> {
     let (by_demand, granted, grants_bins) = grants;
     let (cell_compositions, packet_compositions) = compositions;
     let super::SpatialSettle {
@@ -206,9 +206,9 @@ pub(super) fn settle_with(
             lanes,
             work,
         ) {
-            Ok(()) => {
+            Ok(intents) => {
                 report.ticks = report.ticks.saturating_add(1);
-                return Ok(0);
+                return Ok((0, intents));
             }
             Err(error) => {
                 report.reference_ticks = report.reference_ticks.saturating_add(1);
@@ -273,7 +273,7 @@ pub(super) fn settle_with(
             spatial_uptake,
         );
     }
-    let active_tiles = settle_all(
+    let (active_tiles, intents) = settle_all(
         rules,
         population,
         (by_demand, granted, cell_compositions, packet_compositions),
@@ -289,7 +289,7 @@ pub(super) fn settle_with(
         report.failure = failure;
         *backend = None;
     }
-    Ok(active_tiles)
+    Ok((active_tiles, intents))
 }
 
 /// Phases 6 and 7 with `device`'s chemistry, maintenance, motion, emission
@@ -310,7 +310,7 @@ fn settle_on(
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     work: &mut SettleWork,
-) -> Result<(), CoreError> {
+) -> Result<Vec<(usize, BirthIntent)>, CoreError> {
     // Before any dispatch: a model or exchange kernel the port does not
     // implement is refused here, not after its chemistry has run.
     if !rules.exchange.is_grid_cic() {
@@ -533,7 +533,7 @@ fn settle_on(
         lane.transactions = None;
     }
     settled.extend(working.iter().map(Settled::of));
-    {
+    let lane_intents = {
         let rows: &[Working] = working;
         let (chemistry_out, motion_out, emission_out, emitters, proposal_out, proposers) = (
             &*chemistry_out,
@@ -560,6 +560,7 @@ fn settle_on(
                 let mut live = rows
                     .get(start)
                     .map(|first| population.ascending_from(first.committed.id));
+                let mut local_intents = Vec::new();
                 for (offset, slot) in run.iter_mut().enumerate() {
                     let index = start + offset;
                     let missing = || differ(format!("no outcome for row {index}"));
@@ -582,7 +583,7 @@ fn settle_on(
                     };
                     let record =
                         (watched == Some(organism.committed.id)).then_some(&mut *transactions);
-                    *slot = settle_stages(
+                    let (settled_row, intent) = settle_stages(
                         rules,
                         organism,
                         decision,
@@ -596,16 +597,25 @@ fn settle_on(
                         exchange,
                         record,
                     )?;
-                    stages.check_fate(organism.committed.id, &slot.vitality)?;
+                    stages.check_fate(organism.committed.id, &settled_row.vitality)?;
+                    *slot = settled_row;
+                    if let Some(intent) = intent {
+                        local_intents.push((index, intent));
+                    }
                 }
-                Ok(())
+                Ok(local_intents)
             },
-        )?;
-    }
+        )?
+    };
     for (organism, settled) in working.iter_mut().zip(settled.iter()) {
         settled.apply(organism);
     }
-    Ok(())
+    let total_intents: usize = lane_intents.iter().map(Vec::len).sum();
+    let mut intents = Vec::with_capacity(total_intents);
+    for local in lane_intents {
+        intents.extend(local);
+    }
+    Ok(intents)
 }
 
 /// The constants maintenance and motion use, as the port takes them.

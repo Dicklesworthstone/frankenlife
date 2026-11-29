@@ -1513,5 +1513,86 @@ fn observe_for_controller_f32_checked_into_tracks_f32_finiteness_exactly() {
             assert_eq!(fin, expect_finite, "L={grad_len}, val={val:e}");
             assert_eq!(fin, f32_buf.iter().all(|v| v.is_finite()));
         }
+
+        // Many finite channels whose sum `Σ |z_k| >= F32_FINITE_LIMIT` while
+        // every individual `|z_k| < F32_FINITE_LIMIT` must still trigger the
+        // cold exact verifier and report `all_f32_finite == true`.
+        let mut sum_overflow_raw = RawSample {
+            values: [0.0; PLANES],
+            dx: [0.0; PLANES],
+            dy: [0.0; PLANES],
+        };
+        for (c, slot) in sum_overflow_raw.values.iter_mut().enumerate().skip(1) {
+            *slot = if c.is_multiple_of(2) { 2.0e37 } else { -2.0e37 };
+        }
+        let sum_ref =
+            observe_for_controller(&sum_overflow_raw, &intrinsic, &unit_reg_scales).expect("ref");
+        let mut f32_buf = [0.0_f32; SENSOR_WIDTH];
+        let mut g_buf = [[0.0_f64; 2]; PLANES];
+        let sum_fin = observe_for_controller_f32_checked_into(
+            &sum_overflow_raw,
+            &intrinsic,
+            &unit_reg_scales,
+            &mut f32_buf,
+            &mut g_buf,
+        )
+        .expect("sum overflow ok");
+        assert!(sum_fin, "L={grad_len}: every individual lane fits in f32");
+        assert_eq!(sum_fin, f32_buf.iter().all(|v| v.is_finite()));
+        for k in 0..SENSOR_WIDTH {
+            assert_eq!(f32_buf[k].to_bits(), (sum_ref.inputs[k] as f32).to_bits());
+        }
+
+        // Huge finite `gx0` + `gy0` overflowing `gx0 + gy0` to `+Inf` still
+        // validates finite and matches `observe_for_controller` bit-for-bit.
+        let mut grad_sum_raw = RawSample {
+            values: [0.0; PLANES],
+            dx: [0.0; PLANES],
+            dy: [0.0; PLANES],
+        };
+        grad_sum_raw.dx[0] = 1.0e307;
+        grad_sum_raw.dy[0] = 1.0e307;
+        // Ensure `l * gx0` stays finite for `grad_len = 2.5`.
+        let grad_ref =
+            observe_for_controller(&grad_sum_raw, &intrinsic, &unit_reg_scales).expect("ref grad");
+        let grad_fin = observe_for_controller_f32_checked_into(
+            &grad_sum_raw,
+            &intrinsic,
+            &unit_reg_scales,
+            &mut f32_buf,
+            &mut g_buf,
+        )
+        .expect("huge finite gx0+gy0 ok");
+        assert!(grad_fin);
+        for k in 0..SENSOR_WIDTH {
+            assert_eq!(f32_buf[k].to_bits(), (grad_ref.inputs[k] as f32).to_bits());
+        }
+
+        // Nonfinite moment values must error identically to `observe_for_controller`.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad_raw = RawSample {
+                values: [0.0; PLANES],
+                dx: [0.0; PLANES],
+                dy: [0.0; PLANES],
+            };
+            bad_raw.values[19] = bad;
+            assert!(
+                observe_for_controller(&bad_raw, &intrinsic, &unit_reg_scales).is_err(),
+                "ref should reject {bad}"
+            );
+            assert!(
+                matches!(
+                    observe_for_controller_f32_checked_into(
+                        &bad_raw,
+                        &intrinsic,
+                        &unit_reg_scales,
+                        &mut f32_buf,
+                        &mut g_buf,
+                    ),
+                    Err(CoreError::NumericalInvalid { .. })
+                ),
+                "L={grad_len}: checked should reject {bad}"
+            );
+        }
     }
 }

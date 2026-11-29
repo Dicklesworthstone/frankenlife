@@ -804,6 +804,69 @@ impl EmissionPolicy {
         )
     }
 
+    /// Direct `grid-cic-v1` single-carrier V1 emission (`energy_floor == 0.0`)
+    /// for `Some(emission)`, staging directly via [`ExchangeStencil::at`] +
+    /// [`Deposits::push_stencil`] with no throwaway [`CachedFootprint`] wrapper
+    /// copy. Bit-identical to [`EmissionPolicy::emit`] for `Some(emission)`.
+    ///
+    /// # Errors
+    /// As [`EmissionPolicy::emit`].
+    #[inline]
+    pub fn emit_v1_grid_cic(
+        &self,
+        grid: &FieldGrid,
+        organism: OrganismId,
+        position: [f64; 2],
+        emission: &Emission,
+        budget: &mut EnergyBudget,
+        deposits: &mut Deposits,
+    ) -> Result<EmissionSettlement, CoreError> {
+        #[cold]
+        #[inline(never)]
+        fn err_invalid_fraction(fraction: f64) -> CoreError {
+            CoreError::NumericalInvalid {
+                quantity: "emission spending fraction",
+                detail: format!("{fraction} is outside [0, 1]"),
+            }
+        }
+        let available = budget.remaining();
+        let nothing = EmissionSettlement {
+            available,
+            cost: Payment {
+                requested: 0.0,
+                paid: 0.0,
+            },
+            offered: 0.0,
+        };
+        let fraction = emission.spend_fraction;
+        if fraction.to_bits() > 1.0_f64.to_bits() && fraction != 0.0 {
+            return Err(err_invalid_fraction(fraction));
+        }
+        if budget.is_exhausted() {
+            return Ok(nothing);
+        }
+        let requested = (fraction * available).min(available);
+        if requested == 0.0 {
+            return Ok(nothing);
+        }
+        let offered = self.efficiency * requested;
+        let stencil = ExchangeStencil::at(grid, position)?;
+        deposits.push_stencil(
+            grid,
+            organism,
+            requested,
+            offered,
+            &emission.direction,
+            &stencil,
+        )?;
+        let cost = budget.pay(requested)?;
+        Ok(EmissionSettlement {
+            available,
+            cost,
+            offered,
+        })
+    }
+
     /// [`EmissionPolicy::emit_with_floor`] reusing a lane's pre-reserved
     /// [`ExchangeScratch`] and per-organism [`CachedFootprint`].
     ///

@@ -500,6 +500,57 @@ fn a_removal_world_is_the_same_at_any_worker_count() {
     );
 }
 
+/// A tick's rows lose the organisms its removals take out before anything
+/// senses or acts, so they are no longer the population's slots in identity
+/// order. The births and deaths of that tick find their genomes all the
+/// same: in the reference small world (4,096 founders), removing the lowest
+/// live identity before each step from tick 250 to 300, a world on one
+/// worker (serial fates) and one on two (parallel fates, at 1,024 rows or
+/// more) publish every step, births and deaths among them, with equal
+/// digests.
+#[test]
+fn removal_ticks_give_their_births_and_deaths_their_genomes_on_either_path() {
+    const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
+    const FROM: u64 = 250;
+    const UNTIL: u64 = 300;
+    let config = ValidatedConfig::from_toml(PRESET).expect("the preset validates");
+    let mut worlds = [1_usize, 2].map(|workers| {
+        let mut world = found(&config);
+        world
+            .set_cpu_workers(NonZeroUsize::new(workers).expect("nonzero"))
+            .expect("workers");
+        while world.tick().get() < FROM {
+            published(world.step().expect("the tick advances"));
+        }
+        world
+    });
+    let (mut births, mut deaths, mut removed) = (0_usize, 0_usize, 0_u64);
+    while worlds[0].tick().get() < UNTIL {
+        let tick = worlds[0].tick().get();
+        let Some(first) = worlds[0].population().iter().next() else {
+            panic!("no organism lives at {tick}");
+        };
+        let id = first.id;
+        let sealed = [removal(first.position, 0.01, Disposition::Recycle)];
+        let [serial, parallel] = &mut worlds;
+        let report =
+            published(serial.step_with(&sealed).unwrap_or_else(|error| {
+                panic!("one worker, removing {id} from tick {tick}: {error}")
+            }));
+        published(parallel.step_with(&sealed).unwrap_or_else(|error| {
+            panic!("two workers, removing {id} from tick {tick}: {error}")
+        }));
+        assert_eq!(serial.digest(), parallel.digest(), "from tick {tick}");
+        births += report.births.len();
+        deaths += report.deaths.len();
+        removed += report.interventions[0].removed;
+    }
+    assert!(
+        removed > 0 && births > 0 && deaths as u64 > removed,
+        "{removed} removed, {births} births, {deaths} deaths"
+    );
+}
+
 /// The disk is closed and wraps: from a centre at the origin, `[3, 4]` is
 /// exactly 5 away and inside a radius of 5, `[29, 28]` is 5 away across
 /// both seams, and nothing farther is inside. An injection removes nothing.

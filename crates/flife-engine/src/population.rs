@@ -1607,13 +1607,27 @@ impl Population {
     }
 
     /// Direct O(1) occupied energy and genome read at a physical `slot`
-    /// without touching `arena_slots` (for Phase-6 spatial chemistry).
+    /// without touching `occupants` or `arena_slots` (for Phase-6 spatial
+    /// chemistry). Every live slot has `genomes[slot].is_some()` iff
+    /// `occupants[slot].is_some()` by `Population` invariant.
     #[inline]
     pub(crate) fn chemistry_slot_read(&self, slot: usize) -> Option<(f64, &Genome)> {
-        self.occupants.get(slot).copied().flatten()?;
-        let energy = *self.energies.get(slot)?;
         let genome = self.genomes.get(slot).and_then(Option::as_ref)?;
+        let energy = *self.energies.get(slot)?;
         Some((energy, genome))
+    }
+
+    /// Direct O(1) occupant identity, genome, and arena-slot read at a
+    /// physical `slot` (for Phase-3 spatial Pass-1 lookup).
+    #[inline]
+    pub(crate) fn id_genome_and_arena_at_slot(
+        &self,
+        slot: usize,
+    ) -> Option<(OrganismId, &Genome, Option<ArenaSlot>)> {
+        let id = self.occupants.get(slot).copied().flatten()?;
+        let genome = self.genomes.get(slot).and_then(Option::as_ref)?;
+        let arena = self.arena_slots.get(slot).copied().flatten();
+        Some((id, genome, arena))
     }
 
     /// Direct O(1) occupant identity and genome read at a physical `slot`

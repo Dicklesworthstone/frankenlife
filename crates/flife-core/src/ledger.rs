@@ -491,7 +491,7 @@ impl TickLedger {
         const PARALLEL_ENTRIES_MIN: usize = 8_192;
         let total_entries: usize = logs
             .iter()
-            .map(|log| log.entries.len())
+            .map(|log| log.len)
             .fold(0_usize, usize::saturating_add);
         if workers <= 1 || total_entries < PARALLEL_ENTRIES_MIN {
             for log in logs.iter_mut() {
@@ -527,7 +527,7 @@ impl TickLedger {
 
         let total_entries: usize = logs
             .iter()
-            .map(|log| log.entries.len())
+            .map(|log| log.len)
             .fold(0_usize, usize::saturating_add);
         if workers <= 1 {
             for task in side_tasks.iter_mut() {
@@ -561,13 +561,31 @@ impl TickLedger {
             return replay_res;
         }
 
-        let slices: Vec<&[Logged]> = logs.iter().map(|log| log.entries.as_slice()).collect();
-        let slices_ref: &[&[Logged]] = &slices;
+        struct LogView<'a> {
+            uptake: &'a [(f64, f64)],
+            maintenance: &'a [f64],
+            sensor: &'a [f64],
+            controller: &'a [f64],
+            motion: &'a [f64],
+            other: &'a [Logged],
+        }
+        let views: Vec<LogView<'_>> = logs
+            .iter()
+            .map(|log| LogView {
+                uptake: log.uptake.as_slice(),
+                maintenance: log.maintenance.as_slice(),
+                sensor: log.sensor.as_slice(),
+                controller: log.controller.as_slice(),
+                motion: log.motion.as_slice(),
+                other: log.other.as_slice(),
+            })
+            .collect();
+        let views_ref: &[LogView<'_>] = &views;
 
         // Partition `TickLedger`'s independent `CompensatedSum` fields into 7
         // strictly disjoint lanes (every `Flow` and `Transfer` variant covered
-        // exhaustively) so all hot Neumaier latency chains advance in parallel
-        // in exact ascending log-and-entry order.
+        // exhaustively) streaming directly from columnar slices so each lane
+        // touches only its own compact `f64` stream in exact log-and-entry order.
         let mut debited = self.debited;
         let mut credited = self.credited;
         let mut loss_sums = [
@@ -603,12 +621,18 @@ impl TickLedger {
         let run_side = |_, task: &mut T| side_fn_ref(task);
 
         crate::pool::scope_workers(workers, "replay ledger logs", |scope| {
-            // Spawn the 6 long serial Neumaier ledger lanes first so they claim
-            // P-cores immediately, then fan out `side_tasks` (e.g. emission
-            // deposit merge slices) in O(log P) across the remaining cores.
+            // Spawn the 6 serial Neumaier ledger lanes first, then fan out
+            // `side_tasks` (e.g. emission deposit merge slices) across the
+            // remaining cores.
             scope.spawn(move || {
-                for &entries in slices_ref {
-                    for &entry in entries {
+                for view in views_ref {
+                    for &(d, c) in view.uptake {
+                        let loss = d - c;
+                        if loss != 0.0 {
+                            loss_ref[0].add(loss);
+                        }
+                    }
+                    for &entry in view.other {
                         match entry {
                             Logged::Transfer(transfer, d, c) => {
                                 if d != 0.0 || c != 0.0 {
@@ -652,52 +676,36 @@ impl TickLedger {
                 }
             });
             scope.spawn(move || {
-                for &entries in slices_ref {
-                    for &entry in entries {
-                        if let Logged::Flow(Flow::Maintenance, amount) = entry
-                            && amount != 0.0
-                        {
-                            maint_ref.add(amount);
-                        }
+                for view in views_ref {
+                    for &amount in view.maintenance {
+                        maint_ref.add(amount);
                     }
                 }
             });
             scope.spawn(move || {
-                for &entries in slices_ref {
-                    for &entry in entries {
-                        if let Logged::Flow(Flow::SensorCost, amount) = entry
-                            && amount != 0.0
-                        {
-                            sensor_ref.add(amount);
-                        }
+                for view in views_ref {
+                    for &amount in view.sensor {
+                        sensor_ref.add(amount);
                     }
                 }
             });
             scope.spawn(move || {
-                for &entries in slices_ref {
-                    for &entry in entries {
-                        if let Logged::Flow(Flow::ControllerCost, amount) = entry
-                            && amount != 0.0
-                        {
-                            ctrl_ref.add(amount);
-                        }
+                for view in views_ref {
+                    for &amount in view.controller {
+                        ctrl_ref.add(amount);
                     }
                 }
             });
             scope.spawn(move || {
-                for &entries in slices_ref {
-                    for &entry in entries {
-                        if let Logged::Flow(Flow::MotionCost, amount) = entry
-                            && amount != 0.0
-                        {
-                            motion_ref.add(amount);
-                        }
+                for view in views_ref {
+                    for &amount in view.motion {
+                        motion_ref.add(amount);
                     }
                 }
             });
             scope.spawn(move || {
-                for &entries in slices_ref {
-                    for &entry in entries {
+                for view in views_ref {
+                    for &entry in view.other {
                         if let Logged::Flow(flow, amount) = entry
                             && amount != 0.0
                         {
@@ -728,8 +736,12 @@ impl TickLedger {
                 scope.spawn_indexed(0, side_tasks, &run_side);
             }
             // Main thread runs Lane 0 (`debited` + `credited` for all transfers).
-            for &entries in slices_ref {
-                for &entry in entries {
+            for view in views_ref {
+                for &(d, c) in view.uptake {
+                    debited_ref[Transfer::Uptake.index()].add(d);
+                    credited_ref[Transfer::Uptake.index()].add(c);
+                }
+                for &entry in view.other {
                     if let Logged::Transfer(transfer, d, c) = entry
                         && (d != 0.0 || c != 0.0)
                     {
@@ -885,9 +897,48 @@ enum Logged {
 /// recording them there directly, so the ledger's compensated sums come out
 /// the same to the bit. Work split across threads records into a log each,
 /// and the logs are replayed in the order the work would have run in.
+///
+/// Internally stores the five dense per-organism Stage 1–3 streams (`uptake`,
+/// `maintenance`, `sensor`, `controller`, `motion`) in separate compact typed
+/// columns (48 B/organism vs 144 B/organism in a tagged enum vec) while
+/// preserving exact per-bucket order and falling back transparently to `other`
+/// whenever `Transfer::MetabolicByproduct` or direct `Flow::UptakeInefficiency`
+/// shares the `UptakeInefficiency` bucket with `Transfer::Uptake`.
 #[derive(Debug, Clone, Default)]
 pub struct LedgerLog {
-    entries: Vec<Logged>,
+    uptake: Vec<(f64, f64)>,
+    maintenance: Vec<f64>,
+    sensor: Vec<f64>,
+    controller: Vec<f64>,
+    motion: Vec<f64>,
+    other: Vec<Logged>,
+    len: usize,
+    has_mixed_uptake_loss: bool,
+}
+
+fn fit_column<T>(buf: &mut Vec<T>, target: usize) -> Result<(), CoreError> {
+    buf.clear();
+    if buf.capacity() > target {
+        buf.shrink_to(target);
+    }
+    buf.try_reserve_exact(target)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "ledger log",
+            bytes: u64::try_from(target.saturating_mul(std::mem::size_of::<T>()))
+                .unwrap_or(u64::MAX),
+        })
+}
+
+fn reserve_column<T>(dst: &mut Vec<T>, extra: usize) -> Result<(), CoreError> {
+    if extra == 0 {
+        return Ok(());
+    }
+    dst.try_reserve(extra)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "ledger log",
+            bytes: u64::try_from(extra.saturating_mul(std::mem::size_of::<T>()))
+                .unwrap_or(u64::MAX),
+        })
 }
 
 impl LedgerLog {
@@ -895,55 +946,119 @@ impl LedgerLog {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            entries: Vec::new(),
+            uptake: Vec::new(),
+            maintenance: Vec::new(),
+            sensor: Vec::new(),
+            controller: Vec::new(),
+            motion: Vec::new(),
+            other: Vec::new(),
+            len: 0,
+            has_mixed_uptake_loss: false,
         }
     }
 
-    /// Empty the log and give it room for exactly `entries` flows and
+    /// Empty the log and give it room for `entries` generic flows and
     /// transfers, so that recording that many never allocates.
     ///
     /// # Errors
     /// [`CoreError::AllocationFailed`] if the room cannot be reserved.
     pub fn fit(&mut self, entries: usize) -> Result<(), CoreError> {
-        self.entries.clear();
-        if self.entries.capacity() > entries {
-            self.entries.shrink_to(entries);
-        }
-        self.entries
-            .try_reserve_exact(entries)
-            .map_err(|_| CoreError::AllocationFailed {
-                buffer: "ledger log",
-                bytes: u64::try_from(entries.saturating_mul(std::mem::size_of::<Logged>()))
-                    .unwrap_or(u64::MAX),
-            })
+        self.clear();
+        self.uptake.shrink_to(0);
+        self.maintenance.shrink_to(0);
+        self.sensor.shrink_to(0);
+        self.controller.shrink_to(0);
+        self.motion.shrink_to(0);
+        fit_column(&mut self.other, entries)
+    }
+
+    /// Empty the log and reserve exact columnar room for `rows` organisms'
+    /// Stages 1–3 settlement flows (72 B/row total vs 144 B/row for tagged
+    /// entries, zero steady-state reallocations on V1 ticks).
+    ///
+    /// # Errors
+    /// [`CoreError::AllocationFailed`] if the room cannot be reserved.
+    pub fn fit_stage123_rows(&mut self, rows: usize) -> Result<(), CoreError> {
+        self.clear();
+        fit_column(&mut self.uptake, rows)?;
+        fit_column(&mut self.maintenance, rows)?;
+        fit_column(&mut self.sensor, rows)?;
+        fit_column(&mut self.controller, rows)?;
+        fit_column(&mut self.motion, rows)?;
+        fit_column(&mut self.other, rows)
     }
 
     /// The bytes its room takes.
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {
-        u64::try_from(
-            self.entries
-                .capacity()
-                .saturating_mul(std::mem::size_of::<Logged>()),
-        )
-        .unwrap_or(u64::MAX)
+        let bytes = self
+            .uptake
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(f64, f64)>())
+            .saturating_add(
+                self.maintenance
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f64>()),
+            )
+            .saturating_add(
+                self.sensor
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f64>()),
+            )
+            .saturating_add(
+                self.controller
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f64>()),
+            )
+            .saturating_add(
+                self.motion
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<f64>()),
+            )
+            .saturating_add(
+                self.other
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Logged>()),
+            );
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     /// How many flows and transfers it holds.
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     /// Whether it holds none.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// Forget what it holds, keeping its room.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.uptake.clear();
+        self.maintenance.clear();
+        self.sensor.clear();
+        self.controller.clear();
+        self.motion.clear();
+        self.other.clear();
+        self.len = 0;
+        self.has_mixed_uptake_loss = false;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill_uptake_to_other(&mut self) {
+        if !self.has_mixed_uptake_loss {
+            self.has_mixed_uptake_loss = true;
+            if !self.uptake.is_empty() {
+                self.other.reserve(self.uptake.len());
+                for (d, c) in self.uptake.drain(..) {
+                    self.other.push(Logged::Transfer(Transfer::Uptake, d, c));
+                }
+            }
+        }
     }
 
     /// Record everything it holds into `ledger`, in order, and empty it.
@@ -953,13 +1068,31 @@ impl LedgerLog {
     /// accepted only what they accept, so neither refuses. The log is
     /// emptied either way.
     pub fn replay(&mut self, ledger: &mut TickLedger) -> Result<(), CoreError> {
-        // Every entry in `self.entries` already passed `energy()` /
-        // `transfer_terms()` on insertion into this opaque log (folding `-0.0`
-        // to `+0.0`), so replaying directly into `ledger`'s compensated sums
-        // skips millions of redundant validation checks and `Drain` guards
-        // while remaining 0-ULP bit-identical to `TickLedger::record` /
-        // `TickLedger::transfer`.
-        for &entry in &self.entries {
+        // Every entry already passed `energy()` / `transfer_terms()` on
+        // insertion into this opaque log (folding `-0.0` to `+0.0`), so
+        // replaying directly into `ledger`'s independent compensated sums
+        // stays 0-ULP bit-identical to `TickLedger::record` / `transfer`.
+        for &(debited, credited) in &self.uptake {
+            let loss = debited - credited;
+            ledger.debited[Transfer::Uptake.index()].add(debited);
+            ledger.credited[Transfer::Uptake.index()].add(credited);
+            if loss != 0.0 {
+                ledger.flows[Flow::UptakeInefficiency.index()].add(loss);
+            }
+        }
+        for &amount in &self.maintenance {
+            ledger.flows[Flow::Maintenance.index()].add(amount);
+        }
+        for &amount in &self.sensor {
+            ledger.flows[Flow::SensorCost.index()].add(amount);
+        }
+        for &amount in &self.controller {
+            ledger.flows[Flow::ControllerCost.index()].add(amount);
+        }
+        for &amount in &self.motion {
+            ledger.flows[Flow::MotionCost.index()].add(amount);
+        }
+        for &entry in &self.other {
             match entry {
                 Logged::Flow(flow, amount) => {
                     if amount != 0.0 {
@@ -978,7 +1111,7 @@ impl LedgerLog {
                 }
             }
         }
-        self.entries.clear();
+        self.clear();
         Ok(())
     }
 
@@ -988,24 +1121,54 @@ impl LedgerLog {
     /// # Errors
     /// [`CoreError::AllocationFailed`] if `self` cannot reserve room for `other`.
     pub fn append(&mut self, other: &mut Self) -> Result<(), CoreError> {
-        let extra = other.entries.len();
-        if extra == 0 {
+        if other.is_empty() {
             return Ok(());
         }
-        self.entries
-            .try_reserve(extra)
-            .map_err(|_| CoreError::AllocationFailed {
-                buffer: "ledger log",
-                bytes: u64::try_from(extra.saturating_mul(std::mem::size_of::<Logged>()))
-                    .unwrap_or(u64::MAX),
-            })?;
-        self.entries.append(&mut other.entries);
+        let mixed = self.has_mixed_uptake_loss || other.has_mixed_uptake_loss;
+        // Reserve every destination column up front before mutating either log
+        // so an allocation failure leaves both `self` and `other` unchanged.
+        if mixed {
+            let extra_other = self
+                .uptake
+                .len()
+                .saturating_add(other.uptake.len())
+                .saturating_add(other.other.len());
+            reserve_column(&mut self.other, extra_other)?;
+        } else {
+            reserve_column(&mut self.uptake, other.uptake.len())?;
+            reserve_column(&mut self.other, other.other.len())?;
+        }
+        reserve_column(&mut self.maintenance, other.maintenance.len())?;
+        reserve_column(&mut self.sensor, other.sensor.len())?;
+        reserve_column(&mut self.controller, other.controller.len())?;
+        reserve_column(&mut self.motion, other.motion.len())?;
+
+        self.maintenance.append(&mut other.maintenance);
+        self.sensor.append(&mut other.sensor);
+        self.controller.append(&mut other.controller);
+        self.motion.append(&mut other.motion);
+        if mixed {
+            if !self.has_mixed_uptake_loss {
+                self.spill_uptake_to_other();
+            }
+            for (d, c) in other.uptake.drain(..) {
+                self.other.push(Logged::Transfer(Transfer::Uptake, d, c));
+            }
+            self.other.append(&mut other.other);
+            self.has_mixed_uptake_loss = true;
+        } else {
+            self.uptake.append(&mut other.uptake);
+            self.other.append(&mut other.other);
+        }
+        self.len = self.len.saturating_add(other.len);
+        other.len = 0;
+        other.has_mixed_uptake_loss = false;
         Ok(())
     }
 
     /// Record one organism's Stages 1–3 settlement flows (uptake transfer,
     /// toxicity, basal/sensor/controller maintenance, and motion cost) in exact
-    /// stage order with a single validation and capacity check.
+    /// stage order with a single validation check.
     ///
     /// Bit-identical (same logged sequence, same `-0.0` folding, and same error
     /// order) to calling `UptakeSettlement::record`,
@@ -1057,44 +1220,39 @@ impl LedgerLog {
             );
         }
 
-        let mut batch = [Logged::Flow(Flow::Maintenance, 0.0); 6];
-        let mut n = 0_usize;
+        let mut added = 0_usize;
         if has_uptake {
-            batch[n] = Logged::Transfer(Transfer::Uptake, uptake_absorbed + 0.0, uptake_gain + 0.0);
-            n += 1;
+            let d = uptake_absorbed + 0.0;
+            let c = uptake_gain + 0.0;
+            if !self.has_mixed_uptake_loss {
+                self.uptake.push((d, c));
+            } else {
+                self.other.push(Logged::Transfer(Transfer::Uptake, d, c));
+            }
+            added += 1;
         }
         if has_toxicity {
-            batch[n] = Logged::Flow(Flow::Toxicity, toxicity_paid + 0.0);
-            n += 1;
+            self.other
+                .push(Logged::Flow(Flow::Toxicity, toxicity_paid + 0.0));
+            added += 1;
         }
         if has_basal {
-            batch[n] = Logged::Flow(Flow::Maintenance, maintenance_basal);
-            n += 1;
+            self.maintenance.push(maintenance_basal);
+            added += 1;
         }
         if has_sensor {
-            batch[n] = Logged::Flow(Flow::SensorCost, maintenance_sensor);
-            n += 1;
+            self.sensor.push(maintenance_sensor);
+            added += 1;
         }
         if has_controller {
-            batch[n] = Logged::Flow(Flow::ControllerCost, maintenance_controller);
-            n += 1;
+            self.controller.push(maintenance_controller);
+            added += 1;
         }
         if has_motion {
-            batch[n] = Logged::Flow(Flow::MotionCost, motion_paid + 0.0);
-            n += 1;
+            self.motion.push(motion_paid + 0.0);
+            added += 1;
         }
-        // Dispatch on constant slice lengths (`1..=6`) so LLVM lowers each
-        // copy to inline NEON `stp q` stores instead of calling external
-        // `_platform_memmove` on every organism.
-        match n {
-            0 => {}
-            1 => self.entries.extend_from_slice(&batch[..1]),
-            2 => self.entries.extend_from_slice(&batch[..2]),
-            3 => self.entries.extend_from_slice(&batch[..3]),
-            4 => self.entries.extend_from_slice(&batch[..4]),
-            5 => self.entries.extend_from_slice(&batch[..5]),
-            _ => self.entries.extend_from_slice(&batch),
-        }
+        self.len += added;
         Ok(())
     }
 
@@ -1140,7 +1298,20 @@ impl Ledger for LedgerLog {
     #[inline]
     fn record(&mut self, flow: Flow, amount: f64) -> Result<(), CoreError> {
         let amount = energy(flow.name(), amount)?;
-        self.entries.push(Logged::Flow(flow, amount));
+        if amount != 0.0 {
+            match flow {
+                Flow::Maintenance => self.maintenance.push(amount),
+                Flow::SensorCost => self.sensor.push(amount),
+                Flow::ControllerCost => self.controller.push(amount),
+                Flow::MotionCost => self.motion.push(amount),
+                Flow::UptakeInefficiency => {
+                    self.spill_uptake_to_other();
+                    self.other.push(Logged::Flow(flow, amount));
+                }
+                _ => self.other.push(Logged::Flow(flow, amount)),
+            }
+        }
+        self.len += 1;
         Ok(())
     }
 
@@ -1152,8 +1323,28 @@ impl Ledger for LedgerLog {
         credited: f64,
     ) -> Result<f64, CoreError> {
         let (debited, credited) = transfer_terms(transfer, debited, credited)?;
-        self.entries
-            .push(Logged::Transfer(transfer, debited, credited));
+        if debited != 0.0 || credited != 0.0 {
+            match transfer {
+                Transfer::Uptake => {
+                    if !self.has_mixed_uptake_loss {
+                        self.uptake.push((debited, credited));
+                    } else {
+                        self.other
+                            .push(Logged::Transfer(transfer, debited, credited));
+                    }
+                }
+                Transfer::MetabolicByproduct => {
+                    self.spill_uptake_to_other();
+                    self.other
+                        .push(Logged::Transfer(transfer, debited, credited));
+                }
+                _ => {
+                    self.other
+                        .push(Logged::Transfer(transfer, debited, credited));
+                }
+            }
+        }
+        self.len += 1;
         Ok(debited - credited)
     }
 }
@@ -1928,8 +2119,26 @@ mod stage123_tests {
                 seq.record_stage123_flows_slow(u_abs, u_gain, tox, basal, sensor, ctrl, motion);
 
             assert_eq!(batched_res, seq_res);
-            assert_eq!(batched.entries.len(), seq.entries.len());
-            for (b, s) in batched.entries.iter().zip(&seq.entries) {
+            assert_eq!(batched.len(), seq.len());
+            assert_eq!(batched.has_mixed_uptake_loss, seq.has_mixed_uptake_loss);
+            assert_eq!(batched.uptake.len(), seq.uptake.len());
+            for (&(bd, bc), &(sd, sc)) in batched.uptake.iter().zip(&seq.uptake) {
+                assert_eq!(bd.to_bits(), sd.to_bits());
+                assert_eq!(bc.to_bits(), sc.to_bits());
+            }
+            for (b_col, s_col) in [
+                (&batched.maintenance, &seq.maintenance),
+                (&batched.sensor, &seq.sensor),
+                (&batched.controller, &seq.controller),
+                (&batched.motion, &seq.motion),
+            ] {
+                assert_eq!(b_col.len(), s_col.len());
+                for (b, s) in b_col.iter().zip(s_col) {
+                    assert_eq!(b.to_bits(), s.to_bits());
+                }
+            }
+            assert_eq!(batched.other.len(), seq.other.len());
+            for (b, s) in batched.other.iter().zip(&seq.other) {
                 match (*b, *s) {
                     (Logged::Flow(bf, ba), Logged::Flow(sf, sa)) => {
                         assert_eq!(bf, sf);
@@ -1943,6 +2152,175 @@ mod stage123_tests {
                     _ => panic!("entry kind mismatch: {b:?} vs {s:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn columnar_ledger_log_preserves_exact_order_across_mixed_uptake_and_append() {
+        // Exercise every interleaving of Uptake, MetabolicByproduct, and direct
+        // UptakeInefficiency alongside hot Stage 1-3 flows, append, and
+        // multi-worker parallel replay.
+        let mut direct = TickLedger::open(
+            Tick::new(1),
+            Holdings::new(100.0, 100.0).expect("holdings"),
+            ResidualBudget::new(1.0, 1.0, 1.0).expect("budget"),
+        );
+        let mut logs = [
+            LedgerLog::new(),
+            LedgerLog::new(),
+            LedgerLog::new(),
+            LedgerLog::new(),
+        ];
+        logs[0].fit_stage123_rows(64).expect("fit_stage123_rows");
+        assert_eq!(logs[0].allocated_bytes(), 64 * 72);
+
+        let record_both = |log: &mut LedgerLog, direct: &mut TickLedger, step: usize| {
+            let scale = 1.0 + (step as f64) * 1.0e-7;
+            let u_d = 0.312_5 * scale + 1.0e-12 * (step as f64);
+            let u_c = 0.25 * scale;
+            log.record_stage123_flows(
+                u_d,
+                u_c,
+                if step % 3 == 0 { 0.01 * scale } else { 0.0 },
+                0.02 * scale,
+                0.005 * scale,
+                0.007 * scale,
+                0.011 * scale,
+            )
+            .expect("stage123");
+            direct.transfer(Transfer::Uptake, u_d, u_c).expect("u");
+            if step % 3 == 0 {
+                direct.record(Flow::Toxicity, 0.01 * scale).expect("tox");
+            }
+            direct.record(Flow::Maintenance, 0.02 * scale).expect("m");
+            direct.record(Flow::SensorCost, 0.005 * scale).expect("s");
+            direct
+                .record(Flow::ControllerCost, 0.007 * scale)
+                .expect("c");
+            direct.record(Flow::MotionCost, 0.011 * scale).expect("mot");
+
+            if step % 5 == 0 {
+                let b_d = 0.04 * scale;
+                let b_c = 0.015 * scale;
+                log.transfer(Transfer::MetabolicByproduct, b_d, b_c)
+                    .expect("byprod");
+                direct
+                    .transfer(Transfer::MetabolicByproduct, b_d, b_c)
+                    .expect("byprod");
+            }
+            if step % 7 == 0 {
+                let ineff = 0.003 * scale;
+                log.record(Flow::UptakeInefficiency, ineff).expect("ineff");
+                direct
+                    .record(Flow::UptakeInefficiency, ineff)
+                    .expect("ineff");
+            }
+            if step % 11 == 0 {
+                log.transfer(Transfer::Emission, 0.02 * scale, 0.018 * scale)
+                    .expect("em");
+                direct
+                    .transfer(Transfer::Emission, 0.02 * scale, 0.018 * scale)
+                    .expect("em");
+            }
+        };
+
+        // Log 0: pure V1 (never mixed); Log 1: mixed (Uptake then Byproduct);
+        // Log 2: mixed first (Ineff before Uptake); Log 3: pure V1 appended onto Log 1.
+        for step in 0..400 {
+            let s = 1.0 + (step as f64) * 1.0e-6;
+            logs[0]
+                .record_stage123_flows(
+                    0.3 * s,
+                    0.2 * s,
+                    0.0,
+                    0.01 * s,
+                    0.002 * s,
+                    0.003 * s,
+                    0.004 * s,
+                )
+                .expect("log0");
+            direct
+                .transfer(Transfer::Uptake, 0.3 * s, 0.2 * s)
+                .expect("u0");
+            direct.record(Flow::Maintenance, 0.01 * s).expect("m0");
+            direct.record(Flow::SensorCost, 0.002 * s).expect("s0");
+            direct.record(Flow::ControllerCost, 0.003 * s).expect("c0");
+            direct.record(Flow::MotionCost, 0.004 * s).expect("mo0");
+        }
+        assert!(!logs[0].has_mixed_uptake_loss);
+
+        for step in 0..500 {
+            record_both(&mut logs[1], &mut direct, step);
+        }
+        assert!(logs[1].has_mixed_uptake_loss);
+
+        logs[2]
+            .record(Flow::UptakeInefficiency, 0.125)
+            .expect("ineff first");
+        direct
+            .record(Flow::UptakeInefficiency, 0.125)
+            .expect("ineff first");
+        for step in 500..1000 {
+            record_both(&mut logs[2], &mut direct, step);
+        }
+
+        for step in 1000..1500 {
+            let s = 1.0 + (step as f64) * 1.0e-6;
+            logs[3]
+                .record_stage123_flows(
+                    0.25 * s,
+                    0.18 * s,
+                    0.001 * s,
+                    0.02 * s,
+                    0.004 * s,
+                    0.006 * s,
+                    0.008 * s,
+                )
+                .expect("log3");
+            direct
+                .transfer(Transfer::Uptake, 0.25 * s, 0.18 * s)
+                .expect("u3");
+            direct.record(Flow::Toxicity, 0.001 * s).expect("t3");
+            direct.record(Flow::Maintenance, 0.02 * s).expect("m3");
+            direct.record(Flow::SensorCost, 0.004 * s).expect("s3");
+            direct.record(Flow::ControllerCost, 0.006 * s).expect("c3");
+            direct.record(Flow::MotionCost, 0.008 * s).expect("mo3");
+        }
+        // Append unmixed log 3 onto mixed log 2 to test mixed+unmixed append order.
+        let [l0, l1, l2, l3] = &mut logs;
+        l2.append(l3).expect("append unmixed onto mixed");
+        assert!(l3.is_empty());
+
+        let mut parallel = TickLedger::open(
+            Tick::new(1),
+            Holdings::new(100.0, 100.0).expect("holdings"),
+            ResidualBudget::new(1.0, 1.0, 1.0).expect("budget"),
+        );
+        let mut refs: [&mut LedgerLog; 3] = [l0, l1, l2];
+        parallel
+            .replay_logs_on(&mut refs, 4)
+            .expect("parallel replay");
+
+        for flow in Flow::ALL {
+            assert_eq!(
+                parallel.flows[flow.index()].parts().map(f64::to_bits),
+                direct.flows[flow.index()].parts().map(f64::to_bits),
+                "flow {flow:?} mismatch"
+            );
+        }
+        for transfer in Transfer::ALL {
+            assert_eq!(
+                parallel.debited[transfer.index()].parts().map(f64::to_bits),
+                direct.debited[transfer.index()].parts().map(f64::to_bits),
+                "debited {transfer:?} mismatch"
+            );
+            assert_eq!(
+                parallel.credited[transfer.index()]
+                    .parts()
+                    .map(f64::to_bits),
+                direct.credited[transfer.index()].parts().map(f64::to_bits),
+                "credited {transfer:?} mismatch"
+            );
         }
     }
 }

@@ -1074,7 +1074,7 @@ impl SettleTileBuf {
     }
 
     fn fit(&mut self, rows: usize, has_trail: bool, has_byproducts: bool) -> Result<(), CoreError> {
-        self.flows.fit(rows.saturating_mul(FLOWS_PER_ORGANISM))?;
+        self.flows.fit_stage123_rows(rows)?;
         self.emissions.fit_staging(rows)?;
         if has_trail {
             let trail = self.trail_emissions.get_or_insert_with(Deposits::new);
@@ -1109,10 +1109,6 @@ impl SettleTileBuf {
 /// The most packets one organism's demand is granted: one a footprint
 /// cell.
 const PACKETS_PER_ORGANISM: usize = 4;
-
-/// The most ledger entries phases 6 and 7 record for one organism: the
-/// uptake transfer and toxicity, three maintenance terms and motion.
-const FLOWS_PER_ORGANISM: usize = 6;
 
 /// What the world's controller backend did, for run records. Not
 /// scientific state: no result depends on the backend.
@@ -5303,7 +5299,7 @@ fn fit_lanes(
     for lane in lanes.iter_mut() {
         fit(&mut lane.packets, packet_cap, "organism packets")?;
         if lane_settle_buffers {
-            lane.flows.fit(rows.saturating_mul(FLOWS_PER_ORGANISM))?;
+            lane.flows.fit_stage123_rows(rows)?;
             lane.emissions
                 .fit_staging_for_kernel(&rules.grid, rows, rules.exchange)?;
             if rules.v2.dual_carrier().is_some() {
@@ -7626,62 +7622,61 @@ fn spatial_chemistry_prepass_fused_inner(
             // Step 1: Discover all occupied halo cells directly from
             // `grants_bins.offsets()` in ascending row-major order.
             let mut tile_distinct = 0_usize;
-            let mut halo_idx = 0_usize;
             if x0 + halo_w <= gx {
-                for dy in 0..halo_h {
+                let halo_to_local = &mut lane.halo_to_local[..halo_cells];
+                let tile_cells = &mut lane.tile_cells[..halo_cells];
+                for (dy, halo_row) in halo_to_local.chunks_exact_mut(halo_w).enumerate() {
                     let cy = (y0 + dy) & y_mask;
                     let row_start = (cy << x_shift) + x0;
                     let row_offs = &grant_offsets[row_start..row_start + halo_w + 1];
-                    for (dx, pair) in row_offs.windows(2).enumerate() {
-                        if pair[0] < pair[1] {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "tile_distinct < halo_cells <= MAX_HALO_CELLS <= u32::MAX"
-                            )]
-                            {
-                                lane.halo_to_local[halo_idx] = tile_distinct as u32;
-                            }
+                    for (dx, (slot, pair)) in
+                        halo_row.iter_mut().zip(row_offs.windows(2)).enumerate()
+                    {
+                        let active = pair[0] < pair[1];
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "tile_distinct < halo_cells <= MAX_HALO_CELLS <= u32::MAX"
+                        )]
+                        let local_id = tile_distinct as u32;
+                        *slot = if active { local_id } else { u32::MAX };
+                        if let Some(cell_dst) = tile_cells.get_mut(tile_distinct) {
                             #[expect(
                                 clippy::cast_possible_truncation,
                                 reason = "row_start + dx < total_cells < u32::MAX"
                             )]
                             {
-                                lane.tile_cells[tile_distinct] = (row_start + dx) as u32;
+                                *cell_dst = (row_start + dx) as u32;
                             }
-                            tile_distinct += 1;
-                        } else {
-                            lane.halo_to_local[halo_idx] = u32::MAX;
                         }
-                        halo_idx += 1;
+                        tile_distinct += usize::from(active);
                     }
                 }
             } else {
-                for dy in 0..halo_h {
+                let halo_to_local = &mut lane.halo_to_local[..halo_cells];
+                let tile_cells = &mut lane.tile_cells[..halo_cells];
+                for (dy, halo_row) in halo_to_local.chunks_exact_mut(halo_w).enumerate() {
                     let cy = (y0 + dy) & y_mask;
                     let row_base = cy << x_shift;
-                    for dx in 0..halo_w {
+                    for (dx, slot) in halo_row.iter_mut().enumerate() {
                         let cx = (x0 + dx) & x_mask;
                         let cell = row_base + cx;
-                        if grant_offsets[cell] < grant_offsets[cell + 1] {
-                            #[expect(
-                                clippy::cast_possible_truncation,
-                                reason = "tile_distinct < halo_cells <= MAX_HALO_CELLS <= u32::MAX"
-                            )]
-                            {
-                                lane.halo_to_local[halo_idx] = tile_distinct as u32;
-                            }
+                        let active = grant_offsets[cell] < grant_offsets[cell + 1];
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "tile_distinct < halo_cells <= MAX_HALO_CELLS <= u32::MAX"
+                        )]
+                        let local_id = tile_distinct as u32;
+                        *slot = if active { local_id } else { u32::MAX };
+                        if let Some(cell_dst) = tile_cells.get_mut(tile_distinct) {
                             #[expect(
                                 clippy::cast_possible_truncation,
                                 reason = "cell < total_cells < u32::MAX"
                             )]
                             {
-                                lane.tile_cells[tile_distinct] = cell as u32;
+                                *cell_dst = cell as u32;
                             }
-                            tile_distinct += 1;
-                        } else {
-                            lane.halo_to_local[halo_idx] = u32::MAX;
                         }
-                        halo_idx += 1;
+                        tile_distinct += usize::from(active);
                     }
                 }
             }
@@ -10206,29 +10201,48 @@ fn pass1_flat_f32_spatial<'p>(
         position: [0.0, 0.0],
         scale: 1.0,
     }; FLAT_SAMPLE_BATCH];
-    let mut batch_meta: [(Option<&'p Genome>, Option<ArenaSlot>, u32); FLAT_SAMPLE_BATCH] =
-        [(None, None, NOT_DUE); FLAT_SAMPLE_BATCH];
+    let mut due_slots = [NOT_DUE; FLAT_SAMPLE_BATCH];
 
     for (chunk_idx, idx_chunk) in row_indices.chunks(FLAT_SAMPLE_BATCH).enumerate() {
         let count = idx_chunk.len();
         let local_base = chunk_idx * FLAT_SAMPLE_BATCH;
+        let jobs_rest = jobs_out
+            .get_mut(local_due..)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "controller batch",
+                detail: "flat job buffer shorter than due count".to_owned(),
+            })?;
         let mut chunk_due = 0_usize;
         for i in 0..count {
             let row_idx = idx_chunk[i] as usize;
             let organism = &rows[row_idx];
             let phys_slot = ordered_slots[row_idx] as usize;
-            if population.id_at_slot(phys_slot) != Some(organism.id) {
+            let Some((slot_id, genome, slot)) = population.id_genome_and_arena_at_slot(phys_slot)
+            else {
+                return Err(CoreError::StateConflict {
+                    operation: "read genome",
+                    detail: format!("{} slot mismatch or missing genome", organism.id),
+                });
+            };
+            if slot_id != organism.id {
                 return Err(CoreError::StateConflict {
                     operation: "read genome",
                     detail: format!("{} slot mismatch", organism.id),
                 });
             }
-            let (genome, slot) = population.genome_and_arena_at_slot(phys_slot);
-            let genome = genome.ok_or_else(|| CoreError::StateConflict {
-                operation: "read genome",
-                detail: format!("{} has no genome", organism.id),
-            })?;
+            queries[i] = SensorQuery {
+                position: organism.position,
+                scale: genome.traits().sensing_scale(),
+            };
             let due_slot = if due_at_phase(tick_phase, organism) {
+                let job_slot =
+                    jobs_rest
+                        .get_mut(chunk_due)
+                        .ok_or_else(|| CoreError::StateConflict {
+                            operation: "controller batch",
+                            detail: "flat job buffer shorter than due count".to_owned(),
+                        })?;
+                *job_slot = build_job(organism, genome, slot)?;
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "chunk_due < FLAT_SAMPLE_BATCH (512) < u32::MAX"
@@ -10239,11 +10253,7 @@ fn pass1_flat_f32_spatial<'p>(
             } else {
                 NOT_DUE
             };
-            batch_meta[i] = (Some(genome), slot, due_slot);
-            queries[i] = SensorQuery {
-                position: organism.position,
-                scale: genome.traits().sensing_scale(),
-            };
+            due_slots[i] = due_slot;
         }
         let chunk_in_f32 = in_f32
             .get_mut(local_due * input_width..(local_due + chunk_due) * input_width)
@@ -10257,12 +10267,6 @@ fn pass1_flat_f32_spatial<'p>(
                 operation: "controller batch",
                 detail: "flat finite flag buffer shorter than due count".to_owned(),
             })?;
-        let chunk_jobs = jobs_out
-            .get_mut(local_due..local_due + chunk_due)
-            .ok_or_else(|| CoreError::StateConflict {
-                operation: "controller batch",
-                detail: "flat job buffer shorter than due count".to_owned(),
-            })?;
         let chunk_dec = decisions_out
             .get_mut(local_base..local_base + count)
             .ok_or_else(|| CoreError::StateConflict {
@@ -10271,9 +10275,7 @@ fn pass1_flat_f32_spatial<'p>(
             })?;
         if dual_carrier {
             view.sample_dual_batch_each(&queries[..count], |i, raw| {
-                let (Some(genome), slot, due_slot) = batch_meta[i] else {
-                    return Ok(());
-                };
+                let due_slot = due_slots[i];
                 let row_idx = idx_chunk[i] as usize;
                 let organism = &rows[row_idx];
                 let dec = &mut chunk_dec[i];
@@ -10303,7 +10305,6 @@ fn pass1_flat_f32_spatial<'p>(
                         organism,
                         Some(trail_f32),
                     );
-                    chunk_jobs[d] = build_job(organism, genome, slot)?;
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {
@@ -10322,9 +10323,7 @@ fn pass1_flat_f32_spatial<'p>(
             })?;
         } else {
             view.sample_batch_each(&queries[..count], |i, raw| {
-                let (Some(genome), slot, due_slot) = batch_meta[i] else {
-                    return Ok(());
-                };
+                let due_slot = due_slots[i];
                 let row_idx = idx_chunk[i] as usize;
                 let organism = &rows[row_idx];
                 let dec = &mut chunk_dec[i];
@@ -10350,7 +10349,6 @@ fn pass1_flat_f32_spatial<'p>(
                     } else {
                         chunk_in_fin[d] = u8::from(base_finite);
                     }
-                    chunk_jobs[d] = build_job(organism, genome, slot)?;
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {

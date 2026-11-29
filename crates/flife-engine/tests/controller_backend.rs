@@ -6,8 +6,8 @@
 
 use std::num::NonZeroUsize;
 
-use flife_core::{CoreError, ValidatedConfig};
-use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
+use flife_core::{CoreError, RunConfig, ValidatedConfig, validate};
+use flife_engine::{Advance, Arrangement, NumericalProfile, Stepped, World};
 use flife_neural::{
     ControllerBackend, ControllerJob, ControllerScratch, FlatControllerJob, FlatOutputs, RawOutputs,
 };
@@ -24,6 +24,20 @@ fn config() -> ValidatedConfig {
     let toml = PRESET.replace("initial_count = 4096", "initial_count = 512");
     assert_ne!(toml, PRESET, "the preset declares its founders");
     ValidatedConfig::from_toml(&toml).expect("the preset validates")
+}
+
+/// Meets the spatial pass and pre-settlement thresholds, so the off-CPU
+/// overlap reaches the early observation-field debit as well as uptake.
+fn large_spatial_config() -> ValidatedConfig {
+    let mut config = RunConfig::from_toml(PRESET).expect("the preset parses");
+    config.world.grid_width = 256;
+    config.world.width = 256.0;
+    config.population.initial_count = 8192;
+    config.population.maximum_count = 24576;
+    assert!(config.world.grid_width * config.world.grid_height >= 32768);
+    assert!(config.population.initial_count >= 8192);
+    assert!(config.population.maximum_count >= 24576);
+    validate(config).expect("large spatial config validates")
 }
 
 #[expect(
@@ -342,6 +356,8 @@ fn flat_f32_batched_world_matches_reference_bit_for_bit_and_never_grows() {
 struct OverlappedFlatReferenceBatch {
     inner: FlatReferenceBatch,
     fail_on_call: Option<u64>,
+    nonfinite_on_call: Option<(u64, f32)>,
+    panic_on_call: Option<u64>,
     calls: u64,
 }
 
@@ -381,6 +397,11 @@ impl ControllerBackend for OverlappedFlatReferenceBatch {
         outputs: &mut FlatOutputs,
     ) -> Result<(), CoreError> {
         self.calls += 1;
+        assert_ne!(
+            self.panic_on_call,
+            Some(self.calls),
+            "injected off-CPU backend panic"
+        );
         if self.fail_on_call == Some(self.calls) {
             outputs.clear();
             return Err(CoreError::StateConflict {
@@ -389,7 +410,28 @@ impl ControllerBackend for OverlappedFlatReferenceBatch {
             });
         }
         self.inner
-            .evaluate_flat_f32(jobs, input_width, inputs_f32, inputs_finite, outputs)
+            .evaluate_flat_f32(jobs, input_width, inputs_f32, inputs_finite, outputs)?;
+        if let Some((call, value)) = self.nonfinite_on_call
+            && self.calls == call
+        {
+            let row = outputs
+                .valid
+                .iter()
+                .position(|&valid| valid != 0)
+                .expect("fault injection requires a completed controller");
+            outputs.values[row * outputs.output_width] = value;
+            // The whole failed batch must be discarded, including a finite
+            // but incorrect row that a partial repair would otherwise keep.
+            let last = outputs
+                .valid
+                .iter()
+                .rposition(|&valid| valid != 0)
+                .expect("a completed controller");
+            assert_ne!(row, last, "fault injection needs two completed controllers");
+            let other = &mut outputs.values[last * outputs.output_width];
+            *other = f32::from_bits(other.to_bits() ^ 1);
+        }
+        Ok(())
     }
 }
 
@@ -409,6 +451,8 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
                 ..FlatReferenceBatch::default()
             },
             fail_on_call: fail_on,
+            nonfinite_on_call: None,
+            panic_on_call: None,
             calls: 0,
         })));
         let installed = overlapped.allocated();
@@ -437,17 +481,16 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
         }
     }
 
-    // 2. Spatial-tiled world (2,048 founders >= SPATIAL_PASS1_MIN_ROWS on 128x128)
-    // exercises BOTH overlapped Phase 5 uptake AND overlapped Phase 6 fused spatial
-    // chemistry prepass, plus fallback recovery on mid-run controller failure.
-    let spatial_toml = PRESET
+    // 2. A larger non-spatial world still below the 8,192-founder spatial
+    // threshold exercises overlapped uptake and mid-run failure recovery.
+    let medium_toml = PRESET
         .replace("initial_count = 4096", "initial_count = 2048")
         .replace("maximum_count = 16384", "maximum_count = 4096");
-    let spatial_cfg = ValidatedConfig::from_toml(&spatial_toml).expect("spatial config validates");
+    let medium_cfg = ValidatedConfig::from_toml(&medium_toml).expect("medium config validates");
     for fail_on in [None, Some(3_u64)] {
         let w = NonZeroUsize::new(4).expect("nonzero");
-        let mut reference = found(&spatial_cfg);
-        let mut overlapped = found(&spatial_cfg);
+        let mut reference = found(&medium_cfg);
+        let mut overlapped = found(&medium_cfg);
         reference.set_cpu_workers(w).expect("workers");
         overlapped.set_cpu_workers(w).expect("workers");
         overlapped.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
@@ -456,18 +499,20 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
                 ..FlatReferenceBatch::default()
             },
             fail_on_call: fail_on,
+            nonfinite_on_call: None,
+            panic_on_call: None,
             calls: 0,
         })));
         let installed = overlapped.allocated();
         let (difference, _, _) = race(&mut reference, &mut overlapped, 10);
         assert_eq!(
             difference, None,
-            "spatial world fail_on={fail_on:?} diverged"
+            "medium world fail_on={fail_on:?} diverged"
         );
         assert_eq!(
             overlapped.allocated().scratch,
             installed.scratch,
-            "spatial world fail_on={fail_on:?}: scratch grew"
+            "medium world fail_on={fail_on:?}: scratch grew"
         );
     }
 
@@ -477,13 +522,7 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
     // Phase 5 uptake + Phase 6 fused chemistry + pre-settled Stages 1-3 +
     // overlapped Phase 9 `apply_grants_on` + parallel `reset_and_append_all_on`
     // + mid-tick `Batched::Recovered` recovery after `observed` was debited.
-    let large_spatial_toml = PRESET
-        .replace("grid_cells_x = 128", "grid_cells_x = 256")
-        .replace("world_width = 128.0", "world_width = 256.0")
-        .replace("initial_count = 4096", "initial_count = 8192")
-        .replace("maximum_count = 16384", "maximum_count = 24576");
-    let large_cfg =
-        ValidatedConfig::from_toml(&large_spatial_toml).expect("large spatial config validates");
+    let large_cfg = large_spatial_config();
     for fail_on in [None, Some(2_u64)] {
         let w = NonZeroUsize::new(4).expect("nonzero");
         let mut reference = found(&large_cfg);
@@ -496,6 +535,8 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
                 ..FlatReferenceBatch::default()
             },
             fail_on_call: fail_on,
+            nonfinite_on_call: None,
+            panic_on_call: None,
             calls: 0,
         })));
         let installed = overlapped.allocated();
@@ -523,4 +564,84 @@ fn overlapped_flat_f32_backend_matches_reference_and_recovers_on_failure() {
             assert_eq!(overlapped.controller_report().reference_ticks, 0);
         }
     }
+}
+
+/// A malformed device result is a backend failure, not a numerical failure
+/// of the ecology. In the large case the overlapped CPU stages have already
+/// debited the observation field, so recovery must use the original inputs.
+#[test]
+fn nonfinite_backend_outputs_recover_before_and_after_the_overlapped_field_debit() {
+    let large = large_spatial_config();
+    let small = config();
+    for (config, workers) in [(&large, 4), (&small, 1), (&small, 2)] {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let workers = NonZeroUsize::new(workers).expect("nonzero");
+            let mut reference = found(config);
+            let mut batched = found(config);
+            reference
+                .set_cpu_workers(NonZeroUsize::MIN)
+                .expect("scalar oracle");
+            batched.set_cpu_workers(workers).expect("workers");
+            batched.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
+                inner: FlatReferenceBatch {
+                    defer_every: 17,
+                    ..FlatReferenceBatch::default()
+                },
+                nonfinite_on_call: Some((2, value)),
+                ..OverlappedFlatReferenceBatch::default()
+            })));
+            let (difference, _, _) = race(&mut reference, &mut batched, 4);
+            assert_eq!(
+                difference, None,
+                "workers={workers}, invalid output={value:?} changed the world"
+            );
+            let report = batched.controller_report();
+            assert_eq!(report.reference_ticks, 1, "faulty backend must be dropped");
+            assert!(
+                report.failure.is_some(),
+                "the backend fault must be reported"
+            );
+            assert!(report.batched > 0, "the first batch must succeed");
+
+            if workers.get() == 4 && value.is_nan() {
+                // A recovered candidate can still be cancelled. Neither the
+                // early field debit nor the failed output may be published.
+                batched.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
+                    nonfinite_on_call: Some((1, value)),
+                    ..OverlappedFlatReferenceBatch::default()
+                })));
+                let before = batched.digest();
+                let Advance::Ready(candidate) = batched.advance().expect("recovered candidate")
+                else {
+                    panic!("the world unexpectedly paused");
+                };
+                candidate.cancel();
+                assert_eq!(batched.digest(), before, "cancel changed committed state");
+                assert_eq!(race(&mut reference, &mut batched, 2).0, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_overlapped_backend_panic_recovers_from_the_original_observation_field() {
+    let config = large_spatial_config();
+    let workers = NonZeroUsize::new(4).expect("nonzero");
+    let mut reference = found(&config);
+    let mut batched = found(&config);
+    reference
+        .set_cpu_workers(NonZeroUsize::MIN)
+        .expect("scalar oracle");
+    batched.set_cpu_workers(workers).expect("workers");
+    batched.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
+        panic_on_call: Some(2),
+        ..OverlappedFlatReferenceBatch::default()
+    })));
+    assert_eq!(race(&mut reference, &mut batched, 4).0, None);
+    let report = batched.controller_report();
+    assert_eq!(report.reference_ticks, 1);
+    assert!(
+        report.failure.is_some(),
+        "the backend panic must be reported"
+    );
 }

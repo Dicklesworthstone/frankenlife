@@ -9569,12 +9569,12 @@ fn decide_with(
                 lanes,
             )
         }
-        Err(_) => {
+        Err(error) => {
             report.reference_ticks = report.reference_ticks.saturating_add(1);
             row_to_spatial.clear();
             *spatial_tile_offsets = [0; SPATIAL_TILES + 1];
             let view = pyramid.view(&*observed)?;
-            decide_all(
+            let evaluated = decide_all(
                 rules,
                 population,
                 &view,
@@ -9584,7 +9584,12 @@ fn decide_with(
                 ticks,
                 decisions,
                 lanes,
-            )
+            )?;
+            // A valid reference tick proves that the failed batched result
+            // was a backend fault, not a numerical fault in the world.
+            report.failure = Some(error.to_string());
+            *backend = None;
+            Ok(evaluated)
         }
     }
 }
@@ -10571,7 +10576,7 @@ fn decide_batched_flat_f32(
                 ) {
                     Ok(staged) => {
                         let decisions_ref: &[Decision] = decisions.as_slice();
-                        let (eval_res, ()) = flife_core::pool::overlap_off_cpu(
+                        let overlapped = flife_core::pool::overlap_off_cpu(
                             worker_budget,
                             "overlap controllers and phase 5-6",
                             || {
@@ -10630,16 +10635,19 @@ fn decide_batched_flat_f32(
                                     ov,
                                 );
                             },
-                        )?;
+                        );
                         grants_applied = ov.grants_applied;
-                        match eval_res {
-                            Ok(true) => device.collect_staged_flat_f32(
+                        // A caught backend panic can arrive after the CPU
+                        // phases debited the field. Preserve that fact before
+                        // routing the error through saved-input recovery.
+                        match overlapped {
+                            Ok((Ok(true), ())) => device.collect_staged_flat_f32(
                                 flat_jobs_ref,
                                 input_width,
                                 flat_outputs,
                             ),
-                            Ok(false) => Ok(()),
-                            Err(error) => Err(error),
+                            Ok((Ok(false), ())) => Ok(()),
+                            Ok((Err(error), ())) | Err(error) => Err(error),
                         }
                     }
                     Err(error) => Err(error),
@@ -10769,10 +10777,10 @@ fn decide_batched_flat_f32(
                 if !grants_applied {
                     return Err(err);
                 }
-                // `observed` was already debited during the overlap window, so
-                // reproduce the exact lowest-identity error directly from
-                // Pass 1's `flat_jobs` + `flat_inputs_f32` without re-reading
-                // `observed`.
+                // `observed` was already debited during the overlap window.
+                // Replay every due job in identity order from Pass 1's saved
+                // inputs, ignoring the entire failed backend batch. A true
+                // reference fault still stops at its lowest organism identity.
                 let mut spatial_to_job = vec![u32::MAX; rows.len()];
                 for spec in &sub_specs {
                     let mut job_idx = spec.due_offset;
@@ -10799,49 +10807,34 @@ fn decide_batched_flat_f32(
                     }
                     let job_idx = spatial_to_job[spatial_idx] as usize;
                     let step_res = (|| -> Result<(), CoreError> {
-                        match flat_out_ref.row(job_idx) {
-                            Some(raw_slice) => {
-                                held_from_raw_slice_into(
-                                    rules,
-                                    organism,
-                                    to,
-                                    raw_slice,
-                                    &mut dec.held,
-                                )?;
+                        let job = flat_jobs_slice.get(job_idx).ok_or_else(|| {
+                            CoreError::StateConflict {
+                                operation: "batch controllers",
+                                detail: format!("missing reference job {job_idx}"),
                             }
-                            None => {
-                                let job = flat_jobs_slice.get(job_idx).ok_or_else(|| {
-                                    CoreError::StateConflict {
-                                        operation: "batch controllers",
-                                        detail: format!("missing deferred job {job_idx}"),
-                                    }
-                                })?;
-                                let start_in = job_idx * input_width;
-                                let in_row = flat_in_slice
-                                    .get(start_in..start_in + input_width)
-                                    .ok_or_else(|| CoreError::StateConflict {
-                                        operation: "batch controllers",
-                                        detail: format!(
-                                            "missing flat inputs for deferred job {job_idx}"
-                                        ),
-                                    })?;
-                                dec.held = evaluate_reference_held_from_f32(
-                                    rules,
-                                    job.controller,
-                                    organism,
-                                    in_row,
-                                    to,
-                                    scratch,
-                                )?;
-                            }
-                        }
+                        })?;
+                        let start_in = job_idx * input_width;
+                        let in_row = flat_in_slice
+                            .get(start_in..start_in + input_width)
+                            .ok_or_else(|| CoreError::StateConflict {
+                                operation: "batch controllers",
+                                detail: format!("missing flat inputs for reference job {job_idx}"),
+                            })?;
+                        dec.held = evaluate_reference_held_from_f32(
+                            rules,
+                            job.controller,
+                            organism,
+                            in_row,
+                            to,
+                            scratch,
+                        )?;
                         decode_held_into(rules, organism, &dec.held, &mut dec.actions)
                     })();
                     if let Err(first_err) = step_res {
                         return Ok(Batched::Fatal(first_err));
                     }
                 }
-                return Ok(Batched::Fatal(err));
+                recovered_failure = Some(err);
             }
         }
         if let Some(failure) = recovered_failure {

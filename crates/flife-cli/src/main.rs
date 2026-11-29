@@ -21,9 +21,9 @@ use flife_cli::{
     BranchOptions, CancelToken, CheckpointMode, ColorMapping, ControllerChoice, DiscoverOptions,
     Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment,
     FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles, Persistence,
-    RegionInjection, RegionMaterial, Removal, ResumeOptions, RunOptions, ScheduledCommand,
-    Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style, TransplantOptions, Until,
-    Validation,
+    RegionInjection, RegionMaterial, Removal, ResumeCommands, ResumeOptions, RunOptions,
+    ScheduledCommand, Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style,
+    TransplantOptions, Until, Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -97,7 +97,7 @@ impl RefusedFeatureFlags {
     }
 }
 
-/// Area brushes and source edits available both when founding and when branching.
+/// Area brushes and source edits available when founding, branching or resuming.
 #[derive(Debug, clap::Args)]
 struct RegionBrushFlags {
     /// Share AMOUNT total energy across cell centres in a periodic disk;
@@ -119,6 +119,52 @@ struct RegionBrushFlags {
     /// norm at most one. Repeatable; numbered after region brush commands.
     #[arg(long = "edit-source", value_name = "TICK:SOURCE:POWER:K=V,...")]
     source_edits: Vec<SourceEdit>,
+}
+
+/// Additional interventions for an existing run. Reuses the founding and
+/// branching parsers and their established command-group order.
+#[derive(Debug, clap::Args)]
+struct ResumeCommandFlags {
+    /// First command identity; by default append after every recovered ID.
+    /// Reuse this value with identical flags to retry a previous invocation
+    /// without applying its accepted commands twice.
+    #[arg(long = "command-id-start", value_name = "ID")]
+    first_id: Option<u64>,
+    /// Inject energy at an absolute committed boundary. The current boundary
+    /// is allowed when still open. Repeatable; numbered first.
+    #[arg(long = "inject", value_name = "TICK:X,Y:AMOUNT")]
+    injections: Vec<Injection>,
+    /// Inject energy with signed composition at an absolute boundary;
+    /// repeatable, numbered after --inject.
+    #[arg(long = "inject-material", value_name = "TICK:X,Y:AMOUNT:K=V,...")]
+    materials: Vec<Material>,
+    /// Remove organisms in a periodic disk at an absolute boundary;
+    /// DISPOSITION is remove, dissipate or recycle. Numbered after material.
+    #[arg(long = "remove", value_name = "TICK:X,Y:RADIUS:DISPOSITION")]
+    removals: Vec<Removal>,
+    /// Introduce endowed founder organisms at an absolute boundary;
+    /// repeatable, numbered after --remove.
+    #[arg(long = "introduce", value_name = "TICK:X,Y:COUNT:ENERGY")]
+    introductions: Vec<Introduction>,
+    #[command(flatten)]
+    regions: RegionBrushFlags,
+}
+
+impl ResumeCommandFlags {
+    fn commands(&self) -> ResumeCommands {
+        ResumeCommands {
+            first_id: self.first_id,
+            commands: ScheduledCommand::listed_with_sources(
+                &self.injections,
+                &self.materials,
+                &self.removals,
+                &self.introductions,
+                &self.regions.region_injections,
+                &self.regions.region_materials,
+                &self.regions.source_edits,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -252,6 +298,8 @@ enum Command {
         #[command(flatten)]
         checkpoints: CheckpointFlags,
         #[command(flatten)]
+        commands: ResumeCommandFlags,
+        #[command(flatten)]
         refused_features: RefusedFeatureFlags,
     },
     /// Advance the run in a run directory TICKS committed ticks past its
@@ -285,6 +333,8 @@ enum Command {
         controllers: ControllerChoice,
         #[command(flatten)]
         checkpoints: CheckpointFlags,
+        #[command(flatten)]
+        commands: ResumeCommandFlags,
         #[command(flatten)]
         refused_features: RefusedFeatureFlags,
     },
@@ -1069,12 +1119,13 @@ fn main() -> ExitCode {
             cpu_workers,
             controllers,
             checkpoints,
+            commands,
             refused_features,
         } => {
             if refused_features.any() {
                 return refuse_resuming_toggles("flife resume");
             }
-            exit(flife_cli::resume(
+            exit(flife_cli::resume_with(
                 &run_dir,
                 &ResumeOptions {
                     until: Until::Tick(until),
@@ -1087,6 +1138,7 @@ fn main() -> ExitCode {
                     retained_bytes: checkpoints.checkpoint_retained_bytes,
                     metrics_every,
                 },
+                &commands.commands(),
                 print,
             ))
         }
@@ -1098,12 +1150,13 @@ fn main() -> ExitCode {
             cpu_workers,
             controllers,
             checkpoints,
+            commands,
             refused_features,
         } => {
             if refused_features.any() {
                 return refuse_resuming_toggles("flife step");
             }
-            exit(flife_cli::resume(
+            exit(flife_cli::resume_with(
                 &run_dir,
                 &ResumeOptions {
                     until: Until::Past(ticks),
@@ -1116,6 +1169,7 @@ fn main() -> ExitCode {
                     retained_bytes: checkpoints.checkpoint_retained_bytes,
                     metrics_every,
                 },
+                &commands.commands(),
                 print,
             ))
         }
@@ -1417,7 +1471,14 @@ mod tests {
     fn historical_render_requires_a_run_directory_and_keeps_latest_as_default() {
         for at in ["0", "24"] {
             let parsed = Cli::try_parse_from([
-                "flife", "render", "--run-dir", "run", "--at", at, "--out", "frames",
+                "flife",
+                "render",
+                "--run-dir",
+                "run",
+                "--at",
+                at,
+                "--out",
+                "frames",
             ])
             .expect("a historical run render");
             let Some(Command::Render { at: parsed_at, .. }) = parsed.command else {
@@ -1425,15 +1486,34 @@ mod tests {
             };
             assert_eq!(parsed_at, at.parse().ok());
         }
-        let parsed = Cli::try_parse_from([
-            "flife", "render", "--run-dir", "run", "--out", "frames",
-        ])
-        .expect("a latest run render");
-        assert!(matches!(parsed.command, Some(Command::Render { at: None, .. })));
+        let parsed =
+            Cli::try_parse_from(["flife", "render", "--run-dir", "run", "--out", "frames"])
+                .expect("a latest run render");
+        assert!(matches!(
+            parsed.command,
+            Some(Command::Render { at: None, .. })
+        ));
         for argv in [
             &["flife", "render", "--at", "24", "--out", "frames"][..],
-            &["flife", "render", "config.toml", "--at", "24", "--out", "frames"][..],
-            &["flife", "render", "--run-dir", "run", "--at", "-1", "--out", "frames"][..],
+            &[
+                "flife",
+                "render",
+                "config.toml",
+                "--at",
+                "24",
+                "--out",
+                "frames",
+            ][..],
+            &[
+                "flife",
+                "render",
+                "--run-dir",
+                "run",
+                "--at",
+                "-1",
+                "--out",
+                "frames",
+            ][..],
         ] {
             assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
         }

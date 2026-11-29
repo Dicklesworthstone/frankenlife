@@ -65,9 +65,9 @@ use flife_core::ids::{CommandId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
 use flife_runtime::{
-    Boundary, Command, CommandBook, Durability, Fork, Journal, JournalReplay, JournalWriter, Restored,
-    SESSION_CHECKPOINT_CHUNKS, SessionConfig, SessionHandle, SessionOwner, Target, checkpoint_into,
-    open_journaled, open_restored, restore_from,
+    Admission, Boundary, Command, CommandBook, Durability, Fork, Journal, JournalReplay,
+    JournalWriter, Restored, SESSION_CHECKPOINT_CHUNKS, SessionConfig, SessionHandle, SessionOwner,
+    Target, checkpoint_into, open_journaled, open_restored, restore_from,
 };
 use flife_store::{ChunkStore, CommandJournal, IndexedCheckpoint, Publication, Stream};
 
@@ -1946,6 +1946,8 @@ pub struct HistoricalRun {
     pub replay: JournalReplay,
     /// The state checkpoint restored; none for a reconstructed founding world.
     pub from: Option<CheckpointAt>,
+    /// The verified container hash of `from`, read while the store is locked.
+    pub from_sha256: Option<Sha256Digest>,
     /// Damaged checkpoints and checkpoints after the requested tick,
     /// newest first, with each sequence recorded once.
     pub skipped: Vec<SkippedCheckpoint>,
@@ -2009,15 +2011,20 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             )
         }
         Durability::Volatile => {
-            let recovered =
-                store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
+            let recovered = store
+                .latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
                     restorable(held, genomes, profile, revision, session)
                 })?;
-            skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
-                sequence: entry.sequence,
-                kind: entry.kind,
-                reason: entry.reason,
-            }));
+            skipped.extend(
+                recovered
+                    .skipped
+                    .into_iter()
+                    .map(|entry| SkippedCheckpoint {
+                        sequence: entry.sequence,
+                        kind: entry.kind,
+                        reason: entry.reason,
+                    }),
+            );
             let Some((sequence, restored)) = recovered.latest else {
                 return Err(CoreError::StateConflict {
                     operation: "restore historical run",
@@ -2041,11 +2048,16 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
     let recovered = store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
         restorable_before(held, genomes, profile, revision, session, Some(at))
     })?;
-    skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
-        sequence: entry.sequence,
-        kind: entry.kind,
-        reason: entry.reason,
-    }));
+    skipped.extend(
+        recovered
+            .skipped
+            .into_iter()
+            .map(|entry| SkippedCheckpoint {
+                sequence: entry.sequence,
+                kind: entry.kind,
+                reason: entry.reason,
+            }),
+    );
     skipped.sort_by_key(|entry| std::cmp::Reverse(entry.sequence));
     skipped.dedup_by_key(|entry| entry.sequence);
     let (mut world, mut book, from) = match recovered.latest {
@@ -2085,6 +2097,7 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
         ),
     };
     book.set_durability(limits.durability);
+    let from_sha256 = from.map(|from| store.verify(from.sequence)).transpose()?;
     drop(store);
     world.admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
     let mut replay = JournalReplay::new(&world, &mut book, &history)?;
@@ -2096,6 +2109,7 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
         book,
         replay,
         from,
+        from_sha256,
         skipped,
         journal,
         history_from,
@@ -2168,6 +2182,81 @@ pub struct ResumeOptions {
     pub metrics_every: u64,
 }
 
+/// Interventions added when resuming a saved run, in the same group order as
+/// [`ScheduledCommand::listed_with_sources`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResumeCommands {
+    /// The first command identity. `None` appends after every recovered
+    /// identity, including commands retained only in the journal. Supplying
+    /// the same first identity and payload again retries the original batch;
+    /// it never applies an accepted command twice.
+    pub first_id: Option<u64>,
+    /// Commands to preflight as a batch before the first resumed step. Targets
+    /// name absolute committed boundaries, including the current boundary
+    /// when it is still open.
+    pub commands: Vec<ScheduledCommand>,
+}
+
+/// Validate a complete resumed batch against the replayed session without
+/// admitting any of it. Only the owner subsequently publishes acceptances.
+pub(crate) fn prepare_resume_commands(
+    world: &World,
+    book: &CommandBook,
+    requested: &ResumeCommands,
+) -> Result<Vec<Command>, CoreError> {
+    if requested.commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let overflow = || CoreError::Overflow {
+        quantity: "resumed command identities",
+    };
+    let first = match requested.first_id {
+        Some(first) => first,
+        None => match book.last_command() {
+            Some(id) => id.get().checked_add(1).ok_or_else(overflow)?,
+            None => 1,
+        },
+    };
+    let count = u64::try_from(requested.commands.len()).map_err(|_| overflow())?;
+    first.checked_add(count - 1).ok_or_else(overflow)?;
+    let mut staged = book.clone();
+    let mut commands = Vec::with_capacity(requested.commands.len());
+    for (offset, requested) in requested.commands.iter().enumerate() {
+        let command = Command {
+            session: book.session(),
+            id: CommandId::new(first + offset as u64),
+            target: Target::At {
+                tick: Tick::new(requested.tick()),
+                retarget: false,
+            },
+            expected_revision: None,
+            intervention: requested.intervention(),
+        };
+        if staged.command(command.id).is_none() {
+            staged.admitted().checked_add(1).ok_or_else(overflow)?;
+            world.check_intervention(&command.intervention)?;
+        }
+        let admission = staged.admit(
+            command,
+            world.tick(),
+            world.field().grid(),
+            world.fault().is_some(),
+        );
+        if !matches!(admission, Admission::Accepted { .. }) {
+            return Err(CoreError::StateConflict {
+                operation: "admit resumed commands",
+                detail: format!(
+                    "{} was refused at tick {}: {admission:?}; no new command was admitted",
+                    command.id,
+                    world.tick().get()
+                ),
+            });
+        }
+        commands.push(command);
+    }
+    Ok(commands)
+}
+
 /// Resume the run in `run_dir` to the committed tick `options.until` names, passing
 /// every record to `emit` in order: the start, a [`Record::Resume`] naming
 /// the checkpoint recovered (the newest that loads and restores to the
@@ -2190,6 +2279,30 @@ pub fn resume(
     options: &ResumeOptions,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
+    resume_with(run_dir, options, &ResumeCommands::default(), emit)
+}
+
+/// Resume with additional recorded interventions. The complete batch is
+/// checked against the journal-replayed world before any new acceptance is
+/// written. Existing matching identities are idempotent retries, even after
+/// their target boundary has passed. New identities must target an open
+/// current or future boundary.
+///
+/// Every acceptance is reported as [`Record::CommandAccepted`], including its
+/// identity and whether it was a retry. Keep `first_id` when retrying after a
+/// lost response; omitting it always allocates a new batch.
+///
+/// # Errors
+/// [`resume`]'s errors; invalid commands, late targets, conflicting identity
+/// reuse, queue exhaustion, or command identity overflow. A validation
+/// refusal admits none of the requested batch. A storage failure can leave a
+/// durable prefix; retry it with the original `first_id`.
+pub fn resume_with(
+    run_dir: &Path,
+    options: &ResumeOptions,
+    commands: &ResumeCommands,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
     let Recovered {
         config,
         limits,
@@ -2210,6 +2323,30 @@ pub fn resume(
             persistence.retained_bytes = retained;
         }
     })?;
+    // A recovered checkpoint may predate accepted introductions in the
+    // durable tail. Count those too before admitting the observer. Including
+    // introductions already applied by that tail is conservative: replay
+    // refounds the tracker, while pending ones can add later lineages.
+    let journal_lineages =
+        if options.metrics_every > 0 && limits.durability == Durability::WriteAhead {
+            on_plain_thread("count journaled introduction lineages", || {
+                let history = CommandJournal::open(&run_dir.join(CATALOG_FILE))?
+                    .open_run(limits.session, limits.revision)?;
+                Ok(history
+                    .accepted
+                    .iter()
+                    .filter(|(command, _)| book.command(command.id).is_none())
+                    .map(|(command, _)| match command.intervention {
+                        Intervention::IntroduceOrganisms { count, .. } => {
+                            usize::try_from(count).unwrap_or(usize::MAX)
+                        }
+                        _ => 0,
+                    })
+                    .fold(0_usize, usize::saturating_add))
+            })?
+        } else {
+            0
+        };
     let extra_lineages = book
         .schedule()
         .filter_map(|(_, _, id)| book.command(id))
@@ -2219,7 +2356,13 @@ pub fn resume(
             }
             _ => 0,
         })
-        .fold(0_usize, usize::saturating_add);
+        .chain(commands.commands.iter().map(|command| match command {
+            ScheduledCommand::Introduce(intro) => {
+                usize::try_from(intro.count).unwrap_or(usize::MAX)
+            }
+            _ => 0,
+        }))
+        .fold(journal_lineages, usize::saturating_add);
     let observers = if options.metrics_every > 0 {
         crate::metrics::Tracker::bound_bytes(&world, extra_lineages)
     } else {
@@ -2252,6 +2395,7 @@ pub fn resume(
         until: options.until,
         every: options.every,
         commands: Vec::new(),
+        resumed_commands: Some(commands.clone()),
         resumed: Some((from, skipped)),
         metrics,
         cancel: None,

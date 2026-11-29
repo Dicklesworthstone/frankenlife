@@ -137,15 +137,15 @@ pub use package::{
 };
 pub use persist::{
     CATALOG_FILE, CONFIG_FILE, Checkpoints, HistoricalRun, Injection, Introduction, MANIFEST_FILE,
-    Material, Persistence, Recovered, RegionInjection, RegionMaterial, Removal, ResumeOptions,
-    STORE_DIR, ScheduledCommand, SourceEdit, StoreDurability, create, open_session, recover,
-    recover_at, restore_checkpoint, resume, vacant, write_studio_manifest,
+    Material, Persistence, Recovered, RegionInjection, RegionMaterial, Removal, ResumeCommands,
+    ResumeOptions, STORE_DIR, ScheduledCommand, SourceEdit, StoreDurability, create, open_session,
+    recover, recover_at, restore_checkpoint, resume, resume_with, vacant, write_studio_manifest,
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,
     RenderOptions, RenderProjection, RenderRecord, RenderedRun, Y4M_TO_H264, encode_y4m,
-    encoding_bytes, render, render_run, render_run_at, resolve_color_mapping, validate_v2_visual_style,
-    video_encoder,
+    encoding_bytes, render, render_run, render_run_at, resolve_color_mapping,
+    validate_v2_visual_style, video_encoder,
 };
 pub use run::{
     AUTO_WORKER_CEILING, CheckpointAt, Finished, JournalMarks, Persisted, RUN_SCHEMA, RUN_SESSION,

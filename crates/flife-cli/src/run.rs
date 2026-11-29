@@ -40,7 +40,9 @@ use crate::checkpointing::CheckpointAdmission;
 use crate::memory::MemoryAdmission;
 use crate::metrics::{Declaration, Metrics, Tracker};
 use crate::observe::{Survey, Tally};
-use crate::persist::{Checkpoints, Persistence, RunManifestTarget, ScheduledCommand};
+use crate::persist::{
+    Checkpoints, Persistence, ResumeCommands, RunManifestTarget, ScheduledCommand,
+};
 
 /// The schema of every record a run emits.
 pub const RUN_SCHEMA: &str = "frankenlife.run.v1";
@@ -345,6 +347,24 @@ pub enum Record {
         /// The journal's durable watermarks, for a write-ahead run.
         journal: Option<JournalMarks>,
     },
+    /// A resumed intervention accepted by the owner, after its journal
+    /// receipt for a write-ahead run. Reuse its identity when retrying.
+    CommandAccepted {
+        /// [`RUN_SCHEMA`].
+        schema: &'static str,
+        /// The session the command belongs to.
+        session: u64,
+        /// The command's stable identity.
+        id: u64,
+        /// Its position in admission order, from zero.
+        order: u64,
+        /// The committed boundary where it applies.
+        effective_tick: u64,
+        /// Whether this repeats an earlier acceptance unchanged.
+        retry: bool,
+        /// How the acceptance is held.
+        durability: &'static str,
+    },
 }
 
 /// A checkpoint by its sequence number and tick.
@@ -625,6 +645,7 @@ pub(crate) fn run_with_cancel(
         until: Until::Tick(options.ticks),
         every: options.every,
         commands,
+        resumed_commands: None,
         resumed: None,
         metrics,
         cancel,
@@ -712,6 +733,8 @@ pub(crate) struct Plan {
     /// Commands to submit, in order, before the first step. Each must be
     /// admitted afresh.
     pub commands: Vec<Command>,
+    /// A resumed batch, numbered and preflighted only after journal replay.
+    pub resumed_commands: Option<ResumeCommands>,
     /// For a resumed run: the checkpoint it recovered and those it passed
     /// over, reported in a [`Record::Resume`] before anything else.
     pub resumed: Option<(Option<CheckpointAt>, Vec<SkippedCheckpoint>)>,
@@ -805,6 +828,21 @@ where
                         ),
                     });
                 }
+                // A checkpoint may predate later durable acceptances and
+                // outcomes. Number and validate only against the replayed
+                // owner's state, without admitting a prefix on refusal.
+                let resuming_commands = plan.resumed_commands.is_some();
+                let commands = match plan.resumed_commands {
+                    Some(requested) if !requested.commands.is_empty() => {
+                        handle
+                            .checkpoint_with(&cx, move |world, book, _| {
+                                crate::persist::prepare_resume_commands(world, book, &requested)
+                            })
+                            .await??
+                    }
+                    Some(_) => Vec::new(),
+                    None => plan.commands,
+                };
                 let mut start = plan.start;
                 if let Record::Start { ticks, .. } = &mut start {
                     *ticks = until;
@@ -847,27 +885,47 @@ where
                             .await??
                     });
                 }
-                for command in plan.commands {
+                let mut commands_uncheckpointed = false;
+                for command in commands {
                     let admission = handle.submit(&cx, command).await?;
-                    if !matches!(admission, Admission::Accepted { retry: false, .. }) {
-                        return Err(CoreError::StateConflict {
-                            operation: "submit a scheduled command",
-                            detail: format!(
-                                "{} was not admitted afresh: {admission:?}",
-                                command.id
-                            ),
-                        });
+                    match admission {
+                        Admission::Accepted {
+                            accepted, retry, ..
+                        } if resuming_commands || !retry => {
+                            commands_uncheckpointed |= !retry;
+                            if resuming_commands {
+                                emit(&Record::CommandAccepted {
+                                    schema: RUN_SCHEMA,
+                                    session: command.session.get(),
+                                    id: command.id.get(),
+                                    order: accepted.order,
+                                    effective_tick: accepted.effective.get(),
+                                    retry,
+                                    durability: match accepted.durability {
+                                        Durability::Volatile => VOLATILE_IN_MEMORY,
+                                        Durability::WriteAhead => WRITE_AHEAD_BEFORE_APPLY,
+                                    },
+                                });
+                            }
+                        }
+                        refused => {
+                            return Err(CoreError::StateConflict {
+                                operation: "submit a scheduled command",
+                                detail: format!("{} was not admitted: {refused:?}", command.id),
+                            });
+                        }
                     }
                 }
                 // The starting state, commands included, when it is due and
                 // not already stored.
                 if let Some(checkpoints) = &mut checkpoints
                     && checkpoints.due(committed)
-                    && checkpoints.last_tick() != Some(committed)
+                    && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
                 {
                     for record in checkpoints.take(&handle, &cx).await? {
                         emit(&record);
                     }
+                    commands_uncheckpointed = false;
                 }
                 let mut tally = Tally::default();
                 let cancel = plan.cancel;
@@ -916,6 +974,7 @@ where
                                 for record in checkpoints.take(&handle, &cx).await? {
                                     emit(&record);
                                 }
+                                commands_uncheckpointed = false;
                             }
                         }
                         StepOutcome::Paused { shortfall, .. } => {
@@ -943,7 +1002,7 @@ where
                 // The last committed state, unless a fault stopped the run.
                 if let Some(checkpoints) = &mut checkpoints
                     && !matches!(stop, Stop::Failed { stopped: true, .. })
-                    && checkpoints.last_tick() != Some(committed)
+                    && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
                 {
                     for record in checkpoints.take(&handle, &cx).await? {
                         emit(&record);

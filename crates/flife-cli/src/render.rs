@@ -30,7 +30,9 @@ use serde::Serialize;
 use crate::camera::{CameraPath, CameraView};
 use crate::found_on;
 use crate::memory::MemoryAdmission;
-use crate::persist::{CATALOG_FILE, HistoricalRun, Recovered, on_plain_thread, recover, recover_at};
+use crate::persist::{
+    CATALOG_FILE, HistoricalRun, Recovered, on_plain_thread, recover, recover_at,
+};
 use crate::run::{CheckpointAt, ControllerSummary, JournalMarks, SkippedCheckpoint, install};
 
 /// The schema of `flife render`'s NDJSON records.
@@ -369,7 +371,14 @@ pub fn render_run(
         digest: world.digest().to_hex(),
         pending: book.unfinished(),
     };
-    draw(&config, world, Some((book, run, None)), options, clock, emit)
+    draw(
+        &config,
+        world,
+        Some((book, run, None)),
+        options,
+        clock,
+        emit,
+    )
 }
 
 /// Render an exact committed tick of a run and the interval after it
@@ -411,6 +420,7 @@ pub fn render_run_at(
         book,
         replay,
         from,
+        from_sha256: _,
         history_from,
         skipped,
         journal,
@@ -428,7 +438,14 @@ pub fn render_run_at(
         digest: world.digest().to_hex(),
         pending: book.unfinished(),
     };
-    draw(&config, world, Some((book, run, Some(replay))), options, clock, emit)
+    draw(
+        &config,
+        world,
+        Some((book, run, Some(replay))),
+        options,
+        clock,
+        emit,
+    )
 }
 
 /// `config`'s `[presentation] background`.

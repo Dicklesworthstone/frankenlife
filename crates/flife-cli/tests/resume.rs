@@ -806,6 +806,407 @@ fn run_directories_refuse_what_they_cannot_continue() {
     );
 }
 
+#[test]
+fn resumed_and_stepped_interventions_match_an_uninterrupted_experiment() {
+    let additions = [
+        "--inject",
+        "8:3,4:2.5",
+        "--inject-material",
+        "9:6,7:1.5:0=0.6,31=-0.8",
+        "--remove",
+        "10:8,8:3:recycle",
+        "--introduce",
+        "11:5,5:2:3",
+        "--inject-region",
+        "12:31,0:2:2.25",
+        "--inject-material-region",
+        "13:0,31:2:1.25:0=1",
+        "--edit-source",
+        "14:0:0:0=0",
+    ];
+    for durability in ["write-ahead-before-apply", "volatile-in-memory"] {
+        let config = ecology(durability);
+        let run_dir = fresh(&format!("resumed-commands-{durability}"));
+        let control_dir = fresh(&format!("resumed-commands-control-{durability}"));
+        let initial = ["--inject", "35:1,1:3"];
+        let mut run = vec![
+            "run",
+            text(&config),
+            "--ticks",
+            "8",
+            "--run-dir",
+            text(&run_dir),
+            "--checkpoint-every",
+            "0",
+            "--controllers",
+            "cpu",
+        ];
+        run.extend(initial);
+        let (status, _, err) = flife(&run);
+        assert_eq!(status, Some(0), "{err:?}");
+
+        let mut resume = vec![
+            "resume",
+            text(&run_dir),
+            "--until",
+            "16",
+            "--controllers",
+            "cpu",
+            "--checkpoint-every",
+            "0",
+            "--metrics-every",
+            "4",
+            "--command-id-start",
+            "40",
+        ];
+        resume.extend(additions);
+        let (status, out, err) = flife(&resume);
+        assert_eq!(status, Some(0), "{err:?}");
+        let admitted = all(&out, "command-accepted");
+        assert_eq!(admitted.len(), 7);
+        for (offset, record) in admitted.iter().enumerate() {
+            assert_eq!(record["id"], 40 + offset as u64);
+            assert_eq!(record["order"], 1 + offset as u64);
+            assert_eq!(record["effective_tick"], 8 + offset as u64);
+            assert_eq!(record["retry"], false);
+            assert_eq!(record["durability"], durability);
+        }
+        let (status, stepped, err) = flife(&[
+            "step",
+            text(&run_dir),
+            "--ticks",
+            "8",
+            "--controllers",
+            "cpu",
+            "--inject",
+            "16:4,5:7",
+            "--checkpoint-every",
+            "0",
+        ]);
+        assert_eq!(status, Some(0), "{err:?}");
+        assert_eq!(one(&stepped, "command-accepted")["id"], 47);
+        assert_eq!(one(&stepped, "end")["tick"], 24);
+
+        let mut reference = vec![
+            "run",
+            text(&config),
+            "--ticks",
+            "24",
+            "--run-dir",
+            text(&control_dir),
+            "--checkpoint-every",
+            "0",
+            "--controllers",
+            "cpu",
+            "--inject",
+            "16:4,5:7",
+        ];
+        reference.extend(initial);
+        reference.extend(additions);
+        let (status, expected, err) = flife(&reference);
+        assert_eq!(status, Some(0), "{err:?}");
+        assert_eq!(
+            one(&stepped, "end")["digest"],
+            one(&expected, "end")["digest"]
+        );
+        if durability == "write-ahead-before-apply" {
+            assert_eq!(
+                one(&stepped, "end")["persisted"]["journal"],
+                json!({"admitted": 9, "outcomes": 8})
+            );
+        }
+    }
+}
+
+#[test]
+fn zero_step_resumed_commands_survive_and_retry_without_reapplication() {
+    for durability in ["write-ahead-before-apply", "volatile-in-memory"] {
+        let config = ecology(durability);
+        let run_dir = fresh(&format!("resumed-command-retry-{durability}"));
+        let (status, _, err) = flife(&[
+            "run",
+            text(&config),
+            "--ticks",
+            "10",
+            "--run-dir",
+            text(&run_dir),
+            "--checkpoint-every",
+            "0",
+            "--controllers",
+            "cpu",
+        ]);
+        assert_eq!(status, Some(0), "{err:?}");
+        let batch = [
+            "--command-id-start",
+            "70",
+            "--inject",
+            "10:2,3:5",
+            "--inject",
+            "40:7,8:4",
+        ];
+        let mut accept = vec![
+            "resume",
+            text(&run_dir),
+            "--until",
+            "10",
+            "--checkpoint-every",
+            "0",
+            "--controllers",
+            "cpu",
+        ];
+        accept.extend(batch);
+        let (status, accepted, err) = flife(&accept);
+        assert_eq!(status, Some(0), "{err:?}");
+        assert_eq!(one(&accepted, "end")["tick"], 10);
+        assert_eq!(
+            one(&accepted, "checkpoint")["tick"],
+            10,
+            "new commands require a checkpoint even though the world did not step"
+        );
+        assert!(
+            all(&accepted, "command-accepted")
+                .iter()
+                .all(|row| row["retry"] == false)
+        );
+
+        let (status, retry, err) = flife(&accept);
+        assert_eq!(status, Some(0), "{err:?}");
+        assert!(
+            all(&retry, "command-accepted")
+                .iter()
+                .all(|row| row["retry"] == true)
+        );
+        assert!(
+            all(&retry, "checkpoint").is_empty(),
+            "unchanged retries need no new checkpoint"
+        );
+        let (status, progressed, err) = flife(&[
+            "resume",
+            text(&run_dir),
+            "--until",
+            "12",
+            "--controllers",
+            "cpu",
+        ]);
+        assert_eq!(status, Some(0), "{err:?}");
+        let mut past_retry = vec![
+            "resume",
+            text(&run_dir),
+            "--until",
+            "12",
+            "--controllers",
+            "cpu",
+        ];
+        past_retry.extend(batch);
+        let (status, retried, err) = flife(&past_retry);
+        assert_eq!(
+            status,
+            Some(0),
+            "matching IDs retry even past their boundary: {err:?}"
+        );
+        assert!(
+            all(&retried, "command-accepted")
+                .iter()
+                .all(|row| row["retry"] == true)
+        );
+        assert_eq!(
+            one(&retried, "end")["digest"],
+            one(&progressed, "end")["digest"]
+        );
+        let recovered = {
+            let store = common::open_store(run_dir.join("store"), Durability::ProcessCrash)
+                .expect("commands survive reopening");
+            let sequence = *store.sequences().expect("lists").last().expect("checkpoint");
+            let bytes = store.load(sequence).expect("loads");
+            restore(&bytes, NumericalProfile::reference_f32().expect("profile"))
+                .expect("restores")
+        };
+        assert_eq!(recovered.book.admitted(), 2);
+        assert_eq!(recovered.book.last_command(), Some(CommandId::new(71)));
+        assert_eq!(
+            recovered.book.status(CommandId::new(71)),
+            Some(&CommandStatus::Pending)
+        );
+        assert!(matches!(
+            recovered.book.status(CommandId::new(70)),
+            Some(CommandStatus::Terminal(Outcome::Applied { tick, published, .. }))
+                if *tick == Tick::new(10) && *published == Tick::new(11)
+        ));
+    }
+}
+
+#[test]
+fn resumed_command_preflight_refuses_a_bad_batch_without_a_durable_prefix() {
+    let config = ecology("write-ahead-before-apply");
+    let run_dir = fresh("resumed-command-refusals");
+    let (status, out, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "10",
+        "--run-dir",
+        text(&run_dir),
+        "--inject",
+        "30:1,1:1",
+        "--checkpoint-every",
+        "0",
+        "--controllers",
+        "cpu",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let reference_digest = one(&out, "end")["digest"].clone();
+    let before = fs::read(run_dir.join("manifest.json")).expect("the saved manifest");
+    let validated = ValidatedConfig::from_toml(&fs::read_to_string(&config).expect("config"))
+        .expect("validated");
+    let full_queue = (0..validated.config().execution.command_queue_capacity)
+        .flat_map(|_| ["--inject", "11:1,2:3"])
+        .collect();
+    for flags in [
+        vec!["--inject", "11:1,2:3", "--inject", "9:1,2:3"],
+        vec!["--inject", "11:1,2:3", "--edit-source", "12:999:1:0=0"],
+        vec!["--command-id-start", "1", "--inject", "30:1,1:2"],
+        vec![
+            "--command-id-start",
+            "18446744073709551615",
+            "--inject",
+            "11:1,2:3",
+            "--inject",
+            "12:1,2:3",
+        ],
+        full_queue,
+    ] {
+        let mut request = vec![
+            "resume",
+            text(&run_dir),
+            "--until",
+            "20",
+            "--controllers",
+            "cpu",
+        ];
+        request.extend(flags);
+        let (status, out, err) = flife(&request);
+        assert_eq!(status, Some(2), "{request:?}: {err:?}");
+        assert!(
+            out.is_empty(),
+            "refusal happens before start or any acceptance: {out:?}"
+        );
+        assert_eq!(
+            fs::read(run_dir.join("manifest.json")).expect("still saved"),
+            before
+        );
+        let mut catalog = CommandJournal::open(&run_dir.join("catalog.db")).expect("catalog");
+        let history = catalog
+            .open_run(flife_cli::RUN_SESSION, validated.config_hash())
+            .expect("history");
+        assert_eq!(history.accepted.len(), 1, "no valid prefix was admitted");
+        assert!(history.outcomes.is_empty());
+    }
+    let (status, out, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "10",
+        "--controllers",
+        "cpu",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(one(&out, "end")["digest"], reference_digest);
+}
+
+#[test]
+fn resumed_ids_and_target_validation_use_the_replayed_journal_tail() {
+    let config = ecology("write-ahead-before-apply");
+    let run_dir = fresh("resumed-command-journal-tail");
+    let (status, _, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "10",
+        "--run-dir",
+        text(&run_dir),
+        "--checkpoint-every",
+        "0",
+        "--controllers",
+        "cpu",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let (status, accepted, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "12",
+        "--command-id-start",
+        "90",
+        "--inject",
+        "10:1,2:3",
+        "--introduce",
+        "40:2,3:2:4",
+        "--checkpoint-every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--metrics-every",
+        "1",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let newest = one(&accepted, "checkpoint")["sequence"]
+        .as_u64()
+        .expect("sequence");
+    {
+        let store =
+            common::open_store(run_dir.join("store"), Durability::ProcessCrash).expect("store");
+        fs::write(store.manifest_path(newest), b"damaged latest checkpoint")
+            .expect("fault injection");
+    }
+    let (status, out, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "12",
+        "--inject",
+        "10:1,2:7",
+        "--controllers",
+        "cpu",
+    ]);
+    assert_eq!(
+        status,
+        Some(2),
+        "replay already published boundary 10: {err:?}"
+    );
+    assert!(out.is_empty());
+    let (status, out, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "12",
+        "--inject",
+        "11:1,2:7",
+        "--controllers",
+        "cpu",
+        "--checkpoint-every",
+        "0",
+        "--metrics-every",
+        "1",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(one(&out, "resume")["checkpoint"]["tick"], 10);
+    assert_eq!(one(&out, "resume")["tick"], 11);
+    assert_eq!(
+        one(&out, "start")["memory"]["render"],
+        one(&accepted, "start")["memory"]["render"],
+        "future journal-only introductions retain their observer memory allowance"
+    );
+    assert_eq!(
+        one(&out, "command-accepted")["id"],
+        92,
+        "both applied and future journal-only identities are reserved"
+    );
+    assert_eq!(
+        one(&out, "end")["persisted"]["journal"],
+        json!({"admitted": 3, "outcomes": 2})
+    );
+}
+
 /// A store holding another configuration's checkpoints is no starting point:
 /// resume passes over each, naming why, and replays the journal from the
 /// founding world to the same state as the run never interrupted.

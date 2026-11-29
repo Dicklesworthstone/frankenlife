@@ -7120,79 +7120,103 @@ fn fit_settle_tiles(
     Ok(())
 }
 
-/// Write four contiguous moment planes (`ch..ch+4`) for a contiguous cell run
-/// into `comps_out`, processing four cells per iteration so LLVM emits 16-byte
-/// NEON `ldr q` loads, `fcvtl`/`fdiv.2d`, in-register 4×4 transpose, and
-/// 32-byte contiguous `stp q, q` stores (`0`-ULP bit-exact `f64::from(m) / e`).
+/// Divide one contiguous moment plane slice by `energies` into L1D-resident
+/// `dst`, keeping a single plane active at a time (zero 4 MiB L1D set-conflict
+/// aliasing) so LLVM emits 16-byte NEON `ldr q` + `fcvtl`/`fcvtl2` + `fdiv.2d`
+/// (`0`-ULP bit-exact `f64::from(m) / e`).
 #[inline]
-fn write_four_planes_contig(
-    ch: usize,
-    s0: &[f32],
-    s1: &[f32],
-    s2: &[f32],
-    s3: &[f32],
-    energies: &[f64],
-    dst: &mut [[f64; CHANNELS]],
-) {
-    let (s0_q, s0_r) = s0.as_chunks::<4>();
-    let (s1_q, s1_r) = s1.as_chunks::<4>();
-    let (s2_q, s2_r) = s2.as_chunks::<4>();
-    let (s3_q, s3_r) = s3.as_chunks::<4>();
+fn divide_plane_contig(src: &[f32], energies: &[f64], dst: &mut [f64]) {
+    let (s_q, s_r) = src.as_chunks::<4>();
     let (e_q, e_r) = energies.as_chunks::<4>();
     let (d_q, d_r) = dst.as_chunks_mut::<4>();
-    for (((((m0, m1), m2), m3), ek), dk) in
-        s0_q.iter().zip(s1_q).zip(s2_q).zip(s3_q).zip(e_q).zip(d_q)
-    {
-        let q0 = [
-            f64::from(m0[0]) / ek[0],
-            f64::from(m0[1]) / ek[1],
-            f64::from(m0[2]) / ek[2],
-            f64::from(m0[3]) / ek[3],
+    for ((&m, &e), out) in s_q.iter().zip(e_q).zip(d_q) {
+        *out = [
+            f64::from(m[0]) / e[0],
+            f64::from(m[1]) / e[1],
+            f64::from(m[2]) / e[2],
+            f64::from(m[3]) / e[3],
         ];
-        let q1 = [
-            f64::from(m1[0]) / ek[0],
-            f64::from(m1[1]) / ek[1],
-            f64::from(m1[2]) / ek[2],
-            f64::from(m1[3]) / ek[3],
-        ];
-        let q2 = [
-            f64::from(m2[0]) / ek[0],
-            f64::from(m2[1]) / ek[1],
-            f64::from(m2[2]) / ek[2],
-            f64::from(m2[3]) / ek[3],
-        ];
-        let q3 = [
-            f64::from(m3[0]) / ek[0],
-            f64::from(m3[1]) / ek[1],
-            f64::from(m3[2]) / ek[2],
-            f64::from(m3[3]) / ek[3],
-        ];
-        for k in 0..4 {
-            let out = &mut dk[k][ch..ch + 4];
-            out[0] = q0[k];
-            out[1] = q1[k];
-            out[2] = q2[k];
-            out[3] = q3[k];
-        }
     }
-    for (((((&m0, &m1), &m2), &m3), &e), out_cell) in
-        s0_r.iter().zip(s1_r).zip(s2_r).zip(s3_r).zip(e_r).zip(d_r)
+    for ((&m, &e), out) in s_r.iter().zip(e_r).zip(d_r) {
+        *out = f64::from(m) / e;
+    }
+}
+
+/// Divide one sparse moment plane by `energies` at `cells` into L1D-resident
+/// `dst`, processing four cells per iteration on a single plane (overlapping
+/// L2 loads while avoiding 4-way 4 MiB L1D set-conflict aliasing across planes;
+/// `0`-ULP bit-exact `f64::from(plane[c & mask]) / e`). Deriving `mask` from
+/// `plane.len()` locally lets LLVM prove every masked index is in bounds even
+/// when out-of-line.
+#[inline]
+fn divide_plane_sparse(plane: &[f32], cells: &[usize], energies: &[f64], dst: &mut [f64]) {
+    let len = plane.len();
+    if !len.is_power_of_two() {
+        return;
+    }
+    let mask = len - 1;
+    let (c_q, c_r) = cells.as_chunks::<4>();
+    let (e_q, e_r) = energies.as_chunks::<4>();
+    let (d_q, d_r) = dst.as_chunks_mut::<4>();
+    for ((&c, &e), out) in c_q.iter().zip(e_q).zip(d_q) {
+        let m0 = f64::from(plane[c[0] & mask]);
+        let m1 = f64::from(plane[c[1] & mask]);
+        let m2 = f64::from(plane[c[2] & mask]);
+        let m3 = f64::from(plane[c[3] & mask]);
+        *out = [m0 / e[0], m1 / e[1], m2 / e[2], m3 / e[3]];
+    }
+    for ((&c, &e), out) in c_r.iter().zip(e_r).zip(d_r) {
+        *out = f64::from(plane[c & mask]) / e;
+    }
+}
+
+/// Transpose four L1D-resident staged plane vectors (`t0..t3`) into contiguous
+/// `dst[..][ch..ch+4]` slices, processing two cells per iteration so LLVM emits
+/// 16-byte `ldr q` loads, `zip1.2d`/`zip2.2d` transposes, and `stp q, q` stores.
+#[inline]
+fn transpose_four_planes_contig(
+    ch: usize,
+    t0: &[f64],
+    t1: &[f64],
+    t2: &[f64],
+    t3: &[f64],
+    dst: &mut [[f64; CHANNELS]],
+) {
+    let (t0_p, t0_r) = t0.as_chunks::<2>();
+    let (t1_p, t1_r) = t1.as_chunks::<2>();
+    let (t2_p, t2_r) = t2.as_chunks::<2>();
+    let (t3_p, t3_r) = t3.as_chunks::<2>();
+    let (d_p, d_r) = dst.as_chunks_mut::<2>();
+    for ((((dp, &a0), &a1), &a2), &a3) in d_p.iter_mut().zip(t0_p).zip(t1_p).zip(t2_p).zip(t3_p) {
+        let out0 = &mut dp[0][ch..ch + 4];
+        out0[0] = a0[0];
+        out0[1] = a1[0];
+        out0[2] = a2[0];
+        out0[3] = a3[0];
+        let out1 = &mut dp[1][ch..ch + 4];
+        out1[0] = a0[1];
+        out1[1] = a1[1];
+        out1[2] = a2[1];
+        out1[3] = a3[1];
+    }
+    for ((((out_cell, &v0), &v1), &v2), &v3) in
+        d_r.iter_mut().zip(t0_r).zip(t1_r).zip(t2_r).zip(t3_r)
     {
         let out = &mut out_cell[ch..ch + 4];
-        out[0] = f64::from(m0) / e;
-        out[1] = f64::from(m1) / e;
-        out[2] = f64::from(m2) / e;
-        out[3] = f64::from(m3) / e;
+        out[0] = v0;
+        out[1] = v1;
+        out[2] = v2;
+        out[3] = v3;
     }
 }
 
 /// Compute normalized chemical compositions `m / e` for `new_cells` directly
-/// into a worker lane's L2-resident `comps_out` slice, reading four moment
-/// planes per pass (matching Apple Silicon 8-way L1D associativity without
-/// set-conflict thrashing while cutting `comps_out` store traffic 4×) and
-/// breaking batches at row jumps so dense halo rows run through
-/// [`write_four_planes_contig`]. Marked `#[inline(never)]` so
-/// [`spatial_chemistry_prepass_fused`]'s inner tile closure stays compact.
+/// into a worker lane's L2-resident `comps_out` slice, staging four moment
+/// planes one plane at a time through a 1 KiB L1D buffer (`plane_tmp`) before
+/// writing contiguous 32-byte `ch..ch+4` slices into `comps_out`. Processing
+/// one plane at a time eliminates 4-way 4 MiB L1D set-conflict aliasing and
+/// forces 16-byte `ldr q` loads on contiguous runs while lookahead splitting
+/// prevents sparse 1-cell gaps from poisoning following contiguous halo rows.
 #[expect(
     clippy::too_many_lines,
     reason = "4-plane contiguous and sparse batched composition kernels"
@@ -7225,6 +7249,7 @@ fn compute_tile_compositions(
     let mut cells = [0_usize; COMP_BATCH];
     let mut energies = [0.0_f64; COMP_BATCH];
     let mut slots = [0_usize; COMP_BATCH];
+    let mut plane_tmp = [[0.0_f64; COMP_BATCH]; 4];
     let n = new_cells.len();
     let quad_channels = (active_channels / 4) * 4;
     let mut i = 0_usize;
@@ -7234,16 +7259,24 @@ fn compute_tile_compositions(
         let mut cells_contig = true;
         while i < n && batch_count < COMP_BATCH {
             let cell = new_cells[i] as usize;
-            if batch_count > 0 && cells_contig {
+            if batch_count > 0 {
                 let prev = cells[batch_count - 1];
-                if cell != prev.wrapping_add(1) {
-                    // Flush a contiguous run on a row jump or once >= 4 cells
-                    // are queued so dense halo rows stay on the contiguous
-                    // NEON path while sparse halos still pack full batches.
-                    if batch_count >= 4 || cell.wrapping_sub(prev) >= 32 {
-                        break;
+                if cells_contig {
+                    if cell != prev.wrapping_add(1) {
+                        // Flush a contiguous run on a row jump, once >= 4 cells
+                        // are queued, or when a new >= 4-cell contiguous run
+                        // starts at `i` (so a 1-cell gap early in the batch
+                        // never poisons the trailing halo run into sparse mode).
+                        if batch_count >= 4
+                            || cell.wrapping_sub(prev) >= 32
+                            || (i + 3 < n && (new_cells[i + 3] as usize) == cell.wrapping_add(3))
+                        {
+                            break;
+                        }
+                        cells_contig = false;
                     }
-                    cells_contig = false;
+                } else if i + 3 < n && (new_cells[i + 3] as usize) == cell.wrapping_add(3) {
+                    break;
                 }
             }
             let e = f64::from(energy_plane[cell & e_mask]);
@@ -7269,6 +7302,8 @@ fn compute_tile_compositions(
             && c0
                 .checked_add(batch_count)
                 .is_some_and(|end| end <= total_cells);
+        let e_slice = &energies[..batch_count];
+        let c_slice = &cells[..batch_count];
         let mut ch = 0_usize;
         while ch < quad_channels {
             let base = (ch + 1) * total_cells;
@@ -7276,41 +7311,49 @@ fn compute_tile_compositions(
             let p1 = &all_data[base + total_cells..base + 2 * total_cells];
             let p2 = &all_data[base + 2 * total_cells..base + 3 * total_cells];
             let p3 = &all_data[base + 3 * total_cells..base + 4 * total_cells];
-            if slots_contig && contig_in_bounds {
-                write_four_planes_contig(
-                    ch,
+            if contig_in_bounds {
+                divide_plane_contig(
                     &p0[c0..c0 + batch_count],
+                    e_slice,
+                    &mut plane_tmp[0][..batch_count],
+                );
+                divide_plane_contig(
                     &p1[c0..c0 + batch_count],
+                    e_slice,
+                    &mut plane_tmp[1][..batch_count],
+                );
+                divide_plane_contig(
                     &p2[c0..c0 + batch_count],
+                    e_slice,
+                    &mut plane_tmp[2][..batch_count],
+                );
+                divide_plane_contig(
                     &p3[c0..c0 + batch_count],
-                    &energies[..batch_count],
+                    e_slice,
+                    &mut plane_tmp[3][..batch_count],
+                );
+            } else {
+                divide_plane_sparse(p0, c_slice, e_slice, &mut plane_tmp[0][..batch_count]);
+                divide_plane_sparse(p1, c_slice, e_slice, &mut plane_tmp[1][..batch_count]);
+                divide_plane_sparse(p2, c_slice, e_slice, &mut plane_tmp[2][..batch_count]);
+                divide_plane_sparse(p3, c_slice, e_slice, &mut plane_tmp[3][..batch_count]);
+            }
+            if slots_contig {
+                transpose_four_planes_contig(
+                    ch,
+                    &plane_tmp[0][..batch_count],
+                    &plane_tmp[1][..batch_count],
+                    &plane_tmp[2][..batch_count],
+                    &plane_tmp[3][..batch_count],
                     &mut comps_out[batch_start..batch_start + batch_count],
                 );
-            } else if slots_contig {
-                for ((out_cell, &cell), &e) in comps_out[batch_start..batch_start + batch_count]
-                    .iter_mut()
-                    .zip(&cells[..batch_count])
-                    .zip(&energies[..batch_count])
-                {
-                    let c = cell & e_mask;
-                    let out = &mut out_cell[ch..ch + 4];
-                    out[0] = f64::from(p0[c]) / e;
-                    out[1] = f64::from(p1[c]) / e;
-                    out[2] = f64::from(p2[c]) / e;
-                    out[3] = f64::from(p3[c]) / e;
-                }
             } else {
-                for ((&slot, &cell), &e) in slots[..batch_count]
-                    .iter()
-                    .zip(&cells[..batch_count])
-                    .zip(&energies[..batch_count])
-                {
-                    let c = cell & e_mask;
+                for (k, &slot) in slots[..batch_count].iter().enumerate() {
                     let out = &mut comps_out[slot][ch..ch + 4];
-                    out[0] = f64::from(p0[c]) / e;
-                    out[1] = f64::from(p1[c]) / e;
-                    out[2] = f64::from(p2[c]) / e;
-                    out[3] = f64::from(p3[c]) / e;
+                    out[0] = plane_tmp[0][k];
+                    out[1] = plane_tmp[1][k];
+                    out[2] = plane_tmp[2][k];
+                    out[3] = plane_tmp[3][k];
                 }
             }
             ch += 4;
@@ -7322,24 +7365,20 @@ fn compute_tile_compositions(
                 for ((out_cell, &m), &e) in comps_out[batch_start..batch_start + batch_count]
                     .iter_mut()
                     .zip(&plane[c0..c0 + batch_count])
-                    .zip(&energies[..batch_count])
+                    .zip(e_slice)
                 {
                     out_cell[ch] = f64::from(m) / e;
                 }
             } else if slots_contig {
                 for ((out_cell, &cell), &e) in comps_out[batch_start..batch_start + batch_count]
                     .iter_mut()
-                    .zip(&cells[..batch_count])
-                    .zip(&energies[..batch_count])
+                    .zip(c_slice)
+                    .zip(e_slice)
                 {
                     out_cell[ch] = f64::from(plane[cell & e_mask]) / e;
                 }
             } else {
-                for ((&slot, &cell), &e) in slots[..batch_count]
-                    .iter()
-                    .zip(&cells[..batch_count])
-                    .zip(&energies[..batch_count])
-                {
+                for ((&slot, &cell), &e) in slots[..batch_count].iter().zip(c_slice).zip(e_slice) {
                     comps_out[slot][ch] = f64::from(plane[cell & e_mask]) / e;
                 }
             }

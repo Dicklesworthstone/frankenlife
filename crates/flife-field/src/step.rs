@@ -1005,9 +1005,11 @@ pub fn advance_field_wave2_on(
 
         // Overlap serial plane-0 energy deposition (Task 0, preserving exact
         // source- and run-order F64 `applied` summation) concurrently with
-        // 4-plane L2-banded moment deposition across the remaining workers.
-        const GROUP_PLANES: usize = 4;
-        let bands = (cells / 16_384).clamp(4, 32);
+        // 8-plane × 64 KiB L1D-resident moment-band deposition across the
+        // remaining workers (reusing L2-hot `support.amounts` 8× with zero
+        // per-task `Vec` allocations).
+        const GROUP_PLANES: usize = 8;
+        let bands = (cells / 16_384).clamp(4, 64);
         let band_len = cells.div_ceil(bands);
         enum DepositTask<'a> {
             Energy {
@@ -1018,7 +1020,8 @@ pub fn advance_field_wave2_on(
                 band_start: usize,
                 band_end: usize,
                 channel_base: usize,
-                planes: Vec<&'a mut [f32]>,
+                planes: [&'a mut [f32]; GROUP_PLANES],
+                plane_count: usize,
             },
         }
         let group_count = channels.div_ceil(GROUP_PLANES);
@@ -1040,17 +1043,22 @@ pub fn advance_field_wave2_on(
                 if band_start >= band_end {
                     break;
                 }
-                let mut band_planes = Vec::with_capacity(group_planes);
+                let mut band_planes: [&mut [f32]; GROUP_PLANES] =
+                    std::array::from_fn(|_| <&mut [f32]>::default());
+                let mut filled = 0_usize;
                 for iter in &mut plane_iters {
                     if let Some(slice) = iter.next() {
-                        band_planes.push(slice);
+                        band_planes[filled] = slice;
+                        filled += 1;
                     }
                 }
+                debug_assert_eq!(filled, group_planes);
                 tasks.push(DepositTask::MomentBand {
                     band_start,
                     band_end,
                     channel_base,
                     planes: band_planes,
+                    plane_count: filled,
                 });
             }
         }
@@ -1070,11 +1078,12 @@ pub fn advance_field_wave2_on(
                     band_end,
                     channel_base,
                     planes,
+                    plane_count,
                 } => deposit_moment_band_group(
                     *band_start,
                     *band_end,
                     *channel_base,
-                    planes,
+                    &mut planes[..*plane_count],
                     sources,
                     supports,
                 ),
@@ -1137,18 +1146,20 @@ pub fn advance_field_wave2_on(
         && channels >= 4
         && supports.iter().all(|s| !s.has_cell_out_of_bounds(cells))
     {
-        // Partition moment planes into 4-plane groups and each plane into
-        // L2-resident cell bands so every worker shares `support.amounts`
-        // across 4 planes with zero `cell_indices` traffic and balanced
-        // P/E-core work stealing (0-ulp bit-identical to per-plane deposit).
-        const GROUP_PLANES: usize = 4;
-        let bands = (cells / 16_384).clamp(4, 32);
+        // Partition moment planes into 8-plane groups and each plane into
+        // 64 KiB L1D-resident cell bands so every worker reuses L2-resident
+        // `support.amounts` across 8 planes with zero `cell_indices` traffic,
+        // zero per-task `Vec` allocations, and balanced P/E-core work stealing
+        // (0-ulp bit-identical to per-plane deposit).
+        const GROUP_PLANES: usize = 8;
+        let bands = (cells / 16_384).clamp(4, 64);
         let band_len = cells.div_ceil(bands);
         struct BandGroupTask<'a> {
             band_start: usize,
             band_end: usize,
             channel_base: usize,
-            planes: Vec<&'a mut [f32]>,
+            planes: [&'a mut [f32]; GROUP_PLANES],
+            plane_count: usize,
         }
         let group_count = channels.div_ceil(GROUP_PLANES);
         let mut tasks: Vec<BandGroupTask<'_>> = Vec::with_capacity(group_count * bands);
@@ -1165,17 +1176,22 @@ pub fn advance_field_wave2_on(
                 if band_start >= band_end {
                     break;
                 }
-                let mut band_planes = Vec::with_capacity(group_planes);
+                let mut band_planes: [&mut [f32]; GROUP_PLANES] =
+                    std::array::from_fn(|_| <&mut [f32]>::default());
+                let mut filled = 0_usize;
                 for iter in &mut plane_iters {
                     if let Some(slice) = iter.next() {
-                        band_planes.push(slice);
+                        band_planes[filled] = slice;
+                        filled += 1;
                     }
                 }
+                debug_assert_eq!(filled, group_planes);
                 tasks.push(BandGroupTask {
                     band_start,
                     band_end,
                     channel_base,
                     planes: band_planes,
+                    plane_count: filled,
                 });
             }
         }
@@ -1184,7 +1200,7 @@ pub fn advance_field_wave2_on(
                 task.band_start,
                 task.band_end,
                 task.channel_base,
-                &mut task.planes,
+                &mut task.planes[..task.plane_count],
                 sources,
                 supports,
             )

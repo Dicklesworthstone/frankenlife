@@ -219,22 +219,17 @@ impl SourceKernel {
             let _ = minimum_image(center[1], (f64::from(first_row) + 0.5) * cell_h, ly)?;
 
             // Hoist per-column `dx²` once so 2D support evaluation pays O(W + H)
-            // minimum-image calls instead of O(W × H), with zero heap traffic for
-            // grids up to 1024 candidate columns wide and fallible OOM-safe growth
-            // beyond that.
-            const STACK_COLS: usize = 1024;
-            let mut dx_sq_stack = [0.0_f64; STACK_COLS];
-            let mut dx_sq_heap = Vec::new();
-            let dx_sq: &mut [f64] = if columns.len() <= STACK_COLS {
+            // minimum-image calls instead of O(W × H), sizing the stack fast
+            // path to 128 columns (1 KiB — covering standard radii up to ~61
+            // cells without 8 KiB `_bzero` stack zeroing per source) and falling
+            // back to a cold OOM-safe heap buffer for wider supports.
+            const FAST_COLS: usize = 128;
+            let mut dx_sq_stack = [0.0_f64; FAST_COLS];
+            let mut dx_sq_heap;
+            let dx_sq: &mut [f64] = if columns.len() <= FAST_COLS {
                 &mut dx_sq_stack[..columns.len()]
             } else {
-                dx_sq_heap.try_reserve_exact(columns.len()).map_err(|_| {
-                    CoreError::AllocationFailed {
-                        buffer: "source support column distances",
-                        bytes: bytes_for::<f64>(columns.len()),
-                    }
-                })?;
-                dx_sq_heap.resize(columns.len(), 0.0);
+                dx_sq_heap = alloc_dx_sq_buffer(columns.len())?;
                 &mut dx_sq_heap
             };
             dx_sq[0] = dx0 * dx0;
@@ -1575,12 +1570,15 @@ pub(crate) fn deposit_moment(
 }
 
 /// Deposit every source in exact source order into one cell band
-/// `[band_start, band_end)` across up to four moment planes simultaneously.
+/// `[band_start, band_end)` across a group of moment planes.
 ///
-/// Shares each `support.amounts` read across all planes in the group, skips
-/// `cell_indices` entirely via contiguous [`CellRun`] slices, and keeps the
-/// plane band hot in L2 cache across overlapping sources while preserving
-/// exact per-source F32 rounding (0-ulp bit-identical to [`deposit_moment`]).
+/// Pre-filters intersecting `(source_index, first_run)` pairs once across the
+/// whole plane group (in stack-resident chunks of up to 128 sources) and then
+/// streams one L1D-resident plane band at a time in exact ascending source
+/// order. That eliminates 4 MiB power-of-two L1D set-conflict aliasing and
+/// runtime pointer-alias checks while enabling 16-wide NEON per plane and
+/// reusing L2-resident `support.amounts` across all planes in the group
+/// (0-ulp bit-identical to [`deposit_moment`]).
 pub(crate) fn deposit_moment_band_group(
     band_start: usize,
     band_end: usize,
@@ -1589,29 +1587,47 @@ pub(crate) fn deposit_moment_band_group(
     sources: &[Source],
     supports: &[SourceSupport],
 ) -> Result<(), CoreError> {
+    const SRC_BATCH: usize = 128;
     if band_start >= band_end || planes.is_empty() {
         return Ok(());
     }
-    for (source, support) in sources.iter().zip(supports) {
-        let runs = &support.runs;
-        if runs.is_empty()
-            || support.amounts.len() < support.cell_indices.len()
-            || support.max_cell < band_start
-            || runs[0].cell_start >= band_end
-        {
-            continue;
+    let total_sources = sources.len().min(supports.len());
+    let mut active = [(0_usize, 0_usize); SRC_BATCH];
+    let mut src_cursor = 0_usize;
+    while src_cursor < total_sources {
+        let mut active_len = 0_usize;
+        while src_cursor < total_sources && active_len < SRC_BATCH {
+            let idx = src_cursor;
+            src_cursor += 1;
+            let support = &supports[idx];
+            let runs = &support.runs;
+            if runs.is_empty()
+                || support.amounts.len() < support.cell_indices.len()
+                || support.max_cell < band_start
+                || runs[0].cell_start >= band_end
+            {
+                continue;
+            }
+            let first_run = runs.partition_point(|r| r.cell_start + r.len <= band_start);
+            if first_run >= runs.len() || runs[first_run].cell_start >= band_end {
+                continue;
+            }
+            active[active_len] = (idx, first_run);
+            active_len += 1;
         }
-        let first_run = runs.partition_point(|r| r.cell_start + r.len <= band_start);
-        if first_run >= runs.len() || runs[first_run].cell_start >= band_end {
-            continue;
+        if active_len == 0 {
+            break;
         }
-        if let [p0, p1, p2, p3] = planes {
-            let c0 = component(source, channel_base);
-            let c1 = component(source, channel_base + 1);
-            let c2 = component(source, channel_base + 2);
-            let c3 = component(source, channel_base + 3);
-            if c0 != 0.0 && c1 != 0.0 && c2 != 0.0 && c3 != 0.0 {
-                for &run in &runs[first_run..] {
+        for (offset, plane) in planes.iter_mut().enumerate() {
+            let ch = channel_base + offset;
+            for &(idx, first_run) in &active[..active_len] {
+                let c = component(&sources[idx], ch);
+                if c == 0.0 {
+                    continue;
+                }
+                let support = &supports[idx];
+                let amounts = &support.amounts;
+                for &run in &support.runs[first_run..] {
                     if run.cell_start >= band_end {
                         break;
                     }
@@ -1624,47 +1640,27 @@ pub(crate) fn deposit_moment_band_group(
                     let le = e - band_start;
                     let a_s = run.offset + (s - run.cell_start);
                     let a_e = a_s + (e - s);
-                    let amts = &support.amounts[a_s..a_e];
-                    for (((v0, v1), (v2, v3)), &amount) in p0[ls..le]
-                        .iter_mut()
-                        .zip(p1[ls..le].iter_mut())
-                        .zip(p2[ls..le].iter_mut().zip(p3[ls..le].iter_mut()))
-                        .zip(amts)
-                    {
-                        *v0 = (f64::from(*v0) + amount * c0) as f32;
-                        *v1 = (f64::from(*v1) + amount * c1) as f32;
-                        *v2 = (f64::from(*v2) + amount * c2) as f32;
-                        *v3 = (f64::from(*v3) + amount * c3) as f32;
+                    for (slot, &amount) in plane[ls..le].iter_mut().zip(&amounts[a_s..a_e]) {
+                        *slot = (f64::from(*slot) + amount * c) as f32;
                     }
-                }
-                continue;
-            }
-        }
-        for (offset, plane) in planes.iter_mut().enumerate() {
-            let c = component(source, channel_base + offset);
-            if c == 0.0 {
-                continue;
-            }
-            for &run in &runs[first_run..] {
-                if run.cell_start >= band_end {
-                    break;
-                }
-                let s = run.cell_start.max(band_start);
-                let e = (run.cell_start + run.len).min(band_end);
-                if s >= e {
-                    continue;
-                }
-                let ls = s - band_start;
-                let le = e - band_start;
-                let a_s = run.offset + (s - run.cell_start);
-                let a_e = a_s + (e - s);
-                for (slot, &amount) in plane[ls..le].iter_mut().zip(&support.amounts[a_s..a_e]) {
-                    *slot = (f64::from(*slot) + amount * c) as f32;
                 }
             }
         }
     }
     Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn alloc_dx_sq_buffer(len: usize) -> Result<Vec<f64>, CoreError> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "source support column distances",
+            bytes: bytes_for::<f64>(len),
+        })?;
+    buf.resize(len, 0.0);
+    Ok(buf)
 }
 
 /// The direction component `channel` of `source`; zero past the last.

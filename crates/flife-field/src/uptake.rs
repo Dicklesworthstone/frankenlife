@@ -1293,7 +1293,6 @@ fn stage_and_group_cic_parallel(
             &mut grants.bins,
             use_packed_inv.then_some(inv_shift),
             workers,
-            |v| v,
         )?;
 
         // Step 4: Invert `bins.order` (`pkt_idx -> staged_idx`) directly into
@@ -1401,15 +1400,6 @@ fn stage_and_group_cic_parallel(
         &mut grants.bins,
         None,
         workers,
-        |v| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "staged_idx < total_written <= u32::MAX"
-            )]
-            {
-                v as u32
-            }
-        },
     )?;
 
     std::mem::swap(&mut grants.staged, &mut grants.packets);
@@ -1418,6 +1408,33 @@ fn stage_and_group_cic_parallel(
 
 /// Number of L2-resident output stripes used by [`invert_bins_order_packed_on`].
 const INV_STRIPES: usize = 32;
+
+/// Zero-cost staged-index conversion so [`sort_uptake_stripes_on`] monomorphizes
+/// directly without an indirect `fn(I) -> u32` call (and its per-packet 32-byte
+/// `GrantPacket` stack spill/reload) inside the 1.6M-packet counting-sort scatter.
+trait StagedIndex: Copy + Sync {
+    fn into_u32(self) -> u32;
+}
+
+impl StagedIndex for u32 {
+    #[inline(always)]
+    fn into_u32(self) -> u32 {
+        self
+    }
+}
+
+impl StagedIndex for usize {
+    #[inline(always)]
+    fn into_u32(self) -> u32 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "staged_idx < total_written <= u32::MAX"
+        )]
+        {
+            self as u32
+        }
+    }
+}
 
 /// Shared L2-resident per-stripe counting sort for [`stage_and_group_cic_parallel`].
 /// When `inv_shift` is `Some(shift)`, simultaneously accumulates each cell
@@ -1428,7 +1445,7 @@ const INV_STRIPES: usize = 32;
     clippy::too_many_lines,
     reason = "internal helper factoring shared striped cell counting sort across u32/usize index buffers"
 )]
-fn sort_uptake_stripes_on<I: Copy + Sync>(
+fn sort_uptake_stripes_on<I: StagedIndex>(
     cells: usize,
     total_written: usize,
     stripe_width: usize,
@@ -1442,7 +1459,6 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
     bins: &mut Bins,
     inv_shift: Option<u32>,
     workers: usize,
-    to_u32: fn(I) -> u32,
 ) -> Result<Option<Vec<[usize; INV_STRIPES]>>, CoreError> {
     const STACK_STRIPE_FAST: usize = 4_096;
     const STACK_STRIPE_BUCKETS: usize = 16_384;
@@ -1487,19 +1503,27 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
     }
 
     #[inline(always)]
-    fn sort_stripe_with_counts<I: Copy>(
+    fn sort_stripe_with_counts<I: StagedIndex>(
         task: &mut StripeSortTask<'_, I>,
         counts: &mut [u32],
         stripe_mask: usize,
         direct_occ: bool,
         inv_shift: Option<u32>,
+        inv_masked: bool,
         bin_name: &'static str,
-        to_u32: fn(I) -> u32,
     ) -> Result<(), CoreError> {
         #[expect(clippy::cast_possible_truncation, reason = "total_written <= u32::MAX")]
         let base_u32 = task.item_base as u32;
-        for pkt in task.pkts_in {
-            counts[pkt.cell & stripe_mask] += 1;
+        let full_mask = stripe_mask < counts.len();
+        if full_mask {
+            let counts_full = &mut counts[..=stripe_mask];
+            for pkt in task.pkts_in {
+                counts_full[pkt.cell & stripe_mask] += 1;
+            }
+        } else {
+            for pkt in task.pkts_in {
+                counts[pkt.cell & stripe_mask] += 1;
+            }
         }
         let mut local_run = 0_u32;
         let mut largest = 0_u32;
@@ -1552,23 +1576,40 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
                 *out_off = base_u32 + local_run;
             }
         }
+        let out_len = task.pkts_out.len().min(task.order_out.len());
+        let pkts_out = &mut task.pkts_out[..out_len];
+        let order_out = &mut task.order_out[..out_len];
+        let inv_counts = &mut task.inv_counts;
         if let Some(shift) = inv_shift {
-            for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
-                let local_b = pkt.cell & stripe_mask;
-                let dst = counts[local_b] as usize;
-                counts[local_b] = (dst as u32) + 1;
-                let staged_u32 = to_u32(staged_idx);
-                task.pkts_out[dst] = pkt;
-                task.order_out[dst] = staged_u32;
-                task.inv_counts[(staged_u32 as usize) >> shift] += 1;
+            if full_mask && inv_masked {
+                let counts_full = &mut counts[..=stripe_mask];
+                for (pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+                    let local_b = pkt.cell & stripe_mask;
+                    let dst = counts_full[local_b] as usize;
+                    counts_full[local_b] = (dst as u32) + 1;
+                    let staged_u32 = staged_idx.into_u32();
+                    pkts_out[dst] = *pkt;
+                    order_out[dst] = staged_u32;
+                    inv_counts[((staged_u32 as usize) >> shift) & (INV_STRIPES - 1)] += 1;
+                }
+            } else {
+                for (pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+                    let local_b = pkt.cell & stripe_mask;
+                    let dst = counts[local_b] as usize;
+                    counts[local_b] = (dst as u32) + 1;
+                    let staged_u32 = staged_idx.into_u32();
+                    pkts_out[dst] = *pkt;
+                    order_out[dst] = staged_u32;
+                    inv_counts[(staged_u32 as usize) >> shift] += 1;
+                }
             }
         } else {
-            for (&pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
+            for (pkt, &staged_idx) in task.pkts_in.iter().zip(task.idxs_in) {
                 let local_b = pkt.cell & stripe_mask;
                 let dst = counts[local_b] as usize;
                 counts[local_b] = (dst as u32) + 1;
-                task.pkts_out[dst] = pkt;
-                task.order_out[dst] = to_u32(staged_idx);
+                pkts_out[dst] = *pkt;
+                order_out[dst] = staged_idx.into_u32();
             }
         }
         task.largest = largest;
@@ -1577,14 +1618,14 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
 
     #[cold]
     #[inline(never)]
-    fn sort_stripe_heap<I: Copy>(
+    fn sort_stripe_heap<I: StagedIndex>(
         task: &mut StripeSortTask<'_, I>,
         b_len: usize,
         stripe_mask: usize,
         direct_occ: bool,
         inv_shift: Option<u32>,
+        inv_masked: bool,
         bin_name: &'static str,
-        to_u32: fn(I) -> u32,
     ) -> Result<(), CoreError> {
         let mut heap_counts = Vec::new();
         heap_counts
@@ -1601,8 +1642,8 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
             stripe_mask,
             direct_occ,
             inv_shift,
+            inv_masked,
             bin_name,
-            to_u32,
         )
     }
 
@@ -1610,14 +1651,14 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
     // still get full hot `-O3` codegen while smaller grids (`<= 4_096`) keep a
     // 16 KiB stack frame in the worker closure.
     #[inline(never)]
-    fn sort_stripe_wide<I: Copy>(
+    fn sort_stripe_wide<I: StagedIndex>(
         task: &mut StripeSortTask<'_, I>,
         b_len: usize,
         stripe_mask: usize,
         direct_occ: bool,
         inv_shift: Option<u32>,
+        inv_masked: bool,
         bin_name: &'static str,
-        to_u32: fn(I) -> u32,
     ) -> Result<(), CoreError> {
         if b_len <= STACK_STRIPE_BUCKETS {
             let mut stack_counts = [0_u32; STACK_STRIPE_BUCKETS];
@@ -1627,8 +1668,8 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
                 stripe_mask,
                 direct_occ,
                 inv_shift,
+                inv_masked,
                 bin_name,
-                to_u32,
             )
         } else {
             sort_stripe_heap(
@@ -1637,8 +1678,8 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
                 stripe_mask,
                 direct_occ,
                 inv_shift,
+                inv_masked,
                 bin_name,
-                to_u32,
             )
         }
     }
@@ -1698,6 +1739,8 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
     // `stripe_idx` order before compaction.
     sort_tasks.sort_unstable_by_key(|task| std::cmp::Reverse(task.pkts_in.len()));
     let bin_name = b_parts.name;
+    let inv_masked =
+        inv_shift.is_some_and(|shift| (total_written.saturating_sub(1) >> shift) < INV_STRIPES);
     flife_core::pool::try_parallel_tasks(
         workers,
         "sort uptake stripes",
@@ -1718,8 +1761,8 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
                     stripe_mask,
                     direct_occ,
                     inv_shift,
+                    inv_masked,
                     bin_name,
-                    to_u32,
                 )
             } else {
                 sort_stripe_wide(
@@ -1728,8 +1771,8 @@ fn sort_uptake_stripes_on<I: Copy + Sync>(
                     stripe_mask,
                     direct_occ,
                     inv_shift,
+                    inv_masked,
                     bin_name,
-                    to_u32,
                 )
             }
         },
@@ -3048,101 +3091,165 @@ pub fn apply_grants_on(
             let mut pos = 0_usize;
             while pos < band_ratios.len() {
                 let mut count = 0_usize;
+                let mut any_zero_ratio = false;
+                let mut all_contig = true;
                 while pos < band_ratios.len() && count < GRANT_BATCH {
                     let item = band_ratios[pos];
-                    pos += 1;
                     let ratio = item.remainder;
                     if ratio < 0.0 {
+                        pos += 1;
                         continue;
                     }
-                    idxs[count] = (item.quanta as usize) - base;
+                    let idx = (item.quanta as usize) - base;
+                    if count > 0 && all_contig && idx != idxs[count - 1].wrapping_add(1) {
+                        // Flush dense contiguous runs of >= 8 cells onto the
+                        // branchless NEON slice path rather than poisoning the
+                        // entire 64-debit batch into per-quad dispatch.
+                        if count >= 8 {
+                            break;
+                        }
+                        all_contig = false;
+                    }
+                    pos += 1;
+                    idxs[count] = idx;
                     ratios[count] = ratio;
+                    any_zero_ratio |= ratio == 0.0;
                     count += 1;
                 }
                 if count == 0 {
                     continue;
                 }
-                // `band_ratios` is in strictly ascending cell order, so
-                // `idxs[count - 1] - idxs[0] == count - 1` iff the entire
-                // batch forms one contiguous cell run.
                 let first = idxs[0];
-                let all_contig = idxs[count - 1].checked_sub(first) == Some(count - 1);
                 if all_contig {
                     let r_slice = &ratios[..count];
                     let (r_quads, r_rem) = r_slice.as_chunks::<4>();
-                    for plane in &mut task.planes[..task.plane_count] {
-                        if let Some(dst) = plane.get_mut(first..first + count) {
-                            let (p_quads, p_rem) = dst.as_chunks_mut::<4>();
-                            for (p_q, r_q) in p_quads.iter_mut().zip(r_quads) {
-                                let [m0, m1, m2, m3] = *p_q;
-                                let [r0, r1, r2, r3] = *r_q;
-                                p_q[0] = if r0 == 0.0 {
-                                    0.0
-                                } else {
-                                    (f64::from(m0) * r0) as f32
-                                };
-                                p_q[1] = if r1 == 0.0 {
-                                    0.0
-                                } else {
-                                    (f64::from(m1) * r1) as f32
-                                };
-                                p_q[2] = if r2 == 0.0 {
-                                    0.0
-                                } else {
-                                    (f64::from(m2) * r2) as f32
-                                };
-                                p_q[3] = if r3 == 0.0 {
-                                    0.0
-                                } else {
-                                    (f64::from(m3) * r3) as f32
-                                };
+                    if !any_zero_ratio {
+                        for plane in &mut task.planes[..task.plane_count] {
+                            if let Some(dst) = plane.get_mut(first..first + count) {
+                                let (p_quads, p_rem) = dst.as_chunks_mut::<4>();
+                                for (p_q, r_q) in p_quads.iter_mut().zip(r_quads) {
+                                    let [m0, m1, m2, m3] = *p_q;
+                                    let [r0, r1, r2, r3] = *r_q;
+                                    *p_q = [
+                                        (f64::from(m0) * r0) as f32,
+                                        (f64::from(m1) * r1) as f32,
+                                        (f64::from(m2) * r2) as f32,
+                                        (f64::from(m3) * r3) as f32,
+                                    ];
+                                }
+                                for (slot, &r) in p_rem.iter_mut().zip(r_rem) {
+                                    *slot = (f64::from(*slot) * r) as f32;
+                                }
                             }
-                            for (slot, &r) in p_rem.iter_mut().zip(r_rem) {
-                                *slot = if r == 0.0 {
-                                    0.0
-                                } else {
-                                    (f64::from(*slot) * r) as f32
-                                };
+                        }
+                    } else {
+                        for plane in &mut task.planes[..task.plane_count] {
+                            if let Some(dst) = plane.get_mut(first..first + count) {
+                                let (p_quads, p_rem) = dst.as_chunks_mut::<4>();
+                                for (p_q, r_q) in p_quads.iter_mut().zip(r_quads) {
+                                    let [m0, m1, m2, m3] = *p_q;
+                                    let [r0, r1, r2, r3] = *r_q;
+                                    if (r0 != 0.0) & (r1 != 0.0) & (r2 != 0.0) & (r3 != 0.0) {
+                                        *p_q = [
+                                            (f64::from(m0) * r0) as f32,
+                                            (f64::from(m1) * r1) as f32,
+                                            (f64::from(m2) * r2) as f32,
+                                            (f64::from(m3) * r3) as f32,
+                                        ];
+                                    } else {
+                                        p_q[0] = if r0 == 0.0 {
+                                            0.0
+                                        } else {
+                                            (f64::from(m0) * r0) as f32
+                                        };
+                                        p_q[1] = if r1 == 0.0 {
+                                            0.0
+                                        } else {
+                                            (f64::from(m1) * r1) as f32
+                                        };
+                                        p_q[2] = if r2 == 0.0 {
+                                            0.0
+                                        } else {
+                                            (f64::from(m2) * r2) as f32
+                                        };
+                                        p_q[3] = if r3 == 0.0 {
+                                            0.0
+                                        } else {
+                                            (f64::from(m3) * r3) as f32
+                                        };
+                                    }
+                                }
+                                for (slot, &r) in p_rem.iter_mut().zip(r_rem) {
+                                    *slot = if r == 0.0 {
+                                        0.0
+                                    } else {
+                                        (f64::from(*slot) * r) as f32
+                                    };
+                                }
                             }
                         }
                     }
                 } else {
                     let quads = count / 4;
                     let tail_start = quads * 4;
-                    let mut quad_contig = [false; GRANT_BATCH / 4];
-                    for (q, flag) in quad_contig.iter_mut().enumerate().take(quads) {
+                    // `2` = contiguous 4 cells & all 4 ratios > 0 (4-wide NEON);
+                    // `1` = contiguous 4 cells with at least one `r == 0.0`;
+                    // `0` = non-contiguous 4 cells.
+                    let mut quad_kind = [0_u8; GRANT_BATCH / 4];
+                    for (q, tag) in quad_kind.iter_mut().enumerate().take(quads) {
                         let b = q * 4;
-                        *flag = idxs[b + 3].checked_sub(idxs[b]) == Some(3);
+                        if idxs[b + 3].checked_sub(idxs[b]) == Some(3) {
+                            let all_pos = (ratios[b] != 0.0)
+                                & (ratios[b + 1] != 0.0)
+                                & (ratios[b + 2] != 0.0)
+                                & (ratios[b + 3] != 0.0);
+                            *tag = if all_pos { 2 } else { 1 };
+                        }
                     }
                     for plane in &mut task.planes[..task.plane_count] {
-                        let plane_len = plane.len();
-                        for (q, &is_contig) in quad_contig.iter().enumerate().take(quads) {
+                        for (q, &kind) in quad_kind.iter().enumerate().take(quads) {
                             let b = q * 4;
                             let [r0, r1, r2, r3] =
                                 [ratios[b], ratios[b + 1], ratios[b + 2], ratios[b + 3]];
-                            if is_contig {
+                            if kind == 2 {
                                 let i0 = idxs[b];
-                                if i0 + 4 <= plane_len {
-                                    let seg = &mut plane[i0..i0 + 4];
-                                    seg[0] = if r0 == 0.0 {
+                                if let Some(seg) = plane.get_mut(i0..i0 + 4)
+                                    && let Ok(p_q) = <&mut [f32; 4]>::try_from(seg)
+                                {
+                                    let [m0, m1, m2, m3] = *p_q;
+                                    *p_q = [
+                                        (f64::from(m0) * r0) as f32,
+                                        (f64::from(m1) * r1) as f32,
+                                        (f64::from(m2) * r2) as f32,
+                                        (f64::from(m3) * r3) as f32,
+                                    ];
+                                    continue;
+                                }
+                            } else if kind == 1 {
+                                let i0 = idxs[b];
+                                if let Some(seg) = plane.get_mut(i0..i0 + 4)
+                                    && let Ok(p_q) = <&mut [f32; 4]>::try_from(seg)
+                                {
+                                    let [m0, m1, m2, m3] = *p_q;
+                                    p_q[0] = if r0 == 0.0 {
                                         0.0
                                     } else {
-                                        (f64::from(seg[0]) * r0) as f32
+                                        (f64::from(m0) * r0) as f32
                                     };
-                                    seg[1] = if r1 == 0.0 {
+                                    p_q[1] = if r1 == 0.0 {
                                         0.0
                                     } else {
-                                        (f64::from(seg[1]) * r1) as f32
+                                        (f64::from(m1) * r1) as f32
                                     };
-                                    seg[2] = if r2 == 0.0 {
+                                    p_q[2] = if r2 == 0.0 {
                                         0.0
                                     } else {
-                                        (f64::from(seg[2]) * r2) as f32
+                                        (f64::from(m2) * r2) as f32
                                     };
-                                    seg[3] = if r3 == 0.0 {
+                                    p_q[3] = if r3 == 0.0 {
                                         0.0
                                     } else {
-                                        (f64::from(seg[3]) * r3) as f32
+                                        (f64::from(m3) * r3) as f32
                                     };
                                     continue;
                                 }
@@ -3151,35 +3258,49 @@ pub fn apply_grants_on(
                             let i1 = idxs[b + 1];
                             let i2 = idxs[b + 2];
                             let i3 = idxs[b + 3];
-                            plane[i0] = if r0 == 0.0 {
-                                0.0
+                            if (r0 != 0.0) & (r1 != 0.0) & (r2 != 0.0) & (r3 != 0.0) {
+                                plane[i0] = (f64::from(plane[i0]) * r0) as f32;
+                                plane[i1] = (f64::from(plane[i1]) * r1) as f32;
+                                plane[i2] = (f64::from(plane[i2]) * r2) as f32;
+                                plane[i3] = (f64::from(plane[i3]) * r3) as f32;
                             } else {
-                                (f64::from(plane[i0]) * r0) as f32
-                            };
-                            plane[i1] = if r1 == 0.0 {
-                                0.0
-                            } else {
-                                (f64::from(plane[i1]) * r1) as f32
-                            };
-                            plane[i2] = if r2 == 0.0 {
-                                0.0
-                            } else {
-                                (f64::from(plane[i2]) * r2) as f32
-                            };
-                            plane[i3] = if r3 == 0.0 {
-                                0.0
-                            } else {
-                                (f64::from(plane[i3]) * r3) as f32
-                            };
+                                plane[i0] = if r0 == 0.0 {
+                                    0.0
+                                } else {
+                                    (f64::from(plane[i0]) * r0) as f32
+                                };
+                                plane[i1] = if r1 == 0.0 {
+                                    0.0
+                                } else {
+                                    (f64::from(plane[i1]) * r1) as f32
+                                };
+                                plane[i2] = if r2 == 0.0 {
+                                    0.0
+                                } else {
+                                    (f64::from(plane[i2]) * r2) as f32
+                                };
+                                plane[i3] = if r3 == 0.0 {
+                                    0.0
+                                } else {
+                                    (f64::from(plane[i3]) * r3) as f32
+                                };
+                            }
                         }
-                        for k in tail_start..count {
-                            let idx = idxs[k];
-                            let r = ratios[k];
-                            plane[idx] = if r == 0.0 {
-                                0.0
-                            } else {
-                                (f64::from(plane[idx]) * r) as f32
-                            };
+                        if !any_zero_ratio {
+                            for k in tail_start..count {
+                                let idx = idxs[k];
+                                plane[idx] = (f64::from(plane[idx]) * ratios[k]) as f32;
+                            }
+                        } else {
+                            for k in tail_start..count {
+                                let idx = idxs[k];
+                                let r = ratios[k];
+                                plane[idx] = if r == 0.0 {
+                                    0.0
+                                } else {
+                                    (f64::from(plane[idx]) * r) as f32
+                                };
+                            }
                         }
                     }
                 }

@@ -1477,4 +1477,41 @@ fn observe_for_controller_f32_checked_into_tracks_f32_finiteness_exactly() {
     for k in 0..SENSOR_WIDTH {
         assert_eq!(huge_f32[k].to_bits(), (huge_ref.inputs[k] as f32).to_bits());
     }
+
+    // Exact IEEE-754 F64 -> F32 finite boundary (`0x47ef_ffff_efff_ffff` rounds
+    // to `f32::MAX`; `±0x47ef_ffff_f000_0000` rounds to `±Inf` via tie-to-even)
+    // on both `gradient_length == 1.0` and `gradient_length != 1.0`.
+    let regularized = 1.0_f64; // density = 0.0, moment_regularization = 1.0
+    let max_finite_f64 = f64::from_bits(0x47ef_ffff_efff_ffff);
+    let min_overflow_f64 = f64::from_bits(0x47ef_ffff_f000_0000);
+    for grad_len in [1.0, 2.5] {
+        let unit_reg_scales =
+            SensorScales::new([1.0, grad_len, regularized, 1.0, 1.0, 4.0, 1.0], 1.0, 1.0)
+                .expect("scales");
+        for (val, expect_finite) in [
+            (max_finite_f64, true),
+            (-max_finite_f64, true),
+            (min_overflow_f64, false),
+            (-min_overflow_f64, false),
+        ] {
+            let mut edge_raw = RawSample {
+                values: [0.0; PLANES],
+                dx: [0.0; PLANES],
+                dy: [0.0; PLANES],
+            };
+            edge_raw.values[2] = val;
+            let mut f32_buf = [0.0_f32; SENSOR_WIDTH];
+            let mut g_buf = [[0.0_f64; 2]; PLANES];
+            let fin = observe_for_controller_f32_checked_into(
+                &edge_raw,
+                &intrinsic,
+                &unit_reg_scales,
+                &mut f32_buf,
+                &mut g_buf,
+            )
+            .expect("boundary ok");
+            assert_eq!(fin, expect_finite, "L={grad_len}, val={val:e}");
+            assert_eq!(fin, f32_buf.iter().all(|v| v.is_finite()));
+        }
+    }
 }

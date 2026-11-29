@@ -1655,4 +1655,33 @@ fn exp_neg_4_expm1_neg_4_and_tanh_4_mixed_regimes_match_scalar_bit_for_bit() {
             );
         }
     }
+    // `tanh_4` across the unified `[ln(2)/2, 20)` path (including stencils
+    // straddling `|x| = 1.0`), all-small `< ln(2)/2` (with `±0.0`), mixed,
+    // saturated, and nonfinite inputs.
+    let half_ln2 = 0.5 * core::f64::consts::LN_2;
+    for quad in [
+        [0.5, 0.999_999_999, 1.0, 1.5],
+        [-half_ln2.next_up(), -1.0_f64.next_down(), 1.0, 19.999],
+        [-1.0, half_ln2.next_up(), -0.5, 2.5],
+        [0.0, -0.0, 1.0e-12, -half_ln2.next_down()],
+        [-0.0, 0.1, -0.34, 0.346_57],
+        [0.0, 0.5, 1.0, 20.0],
+        [-25.0, -0.1, 0.999, 1.001],
+    ] {
+        let got = flife_core::numerics::tanh_4(quad).expect("tanh_4");
+        for (lane, &x) in quad.iter().enumerate() {
+            assert_eq!(
+                got[lane].to_bits(),
+                tanh(x).expect("tanh").to_bits(),
+                "tanh_4 mismatch at lane {lane} in {quad:?}"
+            );
+        }
+    }
+    for bad in [
+        [f64::NAN, 0.5, 1.0, 1.5],
+        [0.5, f64::INFINITY, 1.0, 1.5],
+        [0.5, 1.0, f64::NEG_INFINITY, 1.5],
+    ] {
+        assert_eq!(flife_core::numerics::tanh_4(bad), None, "tanh_4({bad:?})");
+    }
 }

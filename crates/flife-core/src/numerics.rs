@@ -417,7 +417,7 @@ fn exp_series_12_4(y: [f64; 4]) -> [f64; 4] {
 }
 
 /// Four-lane lockstep [`exp_series_15`], bit-identical per lane.
-#[inline]
+#[inline(always)]
 fn exp_series_15_4(y: [f64; 4]) -> [f64; 4] {
     let mut s = [
         1.0 - y[0] / 15.0,
@@ -588,6 +588,86 @@ pub fn expm1_neg(x: f64) -> Option<f64> {
     Some(m)
 }
 
+/// Shared 4-lane lockstep Horner core for terms `13..=2`:
+/// `s_k = 1 - (y / k) * s_{k+1}` (using exact power-of-two multiplies for
+/// `8, 4, 2`), structured over `[f64; 4]` so LLVM emits 2-wide NEON
+/// `fdiv.2d` / `fmul.2d` / `fsub.2d` across lanes `(0, 1)` and `(2, 3)`.
+#[inline(always)]
+fn horner_13_to_2_4(y: [f64; 4], mut s: [f64; 4]) -> [f64; 4] {
+    for div in [13.0, 12.0, 11.0, 10.0, 9.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.125) * *si;
+    }
+    for div in [7.0, 6.0, 5.0] {
+        for (si, &yi) in s.iter_mut().zip(&y) {
+            *si = 1.0 - (yi / div) * *si;
+        }
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.25) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi / 3.0) * *si;
+    }
+    for (si, &yi) in s.iter_mut().zip(&y) {
+        *si = 1.0 - (yi * 0.5) * *si;
+    }
+    s
+}
+
+/// Lockstep 4-lane doubling (`m <- m * (2 - m)`) for `hs[i] <= 4` halvings,
+/// keeping all 4 lanes in two 128-bit NEON registers so LLVM's SLP vectorizer
+/// vectorizes the entire upstream Horner polynomial (`horner_13_to_2_4`).
+#[inline(always)]
+fn double_expm1_lockstep_4(mut m: [f64; 4], hs: [u32; 4]) -> [f64; 4] {
+    let max_h = hs[0].max(hs[1]).max(hs[2]).max(hs[3]);
+    for step in 0..max_h {
+        let d = [
+            m[0] * (2.0 - m[0]),
+            m[1] * (2.0 - m[1]),
+            m[2] * (2.0 - m[2]),
+            m[3] * (2.0 - m[3]),
+        ];
+        m = [
+            if step < hs[0] { d[0] } else { m[0] },
+            if step < hs[1] { d[1] } else { m[1] },
+            if step < hs[2] { d[2] } else { m[2] },
+            if step < hs[3] { d[3] } else { m[3] },
+        ];
+    }
+    m
+}
+
+/// Four-lane `1 - exp(-x)` for `0 ≤ x < ln 2`, bit-identical to
+/// `[expm1_neg(xs[0]), ...]` without re-checking finiteness or regime bounds.
+#[inline(always)]
+fn expm1_neg_small_4(xs: [f64; 4]) -> [f64; 4] {
+    let (y0, h0) = reduce(xs[0]);
+    let (y1, h1) = reduce(xs[1]);
+    let (y2, h2) = reduce(xs[2]);
+    let (y3, h3) = reduce(xs[3]);
+    let y = [y0, y1, y2, y3];
+    let s14 = [
+        1.0 - y[0] / 14.0,
+        1.0 - y[1] / 14.0,
+        1.0 - y[2] / 14.0,
+        1.0 - y[3] / 14.0,
+    ];
+    let s = horner_13_to_2_4(y, s14);
+    let m0 = [y[0] * s[0], y[1] * s[1], y[2] * s[2], y[3] * s[3]];
+    let m = double_expm1_lockstep_4(m0, [h0, h1, h2, h3]);
+    [
+        if xs[0] == 0.0 { xs[0] } else { m[0] },
+        if xs[1] == 0.0 { xs[1] } else { m[1] },
+        if xs[2] == 0.0 { xs[2] } else { m[2] },
+        if xs[3] == 0.0 { xs[3] } else { m[3] },
+    ]
+}
+
 /// Four-lane batch [`expm1_neg`], bit-identical to
 /// `[expm1_neg(xs[0])?, expm1_neg(xs[1])?, expm1_neg(xs[2])?, expm1_neg(xs[3])?]`.
 ///
@@ -607,51 +687,7 @@ pub fn expm1_neg_4(xs: [f64; 4]) -> Option<[f64; 4]> {
     }
     let ln2 = core::f64::consts::LN_2;
     if xs[0] < ln2 && xs[1] < ln2 && xs[2] < ln2 && xs[3] < ln2 {
-        let (y0, h0) = reduce(xs[0]);
-        let (y1, h1) = reduce(xs[1]);
-        let (y2, h2) = reduce(xs[2]);
-        let (y3, h3) = reduce(xs[3]);
-        let y = [y0, y1, y2, y3];
-        let mut s = [
-            1.0 - y[0] / 14.0,
-            1.0 - y[1] / 14.0,
-            1.0 - y[2] / 14.0,
-            1.0 - y[3] / 14.0,
-        ];
-        for div in [13.0, 12.0, 11.0, 10.0, 9.0] {
-            for (si, &yi) in s.iter_mut().zip(&y) {
-                *si = 1.0 - (yi / div) * *si;
-            }
-        }
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi * 0.125) * *si;
-        }
-        for div in [7.0, 6.0, 5.0] {
-            for (si, &yi) in s.iter_mut().zip(&y) {
-                *si = 1.0 - (yi / div) * *si;
-            }
-        }
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi * 0.25) * *si;
-        }
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / 3.0) * *si;
-        }
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi * 0.5) * *si;
-        }
-        let mut m = [y[0] * s[0], y[1] * s[1], y[2] * s[2], y[3] * s[3]];
-        let hs = [h0, h1, h2, h3];
-        for (mi, (&x, &h)) in m.iter_mut().zip(xs.iter().zip(&hs)) {
-            if x == 0.0 {
-                *mi = x;
-            } else {
-                for _ in 0..h {
-                    *mi *= 2.0 - *mi;
-                }
-            }
-        }
-        return Some(m);
+        return Some(expm1_neg_small_4(xs));
     }
     if xs[0] >= ln2 && xs[1] >= ln2 && xs[2] >= ln2 && xs[3] >= ln2 {
         // Every lane is `>= ln 2` (including saturating `>= 40`): vectorize
@@ -744,50 +780,46 @@ fn expm1_and_exp_mixed_4(xs: [f64; 4]) -> ([f64; 4], [f64; 4]) {
         1.0 - y[2] / 15.0,
         1.0 - y[3] / 15.0,
     ];
-    let mut s = [0.0_f64; 4];
+    let mut s14 = [0.0_f64; 4];
     for i in 0..4 {
         let q14 = y[i] / 14.0;
-        s[i] = if is_mid[i] {
+        s14[i] = if is_mid[i] {
             1.0 - q14 * s15[i]
         } else {
             1.0 - q14
         };
     }
-    for div in [13.0, 12.0, 11.0, 10.0, 9.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.125) * *si;
-    }
-    for div in [7.0, 6.0, 5.0] {
-        for (si, &yi) in s.iter_mut().zip(&y) {
-            *si = 1.0 - (yi / div) * *si;
-        }
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.25) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi / 3.0) * *si;
-    }
-    for (si, &yi) in s.iter_mut().zip(&y) {
-        *si = 1.0 - (yi * 0.5) * *si;
-    }
-    let mut m_small = [0.0_f64; 4];
-    let mut d_mid = [0.0_f64; 4];
-    for i in 0..4 {
-        if is_mid[i] {
-            d_mid[i] = (1.0 - y[i] * s[i]) * power_of_two_neg_small(n[i]);
-        } else if is_small[i] {
-            let mut m = y[i] * s[i];
-            for _ in 0..hs[i] {
-                m *= 2.0 - m;
-            }
-            m_small[i] = m;
-        }
-    }
+    let s = horner_13_to_2_4(y, s14);
+    let ys = [y[0] * s[0], y[1] * s[1], y[2] * s[2], y[3] * s[3]];
+    let pow2 = [
+        if is_mid[0] {
+            power_of_two_neg_small(n[0])
+        } else {
+            0.0
+        },
+        if is_mid[1] {
+            power_of_two_neg_small(n[1])
+        } else {
+            0.0
+        },
+        if is_mid[2] {
+            power_of_two_neg_small(n[2])
+        } else {
+            0.0
+        },
+        if is_mid[3] {
+            power_of_two_neg_small(n[3])
+        } else {
+            0.0
+        },
+    ];
+    let d_mid = [
+        (1.0 - ys[0]) * pow2[0],
+        (1.0 - ys[1]) * pow2[1],
+        (1.0 - ys[2]) * pow2[2],
+        (1.0 - ys[3]) * pow2[3],
+    ];
+    let m_small = double_expm1_lockstep_4(ys, hs);
     (m_small, d_mid)
 }
 
@@ -855,54 +887,76 @@ fn exp_neg_small_4(xs: [f64; 4]) -> [f64; 4] {
 /// Four-lane batch [`tanh`], bit-identical to
 /// `[tanh(xs[0])?, tanh(xs[1])?, tanh(xs[2])?, tanh(xs[3])?]`.
 ///
-/// Fast-paths the two dominant smooth-field Chemistry regimes (`1 ≤ |x| < 20`
-/// and `ln(2)/2 ≤ |x| < 1`) through branchless 2-wide NEON [`exp_neg_small_4`]
-/// and `copysign`, handles general `|x| < 1` via [`expm1_neg_4`], and
-/// delegates mixed/saturated lanes to [`tanh_4_large`]. Returns `None` if any
-/// lane is nonfinite.
-#[inline]
+/// Validates finiteness inline and calls [`tanh_4_finite`] with scalar `f64`
+/// arguments so AArch64 callers pass all four inputs purely in `d0..d3` and
+/// receive `[f64; 4]` directly without an `Option` discriminant. Returns
+/// `None` if any lane is nonfinite.
+#[inline(always)]
 #[must_use]
 pub fn tanh_4(xs: [f64; 4]) -> Option<[f64; 4]> {
-    let mags = [xs[0].abs(), xs[1].abs(), xs[2].abs(), xs[3].abs()];
-    if !((mags[0] < f64::INFINITY)
-        & (mags[1] < f64::INFINITY)
-        & (mags[2] < f64::INFINITY)
-        & (mags[3] < f64::INFINITY))
+    if !((xs[0].abs() < f64::INFINITY)
+        & (xs[1].abs() < f64::INFINITY)
+        & (xs[2].abs() < f64::INFINITY)
+        & (xs[3].abs() < f64::INFINITY))
     {
         return None;
     }
+    Some(tanh_4_finite(xs[0], xs[1], xs[2], xs[3]))
+}
+
+/// Finite four-lane [`tanh`] core taking register-passed `(d0..d3)` inputs:
+/// unifies `ln(2)/2 ≤ |x| < 1` and `1 ≤ |x| < 20` (including stencils
+/// straddling `|x| = 1.0`) into a single [`exp_neg_small_4`] pass, evaluates
+/// all-small `|x| < ln(2)/2` lanes directly via [`expm1_neg_small_4`], and
+/// delegates mixed `< ln(2)/2` or saturated `≥ 20` lanes to [`tanh_4_large`].
+#[inline(never)]
+fn tanh_4_finite(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
+    let xs = [x0, x1, x2, x3];
+    let mags = [x0.abs(), x1.abs(), x2.abs(), x3.abs()];
     let two_mags = [2.0 * mags[0], 2.0 * mags[1], 2.0 * mags[2], 2.0 * mags[3]];
-    if (mags[0] >= 1.0)
+    let ln2 = core::f64::consts::LN_2;
+    if (two_mags[0] >= ln2)
         & (mags[0] < TANH_SATURATES)
-        & (mags[1] >= 1.0)
+        & (two_mags[1] >= ln2)
         & (mags[1] < TANH_SATURATES)
-        & (mags[2] >= 1.0)
+        & (two_mags[2] >= ln2)
         & (mags[2] < TANH_SATURATES)
-        & (mags[3] >= 1.0)
+        & (two_mags[3] >= ln2)
         & (mags[3] < TANH_SATURATES)
     {
         let d = exp_neg_small_4(two_mags);
-        return Some([
-            (1.0 - 2.0 * d[0] / (1.0 + d[0])).copysign(xs[0]),
-            (1.0 - 2.0 * d[1] / (1.0 + d[1])).copysign(xs[1]),
-            (1.0 - 2.0 * d[2] / (1.0 + d[2])).copysign(xs[2]),
-            (1.0 - 2.0 * d[3] / (1.0 + d[3])).copysign(xs[3]),
-        ]);
-    }
-    if (mags[0] < 1.0) & (mags[1] < 1.0) & (mags[2] < 1.0) & (mags[3] < 1.0) {
-        let ln2 = core::f64::consts::LN_2;
-        if (two_mags[0] >= ln2) & (two_mags[1] >= ln2) & (two_mags[2] >= ln2) & (two_mags[3] >= ln2)
-        {
-            let d = exp_neg_small_4(two_mags);
+        if (mags[0] < 1.0) & (mags[1] < 1.0) & (mags[2] < 1.0) & (mags[3] < 1.0) {
             let m = [1.0 - d[0], 1.0 - d[1], 1.0 - d[2], 1.0 - d[3]];
-            return Some([
-                (m[0] / (2.0 - m[0])).copysign(xs[0]),
-                (m[1] / (2.0 - m[1])).copysign(xs[1]),
-                (m[2] / (2.0 - m[2])).copysign(xs[2]),
-                (m[3] / (2.0 - m[3])).copysign(xs[3]),
-            ]);
+            return [
+                (m[0] / (2.0 - m[0])).copysign(x0),
+                (m[1] / (2.0 - m[1])).copysign(x1),
+                (m[2] / (2.0 - m[2])).copysign(x2),
+                (m[3] / (2.0 - m[3])).copysign(x3),
+            ];
         }
-        let m = expm1_neg_4(two_mags)?;
+        if (mags[0] >= 1.0) & (mags[1] >= 1.0) & (mags[2] >= 1.0) & (mags[3] >= 1.0) {
+            return [
+                (1.0 - 2.0 * d[0] / (1.0 + d[0])).copysign(x0),
+                (1.0 - 2.0 * d[1] / (1.0 + d[1])).copysign(x1),
+                (1.0 - 2.0 * d[2] / (1.0 + d[2])).copysign(x2),
+                (1.0 - 2.0 * d[3] / (1.0 + d[3])).copysign(x3),
+            ];
+        }
+        let mut out = [0.0_f64; 4];
+        for i in 0..4 {
+            let di = d[i];
+            let v = if mags[i] >= 1.0 {
+                1.0 - 2.0 * di / (1.0 + di)
+            } else {
+                let m = 1.0 - di;
+                m / (2.0 - m)
+            };
+            out[i] = v.copysign(xs[i]);
+        }
+        return out;
+    }
+    if (two_mags[0] < ln2) & (two_mags[1] < ln2) & (two_mags[2] < ln2) & (two_mags[3] < ln2) {
+        let m = expm1_neg_small_4(two_mags);
         let mut out = [0.0_f64; 4];
         for ((dst, &x), &mi) in out.iter_mut().zip(&xs).zip(&m) {
             *dst = if x == 0.0 {
@@ -911,9 +965,9 @@ pub fn tanh_4(xs: [f64; 4]) -> Option<[f64; 4]> {
                 (mi / (2.0 - mi)).copysign(x)
             };
         }
-        return Some(out);
+        return out;
     }
-    Some(tanh_4_large(xs[0], xs[1], xs[2], xs[3]))
+    tanh_4_large(x0, x1, x2, x3)
 }
 
 #[inline(never)]
@@ -987,29 +1041,55 @@ fn tanh_4_large(x0: f64, x1: f64, x2: f64, x3: f64) -> [f64; 4] {
     }
     // Mixed `< ln(2)/2` and `>= ln(2)/2` (including `>= 1.0` and `>= 20.0`)
     // lanes: compute `expm1_neg(2|x|)` for small lanes and `exp_neg(2|x|)` for
-    // `[ln 2, 40)` lanes in one shared 4-wide lockstep Horner pass.
+    // `[ln 2, 40)` lanes in one shared 4-wide lockstep Horner pass, then blend
+    // branchlessly so LLVM emits 2-wide NEON `fdiv.2d` across the whole path.
     let (m_small, d_mid) = expm1_and_exp_mixed_4(two_mags);
+    let m_eff = [
+        if two_mags[0] >= ln2 {
+            1.0 - d_mid[0]
+        } else {
+            m_small[0]
+        },
+        if two_mags[1] >= ln2 {
+            1.0 - d_mid[1]
+        } else {
+            m_small[1]
+        },
+        if two_mags[2] >= ln2 {
+            1.0 - d_mid[2]
+        } else {
+            m_small[2]
+        },
+        if two_mags[3] >= ln2 {
+            1.0 - d_mid[3]
+        } else {
+            m_small[3]
+        },
+    ];
+    let v_lt1 = [
+        m_eff[0] / (2.0 - m_eff[0]),
+        m_eff[1] / (2.0 - m_eff[1]),
+        m_eff[2] / (2.0 - m_eff[2]),
+        m_eff[3] / (2.0 - m_eff[3]),
+    ];
+    let v_ge1 = [
+        1.0 - 2.0 * d_mid[0] / (1.0 + d_mid[0]),
+        1.0 - 2.0 * d_mid[1] / (1.0 + d_mid[1]),
+        1.0 - 2.0 * d_mid[2] / (1.0 + d_mid[2]),
+        1.0 - 2.0 * d_mid[3] / (1.0 + d_mid[3]),
+    ];
     let mut out = [0.0_f64; 4];
     for i in 0..4 {
         let x = xs[i];
         let mag = mags[i];
-        out[i] = if mag == 0.0 {
-            x
+        let v = if mag >= TANH_SATURATES {
+            1.0
+        } else if mag >= 1.0 {
+            v_ge1[i]
         } else {
-            let v = if mag >= TANH_SATURATES {
-                1.0
-            } else if mag >= 1.0 {
-                let d = d_mid[i];
-                1.0 - 2.0 * d / (1.0 + d)
-            } else if two_mags[i] >= ln2 {
-                let m = 1.0 - d_mid[i];
-                m / (2.0 - m)
-            } else {
-                let m = m_small[i];
-                m / (2.0 - m)
-            };
-            v.copysign(x)
+            v_lt1[i]
         };
+        out[i] = if mag == 0.0 { x } else { v.copysign(x) };
     }
     out
 }
@@ -1965,15 +2045,25 @@ fn quarter_turn_kernel(r: f64) -> (f64, f64) {
     (x * sin, cos)
 }
 
-/// `x = y 2^k` with `y ≤ 1/16`, halving exactly.
+/// Halve a finite nonnegative `x` until `y = x / 2^k <= REDUCED` (`1/16`),
+/// returning `(y, k)`. Since `REDUCED = 2^-4` is an exact power of two, every
+/// halving on `x > REDUCED` is an exact biased-exponent decrement with zero
+/// rounding (`O(1)` bit-exact equivalent of `while y > REDUCED { y *= 0.5; k += 1; }`).
+#[inline(always)]
 fn reduce(x: f64) -> (f64, u32) {
-    let mut y = x;
-    let mut halvings = 0_u32;
-    while y > REDUCED {
-        y *= 0.5;
-        halvings += 1;
+    const REDUCED_BITS: u64 = REDUCED.to_bits();
+    const REDUCED_EXP_M1: u64 = (REDUCED_BITS >> 52) - 1;
+    let bits = x.to_bits();
+    if bits <= REDUCED_BITS || (bits >> 63) != 0 {
+        return (x, 0);
     }
-    (y, halvings)
+    let halvings = ((bits - 1) >> 52) - REDUCED_EXP_M1;
+    let y = f64::from_bits(bits - (halvings << 52));
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "finite f64 exponent delta above 2^-4 is at most 1028 <= u32::MAX"
+    )]
+    (y, halvings as u32)
 }
 
 /// Wrap any finite turn angle `u` into `[0.0, 1.0)` for [`sin_cos_turns`]

@@ -1100,10 +1100,10 @@ impl PyramidView<'_> {
             let mut n_l0 = 0_usize;
             let mut n_l01 = 0_usize;
             let mut n_other = 0_usize;
-            let mut l0_first_tile = 0_u8;
-            let mut l0_tile_mismatches = 0_usize;
-            let mut l01_first_tile = 0_u8;
-            let mut l01_tile_mismatches = 0_usize;
+            let mut l0_maj_tile = 0_u8;
+            let mut l0_maj_balance = 0_usize;
+            let mut l01_maj_tile = 0_u8;
+            let mut l01_maj_balance = 0_usize;
             let mut need_fallback = false;
             for (qi, (slot, query)) in prepared.iter_mut().zip(q_chunk).enumerate() {
                 let Ok((level, t)) = self.blend(query.scale) else {
@@ -1138,18 +1138,24 @@ impl PyramidView<'_> {
                 let (qi_u16, lo_level) = (qi as u16, level as u8);
                 if lo_level == 0 {
                     if hi_level == NO_LEVEL {
-                        if n_l0 == 0 {
-                            l0_first_tile = tile;
+                        if l0_maj_balance == 0 {
+                            l0_maj_tile = tile;
+                            l0_maj_balance = 1;
+                        } else if tile == l0_maj_tile {
+                            l0_maj_balance += 1;
                         } else {
-                            l0_tile_mismatches += usize::from(tile != l0_first_tile);
+                            l0_maj_balance -= 1;
                         }
                         l0_idx[n_l0] = qi_u16;
                         n_l0 += 1;
                     } else {
-                        if n_l01 == 0 {
-                            l01_first_tile = tile;
+                        if l01_maj_balance == 0 {
+                            l01_maj_tile = tile;
+                            l01_maj_balance = 1;
+                        } else if tile == l01_maj_tile {
+                            l01_maj_balance += 1;
                         } else {
-                            l01_tile_mismatches += usize::from(tile != l01_first_tile);
+                            l01_maj_balance -= 1;
                         }
                         l01_idx[n_l01] = qi_u16;
                         n_l01 += 1;
@@ -1182,7 +1188,7 @@ impl PyramidView<'_> {
                     sort_by_tile(
                         &l0_idx[..n_l0],
                         &prepared,
-                        l0_tile_mismatches.saturating_mul(8) <= n_l0,
+                        l0_maj_balance.saturating_mul(4) >= n_l0.saturating_mul(3),
                         &mut l0_sorted[..n_l0],
                     );
                     &l0_sorted[..n_l0]
@@ -1421,11 +1427,9 @@ impl PyramidView<'_> {
                             }
                         }
                     }
-                    if !(finite_acc[0].is_finite()
-                        && finite_acc[1].is_finite()
-                        && finite_acc[2].is_finite()
-                        && finite_acc[3].is_finite())
-                    {
+                    let finite_sum =
+                        (finite_acc[0] + finite_acc[1]) + (finite_acc[2] + finite_acc[3]);
+                    if (finite_sum.to_bits() & 0x7fff_ffff_ffff_ffff) >= f64::INFINITY.to_bits() {
                         need_fallback = true;
                         break;
                     }
@@ -1458,7 +1462,7 @@ impl PyramidView<'_> {
                     sort_by_tile(
                         &l01_idx[..n_l01],
                         &prepared,
-                        l01_tile_mismatches.saturating_mul(8) <= n_l01,
+                        l01_maj_balance.saturating_mul(4) >= n_l01.saturating_mul(3),
                         &mut l01_sorted[..n_l01],
                     );
                     &l01_sorted[..n_l01]
@@ -1732,11 +1736,9 @@ impl PyramidView<'_> {
                             }
                         }
                     }
-                    if !(finite_acc[0].is_finite()
-                        && finite_acc[1].is_finite()
-                        && finite_acc[2].is_finite()
-                        && finite_acc[3].is_finite())
-                    {
+                    let finite_sum =
+                        (finite_acc[0] + finite_acc[1]) + (finite_acc[2] + finite_acc[3]);
+                    if (finite_sum.to_bits() & 0x7fff_ffff_ffff_ffff) >= f64::INFINITY.to_bits() {
                         need_fallback = true;
                         break;
                     }
@@ -1878,11 +1880,9 @@ impl PyramidView<'_> {
                             }
                         }
                     }
-                    if !(finite_acc[0].is_finite()
-                        && finite_acc[1].is_finite()
-                        && finite_acc[2].is_finite()
-                        && finite_acc[3].is_finite())
-                    {
+                    let finite_sum =
+                        (finite_acc[0] + finite_acc[1]) + (finite_acc[2] + finite_acc[3]);
+                    if (finite_sum.to_bits() & 0x7fff_ffff_ffff_ffff) >= f64::INFINITY.to_bits() {
                         need_fallback = true;
                         break;
                     }

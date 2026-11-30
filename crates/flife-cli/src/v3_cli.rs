@@ -50,6 +50,22 @@ pub struct V3InitOverrides {
     pub ab_switches: Vec<String>,
 }
 
+impl V3InitOverrides {
+    /// Whether no founding overrides were supplied (required when resuming a Checkpoint v4, `INV-14`).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none()
+            && self.seed.is_none()
+            && self.initial_count.is_none()
+            && self.maximum_count.is_none()
+            && self.grid_size.is_none()
+            && self.layout.is_none()
+            && !self.disable_fluid
+            && !self.disable_morphogens
+            && self.ab_switches.is_empty()
+    }
+}
+
 /// NDJSON summary record emitted by `flife v3 run`.
 #[derive(Debug, Clone, Serialize)]
 pub struct V3RunRecord {
@@ -69,8 +85,10 @@ pub struct V3RunRecord {
     pub field_energy: f64,
     /// Conserved organism energy.
     pub organism_energy: f64,
-    /// Single-tick `INV-03` ledger residual.
-    pub ledger_residual: f64,
+    /// Single-tick `INV-03` ledger residual (`Some` on Reference CPU; `None` on GPU fast-path
+    /// where per-tick CPU ledger flows are not measured — never fabricated as `0.0`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ledger_residual: Option<f64>,
     /// Paid `Flow::Signaling` dissipation on this tick.
     pub signaling_flow: f64,
     /// RMS fluid vorticity.
@@ -373,12 +391,22 @@ pub fn run_v3_cpu(
     ticks: u64,
     report_every: u64,
     out_ckpt: Option<&Path>,
+    epoch_dir: Option<&Path>,
     render_dir: Option<&Path>,
     render_every: u64,
     camera: &V3CameraStyle,
     mut emit: impl FnMut(&V3RunRecord),
 ) -> Result<String, CoreError> {
     let mut world = load_world_or_ckpt(preset_or_ckpt, overrides)?;
+    if let Some(dir) = epoch_dir {
+        std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
+        let ep = V3RenderEpoch::from_world(&world);
+        std::fs::write(
+            dir.join(format!("epoch_{:06}.v3epoch", world.tick().get())),
+            ep.encode_bytes(),
+        )
+        .map_err(|e| io_err("write v3epoch", dir, &e))?;
+    }
     if let Some(dir) = render_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
         write_epoch_png(&V3RenderEpoch::from_world(&world), camera, &dir.join(format!("frame_{:06}.png", world.tick().get())))?;
@@ -408,7 +436,7 @@ pub fn run_v3_cpu(
                 ticks_per_second: (win_ticks as f64) / secs,
                 field_energy: rep.field.energy_total,
                 organism_energy: rep.closure.closing().organisms(),
-                ledger_residual: rep.closure.residual(),
+                ledger_residual: Some(rep.closure.residual()),
                 signaling_flow: rep.closure.flow(Flow::Signaling),
                 rms_vorticity: rep.fluid.rms_vorticity,
                 total_morphogen_mass: rep.total_morphogen_mass,
@@ -422,12 +450,25 @@ pub fn run_v3_cpu(
             win_deaths = 0;
         }
 
-        if let Some(dir) = render_dir
-            && (step_idx % r_every == 0 || step_idx == ticks)
-        {
+        let want_epoch = epoch_dir.is_some() && (step_idx % r_every == 0 || step_idx == ticks);
+        let want_png = render_dir.is_some() && (step_idx % r_every == 0 || step_idx == ticks);
+        if want_epoch || want_png {
             let epoch = V3RenderEpoch::from_world(&world);
-            let path = dir.join(format!("frame_{:06}.png", rep.tick.get()));
-            write_epoch_png(&epoch, camera, &path)?;
+            if let Some(dir) = epoch_dir
+                && want_epoch
+            {
+                std::fs::write(
+                    dir.join(format!("epoch_{:06}.v3epoch", rep.tick.get())),
+                    epoch.encode_bytes(),
+                )
+                .map_err(|e| io_err("write v3epoch", dir, &e))?;
+            }
+            if let Some(dir) = render_dir
+                && want_png
+            {
+                let path = dir.join(format!("frame_{:06}.png", rep.tick.get()));
+                write_epoch_png(&epoch, camera, &path)?;
+            }
         }
     }
 
@@ -465,7 +506,8 @@ fn metal_render_to_epoch(
             f64::from(org.affinity[6]),
             f64::from(org.affinity[7]),
         ];
-        let e_norm = (f64::from(org.energy) / e_scale).clamp(0.0, 1.0) as f32;
+        let e = f64::from(org.energy).max(0.0);
+        let e_norm = (e / (e + e_scale)).clamp(0.0, 1.0) as f32;
         let rgb = v3_chemistry_epigenetic_rgb(&aff, &org.recurrent_state, e_norm);
         cells.push(V3RenderCell {
             x: org.position[0],
@@ -474,7 +516,7 @@ fn metal_render_to_epoch(
             energy_norm: e_norm,
             rgb,
             h0: org.recurrent_state[0],
-            lineage_slot: (org.lineage % 65536) as u16,
+            lineage_slot: (org.lineage % 65_535) as u16,
         });
     }
     let plane = |p: usize| snap.field[p * cell_n..(p + 1) * cell_n].to_vec();
@@ -591,7 +633,7 @@ pub fn run_v3_metal(
                 ticks_per_second: (win_ticks as f64) / secs,
                 field_energy: sum.field_energy,
                 organism_energy: sum.organism_energy,
-                ledger_residual: 0.0,
+                ledger_residual: None,
                 signaling_flow: sum.signaling_window,
                 rms_vorticity: sum.rms_vorticity,
                 total_morphogen_mass: sum.total_morphogen_mass,
@@ -671,6 +713,13 @@ pub fn run_v3_metal(
 fn load_world_or_ckpt(path: &Path, overrides: &V3InitOverrides) -> Result<V3World, CoreError> {
     let raw = std::fs::read(path).map_err(|e| io_err("read input", path, &e))?;
     if raw.len() >= 8 && raw[..8] == flife_engine::v3_world::V3_CHECKPOINT_MAGIC {
+        if !overrides.is_empty() {
+            return Err(CoreError::IncompatibleCheckpoint {
+                reason: "founding overrides (--ab/--seed/--pop/--max-pop/--grid/--layout/--model/--no-fluid/--no-morphogens) \
+                         are refused when resuming a sealed Checkpoint v4 (INV-14)"
+                    .to_owned(),
+            });
+        }
         V3World::decode_checkpoint_v4(&raw)
     } else {
         let cfg = load_v3_config(path, overrides)?;

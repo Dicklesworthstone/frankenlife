@@ -155,3 +155,38 @@ fn v3_08_voronoi_bisector_clips_close_neighbors_into_matchboard_seam_and_keeps_i
         "Voronoi bisector seam between touching cells must be dark: seam={seam_mid:?} vs center={left_center:?}"
     );
 }
+
+#[test]
+fn v3_08_periodic_seam_renders_both_edges_seamlessly_at_zoom_1() {
+    // Cell placed at x = 0.05 on a 16x16 torus with radius 0.80 straddles the x = 0 / 16 seam.
+    // At zoom = 1.0, both left border (px = 0) and right border (px = w - 1) must be illuminated!
+    let cells = vec![V3RenderCell {
+        x: 0.05,
+        y: 8.0,
+        heading: 0.0,
+        energy_norm: 0.95,
+        rgb: [0.2, 0.95, 0.8],
+        h0: 0.0,
+        lineage_slot: 1,
+    }];
+    let epoch = synthetic_v3_epoch(16.0, 16, cells);
+    let cam = V3CameraStyle {
+        width: 128,
+        height: 128,
+        center: Some([8.0, 8.0]),
+        zoom: 1.0,
+        style: V3RenderStyle::Cellular,
+        cell_radius_override: Some(0.80),
+        voronoi_sharpness: 6.0,
+        show_barriers: false,
+        morphogen_overlay_gain: 0.0,
+    };
+    let rgba = render_v3_rgba8(&epoch, &cam);
+    let mid_row = 64;
+    let left = &rgba[(mid_row * 128) * 4..(mid_row * 128) * 4 + 3];
+    let right = &rgba[(mid_row * 128 + 127) * 4..(mid_row * 128 + 127) * 4 + 3];
+    assert!(
+        left[1] > 80 && right[1] > 80,
+        "periodic seam cell must illuminate both left ({left:?}) and right ({right:?}) viewport borders"
+    );
+}

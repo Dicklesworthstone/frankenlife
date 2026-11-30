@@ -62,7 +62,9 @@ constant int Q_NEXT_ID_HI = 6;
 constant int Q_REFUSED = 7;
 constant int Q_BIRTHS_TOTAL = 8;
 constant int Q_DEATHS_TOTAL = 9;
-constant int Q_SIG_BITS = 10; // atomic_add_f32 signaling flow
+constant int Q_SIG_TICK = 10; // per-tick atomic_add_f32 signaling flow (zeroed each tick)
+constant int Q_SIG_LO = 11;   // 64-bit micro-energy (1e-6) window signaling accumulator lo
+constant int Q_SIG_HI = 12;   // 64-bit micro-energy (1e-6) window signaling accumulator hi
 
 constant float V3_TAUF = 6.28318530717958647692f;
 constant float V3_PIF  = 3.14159265358979323846f;
@@ -1216,7 +1218,7 @@ kernel void v3_settle_active(device atomic_uint* queues [[buffer(0)]],
                     if (cw[i] > 0.0f) atomic_add_f32(&accum[(ACC_DEP_S0 + k) * cells + cidx[i]], m_act * cw[i]);
                 }
             }
-            if (sig_paid > 0.0f) atomic_add_f32(&queues[Q_SIG_BITS], sig_paid);
+            if (sig_paid > 0.0f) atomic_add_f32(&queues[Q_SIG_TICK], sig_paid);
         }
     }
 
@@ -1290,13 +1292,13 @@ kernel void v3_settle_active(device atomic_uint* queues [[buffer(0)]],
                             budget = max(0.0f, budget - paid_tot);
                             float actual_ce = min(child_e, paid_tot);
 
-                            // Issue unique monotonic child_id (64-bit via lo atomic + hi base)
-                            uint lo_prev = atomic_fetch_add_explicit(&queues[Q_NEXT_ID_LO], 1u, memory_order_relaxed);
-                            uint hi_cur = atomic_load_explicit(&queues[Q_NEXT_ID_HI], memory_order_relaxed);
-                            if (lo_prev == 0xffffffffu) {
-                                atomic_fetch_add_explicit(&queues[Q_NEXT_ID_HI], 1u, memory_order_relaxed);
-                            }
-                            ulong cid = ulong(lo_prev) | (ulong(hi_cur) << 32ul);
+                            // Issue unique monotonic 64-bit child_id with zero wrap race:
+                            // `q_idx` is already globally unique in `[0, max_births_tick)`, and
+                            // `v3_finalize_free_top` advances `(Q_NEXT_ID_LO, Q_NEXT_ID_HI)` once
+                            // after all threads finish!
+                            ulong base_id = ulong(atomic_load_explicit(&queues[Q_NEXT_ID_LO], memory_order_relaxed))
+                                          | (ulong(atomic_load_explicit(&queues[Q_NEXT_ID_HI], memory_order_relaxed)) << 32ul);
+                            ulong cid = base_id + ulong(q_idx);
                             float bud_ang = flag_on(p, 8u)
                                 ? (nth + V3_PIF * tanh(raw[32]))
                                 : (half_open_f(bb.w1) * V3_TAUF);
@@ -1574,5 +1576,28 @@ kernel void v3_finalize_free_top(device uint* queues [[buffer(0)]],
         uint cap = pu(p, P_CAP);
         uint dc = min(queues[Q_DEAD], cap);
         queues[Q_FREE_TOP] = min(cap, queues[Q_FREE_TOP] + dc);
+
+        // Advance monotonic 64-bit organism ID sequence once cleanly (INV-07, zero wrap race).
+        uint bc = min(queues[Q_BIRTH], pu(p, P_MAX_BIRTHS));
+        if (bc > 0u) {
+            ulong cur_id = ulong(queues[Q_NEXT_ID_LO]) | (ulong(queues[Q_NEXT_ID_HI]) << 32ul);
+            ulong next_id = cur_id + ulong(bc);
+            queues[Q_NEXT_ID_LO] = uint(next_id & 0xfffffffful);
+            queues[Q_NEXT_ID_HI] = uint(next_id >> 32ul);
+        }
+
+        // Accumulate per-tick signaling flow into 64-bit fixed-point micro-energy
+        // (1 unit = 1e-6) so multi-thousand-tick windows never saturate f32 precision.
+        float sig_t = as_type<float>(queues[Q_SIG_TICK]);
+        queues[Q_SIG_TICK] = 0u;
+        if (isfinite(sig_t) && sig_t > 0.0f) {
+            float whole = floor(sig_t);
+            float frac = max(0.0f, sig_t - whole);
+            ulong add_micro = ulong(whole) * 1000000ul + ulong(frac * 1000000.0f + 0.5f);
+            ulong cur_sig = ulong(queues[Q_SIG_LO]) | (ulong(queues[Q_SIG_HI]) << 32ul);
+            ulong next_sig = cur_sig + add_micro;
+            queues[Q_SIG_LO] = uint(next_sig & 0xfffffffful);
+            queues[Q_SIG_HI] = uint(next_sig >> 32ul);
+        }
     }
 }

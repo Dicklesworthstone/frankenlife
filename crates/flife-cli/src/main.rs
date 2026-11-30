@@ -1373,6 +1373,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                     ticks,
                     every,
                     out_ckpt.as_deref(),
+                    epoch_dir.as_deref(),
                     render_dir.as_deref(),
                     render_every,
                     &camera,

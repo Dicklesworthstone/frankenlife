@@ -428,6 +428,9 @@ impl V3World {
         }
         self.tick = Tick::new(tick);
         self.next_organism_id = IdSequence::starting_at(next_organism_id.max(1));
+        let max_lineage = organisms.iter().map(|o| o.lineage.get()).max().unwrap_or(0);
+        let cur_next_lin = self.next_lineage_id.next_raw().unwrap_or(1);
+        self.next_lineage_id = IdSequence::starting_at(cur_next_lin.max(max_lineage.saturating_add(1)));
         self.field_pair
             .current_mut()
             .as_mut_slice()
@@ -441,6 +444,17 @@ impl V3World {
         self.obs_field
             .copy_static_environment_from(self.field_pair.current());
         self.organisms = organisms;
+
+        // Re-anchor the CPU energy ledger to the exact restored GPU holdings so
+        // subsequent CPU steps verify INV-03 from this handoff point without
+        // fabricating unmeasured per-tick GPU flows (AGENTS.md Honesty Rule #3).
+        let field_e = self.field_pair.current().conserved_energy_total();
+        let mut org_e = CompensatedSum::ZERO;
+        for org in &self.organisms {
+            org_e.add(org.energy);
+        }
+        let holdings = Holdings::new(field_e, org_e.value())?;
+        self.ledger = EnergyLedger::new(holdings, self.residual_budget);
         Ok(())
     }
 

@@ -1363,8 +1363,20 @@ __global__ void k_settle_active(
                 double child_e = avail_after * beta;
                 double parent_after = avail_after - child_e;
                 if (avail_after > 0.0 && child_e >= cfg.repro_min_child && parent_after >= cfg.repro_min_parent_after) {
-                    int32_t popped_idx = atomicSub(d_free_top, 1) - 1;
-                    if (popped_idx < 0) {
+                    // Lock-free non-negative pop from free_stack (never drives *d_free_top negative!)
+                    int32_t cur_top = *d_free_top;
+                    bool got_slot = false;
+                    int32_t popped_idx = -1;
+                    while (cur_top > 0) {
+                        int32_t prev = atomicCAS(d_free_top, cur_top, cur_top - 1);
+                        if (prev == cur_top) {
+                            popped_idx = cur_top - 1;
+                            got_slot = true;
+                            break;
+                        }
+                        cur_top = prev;
+                    }
+                    if (!got_slot) {
                         atomicAdd(&stats->refused_births, 1u);
                     } else {
                         int32_t q_idx = atomicAdd(d_birth_count, 1);

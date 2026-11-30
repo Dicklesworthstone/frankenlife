@@ -43,16 +43,18 @@ Across **26 long-horizon runs (20,000–50,000 ticks each; > 750,000 total simul
    - **Allopatric Chambers (`layout=grid` vs `layout=open` under `fluid=damped` at `t=50k`):** 4×4 slit chambers preserve **5.4× higher long-horizon biodiversity** (`eff_lineages = 12.9` vs `2.4`) and achieve the campaign's highest within-lineage epigenetic differentiation (`epi_within_lineage_std = 0.596`, `epi_total_std = 0.831`).
    - **Honest Failure / Calibration Disclosures:** Initial uncalibrated `v3` presets (`secretion_cost_per_unit = 0.035`, `power_per_area = 0.38`) caused generation-0 starvation (`0 births` in 500 ticks) because naive random founders' continuous morphogen leakage exceeded total ambient sunlight (`Derived` & `Observed`). Lowering `secretion_cost_per_unit` to `0.004` (still strictly paid via `Flow::Signaling > 0`) and balancing `power_per_area = 0.50–0.65` resolved starvation without any artificial culling or energy injection.
 
-### 4. Visual Claim (**Observed** — Human/Agent Review Against Fraser References, 2026-11-30)
-- **What Version 3 achieved visually (100% real simulation output, pure `INV-09` Voronoi cellular presentation):**
-  - **Discrete, bilayered, fissioning multicellular organisms in a dark obsidian ocean** (`multicellular-colonies-v3`, `damped_bio`, `damped_chambers`, `damped_maze`, `damped_giant512`): spiraling Volvox rosettes, curved embryos with distinct outer epidermal rims wrapping differentiated inner cores, elongated crawling worm colonies, dumbbell mitotic colony fission, biofilms anchored along impermeable walls, and free-swimming spores — visually bridging the core gap to Fraser's `1125_matchboard_kf65.jpg` and `1130_product_kf65.jpg`.
-  - **Hollow-lumen closed membrane rings & branching vascular networks** (`damped_no_morph`): figure-8 double cavities and branching multicellular tubules enclosing dark depleted lumens.
-  - **Allopatric chamber speciation & doorway raiding** (`chambers-v3`, `damped_chambers`): distinct multicellular species evolving inside separate rooms, squeezing whole 400-cell colonies through doorway slits, and generating chamber-wide collective fluid gyres (`ch_50k_vort.png`) and corridor-long laminar pipe flow (`maze_30k_vort.png`).
-  - **Visual Style A/B (`--style cellular` vs `--style spheres`):** Voronoi-clipped `cellular` rendering decisively outperforms unclipped `spheres` on tissue boundary legibility and intercellular crease clarity (`fm_50k_zoom8.png` vs `fm_50k_zoom8_spheres.png`).
-- **Honest Remaining Visual/Ecological Frontiers (Not Yet Achieved):**
-  - Organisms currently share a fixed visual cell radius (`cell_radius_world_units`) rather than heritable multi-order cell-size polymorphism (seen in `1125_matchboard_kf65.jpg`'s 10× size variation between giant outer cells and tiny stream cells).
+### 4. Visual Claim (**Observed** — Honest Visual Audit Against Fraser References, 2026-11-30)
+- **What Version 3.0 achieved visually (100% real simulation output, pure `INV-09` Voronoi cellular presentation):**
+  - **Discrete, motile, fissioning multicellular blobs in a dark ocean** (`multicellular-colonies-v3`, `damped_bio`, `damped_chambers`, `damped_maze`, `damped_giant512`): under `fluid=damped`, colonies condense out of a uniform sheet into solid ~20-cell-wide droplets and wall biofilms with active vorticity; under `damped_no_morph`, nutrient depletion carves a few thick multi-cell loops.
+  - **Allopatric chamber flow** (`chambers-v3`, `maze-v3`): chamber-wide fluid gyres (`ch_50k_vort.png`) and corridor flows (`maze_30k_vort.png`).
+  - **Visual Style A/B (`--style cellular` vs `--style spheres`):** Voronoi-clipped `cellular` rendering shows sharper intercellular seams than unclipped `spheres` (`fm_50k_zoom8.png` vs `fm_50k_zoom8_spheres.png`).
+- **Brutally Honest Assessment of the Remaining Chasm to Fraser's Videos (Not Yet Achieved in V3.0):**
+  - Direct side-by-side comparison of V3.0 renders (`ab_fluid_damped_zoom6.png`, `dgiant_30k_wide.png`) against Fraser's references (`sg_1106_ui_gravity.jpg`, `mb_ring_swimmer_42x_b.jpg`, `mb_rosette_44x.jpg`, `1130_product_kf65.jpg`, `1130_butterfly_kf65.jpg`) shows we are **still a very long way** from Fraser-class emergent anatomy:
+    1. **Solid polka-dot blobs vs nested multi-shell hollow anatomy:** V3.0 forms filled droplets (`~20` cells wide) rather than razor-thin 1-cell-thick monochrome rings enclosing 30–50 cell empty dark lumens with distinct multi-cell internal organisms/organs, multi-ring concentric bullseyes, or coral-foam vacuole amoebae. Root causes diagnosed in code: (a) Michaelis morphogen gradient `s_0 ∇s / (s + s_0)^2` saturated `100–10,000×` on colonies and long-range octaves; (b) uniform ambient light had zero Beer-Lambert canopy self-shading so solid blob cores faced no starvation pressure to hollow out; (c) tissue walls remained 100% transparent to diffusion (no tight-junction permeability).
+    2. **Rainbow confetti vs monochrome clonal species:** Mutating 8D affinity (`std=0.14`) and ~30+ neural weights on 100% of births crossed the Eigen error threshold and scrambled sibling colors, compounded by `±0.65 rad` epigenetic hue rotation in `v3_projection.rs`.
+    3. **Suicidal lytic antagonism & weak trophic specialization:** `v3_world.rs` deposited `-org.genome.affinity` on top of the secreting organism (self-toxicity), suppressing predation and symbiotic trophic chains.
+    4. **Scale & packing:** `256²` with `cell_radius = 0.55` is only ~230 cell diameters wide (`13×` smaller linearly than Fraser's 1M–3M worlds at ~3,000 cell diameters wide and ~10% global area fill).
   - Real-time interactive 60fps Metal/CUDA viewport inside `flife-studio` is not yet wired to `MetalV3Engine`; Cinema export currently renders offline from streamed `.v3epoch` files.
-  - Multi-organ body plans over 500,000–2,000,000+ ticks remain an open **Hypothesis** for future extended runs.
 
 ### 5. Performance Claim (**Observed** on Named Hardware, Full `eval_interval = 1`)
 
@@ -77,7 +79,7 @@ Across **26 long-horizon runs (20,000–50,000 ticks each; > 750,000 total simul
 
 | Run | Hardware | Grid | Tick | Pop | Lineages (Eff) | DI (`Var/Mean`) | Void % | Kin NN % | Clonal Seg | `Epi Within` | `RMS Vort` (`Max`) | `Morph0 CV` |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `biosphere-v3` (`fluid=project`) | RTX 4090 | 256² | 50,000 | 63,286 | 48 | 0.60* | 28%* | 52.7% | 0.229 | 0.479 | 0.055 (0.30) | 0.34 |
+| `biosphere-v3` (`fluid=project`) | RTX 4090 | 256² | 50,000 | 63,286 | 73 (19.1) | 0.550 | 26.5% | 52.7% | 0.229 | 0.479 | 0.055 (0.30) | 0.34 |
 | `chambers-v3` (`fluid=project`) | RTX 4090 | 256² | 50,000 | 64,559 | 42 (22.7) | 0.672 | 25.8% | 55.6% | 0.230 | 0.420 | 0.210 (2.09) | 0.43 |
 | `fluid-membranes-v3` (`fluid=project`) | M5 Ultra Metal | 256² | 50,000 | 58,714 | 61 (19.0) | 0.584 | 28.8% | 45.3% | 0.181 | 0.476 | 0.106 (1.00) | 0.38 |
 | `maze-v3` (`fluid=project`) | M5 Ultra Metal | 256² | 30,000 | 65,641 | 86 (18.5) | 0.683 | 27.2% | 44.6% | 0.207 | 0.405 | 0.222 (2.63) | 0.35 |

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use flife_cli::v3_cli::{
     V3InitOverrides, compare_v3_checkpoints, init_v3_checkpoint, load_v3_config,
-    load_v3_epoch_or_ckpt, run_v3_cpu, run_v3_cuda_worker, write_epoch_png,
+    load_v3_epoch_or_ckpt, run_v3_cpu, run_v3_cuda_worker, run_v3_metal, write_epoch_png,
 };
 use flife_core::CoreError;
 use flife_manim::cellular::{V3CameraStyle, V3RenderStyle};
@@ -20,12 +20,13 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn v3_11_all_four_flagship_presets_load_and_validate() {
+fn v3_11_all_five_flagship_presets_load_and_validate() {
     let presets = [
         "presets/biosphere-v3.toml",
         "presets/chambers-v3.toml",
         "presets/fluid-membranes-v3.toml",
         "presets/giant-3m-v3.toml",
+        "presets/multicellular-colonies-v3.toml",
     ];
     for rel in presets {
         let path = workspace_root().join(rel);
@@ -81,6 +82,7 @@ fn v3_11_init_run_render_parity_and_honest_cuda_refusal() {
         20,
         10,
         Some(&out_ckpt_a),
+        None,
         Some(&render_dir),
         10,
         &camera,
@@ -90,11 +92,13 @@ fn v3_11_init_run_render_parity_and_honest_cuda_refusal() {
     assert_eq!(records.len(), 2);
     for rec in &records {
         let total_e = (rec.field_energy + rec.organism_energy).max(1.0);
-        let rel_res = rec.ledger_residual.abs() / total_e;
+        let res = rec
+            .ledger_residual
+            .expect("Reference CPU must report measured INV-03 ledger_residual");
+        let rel_res = res.abs() / total_e;
         assert!(
             rel_res < 1e-6,
-            "INV-03 relative ledger residual exceeded 1e-6: abs={} rel={rel_res}",
-            rec.ledger_residual
+            "INV-03 relative ledger residual exceeded 1e-6: abs={res} rel={rel_res}"
         );
     }
 
@@ -106,12 +110,35 @@ fn v3_11_init_run_render_parity_and_honest_cuda_refusal() {
         20,
         Some(&out_ckpt_b),
         None,
+        None,
         20,
         &camera,
         |_| {},
     )
     .expect("run_v3_cpu B");
     assert_eq!(dig_a, dig_b, "INV-09: rendering must not alter scientific digest");
+
+    // INV-14: resuming a Checkpoint v4 with founding overrides must be explicitly refused!
+    let bad_resume = run_v3_cpu(
+        &out_ckpt_a,
+        &V3InitOverrides {
+            ab_switches: vec!["fluid=damped".to_owned()],
+            ..V3InitOverrides::default()
+        },
+        5,
+        5,
+        None,
+        None,
+        None,
+        5,
+        &camera,
+        |_| {},
+    )
+    .expect_err("resuming checkpoint v4 with --ab override must refuse (INV-14)");
+    assert!(
+        matches!(bad_resume, CoreError::IncompatibleCheckpoint { .. }),
+        "expected IncompatibleCheckpoint, got {bad_resume:?}"
+    );
 
     let parity = compare_v3_checkpoints(&out_ckpt_a, &out_ckpt_b).expect("parity report");
     assert!(parity.bit_exact, "identical runs must be bit-exact");
@@ -231,17 +258,90 @@ fn v3_11_modular_ab_mix_and_match_matrix_executes_cleanly() {
             10,
             None,
             None,
+            None,
             10,
             &camera,
             |rec| {
                 let tot = (rec.field_energy + rec.organism_energy).max(1.0);
-                max_rel_res = max_rel_res.max(rec.ledger_residual.abs() / tot);
+                let res = rec.ledger_residual.expect("CPU ledger_residual");
+                max_rel_res = max_rel_res.max(res.abs() / tot);
             },
         )
         .unwrap_or_else(|e| panic!("A/B combo `{label}` failed: {e}"));
         assert!(
             max_rel_res < 1e-6,
             "A/B combo `{label}` exceeded INV-03 relative ledger tolerance: {max_rel_res}"
+        );
+    }
+}
+
+#[test]
+fn v3_11_metal_to_checkpoint_v4_resumes_cleanly_on_cpu_with_honest_ledger() {
+    let preset = workspace_root().join("presets/multicellular-colonies-v3.toml");
+    let tmp = std::env::temp_dir().join(format!("flife_v3_metal_resume_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let metal_ckpt = tmp.join("after_metal.v4");
+    let epoch_dir = tmp.join("epochs");
+
+    let overrides = V3InitOverrides {
+        seed: Some(99),
+        initial_count: Some(128),
+        maximum_count: Some(512),
+        grid_size: Some(32),
+        ..V3InitOverrides::default()
+    };
+    let camera = V3CameraStyle::default();
+    let mut metal_records = Vec::new();
+    match run_v3_metal(
+        &preset,
+        &overrides,
+        25,
+        25,
+        Some(&metal_ckpt),
+        Some(&epoch_dir),
+        None,
+        25,
+        &camera,
+        |r| metal_records.push(r.clone()),
+    ) {
+        Ok(_) => {}
+        Err(CoreError::MissingCapability { .. }) => return, // Honest refusal on non-Metal hosts
+        Err(e) => panic!("run_v3_metal failed unexpectedly: {e}"),
+    }
+    assert_eq!(metal_records.len(), 1);
+    assert!(
+        metal_records[0].ledger_residual.is_none(),
+        "GPU fast-path must omit unmeasured ledger_residual instead of fabricating 0.0"
+    );
+    assert!(
+        metal_records[0].signaling_flow > 0.0,
+        "64-bit micro-energy signaling accumulator must record positive Flow::Signaling"
+    );
+
+    // Resume the Metal-written Checkpoint v4 directly on Reference CPU and prove INV-03 closes!
+    let mut cpu_records = Vec::new();
+    run_v3_cpu(
+        &metal_ckpt,
+        &V3InitOverrides::default(),
+        10,
+        5,
+        None,
+        None,
+        None,
+        10,
+        &camera,
+        |r| cpu_records.push(r.clone()),
+    )
+    .expect("Reference CPU must resume a Metal-written Checkpoint v4 cleanly");
+    assert_eq!(cpu_records.len(), 2);
+    assert_eq!(cpu_records[0].tick, 30);
+    assert_eq!(cpu_records[1].tick, 35);
+    for rec in &cpu_records {
+        let tot = (rec.field_energy + rec.organism_energy).max(1.0);
+        let res = rec.ledger_residual.expect("CPU resumed ledger_residual");
+        assert!(
+            res.abs() / tot < 1e-6,
+            "resumed CPU INV-03 residual exceeded 1e-6: {res}"
         );
     }
 }

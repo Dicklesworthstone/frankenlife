@@ -51,7 +51,8 @@ const Q_NEXT_ID_HI: usize = 6;
 const Q_REFUSED: usize = 7;
 const Q_BIRTHS_TOTAL: usize = 8;
 const Q_DEATHS_TOTAL: usize = 9;
-const Q_SIG_BITS: usize = 10;
+const Q_SIG_LO: usize = 11;
+const Q_SIG_HI: usize = 12;
 
 const P_ARG0: usize = 100;
 
@@ -242,10 +243,10 @@ fn diffusion_substeps(hx: f64, hy: f64, diff: f64, dt: f64) -> u32 {
         return 1;
     }
     let courant = 2.0 * diff * dt * (1.0 / (hx * hx) + 1.0 / (hy * hy));
-    if courant <= 0.80 {
+    if courant <= 0.90 {
         1
     } else {
-        (courant / 0.80).ceil().max(1.0) as u32
+        (courant / 0.90).ceil().max(1.0) as u32
     }
 }
 
@@ -663,7 +664,7 @@ impl MetalV3Engine {
     /// # Errors
     /// [`CoreError`] if GPU buffer write fails.
     pub fn reset_window_counters(&mut self) -> Result<(), CoreError> {
-        let zeros = [0_u32; 4];
+        let zeros = [0_u32; 6];
         self.owner.write(self.queues)?.write(Q_REFUSED, &zeros)?;
         Ok(())
     }
@@ -1093,7 +1094,9 @@ impl MetalV3Engine {
             births_window: u64::from(h_q[Q_BIRTHS_TOTAL]),
             deaths_window: u64::from(h_q[Q_DEATHS_TOTAL]),
             refused_births_window: u64::from(h_q[Q_REFUSED]),
-            signaling_window: f64::from(f32::from_bits(h_q[Q_SIG_BITS])),
+            signaling_window: ((u64::from(h_q[Q_SIG_LO]) | (u64::from(h_q[Q_SIG_HI]) << 32))
+                as f64)
+                * 1e-6,
             field_energy,
             organism_energy: org_energy,
             rms_vorticity: if fluid_cells > 0 {

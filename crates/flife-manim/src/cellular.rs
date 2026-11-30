@@ -287,15 +287,45 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
             } else if dy < -0.5 * epoch.world_height {
                 dy += epoch.world_height;
             }
-            if dx.abs() <= half_w && dy.abs() <= half_h {
-                let px = ((dx / view_w + 0.5) * (w as f64)) as f32;
-                let py = ((0.5 - dy / view_h) * (h as f64)) as f32;
-                visible.push(ScreenCell {
-                    px,
-                    py,
-                    rgb: c.rgb,
-                    energy: c.energy_norm,
-                });
+            // Emit minimum-image placement plus periodic ghost images for cells
+            // straddling a visible torus seam (critical at zoom == 1.0!).
+            let mut dxs = [dx, 0.0, 0.0];
+            let mut nx_cnt = 1_usize;
+            if dx + epoch.world_width <= half_w {
+                dxs[nx_cnt] = dx + epoch.world_width;
+                nx_cnt += 1;
+            }
+            if dx - epoch.world_width >= -half_w {
+                dxs[nx_cnt] = dx - epoch.world_width;
+                nx_cnt += 1;
+            }
+            let mut dys = [dy, 0.0, 0.0];
+            let mut ny_cnt = 1_usize;
+            if dy + epoch.world_height <= half_h {
+                dys[ny_cnt] = dy + epoch.world_height;
+                ny_cnt += 1;
+            }
+            if dy - epoch.world_height >= -half_h {
+                dys[ny_cnt] = dy - epoch.world_height;
+                ny_cnt += 1;
+            }
+            for &cx in &dxs[..nx_cnt] {
+                if cx.abs() > half_w {
+                    continue;
+                }
+                let px = ((cx / view_w + 0.5) * (w as f64)) as f32;
+                for &cy in &dys[..ny_cnt] {
+                    if cy.abs() > half_h {
+                        continue;
+                    }
+                    let py = ((0.5 - cy / view_h) * (h as f64)) as f32;
+                    visible.push(ScreenCell {
+                        px,
+                        py,
+                        rgb: c.rgb,
+                        energy: c.energy_norm,
+                    });
+                }
             }
         }
 

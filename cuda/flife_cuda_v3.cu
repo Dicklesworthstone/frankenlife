@@ -43,9 +43,25 @@
 static inline int diffusion_substeps_host(double hx, double hy, double diff, double dt) {
     if (diff <= 0.0 || dt <= 0.0) return 1;
     double courant = 2.0 * diff * dt * (1.0 / (hx * hx) + 1.0 / (hy * hy));
-    if (courant <= 0.80) return 1;
-    return std::max(1, int(std::ceil(courant / 0.80)));
+    if (courant <= 0.90) return 1;
+    return std::max(1, int(std::ceil(courant / 0.90)));
 }
+
+// Exact Neumaier compensated sum matching `flife_core::ledger::CompensatedSum` bit-for-bit.
+struct NeumaierSum {
+    double sum = 0.0;
+    double comp = 0.0;
+    void add(double value) {
+        double total = sum + value;
+        if (std::fabs(sum) >= std::fabs(value)) {
+            comp += (sum - total) + value;
+        } else {
+            comp += (value - total) + sum;
+        }
+        sum = total;
+    }
+    double value() const { return sum + comp; }
+};
 
 struct GpuReplica {
     int dev_id = 0;
@@ -848,14 +864,20 @@ int main(int argc, char** argv) {
                       [](const HostOrganism& a, const HostOrganism& b) { return a.id < b.id; });
             ck.tick = cur_tick;
             ck.next_org_id = max_nid;
-            double fe = 0.0, oe = 0.0;
-            for (int i = 0; i < gpus[0].cells; ++i) fe += double(ck.field[i]);
-            for (const auto& o : ck.orgs) oe += o.energy;
-            ck.ledger.last_field = fe;
-            ck.ledger.last_org = oe;
-            ck.ledger.has_next_tick = 1;
-            ck.ledger.next_tick = cur_tick + 1ull;
-            ck.ledger.ticks += ticks;
+            NeumaierSum fe, oe;
+            for (int i = 0; i < gpus[0].cells; ++i) fe.add(double(ck.field[i]));
+            for (const auto& o : ck.orgs) oe.add(o.energy);
+            // Re-anchor CPU energy ledger to the exact restored GPU holdings with 0
+            // CPU-audited ticks since GPU handoff so resuming on CPU opens with 0-ULP
+            // parity and never fabricates unmeasured GPU flows (AGENTS.md Honesty Rule #3).
+            ck.ledger = HostLedger{};
+            ck.ledger.init_field = fe.value();
+            ck.ledger.init_org = oe.value();
+            ck.ledger.last_field = fe.value();
+            ck.ledger.last_org = oe.value();
+            ck.ledger.has_next_tick = 0;
+            ck.ledger.next_tick = 0;
+            ck.ledger.ticks = 0;
             write_checkpoint_v4(out_ckpt, ck);
         }
         return 0;

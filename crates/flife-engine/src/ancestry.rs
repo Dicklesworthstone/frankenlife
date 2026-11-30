@@ -6,9 +6,11 @@
 //! ([`World::trace_ancestry`](crate::World::trace_ancestry)) keeps an index
 //! it folds from every tick it publishes: the tick's births, then its
 //! deaths, then its introductions, as its report lists them. Like the watch,
-//! the index is not scientific state: no digest, checkpoint or report holds
-//! it, and a step reads nothing from it, so tracing changes no result of a
-//! run (plan §21.2, INV-09).
+//! the index is not scientific state: no digest or report holds it, and a
+//! step reads nothing from it, so tracing changes no result of a run
+//! (plan §21.2, INV-09). An optional checkpoint chunk preserves its counts
+//! and retained ancestors across resume; old, untraced checkpoints need
+//! no such chunk. Selection and camera-follow state are not persisted.
 //!
 //! The index holds every live organism and the dead ancestors at which two
 //! or more lines that still have live members meet. Each member of the
@@ -51,6 +53,7 @@
 //! over the entries above the dead organism, with a binary search for each.
 
 use flife_core::CoreError;
+use flife_core::checkpoint::{ByteReader, CheckpointReader, CheckpointWriter, ChunkFamily};
 use flife_core::clock::Tick;
 use flife_core::ids::{Generation, OrganismId};
 use flife_core::memory::{bytes_for, capacity_bytes};
@@ -66,6 +69,17 @@ pub const ANCESTRY_PATH: usize = 8;
 /// where lines meet) and one for those that have left and the tick's
 /// newcomers.
 pub const ROOM_PER_ORGANISM: usize = 3;
+
+/// Optional observer chunk. Only members are encoded; transient leavers,
+/// derived live counts and camera-follow scratch are reconstructed or omitted.
+const CHECKPOINT_VERSION: u16 = 1;
+const CHECKPOINT_ENTRY_MIN_BYTES: usize = 8 + 1 + 1 + 4 + 8 + 1 + 8 + 8;
+
+fn incompatible(reason: impl Into<String>) -> CoreError {
+    CoreError::IncompatibleCheckpoint {
+        reason: format!("ancestry: {}", reason.into()),
+    }
+}
 
 /// What the index knows of one live organism's descendants and ancestors
 /// at a committed tick (FL-021, plan §14.2's Descendants).
@@ -224,6 +238,187 @@ pub(crate) struct Ancestry {
 }
 
 impl Ancestry {
+    /// Stream a canonical member list without copying the index. Resolved
+    /// links make the bytes independent of when stale slots were reclaimed.
+    pub(crate) fn write_checkpoint(
+        &self,
+        writer: &mut CheckpointWriter<'_>,
+    ) -> Result<(), CoreError> {
+        let members = u64::try_from(self.entries.iter().filter(|entry| entry.member()).count())
+            .map_err(|_| CoreError::Overflow {
+                quantity: "checkpoint ancestry members",
+            })?;
+        writer.chunk_with(
+            ChunkFamily::Ancestry,
+            CHECKPOINT_VERSION,
+            members,
+            &[ChunkFamily::Environment, ChunkFamily::Lifecycle, ChunkFamily::Particles, ChunkFamily::Held],
+            |out| {
+                out.u64(self.since.get());
+                out.option_u64(self.newest.map(OrganismId::get));
+                out.u64(members);
+                for entry in self.entries.iter().filter(|entry| entry.member()) {
+                    out.u64(entry.organism.get());
+                    out.option_u64(entry.parent.map(OrganismId::get));
+                    out.option_u64(self.resolve(entry.link).map(|at| self.entries[at].organism.get()));
+                    out.u32(entry.generation.get());
+                    out.u64(entry.birth_tick.get());
+                    out.u8(u8::from(entry.standing == Standing::Living));
+                    out.u64(entry.children_born);
+                    out.u64(entry.born);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Restore only a bounded, ordered forest consistent with the live
+    /// population. Links always point to an earlier member, ruling out
+    /// cycles before any ancestor traversal can occur. Derived counters
+    /// are rebuilt in place, with no second population-sized allocation.
+    pub(crate) fn read_checkpoint(
+        reader: &CheckpointReader<'_>,
+        population: &Population,
+        tick: Tick,
+        next_identity: Option<u64>,
+    ) -> Result<Self, CoreError> {
+        let chunk = reader.versioned(ChunkFamily::Ancestry, CHECKPOINT_VERSION)?;
+        let mut input = ByteReader::new(chunk.bytes, "ancestry chunk");
+        let since = Tick::new(input.u64()?);
+        let newest = input.option_u64()?.map(OrganismId::new);
+        if since > tick {
+            return Err(incompatible("the trace starts after the committed tick"));
+        }
+        if newest.is_some_and(|id| next_identity.is_some_and(|next| id.get() >= next)) {
+            return Err(incompatible("the newest identity was never issued"));
+        }
+        let maximum = population.len().saturating_mul(2).saturating_sub(1);
+        let count = input.count(maximum, CHECKPOINT_ENTRY_MIN_BYTES)?;
+        if chunk.items != u64::try_from(count).unwrap_or(u64::MAX) {
+            return Err(incompatible("the member count disagrees with the manifest"));
+        }
+        let room = population.capacity().checked_mul(ROOM_PER_ORGANISM).ok_or(
+            CoreError::Overflow {
+                quantity: "ancestry index room",
+            },
+        )?;
+        let mut ancestry = Self::with_room(room, since)?;
+        ancestry.newest = newest;
+        let mut live = 0;
+        for _ in 0..count {
+            let organism = OrganismId::new(input.u64()?);
+            let parent = input.option_u64()?.map(OrganismId::new);
+            let link = input.option_u64()?.map(OrganismId::new);
+            let generation = Generation::new(input.u32()?);
+            let birth_tick = Tick::new(input.u64()?);
+            let alive = input.flag()?;
+            let children_born = input.u64()?;
+            let born = input.u64()?;
+            if ancestry.entries.last().is_some_and(|entry| entry.organism >= organism)
+                || newest.is_none_or(|newest| organism > newest)
+            {
+                return Err(incompatible("members are not in issued identity order"));
+            }
+            if parent.is_some_and(|parent| parent >= organism)
+                || parent.is_none() != (generation == Generation::FOUNDER)
+                || link.is_some_and(|link| parent.is_none_or(|parent| link > parent))
+                || birth_tick > tick
+                || children_born > born
+                || newest.is_none_or(|newest| born > newest.get() - organism.get())
+                || (since == tick && (born != 0 || !alive))
+            {
+                return Err(incompatible(format!("invalid ancestry metadata for {organism}")));
+            }
+            if let Some(link) = link {
+                let above = ancestry.find(link).ok_or_else(|| {
+                    incompatible(format!("{organism} links to an absent or later ancestor"))
+                })?;
+                let ancestor = ancestry.entries[above];
+                let minimum_gap = if Some(link) == parent { 1 } else { 2 };
+                if generation.get().checked_sub(ancestor.generation.get())
+                    .is_none_or(|gap| gap < minimum_gap)
+                    || birth_tick <= ancestor.birth_tick {
+                    return Err(incompatible(format!("{organism}'s ancestor has a later generation or birth")));
+                }
+            }
+            if let Some(parent) = parent.and_then(|parent| ancestry.find(parent)) {
+                let parent = ancestry.entries[parent];
+                if link != Some(parent.organism)
+                    || parent.generation.get().checked_add(1) != Some(generation.get())
+                {
+                    return Err(incompatible(format!("{organism} bypasses its retained parent")));
+                }
+            }
+            match (alive, population.get(organism)) {
+                (true, Some(row))
+                    if row.parent == parent && row.generation == generation
+                        && row.birth_tick == birth_tick => live += 1,
+                (false, None) => {}
+                _ => return Err(incompatible(format!("{organism} disagrees with the live population"))),
+            }
+            ancestry.entries.push(Entry {
+                link,
+                standing: if alive { Standing::Living } else { Standing::Meeting },
+                children_born,
+                born,
+                // Scratch lower bound: every direct birth contributes to
+                // the total, even if that child's entire line died out.
+                living: children_born,
+                ..Entry::new(organism, parent, generation, birth_tick)
+            });
+        }
+        input.finish()?;
+        if live != population.len() {
+            return Err(incompatible("the index omits live organisms"));
+        }
+        ancestry.validate_counts()?;
+        Ok(ancestry)
+    }
+
+    /// Historical totals cannot be recovered from surviving branches, but
+    /// must cover their disjoint known histories. Use the derived counters
+    /// as scratch for those lower bounds, then rebuild them from the forest.
+    fn validate_counts(&mut self) -> Result<(), CoreError> {
+        for at in (0..self.entries.len()).rev() {
+            let entry = self.entries[at];
+            if entry.born < entry.living || entry.children_born < entry.children_living {
+                return Err(incompatible(format!("{}'s birth totals omit retained descendants", entry.organism)));
+            }
+            let counted = u64::from(entry.parent.is_some() && entry.birth_tick > self.since);
+            if let Some(above) = entry.link.and_then(|link| self.find(link)) {
+                self.entries[above].living = self.entries[above].living
+                    .checked_add(entry.born)
+                    .and_then(|sum| sum.checked_add(
+                        if entry.parent == entry.link { 0 } else { counted }
+                    ))
+                    .ok_or_else(|| incompatible("descendant birth totals overflow"))?;
+            }
+            if let Some(parent) = entry.parent.and_then(|parent| self.find(parent)) {
+                self.entries[parent].children_living += counted;
+            }
+        }
+        for entry in &mut self.entries {
+            entry.living = 0;
+            entry.children_living = 0;
+        }
+        for at in (0..self.entries.len()).rev() {
+            let entry = self.entries[at];
+            if entry.standing == Standing::Meeting && entry.lines < 2 {
+                return Err(incompatible(format!("{} is not a retained branching ancestor", entry.organism)));
+            }
+            let alive = u64::from(entry.standing == Standing::Living);
+            if let Some(above) = entry.link.and_then(|link| self.find(link)) {
+                self.entries[above].living += entry.living + alive;
+                self.entries[above].lines = self.entries[above].lines.checked_add(1)
+                    .ok_or_else(|| incompatible("retained child-line count overflow"))?;
+            }
+            if let Some(parent) = entry.parent.and_then(|parent| self.find(parent)) {
+                self.entries[parent].children_living += alive;
+            }
+        }
+        Ok(())
+    }
+
     /// Begin at committed tick `since` from `population`, reserving room
     /// for its capacity.
     ///

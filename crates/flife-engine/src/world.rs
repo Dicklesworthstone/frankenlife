@@ -122,7 +122,7 @@ use flife_neural::{
     observe_gradients_only_into, update_recurrent_state, widen_slice,
 };
 
-use crate::ancestry::{Ancestry, AncestryHeld, Followed};
+use crate::ancestry::{Ancestry, AncestryHeld, Descendants, Followed};
 use crate::chemistry::{
     Affinity, Chemistry, UptakeSettlement, composition, corpse_affinity_direction,
     effective_affinity, symplectic_waste_direction,
@@ -2488,9 +2488,11 @@ impl World {
     /// [`World::organism_snapshot`] carries [`Descendants`]: see
     /// [`crate::ancestry`]. A world traced from its founding counts every
     /// birth; one traced later starts from its live population. Tracing a
-    /// world that already traces its ancestry keeps what it has. It changes
-    /// no result of a run: no digest, checkpoint or report holds the index,
-    /// and a step reads nothing from it. Its room, reserved now, is part of
+    /// world that already traces its ancestry, including one restored from
+    /// an ancestry-bearing checkpoint, keeps what it has. It changes
+    /// no result of a run: no digest or report holds the index, and a step
+    /// reads nothing from it. Checkpoints preserve it as optional observer
+    /// state. Its room, reserved now, is part of
     /// [`World::footprint`]'s state, so call it before
     /// [`World::admit_memory`].
     ///
@@ -2513,6 +2515,15 @@ impl World {
         self.ancestry.as_ref().map(Ancestry::held)
     }
 
+    /// Bounded ancestry for one live identity, without reading its genome
+    /// or evaluating its controller. Returns `None` when tracing is off or
+    /// the identity is no longer alive; [`World::ancestry_held`] distinguishes
+    /// those cases. At most [`crate::ANCESTRY_PATH`] ancestors are copied.
+    #[must_use]
+    pub fn descendants(&self, organism: OrganismId) -> Option<Descendants> {
+        self.ancestry.as_ref()?.descendants(organism)
+    }
+
     /// Follow live `organism`'s line of descent from this committed tick
     /// on, or none (plan §2.2, "Follow descendants of a selected
     /// organism"): when the organism that has the line dies, the line
@@ -2520,8 +2531,8 @@ impl World {
     /// all folded, fewest generations below it and then the eldest; with
     /// none alive the line ends (see [`crate::ancestry`]). Following an
     /// organism begins a line from it, even the one that has the line now.
-    /// It needs the ancestry index ([`World::trace_ancestry`]). Like the
-    /// index, the line is not scientific state: no digest, checkpoint or
+    /// It needs the ancestry index ([`World::trace_ancestry`]). The followed
+    /// selection is presentation state: no digest, checkpoint or
     /// report holds it, and a step reads nothing from it.
     ///
     /// # Errors

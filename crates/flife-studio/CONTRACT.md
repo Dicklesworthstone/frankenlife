@@ -1409,7 +1409,8 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   brush. The panel names the two nearest and counts the rest; the record names up to eight. The Studio founds
   its world, so it traces from tick 0; a world traced later (`since`) is the engine's case, tested in
   `flife-engine`'s `tests/ancestry.rs`, and the panel's `since tick` line in `tests/overlay.rs`. Ancestry is
-  observer state: no digest, checkpoint or report carries it, and the engine's tests show a traced world's reports
+  observer state: an optional checkpoint chunk now preserves its counts, retained ancestors and original `since`
+  across resume and branches; it remains absent from scientific digests and reports. The engine's tests compare a traced world's reports
   and digests equal an untraced one's. W dumps the selected organism's whole controller at the session's committed
   boundary as a `weights` record, the layout `flife inspect --weights` writes for a run directory; the window shows
   no sign of it (only the record does), and with nothing selected W does nothing. The dump's copy (at most the

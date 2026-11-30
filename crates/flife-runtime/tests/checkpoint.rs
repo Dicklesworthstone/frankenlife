@@ -628,7 +628,16 @@ fn damaged_checkpoints_are_refused() {
         restore(&bytes, strict),
         Err(CoreError::IncompatibleCheckpoint { .. })
     ));
-    assert_eq!(SESSION_CHECKPOINT_CHUNKS.len(), ChunkFamily::ALL.len());
+    assert_eq!(
+        SESSION_CHECKPOINT_CHUNKS.as_slice(),
+        ChunkFamily::ALL
+            .iter()
+            .copied()
+            .filter(|family| *family != ChunkFamily::Ancestry)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        "ancestry is optional; untraced and older sessions require only their scientific closure"
+    );
 }
 
 /// A checkpoint binds its world to its configuration: a book from another

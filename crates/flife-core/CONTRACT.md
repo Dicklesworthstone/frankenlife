@@ -46,6 +46,8 @@ are no hidden defaults.
 - Checkpoints (FL-016): `checkpoint::{CheckpointWriter, CheckpointReader, Chunk, ChunkFamily, ByteWriter,
   ByteReader}` and the format constants. `LedgerState`, `EnergyLedger::state` and `EnergyLedger::restore` carry
   every bit of a ledger; `CompensatedSum::{from_parts, parts}` and `Sha256Digest::from_bytes` support them.
+  `ChunkFamily::Ancestry` is an optional observer chunk; the required scientific world and session family lists
+  remain unchanged. Untraced worlds retain their existing checkpoint representation.
   FL-035 adds `CheckpointManifest` and `ManifestEntry`, which verify a container's sealed prefix without its
   payload, so `flife-store` can keep the prefix as a manifest and the chunks by digest. `CheckpointReader::parse`
   is that check plus the chunk hashes and the payload's exact coverage. `SEALED_PREFIX_MAX_BYTES` (65,843: the

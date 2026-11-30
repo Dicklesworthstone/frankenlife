@@ -18,6 +18,7 @@
 //! | particles | every live organism: identity, genome, parent, lineage, generation, position, velocity, energy |
 //! | held | per organism: held raw outputs with their evaluation tick, phase, cooldown deadline, birth tick and recent energy change |
 //! | ledger | the ledger's holdings, tick count and every running sum |
+//! | ancestry (optional) | bounded inspection genealogy, without selection or camera-follow state |
 //!
 //! Organisms and genomes are written in identity order. Physical slots are
 //! not written: no result depends on them (the C.7 arrangement test), and
@@ -49,6 +50,7 @@ use super::{
     Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, SourceOverride, Uptake,
     Watch, World, initial_source_kernels, initial_sources, organism_total,
 };
+use crate::ancestry::Ancestry;
 use crate::emission::INITIAL_SECRETORY_READINESS;
 use crate::population::{Arrangement, DEFAULT_POLARITY, Entrant, HeldOutput, Organism, Population};
 use crate::reproduction::Identities;
@@ -452,7 +454,11 @@ impl World {
                 }
                 Ok(())
             },
-        )
+        )?;
+        if let Some(ancestry) = &self.ancestry {
+            ancestry.write_checkpoint(writer)?;
+        }
+        Ok(())
     }
 
     /// The world `reader` holds, checked against `profile` (each chunk's
@@ -1186,6 +1192,16 @@ impl World {
             )));
         }
 
+        let ancestry = if reader.families().any(|family| family == ChunkFamily::Ancestry) {
+            Some(Ancestry::read_checkpoint(
+                reader,
+                &population,
+                tick,
+                identities.organisms.next_raw(),
+            )?)
+        } else {
+            None
+        };
         let sources = initial_source_list;
         let scratch = Scratch::new(&config, &rules, sources.len(), &source_kernels)?;
         Ok(Self {
@@ -1212,8 +1228,7 @@ impl World {
             settle: Settle::default(),
             // A checkpoint holds no watch: a restored world watches nothing.
             watch: Watch::default(),
-            // Nor any ancestry: a restored world traces none until told to.
-            ancestry: None,
+            ancestry,
             restored: reader.held_bytes().saturating_add(window),
         })
     }

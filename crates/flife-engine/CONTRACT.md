@@ -349,7 +349,11 @@ each runs and owns the field.
   (3) entries for each organism `population.maximum_count` allows, so call it before `admit_memory`; tracing again
   keeps what the index holds. `World::ancestry_held()` gives an `AncestryHeld`: `since`, the `members` (live
   organisms and dead ancestors where lines meet), how many are `dead`, the `entries` held (members and leavers
-  not yet cleared out), the `room` and the index's `bytes`. A restored world traces nothing until told to.
+  not yet cleared out), the `room` and the index's `bytes`. `World::descendants(id)` reads the bounded
+  descendant summary without constructing a full organism snapshot. A traced world's checkpoint carries an
+  optional, versioned `Ancestry` chunk: its trace start, retained members, links and historical counts. Restore
+  validates it against the live population and reconstructs its derived counts within the admitted room.
+  Old and untraced checkpoints remain valid and carry no index. Selection and camera-follow state are not saved.
 - `World::follow(organism)` (plan §2.2, "Follow descendants of a selected organism") begins a line of descent
   from a live organism at the committed tick, or with `None` follows nothing; `World::followed()` gives the
   `Followed` line: its `origin`, the `organism` that has it, the tick `since` which it has had it, its
@@ -689,7 +693,7 @@ each runs and owns the field.
   backend's samples. The record becomes visible when the step publishes, so a cancelled or paused candidate
   records nothing. A step costs one binary search of its identity-ordered rows and one sample more; the
   activations are evaluated at inspection, once, from the recorded inputs and the organism's own genome.
-- The ancestry index is not scientific state either. No digest, checkpoint or report holds it, and no step reads
+- The ancestry index is not scientific state either. No digest or tick report holds it, and no scientific step reads
   it. Publishing a tick first checks that the index can take its report (`admits`: each birth's parent a live
   member, newcomers' identities above every one it holds and ascending, each death a live member or one of the
   tick's births), then commits the tick, then folds the report into the index, which cannot fail and allocates
@@ -1272,9 +1276,9 @@ velocity, first-order splitting at the configured fixed timestep.
   after the watch is set, or in a world not stepped since, has none of them: they exist only inside a step. The
   transactions are the watched organism's alone, from when it was watched; an organism's earlier history is not
   kept. Its local chemistry is the committed field's, not the next step's settlement. Its descendants exist only
-  while the world traces its ancestry, and count from when tracing began: a checkpoint holds no ancestry, so a
-  resumed or branched world traced again starts from its live population, and an organism whose parent died
-  before then starts a line of its own. Only the Studio traces; `flife run` and `flife inspect` do not. The path
+  while the world traces its ancestry, and count from when tracing began. Checkpoints now preserve that bounded
+  trace through resume and branches. Starting a trace from an older or untraced checkpoint still starts from its
+  live population; an organism whose parent died before then starts a line of its own. The path
   leaves out dead ancestors through which a single living line passes, and names no ancestor's identity once it
   is dropped. A weight dump is on demand (`World::organism_weights`), through `flife inspect --weights`, a
   session's `SessionHandle::organism_weights` and the Studio's W key.

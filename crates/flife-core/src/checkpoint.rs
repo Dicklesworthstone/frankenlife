@@ -91,11 +91,14 @@ pub enum ChunkFamily {
     /// The command closure: every accepted command, pending or terminal,
     /// and the outcome stream.
     Commands,
+    /// Optional bounded genealogy for inspection. It is observer state,
+    /// independent of the world's scientific digest and command closure.
+    Ancestry,
 }
 
 impl ChunkFamily {
     /// Every family, in code order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Configuration,
         Self::Random,
         Self::Topology,
@@ -107,6 +110,7 @@ impl ChunkFamily {
         Self::Held,
         Self::Ledger,
         Self::Commands,
+        Self::Ancestry,
     ];
 
     /// Its code in a manifest.
@@ -124,6 +128,7 @@ impl ChunkFamily {
             Self::Held => 9,
             Self::Ledger => 10,
             Self::Commands => 11,
+            Self::Ancestry => 12,
         }
     }
 
@@ -148,6 +153,7 @@ impl ChunkFamily {
             Self::Held => "held",
             Self::Ledger => "ledger",
             Self::Commands => "commands",
+            Self::Ancestry => "ancestry",
         }
     }
 }

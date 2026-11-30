@@ -208,6 +208,7 @@ fn smoke(ticks: u64, every: u64) -> (Finished, Vec<Record>) {
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every: 0,
+            trace_ancestry: false,
         },
         move |record| {
             sink.lock().expect("records").push(record.clone());

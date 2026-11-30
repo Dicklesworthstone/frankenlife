@@ -10,12 +10,14 @@
     reason = "test helpers: a failure in one is a test failure"
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flife_core::ValidatedConfig;
+use flife_core::ids::OrganismId;
 use flife_engine::{Stepped, World};
 use serde_json::Value;
 
@@ -134,6 +136,340 @@ fn direct(tick: u64) -> World {
         }
     }
     world
+}
+
+/// The full birth history, independent of the engine's pruned ancestry
+/// index and its checkpoint codec. The bool distinguishes births after
+/// tracing began from the live population tracing started with.
+type BirthHistory = BTreeMap<OrganismId, (Option<OrganismId>, bool)>;
+
+fn begin_trace(world: &mut World) -> BirthHistory {
+    world.trace_ancestry().expect("tracing starts");
+    let population = world.population();
+    population
+        .iter()
+        .map(|organism| {
+            (
+                organism.id,
+                (
+                    organism
+                        .parent
+                        .filter(|&parent| population.contains(parent)),
+                    false,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn advance_trace(world: &mut World, history: &mut BirthHistory, tick: u64) {
+    while world.tick().get() < tick {
+        let Stepped::Published(report) = world.step().expect("the world steps") else {
+            panic!("the small world must not pause");
+        };
+        for birth in &report.births {
+            assert!(
+                history
+                    .insert(birth.child, (Some(birth.parent), true))
+                    .is_none()
+            );
+        }
+        for introduction in &report.introductions {
+            assert!(
+                history
+                    .insert(introduction.organism, (None, true))
+                    .is_none()
+            );
+        }
+    }
+}
+
+/// Query all live identities in reverse order and verify both the stored
+/// ancestor path against a separately stepped world and every count by
+/// walking unpruned parent chains. Nothing reconstructs expected values
+/// from the checkpoint being inspected.
+fn assert_ancestry(run_dir: &Path, at: Option<u64>, world: &World, history: &BirthHistory) {
+    let mut ids: Vec<_> = world.population().ids().collect();
+    ids.reverse();
+    assert!(!ids.is_empty());
+    assert!(ids.len() <= 256, "the test's complete query fits the limit");
+    let mut args = vec!["inspect".to_owned(), text(run_dir).to_owned()];
+    if let Some(tick) = at {
+        args.extend(["--at".to_owned(), tick.to_string()]);
+    }
+    for id in &ids {
+        args.extend(["--ancestry".to_owned(), id.get().to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (status, records, err) = flife(&args);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(records[0]["tick"], world.tick().get());
+    assert_eq!(records[0]["digest"], world.digest().to_hex());
+    let since = world.ancestry_held().expect("traces ancestry").since.get();
+    assert_eq!(records[0]["ancestry_since"], since);
+    let ancestry: Vec<_> = records
+        .iter()
+        .filter(|record| record["record"] == "ancestry")
+        .collect();
+    assert_eq!(ancestry.len(), ids.len());
+    for (record, id) in ancestry.iter().zip(ids) {
+        let expected = world.descendants(id).expect("a traced live identity");
+        assert_eq!(record["id"], id.get());
+        assert_eq!(record["tick"], world.tick().get());
+        assert_eq!(record["since"], since);
+        let mut children_born = 0_u64;
+        let mut children_living = 0_u64;
+        let mut born = 0_u64;
+        let mut living = 0_u64;
+        for (&child, &(parent, counted)) in history {
+            let alive = world.population().contains(child);
+            if parent == Some(id) {
+                children_born += u64::from(counted);
+                children_living += u64::from(alive);
+            }
+            let mut ancestor = parent;
+            while let Some(next) = ancestor {
+                if next == id {
+                    born += u64::from(counted);
+                    living += u64::from(alive);
+                    break;
+                }
+                ancestor = history[&next].0;
+            }
+        }
+        assert_eq!(record["children_born"], children_born);
+        assert_eq!(record["children_living"], children_living);
+        assert_eq!(record["born"], born);
+        assert_eq!(record["living"], living);
+        assert_eq!(record["beyond"], expected.beyond);
+        let path = record["path"].as_array().expect("an ancestor path");
+        assert_eq!(path.len(), expected.path.len());
+        for (record, ancestor) in path.iter().zip(&expected.path) {
+            assert_eq!(record["organism"], ancestor.organism.get());
+            assert_eq!(record["generation"], ancestor.generation.get());
+            assert_eq!(record["birth_tick"], ancestor.birth_tick.get());
+            assert_eq!(record["alive"], ancestor.alive);
+            assert_eq!(record["born"], ancestor.born);
+            assert_eq!(record["living"], ancestor.living);
+        }
+    }
+}
+
+#[test]
+fn ancestry_survives_resume_branch_and_historical_inspection() {
+    let config = config_file();
+    let run_dir = fresh("ancestry-continuation");
+    let (status, records, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "64",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--trace-ancestry",
+        "--run-dir",
+        text(&run_dir),
+        "--checkpoint-every",
+        "16",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let end = records
+        .iter()
+        .find(|record| record["record"] == "end")
+        .expect("end");
+    assert!(end["tally"]["births"].as_u64().expect("birth count") > 0);
+
+    let mut world = direct(0);
+    let mut history = begin_trace(&mut world);
+    advance_trace(&mut world, &mut history, 63);
+    // This tick is reconstructed from the retained tick-48 checkpoint.
+    assert_ancestry(&run_dir, Some(63), &world, &history);
+    advance_trace(&mut world, &mut history, 64);
+    assert_ancestry(&run_dir, None, &world, &history);
+
+    // Omitting the flag on resume must retain the earlier observation history.
+    let (status, _, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "96",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    advance_trace(&mut world, &mut history, 96);
+    assert_ancestry(&run_dir, None, &world, &history);
+
+    // Supplying the flag again is idempotent; it cannot reset since or counts.
+    let (status, _, err) = flife(&[
+        "step",
+        text(&run_dir),
+        "--ticks",
+        "24",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--trace-ancestry",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    advance_trace(&mut world, &mut history, 120);
+    assert_ancestry(&run_dir, None, &world, &history);
+
+    let child = fresh("ancestry-branch");
+    let (status, _, err) = flife(&[
+        "branch",
+        text(&run_dir),
+        text(&child),
+        "--at",
+        "120",
+        "--name",
+        "ancestry-control",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_ancestry(&child, None, &world, &history);
+    let (status, _, err) = flife(&[
+        "step",
+        text(&child),
+        "--ticks",
+        "8",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    // Branch continuation and inspection cannot mutate its parent's history.
+    assert_ancestry(&run_dir, None, &world, &history);
+    advance_trace(&mut world, &mut history, 128);
+    assert_ancestry(&child, None, &world, &history);
+    assert_eq!(
+        world.digest(),
+        direct(128).digest(),
+        "observation is state-neutral"
+    );
+}
+
+#[test]
+fn ancestry_opt_in_is_saved_without_advancing_and_unavailable_history_is_explicit() {
+    let config = config_file();
+    let run_dir = fresh("ancestry-late-start");
+    let (status, _, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "64",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--run-dir",
+        text(&run_dir),
+        "--checkpoint-every",
+        "16",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let mut world = direct(64);
+    let id = world
+        .population()
+        .ids()
+        .next()
+        .expect("live organisms")
+        .get()
+        .to_string();
+    let manifest = fs::read(run_dir.join("manifest.json")).expect("manifest");
+    let (status, out, err) = flife(&["inspect", text(&run_dir), "--ancestry", &id]);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty(), "refusals never print partial inspection");
+    assert_eq!(err[0]["kind"], "missing-capability");
+    assert_eq!(
+        fs::read(run_dir.join("manifest.json")).expect("manifest"),
+        manifest
+    );
+
+    let (status, records, err) = flife(&[
+        "step",
+        text(&run_dir),
+        "--ticks",
+        "0",
+        "--trace-ancestry",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert!(
+        records
+            .iter()
+            .any(|record| record["record"] == "checkpoint")
+    );
+    let mut history = begin_trace(&mut world);
+    assert_ancestry(&run_dir, None, &world, &history);
+    assert_eq!(world.ancestry_held().expect("traces").since.get(), 64);
+
+    let (status, _, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "96",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    advance_trace(&mut world, &mut history, 96);
+    assert_ancestry(&run_dir, None, &world, &history);
+    let (status, out, err) = flife(&[
+        "inspect",
+        text(&run_dir),
+        "--ancestry",
+        &(1_u64 << 40).to_string(),
+    ]);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty());
+    assert_eq!(err[0]["kind"], "state-conflict");
+
+    // Founding reconstruction can recover scientific state but cannot invent
+    // an observation history that no retained checkpoint recorded.
+    let (status, out, err) = flife(&["inspect", text(&run_dir), "--at", "1", "--ancestry", "0"]);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty());
+    assert_eq!(err[0]["kind"], "missing-capability");
+}
+
+#[test]
+fn ancestry_query_limit_is_checked_before_opening_a_run_directory() {
+    let absent = fresh("ancestry-too-many-queries");
+    let mut args = vec!["inspect".to_owned(), text(&absent).to_owned()];
+    for id in 0..257 {
+        args.extend(["--ancestry".to_owned(), id.to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (status, out, err) = flife(&args);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty());
+    assert_eq!(err[0]["kind"], "state-conflict", "{err:?}");
+    assert!(!absent.exists());
 }
 
 /// A run to tick 30 checkpointed every 7 ticks keeps 14, 21, 28 and 30 (the

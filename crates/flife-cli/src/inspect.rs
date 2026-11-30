@@ -18,7 +18,11 @@
 //!   (`y` outer, `x` inner), each cell's `f32` widened exactly;
 //! - with `weights`, one [`InspectedWeights`] per organism named, in the
 //!   order named (plan §14.2's on-demand weight dump): its whole controller,
-//!   each layer's `weights[out][in]` and `biases[out]` as stored.
+//!   each layer's `weights[out][in]` and `biases[out]` as stored;
+//! - with `ancestry`, one [`InspectedAncestry`] per named live organism:
+//!   retained descendant counts and ancestor paths, including their trace
+//!   start tick. Missing history is refused, never reconstructed from only
+//!   the surviving population or reported as zero descendants.
 //!
 //! Every number is the committed value: nothing is resampled or summarized.
 //! The run directory is checked (its configuration and catalog) before its
@@ -43,6 +47,10 @@ use crate::v2_diagnostics::{self, V2Diagnostics};
 /// The inspection records' schema.
 pub const INSPECT_SCHEMA: &str = "frankenlife.inspect.v1";
 
+/// Maximum selected ancestry queries in one inspection. Each path has at
+/// most [`flife_engine::ancestry::ANCESTRY_PATH`] ancestors.
+pub const MAX_ANCESTRY_QUERIES: usize = 256;
+
 /// What to inspect.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct InspectOptions {
@@ -53,6 +61,9 @@ pub struct InspectOptions {
     pub field: bool,
     /// The organisms whose whole controller to report, in this order.
     pub weights: Vec<u64>,
+    /// Live organisms whose saved descendant counts and ancestor paths to
+    /// report, in this order; at most [`MAX_ANCESTRY_QUERIES`].
+    pub ancestry: Vec<u64>,
     /// Whether to compute read-only `V2-10` / `V2-17` periodic tissue geometry
     /// and `so2-motor` neural-agency diagnostics directly from the restored
     /// committed world (`INV-09`).
@@ -117,6 +128,55 @@ pub struct Inspected {
     pub field_energy: f64,
     /// Energy the organisms hold.
     pub organism_energy: f64,
+    /// When the saved ancestry trace began, absent for an untraced world.
+    /// Counts before this tick cannot be inferred from surviving organisms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestry_since: Option<u64>,
+}
+
+/// Retained genealogy for one selected live organism, at the inspected
+/// committed tick. Counts are complete over the declared trace interval;
+/// ancestor paths retain live ancestors and dead branching points.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InspectedAncestry {
+    /// `ancestry`.
+    pub record: &'static str,
+    /// The organism's stable identity.
+    pub id: u64,
+    /// The committed tick these counts describe.
+    pub tick: u64,
+    /// The committed tick tracing began. Only births after it are counted.
+    pub since: u64,
+    /// Children born after `since`.
+    pub children_born: u64,
+    /// Children still living, including children alive at `since`.
+    pub children_living: u64,
+    /// Descendants born after `since`.
+    pub born: u64,
+    /// Living descendants reachable through the retained trace.
+    pub living: u64,
+    /// Nearest retained ancestors first, bounded by `ANCESTRY_PATH`.
+    pub path: Vec<InspectedAncestor>,
+    /// Retained ancestors beyond the reported path.
+    pub beyond: u64,
+}
+
+/// One retained ancestor, including a dead ancestor where surviving lines
+/// meet. Dead ancestors with only one surviving line may be pruned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InspectedAncestor {
+    /// The ancestor's stable organism identity.
+    pub organism: u64,
+    /// Its generation.
+    pub generation: u64,
+    /// Its first committed tick.
+    pub birth_tick: u64,
+    /// Whether the ancestor lives at the inspected tick.
+    pub alive: bool,
+    /// Its descendants born since tracing began.
+    pub born: u64,
+    /// Its living descendants.
+    pub living: u64,
 }
 
 /// One live organism as stored.
@@ -292,6 +352,8 @@ pub struct Inspection {
     pub field: Option<InspectedField>,
     /// The controllers [`InspectOptions::weights`] names, in its order.
     pub weights: Vec<InspectedWeights>,
+    /// The saved histories [`InspectOptions::ancestry`] names, in its order.
+    pub ancestry: Vec<InspectedAncestry>,
     /// Read-only `V2-10` / `V2-17` diagnostics, with [`InspectOptions::diagnostics`].
     pub diagnostics: Option<InspectedDiagnostics>,
 }
@@ -315,6 +377,11 @@ fn conflict(detail: String) -> CoreError {
 /// organism whose weights are asked for is not in the inspected world;
 /// [`recover_at`]'s replay and memory admission errors; the store's errors.
 pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, CoreError> {
+    if options.ancestry.len() > MAX_ANCESTRY_QUERIES {
+        return Err(conflict(format!(
+            "at most {MAX_ANCESTRY_QUERIES} ancestry queries can be inspected at once"
+        )));
+    }
     if let Some(diameter) = options.diameter {
         if !options.diagnostics {
             return Err(CoreError::NumericalInvalid {
@@ -440,6 +507,49 @@ fn of(
     world: &World,
     options: &InspectOptions,
 ) -> Result<Inspection, CoreError> {
+    let ancestry_since = world.ancestry_held().map(|held| held.since.get());
+    if !options.ancestry.is_empty() && ancestry_since.is_none() {
+        return Err(CoreError::MissingCapability {
+            capability: "this world has no retained ancestry; begin the run with \
+                --trace-ancestry, or enable it on resume/step to trace from that checkpoint"
+                .to_owned(),
+        });
+    }
+    let ancestry = options
+        .ancestry
+        .iter()
+        .map(|&id| {
+            let descendants = world.descendants(OrganismId::new(id)).ok_or_else(|| {
+                conflict(format!(
+                    "organism {id} is not in the retained live ancestry at tick {}",
+                    world.tick().get()
+                ))
+            })?;
+            Ok(InspectedAncestry {
+                record: "ancestry",
+                id,
+                tick: world.tick().get(),
+                since: descendants.since.get(),
+                children_born: descendants.children_born,
+                children_living: descendants.children_living,
+                born: descendants.born,
+                living: descendants.living,
+                path: descendants
+                    .path
+                    .iter()
+                    .map(|ancestor| InspectedAncestor {
+                        organism: ancestor.organism.get(),
+                        generation: u64::from(ancestor.generation.get()),
+                        birth_tick: ancestor.birth_tick.get(),
+                        alive: ancestor.alive,
+                        born: ancestor.born,
+                        living: ancestor.living,
+                    })
+                    .collect(),
+                beyond: descendants.beyond,
+            })
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
     let excitable_active = world
         .config()
         .config()
@@ -553,6 +663,7 @@ fn of(
         live: organisms.len(),
         field_energy: state.energy_total(),
         organism_energy,
+        ancestry_since,
     };
     let field = options.field.then(|| {
         let trail_energy = state
@@ -615,6 +726,7 @@ fn of(
         organisms,
         field,
         weights,
+        ancestry,
         diagnostics,
     })
 }

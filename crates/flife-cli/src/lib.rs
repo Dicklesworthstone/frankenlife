@@ -73,7 +73,7 @@
 //! `flife resume DIR --until T`, `flife step DIR [--ticks N]`,
 //! `flife branch PARENT DIR [--at T] [--name N] [--inject …] [--remove …]`,
 //! `flife compare CONTROL TREATMENT --at T [--until U] [--every K]`,
-//! `flife inspect DIR [--at T] [--field]`,
+//! `flife inspect DIR [--at T] [--field] [--ancestry ORGANISM]`,
 //! `flife commands DIR [--id ID] [--pending]`,
 //! `flife discover DIR BUNDLE [--at T] [--region X,Y,R | --lineage L]`,
 //! `flife transplant PACKAGE DIR --config HOST --at X,Y [--name N]`,
@@ -146,9 +146,9 @@ pub use features::{FEATURES_SCHEMA, FeatureInfo, FeatureListing, list_features};
 pub use flife_backend_metal::{BackendBudget, ControllerChoice};
 pub use flife_manim::{ColorMapping, FieldComponent, FieldMapping, Look, Particles, Style};
 pub use inspect::{
-    INSPECT_SCHEMA, InspectOptions, Inspected, InspectedCheckpoint, InspectedDiagnostics,
-    InspectedExtent, InspectedField, InspectedLayer, InspectedOrganism, InspectedWeights,
-    Inspection, inspect,
+    INSPECT_SCHEMA, InspectOptions, Inspected, InspectedAncestor, InspectedAncestry,
+    InspectedCheckpoint, InspectedDiagnostics, InspectedExtent, InspectedField, InspectedLayer,
+    InspectedOrganism, InspectedWeights, Inspection, MAX_ANCESTRY_QUERIES, inspect,
 };
 pub use memory::{MemoryAdmission, RESERVE_BYTES};
 pub use metrics::{Declaration, METRICS_SCHEMA, Metrics, Tracked, Tracker};

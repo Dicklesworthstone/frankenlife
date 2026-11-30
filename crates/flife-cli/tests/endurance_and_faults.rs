@@ -261,6 +261,7 @@ fn multi_stage_checkpoint_restart_and_corrupted_chunk_recovery() {
         ticks: 192,
         every: 64,
         metrics_every: 0,
+        trace_ancestry: false,
         cpu_workers: Some(workers),
         controllers: ControllerChoice::Cpu,
     };
@@ -282,6 +283,7 @@ fn multi_stage_checkpoint_restart_and_corrupted_chunk_recovery() {
         ticks: 96,
         every: 48,
         metrics_every: 0,
+        trace_ancestry: false,
         cpu_workers: Some(workers),
         controllers: ControllerChoice::Cpu,
     };
@@ -294,6 +296,7 @@ fn multi_stage_checkpoint_restart_and_corrupted_chunk_recovery() {
         until: Until::Tick(192),
         every: 48,
         metrics_every: 0,
+        trace_ancestry: false,
         cpu_workers: Some(workers),
         controllers: ControllerChoice::Cpu,
         durability: StoreDurability::ProcessCrash,

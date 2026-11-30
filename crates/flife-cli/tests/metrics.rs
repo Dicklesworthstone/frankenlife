@@ -822,6 +822,7 @@ fn run_ecology(ticks: u64, metrics_every: u64) -> (flife_cli::Finished, Vec<Reco
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every,
+            trace_ancestry: false,
         },
         &[],
         None,
@@ -924,6 +925,7 @@ fn a_resumed_run_tracks_from_the_state_its_journal_replayed_to() {
         cpu_workers: None,
         controllers: ControllerChoice::Cpu,
         metrics_every,
+        trace_ancestry: false,
     };
     let collect_run = |run_dir: &Path, ticks, metrics_every| {
         let records = Arc::new(Mutex::new(Vec::new()));
@@ -972,6 +974,7 @@ fn a_resumed_run_tracks_from_the_state_its_journal_replayed_to() {
             checkpoint_every: Some(7),
             durability: StoreDurability::ProcessCrash,
             metrics_every: 16,
+            trace_ancestry: false,
         },
         move |record| sink.lock().expect("records").push(record.clone()),
     )

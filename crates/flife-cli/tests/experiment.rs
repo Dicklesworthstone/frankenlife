@@ -924,6 +924,7 @@ fn a_run_is_measured_by_its_last_metrics_record_only_at_its_end() {
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every: 50,
+            trace_ancestry: false,
         },
         move |record| {
             if let Record::Metrics(metrics) = record {

@@ -2288,6 +2288,10 @@ pub struct ResumeOptions {
     /// at the end; zero for none. Its lineage counts start where the
     /// resumed run does.
     pub metrics_every: u64,
+    /// Begin bounded ancestry tracing at the recovered checkpoint when it
+    /// has no saved index. An existing index always continues, including
+    /// journal replay; false never discards saved history.
+    pub trace_ancestry: bool,
 }
 
 /// Interventions added when resuming a saved run, in the same group order as
@@ -2459,6 +2463,10 @@ pub fn resume_with(
             persistence.retained_bytes = retained;
         }
     })?;
+    let observers_uncheckpointed = options.trace_ancestry && world.ancestry_held().is_none();
+    if options.trace_ancestry {
+        world.trace_ancestry()?;
+    }
     // A recovered checkpoint may predate accepted introductions in the
     // durable tail. Count those too before admitting the observer. Including
     // introductions already applied by that tail is conservative: replay
@@ -2538,6 +2546,7 @@ pub fn resume_with(
         commands: Vec::new(),
         resumed_commands: Some(commands.clone()),
         resumed: Some((from, skipped)),
+        observers_uncheckpointed,
         metrics,
         cancel: None,
     };

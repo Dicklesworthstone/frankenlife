@@ -335,9 +335,10 @@ fn kept_session_resumes(durability: &str) {
         )
         .unwrap_or_else(|error| panic!("{durability}: tick {tick:?}: {error}"));
         let header = &inspection.inspected;
-        assert_eq!(header.checkpoint.tick, tick.get());
-        assert_eq!(header.checkpoint.sequence, *sequence);
-        assert_eq!(&header.checkpoint.sha256, sha256);
+        let checkpoint = header.checkpoint.as_ref().expect("source checkpoint");
+        assert_eq!(checkpoint.tick, tick.get());
+        assert_eq!(checkpoint.sequence, *sequence);
+        assert_eq!(&checkpoint.sha256, sha256);
         let at = usize::try_from(tick.get()).expect("a small tick");
         assert_eq!(header.digest, digests[at], "{durability}: tick {tick:?}");
     }
@@ -361,6 +362,7 @@ fn kept_session_resumes(durability: &str) {
             checkpoint_mode: None,
             retained_bytes: None,
             metrics_every: 0,
+            trace_ancestry: false,
         },
         |_| {},
     )
@@ -582,6 +584,7 @@ fn pre_intervention(durability: &str) {
                 checkpoint_mode: None,
                 retained_bytes: None,
                 metrics_every: 0,
+                trace_ancestry: false,
             },
             |_| {},
         )

@@ -609,6 +609,17 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   refused (`state-conflict`). `InspectedWeights::of(dump)` lays a `ControllerWeights` out as that record; the
   Studio's weight dump (FL-021) writes its layers through it. Every number is the stored value. The directory's configuration and catalog are checked before its store is opened, so a directory that
   holds no run is refused untouched; the store is opened as `resume` and `branch` open it.
+- Ancestry (FL-021): `run --trace-ancestry` reserves the bounded observer at founding before memory admission;
+  `resume` and `step` can enable it on an untraced recovered checkpoint before journal replay. An existing saved
+  index always continues, so omitting the flag never drops history. Enabling it with `step --ticks 0` saves a new
+  checkpoint at the same scientific tick; repeating that operation on an already traced checkpoint is a no-op.
+  `inspect --ancestry ID` is repeatable, at most 256 requests, and produces `ancestry` records in request order
+  after weight records. Each names `id`, `tick`, `since`, `children_born`, `children_living`, `born`, `living`,
+  `path` (at most eight retained ancestors) and `beyond`. The inspection header includes `ancestry_since` when an
+  index exists. Untraced history is `missing-capability`, an absent live identity is `state-conflict`, and an
+  oversized query is refused before opening the run. Inspection never constructs a trace from surviving rows;
+  historical replay continues only the trace actually present in its source checkpoint. Ancestry is optional
+  observer state, excluded from scientific digests, and its reserved memory is charged before running.
 - `frankenlife.capabilities.v1` (`flife capabilities`), one record:
   - `build`: version, target OS and architecture, `release` or `debug`.
   - `host`: `experiment::Host::current`, the CPU, logical cores, physical memory and OS. An entry the host does

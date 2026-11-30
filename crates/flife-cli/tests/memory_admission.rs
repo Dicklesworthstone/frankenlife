@@ -128,6 +128,7 @@ fn options(ticks: u64, controllers: ControllerChoice) -> RunOptions {
         cpu_workers: None,
         controllers,
         metrics_every: 0,
+        trace_ancestry: false,
     }
 }
 
@@ -723,6 +724,7 @@ fn resumed(config: &ValidatedConfig, name: &str) -> Resumed {
             checkpoint_mode: None,
             retained_bytes: None,
             metrics_every: 0,
+            trace_ancestry: false,
         },
         move |record: &Record| {
             sink.lock()
@@ -1701,6 +1703,64 @@ fn branch_and_inspect_refuse_over_budget_without_creating_files() {
     );
 }
 
+/// The optional ancestry observer is charged before the run directory is
+/// created. An insufficient observer budget refuses the invocation; it never
+/// changes scientific population/genome quotas to make the observer fit.
+#[test]
+fn ancestry_is_charged_before_creating_a_run_directory() {
+    let _serial = serial();
+    let config = preset_with(&[("initial_count", 16), ("maximum_count", 128)]);
+    let checkpointing = flife_cli::admit(
+        &config,
+        CheckpointMode::PauseAndStream,
+        config.config().execution.checkpoint_retained_bytes,
+    )
+    .expect("checkpoint admission");
+    let mut world = found(&config).expect("founds");
+    let plain =
+        admit(&world, ControllerChoice::Cpu, Some(&checkpointing), 0).expect("untraced world fits");
+    world.trace_ancestry().expect("trace begins");
+    let traced =
+        admit(&world, ControllerChoice::Cpu, Some(&checkpointing), 0).expect("traced world fits");
+    let bytes = world.ancestry_held().expect("index").bytes;
+    assert!(bytes > 0);
+    assert_eq!(traced.state, plain.state + bytes);
+    assert!(traced.peak_bytes > plain.peak_bytes);
+
+    let tight = preset_with(&[
+        ("initial_count", 16),
+        ("maximum_count", 128),
+        ("maximum_total_bytes", traced.peak_bytes - 1),
+    ]);
+    let refused_dir = fresh("ancestry-admission-refused");
+    let mut persistence = Persistence::new(&refused_dir, &tight);
+    persistence.mode = CheckpointMode::PauseAndStream;
+    persistence.durability = StoreDurability::ProcessCrash;
+    let mut traced_options = options(0, ControllerChoice::Cpu);
+    traced_options.trace_ancestry = true;
+    let error = run_with(&tight, traced_options, &[], Some(&persistence), |_| {})
+        .expect_err("one byte under the observer's peak must refuse");
+    assert!(
+        matches!(error, CoreError::BudgetExhausted { .. }),
+        "{error:?}"
+    );
+    assert!(
+        !refused_dir.exists(),
+        "the refusal creates no run directory"
+    );
+
+    let finished = run_with(
+        &tight,
+        options(0, ControllerChoice::Cpu),
+        &[],
+        Some(&persistence),
+        |_| {},
+    )
+    .expect("the identical configuration fits with the optional observer off");
+    assert!(finished.closed.world.ancestry_held().is_none());
+    assert_eq!(finished.closed.world.population().len(), 16);
+}
+
 /// FL-043: `--metrics-every > 0` charges `Tracker::bound_bytes` in
 /// `MemoryAdmission::render` on `flife run` and `flife resume`, reduces the
 /// controller backend grant accordingly, refuses one byte short before
@@ -1805,6 +1865,7 @@ fn metrics_tracker_is_charged_in_preflight_and_stays_within_its_term() {
             checkpoint_mode: Some(CheckpointMode::PauseAndStream),
             retained_bytes: None,
             metrics_every: 2,
+            trace_ancestry: false,
         },
         |_| {},
     )

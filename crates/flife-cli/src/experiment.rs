@@ -3297,6 +3297,7 @@ fn run_one_cancellable(
                 cpu_workers: options.cpu_workers,
                 controllers: options.controllers,
                 metrics_every: experiment.spec.metrics_every,
+                trace_ancestry: false,
             },
             &condition.interventions,
             None,

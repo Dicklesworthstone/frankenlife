@@ -247,6 +247,11 @@ enum Command {
         /// configuration's `[persistence] metrics_interval_ticks` is not read.
         #[arg(long, default_value_t = 0)]
         metrics_every: u64,
+        /// Preserve bounded descendant counts and ancestry paths from
+        /// founding through checkpoints and resume. Does not change the
+        /// scientific state; its memory is admitted before running.
+        #[arg(long)]
+        trace_ancestry: bool,
         /// Threads for the organism phases, replacing `[execution]
         /// cpu_workers`; `auto` for one per available core, up to 16. No
         /// result depends on it.
@@ -318,6 +323,10 @@ enum Command {
         /// configuration's `[persistence] metrics_interval_ticks` is not read.
         #[arg(long, default_value_t = 0)]
         metrics_every: u64,
+        /// Begin ancestry tracing if the saved world has no index.
+        /// Saved ancestry continues even when this flag is omitted.
+        #[arg(long)]
+        trace_ancestry: bool,
         /// Threads for the organism phases: a count or `auto`. No result
         /// depends on it.
         #[arg(long, value_parser = parse_workers)]
@@ -356,6 +365,10 @@ enum Command {
         /// every multiple of this tick and at the end; 0 for none. `[persistence] metrics_interval_ticks` is not read.
         #[arg(long, default_value_t = 0)]
         metrics_every: u64,
+        /// Begin ancestry tracing if the saved world has no index.
+        /// Saved ancestry continues even when this flag is omitted.
+        #[arg(long)]
+        trace_ancestry: bool,
         /// Threads for the organism phases: a count or `auto`. No result
         /// depends on it.
         #[arg(long, value_parser = parse_workers)]
@@ -522,6 +535,11 @@ enum Command {
         /// given.
         #[arg(long = "weights", value_name = "ORGANISM")]
         weights: Vec<u64>,
+        /// Report retained descendants and ancestor paths for this live
+        /// organism. Repeatable, up to 256 requests; requires saved ancestry
+        /// from Studio or --trace-ancestry. Reports when tracing began.
+        #[arg(long = "ancestry", value_name = "ORGANISM")]
+        ancestry: Vec<u64>,
         /// Also print read-only `V2-10` / `V2-17` periodic tissue geometry
         /// and `so2-motor` neural-agency diagnostics from the restored world.
         #[arg(long)]
@@ -908,6 +926,7 @@ fn main() -> ExitCode {
             ticks,
             every,
             metrics_every,
+            trace_ancestry,
             cpu_workers,
             controllers,
             run_dir,
@@ -945,6 +964,7 @@ fn main() -> ExitCode {
                     cpu_workers,
                     controllers,
                     metrics_every,
+                    trace_ancestry,
                 },
                 &regions.commands(&injections, &materials, &removals, &introductions),
                 persistence.as_ref(),
@@ -1107,6 +1127,7 @@ fn main() -> ExitCode {
             at,
             field,
             weights,
+            ancestry,
             diagnostics,
             diameter,
         } => match flife_cli::inspect(
@@ -1115,6 +1136,7 @@ fn main() -> ExitCode {
                 at,
                 field,
                 weights,
+                ancestry,
                 diagnostics,
                 diameter,
             },
@@ -1129,6 +1151,9 @@ fn main() -> ExitCode {
                 }
                 for controller in &inspection.weights {
                     print(controller);
+                }
+                for ancestry in &inspection.ancestry {
+                    print(ancestry);
                 }
                 if let Some(diagnostics) = &inspection.diagnostics {
                     print(diagnostics);
@@ -1205,6 +1230,7 @@ fn main() -> ExitCode {
             until,
             every,
             metrics_every,
+            trace_ancestry,
             cpu_workers,
             controllers,
             checkpoints,
@@ -1226,6 +1252,7 @@ fn main() -> ExitCode {
                     checkpoint_mode: checkpoints.checkpoint_mode,
                     retained_bytes: checkpoints.checkpoint_retained_bytes,
                     metrics_every,
+                    trace_ancestry,
                 },
                 &commands.commands(),
                 print,
@@ -1236,6 +1263,7 @@ fn main() -> ExitCode {
             ticks,
             every,
             metrics_every,
+            trace_ancestry,
             cpu_workers,
             controllers,
             checkpoints,
@@ -1257,6 +1285,7 @@ fn main() -> ExitCode {
                     checkpoint_mode: checkpoints.checkpoint_mode,
                     retained_bytes: checkpoints.checkpoint_retained_bytes,
                     metrics_every,
+                    trace_ancestry,
                 },
                 &commands.commands(),
                 print,

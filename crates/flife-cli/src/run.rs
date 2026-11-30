@@ -81,6 +81,10 @@ pub struct RunOptions {
     /// Emit a metrics record at every multiple of this committed tick and
     /// at the end; zero for none.
     pub metrics_every: u64,
+    /// Keep bounded descendant counts and ancestry paths from founding.
+    /// The index is observational, admitted against the memory budget and
+    /// carried by checkpoints without changing the scientific digest.
+    pub trace_ancestry: bool,
 }
 
 /// What the controller backend did over a run (FL-030). Not scientific
@@ -596,6 +600,9 @@ pub(crate) fn run_with_cancel(
         })
         .transpose()?;
     let mut world = found_on(config, options.cpu_workers)?;
+    if options.trace_ancestry {
+        world.trace_ancestry()?;
+    }
     if cancel
         .as_ref()
         .is_some_and(|flag| flag.load(Ordering::Acquire))
@@ -674,6 +681,7 @@ pub(crate) fn run_with_cancel(
         commands,
         resumed_commands: None,
         resumed: None,
+        observers_uncheckpointed: false,
         metrics,
         cancel,
     };
@@ -765,6 +773,9 @@ pub(crate) struct Plan {
     /// For a resumed run: the checkpoint it recovered and those it passed
     /// over, reported in a [`Record::Resume`] before anything else.
     pub resumed: Option<(Option<CheckpointAt>, Vec<SkippedCheckpoint>)>,
+    /// A newly enabled persistent observer must be checkpointed even when
+    /// the session takes no scientific step and admits no command.
+    pub observers_uncheckpointed: bool,
     /// The metrics tracker, from the world the session was opened with.
     pub metrics: Option<Tracker>,
     /// Optional cooperative cancellation flag polled at every tick boundary.
@@ -941,7 +952,7 @@ where
                                 .await??
                         });
                     }
-                    let mut commands_uncheckpointed = false;
+                    let mut state_uncheckpointed = plan.observers_uncheckpointed;
                     // The complete cancellation-and-addition batch has passed
                     // preflight. Free pending capacity before accepting additions.
                     for (id, session, durability) in cancellations {
@@ -968,7 +979,7 @@ where
                                 });
                             }
                         };
-                        commands_uncheckpointed |= !retry;
+                        state_uncheckpointed |= !retry;
                         emit(&Record::CommandCancelled {
                             schema: RUN_SCHEMA,
                             session: session.get(),
@@ -988,7 +999,7 @@ where
                                 status,
                                 retry,
                             } if resuming_commands || !retry => {
-                                commands_uncheckpointed |= !retry;
+                                state_uncheckpointed |= !retry;
                                 if resuming_commands {
                                     emit(&Record::CommandAccepted {
                                         schema: RUN_SCHEMA,
@@ -1014,12 +1025,12 @@ where
                     // not already stored.
                     if let Some(checkpoints) = &mut checkpoints
                         && checkpoints.due(committed)
-                        && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
+                        && (checkpoints.last_tick() != Some(committed) || state_uncheckpointed)
                     {
                         for record in checkpoints.take(&handle, &cx).await? {
                             emit(&record);
                         }
-                        commands_uncheckpointed = false;
+                        state_uncheckpointed = false;
                     }
                     let mut tally = Tally::default();
                     let cancel = plan.cancel;
@@ -1068,7 +1079,7 @@ where
                                     for record in checkpoints.take(&handle, &cx).await? {
                                         emit(&record);
                                     }
-                                    commands_uncheckpointed = false;
+                                    state_uncheckpointed = false;
                                 }
                             }
                             StepOutcome::Paused { shortfall, .. } => {
@@ -1096,7 +1107,7 @@ where
                     // The last committed state, unless a fault stopped the run.
                     if let Some(checkpoints) = &mut checkpoints
                         && !matches!(stop, Stop::Failed { stopped: true, .. })
-                        && (checkpoints.last_tick() != Some(committed) || commands_uncheckpointed)
+                        && (checkpoints.last_tick() != Some(committed) || state_uncheckpointed)
                     {
                         for record in checkpoints.take(&handle, &cx).await? {
                             emit(&record);

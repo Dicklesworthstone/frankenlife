@@ -829,6 +829,27 @@ Its header reports the actual inspected `tick` separately from the source `check
 founded run's initial state reports `checkpoint: null`. Inspection does not change the saved run. Without
 `--at`, it reads the newest valid checkpoint.
 
+Keep descendant counts and retained ancestor paths across checkpoints with `--trace-ancestry`. Studio traces
+automatically; headless runs opt in before their memory admission. Once saved, the index continues through
+`resume`, `step`, and branches even when the flag is omitted. It never changes the world's scientific digest.
+
+```bash
+flife run presets/reference-small-world.toml --ticks 256 --run-dir runs/traced --trace-ancestry
+flife resume runs/traced --until 512
+flife inspect runs/traced --ancestry 42
+flife inspect runs/traced --at 500 --ancestry 42 --ancestry 43
+# Begin tracing an existing untraced world without advancing it:
+flife step runs/colony --ticks 0 --trace-ancestry
+```
+
+Use live organism IDs from `inspect` in place of 42 and 43. Each `ancestry` record reports the inspected tick,
+the original trace start (`since`), children and descendants born and still living, up to eight retained
+ancestors, and the count beyond that path. A dead ancestor is retained where surviving lines meet; single-line
+dead ancestors may be pruned. Enabling tracing later cannot recover earlier births or already-lost ancestry.
+An older checkpoint without a trace, including reconstruction from founding when no traced checkpoint remains,
+reports ancestry as unavailable. Missing organisms are refused before output. At most 256 selected ancestry
+queries are admitted at once; inspection never begins a trace or changes the saved run.
+
 Compare sibling branches at matching committed ticks, including their recorded interventions and cancellations.
 The comparison can privately continue both branches beyond their last saved state; it changes no saved
 checkpoint, command outcome or manifest. Counts and energy flows are reported for both sides, with exact signed

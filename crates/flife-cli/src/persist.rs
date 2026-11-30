@@ -71,6 +71,7 @@ use flife_runtime::{
     restore_from,
 };
 use flife_store::{ChunkStore, CommandJournal, IndexedCheckpoint, Publication, Stream};
+use serde::{Deserialize, Serialize};
 
 use crate::checkpointing::{
     CheckpointAdmission, CheckpointMode, Message, Producer, Queue, WRITER_STOPPED, admit,
@@ -131,7 +132,8 @@ impl Persistence {
 /// A command scheduled from the command line: `amount` energy into field
 /// cell `cell` at committed tick `tick` (FL-014's `InjectEnergy`). Written
 /// `TICK:X,Y:AMOUNT`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Injection {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -170,7 +172,8 @@ impl FromStr for Injection {
 /// the direction's nonzero channels, each channel index `K` below
 /// [`MATERIAL_CHANNELS`] named at most once, every other channel zero.
 /// Admission checks the norm.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Material {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -220,7 +223,8 @@ impl FromStr for Material {
 /// among cell centres in the periodic disk, not an amount per cell. A disk
 /// containing no cell centre uses its centre's containing cell. Written
 /// `TICK:X,Y:RADIUS:AMOUNT`, with centre and radius in world units.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegionInjection {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -264,7 +268,8 @@ impl FromStr for RegionInjection {
 /// [`RegionInjection`], carrying an admissible signed chemical direction.
 /// Written `TICK:X,Y:RADIUS:AMOUNT:K=V,…`; admission checks the geometry,
 /// energy and direction norm before any tick is prepared.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegionMaterial {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -307,7 +312,8 @@ impl FromStr for RegionMaterial {
 /// channel must be written; `0=0` explicitly requests a zero composition.
 /// The edit moves no energy itself. Subsequent source deposition uses the
 /// replacement through the ordinary `source-power` ledger flow.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceEdit {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -371,7 +377,8 @@ fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
 /// energy treated by `disposition` (FL-022's `RemoveOrganisms`). Written
 /// `TICK:X,Y:RADIUS:DISPOSITION`, the disposition `remove`, `dissipate` or
 /// `recycle`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Removal {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -380,7 +387,31 @@ pub struct Removal {
     /// The disk's radius in world units.
     pub radius: f64,
     /// What becomes of each removed organism's energy.
+    #[serde(with = "disposition_name")]
     pub disposition: Disposition,
+}
+
+/// Keep the command wire format in the CLI layer; the engine owns the
+/// disposition's names and validation without depending on serde.
+mod disposition_name {
+    use flife_engine::Disposition;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Disposition,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Disposition, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Disposition::from_name(&name).ok_or_else(|| {
+            serde::de::Error::unknown_variant(&name, &["remove", "dissipate", "recycle"])
+        })
+    }
 }
 
 impl FromStr for Removal {
@@ -417,7 +448,8 @@ impl FromStr for Removal {
 /// organisms, each endowed with `energy`, placed in field cell `cell` at the
 /// end of committed tick `tick` (FL-022's `IntroduceOrganisms`). Written
 /// `TICK:X,Y:COUNT:ENERGY`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Introduction {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -461,7 +493,8 @@ impl FromStr for Introduction {
 /// Written `TICK:DONOR:X,Y:COUNT:ENERGY`. The donor is resolved in the
 /// committed population at `tick`; if absent, the introduction applies zero.
 /// Each clone receives fresh mutable state and its own identity and lineage.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CloneIntroduction {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -499,26 +532,37 @@ impl FromStr for CloneIntroduction {
     }
 }
 
-/// A command scheduled from the command line. Three variants carry a
-/// material's 32 components, so no variant is much larger than the next and
-/// the command stays `Copy`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A command scheduled from the command line or an experiment condition.
+/// Its TOML/JSON representation is a flat table with `kind`, `tick` and
+/// the intervention's fields. Material directions contain all 32 channels.
+/// Three variants carry those components, so no variant is much larger than
+/// the next and the command stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum ScheduledCommand {
     /// Energy into a field cell.
+    #[serde(rename = "inject-energy")]
     Inject(Injection),
     /// Energy with a composition into a field cell.
+    #[serde(rename = "inject-material")]
     Material(Material),
     /// Total energy across a disk in world coordinates.
+    #[serde(rename = "inject-energy-region")]
     InjectRegion(RegionInjection),
     /// Total energy with a composition across a disk.
+    #[serde(rename = "inject-material-region")]
     MaterialRegion(RegionMaterial),
     /// Replace one source's power and composition at a tick boundary.
+    #[serde(rename = "edit-source")]
     EditSource(SourceEdit),
     /// Organisms out of a disk.
+    #[serde(rename = "remove-organisms")]
     Remove(Removal),
     /// New organisms into a field cell.
+    #[serde(rename = "introduce-organisms")]
     Introduce(Introduction),
     /// Independent copies of a chosen donor's genome, with external endowments.
+    #[serde(rename = "introduce-clones")]
     IntroduceClones(CloneIntroduction),
 }
 
@@ -2521,6 +2565,61 @@ mod tests {
         Removal, ScheduledCommand, SourceEdit,
     };
     use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+
+    /// JSON designs are read back by pooled analysis. The wire representation
+    /// must retain the exact runtime payload, including signed zero, all 32
+    /// material channels and integer identities beyond F64's exact range.
+    #[test]
+    fn scheduled_json_roundtrips_preserve_canonical_command_bits() {
+        let scheduled = [
+            ScheduledCommand::from(
+                "2:1,2:1.0000000000000002".parse::<Injection>().expect("energy"),
+            ),
+            ScheduledCommand::from(
+                "2:1,2:1.2345678901234567:0=-0.0,7=0.6"
+                    .parse::<Material>()
+                    .expect("material"),
+            ),
+            ScheduledCommand::from(
+                "3:-0.0,1.0000000000000002:0.5:1e-300"
+                    .parse::<RegionInjection>()
+                    .expect("energy region"),
+            ),
+            ScheduledCommand::from(
+                "3:-0.0,1.0000000000000002:0.5:1.25:0=-0.0,7=0.6"
+                    .parse::<RegionMaterial>()
+                    .expect("material region"),
+            ),
+            ScheduledCommand::from(
+                "4:0:1.0000000000000002:0=-0.0,7=0.6"
+                    .parse::<SourceEdit>()
+                    .expect("source"),
+            ),
+            ScheduledCommand::from(
+                "4:-0.0,1.0000000000000002:0.5:recycle"
+                    .parse::<Removal>()
+                    .expect("removal"),
+            ),
+            ScheduledCommand::from(
+                "5:1,2:3:1.2345678901234567".parse::<Introduction>().expect("founders"),
+            ),
+            ScheduledCommand::from(
+                "5:18446744073709551615:1,2:3:1.0000000000000002"
+                    .parse::<CloneIntroduction>()
+                    .expect("clones"),
+            ),
+        ];
+        for command in scheduled {
+            let text = serde_json::to_string(&command).expect("serialize schedule");
+            let restored: ScheduledCommand =
+                serde_json::from_str(&text).expect("read schedule");
+            assert_eq!(
+                super::commands(&[restored])[0].canonical_bytes(),
+                super::commands(&[command])[0].canonical_bytes(),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn clone_introductions_parse_exact_donor_and_existing_introduction_fields() {

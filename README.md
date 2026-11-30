@@ -133,6 +133,14 @@ selection rule sees only the discovery runs. The report is the same bytes at any
 a continuation. Run records stream through a fixed 64 KiB buffer with incremental SHA-256, so the
 recording buffer does not grow with simulation duration. A complete file is synced and published before
 its catalog row; serialization or storage errors stop the job without cataloging a false result.
+Conditions can also declare ordered `[[conditions.interventions]]` tables to schedule injuries, field energy or
+material, source chemistry changes, founder introductions, and chosen-genome clones. Each table names `kind`,
+`tick` and its payload. Protocols run through the same session commands as the CLI, are validated before any
+job starts, and are part of experiment identity and pooled-analysis compatibility. Manifests retain both the
+declared schedule and actual command outcomes, including applied-zero introductions.
+[`experiments/perturbation-recovery/spec.toml`](experiments/perturbation-recovery/spec.toml) is a complete
+four-arm injury-and-rescue design; its [guide](experiments/perturbation-recovery/README.md) explains the controls
+and how to run it. It contains no claimed experimental results.
 FL-042 saves discoveries: `flife discover DIR BUNDLE --at T --region X,Y,R --description TEXT` (or `--lineage L`)
 writes a bundle with the run/checkpoint reference, the selection measured in the committed world, a thumbnail framed
 on the region, the presentation settings and the description. It also writes the full-world export `world/`, a

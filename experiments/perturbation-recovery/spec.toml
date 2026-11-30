@@ -1,0 +1,83 @@
+# A small perturbation experiment; this file contains no measured results.
+schema = "frankenlife.experiment.v1"
+name = "perturbation-recovery"
+hypothesis = """Local organism removal changes the subsequent population trajectory. \
+Compare spontaneous recovery with two rescue treatments that each request 32 units \
+of external energy: a field injection, or eight newly seeded organisms. \
+Primary outcome: final_live. Births, deaths, surviving lineages, energy flows and \
+sampled population trajectories are secondary; adding founders is not regrowth."""
+base = "../../presets/reference-small-world.toml"
+ticks = 512
+metrics_every = 32
+control = "control"
+selection = "No selection: all four conditions run on every discovery and held-out seed. Retain and report complete, extinct, capacity-paused and failed runs."
+
+[seeds]
+discovery = [1, 2, 3]
+held_out = [101, 102]
+
+[set]
+"world.width" = 32.0
+"world.height" = 32.0
+"world.grid_width" = 32
+"world.grid_height" = 32
+"population.initial_count" = 48
+"population.maximum_count" = 512
+"population.initial_energy" = 2.8
+"sources.count" = 4
+"sources.power_per_source" = 120.0
+"sources.sigma_world_units" = 3.0
+"sources.path_direction_interval_seconds" = 2.0
+"chemistry.uptake_capacity_per_second" = 8.0
+"costs.basal_energy_per_second" = 0.6
+"reproduction.minimum_parent_energy_before_attempt" = 2.2
+"reproduction.maximum_attempt_rate_per_second" = 4.0
+"reproduction.cooldown_seconds" = 0.25
+"execution.command_durability" = "volatile-in-memory"
+
+[[conditions]]
+name = "control"
+
+[[conditions]]
+name = "injury"
+
+[[conditions.interventions]]
+kind = "remove-organisms"
+tick = 128
+center = [16.0, 16.0]
+radius = 6.0
+disposition = "remove"
+
+[[conditions]]
+name = "injury-plus-field-energy"
+
+[[conditions.interventions]]
+kind = "remove-organisms"
+tick = 128
+center = [16.0, 16.0]
+radius = 6.0
+disposition = "remove"
+
+[[conditions.interventions]]
+kind = "inject-energy-region"
+tick = 129
+center = [16.0, 16.0]
+radius = 6.0
+amount = 32.0
+
+[[conditions]]
+name = "injury-plus-founders"
+
+[[conditions.interventions]]
+kind = "remove-organisms"
+tick = 128
+center = [16.0, 16.0]
+radius = 6.0
+disposition = "remove"
+
+[[conditions.interventions]]
+kind = "introduce-organisms"
+tick = 129
+cell = [16, 16]
+count = 8
+energy = 4.0

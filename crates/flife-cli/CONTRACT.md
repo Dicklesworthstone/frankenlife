@@ -25,7 +25,8 @@ multiple of M and at the end. Each record separates what is complete, folded fro
 from the render epoch at the record's tick, and the start record declares both rules.
 
 FL-041 (`flife-rln`) adds `flife experiment` (plan §15.3–§15.5, §21.6, Appendix B.1), in `experiment`. An
-experiment specification names a base configuration, a control, conditions (named ablations, overrides, a sweep),
+experiment specification names a base configuration, a control, conditions (named ablations, overrides, ordered
+intervention protocols, a sweep),
 discovery and held-out seeds and the selection procedure in words. `flife experiment` runs every condition on every
 seed it plans, catalogs every run however it ended in FrankenSQLite (`flife-store`'s experiment catalog), keeps each
 run's records and Appendix B.1 manifest, and writes a report computed from the catalog alone. A report is the same
@@ -229,6 +230,15 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `[set]`: dotted overrides of keys the base already has, shared by every condition;
   - `[[conditions]]`: `name`, optional `ablation` (one of `ABLATIONS`), optional `[conditions.set]`, which replaces
     `[set]` key by key;
+  - ordered `[[conditions.interventions]]` tables: `kind`, `tick` and the existing scheduled-command payload.
+    Kinds are `inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`, `edit-source`,
+    `remove-organisms`, `introduce-organisms`, and `introduce-clones`. Cell payloads use `cell = [x, y]`;
+    regions use `center = [x, y]` and `radius` in world units; material and source `direction` arrays name all
+    32 channels. Removal uses `disposition = "remove" | "dissipate" | "recycle"`; introductions use `count` and
+    per-organism `energy`, with a stable integer `donor` for clones. Declaration order assigns command identities
+    1, 2, ... and orders commands sharing a boundary; the list need not be chronological. Boundary `t` changes
+    publication `t + 1`, so each tick is below the experiment horizon. Missing lists mean no interventions;
+    sweep-generated conditions have no intervention protocol;
   - `[sweep] "key" = [values]`: one more condition per combination, named `key=value;…`;
   - `[select] measure = M, rule = "max"|"min"`: optional; picks one non-control condition from the discovery runs.
   - The named ablations (`ABLATIONS`, each a fixed set of validated keys): `no-emission` (emission rate 0),
@@ -255,7 +265,7 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - It is refused (exit 2, `state-conflict`, the difference named) for:
     - fewer than two directories, or one experiment given twice;
     - designs with another base configuration, ticks, metrics interval, control or measure list;
-    - a condition name defined with another ablation or keys;
+    - a condition name defined with another ablation, keys, feature overrides, or intervention protocol;
     - a seed held out in one experiment and a discovery seed of another (every experiment runs its control on
       every seed, so that control run would be in both splits, and the held-out comparison would not be held
       out);
@@ -497,7 +507,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `runs/run-NNNNNN.ndjson`: the run's `flife run` records (with `metrics` records when `metrics_every` is set),
     or the `frankenlife.error.v1` record of a run that was refused;
   - `report.json` (`frankenlife.experiment-report.v1`): the design as resolved (conditions with every override
-    their ablation and overrides set, the seeds, the control, the base configuration's hash), the selection (the
+    their ablation and overrides set, ordered intervention protocols, the seeds, the control, the base configuration's
+    hash), the selection (the
     procedure in words, the rule, each candidate's mean over its complete discovery runs, the pick), run counts by
     condition and split (reached, extinct, capacity-paused, failed, error), every comparison with the control, and
     every cataloged run with its result.
@@ -531,6 +542,12 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     resolves, rustc, target, profile), numerics, clocks, hardware (CPU, cores, memory, OS, CPU workers, controller
     backend), capacity, provenance (seed, founders, initializer, RNG, durability, interventions), results (the
     result, wall seconds, ticks per second) and artifacts (the records file and its SHA-256).
+    For nonempty protocols, `provenance.scheduled_interventions` keeps the full ordered declaration, `interventions`
+    is the actual admitted count, and `intervention_outcomes` lists `id`, `effective_tick` and the existing
+    command `status` (including exact applied energy, publication and outcome cursor), in admission order. These
+    remain available with metrics disabled and distinguish a requested clone from a missing-donor or capacity
+    refusal that applies zero. When an error prevents observing the finished command book, admitted count and
+    outcomes are `null`, not invented; the requested protocol remains recorded.
   - Exit status 0 once the report is written, whatever the runs' endings; 2 for a refused specification or
     directory.
 - Errors: one `frankenlife.error.v1` record on standard error. Its `kind` is `CoreError::kind`, or `io` for an
@@ -825,7 +842,18 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - Every planned run is cataloged and listed, whatever its ending. Extinct runs that reached their tick are
     compared like any other; runs that paused, failed or were refused are counted and named as unpaired seeds.
     Nothing is dropped from the report.
-  - Every condition's configuration is validated at the first discovery seed before anything runs.
+  - Every condition's configuration is validated at the first discovery seed before anything runs. Nonempty
+    protocols additionally validate each payload against that condition's grid, source indices, boundary horizon,
+    and command queue capacity. The entire schedule is admitted before stepping through the ordinary session
+    command path. Donor existence is intentionally resolved only at the application boundary.
+  - Protocol ticks, payload bits and declaration order are part of the canonical design and job identity;
+    continuation and shard imports cannot substitute another protocol. Imported manifests must declare the same
+    protocol as their condition. Empty protocols are omitted from serialized designs, preserving existing design
+    identities and report shapes. Pooled analysis compares canonical condition encodings, including signed zero;
+    JSON decoding enables `float_roundtrip` so finite F64 command bits survive a report/catalog round trip.
+  - `experiments/perturbation-recovery/spec.toml` is an executable four-arm design: control, disk injury, injury
+    with field-energy rescue, and injury with externally endowed founders. Its guide separates seeded rescue
+    from spontaneous regrowth. The example is a protocol, not observed evidence for H4.
 - `flife capabilities` reports what a route did when it ran, never what it claims to support:
   - Each route founds its own world and sets the workers. It is then configured as `flife run` configures it
     (`configure`: the admission, then the backend within its admitted budget). It steps directly, without a

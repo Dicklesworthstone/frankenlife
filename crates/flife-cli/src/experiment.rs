@@ -3,8 +3,9 @@
 //!
 //! An experiment is a TOML specification ([`Spec`], schema
 //! [`EXPERIMENT_SCHEMA`]): a base configuration, conditions that change it
-//! (each a named [`Ablation`], explicit key overrides, or a combination
-//! from a sweep), a control condition, discovery seeds and held-out seeds,
+//! (named [`Ablation`]s, explicit key overrides, ordered intervention
+//! protocols, or combinations from a sweep), a control condition,
+//! discovery seeds and held-out seeds,
 //! and the selection procedure in words. [`experiment`] runs every
 //! condition on every discovery seed, then, when the specification has a
 //! `[select]` rule, picks one condition from the discovery runs alone and
@@ -53,11 +54,15 @@ use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
     Sha256Stream, ValidatedConfig,
 };
-use flife_engine::World;
+use flife_engine::{Intervention, World};
+use flife_field::FieldGrid;
+use flife_runtime::CommandBook;
 use flife_store::{CatalogedRun, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
+use crate::commands::CommandState;
 use crate::metrics::Metrics;
+use crate::persist::ScheduledCommand;
 use crate::observe::{Survey, Tally};
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
 use crate::v2_diagnostics::{self, V2Diagnostics};
@@ -269,6 +274,11 @@ pub struct ConditionSpec {
     /// (applied after `v1_compat` and `disable`).
     #[serde(default)]
     pub enable: Vec<String>,
+    /// Interventions scheduled at committed boundaries, in admission order.
+    /// Each table has `kind`, `tick` and that intervention's payload fields.
+    /// Every boundary must precede the experiment's final tick.
+    #[serde(default)]
+    pub interventions: Vec<ScheduledCommand>,
 }
 
 /// A selection rule (§15.5).
@@ -300,6 +310,10 @@ pub struct Condition {
     /// Per-condition enabled `field-ecology-v2` feature slugs or aliases.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub enable: Vec<String>,
+    /// Validated interventions in declaration order. Their identity is part
+    /// of the design even when all founding configuration keys are equal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub interventions: Vec<ScheduledCommand>,
 }
 
 impl Condition {
@@ -501,6 +515,7 @@ impl Experiment {
                 condition.v1_compat,
                 &condition.disable,
                 &condition.enable,
+                &condition.interventions,
             )?);
         }
         for combination in Self::combinations(&spec.sweep)? {
@@ -520,6 +535,7 @@ impl Experiment {
                 None,
                 &set,
                 false,
+                &[],
                 &[],
                 &[],
             )?);
@@ -580,7 +596,7 @@ impl Experiment {
             .copied()
             .unwrap_or(0);
         for index in 0..experiment.conditions.len() {
-            experiment
+            let config = experiment
                 .configuration(index, first)
                 .map_err(|error| match error {
                     CoreError::InvalidConfig(issues) => CoreError::InvalidConfig(
@@ -597,6 +613,7 @@ impl Experiment {
                     ),
                     other => other,
                 })?;
+            experiment.check_interventions(index, &config)?;
         }
         experiment.design = serde_json::to_string(&Design {
             schema: EXPERIMENT_SCHEMA,
@@ -615,6 +632,66 @@ impl Experiment {
         .map_err(|error| spec_error("experiment", error.to_string()))?;
         experiment.identity = Sha256Digest::of(experiment.design.as_bytes());
         Ok(experiment)
+    }
+
+    /// Validate a treatment without founding a world. Donor existence remains
+    /// an application-time question: a future clone command may legitimately
+    /// name a newborn or an organism that has already died at its boundary.
+    fn check_interventions(
+        &self,
+        index: usize,
+        config: &ValidatedConfig,
+    ) -> Result<(), CoreError> {
+        let condition = self
+            .conditions
+            .get(index)
+            .ok_or_else(|| spec_error("conditions", format!("no condition {index}")))?;
+        if condition.interventions.is_empty() {
+            return Ok(());
+        }
+        let path = format!("condition `{}` interventions", condition.name);
+        let capacity = config.config().execution.command_queue_capacity;
+        if wide(condition.interventions.len()) > u64::from(capacity) {
+            return Err(spec_error(
+                &path,
+                format!(
+                    "{} commands exceed execution.command_queue_capacity {capacity}; \
+                     the entire treatment is admitted before stepping",
+                    condition.interventions.len()
+                ),
+            ));
+        }
+        let grid = FieldGrid::from_config(config)?;
+        for (position, command) in condition.interventions.iter().enumerate() {
+            let path = format!("{path}[{position}]");
+            if command.tick() >= self.spec.ticks {
+                return Err(spec_error(
+                    &path,
+                    format!(
+                        "boundary {} cannot apply within {} published ticks; \
+                         a command at t changes the publication at t + 1",
+                        command.tick(),
+                        self.spec.ticks
+                    ),
+                ));
+            }
+            let intervention = command.intervention();
+            intervention
+                .check(&grid)
+                .map_err(|error| spec_error(&path, error.to_string()))?;
+            if let Intervention::EditSource { source, .. } = intervention
+                && source >= config.config().sources.count
+            {
+                return Err(spec_error(
+                    &path,
+                    format!(
+                        "source {source} is outside 0..{}",
+                        config.config().sources.count
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn check_seeds(seeds: &Seeds) -> Result<(), CoreError> {
@@ -655,6 +732,7 @@ impl Experiment {
         v1_compat: bool,
         disable: &[String],
         enable: &[String],
+        interventions: &[ScheduledCommand],
     ) -> Result<Condition, CoreError> {
         let ablation = ablation_name.map(ablation).transpose()?;
         let mut set = BTreeMap::new();
@@ -681,6 +759,7 @@ impl Experiment {
             v1_compat,
             disable: disable.to_vec(),
             enable: enable.to_vec(),
+            interventions: interventions.to_vec(),
         })
     }
 
@@ -1340,6 +1419,7 @@ struct Execution<'a> {
     controllers: Option<&'a ControllerSummary>,
     records: &'a str,
     records_sha256: &'a str,
+    book: Option<&'a CommandBook>,
 }
 
 /// The Appendix B.1 `source` group: build revision, FrankenSuite pins,
@@ -1429,7 +1509,13 @@ fn manifest(
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let model = config.map(|config| config_groups(config, experiment.spec.ticks, 0));
+    let model = config.map(|config| {
+        config_groups(
+            config,
+            experiment.spec.ticks,
+            execution.book.map_or(0, CommandBook::admitted),
+        )
+    });
     let ticks_per_second = (execution.wall_seconds > 0.0 && result.tick > 0)
         .then(|| real(result.tick) / execution.wall_seconds);
     let job_id = experiment.job_id(ordinal, &condition.name, split, seed);
@@ -1468,6 +1554,30 @@ fn manifest(
         (model, &mut manifest)
     {
         out.extend(groups);
+    }
+    if !condition.interventions.is_empty() {
+        // A declared manipulation is not proof it applied: an early ending,
+        // missing donor or capacity refusal can leave it cancelled or zero.
+        // Keep the authoritative book's receipts alongside the declaration.
+        manifest["provenance"]["scheduled_interventions"] =
+            serde_json::json!(condition.interventions);
+        manifest["provenance"]["interventions"] =
+            serde_json::json!(execution.book.map(CommandBook::admitted));
+        manifest["provenance"]["intervention_outcomes"] = serde_json::json!(
+            execution.book.map(|book| {
+                book.history()
+                    .accepted
+                    .into_iter()
+                    .map(|(command, accepted)| {
+                        serde_json::json!({
+                            "id": command.id.get(),
+                            "effective_tick": accepted.effective.get(),
+                            "status": book.status(command.id).map(CommandState::from),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+        );
     }
     manifest
 }
@@ -2214,6 +2324,26 @@ fn verify_import_row<'a>(
             return Err(manifest_conflict(format!(
                 "job_id {found_job_id} does not match expected {expected_job_id}"
             )));
+        }
+    }
+    let declared_protocol = manifest_val
+        .get("provenance")
+        .and_then(|provenance| provenance.get("scheduled_interventions"));
+    if !condition.interventions.is_empty() || declared_protocol.is_some() {
+        let declared: Vec<ScheduledCommand> = serde_json::from_value(
+            declared_protocol.cloned().ok_or_else(|| {
+                manifest_conflict("manifest missing scheduled intervention protocol".to_owned())
+            })?,
+        )
+        .map_err(|error| {
+            manifest_conflict(format!("manifest intervention protocol is invalid: {error}"))
+        })?;
+        // Compare typed canonical representations, preserving signed zero
+        // and every payload bit without depending on JSON object key order.
+        if json(&declared)? != json(&condition.interventions)? {
+            return Err(manifest_conflict(
+                "manifest intervention protocol disagrees with the condition".to_owned(),
+            ));
         }
     }
     let manifest_res = manifest_val
@@ -3172,7 +3302,7 @@ fn run_one_cancellable(
                 controllers: options.controllers,
                 metrics_every: experiment.spec.metrics_every,
             },
-            &[],
+            &condition.interventions,
             None,
             Some(cancel),
             move |record| {
@@ -3244,6 +3374,7 @@ fn run_one_cancellable(
             controllers: controllers.as_ref(),
             records: &relative,
             records_sha256: &records_sha256,
+            book: finished.as_ref().map(|finished| &finished.closed.book),
         },
         host,
     );

@@ -79,7 +79,7 @@ ft-runtime = { package = "frankentorch-runtime", git = "https://github.com/Dickl
 # closure, so they add no package.
 clap = { version = "4.6.7", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 toml = { version = "1.2.1", default-features = false, features = ["std", "serde", "parse"] }
 # Test only (FL-038): a global allocator that counts the bytes live and their

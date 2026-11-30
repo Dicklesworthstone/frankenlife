@@ -43,6 +43,8 @@ use crate::experiment::{
     ReportedMeasure, RunResult, Seeds, effects, paired, ran_in, results,
 };
 
+use crate::persist::ScheduledCommand;
+
 /// The analysis's schema.
 pub const ANALYSIS_SCHEMA: &str = "frankenlife.analysis.v1";
 
@@ -69,7 +71,7 @@ const fn is_false(value: &bool) -> bool {
 }
 
 /// A condition as an experiment's design resolved it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct DesignedCondition {
     /// Its name.
     pub name: String,
@@ -86,6 +88,10 @@ pub struct DesignedCondition {
     /// Per-condition enabled `field-ecology-v2` feature slugs or aliases.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enable: Vec<String>,
+    /// The intervention protocol in declaration order, including boundary
+    /// ticks. Equal founding parameters alone do not define equal treatments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interventions: Vec<ScheduledCommand>,
 }
 
 /// One experiment analyzed.
@@ -272,11 +278,19 @@ fn check_splits(loaded: &[Loaded]) -> Result<(), CoreError> {
 /// Every condition the experiments define, each once, in first appearance;
 /// refused if two define one name differently.
 fn conditions(loaded: &[Loaded]) -> Result<Vec<DesignedCondition>, CoreError> {
+    // Floating-point PartialEq equates +0 and -0; recorded command identity
+    // preserves their bits. Compare the canonical field representation too,
+    // including command order, so pooling never changes a treatment.
+    let canonical = |condition: &DesignedCondition| {
+        serde_json::to_string(condition).map_err(|error| {
+            refused(format!("cannot encode condition `{}`: {error}", condition.name))
+        })
+    };
     let mut all: Vec<DesignedCondition> = Vec::new();
     for experiment in loaded {
         for condition in &experiment.design.conditions {
             match all.iter().find(|known| known.name == condition.name) {
-                Some(known) if known != condition => {
+                Some(known) if canonical(known)? != canonical(condition)? => {
                     return Err(refused(format!(
                         "condition `{}` is defined differently in experiment `{}` ({}): not the \
                          same condition",

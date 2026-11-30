@@ -20,24 +20,24 @@ field_dtype = "f32"
 tick_numerator = 1
 tick_denominator = 32
 transport_scheme = "positive-five-point-v1"
-diffusion = 1.2
-decay_per_second = 0.03
+diffusion = 0.45
+decay_per_second = 0.04
 stability_policy = "subcycle"
 exchange_kernel = "grid-cic-v1"
 tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 400000
-maximum_count = 3000000
-initial_energy = 6.0
+initial_count = 65536
+maximum_count = 2000000
+initial_energy = 5.5
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
 automatic_reseed = false
 
 [field_initialization]
-energy_per_cell = 0.9
+energy_per_cell = 1.2
 composition = "zero"
 
 [sources]
@@ -56,13 +56,13 @@ path_direction_interval_seconds = 30.0
 [chemistry]
 family = "bounded-affinity-v1"
 heritable_traits = ["affinity_direction", "motion_response", "sensing_scale"]
-maximum_efficiency = 0.88
+maximum_efficiency = 0.90
 affinity_norm_limit = 1.0
 affinity_gain = 4.0
-discrimination_threshold = 0.15
-uptake_capacity_per_second = 4.5
-uptake_half_saturation_density = 0.35
-toxicity_sensitivity = 0.45
+discrimination_threshold = 0.05
+uptake_capacity_per_second = 5.5
+uptake_half_saturation_density = 0.25
+toxicity_sensitivity = 0.90
 chemistry_evaluation = "per-granted-cell-packet"
 motion_response_norm_limit = 16.0
 maximum_acceleration = 8.0
@@ -112,10 +112,10 @@ target_selection = "uniform-other-catalog-member"
 
 [mutation]
 rng = "fnp-philox-semantic-v1"
-weight_probability = 0.004
-weight_standard_deviation = 0.08
-replacement_probability = 0.0002
-chemistry_standard_deviation = 0.08
+weight_probability = 0.008
+weight_standard_deviation = 0.12
+replacement_probability = 0.0004
+chemistry_standard_deviation = 0.12
 sensing_log_scale_standard_deviation = 0.0
 reject_effective_noop = true
 maximum_candidate_proposals_per_birth = 8
@@ -123,36 +123,36 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.30
+basal_energy_per_second = 0.26
 sensor_energy_per_second_at_unit_scale = 0.015
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
 neural_energy_per_parameter_evaluation = 2.0e-7
-motion_energy_per_speed_squared_second = 0.012
-birth_energy = 0.35
+motion_energy_per_speed_squared_second = 0.010
+birth_energy = 0.25
 
 [emission]
 gate_threshold = 0.55
-maximum_fractional_rate_per_second = 0.35
-transfer_efficiency = 0.88
+maximum_fractional_rate_per_second = 0.40
+transfer_efficiency = 0.90
 direction_zero_threshold = 1.0e-6
 zero_direction_policy = "no-emission-no-charge"
 position = "post-motion"
 visibility = "next-tick"
 
 [reproduction]
-maximum_attempt_rate_per_second = 2.5
-minimum_parent_energy_before_attempt = 7.5
-minimum_child_energy = 2.5
-minimum_parent_energy_after_split = 2.5
+maximum_attempt_rate_per_second = 3.0
+minimum_parent_energy_before_attempt = 6.2
+minimum_child_energy = 2.2
+minimum_parent_energy_after_split = 2.2
 minimum_child_fraction = 0.25
 maximum_child_fraction = 0.65
-cooldown_seconds = 0.75
+cooldown_seconds = 0.45
 child_position_offset_radius = 0.75
 newborn_activation = "next-tick"
 
 [death]
-residual_energy_recycle_fraction = 0.75
+residual_energy_recycle_fraction = 0.82
 corpse_direction = "genetic-affinity"
 numerical_fault_policy = "stop-and-preserve"
 
@@ -200,27 +200,27 @@ metrics_interval_ticks = 200
 
 [v3.morphogens]
 enabled = true
-octave0_diffusion = 2.5
-octave0_decay_per_second = 1.0
-octave1_diffusion = 10.0
-octave1_decay_per_second = 0.5
-octave2_diffusion = 36.0
+octave0_diffusion = 1.8
+octave0_decay_per_second = 1.2
+octave1_diffusion = 8.0
+octave1_decay_per_second = 0.55
+octave2_diffusion = 32.0
 octave2_decay_per_second = 0.22
-octave3_diffusion = 120.0
-octave3_decay_per_second = 0.08
-secretion_cost_per_unit = 0.035
+octave3_diffusion = 100.0
+octave3_decay_per_second = 0.09
+secretion_cost_per_unit = 0.004
 max_secretion_rate_per_second = 2.5
 sensing_scale = 1.0
 gradient_length_scale = 4.0
 
 [v3.ambient]
 enabled = true
-power_per_area = 0.55
+power_per_area = 0.65
 spatial_gradient_y = 0.0
-wave_amplitude = 0.15
-wave_period_seconds = 180.0
+wave_amplitude = 0.20
+wave_period_seconds = 160.0
 chemical_mode = "biome-mosaic"
-chemical_purity = 0.35
+chemical_purity = 0.78
 
 [v3.environment]
 enabled = true
@@ -236,31 +236,31 @@ gravity_y = 0.0
 
 [v3.pressure]
 enabled = true
-stiffness_kappa = 0.45
-rest_density = 1.2
-max_pressure = 12.0
-force_gain = 1.8
+stiffness_kappa = 0.85
+rest_density = 1.15
+max_pressure = 14.0
+force_gain = 2.8
 density_sensing_scale = 6.0
 
 [v3.fluid]
 enabled = true
-viscosity = 0.35
-friction_per_second = 0.25
-reaction_coupling = 0.22
+viscosity = 0.90
+friction_per_second = 0.04
+reaction_coupling = 0.45
 max_speed = 6.0
-projection_sweeps = 4
+projection_sweeps = 6
 advect_conserved = true
 advect_morphogens = true
-vorticity_turn_coupling = 0.5
+vorticity_turn_coupling = 0.65
 
 [v3.control]
 skip_enabled = true
-nutrient_chemotaxis_gain = 1.8
-morphogen_chemotaxis_gain = 2.6
-thrust_gain = 1.6
+nutrient_chemotaxis_gain = 2.4
+morphogen_chemotaxis_gain = 4.0
+thrust_gain = 2.2
 turn_rate_limit = 4.5
 epigenetic_gate_bias = 2.0
-asymmetric_division_kick = 0.70
+asymmetric_division_kick = 0.80
 budding_offset_radius = 0.85
 uptake_throttle_floor = 0.15
 
@@ -268,16 +268,16 @@ uptake_throttle_floor = 0.15
 correlated_neuron_probability = 0.35
 correlated_channel_probability = 0.35
 skip_reflex_probability = 0.30
-correlated_std = 0.20
-chemistry_mutation_std = 0.10
-epigenetic_bias_mutation_std = 0.14
+correlated_std = 0.25
+chemistry_mutation_std = 0.14
+epigenetic_bias_mutation_std = 0.18
 
 [v3.trophics]
 lysis_enabled = true
-lysis_rate_per_second = 0.55
-lysis_efficiency = 0.85
-symplectic_waste_fraction = 0.55
-senescence_scale_seconds = 200.0
+lysis_rate_per_second = 1.15
+lysis_efficiency = 0.90
+symplectic_waste_fraction = 0.75
+senescence_scale_seconds = 100.0
 senescence_max_multiplier = 6.0
 
 [v3.visual]

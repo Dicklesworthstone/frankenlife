@@ -487,11 +487,11 @@ fn metal_render_to_epoch(
         cell_radius: world.v3_config().visual.cell_radius_world_units as f32,
         cells,
         energy: plane(0),
-        barrier: plane(18),
+        barrier: plane(20),
         pressure: snap.pressure.clone(),
         vorticity: snap.vorticity.clone(),
-        fluid_ux: plane(19),
-        fluid_uy: plane(20),
+        fluid_ux: plane(18),
+        fluid_uy: plane(19),
         morphogen_octaves: [plane(9), plane(11), plane(13), plane(15)],
     }
 }

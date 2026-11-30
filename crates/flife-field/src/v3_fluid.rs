@@ -179,8 +179,8 @@ pub fn recompute_derived_pressure_and_vorticity(
             "cubic" => 3,
             _ => 2,
         };
-        for idx in 0..cells {
-            if barrier_copy[idx] > 0.5 {
+        for (idx, &is_wall) in barrier_copy.iter().enumerate().take(cells) {
+            if is_wall > 0.5 {
                 field.pressure_mut()[idx] = 0.0;
                 continue;
             }

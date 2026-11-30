@@ -394,6 +394,56 @@ impl V3World {
         &self.organisms
     }
 
+    /// Next monotonic organism id to be assigned (`INV-07`).
+    #[must_use]
+    pub const fn next_organism_id_value(&self) -> u64 {
+        match self.next_organism_id.next_raw() {
+            Some(v) => v,
+            None => u64::MAX,
+        }
+    }
+
+    /// Replace the committed world state from an external GPU backend snapshot
+    /// (e.g., Apple Silicon Metal `V3-09`) so it can compute a canonical SHA-256
+    /// state digest and encode a sealed Checkpoint v4 (`INV-07`, `INV-10`).
+    ///
+    /// # Errors
+    /// [`CoreError`] if the field length does not match `21 * cells`.
+    pub fn restore_from_backend_snapshot(
+        &mut self,
+        tick: u64,
+        next_organism_id: u64,
+        field_planes: &[f32],
+        organisms: Vec<V3Organism>,
+    ) -> Result<(), CoreError> {
+        let expected = self.field_pair.current().as_slice().len();
+        if field_planes.len() != expected {
+            return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                path: "backend_snapshot.field".to_owned(),
+                problem: format!(
+                    "field slice length {} does not match expected {expected}",
+                    field_planes.len()
+                ),
+            }]));
+        }
+        self.tick = Tick::new(tick);
+        self.next_organism_id = IdSequence::starting_at(next_organism_id.max(1));
+        self.field_pair
+            .current_mut()
+            .as_mut_slice()
+            .copy_from_slice(field_planes);
+        flife_field::v3_env::rebuild_wall_proximity(self.field_pair.current_mut());
+        self.field_pair.current_mut().rebuild_energy_far();
+        flife_field::v3_fluid::recompute_derived_pressure_and_vorticity(
+            self.field_pair.current_mut(),
+            &self.v3.pressure,
+        );
+        self.obs_field
+            .copy_static_environment_from(self.field_pair.current());
+        self.organisms = organisms;
+        Ok(())
+    }
+
     /// Committed energy ledger.
     #[must_use]
     pub const fn ledger(&self) -> &EnergyLedger {

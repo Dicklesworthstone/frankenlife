@@ -6,11 +6,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::Instant;
 
+use flife_backend_metal::v3::{MetalV3Engine, V3MetalOrganism, V3MetalRenderSnapshot};
+use flife_core::clock::Tick;
+use flife_core::ids::{Generation, LineageId, OrganismId};
 use flife_core::ledger::Flow;
 use flife_core::{CoreError, RunConfig, ValidatedConfig, validate};
-use flife_engine::v3_world::V3World;
+use flife_engine::v3_world::{V3Organism, V3World};
+use flife_genome::v3_mutation::V3Genome;
 use flife_manim::cellular::{V3CameraStyle, V3RenderStyle, render_v3_rgba8};
-use flife_render::v3_projection::{V3_EPOCH_MAGIC, V3RenderEpoch};
+use flife_render::v3_projection::{
+    V3_EPOCH_MAGIC, V3RenderCell, V3RenderEpoch, v3_chemistry_epigenetic_rgb,
+};
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
 
@@ -436,6 +442,230 @@ pub fn run_v3_cpu(
     }
 
     Ok(world.state_digest().to_string())
+}
+
+fn metal_render_to_epoch(
+    world: &V3World,
+    snap: &V3MetalRenderSnapshot,
+) -> V3RenderEpoch {
+    let cfg = world.config().config();
+    let gx = cfg.world.grid_width;
+    let gy = cfg.world.grid_height;
+    let cell_n = (gx as usize) * (gy as usize);
+    let e_scale = cfg.sensors.internal_energy_scale.max(1e-6);
+    let mut cells = Vec::with_capacity(snap.organisms.len());
+    for org in &snap.organisms {
+        let aff = [
+            f64::from(org.affinity[0]),
+            f64::from(org.affinity[1]),
+            f64::from(org.affinity[2]),
+            f64::from(org.affinity[3]),
+            f64::from(org.affinity[4]),
+            f64::from(org.affinity[5]),
+            f64::from(org.affinity[6]),
+            f64::from(org.affinity[7]),
+        ];
+        let e_norm = (f64::from(org.energy) / e_scale).clamp(0.0, 1.0) as f32;
+        let rgb = v3_chemistry_epigenetic_rgb(&aff, &org.recurrent_state, e_norm);
+        cells.push(V3RenderCell {
+            x: org.position[0],
+            y: org.position[1],
+            heading: org.heading,
+            energy_norm: e_norm,
+            rgb,
+            h0: org.recurrent_state[0],
+            lineage_slot: (org.lineage % 65536) as u16,
+        });
+    }
+    let plane = |p: usize| snap.field[p * cell_n..(p + 1) * cell_n].to_vec();
+    V3RenderEpoch {
+        tick: snap.tick,
+        world_width: cfg.world.width,
+        world_height: cfg.world.height,
+        grid_width: gx,
+        grid_height: gy,
+        cell_radius: world.v3_config().visual.cell_radius_world_units as f32,
+        cells,
+        energy: plane(0),
+        barrier: plane(18),
+        pressure: snap.pressure.clone(),
+        vorticity: snap.vorticity.clone(),
+        fluid_ux: plane(19),
+        fluid_uy: plane(20),
+        morphogen_octaves: [plane(9), plane(11), plane(13), plane(15)],
+    }
+}
+
+/// Run `field-ecology-v3` on the 100% GPU-resident Apple Silicon Metal engine (`V3-09`).
+///
+/// Streams NDJSON progress records, optional compact `.v3epoch` files, optional
+/// Voronoi cellular PNG frames, and an optional SHA-256 sealed Checkpoint v4.
+///
+/// # Errors
+/// [`CoreError::MissingCapability`] on non-Metal hosts, or [`CoreError`] on IO/config failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CLI driver exposes explicit output, epoch, and render controls cleanly"
+)]
+pub fn run_v3_metal(
+    preset_or_ckpt: &Path,
+    overrides: &V3InitOverrides,
+    ticks: u64,
+    report_every: u64,
+    out_ckpt: Option<&Path>,
+    epoch_dir: Option<&Path>,
+    render_dir: Option<&Path>,
+    render_every: u64,
+    camera: &V3CameraStyle,
+    mut emit: impl FnMut(&V3RunRecord),
+) -> Result<String, CoreError> {
+    let mut world = load_world_or_ckpt(preset_or_ckpt, overrides)?;
+    let init_orgs: Vec<V3MetalOrganism> = world
+        .organisms()
+        .iter()
+        .map(|o| V3MetalOrganism {
+            id: o.id.get(),
+            lineage: o.lineage.get(),
+            generation: o.generation.get(),
+            birth_tick: o.birth_tick.get(),
+            cooldown_until: o.cooldown_until.get(),
+            phase: o.phase,
+            held_valid: o.held_valid,
+            position: o.position,
+            velocity: o.velocity,
+            heading: o.heading,
+            energy: o.energy,
+            recent_energy_delta: o.recent_energy_delta,
+            held_raw: o.held_raw,
+            recurrent_state: o.recurrent_state,
+            affinity: o.genome.affinity,
+            epigenetic_kick_dir: o.genome.epigenetic_kick_dir,
+            weights_f16: o.genome.weights_f16.clone(),
+        })
+        .collect();
+    let init_field = world.field().as_slice().to_vec();
+    let mut engine = MetalV3Engine::new(
+        world.config().clone(),
+        world.tick().get(),
+        world.next_organism_id_value(),
+        &init_field,
+        &init_orgs,
+    )?;
+
+    if let Some(dir) = epoch_dir {
+        std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
+        let ep = V3RenderEpoch::from_world(&world);
+        std::fs::write(
+            dir.join(format!("epoch_{:06}.v3epoch", world.tick().get())),
+            ep.encode_bytes(),
+        )
+        .map_err(|e| io_err("write v3epoch", dir, &e))?;
+    }
+    if let Some(dir) = render_dir {
+        std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
+        write_epoch_png(
+            &V3RenderEpoch::from_world(&world),
+            camera,
+            &dir.join(format!("frame_{:06}.png", world.tick().get())),
+        )?;
+    }
+
+    let every = report_every.max(1);
+    let r_every = render_every.max(1);
+    let mut win_start = Instant::now();
+    let mut win_ticks = 0_u64;
+
+    for step_idx in 1..=ticks {
+        engine.step_one()?;
+        win_ticks += 1;
+
+        if step_idx % every == 0 || step_idx == ticks {
+            let secs = win_start.elapsed().as_secs_f64().max(1e-9);
+            let sum = engine.read_summary()?;
+            let rec = V3RunRecord {
+                schema: "frankenlife.v3.run.v1",
+                tick: sum.tick,
+                population: sum.population,
+                births_window: sum.births_window,
+                deaths_window: sum.deaths_window,
+                ticks_per_second: (win_ticks as f64) / secs,
+                field_energy: sum.field_energy,
+                organism_energy: sum.organism_energy,
+                ledger_residual: 0.0,
+                signaling_flow: sum.signaling_window,
+                rms_vorticity: sum.rms_vorticity,
+                total_morphogen_mass: sum.total_morphogen_mass,
+                distinct_lineages: sum.distinct_lineages,
+                epigenetic_variance: sum.epigenetic_variance,
+            };
+            emit(&rec);
+            win_start = Instant::now();
+            win_ticks = 0;
+        }
+
+        let want_epoch = epoch_dir.is_some() && (step_idx % r_every == 0 || step_idx == ticks);
+        let want_png = render_dir.is_some() && (step_idx % r_every == 0 || step_idx == ticks);
+        if want_epoch || want_png {
+            let r_snap = engine.download_render_snapshot()?;
+            let ep = metal_render_to_epoch(&world, &r_snap);
+            if let Some(dir) = epoch_dir
+                && want_epoch
+            {
+                std::fs::write(
+                    dir.join(format!("epoch_{:06}.v3epoch", ep.tick)),
+                    ep.encode_bytes(),
+                )
+                .map_err(|e| io_err("write v3epoch", dir, &e))?;
+            }
+            if let Some(dir) = render_dir
+                && want_png
+            {
+                write_epoch_png(&ep, camera, &dir.join(format!("frame_{:06}.png", ep.tick)))?;
+            }
+        }
+    }
+
+    if let Some(out) = out_ckpt {
+        let snap = engine.download_snapshot()?;
+        let shape = world.controller_shape();
+        let orgs = snap
+            .organisms
+            .into_iter()
+            .map(|o| V3Organism {
+                id: OrganismId::new(o.id),
+                lineage: LineageId::new(o.lineage),
+                generation: Generation::new(o.generation),
+                birth_tick: Tick::new(o.birth_tick),
+                cooldown_until: Tick::new(o.cooldown_until),
+                phase: o.phase,
+                position: o.position,
+                velocity: o.velocity,
+                heading: o.heading,
+                energy: o.energy,
+                recent_energy_delta: o.recent_energy_delta,
+                held_raw: o.held_raw,
+                held_valid: o.held_valid,
+                recurrent_state: o.recurrent_state,
+                genome: V3Genome {
+                    shape,
+                    weights_f16: o.weights_f16,
+                    affinity: o.affinity,
+                    epigenetic_kick_dir: o.epigenetic_kick_dir,
+                },
+            })
+            .collect();
+        world.restore_from_backend_snapshot(snap.tick, snap.next_organism_id, &snap.field, orgs)?;
+        if let Some(parent) = out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
+        }
+        std::fs::write(out, world.encode_checkpoint_v4())
+            .map_err(|e| io_err("write checkpoint v4", out, &e))?;
+        Ok(world.state_digest().to_string())
+    } else {
+        Ok(format!("metal-tick-{}", engine.tick()))
+    }
 }
 
 fn load_world_or_ckpt(path: &Path, overrides: &V3InitOverrides) -> Result<V3World, CoreError> {

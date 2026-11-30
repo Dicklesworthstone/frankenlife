@@ -636,15 +636,21 @@ enum V3Action {
         #[arg(long = "ab", value_name = "KEY=VALUE")]
         ab: Vec<String>,
     },
-    /// Run `field-ecology-v3` on the Reference CPU engine.
+    /// Run `field-ecology-v3` on the Reference CPU or Apple Silicon Metal engine.
     Run {
         input: PathBuf,
+        /// Execution backend: `cpu` (reference) or `metal` (Apple Silicon GPU-resident).
+        #[arg(long, default_value = "cpu")]
+        backend: String,
         #[arg(long, default_value_t = 200)]
         ticks: u64,
         #[arg(long, default_value_t = 20)]
         every: u64,
         #[arg(long)]
         out_ckpt: Option<PathBuf>,
+        /// Optional directory to stream compact `.v3epoch` files every `--render-every` ticks.
+        #[arg(long)]
+        epoch_dir: Option<PathBuf>,
         #[arg(long)]
         render_dir: Option<PathBuf>,
         #[arg(long, default_value_t = 20)]
@@ -1261,7 +1267,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
     use flife_cli::v3_cli::{
         V3InitOverrides, batch_render_v3_epochs, compare_v3_checkpoints, init_v3_checkpoint,
         load_v3_epoch_or_ckpt, parse_center_xy, parse_v3_style, run_v3_cpu, run_v3_cuda_worker,
-        write_epoch_png,
+        run_v3_metal, write_epoch_png,
     };
     use flife_manim::cellular::V3CameraStyle;
 
@@ -1312,9 +1318,11 @@ fn run_v3_action(action: V3Action) -> ExitCode {
         }
         V3Action::Run {
             input,
+            backend,
             ticks,
             every,
             out_ckpt,
+            epoch_dir,
             render_dir,
             render_every,
             size,
@@ -1358,17 +1366,38 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                 disable_morphogens: no_morphogens,
                 ab_switches: ab,
             };
-            match run_v3_cpu(
-                &input,
-                &overrides,
-                ticks,
-                every,
-                out_ckpt.as_deref(),
-                render_dir.as_deref(),
-                render_every,
-                &camera,
-                print,
-            ) {
+            let run_result = match backend.as_str() {
+                "cpu" => run_v3_cpu(
+                    &input,
+                    &overrides,
+                    ticks,
+                    every,
+                    out_ckpt.as_deref(),
+                    render_dir.as_deref(),
+                    render_every,
+                    &camera,
+                    print,
+                ),
+                "metal" => run_v3_metal(
+                    &input,
+                    &overrides,
+                    ticks,
+                    every,
+                    out_ckpt.as_deref(),
+                    epoch_dir.as_deref(),
+                    render_dir.as_deref(),
+                    render_every,
+                    &camera,
+                    print,
+                ),
+                other => {
+                    return fail(
+                        "usage",
+                        format!("unrecognized `--backend {other}`; expected `cpu` or `metal`"),
+                    );
+                }
+            };
+            match run_result {
                 Ok(digest) => {
                     #[derive(Serialize)]
                     struct DoneRecord {

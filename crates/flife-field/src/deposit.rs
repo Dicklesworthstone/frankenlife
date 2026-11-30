@@ -2359,13 +2359,14 @@ fn flush_quad_scatter(plane: &mut [f32], cells: [usize; 4], added: [f64; 4]) {
 }
 
 /// Flush `count` pre-scaled cell updates from cell-major `accum` into
-/// `moments`, sweeping two adjacent planes per pass (`16 B` `ldr q` pairs) so
-/// power-of-two grids use only 2 of 8 L1D ways while halving `cell_at` loads
-/// and loop overhead and eliminating intermediate `4 × M` stack transposes.
+/// `moments`, sweeping four adjacent planes per pass (`32 B` contiguous loads
+/// per `accum` row, 4 of 8/12 L1D ways on power-of-two grids, halving passes
+/// over `cell_at` and quad index lists vs 2-plane sweeps) with 2-plane and
+/// 1-plane remainder tails.
 #[inline(never)]
 #[expect(
     clippy::too_many_lines,
-    reason = "2-plane lockstep deposit batch flusher with contiguous/scattered quad partitioning and odd-plane tail"
+    reason = "4-plane lockstep deposit batch flusher with contiguous/scattered quad partitioning and remainder tails"
 )]
 fn flush_moment_batch_const<const M: usize>(
     moments: &mut [&mut [f32]],
@@ -2411,44 +2412,52 @@ fn flush_moment_batch_const<const M: usize>(
     }
 
     let accum_quads = accum.as_chunks::<4>().0;
-    let (plane_pairs, plane_rem) = moments[..active_moments].as_chunks_mut::<2>();
-    for (pair, [plane0_slot, plane1_slot]) in plane_pairs.iter_mut().enumerate() {
-        let plane0: &mut [f32] = plane0_slot;
-        let plane1: &mut [f32] = plane1_slot;
+    let (plane_quads, plane_rem4) = moments[..active_moments].as_chunks_mut::<4>();
+    for (q_plane, [p0_slot, p1_slot, p2_slot, p3_slot]) in plane_quads.iter_mut().enumerate() {
+        let plane0: &mut [f32] = p0_slot;
+        let plane1: &mut [f32] = p1_slot;
+        let plane2: &mut [f32] = p2_slot;
+        let plane3: &mut [f32] = p3_slot;
         if strictly_ascending {
             for &q_u8 in &contig_quads[..contig_len] {
                 let q = usize::from(q_u8) & (REDUCE_QUADS - 1);
                 let i0 = cell_at[q * 4];
                 let [r0, r1, r2, r3] = &accum_quads[q];
-                let [a0, b0] = r0.as_chunks::<2>().0[pair];
-                let [a1, b1] = r1.as_chunks::<2>().0[pair];
-                let [a2, b2] = r2.as_chunks::<2>().0[pair];
-                let [a3, b3] = r3.as_chunks::<2>().0[pair];
+                let [a0, b0, c0, d0] = r0.as_chunks::<4>().0[q_plane];
+                let [a1, b1, c1, d1] = r1.as_chunks::<4>().0[q_plane];
+                let [a2, b2, c2, d2] = r2.as_chunks::<4>().0[q_plane];
+                let [a3, b3, c3, d3] = r3.as_chunks::<4>().0[q_plane];
                 flush_quad_contig(plane0, i0, [a0, a1, a2, a3]);
                 flush_quad_contig(plane1, i0, [b0, b1, b2, b3]);
+                flush_quad_contig(plane2, i0, [c0, c1, c2, c3]);
+                flush_quad_contig(plane3, i0, [d0, d1, d2, d3]);
             }
             for &q_u8 in &scatter_quads[..scatter_len] {
                 let q = usize::from(q_u8) & (REDUCE_QUADS - 1);
                 let b = q * 4;
                 let cells = [cell_at[b], cell_at[b + 1], cell_at[b + 2], cell_at[b + 3]];
                 let [r0, r1, r2, r3] = &accum_quads[q];
-                let [a0, b0] = r0.as_chunks::<2>().0[pair];
-                let [a1, b1] = r1.as_chunks::<2>().0[pair];
-                let [a2, b2] = r2.as_chunks::<2>().0[pair];
-                let [a3, b3] = r3.as_chunks::<2>().0[pair];
+                let [a0, b0, c0, d0] = r0.as_chunks::<4>().0[q_plane];
+                let [a1, b1, c1, d1] = r1.as_chunks::<4>().0[q_plane];
+                let [a2, b2, c2, d2] = r2.as_chunks::<4>().0[q_plane];
+                let [a3, b3, c3, d3] = r3.as_chunks::<4>().0[q_plane];
                 flush_quad_scatter(plane0, cells, [a0, a1, a2, a3]);
                 flush_quad_scatter(plane1, cells, [b0, b1, b2, b3]);
+                flush_quad_scatter(plane2, cells, [c0, c1, c2, c3]);
+                flush_quad_scatter(plane3, cells, [d0, d1, d2, d3]);
             }
         } else {
             for (q, [r0, r1, r2, r3]) in accum_quads.iter().enumerate().take(quads) {
                 let b = q * 4;
                 let (i0, i1, i2, i3) = (cell_at[b], cell_at[b + 1], cell_at[b + 2], cell_at[b + 3]);
-                let [a0, b0] = r0.as_chunks::<2>().0[pair];
-                let [a1, b1] = r1.as_chunks::<2>().0[pair];
-                let [a2, b2] = r2.as_chunks::<2>().0[pair];
-                let [a3, b3] = r3.as_chunks::<2>().0[pair];
+                let [a0, b0, c0, d0] = r0.as_chunks::<4>().0[q_plane];
+                let [a1, b1, c1, d1] = r1.as_chunks::<4>().0[q_plane];
+                let [a2, b2, c2, d2] = r2.as_chunks::<4>().0[q_plane];
+                let [a3, b3, c3, d3] = r3.as_chunks::<4>().0[q_plane];
                 flush_quad_scalar(plane0, i0, i1, i2, i3, a0, a1, a2, a3);
                 flush_quad_scalar(plane1, i0, i1, i2, i3, b0, b1, b2, b3);
+                flush_quad_scalar(plane2, i0, i1, i2, i3, c0, c1, c2, c3);
+                flush_quad_scalar(plane3, i0, i1, i2, i3, d0, d1, d2, d3);
             }
         }
         if tail_start < count {
@@ -2456,7 +2465,7 @@ fn flush_moment_batch_const<const M: usize>(
                 .iter()
                 .zip(&cell_at[tail_start..count])
             {
-                let [d0, d1] = row.as_chunks::<2>().0[pair];
+                let [d0, d1, d2, d3] = row.as_chunks::<4>().0[q_plane];
                 if d0 != 0.0
                     && let Some(slot) = plane0.get_mut(cell)
                 {
@@ -2467,11 +2476,23 @@ fn flush_moment_batch_const<const M: usize>(
                 {
                     *slot = (f64::from(*slot) + d1) as f32;
                 }
+                if d2 != 0.0
+                    && let Some(slot) = plane2.get_mut(cell)
+                {
+                    *slot = (f64::from(*slot) + d2) as f32;
+                }
+                if d3 != 0.0
+                    && let Some(slot) = plane3.get_mut(cell)
+                {
+                    *slot = (f64::from(*slot) + d3) as f32;
+                }
             }
         }
     }
-    if let Some(plane_slot) = plane_rem.first_mut() {
-        let ch = plane_pairs.len() * 2;
+
+    let rem_base = plane_quads.len() * 4;
+    for (offset, plane_slot) in plane_rem4.iter_mut().enumerate() {
+        let ch = rem_base + offset;
         let plane: &mut [f32] = plane_slot;
         if strictly_ascending {
             for &q_u8 in &contig_quads[..contig_len] {
@@ -2518,6 +2539,68 @@ fn flush_moment_batch_const<const M: usize>(
     }
 }
 
+/// Scale 4 single-packet deposit directions into their respective L1D-resident
+/// `accum` rows in interleaved 8-element strips so out-of-order hardware
+/// overlaps all 4 random `directions[entry]` DRAM misses concurrently while
+/// preserving exact IEEE-754 order (`(total * component) * factor`).
+#[inline(always)]
+fn scale_pending_4<const M: usize>(
+    accum: &mut [[f64; M]; REDUCE_BATCH],
+    directions: &[[f64; CHANNELS]],
+    pending: [(usize, usize, f64, f64); 4],
+) {
+    let [(b0, e0, t0, f0), (b1, e1, t1, f1), (b2, e2, t2, f2), (b3, e3, t3, f3)] = pending;
+    let d0 = &directions[e0][..M];
+    let d1 = &directions[e1][..M];
+    let d2 = &directions[e2][..M];
+    let d3 = &directions[e3][..M];
+    let mut c = 0_usize;
+    while c + 8 <= M {
+        for (dst, &comp) in accum[b0][c..c + 8].iter_mut().zip(&d0[c..c + 8]) {
+            *dst = (t0 * comp) * f0;
+        }
+        for (dst, &comp) in accum[b1][c..c + 8].iter_mut().zip(&d1[c..c + 8]) {
+            *dst = (t1 * comp) * f1;
+        }
+        for (dst, &comp) in accum[b2][c..c + 8].iter_mut().zip(&d2[c..c + 8]) {
+            *dst = (t2 * comp) * f2;
+        }
+        for (dst, &comp) in accum[b3][c..c + 8].iter_mut().zip(&d3[c..c + 8]) {
+            *dst = (t3 * comp) * f3;
+        }
+        c += 8;
+    }
+    if c < M {
+        for (dst, &comp) in accum[b0][c..M].iter_mut().zip(&d0[c..M]) {
+            *dst = (t0 * comp) * f0;
+        }
+        for (dst, &comp) in accum[b1][c..M].iter_mut().zip(&d1[c..M]) {
+            *dst = (t1 * comp) * f1;
+        }
+        for (dst, &comp) in accum[b2][c..M].iter_mut().zip(&d2[c..M]) {
+            *dst = (t2 * comp) * f2;
+        }
+        for (dst, &comp) in accum[b3][c..M].iter_mut().zip(&d3[c..M]) {
+            *dst = (t3 * comp) * f3;
+        }
+    }
+}
+
+/// Remainder flush for 1..=3 pending single-packet deposit direction scales.
+#[inline(always)]
+fn scale_pending_rem<const M: usize>(
+    accum: &mut [[f64; M]; REDUCE_BATCH],
+    directions: &[[f64; CHANNELS]],
+    pending: &[(usize, usize, f64, f64)],
+) {
+    for &(b, e, total, factor) in pending {
+        let dir = &directions[e][..M];
+        for (dst, &comp) in accum[b].iter_mut().zip(dir) {
+            *dst = (total * comp) * factor;
+        }
+    }
+}
+
 /// Fixed-channel specialization of [`reduce_run`] iterating only occupied cells
 /// with compile-time channel count `M` (`32` single-carrier, `24` Carrier 0,
 /// `8` Carrier 1) and compile-time `HAS_SEQ` specialization (hoisting the
@@ -2525,6 +2608,10 @@ fn flush_moment_batch_const<const M: usize>(
 /// the inner moment accumulation loop cleanly while preserving exact IEEE-754
 /// order (`(amount * component) * factor`).
 #[inline(never)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "const-specialized occupied-cell deposit reducer with 4-way single-packet MLP batching and 2-packet direct-to-accum fast path"
+)]
 fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
     run: &mut Run<'_>,
     offsets: &[u32],
@@ -2539,6 +2626,8 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
     let mut cell_at = [0_usize; REDUCE_BATCH];
     let mut accum = [[0.0_f64; M]; REDUCE_BATCH];
     let mut moment = [0.0_f64; M];
+    let mut pending = [(0_usize, 0_usize, 0.0_f64, 0.0_f64); 4];
+    let mut pending_len = 0_usize;
     let cell_base = run.cell_base;
     let energy_len = run.energy.len();
     let mut received_iter = run.received.iter_mut();
@@ -2565,9 +2654,8 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
 
         if slice.len() == 1 {
             // Fast path for single-packet cells: compute `after`, `received`,
-            // and `factor` before touching `accum`, then scale contiguously
-            // directly into `accum[batch_len]` via 2-wide NEON `fmul.2d`
-            // (`(total * component) * factor`, exact IEEE-754 order).
+            // and `factor` before touching `directions`, then stage up to 4
+            // pending scales so 4 random 256 B `directions` gathers overlap.
             let ord = slice[0] as usize;
             let pkt_idx = if HAS_SEQ { sequence[ord] as usize } else { ord };
             let packet = &packets[pkt_idx];
@@ -2586,14 +2674,80 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
             occupied += 1;
 
             if factor != 0.0 {
-                let dir = &directions[packet.entry as usize][..M];
+                pending[pending_len] = (batch_len, packet.entry as usize, total, factor);
+                pending_len += 1;
+                cell_at[batch_len] = at;
+                batch_len += 1;
+                if pending_len == 4 {
+                    scale_pending_4::<M>(&mut accum, directions, pending);
+                    pending_len = 0;
+                }
+                if batch_len == REDUCE_BATCH {
+                    if pending_len > 0 {
+                        scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
+                        pending_len = 0;
+                    }
+                    flush_moment_batch_const::<M>(
+                        &mut run.moments[..M],
+                        batch_len,
+                        &cell_at,
+                        &accum,
+                    );
+                    batch_len = 0;
+                }
+            }
+            continue;
+        }
+
+        if slice.len() == 2 {
+            // Fast path for two-packet cells: skip `moment.fill(0.0)` and
+            // `moment` store/reload by combining both directions straight into
+            // `accum[batch_len]` in exact `((0.0 + a0 * c0) + a1 * c1) * factor`
+            // order, skipping `directions` entirely when `factor == 0.0`.
+            let ord0 = slice[0] as usize;
+            let ord1 = slice[1] as usize;
+            let idx0 = if HAS_SEQ {
+                sequence[ord0] as usize
+            } else {
+                ord0
+            };
+            let idx1 = if HAS_SEQ {
+                sequence[ord1] as usize
+            } else {
+                ord1
+            };
+            let p0 = &packets[idx0];
+            let p1 = &packets[idx1];
+            let a0 = p0.amount;
+            let a1 = p1.amount;
+            let total = add_down(add_down(0.0, a0), a1);
+            let after = round_down_f32(add_down(f64::from(before), total));
+            let received = f64::from(after) - f64::from(before);
+            let factor = if flife_core::numerics::is_finite_positive(total) {
+                received / total
+            } else {
+                0.0
+            };
+            run.energy[at] = after;
+            if let Some(rec_slot) = received_iter.next() {
+                *rec_slot = received;
+            }
+            occupied += 1;
+
+            if factor != 0.0 {
+                let d0 = &directions[p0.entry as usize][..M];
+                let d1 = &directions[p1.entry as usize][..M];
                 let dst_row = &mut accum[batch_len];
-                for (dst, &component) in dst_row.iter_mut().zip(dir) {
-                    *dst = (total * component) * factor;
+                for ((dst, &c0), &c1) in dst_row.iter_mut().zip(d0).zip(d1) {
+                    *dst = ((0.0 + a0 * c0) + a1 * c1) * factor;
                 }
                 cell_at[batch_len] = at;
                 batch_len += 1;
                 if batch_len == REDUCE_BATCH {
+                    if pending_len > 0 {
+                        scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
+                        pending_len = 0;
+                    }
                     flush_moment_batch_const::<M>(
                         &mut run.moments[..M],
                         batch_len,
@@ -2640,12 +2794,19 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
             cell_at[batch_len] = at;
             batch_len += 1;
             if batch_len == REDUCE_BATCH {
+                if pending_len > 0 {
+                    scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
+                    pending_len = 0;
+                }
                 flush_moment_batch_const::<M>(&mut run.moments[..M], batch_len, &cell_at, &accum);
                 batch_len = 0;
             }
         }
     }
     if batch_len > 0 {
+        if pending_len > 0 {
+            scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
+        }
         flush_moment_batch_const::<M>(&mut run.moments[..M], batch_len, &cell_at, &accum);
     }
     occupied

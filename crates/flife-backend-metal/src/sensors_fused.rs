@@ -15,7 +15,9 @@ use flife_core::CoreError;
 use flife_core::memory::capacity_bytes;
 use flife_core::numerics::log2;
 use flife_field::grid::FIELD_PLANES;
-use flife_neural::{SENSOR_WIDTH, SensorScales};
+use flife_neural::{
+    FUSED_CHEMISTRY_CELL_WORDS, FUSED_CHEMISTRY_DOT_WORDS, SENSOR_WIDTH, SensorScales,
+};
 use ft_kernel_metal::compute::{Grid, MathMode, Pipeline};
 
 use crate::owner::{Buffer, DeviceOwner, Kernel, Owned, Purpose, metal};
@@ -33,8 +35,8 @@ pub const FUSED_MOMENTS: usize = FUSED_PLANES - 1;
 /// Words per organism dynamic input (`7` binary64 values).
 pub const DYNAMIC_WORDS: usize = 14;
 /// Words per organism resident trait record (`33` binary64 motion responses +
-/// `level`, `blends`, and `blend_t`).
-pub const TRAIT_WORDS: usize = 70;
+/// `level`, `blends`, `blend_t`, and `32` binary64 chemical affinities).
+pub const TRAIT_WORDS: usize = 134;
 /// Header words at the start of each shard's `sense_jobs` buffer
 /// (`[shard_job_count, job_base]`).
 pub const SENSE_JOBS_HEADER: usize = 2;
@@ -47,6 +49,8 @@ pub const SIMD_THREADS: usize = 32;
 
 const PREP_WORDS: usize = 36;
 const PROD_XY_WORDS: usize = 128;
+const CHEM_PARAMS_WORDS: usize = 4;
+const _: () = assert!(FUSED_CHEMISTRY_DOT_WORDS + FUSED_CHEMISTRY_CELL_WORDS <= PREP_WORDS);
 const HEADER_WORDS: usize = 28;
 const LEVEL_DESC_WORDS: usize = 10;
 const TRANSPOSE_WORDS: usize = 1;
@@ -126,9 +130,11 @@ pub fn blend_for_scale(
     Ok((level, blends, t))
 }
 
-/// Pack one organism's genome-immutable sensing traits into `dst[0..TRAIT_WORDS]`.
+/// Pack one organism's genome-immutable sensing and chemistry traits into
+/// `dst[0..TRAIT_WORDS]`.
 pub fn pack_traits_into(
     motion_response: &[f64; FUSED_PLANES],
+    affinity: &[f64; FUSED_MOMENTS],
     level: u32,
     blends: u32,
     blend_t: f64,
@@ -140,6 +146,9 @@ pub fn pack_traits_into(
     dst[66] = level;
     dst[67] = blends;
     put(dst, 68, blend_t);
+    for (c, &a) in affinity.iter().enumerate() {
+        put(dst, 70 + 2 * c, a);
+    }
 }
 
 /// Pack one organism's per-tick dynamic sensing fields into `dst[0..DYNAMIC_WORDS]`.
@@ -261,7 +270,11 @@ fn field_buffers_device_bytes(geom: FusedFieldGeometry) -> Result<u64, CoreError
         .checked_add(aos_values)
         .and_then(|v| v.checked_add(pyr_energy_words))
         .and_then(|v| v.checked_add(pyr_moment_words))
-        .and_then(|v| v.checked_add(TRANSPOSE_WORDS + first_words + next_words + sense_params_len))
+        .and_then(|v| {
+            v.checked_add(
+                TRANSPOSE_WORDS + first_words + next_words + sense_params_len + CHEM_PARAMS_WORDS,
+            )
+        })
         .ok_or_else(overflow)?;
     u64::try_from(total_words)
         .ok()
@@ -304,6 +317,7 @@ struct FusedBuffers {
     first_params: Option<Owned<u32>>,
     next_params: Vec<Owned<u32>>,
     sense_params: Owned<u32>,
+    chem_params: Owned<u32>,
     dynamic: Owned<u32>,
     prep: Owned<u32>,
     prod_xy: Owned<u32>,
@@ -363,6 +377,10 @@ pub struct FusedSensors {
     prep_energy: Pipeline,
     moments: Pipeline,
     reduce_accel: Pipeline,
+    chem_terms0: Pipeline,
+    chem_terms1: Pipeline,
+    chem_reduce0: Pipeline,
+    chem_reduce1: Pipeline,
     buffers: Option<FusedBuffers>,
     host_params: Vec<u32>,
 }
@@ -423,6 +441,10 @@ impl FusedSensors {
             prep_energy: pipeline("sensor_prep_energy")?,
             moments: pipeline("sensor_moments")?,
             reduce_accel: pipeline("sensor_reduce_accel")?,
+            chem_terms0: pipeline("chemistry_terms_pair0_v1")?,
+            chem_terms1: pipeline("chemistry_terms_pair1_v1")?,
+            chem_reduce0: pipeline("chemistry_reduce_pair0_v1")?,
+            chem_reduce1: pipeline("chemistry_reduce_pair1_v1")?,
             owner,
             buffers: None,
             host_params: Vec::new(),
@@ -559,6 +581,7 @@ impl FusedSensors {
                 first_params,
                 next_params,
                 sense_params: owner.zeroed_owned(sense_params_len)?,
+                chem_params: owner.zeroed_owned(CHEM_PARAMS_WORDS)?,
                 dynamic: owner
                     .zeroed_owned(cap.checked_mul(DYNAMIC_WORDS).ok_or_else(overflow)?)?,
                 prep: owner.zeroed_owned(cap.checked_mul(PREP_WORDS).ok_or_else(overflow)?)?,
@@ -1179,5 +1202,209 @@ impl FusedSensors {
             *dst = [f64::from_bits(ax), f64::from_bits(ay)];
         }
         Ok(())
+    }
+
+    /// Execute the two-pair `chemistry_terms_pair{0,1}_v1` +
+    /// `chemistry_reduce_pair{0,1}_v1` exact channel-order (`0..32`) dot-product
+    /// pipeline across already-resident `shards`
+    /// (`(shard_job_count, traits_buf, sense_jobs_buf)`), reusing `buf.field`,
+    /// `buf.moments_aos`, `buf.prep` (dots output at `0..row_count*8`, 4 cell
+    /// indices per row at `row_count*8..row_count*12`), and `buf.prod_xy`
+    /// (per-pair 2x32 terms).
+    ///
+    /// Runs purely on the caller thread with ZERO worker-pool calls and ZERO
+    /// device allocations. Returns `(dispatched_kernels, device_seconds)`.
+    ///
+    /// # Errors
+    /// Layout mismatch, missing buffers, or Metal command error.
+    pub fn run_chemistry_dots_shards(
+        &self,
+        row_count: usize,
+        cells_words: &[u32],
+        shards: &[(usize, Buffer<u32>, Buffer<u32>)],
+        dots_out_words: &mut [u32],
+    ) -> Result<(usize, f64), CoreError> {
+        let Some(buf) = self.buffers.as_ref() else {
+            return Err(CoreError::StateConflict {
+                operation: "run fused chemistry dots",
+                detail: "fused sensor buffers missing".to_owned(),
+            });
+        };
+        if row_count > buf.row_capacity {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "metal fused chemistry rows",
+                detail: format!(
+                    "row_count {row_count} exceeds prepared capacity {}",
+                    buf.row_capacity
+                ),
+            });
+        }
+        let expected_cell_words = row_count
+            .checked_mul(FUSED_CHEMISTRY_CELL_WORDS)
+            .ok_or_else(overflow)?;
+        let expected_dot_words = row_count
+            .checked_mul(FUSED_CHEMISTRY_DOT_WORDS)
+            .ok_or_else(overflow)?;
+        if cells_words.len() != expected_cell_words {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "metal fused chemistry cells",
+                detail: format!(
+                    "expected {expected_cell_words} words for {row_count} rows, got {}",
+                    cells_words.len()
+                ),
+            });
+        }
+        if dots_out_words.len() != expected_dot_words {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "metal fused chemistry dots",
+                detail: format!(
+                    "expected {expected_dot_words} words for {row_count} rows, got {}",
+                    dots_out_words.len()
+                ),
+            });
+        }
+        if row_count == 0 || shards.is_empty() {
+            return Ok((0, 0.0));
+        }
+
+        let cp = [
+            word(buf.levels_layout[0].cells)?,
+            word(row_count)?,
+            word(expected_dot_words)?,
+            0,
+        ];
+        let owner = &self.owner;
+        owner.write_slice(buf.chem_params.buffer(), 0, &cp)?;
+        owner.write_slice(buf.prep.buffer(), expected_dot_words, cells_words)?;
+
+        let mut bindings_storage: Vec<Vec<crate::owner::Binding>> =
+            Vec::with_capacity(2 * shards.len() + 2);
+        let mut grids: Vec<(&Pipeline, Grid)> = Vec::with_capacity(2 * shards.len() + 2);
+        let reduce_grid = Grid::linear((row_count * 2).div_ceil(BLOCK_THREADS), BLOCK_THREADS);
+
+        // Pair 0 (packets 0, 1): 32-lane terms + 2-thread/org exact 0..32 reduce.
+        for &(shard_count, traits_buf, sense_jobs_buf) in shards {
+            if shard_count == 0 {
+                continue;
+            }
+            bindings_storage.push(vec![
+                buf.field.buffer().reads(),
+                buf.moments_aos.buffer().reads(),
+                buf.chem_params.buffer().reads(),
+                traits_buf.reads(),
+                sense_jobs_buf.reads(),
+                buf.prep.buffer().reads(),
+                buf.prod_xy.buffer().writes(),
+            ]);
+            grids.push((&self.chem_terms0, Grid::linear(shard_count, SIMD_THREADS)));
+        }
+        if grids.is_empty() {
+            return Ok((0, 0.0));
+        }
+        bindings_storage.push(vec![
+            buf.chem_params.buffer().reads(),
+            buf.prod_xy.buffer().reads(),
+            buf.prep.buffer().writes(),
+        ]);
+        grids.push((&self.chem_reduce0, reduce_grid));
+
+        // Pair 1 (packets 2, 3): 32-lane terms + 2-thread/org exact 0..32 reduce.
+        for &(shard_count, traits_buf, sense_jobs_buf) in shards {
+            if shard_count == 0 {
+                continue;
+            }
+            bindings_storage.push(vec![
+                buf.field.buffer().reads(),
+                buf.moments_aos.buffer().reads(),
+                buf.chem_params.buffer().reads(),
+                traits_buf.reads(),
+                sense_jobs_buf.reads(),
+                buf.prep.buffer().reads(),
+                buf.prod_xy.buffer().writes(),
+            ]);
+            grids.push((&self.chem_terms1, Grid::linear(shard_count, SIMD_THREADS)));
+        }
+        bindings_storage.push(vec![
+            buf.chem_params.buffer().reads(),
+            buf.prod_xy.buffer().reads(),
+            buf.prep.buffer().writes(),
+        ]);
+        grids.push((&self.chem_reduce1, reduce_grid));
+
+        let kernels: Vec<Kernel<'_>> = grids
+            .into_iter()
+            .zip(&bindings_storage)
+            .map(|((pipeline, grid), bindings)| Kernel {
+                pipeline,
+                bindings,
+                grid,
+            })
+            .collect();
+        let receipt = owner.submit_batch(&kernels)?;
+        owner
+            .read(buf.prep.buffer(), Purpose::Readback)?
+            .read(dots_out_words)?;
+        Ok((receipt.kernels, receipt.device_seconds))
+    }
+
+    /// Standalone `field_transpose_moments_aos` + chemistry dots runner for
+    /// 0-ULP parity and 400k timing tests.
+    ///
+    /// # Errors
+    /// Any Metal allocation, layout, or submission error.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "standalone fused chemistry dots parity/benchmark runner taking flat test buffers"
+    )]
+    pub fn run_chemistry_dots_standalone(
+        &mut self,
+        geom: FusedFieldGeometry,
+        field_f32: &[f32],
+        traits_words: &[u32],
+        sense_jobs_words: &[u32],
+        cells_words: &[u32],
+        row_count: usize,
+        dots_out_words: &mut [u32],
+    ) -> Result<f64, CoreError> {
+        let job_count = sense_jobs_words.len() / SENSE_JOB_WORDS;
+        self.prepare_buffers(geom, row_count)?;
+        let Some(buf) = self.buffers.as_ref() else {
+            return Err(CoreError::StateConflict {
+                operation: "run standalone fused chemistry dots",
+                detail: "buffers missing".to_owned(),
+            });
+        };
+        let owner = &self.owner;
+        owner.write_slice(buf.field.buffer(), 0, field_f32)?;
+        let traits_buf = owner.zeroed_owned(traits_words.len().max(1))?;
+        if !traits_words.is_empty() {
+            owner.write_slice(traits_buf.buffer(), 0, traits_words)?;
+        }
+        let mut header_and_jobs = Vec::with_capacity(SENSE_JOBS_HEADER + sense_jobs_words.len());
+        header_and_jobs.push(word(job_count)?);
+        header_and_jobs.push(0);
+        header_and_jobs.extend_from_slice(sense_jobs_words);
+        let jobs_buf = owner.zeroed_owned(header_and_jobs.len())?;
+        owner.write_slice(jobs_buf.buffer(), 0, &header_and_jobs)?;
+
+        let transpose_groups = buf.levels_layout[0].cells.div_ceil(32);
+        let t_bindings = [
+            buf.field.buffer().reads(),
+            buf.transpose_params.buffer().reads(),
+            buf.moments_aos.buffer().writes(),
+        ];
+        let _ = owner.submit_batch(&[Kernel {
+            pipeline: &self.transpose,
+            bindings: &t_bindings,
+            grid: Grid::linear(transpose_groups, BLOCK_THREADS),
+        }])?;
+
+        let (_kernels, chem_seconds) = self.run_chemistry_dots_shards(
+            row_count,
+            cells_words,
+            &[(job_count, traits_buf.buffer(), jobs_buf.buffer())],
+            dots_out_words,
+        )?;
+        Ok(chem_seconds)
     }
 }

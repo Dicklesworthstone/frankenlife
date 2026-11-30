@@ -21,10 +21,11 @@ use crate::sources::{
 };
 use crate::state::{FieldPair, FieldState};
 use crate::transport::{
-    CarrierTransport, FluxEdges, TightJunctions, TransportPlan, TransportReport, TransportScratch,
-    VascularField, count_cell_occupancy, sum as transport_sum, transport,
-    transport_dual_carrier_on, transport_energy_single_substep_report, transport_flux_on,
-    transport_on, validate_single_substep_transport,
+    CarrierTransport, EnergyTerms, FluxEdges, TightJunctions, TransportPlan, TransportReport,
+    TransportScratch, VascularField, count_cell_occupancy, report as transport_report,
+    sum as transport_sum, transport, transport_dual_carrier_on,
+    transport_energy_single_substep_terms_only, transport_flux_on, transport_on,
+    validate_single_substep_transport,
 };
 use crate::uptake::{Grants, apply_grants_on};
 
@@ -952,17 +953,115 @@ pub fn advance_field_wave2_on(
             }
             let sup_slice = &mut supports[..sources.len()];
             let grid = *next.grid();
-            precomputed_refused = supports_on(
-                kernel,
-                phase2.source_kernels,
-                &grid,
-                sources,
-                sup_slice,
-                Some(step),
+            let cells = spec.cells;
+            let (src_energy, src_moments_all) = current.as_slice().split_at(cells);
+            let (dst_energy, dst_moments_all) = next.as_mut_slice().split_at_mut(cells);
+
+            // Wave A: overlap plane-0 energy stencil+decay (Task 0) and
+            // `energy_before = sum(src_energy)` (Task 1) concurrently with
+            // chunked source-support construction. Keep total task count
+            // `< worker_budget * 8` so guided self-scheduling issues chunk size
+            // 1 on initial claims and never bundles both energy tasks onto one
+            // core.
+            enum WaveATask<'a> {
+                EnergyStencilDecay {
+                    src: &'a [f32],
+                    dst: &'a mut [f32],
+                    terms: Option<EnergyTerms>,
+                },
+                EnergyBefore {
+                    src: &'a [f32],
+                    sum: f64,
+                },
+                SourceChunk {
+                    start: usize,
+                    sources: &'a [Source],
+                    supports: &'a mut [SourceSupport],
+                    first_error: Option<(usize, CoreError)>,
+                },
+            }
+            let max_source_chunks = worker_budget.saturating_mul(8).saturating_sub(3).max(1);
+            let source_chunks = sources.len().min(max_source_chunks).max(1);
+            let chunk_len = sources.len().div_ceil(source_chunks);
+            let mut wave_a_tasks: Vec<WaveATask<'_>> = Vec::with_capacity(2 + source_chunks);
+            wave_a_tasks.push(WaveATask::EnergyStencilDecay {
+                src: src_energy,
+                dst: dst_energy,
+                terms: None,
+            });
+            wave_a_tasks.push(WaveATask::EnergyBefore {
+                src: src_energy,
+                sum: 0.0,
+            });
+            let mut base = 0_usize;
+            for (src_chunk, sup_chunk) in sources
+                .chunks(chunk_len)
+                .zip(sup_slice.chunks_mut(chunk_len))
+            {
+                wave_a_tasks.push(WaveATask::SourceChunk {
+                    start: base,
+                    sources: src_chunk,
+                    supports: sup_chunk,
+                    first_error: None,
+                });
+                base += src_chunk.len();
+            }
+            let per_source_kernels = phase2.source_kernels;
+            flife_core::pool::parallel_tasks(
                 worker_budget,
+                "source supports and energy transport",
+                &mut wave_a_tasks,
+                |_, task| match task {
+                    WaveATask::EnergyStencilDecay { src, dst, terms } => {
+                        *terms = Some(transport_energy_single_substep_terms_only(&spec, src, dst));
+                    }
+                    WaveATask::EnergyBefore { src, sum } => {
+                        *sum = transport_sum(src);
+                    }
+                    WaveATask::SourceChunk {
+                        start,
+                        sources: chunk_src,
+                        supports: chunk_sup,
+                        first_error,
+                    } => {
+                        for (offset, (source, support)) in
+                            chunk_src.iter().zip(chunk_sup.iter_mut()).enumerate()
+                        {
+                            let index = *start + offset;
+                            if source.power() == 0.0 {
+                                support.clear_for_zero_power();
+                                continue;
+                            }
+                            let active_kernel = per_source_kernels
+                                .and_then(|kernels| kernels.get(index))
+                                .unwrap_or(kernel);
+                            if let Err(err) = active_kernel.support_into(&grid, source.center(), support) {
+                                if first_error.is_none() {
+                                    *first_error = Some((index, err));
+                                }
+                                continue;
+                            }
+                            support.prepare_amounts(source, step);
+                        }
+                    }
+                },
             )?;
+            let mut energy_terms: Option<EnergyTerms> = None;
+            let mut energy_before = 0.0_f64;
+            for task in wave_a_tasks {
+                match task {
+                    WaveATask::EnergyStencilDecay { terms, .. } => energy_terms = terms,
+                    WaveATask::EnergyBefore { sum, .. } => energy_before = sum,
+                    WaveATask::SourceChunk { first_error, .. } => {
+                        if precomputed_refused.is_none() && first_error.is_some() {
+                            precomputed_refused = first_error;
+                        }
+                    }
+                }
+            }
             precomputed_supports = true;
             if precomputed_refused.is_none()
+                && let Some(terms) = energy_terms
                 && sources
                     .iter()
                     .zip(sup_slice.iter())
@@ -970,25 +1069,36 @@ pub fn advance_field_wave2_on(
             {
                 let width = spec.coefficients.width;
                 let height = spec.coefficients.height;
-                let cells = spec.cells;
-                let (src_energy, src_moments_all) = current.as_slice().split_at(cells);
-                let (dst_energy, dst_moments_all) = next.as_mut_slice().split_at_mut(cells);
                 let src_moments = &src_moments_all[..channels * cells];
                 let dst_moments = &mut dst_moments_all[..channels * cells];
                 let sup_ref: &[SourceSupport] = sup_slice;
+                let energy_transport = transport_report(plan, energy_before, terms);
 
-                // Row-aligned L1D bands (~64 KiB = 16,384 cells per plane band).
+                // Size Wave B task count `< worker_budget * 8` so Task 0
+                // (`EnergyDeposit`) is claimed alone (chunk size 1) instead of
+                // piggybacking `MomentBand` tasks onto the serial energy core.
+                // `transport_and_deposit_moment_band_group` subdivides each
+                // band internally into L1D-resident 4-plane sub-bands.
                 const MAX_GROUP_PLANES: usize = 8;
-                let band_rows = (16_384 / width.max(1)).clamp(1, height.max(1));
+                let group_planes = if channels >= MAX_GROUP_PLANES && height >= 16 {
+                    MAX_GROUP_PLANES
+                } else {
+                    4
+                };
+                let group_count = channels.div_ceil(group_planes);
+                let max_moment_tasks = worker_budget.saturating_mul(8).saturating_sub(2);
+                let target_bands = (max_moment_tasks / group_count.max(1)).clamp(4, 64);
+                let band_rows = height.div_ceil(target_bands).clamp(1, height.max(1));
                 let bands = height.div_ceil(band_rows);
-                let group_planes = if bands < 32 { 4 } else { MAX_GROUP_PLANES };
                 let band_len = band_rows * width;
 
+                #[expect(
+                    clippy::large_enum_variant,
+                    reason = "MomentBand accounts for nearly all entries in tasks; boxing would add ~128 heap allocations per tick"
+                )]
                 enum FusedStepTask<'a> {
-                    Energy {
-                        src: &'a [f32],
+                    EnergyDeposit {
                         dst: &'a mut [f32],
-                        transport: Option<TransportReport>,
                         reports: Vec<DepositReport>,
                         energy_after: f64,
                     },
@@ -1003,12 +1113,9 @@ pub fn advance_field_wave2_on(
                     },
                 }
 
-                let group_count = channels.div_ceil(group_planes);
                 let mut tasks: Vec<FusedStepTask<'_>> = Vec::with_capacity(1 + group_count * bands);
-                tasks.push(FusedStepTask::Energy {
-                    src: src_energy,
+                tasks.push(FusedStepTask::EnergyDeposit {
                     dst: dst_energy,
-                    transport: None,
                     reports: Vec::new(),
                     energy_after: 0.0,
                 });
@@ -1056,16 +1163,11 @@ pub fn advance_field_wave2_on(
                     "transport and deposit",
                     &mut tasks,
                     |_, task| match task {
-                        FusedStepTask::Energy {
-                            src,
+                        FusedStepTask::EnergyDeposit {
                             dst,
-                            transport,
                             reports,
                             energy_after,
                         } => {
-                            *transport = Some(transport_energy_single_substep_report(
-                                plan, &spec, src, dst,
-                            ));
                             reports.reserve(sources.len());
                             for (source, support) in sources.iter().zip(sup_ref) {
                                 reports.push(deposit_energy_prepared_slice(
@@ -1097,19 +1199,18 @@ pub fn advance_field_wave2_on(
                     },
                 )?;
                 return match tasks.into_iter().next() {
-                    Some(FusedStepTask::Energy {
-                        transport: Some(transported),
+                    Some(FusedStepTask::EnergyDeposit {
                         reports,
                         energy_after,
                         ..
                     }) => Ok(step_report_with_energy_after(
-                        transported,
+                        energy_transport,
                         reports,
                         energy_after,
                     )),
                     _ => Err(CoreError::StateConflict {
                         operation: "transport and deposit",
-                        detail: "missing energy transport/deposit task".to_owned(),
+                        detail: "missing energy deposit task".to_owned(),
                     }),
                 };
             }

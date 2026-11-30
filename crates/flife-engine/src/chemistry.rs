@@ -649,6 +649,77 @@ impl Chemistry {
         settle_efficiencies_trusted(self.toxicity_sensitivity, list, budget)
     }
 
+    /// Settle one organism with `0..=4` granted packets directly from exact
+    /// precomputed channel-order (`0..32`) dot products `a · z_k`, where
+    /// unused packet slots carry `u32::MAX` in `cells`.
+    ///
+    /// Bit-identical (0 ULP) to [`Chemistry::settle`] on the corresponding
+    /// packet list.
+    ///
+    /// # Errors
+    /// As [`Chemistry::settle`].
+    #[inline(always)]
+    pub(crate) fn settle_from_dots_4(
+        &self,
+        dots: [f64; 4],
+        grants: [f64; 4],
+        cells: [u32; 4],
+        budget: &mut EnergyBudget,
+    ) -> Result<UptakeSettlement, CoreError> {
+        if cells[0] != u32::MAX
+            && cells[1] != u32::MAX
+            && cells[2] != u32::MAX
+            && cells[3] != u32::MAX
+        {
+            let max_eff = self.maximum_efficiency;
+            let args = [
+                self.gain * dots[0] - self.threshold,
+                self.gain * dots[1] - self.threshold,
+                self.gain * dots[2] - self.threshold,
+                self.gain * dots[3] - self.threshold,
+            ];
+            let resp = match tanh_4(args) {
+                Some(r) => r,
+                None => eval_tanh_4_fallback(args, dots)?,
+            };
+            return settle_4_efficiencies_trusted(
+                self.toxicity_sensitivity,
+                grants,
+                [
+                    max_eff * resp[0],
+                    max_eff * resp[1],
+                    max_eff * resp[2],
+                    max_eff * resp[3],
+                ],
+                budget,
+            );
+        }
+        self.settle_from_dots_partial(dots, grants, cells, budget)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn settle_from_dots_partial(
+        &self,
+        dots: [f64; 4],
+        grants: [f64; 4],
+        cells: [u32; 4],
+        budget: &mut EnergyBudget,
+    ) -> Result<UptakeSettlement, CoreError> {
+        let mut pairs = [(0.0_f64, 0.0_f64); 4];
+        let mut count = 0_usize;
+        for k in 0..4 {
+            if cells[k] == u32::MAX {
+                continue;
+            }
+            let arg = self.gain * dots[k] - self.threshold;
+            let response = tanh(arg).ok_or_else(|| err_nonfinite_dot(dots[k]))?;
+            pairs[count] = (grants[k], self.maximum_efficiency * response);
+            count += 1;
+        }
+        settle_efficiencies_trusted(self.toxicity_sensitivity, &pairs[..count], budget)
+    }
+
     #[inline(always)]
     fn settle_one_4_ref(
         &self,

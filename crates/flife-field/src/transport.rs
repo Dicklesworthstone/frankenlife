@@ -560,7 +560,11 @@ pub fn energy_report(
     report(plan, energy_before, energy_terms(plan.decay_factor, plane))
 }
 
-fn report(plan: &TransportPlan, energy_before: f64, energy: EnergyTerms) -> TransportReport {
+pub(crate) fn report(
+    plan: &TransportPlan,
+    energy_before: f64,
+    energy: EnergyTerms,
+) -> TransportReport {
     TransportReport {
         substeps: plan.substeps,
         energy_before,
@@ -573,7 +577,7 @@ fn report(plan: &TransportPlan, energy_before: f64, energy: EnergyTerms) -> Tran
 
 /// One plane's sums, which only the energy plane reports.
 #[derive(Debug, Clone, Copy)]
-struct EnergyTerms {
+pub(crate) struct EnergyTerms {
     transported: f64,
     decay_removed: f64,
     after: f64,
@@ -671,17 +675,87 @@ pub(crate) fn validate_single_substep_transport(
 }
 
 /// Run single-substep energy-plane transport + decay and return the exact
-/// [`TransportReport`] (0-ULP bit-identical to [`transport_on`], folding
-/// `energy_before = sum(source)` into the single row pass over `source`).
-pub(crate) fn transport_energy_single_substep_report(
-    plan: &TransportPlan,
+/// [`EnergyTerms`] without summing `source`, allowing a peer worker to compute
+/// `energy_before = sum(source)` concurrently (0-ULP bit-identical to
+/// [`transport_on`]).
+pub(crate) fn transport_energy_single_substep_terms_only(
     spec: &SingleSubstepSpec,
     source: &[f32],
     target: &mut [f32],
-) -> TransportReport {
-    let (energy_before, terms) =
-        transport_energy_single_substep(&spec.coefficients, spec.decay_factor, source, target);
-    report(plan, energy_before, terms)
+) -> EnergyTerms {
+    let Coefficients {
+        center,
+        r_x,
+        r_y,
+        width,
+        height,
+    } = spec.coefficients;
+    let decay_factor = spec.decay_factor;
+    let cells = width.checked_mul(height);
+    if !matches!(cells, Some(c) if width > 0 && source.len() == c && target.len() == c) {
+        stencil_checked(&spec.coefficients, source, target);
+        return energy_terms(decay_factor, target);
+    }
+    let value = |c: f32, w: f32, e: f32, s: f32, n: f32| {
+        (center * f64::from(c)
+            + r_x * (f64::from(w) + f64::from(e))
+            + r_y * (f64::from(s) + f64::from(n))) as f32
+    };
+    let mut transported = 0.0_f64;
+    let mut decay_removed = 0.0_f64;
+    let mut after_sum = 0.0_f64;
+    let apply_decay = decay_factor != 1.0;
+    for (y, out) in target.chunks_exact_mut(width).enumerate() {
+        let south = if y == 0 { height - 1 } else { y - 1 };
+        let north = if y + 1 == height { 0 } else { y + 1 };
+        let row = &source[y * width..][..width];
+        let row_south = &source[south * width..][..width];
+        let row_north = &source[north * width..][..width];
+        let edge = |x: usize| {
+            let west = if x == 0 { width - 1 } else { x - 1 };
+            let east = if x + 1 == width { 0 } else { x + 1 };
+            value(row[x], row[west], row[east], row_south[x], row_north[x])
+        };
+        out[0] = edge(0);
+        if width > 1 {
+            out[width - 1] = edge(width - 1);
+        }
+        if width > 2 {
+            let inner = 1..width - 1;
+            for (((((slot, &c), &w), &e), &s), &n) in out[inner.clone()]
+                .iter_mut()
+                .zip(&row[inner.clone()])
+                .zip(&row[..width - 2])
+                .zip(&row[2..])
+                .zip(&row_south[inner.clone()])
+                .zip(&row_north[inner])
+            {
+                *slot = value(c, w, e, s, n);
+            }
+        }
+        if apply_decay {
+            for slot in out.iter_mut() {
+                let before = f64::from(*slot);
+                transported += before;
+                let after = (before * decay_factor) as f32;
+                let after_f64 = f64::from(after);
+                decay_removed += before - after_f64;
+                after_sum += after_f64;
+                *slot = after;
+            }
+        } else {
+            for &v in out.iter() {
+                let before = f64::from(v);
+                transported += before;
+                after_sum += before;
+            }
+        }
+    }
+    EnergyTerms {
+        transported,
+        decay_removed,
+        after: after_sum,
+    }
 }
 
 fn transport_on_single_substep(

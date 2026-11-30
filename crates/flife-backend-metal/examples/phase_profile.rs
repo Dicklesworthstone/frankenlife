@@ -60,9 +60,8 @@ use flife_field::{
     Source, SourceKernel, TransportPlan, UptakeBackend, UptakeCell,
 };
 use flife_neural::{
-    ArenaSlot, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs,
-    FusedChemistryConstants, FusedSensorField, RawOutputs, SensedControllerJob,
-    SensedOrganismDynamic,
+    ArenaSlot, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs, FusedSensorField,
+    RawOutputs, SensedControllerJob, SensedOrganismDynamic,
 };
 
 const BUNDLE_A_TOML: &str = include_str!("../../../presets/morphogenesis-tissue-v2.toml");
@@ -675,21 +674,20 @@ impl ControllerBackend for TimedController {
             })
     }
 
-    fn supports_fused_chemistry_v1(&self) -> bool {
-        self.inner.supports_fused_chemistry_v1()
+    fn supports_fused_chemistry_dots_v1(&self) -> bool {
+        self.inner.supports_fused_chemistry_dots_v1()
     }
 
-    fn run_fused_chemistry_v1(
+    fn run_fused_chemistry_dots_v1(
         &mut self,
-        constants: &FusedChemistryConstants,
-        packets_words: &[u32],
-        outcomes_words: &mut [u32],
+        cells_words: &[u32],
+        dots_out_words: &mut [u32],
     ) -> Result<bool, CoreError> {
         let owner = &self.owner;
         let inner = &mut self.inner;
         self.counters
             .record(Subphase::SettleChemistry, Some(owner), || {
-                inner.run_fused_chemistry_v1(constants, packets_words, outcomes_words)
+                inner.run_fused_chemistry_dots_v1(cells_words, dots_out_words)
             })
     }
 

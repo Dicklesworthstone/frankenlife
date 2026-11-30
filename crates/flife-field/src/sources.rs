@@ -1669,18 +1669,125 @@ pub(crate) fn deposit_moment_band_group(
     Ok(())
 }
 
-/// Fused single-substep moment transport, decay, and source deposition over one
-/// L1D-resident row band (`band_start..band_end`, `~64 KiB` per plane) across a
-/// group of moment planes.
-///
-/// Filters active sources for `[band_start, band_end)` once on the stack, then
-/// for each plane in the group runs [`crate::transport::stencil_rows_band_decayed`]
-/// straight into the L1D-resident target band and immediately deposits the
-/// band's active sources onto that hot slice — eliminating the `256 MB/tick`
-/// DRAM re-read + re-write of 32 moment planes between transport and deposition
-/// (0-ULP bit-identical to `transport_on` followed by `deposit_moment_band_group`).
+/// Deposit active sources onto a single L1D-resident sub-band of 4 moment
+/// planes in lockstep so each source's `support.amounts` (`f64`) and clipped
+/// run boundaries are read once across all 4 channels (4× less `amounts`
+/// traffic, using only 4 L1D ways on power-of-two grids, 0-ULP bit-identical).
+#[inline(never)]
 #[expect(
     clippy::too_many_arguments,
+    reason = "out-of-line 4-plane lockstep source deposition kernel keeping register allocation tight"
+)]
+fn deposit_subband_4planes(
+    sub_start: usize,
+    sub_end: usize,
+    ch_base: usize,
+    d0: &mut [f32],
+    d1: &mut [f32],
+    d2: &mut [f32],
+    d3: &mut [f32],
+    active: &[(usize, usize)],
+    sources: &[Source],
+    supports: &[SourceSupport],
+) {
+    for &(idx, first_run) in active {
+        let src = &sources[idx];
+        let c0 = component(src, ch_base);
+        let c1 = component(src, ch_base + 1);
+        let c2 = component(src, ch_base + 2);
+        let c3 = component(src, ch_base + 3);
+        if c0 == 0.0 && c1 == 0.0 && c2 == 0.0 && c3 == 0.0 {
+            continue;
+        }
+        let support = &supports[idx];
+        if support.max_cell < sub_start {
+            continue;
+        }
+        let runs = &support.runs[first_run..];
+        if runs.is_empty() || runs[0].cell_start >= sub_end {
+            continue;
+        }
+        let amounts = &support.amounts;
+        if c0 != 0.0 && c1 != 0.0 && c2 != 0.0 && c3 != 0.0 {
+            for &run in runs {
+                if run.cell_start >= sub_end {
+                    break;
+                }
+                let s = run.cell_start.max(sub_start);
+                let e = (run.cell_start + run.len).min(sub_end);
+                if s >= e {
+                    continue;
+                }
+                let ls = s - sub_start;
+                let le = e - sub_start;
+                let a_s = run.offset + (s - run.cell_start);
+                let a_e = a_s + (e - s);
+                for ((((s0, s1), s2), s3), &amount) in d0[ls..le]
+                    .iter_mut()
+                    .zip(&mut d1[ls..le])
+                    .zip(&mut d2[ls..le])
+                    .zip(&mut d3[ls..le])
+                    .zip(&amounts[a_s..a_e])
+                {
+                    *s0 = (f64::from(*s0) + amount * c0) as f32;
+                    *s1 = (f64::from(*s1) + amount * c1) as f32;
+                    *s2 = (f64::from(*s2) + amount * c2) as f32;
+                    *s3 = (f64::from(*s3) + amount * c3) as f32;
+                }
+            }
+        } else {
+            for &run in runs {
+                if run.cell_start >= sub_end {
+                    break;
+                }
+                let s = run.cell_start.max(sub_start);
+                let e = (run.cell_start + run.len).min(sub_end);
+                if s >= e {
+                    continue;
+                }
+                let ls = s - sub_start;
+                let le = e - sub_start;
+                let a_s = run.offset + (s - run.cell_start);
+                let a_e = a_s + (e - s);
+                let a = &amounts[a_s..a_e];
+                if c0 != 0.0 {
+                    for (slot, &amount) in d0[ls..le].iter_mut().zip(a) {
+                        *slot = (f64::from(*slot) + amount * c0) as f32;
+                    }
+                }
+                if c1 != 0.0 {
+                    for (slot, &amount) in d1[ls..le].iter_mut().zip(a) {
+                        *slot = (f64::from(*slot) + amount * c1) as f32;
+                    }
+                }
+                if c2 != 0.0 {
+                    for (slot, &amount) in d2[ls..le].iter_mut().zip(a) {
+                        *slot = (f64::from(*slot) + amount * c2) as f32;
+                    }
+                }
+                if c3 != 0.0 {
+                    for (slot, &amount) in d3[ls..le].iter_mut().zip(a) {
+                        *slot = (f64::from(*slot) + amount * c3) as f32;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Fused single-substep moment transport, decay, and source deposition over one
+/// row band (`band_start..band_end`) across a group of moment planes.
+///
+/// Filters active sources for `[band_start, band_end)` once on the stack, then
+/// processes 4-plane sub-groups across L1D-resident row sub-bands (`<= 8,192`
+/// cells = `32 KiB`/plane, `128 KiB` total across 4 L1D ways): running
+/// [`crate::transport::stencil_rows_band_decayed`] into the 4 hot slices and
+/// immediately depositing every active source in 4-plane lockstep so
+/// `support.amounts` is read once per 4 channels (0-ULP bit-identical to
+/// `transport_on` followed by `deposit_moment_band_group`).
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "private fused single-substep Phase-2 moment band kernel taking pre-split source/target planes"
 )]
 pub(crate) fn transport_and_deposit_moment_band_group(
@@ -1729,8 +1836,139 @@ pub(crate) fn transport_and_deposit_moment_band_group(
         active_len += 1;
     }
     let all_fit = src_cursor == total_sources;
-    for (offset, (&src_plane, dst_band)) in src_planes.iter().zip(dst_planes.iter_mut()).enumerate()
+    let width = spec.coefficients.width.max(1);
+    let band_cells = band_end - band_start;
+    let band_rows = band_cells / width;
+    let sub_rows = (8_192 / width).clamp(1, band_rows.max(1));
+    let sub_cells = sub_rows * width;
+
+    let (src_quads, src_rem) = src_planes.as_chunks::<4>();
+    let (dst_quads, dst_rem) = dst_planes.as_chunks_mut::<4>();
+    for (q_idx, (&[sp0, sp1, sp2, sp3], [dp0, dp1, dp2, dp3])) in
+        src_quads.iter().zip(dst_quads.iter_mut()).enumerate()
     {
+        let ch_base = channel_base + q_idx * 4;
+        if band_rows > sub_rows && band_rows * width == band_cells {
+            let mut local_row = 0_usize;
+            for (((d0, d1), d2), d3) in dp0
+                .chunks_mut(sub_cells)
+                .zip(dp1.chunks_mut(sub_cells))
+                .zip(dp2.chunks_mut(sub_cells))
+                .zip(dp3.chunks_mut(sub_cells))
+            {
+                let cur_cells = d0.len();
+                let cur_rows = cur_cells / width;
+                let sub_row_start = row_start + local_row;
+                let sub_start = band_start + local_row * width;
+                let sub_end = sub_start + cur_cells;
+                crate::transport::stencil_rows_band_decayed(
+                    &spec.coefficients,
+                    sp0,
+                    d0,
+                    sub_row_start,
+                    spec.decay_factor,
+                );
+                crate::transport::stencil_rows_band_decayed(
+                    &spec.coefficients,
+                    sp1,
+                    d1,
+                    sub_row_start,
+                    spec.decay_factor,
+                );
+                crate::transport::stencil_rows_band_decayed(
+                    &spec.coefficients,
+                    sp2,
+                    d2,
+                    sub_row_start,
+                    spec.decay_factor,
+                );
+                crate::transport::stencil_rows_band_decayed(
+                    &spec.coefficients,
+                    sp3,
+                    d3,
+                    sub_row_start,
+                    spec.decay_factor,
+                );
+                deposit_subband_4planes(
+                    sub_start,
+                    sub_end,
+                    ch_base,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                    &active[..active_len],
+                    sources,
+                    supports,
+                );
+                if !all_fit {
+                    deposit_moment_band_group(
+                        sub_start,
+                        sub_end,
+                        ch_base,
+                        &mut [d0, d1, d2, d3],
+                        &sources[src_cursor..],
+                        &supports[src_cursor..],
+                    )?;
+                }
+                local_row += cur_rows;
+            }
+        } else {
+            crate::transport::stencil_rows_band_decayed(
+                &spec.coefficients,
+                sp0,
+                dp0,
+                row_start,
+                spec.decay_factor,
+            );
+            crate::transport::stencil_rows_band_decayed(
+                &spec.coefficients,
+                sp1,
+                dp1,
+                row_start,
+                spec.decay_factor,
+            );
+            crate::transport::stencil_rows_band_decayed(
+                &spec.coefficients,
+                sp2,
+                dp2,
+                row_start,
+                spec.decay_factor,
+            );
+            crate::transport::stencil_rows_band_decayed(
+                &spec.coefficients,
+                sp3,
+                dp3,
+                row_start,
+                spec.decay_factor,
+            );
+            deposit_subband_4planes(
+                band_start,
+                band_end,
+                ch_base,
+                dp0,
+                dp1,
+                dp2,
+                dp3,
+                &active[..active_len],
+                sources,
+                supports,
+            );
+            if !all_fit {
+                deposit_moment_band_group(
+                    band_start,
+                    band_end,
+                    ch_base,
+                    &mut [&mut *dp0, &mut *dp1, &mut *dp2, &mut *dp3],
+                    &sources[src_cursor..],
+                    &supports[src_cursor..],
+                )?;
+            }
+        }
+    }
+
+    let rem_base = src_quads.len() * 4;
+    for (offset, (&src_plane, dst_band)) in src_rem.iter().zip(dst_rem.iter_mut()).enumerate() {
         crate::transport::stencil_rows_band_decayed(
             &spec.coefficients,
             src_plane,
@@ -1738,7 +1976,7 @@ pub(crate) fn transport_and_deposit_moment_band_group(
             row_start,
             spec.decay_factor,
         );
-        let ch = channel_base + offset;
+        let ch = channel_base + rem_base + offset;
         for &(idx, first_run) in &active[..active_len] {
             let c = component(&sources[idx], ch);
             if c == 0.0 {

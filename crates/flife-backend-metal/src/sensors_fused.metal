@@ -25,7 +25,7 @@ constant d64 SF_TANH_RAT = 0x4002000000000000ul;   // 2.25
 constant uint SF_PLANES = 33u;
 constant uint SF_INPUT_WIDTH = 104u;
 constant uint SF_DYNAMIC_WORDS = 14u;
-constant uint SF_TRAIT_WORDS = 70u;
+constant uint SF_TRAIT_WORDS = 134u;
 constant uint SF_SENSE_JOBS_HEADER = 2u;
 constant uint SF_JOB_WORDS = 2u;
 constant uint SF_PREP_WORDS = 36u;
@@ -933,4 +933,171 @@ kernel void sensor_reduce_accel(
         acc = d_add(acc, sf_word(prod_xy, pbase + 2u * k));
     }
     sf_store(accel_out, row * 4u + axis * 2u, acc);
+}
+
+// ---------------------------------------------------------------------------
+// Kernel 6a + 6b: Zero-SRAM 100%-SIMD-occupancy two-pair chemistry dot-product
+// pipeline reusing existing `field`, transposed `moments_aos`, per-shard
+// resident `traits` (affinity at words 70..134), `sense_jobs`, `prep` (dots
+// output at `0..count*8`, 4 cell indices per row at `cells_off..cells_off+count*4`),
+// and `prod_xy` (temporary 2x32 terms per organism).
+//
+// `chem_params` (4 u32):
+//   [0] cells
+//   [1] row_count
+//   [2] cells_offset_words (= row_count * 8 inside `prep`)
+//   [3] reserved
+// ---------------------------------------------------------------------------
+
+constant uint SF_CHEM_CELL_WORDS = 4u;
+constant uint SF_CHEM_DOT_WORDS = 8u;
+constant uint SF_CHEM_SKIP_CELL = 0xFFFFFFFFu;
+
+static inline void chemistry_terms_pair_impl(
+    device const uint *field,
+    device const uint *moments_aos,
+    device const uint *chem_params,
+    device const uint *traits,
+    device const uint *sense_jobs,
+    device const uint *prep_buf,
+    device uint *terms_out,
+    uint group,
+    uint lane,
+    uint pair)
+{
+    uint shard_count = sense_jobs[0];
+    if (group >= shard_count) {
+        return;
+    }
+    uint row = sense_jobs[SF_SENSE_JOBS_HEADER + group * SF_JOB_WORDS];
+    uint trait_slot = sense_jobs[SF_SENSE_JOBS_HEADER + group * SF_JOB_WORDS + 1u];
+    uint cells = chem_params[0];
+    uint cells_off = chem_params[2];
+    device const uint *row_cells = prep_buf + cells_off + row * SF_CHEM_CELL_WORDS;
+
+    uint k0 = pair * 2u;
+    uint c0 = row_cells[k0];
+    uint c1 = row_cells[k0 + 1u];
+    bool a0 = (c0 != SF_CHEM_SKIP_CELL && c0 < cells);
+    bool a1 = (c1 != SF_CHEM_SKIP_CELL && c1 < cells);
+    if (!a0 && !a1) {
+        return;
+    }
+
+    d64 aff = sf_word(traits, trait_slot * SF_TRAIT_WORDS + 70u + 2u * lane);
+    uint tbase = row * 128u;
+
+    if (a0) {
+        d64 e = d_from_f32_bits(field[c0]);
+        d64 term;
+        if (d_finite(e) && d_lt(0ul, e)) {
+            sf_div_prep p = sf_prep_pos_div(e);
+            d64 m = d_from_f32_bits(moments_aos[c0 * 32u + lane]);
+            term = d_mul(aff, sf_div_precomp(m, p));
+        } else if (!d_finite(e)) {
+            term = D_QNAN;
+        } else {
+            term = d_mul(aff, 0ul);
+        }
+        sf_store(terms_out, tbase + 2u * lane, term);
+    }
+
+    if (a1) {
+        d64 e = d_from_f32_bits(field[c1]);
+        d64 term;
+        if (d_finite(e) && d_lt(0ul, e)) {
+            sf_div_prep p = sf_prep_pos_div(e);
+            d64 m = d_from_f32_bits(moments_aos[c1 * 32u + lane]);
+            term = d_mul(aff, sf_div_precomp(m, p));
+        } else if (!d_finite(e)) {
+            term = D_QNAN;
+        } else {
+            term = d_mul(aff, 0ul);
+        }
+        sf_store(terms_out, tbase + 64u + 2u * lane, term);
+    }
+}
+
+kernel void chemistry_terms_pair0_v1(
+    device const uint *field [[buffer(0)]],
+    device const uint *moments_aos [[buffer(1)]],
+    device const uint *chem_params [[buffer(2)]],
+    device const uint *traits [[buffer(3)]],
+    device const uint *sense_jobs [[buffer(4)]],
+    device const uint *prep_buf [[buffer(5)]],
+    device uint *terms_out [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint lane [[thread_position_in_threadgroup]])
+{
+    chemistry_terms_pair_impl(
+        field, moments_aos, chem_params, traits, sense_jobs,
+        prep_buf, terms_out, group, lane, 0u);
+}
+
+kernel void chemistry_terms_pair1_v1(
+    device const uint *field [[buffer(0)]],
+    device const uint *moments_aos [[buffer(1)]],
+    device const uint *chem_params [[buffer(2)]],
+    device const uint *traits [[buffer(3)]],
+    device const uint *sense_jobs [[buffer(4)]],
+    device const uint *prep_buf [[buffer(5)]],
+    device uint *terms_out [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint lane [[thread_position_in_threadgroup]])
+{
+    chemistry_terms_pair_impl(
+        field, moments_aos, chem_params, traits, sense_jobs,
+        prep_buf, terms_out, group, lane, 1u);
+}
+
+// 2 active threads per organism (100% SIMD occupancy, exact 0..32 `d_add` order):
+// reduces `terms_in[row * 128 + half * 64 ..]` and writes `dot_{2*pair+half}`
+// into `prep_buf[row * 8 + 2 * (2*pair + half)]` (starting at offset 0 for direct readback).
+static inline void chemistry_reduce_pair_impl(
+    device const uint *chem_params,
+    device const uint *terms_in,
+    device uint *prep_buf,
+    uint id,
+    uint pair)
+{
+    uint count = chem_params[1];
+    uint row = id >> 1u;
+    if (row >= count) {
+        return;
+    }
+    uint half_idx = id & 1u;
+    uint k = pair * 2u + half_idx;
+    uint cells = chem_params[0];
+    uint cells_off = chem_params[2];
+    uint cell = prep_buf[cells_off + row * SF_CHEM_CELL_WORDS + k];
+    d64 dot = 0ul;
+    if (cell != SF_CHEM_SKIP_CELL) {
+        if (cell >= cells) {
+            dot = D_QNAN;
+        } else {
+            uint tbase = row * 128u + half_idx * 64u;
+            for (uint c = 0u; c < 32u; ++c) {
+                dot = d_add(dot, sf_word(terms_in, tbase + 2u * c));
+            }
+        }
+    }
+    sf_store(prep_buf, row * SF_CHEM_DOT_WORDS + 2u * k, dot);
+}
+
+kernel void chemistry_reduce_pair0_v1(
+    device const uint *chem_params [[buffer(0)]],
+    device const uint *terms_in [[buffer(1)]],
+    device uint *prep_buf [[buffer(2)]],
+    uint id [[thread_position_in_grid]])
+{
+    chemistry_reduce_pair_impl(chem_params, terms_in, prep_buf, id, 0u);
+}
+
+kernel void chemistry_reduce_pair1_v1(
+    device const uint *chem_params [[buffer(0)]],
+    device const uint *terms_in [[buffer(1)]],
+    device uint *prep_buf [[buffer(2)]],
+    uint id [[thread_position_in_grid]])
+{
+    chemistry_reduce_pair_impl(chem_params, terms_in, prep_buf, id, 1u);
 }

@@ -114,7 +114,8 @@ use flife_genome::{
 use flife_neural::actions::EMISSION_SPEND;
 use flife_neural::{
     ACTION_WIDTH, ActionDecoding, ArenaSlot, ControllerBackend, ControllerJob, ControllerScratch,
-    DecodedActions, DualObservation, Emission, F16TileScratch, FlatControllerJob, FlatOutputs,
+    DecodedActions, DualObservation, Emission, F16TileScratch, FUSED_CHEMISTRY_CELL_WORDS,
+    FUSED_CHEMISTRY_DOT_WORDS, FUSED_CHEMISTRY_SKIP_CELL, FlatControllerJob, FlatOutputs,
     FusedSensorField, Intrinsic, MAX_ACTION_WIDTH, MAX_SENSOR_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH,
     Observation, RawOutputs, ReferenceController, SENSOR_WIDTH, SensedControllerJob,
     SensedControllerKey, SensedOrganismDynamic, SensorLayout, SensorScales,
@@ -1300,6 +1301,43 @@ struct Uptake {
     work: UptakeWork,
 }
 
+/// Reusable host scratch for the GPU-resident fused plain-V1 sensing,
+/// controller, and chemistry dot-product pipeline.
+#[derive(Debug, Default)]
+struct FusedScratch {
+    keys: Vec<SensedControllerKey>,
+    dynamic: Vec<SensedOrganismDynamic>,
+    accel: Vec<[f64; 2]>,
+    valid: Vec<u8>,
+    chem_cells: Vec<u32>,
+    chem_grants: Vec<[f64; 4]>,
+    chem_dots_words: Vec<u32>,
+}
+
+impl FusedScratch {
+    fn clear_storage(&mut self) {
+        self.keys = Vec::new();
+        self.dynamic = Vec::new();
+        self.accel = Vec::new();
+        self.valid = Vec::new();
+        self.chem_cells = Vec::new();
+        self.chem_grants = Vec::new();
+        self.chem_dots_words = Vec::new();
+    }
+
+    fn allocated_bytes(&self) -> u64 {
+        total([
+            capacity_bytes(&self.keys),
+            capacity_bytes(&self.dynamic),
+            capacity_bytes(&self.accel),
+            capacity_bytes(&self.valid),
+            capacity_bytes(&self.chem_cells),
+            capacity_bytes(&self.chem_grants),
+            capacity_bytes(&self.chem_dots_words),
+        ])
+    }
+}
+
 /// The world's controller backend and its scratch.
 #[derive(Debug, Default)]
 struct Controllers {
@@ -1313,14 +1351,8 @@ struct Controllers {
     flat_inputs_finite: Vec<u8>,
     /// Flat F32 path: contiguous row-major F32 outputs and validity flags.
     flat_outputs: FlatOutputs,
-    /// Fused plain-V1 sensor+controller path (`supports_fused_sensed_v1`):
-    /// reusable compact `'static` controller keys, per-tick dynamic organism
-    /// state, returned F64 motion accelerations, and per-row sensor validity
-    /// flags.
-    sensed_keys: Vec<SensedControllerKey>,
-    sensed_dynamic: Vec<SensedOrganismDynamic>,
-    sensed_accel: Vec<[f64; 2]>,
-    sensed_valid: Vec<u8>,
+    /// Fused plain-V1 sensor+controller+chemistry scratch.
+    fused: FusedScratch,
 }
 
 /// The one organism the world records observations and transactions for
@@ -1783,8 +1815,9 @@ impl World {
                     && !self.rules.variant.decides_from_zero()
                     && matches!(self.rules.exchange, ExchangeKernel::GridCicV1)
                     && grid_supports_fused_sensed(&self.rules.grid, self.scratch.pyramid.levels());
+                let fused_chem = fused_sensed && device.supports_fused_chemistry_dots_v1();
                 capacity_of(&self.rules)
-                    .and_then(|rows| self.reserve_batched(rows, flat_f32, fused_sensed))
+                    .and_then(|rows| self.reserve_batched(rows, flat_f32, fused_sensed, fused_chem))
             }
             None => {
                 self.release_batched();
@@ -1816,6 +1849,7 @@ impl World {
         rows: usize,
         flat_f32: bool,
         fused_sensed: bool,
+        fused_chem: bool,
     ) -> Result<(), CoreError> {
         if flat_f32 {
             let input_width = self.rules.v2.sensors().input_width();
@@ -1831,33 +1865,61 @@ impl World {
                 controllers.flat_inputs_f32 = Vec::new();
                 controllers.flat_inputs_finite = Vec::new();
                 fit(
-                    &mut controllers.sensed_keys,
+                    &mut controllers.fused.keys,
                     rows,
                     "fused sensed controller keys",
                 )?;
                 fit(
-                    &mut controllers.sensed_dynamic,
+                    &mut controllers.fused.dynamic,
                     rows,
                     "fused sensed dynamic state",
                 )?;
                 fit(
-                    &mut controllers.sensed_accel,
+                    &mut controllers.fused.accel,
                     rows,
                     "fused sensed accelerations",
                 )?;
                 fit(
-                    &mut controllers.sensed_valid,
+                    &mut controllers.fused.valid,
                     rows,
                     "fused sensed valid flags",
                 )?;
+                if fused_chem {
+                    let cell_words = rows
+                        .checked_mul(FUSED_CHEMISTRY_CELL_WORDS)
+                        .ok_or(CoreError::Overflow {
+                            quantity: "fused chemistry cells",
+                        })?;
+                    let dot_words = rows
+                        .checked_mul(FUSED_CHEMISTRY_DOT_WORDS)
+                        .ok_or(CoreError::Overflow {
+                            quantity: "fused chemistry dots",
+                        })?;
+                    fit(
+                        &mut controllers.fused.chem_cells,
+                        cell_words,
+                        "fused chemistry cells",
+                    )?;
+                    fit(
+                        &mut controllers.fused.chem_grants,
+                        rows,
+                        "fused chemistry grants",
+                    )?;
+                    fit(
+                        &mut controllers.fused.chem_dots_words,
+                        dot_words,
+                        "fused chemistry dots",
+                    )?;
+                } else {
+                    controllers.fused.chem_cells = Vec::new();
+                    controllers.fused.chem_grants = Vec::new();
+                    controllers.fused.chem_dots_words = Vec::new();
+                }
             } else {
                 let flat_in = rows.checked_mul(input_width).ok_or(CoreError::Overflow {
                     quantity: "flat controller inputs",
                 })?;
-                controllers.sensed_keys = Vec::new();
-                controllers.sensed_dynamic = Vec::new();
-                controllers.sensed_accel = Vec::new();
-                controllers.sensed_valid = Vec::new();
+                controllers.fused.clear_storage();
                 fit(
                     &mut controllers.flat_inputs_f32,
                     flat_in,
@@ -1885,10 +1947,7 @@ impl World {
             let controllers = &mut self.controllers;
             controllers.flat_inputs_f32 = Vec::new();
             controllers.flat_inputs_finite = Vec::new();
-            controllers.sensed_keys = Vec::new();
-            controllers.sensed_dynamic = Vec::new();
-            controllers.sensed_accel = Vec::new();
-            controllers.sensed_valid = Vec::new();
+            controllers.fused.clear_storage();
             controllers.flat_outputs = FlatOutputs::default();
             fit(&mut controllers.outputs, rows, "controller outputs")?;
             fit_lane_batched(&mut self.scratch.lanes, &self.rules, rows, true)
@@ -1900,10 +1959,7 @@ impl World {
         self.controllers.outputs = Vec::new();
         self.controllers.flat_inputs_f32 = Vec::new();
         self.controllers.flat_inputs_finite = Vec::new();
-        self.controllers.sensed_keys = Vec::new();
-        self.controllers.sensed_dynamic = Vec::new();
-        self.controllers.sensed_accel = Vec::new();
-        self.controllers.sensed_valid = Vec::new();
+        self.controllers.fused.clear_storage();
         self.controllers.flat_outputs = FlatOutputs::default();
         for lane in &mut self.scratch.lanes {
             lane.observed = Vec::new();
@@ -2483,10 +2539,7 @@ impl World {
                 capacity_bytes(&self.controllers.outputs),
                 capacity_bytes(&self.controllers.flat_inputs_f32),
                 capacity_bytes(&self.controllers.flat_inputs_finite),
-                capacity_bytes(&self.controllers.sensed_keys),
-                capacity_bytes(&self.controllers.sensed_dynamic),
-                capacity_bytes(&self.controllers.sensed_accel),
-                capacity_bytes(&self.controllers.sensed_valid),
+                self.controllers.fused.allocated_bytes(),
                 capacity_bytes(&self.controllers.flat_outputs.values),
                 capacity_bytes(&self.controllers.flat_outputs.valid),
                 capacity_bytes(&self.sensors.queries),
@@ -4098,27 +4151,130 @@ impl World {
                         let mut out_iter = tile.out.iter_mut().zip(tile.energies.iter_mut());
                         if plain_v1_survivors {
                             if let Some(flat_values) = fused_flat_values {
+                                let flat_rows = flat_values.as_chunks::<ACTION_WIDTH>().0;
                                 if let Some(inv_dt) = inv_seconds {
-                                    for organism in tile.chunk {
+                                    let chunk = tile.chunk;
+                                    let mut idx = 0_usize;
+                                    let mut out_idx = 0_usize;
+                                    let out_slice = &mut *tile.out;
+                                    let energy_slice = &mut *tile.energies;
+                                    while idx + 4 <= chunk.len() && out_idx + 4 <= out_slice.len() {
+                                        let o0 = &chunk[idx];
+                                        let o1 = &chunk[idx + 1];
+                                        let o2 = &chunk[idx + 2];
+                                        let o3 = &chunk[idx + 3];
+                                        let s0 = o0.decision_index as usize;
+                                        let s1 = o1.decision_index as usize;
+                                        let s2 = o2.decision_index as usize;
+                                        let s3 = o3.decision_index as usize;
+                                        if o0.vitality.is_alive()
+                                            && o1.vitality.is_alive()
+                                            && o2.vitality.is_alive()
+                                            && o3.vitality.is_alive()
+                                            && let (Some(r0), Some(r1), Some(r2), Some(r3)) = (
+                                                flat_rows.get(s0),
+                                                flat_rows.get(s1),
+                                                flat_rows.get(s2),
+                                                flat_rows.get(s3),
+                                            )
+                                        {
+                                            // Stage all four 144 B random `flat_rows` gathers
+                                            // upfront so DRAM misses overlap before writing
+                                            // four `Organism` structs sequentially.
+                                            let raw4 = [*r0, *r1, *r2, *r3];
+                                            let org4 = [o0, o1, o2, o3];
+                                            for k in 0..4 {
+                                                let organism = org4[k];
+                                                let energy = organism.budget.remaining();
+                                                let committed = &organism.committed;
+                                                let out = &mut out_slice[out_idx + k];
+                                                out.id = committed.id;
+                                                out.genome = committed.genome;
+                                                out.parent = committed.parent;
+                                                out.lineage = committed.lineage;
+                                                out.generation = committed.generation;
+                                                out.birth_tick = committed.birth_tick;
+                                                out.position = organism.position;
+                                                out.velocity = organism.velocity;
+                                                out.energy = energy;
+                                                out.energy_change_rate =
+                                                    (energy - committed.energy) * inv_dt;
+                                                out.held.write_v1_evaluated_finite(to, &raw4[k]);
+                                                out.phase = committed.phase;
+                                                out.cooldown_deadline = organism.cooldown_deadline;
+                                                out.secretory_readiness =
+                                                    organism.secretory_readiness;
+                                                out.emission_cooldown_deadline =
+                                                    organism.emission_cooldown_deadline;
+                                                out.polarity = committed.polarity;
+                                                out.last_neighbor_h0 = 0.0;
+                                                energy_slice[out_idx + k] = energy;
+                                            }
+                                            idx += 4;
+                                            out_idx += 4;
+                                            continue;
+                                        }
+                                        for organism in &chunk[idx..idx + 4] {
+                                            if !organism.vitality.is_alive() {
+                                                continue;
+                                            }
+                                            if out_idx < out_slice.len() {
+                                                let energy = organism.budget.remaining();
+                                                let committed = &organism.committed;
+                                                let s_idx = organism.decision_index as usize;
+                                                let raw_arr =
+                                                    flat_rows.get(s_idx).ok_or_else(|| {
+                                                        CoreError::StateConflict {
+                                                            operation: "phase 8 build survivors",
+                                                            detail: format!(
+                                                                "flat output index {s_idx} out of bounds"
+                                                            ),
+                                                        }
+                                                    })?;
+                                                let out = &mut out_slice[out_idx];
+                                                out.id = committed.id;
+                                                out.genome = committed.genome;
+                                                out.parent = committed.parent;
+                                                out.lineage = committed.lineage;
+                                                out.generation = committed.generation;
+                                                out.birth_tick = committed.birth_tick;
+                                                out.position = organism.position;
+                                                out.velocity = organism.velocity;
+                                                out.energy = energy;
+                                                out.energy_change_rate =
+                                                    (energy - committed.energy) * inv_dt;
+                                                out.held.write_v1_evaluated_finite(to, raw_arr);
+                                                out.phase = committed.phase;
+                                                out.cooldown_deadline = organism.cooldown_deadline;
+                                                out.secretory_readiness =
+                                                    organism.secretory_readiness;
+                                                out.emission_cooldown_deadline =
+                                                    organism.emission_cooldown_deadline;
+                                                out.polarity = committed.polarity;
+                                                out.last_neighbor_h0 = 0.0;
+                                                energy_slice[out_idx] = energy;
+                                                out_idx += 1;
+                                            }
+                                        }
+                                        idx += 4;
+                                    }
+                                    for organism in &chunk[idx..] {
                                         if !organism.vitality.is_alive() {
                                             continue;
                                         }
-                                        if let Some((out, out_energy)) = out_iter.next() {
+                                        if out_idx < out_slice.len() {
                                             let energy = organism.budget.remaining();
                                             let committed = &organism.committed;
                                             let s_idx = organism.decision_index as usize;
-                                            let raw_arr = flat_values
-                                                .get(
-                                                    s_idx * ACTION_WIDTH
-                                                        ..(s_idx + 1) * ACTION_WIDTH,
-                                                )
-                                                .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
-                                                .ok_or_else(|| CoreError::StateConflict {
+                                            let raw_arr = flat_rows.get(s_idx).ok_or_else(|| {
+                                                CoreError::StateConflict {
                                                     operation: "phase 8 build survivors",
                                                     detail: format!(
                                                         "flat output index {s_idx} out of bounds"
                                                     ),
-                                                })?;
+                                                }
+                                            })?;
+                                            let out = &mut out_slice[out_idx];
                                             out.id = committed.id;
                                             out.genome = committed.genome;
                                             out.parent = committed.parent;
@@ -4138,7 +4294,8 @@ impl World {
                                                 organism.emission_cooldown_deadline;
                                             out.polarity = committed.polarity;
                                             out.last_neighbor_h0 = 0.0;
-                                            *out_energy = energy;
+                                            energy_slice[out_idx] = energy;
+                                            out_idx += 1;
                                         }
                                     }
                                 } else {
@@ -4150,18 +4307,14 @@ impl World {
                                             let energy = organism.budget.remaining();
                                             let committed = &organism.committed;
                                             let s_idx = organism.decision_index as usize;
-                                            let raw_arr = flat_values
-                                                .get(
-                                                    s_idx * ACTION_WIDTH
-                                                        ..(s_idx + 1) * ACTION_WIDTH,
-                                                )
-                                                .and_then(|s| s.first_chunk::<ACTION_WIDTH>())
-                                                .ok_or_else(|| CoreError::StateConflict {
+                                            let raw_arr = flat_rows.get(s_idx).ok_or_else(|| {
+                                                CoreError::StateConflict {
                                                     operation: "phase 8 build survivors",
                                                     detail: format!(
                                                         "flat output index {s_idx} out of bounds"
                                                     ),
-                                                })?;
+                                                }
+                                            })?;
                                             out.id = committed.id;
                                             out.genome = committed.genome;
                                             out.parent = committed.parent;
@@ -6616,7 +6769,10 @@ fn run_overlapped_phase56(
         match gather_and_pre_settle_stage123_fused(
             rules,
             rows,
-            (row_to_spatial, ov.spatial_uptake.as_slice()),
+            (
+                row_to_spatial,
+                PrecomputedChemistry::Settled(ov.spatial_uptake.as_slice()),
+            ),
             (meta, None),
             ov.working,
             ov.settle_tiles,
@@ -8832,6 +8988,224 @@ fn err_pre_settle_decision_index(dec_idx: u32, decision_count: usize) -> CoreErr
 /// — eliminating the separate `gather_working_rows` pass (160 MB/tick `Working`
 /// write+read traffic + barrier) and all 214 MB/tick random `population.genomes`
 /// lookups.
+/// Precomputed Phase-6 chemistry source consumed by
+/// [`gather_and_pre_settle_stage123_fused`]: either CPU-settled
+/// `(UptakeSettlement, EnergyBudget)` pairs or GPU-computed exact `a · z_k`
+/// dot products settled inline on hardware F64 CPU cores (`tanh_4`).
+#[derive(Clone, Copy)]
+enum PrecomputedChemistry<'a> {
+    Settled(&'a [PrecomputedUptake]),
+    GpuDots {
+        cells: &'a [u32],
+        grants: &'a [[f64; 4]],
+        dots_words: &'a [u32],
+    },
+}
+
+impl PrecomputedChemistry<'_> {
+    fn len(self) -> usize {
+        match self {
+            Self::Settled(s) => s.len(),
+            Self::GpuDots { grants, .. } => grants.len(),
+        }
+    }
+}
+
+#[inline(always)]
+fn unpack_chem_dots_4(words: &[u32; FUSED_CHEMISTRY_DOT_WORDS]) -> [f64; 4] {
+    [
+        f64::from_bits(u64::from(words[0]) | (u64::from(words[1]) << 32)),
+        f64::from_bits(u64::from(words[2]) | (u64::from(words[3]) << 32)),
+        f64::from_bits(u64::from(words[4]) | (u64::from(words[5]) << 32)),
+        f64::from_bits(u64::from(words[6]) | (u64::from(words[7]) << 32)),
+    ]
+}
+
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "inline per-organism Stage 1-3 settlement helper shared by 4-way batched and scalar loops"
+)]
+fn settle_stage123_one(
+    rules: &Rules,
+    base_basal: f64,
+    committed_org: &Organism,
+    dec_idx: u32,
+    uptake: UptakeSettlement,
+    mut budget: EnergyBudget,
+    [sensor_cost, controller_cost]: [f64; 2],
+    [ax, ay]: [f64; 2],
+    slot: &mut Working,
+    flows: &mut LedgerLog,
+) -> Result<(), CoreError> {
+    let mut vitality = Vitality::new();
+    let mut velocity = committed_org.velocity;
+    let mut position = committed_org.position;
+
+    if !vitality.check(BudgetStage::Chemistry, &budget)? {
+        uptake.record(flows)?;
+    } else {
+        let maintenance = MaintenanceBill {
+            basal: base_basal,
+            sensor: sensor_cost,
+            controller: controller_cost,
+        }
+        .settle(&mut budget)?;
+        if !vitality.check(BudgetStage::Maintenance, &budget)? {
+            uptake.record(flows)?;
+            maintenance.record(flows)?;
+        } else {
+            let ratio = rules.response_gain(uptake.absorbed)?;
+            let acceleration = rules.motion.acceleration_from_sum(ratio, [ax, ay])?;
+            let proposed = rules.motion.propose(velocity, acceleration)?;
+            let moved = rules.motion.settle(proposed, &mut budget)?;
+            flows.record_stage123_flows(
+                uptake.absorbed,
+                uptake.gain,
+                uptake.toxicity.paid,
+                maintenance.paid.basal,
+                maintenance.paid.sensor,
+                maintenance.paid.controller,
+                moved.cost.paid,
+            )?;
+            velocity = moved.velocity;
+            position = rules.motion.displace(&rules.grid, position, velocity)?;
+            let _ = vitality.check(BudgetStage::Motion, &budget)?;
+        }
+    }
+
+    slot.committed = CommittedRow::from_organism(committed_org);
+    slot.budget = budget;
+    slot.vitality = vitality;
+    slot.decision_index = dec_idx;
+    slot.basal_multiplier = 1.0;
+    slot.local_crowding = 0;
+    slot.position = position;
+    slot.velocity = velocity;
+    slot.cooldown_deadline = committed_org.cooldown_deadline;
+    slot.secretory_readiness = committed_org.secretory_readiness;
+    slot.emission_cooldown_deadline = committed_org.emission_cooldown_deadline;
+    slot.emitted = false;
+    slot.has_intent = false;
+    slot.emission_paid = 0.0;
+    slot.lysed_residual = 0.0;
+    Ok(())
+}
+
+/// Out-of-line hot tile runner for the fused Metal `GpuDots + accel_override`
+/// path: stages all 5 random gathers (`cells`, `dots`, `grants`, `meta`,
+/// `accels`) across 4 organisms upfront so DRAM misses overlap before running
+/// NEON `tanh_4` and motion settlement (0-ULP bit-identical order).
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "out-of-line 4-way batched GPU-dots Stage 1-3 tile kernel keeping register allocation tight"
+)]
+fn gather_and_pre_settle_gpu_dots_accel_tile(
+    rules: &Rules,
+    spatial_slice: &[u32],
+    decision_count: usize,
+    cell_quads: &[[u32; FUSED_CHEMISTRY_CELL_WORDS]],
+    dot_octs: &[[u32; FUSED_CHEMISTRY_DOT_WORDS]],
+    grants: &[[f64; 4]],
+    meta: &[[f64; 4]],
+    accels: &[[f64; 2]],
+    base_basal: f64,
+    row_run: &[Organism],
+    sub_run: &mut [Working],
+    buf: &mut SettleTileBuf,
+) -> Result<(), CoreError> {
+    let (sp_quads, sp_rem) = spatial_slice.as_chunks::<4>();
+    let (org_quads, org_rem) = row_run.as_chunks::<4>();
+    let (sub_quads, sub_rem) = sub_run.as_chunks_mut::<4>();
+    for ((&[d0, d1, d2, d3], org4), sub4) in sp_quads
+        .iter()
+        .zip(org_quads.iter())
+        .zip(sub_quads.iter_mut())
+    {
+        let s0 = d0 as usize;
+        let s1 = d1 as usize;
+        let s2 = d2 as usize;
+        let s3 = d3 as usize;
+        if s0 >= decision_count
+            || s1 >= decision_count
+            || s2 >= decision_count
+            || s3 >= decision_count
+        {
+            for dec_idx in [d0, d1, d2, d3] {
+                if (dec_idx as usize) >= decision_count {
+                    return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+                }
+            }
+        }
+        let c4 = [
+            cell_quads[s0],
+            cell_quads[s1],
+            cell_quads[s2],
+            cell_quads[s3],
+        ];
+        let dots4 = [
+            unpack_chem_dots_4(&dot_octs[s0]),
+            unpack_chem_dots_4(&dot_octs[s1]),
+            unpack_chem_dots_4(&dot_octs[s2]),
+            unpack_chem_dots_4(&dot_octs[s3]),
+        ];
+        let g4 = [grants[s0], grants[s1], grants[s2], grants[s3]];
+        let m4 = [meta[s0], meta[s1], meta[s2], meta[s3]];
+        let a4 = [accels[s0], accels[s1], accels[s2], accels[s3]];
+        let dec4 = [d0, d1, d2, d3];
+        for k in 0..4 {
+            let committed_org = &org4[k];
+            let mut budget = EnergyBudget::new(committed_org.energy)?;
+            let uptake =
+                rules
+                    .chemistry
+                    .settle_from_dots_4(dots4[k], g4[k], c4[k], &mut budget)?;
+            settle_stage123_one(
+                rules,
+                base_basal,
+                committed_org,
+                dec4[k],
+                uptake,
+                budget,
+                [m4[k][2], m4[k][3]],
+                a4[k],
+                &mut sub4[k],
+                &mut buf.flows,
+            )?;
+        }
+    }
+    for ((&dec_idx, committed_org), slot) in
+        sp_rem.iter().zip(org_rem.iter()).zip(sub_rem.iter_mut())
+    {
+        let s_idx = dec_idx as usize;
+        if s_idx >= decision_count {
+            return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+        }
+        let mut budget = EnergyBudget::new(committed_org.energy)?;
+        let uptake = rules.chemistry.settle_from_dots_4(
+            unpack_chem_dots_4(&dot_octs[s_idx]),
+            grants[s_idx],
+            cell_quads[s_idx],
+            &mut budget,
+        )?;
+        let [_, _, sensor_cost, controller_cost] = meta[s_idx];
+        settle_stage123_one(
+            rules,
+            base_basal,
+            committed_org,
+            dec_idx,
+            uptake,
+            budget,
+            [sensor_cost, controller_cost],
+            accels[s_idx],
+            slot,
+            &mut buf.flows,
+        )?;
+    }
+    Ok(())
+}
+
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
@@ -8840,7 +9214,7 @@ fn err_pre_settle_decision_index(dec_idx: u32, decision_count: usize) -> CoreErr
 fn gather_and_pre_settle_stage123_fused_tile(
     rules: &Rules,
     row_to_spatial: &[u32],
-    spatial_uptake: &[PrecomputedUptake],
+    chem_source: PrecomputedChemistry<'_>,
     meta: &[[f64; 4]],
     accel_override: Option<&[[f64; 2]]>,
     base_basal: f64,
@@ -8850,72 +9224,130 @@ fn gather_and_pre_settle_stage123_fused_tile(
     buf: &mut SettleTileBuf,
 ) -> Result<(), CoreError> {
     let decision_count = row_to_spatial.len();
-    for (offset, (committed_org, slot)) in row_run.iter().zip(sub_run.iter_mut()).enumerate() {
-        let row_idx = start + offset;
-        let dec_idx = row_to_spatial[row_idx];
-        let s_idx = dec_idx as usize;
-        if s_idx >= decision_count {
-            return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+    let spatial_slice = &row_to_spatial[start..start + row_run.len()];
+    match (chem_source, accel_override) {
+        (
+            PrecomputedChemistry::GpuDots {
+                cells,
+                grants,
+                dots_words,
+            },
+            Some(accels),
+        ) => {
+            let cell_quads = cells.as_chunks::<FUSED_CHEMISTRY_CELL_WORDS>().0;
+            let dot_octs = dots_words.as_chunks::<FUSED_CHEMISTRY_DOT_WORDS>().0;
+            gather_and_pre_settle_gpu_dots_accel_tile(
+                rules,
+                spatial_slice,
+                decision_count,
+                cell_quads,
+                dot_octs,
+                grants,
+                meta,
+                accels,
+                base_basal,
+                row_run,
+                sub_run,
+                buf,
+            )
         }
-        let (uptake, mut budget) = spatial_uptake[s_idx];
-        let mut vitality = Vitality::new();
-        let mut velocity = committed_org.velocity;
-        let mut position = committed_org.position;
-
-        if !vitality.check(BudgetStage::Chemistry, &budget)? {
-            uptake.record(&mut buf.flows)?;
-        } else {
-            let [meta_ax, meta_ay, sensor_cost, controller_cost] = meta[s_idx];
-            let [ax, ay] = match accel_override {
-                Some(accels) => accels[s_idx],
-                None => [meta_ax, meta_ay],
-            };
-            let maintenance = MaintenanceBill {
-                basal: base_basal,
-                sensor: sensor_cost,
-                controller: controller_cost,
-            }
-            .settle(&mut budget)?;
-            if !vitality.check(BudgetStage::Maintenance, &budget)? {
-                uptake.record(&mut buf.flows)?;
-                maintenance.record(&mut buf.flows)?;
-            } else {
-                let ratio = rules.response_gain(uptake.absorbed)?;
-                let acceleration = rules.motion.acceleration_from_sum(ratio, [ax, ay])?;
-                let proposed = rules.motion.propose(velocity, acceleration)?;
-                let moved = rules.motion.settle(proposed, &mut budget)?;
-                buf.flows.record_stage123_flows(
-                    uptake.absorbed,
-                    uptake.gain,
-                    uptake.toxicity.paid,
-                    maintenance.paid.basal,
-                    maintenance.paid.sensor,
-                    maintenance.paid.controller,
-                    moved.cost.paid,
+        (
+            PrecomputedChemistry::GpuDots {
+                cells,
+                grants,
+                dots_words,
+            },
+            None,
+        ) => {
+            let cell_quads = cells.as_chunks::<FUSED_CHEMISTRY_CELL_WORDS>().0;
+            let dot_octs = dots_words.as_chunks::<FUSED_CHEMISTRY_DOT_WORDS>().0;
+            for ((&dec_idx, committed_org), slot) in spatial_slice
+                .iter()
+                .zip(row_run.iter())
+                .zip(sub_run.iter_mut())
+            {
+                let s_idx = dec_idx as usize;
+                if s_idx >= decision_count {
+                    return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+                }
+                let mut budget = EnergyBudget::new(committed_org.energy)?;
+                let uptake = rules.chemistry.settle_from_dots_4(
+                    unpack_chem_dots_4(&dot_octs[s_idx]),
+                    grants[s_idx],
+                    cell_quads[s_idx],
+                    &mut budget,
                 )?;
-                velocity = moved.velocity;
-                position = rules.motion.displace(&rules.grid, position, velocity)?;
-                let _ = vitality.check(BudgetStage::Motion, &budget)?;
+                let [meta_ax, meta_ay, sensor_cost, controller_cost] = meta[s_idx];
+                settle_stage123_one(
+                    rules,
+                    base_basal,
+                    committed_org,
+                    dec_idx,
+                    uptake,
+                    budget,
+                    [sensor_cost, controller_cost],
+                    [meta_ax, meta_ay],
+                    slot,
+                    &mut buf.flows,
+                )?;
             }
+            Ok(())
         }
-
-        slot.committed = CommittedRow::from_organism(committed_org);
-        slot.budget = budget;
-        slot.vitality = vitality;
-        slot.decision_index = dec_idx;
-        slot.basal_multiplier = 1.0;
-        slot.local_crowding = 0;
-        slot.position = position;
-        slot.velocity = velocity;
-        slot.cooldown_deadline = committed_org.cooldown_deadline;
-        slot.secretory_readiness = committed_org.secretory_readiness;
-        slot.emission_cooldown_deadline = committed_org.emission_cooldown_deadline;
-        slot.emitted = false;
-        slot.has_intent = false;
-        slot.emission_paid = 0.0;
-        slot.lysed_residual = 0.0;
+        (PrecomputedChemistry::Settled(spatial_uptake), Some(accels)) => {
+            for ((&dec_idx, committed_org), slot) in spatial_slice
+                .iter()
+                .zip(row_run.iter())
+                .zip(sub_run.iter_mut())
+            {
+                let s_idx = dec_idx as usize;
+                if s_idx >= decision_count {
+                    return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+                }
+                let (uptake, budget) = spatial_uptake[s_idx];
+                let [_, _, sensor_cost, controller_cost] = meta[s_idx];
+                settle_stage123_one(
+                    rules,
+                    base_basal,
+                    committed_org,
+                    dec_idx,
+                    uptake,
+                    budget,
+                    [sensor_cost, controller_cost],
+                    accels[s_idx],
+                    slot,
+                    &mut buf.flows,
+                )?;
+            }
+            Ok(())
+        }
+        (PrecomputedChemistry::Settled(spatial_uptake), None) => {
+            for ((&dec_idx, committed_org), slot) in spatial_slice
+                .iter()
+                .zip(row_run.iter())
+                .zip(sub_run.iter_mut())
+            {
+                let s_idx = dec_idx as usize;
+                if s_idx >= decision_count {
+                    return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+                }
+                let (uptake, budget) = spatial_uptake[s_idx];
+                let [meta_ax, meta_ay, sensor_cost, controller_cost] = meta[s_idx];
+                settle_stage123_one(
+                    rules,
+                    base_basal,
+                    committed_org,
+                    dec_idx,
+                    uptake,
+                    budget,
+                    [sensor_cost, controller_cost],
+                    [meta_ax, meta_ay],
+                    slot,
+                    &mut buf.flows,
+                )?;
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// Fused Working-gather + Stages 1–3 overlap runner for plain-V1 all-due
@@ -8924,19 +9356,19 @@ fn gather_and_pre_settle_stage123_fused_tile(
 fn gather_and_pre_settle_stage123_fused(
     rules: &Rules,
     rows: &[Organism],
-    spatial_precomputed: (&[u32], &[PrecomputedUptake]),
+    spatial_precomputed: (&[u32], PrecomputedChemistry<'_>),
     fused_meta: (&[[f64; 4]], Option<&[[f64; 2]]>),
     working: &mut Vec<Working>,
     settle_tiles: &mut [SettleTileBuf],
     workers: usize,
 ) -> Result<usize, CoreError> {
-    let (row_to_spatial, spatial_uptake) = spatial_precomputed;
+    let (row_to_spatial, chem_source) = spatial_precomputed;
     let (meta, accel_override) = fused_meta;
     if workers <= 1
         || rows.is_empty()
         || settle_tiles.is_empty()
         || row_to_spatial.len() != rows.len()
-        || spatial_uptake.len() != rows.len()
+        || chem_source.len() != rows.len()
         || meta.len() != rows.len()
         || accel_override.is_some_and(|a| a.len() != rows.len())
         || rules.v2.feature_bitmask() != 0
@@ -8947,6 +9379,19 @@ fn gather_and_pre_settle_stage123_fused(
         return Err(CoreError::StateConflict {
             operation: "pre-settle stages 1-3",
             detail: "fused pre-settle preconditions not met".to_owned(),
+        });
+    }
+    if let PrecomputedChemistry::GpuDots {
+        cells,
+        grants,
+        dots_words,
+    } = chem_source
+        && (cells.len() != grants.len().saturating_mul(FUSED_CHEMISTRY_CELL_WORDS)
+            || dots_words.len() != grants.len().saturating_mul(FUSED_CHEMISTRY_DOT_WORDS))
+    {
+        return Err(CoreError::StateConflict {
+            operation: "pre-settle stages 1-3",
+            detail: "gpu chemistry dots buffer length mismatch".to_owned(),
         });
     }
     let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), rows.len());
@@ -8999,7 +9444,7 @@ fn gather_and_pre_settle_stage123_fused(
             gather_and_pre_settle_stage123_fused_tile(
                 rules,
                 row_to_spatial,
-                spatial_uptake,
+                chem_source,
                 meta,
                 accel_override,
                 base_basal,
@@ -10978,10 +11423,7 @@ fn decide_with(
         flat_inputs_f32,
         flat_inputs_finite,
         flat_outputs,
-        sensed_keys,
-        sensed_dynamic,
-        sensed_accel,
-        sensed_valid,
+        fused,
     } = controllers;
     let Some(device) = backend.as_deref_mut() else {
         ensure_pyramid(pyramid, pyramid_built, &*observed, pyramid_workers)?;
@@ -11040,10 +11482,7 @@ fn decide_with(
             flat_inputs_f32,
             flat_inputs_finite,
             flat_outputs,
-            sensed_keys,
-            sensed_dynamic,
-            sensed_accel,
-            sensed_valid,
+            fused,
             overlap,
         )
     } else {
@@ -12253,7 +12692,145 @@ fn build_spatial_sub_specs(
     sub_specs
 }
 
-/// Reserve/pack `sensed_keys`, `sensed_dynamic`, and maintenance-cost metadata
+/// Pack each spatially-ordered organism's `0..=4` granted packet cell indices
+/// (`cells_out`, 4 `u32`/row) and granted energies (`grants_out`, 4 `f64`/row)
+/// directly from `by_demand` + `granted` without touching `observed` or
+/// `population.genomes`. Returns `false` if any organism has `> 4` packets, an
+/// out-of-bounds cell, or a non-finite/negative grant so the caller falls back
+/// cleanly to CPU chemistry.
+fn pack_fused_chem_cells_spatial(
+    spatial_rows: &[u32],
+    sub_specs: &[SpatialSubSpec],
+    grants_src: (&Bins, &[GrantPacket]),
+    total_cells: usize,
+    workers: usize,
+    cells_out: &mut [u32],
+    grants_out: &mut [[f64; 4]],
+) -> bool {
+    let (by_demand, granted) = grants_src;
+    let n = spatial_rows.len();
+    if n == 0
+        || total_cells >= (u32::MAX as usize)
+        || cells_out.len() != n.saturating_mul(FUSED_CHEMISTRY_CELL_WORDS)
+        || grants_out.len() != n
+    {
+        return false;
+    }
+    struct PackChemTile<'a> {
+        row_indices: &'a [u32],
+        cells: &'a mut [u32],
+        grants: &'a mut [[f64; 4]],
+    }
+    let mut tiles: Vec<PackChemTile<'_>> = Vec::with_capacity(sub_specs.len());
+    let mut rem_cells = cells_out;
+    let mut rem_grants = grants_out;
+    for spec in sub_specs {
+        let Some((my_cells, next_cells)) =
+            rem_cells.split_at_mut_checked(spec.len * FUSED_CHEMISTRY_CELL_WORDS)
+        else {
+            return false;
+        };
+        rem_cells = next_cells;
+        let Some((my_grants, next_grants)) = rem_grants.split_at_mut_checked(spec.len) else {
+            return false;
+        };
+        rem_grants = next_grants;
+        tiles.push(PackChemTile {
+            row_indices: &spatial_rows[spec.start..spec.start + spec.len],
+            cells: my_cells,
+            grants: my_grants,
+        });
+    }
+    if !rem_cells.is_empty() || !rem_grants.is_empty() {
+        return false;
+    }
+    #[cold]
+    #[inline(never)]
+    fn pack_err() -> CoreError {
+        CoreError::StateConflict {
+            operation: "pack fused chemistry cells",
+            detail: String::new(),
+        }
+    }
+    flife_core::pool::try_parallel_tasks(
+        workers,
+        "pack fused chemistry cells",
+        &mut tiles,
+        |_, tile| {
+            let cells_chunks = tile.cells.as_chunks_mut::<FUSED_CHEMISTRY_CELL_WORDS>().0;
+            for ((&row_u32, c_dst), g_dst) in tile
+                .row_indices
+                .iter()
+                .zip(cells_chunks.iter_mut())
+                .zip(tile.grants.iter_mut())
+            {
+                let bucket = by_demand.bucket(row_u32 as usize);
+                if let &[at0, at1, at2, at3] = bucket {
+                    let Some(p0) = granted.get(at0 as usize) else {
+                        return Err(pack_err());
+                    };
+                    let Some(p1) = granted.get(at1 as usize) else {
+                        return Err(pack_err());
+                    };
+                    let Some(p2) = granted.get(at2 as usize) else {
+                        return Err(pack_err());
+                    };
+                    let Some(p3) = granted.get(at3 as usize) else {
+                        return Err(pack_err());
+                    };
+                    if p0.cell >= total_cells
+                        || p1.cell >= total_cells
+                        || p2.cell >= total_cells
+                        || p3.cell >= total_cells
+                        || !flife_core::numerics::is_finite_nonneg(p0.granted)
+                        || !flife_core::numerics::is_finite_nonneg(p1.granted)
+                        || !flife_core::numerics::is_finite_nonneg(p2.granted)
+                        || !flife_core::numerics::is_finite_nonneg(p3.granted)
+                    {
+                        return Err(pack_err());
+                    }
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "p.cell < total_cells < u32::MAX verified above"
+                    )]
+                    {
+                        *c_dst = [p0.cell as u32, p1.cell as u32, p2.cell as u32, p3.cell as u32];
+                    }
+                    *g_dst = [p0.granted, p1.granted, p2.granted, p3.granted];
+                } else if bucket.len() < 4 {
+                    let mut c4 = [FUSED_CHEMISTRY_SKIP_CELL; 4];
+                    let mut g4 = [0.0_f64; 4];
+                    for (k, &at) in bucket.iter().enumerate() {
+                        let Some(p) = granted.get(at as usize) else {
+                            return Err(pack_err());
+                        };
+                        if p.cell >= total_cells
+                            || !flife_core::numerics::is_finite_nonneg(p.granted)
+                        {
+                            return Err(pack_err());
+                        }
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "p.cell < total_cells < u32::MAX verified above"
+                        )]
+                        {
+                            c4[k] = p.cell as u32;
+                        }
+                        g4[k] = p.granted;
+                    }
+                    *c_dst = c4;
+                    *g_dst = g4;
+                } else {
+                    return Err(pack_err());
+                }
+            }
+            Ok(())
+        },
+    )
+    .is_ok()
+}
+
+/// Reserve/pack `fused.keys`, `fused.dynamic`, and maintenance-cost metadata
 /// (`meta_all` in the unused tail of `ov.compositions`) across `pack_workers`.
 #[expect(
     clippy::too_many_arguments,
@@ -12272,45 +12849,30 @@ fn pack_fused_sensed_inputs(
     pack_workers: usize,
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
-    sensed_keys: &mut Vec<SensedControllerKey>,
-    sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
-    sensed_accel: &mut Vec<[f64; 2]>,
-    sensed_valid: &mut Vec<u8>,
+    fused: &mut FusedScratch,
     compositions: &mut Vec<[f64; CHANNELS]>,
 ) -> Result<(), CoreError> {
     let n = rows.len();
-    if sensed_keys.capacity() < n
-        || sensed_dynamic.capacity() < n
-        || sensed_accel.capacity() < n
-        || sensed_valid.capacity() < n
+    if fused.keys.capacity() < n
+        || fused.dynamic.capacity() < n
+        || fused.accel.capacity() < n
+        || fused.valid.capacity() < n
     {
         *flat_inputs_f32 = Vec::new();
         *flat_inputs_finite = Vec::new();
     }
-    reserve_for(
-        sensed_keys,
-        n.saturating_sub(sensed_keys.len()),
-        "fused sensed controller keys",
-    )?;
-    set_len_reuse(sensed_keys, n, SensedControllerKey::default());
-    reserve_for(
-        sensed_dynamic,
-        n.saturating_sub(sensed_dynamic.len()),
-        "fused sensed dynamic state",
-    )?;
-    set_len_reuse(sensed_dynamic, n, SensedOrganismDynamic::default());
-    reserve_for(
-        sensed_accel,
-        n.saturating_sub(sensed_accel.len()),
-        "fused sensed accelerations",
-    )?;
-    set_len_reuse(sensed_accel, n, [0.0, 0.0]);
-    reserve_for(
-        sensed_valid,
-        n.saturating_sub(sensed_valid.len()),
-        "fused sensed valid flags",
-    )?;
-    set_len_reuse(sensed_valid, n, 0_u8);
+    let keys_extra = n.saturating_sub(fused.keys.len());
+    reserve_for(&mut fused.keys, keys_extra, "fused sensed controller keys")?;
+    set_len_reuse(&mut fused.keys, n, SensedControllerKey::default());
+    let dyn_extra = n.saturating_sub(fused.dynamic.len());
+    reserve_for(&mut fused.dynamic, dyn_extra, "fused sensed dynamic state")?;
+    set_len_reuse(&mut fused.dynamic, n, SensedOrganismDynamic::default());
+    let accel_extra = n.saturating_sub(fused.accel.len());
+    reserve_for(&mut fused.accel, accel_extra, "fused sensed accelerations")?;
+    set_len_reuse(&mut fused.accel, n, [0.0, 0.0]);
+    let valid_extra = n.saturating_sub(fused.valid.len());
+    reserve_for(&mut fused.valid, valid_extra, "fused sensed valid flags")?;
+    set_len_reuse(&mut fused.valid, n, 0_u8);
 
     // Precompute exact per-topology controller maintenance costs once per tick.
     let (_, _, _, _, c_neural) = rules.costs.coefficients();
@@ -12344,8 +12906,8 @@ fn pack_fused_sensed_inputs(
         meta: &'a mut [[f64; 4]],
     }
     let mut pack_tiles: Vec<PackTile<'_>> = Vec::with_capacity(sub_specs.len());
-    let mut rem_keys = sensed_keys.as_mut_slice();
-    let mut rem_dyn = sensed_dynamic.as_mut_slice();
+    let mut rem_keys = fused.keys.as_mut_slice();
+    let mut rem_dyn = fused.dynamic.as_mut_slice();
     let mut rem_meta = &mut *meta_all;
     for spec in sub_specs {
         let (my_keys, next_keys) = rem_keys.split_at_mut(spec.len);
@@ -12385,16 +12947,17 @@ fn pack_fused_sensed_inputs(
 /// GPU-resident zero-Pass-1 plain-V1 execution path: chains Metal sensor
 /// pyramid, bilinear sensing, F32 controller-input encoding, F64 motion
 /// acceleration, and controller evaluation inside one command buffer
-/// overlapped with read-only CPU Phases 5–6, skipping CPU `pyramid.build_on`,
-/// `flat_inputs_f32`, and per-tick `SensedControllerJob` allocations on
-/// steady-state ticks.
+/// overlapped with read-only CPU Phase 5 uptake (and either GPU chemistry dot
+/// products overlapped with Phase 9 `apply_grants_on`, or CPU fused chemistry),
+/// skipping CPU `pyramid.build_on`, `flat_inputs_f32`, and per-tick
+/// `SensedControllerJob` allocations on steady-state ticks.
 ///
 /// Returns `Ok(None)` when the backend cleanly declines staging (e.g., tight
 /// `BackendBudget`), leaving state ready for the Wave-24 CPU Pass-1 fallback.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "end-to-end zero-Pass-1 fused GPU sensing+controller overlap with exact lazy-pyramid deferral recovery"
+    reason = "end-to-end zero-Pass-1 fused GPU sensing+controller+chemistry overlap with exact lazy-pyramid deferral recovery"
 )]
 fn try_decide_fused_sensed_v1(
     rules: &Rules,
@@ -12403,7 +12966,7 @@ fn try_decide_fused_sensed_v1(
     pyramid: &mut SensorPyramid,
     pyramid_built: &mut bool,
     pyramid_workers: usize,
-    observed: &FieldState,
+    observed: &mut FieldState,
     rows: &[Organism],
     [from, to]: [Tick; 2],
     decisions: &mut [Decision],
@@ -12419,10 +12982,7 @@ fn try_decide_fused_sensed_v1(
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
     flat_outputs: &mut FlatOutputs,
-    sensed_keys: &mut Vec<SensedControllerKey>,
-    sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
-    sensed_accel: &mut Vec<[f64; 2]>,
-    sensed_valid: &mut Vec<u8>,
+    fused: &mut FusedScratch,
     ov: &mut OverlapPhase56<'_>,
 ) -> Result<Option<Batched>, CoreError> {
     let worker_budget = lanes.len().max(1);
@@ -12442,10 +13002,7 @@ fn try_decide_fused_sensed_v1(
             worker_budget,
             flat_inputs_f32,
             flat_inputs_finite,
-            sensed_keys,
-            sensed_dynamic,
-            sensed_accel,
-            sensed_valid,
+            fused,
             ov.compositions,
         )?;
     }
@@ -12453,15 +13010,50 @@ fn try_decide_fused_sensed_v1(
     let (chem_comps, meta_tail) = ov.compositions.split_at_mut(comp_prefix);
     let meta_all = &mut meta_tail.as_flattened_mut().as_chunks_mut::<4>().0[..n];
 
-    let fused_field = FusedSensorField {
-        grid_width: rules.grid.cells_x(),
-        grid_height: rules.grid.cells_y(),
-        world_width: rules.grid.world_width(),
-        world_height: rules.grid.world_height(),
-        levels: pyramid.levels(),
-        scales: rules.scales,
-        field_f32: observed.as_slice(),
-    };
+    let total_cells = observed.energy().len();
+    let use_gpu_chem = device.supports_fused_chemistry_dots_v1()
+        && !rules.v2.affinity_rotation_enabled()
+        && rules.limits.affinity_norm() <= rules.chemistry.affinity_norm_limit()
+        && rules.exchange.is_grid_cic()
+        && observed.carrier0_moments_count() == CHANNELS
+        && total_cells < (u32::MAX as usize);
+    if use_gpu_chem {
+        let cell_words = n
+            .checked_mul(FUSED_CHEMISTRY_CELL_WORDS)
+            .ok_or(CoreError::Overflow {
+                quantity: "fused chemistry cells",
+            })?;
+        let dot_words = n
+            .checked_mul(FUSED_CHEMISTRY_DOT_WORDS)
+            .ok_or(CoreError::Overflow {
+                quantity: "fused chemistry dots",
+            })?;
+        if fused.chem_cells.capacity() < cell_words
+            || fused.chem_grants.capacity() < n
+            || fused.chem_dots_words.capacity() < dot_words
+        {
+            *flat_inputs_f32 = Vec::new();
+            *flat_inputs_finite = Vec::new();
+        }
+        let cells_extra = cell_words.saturating_sub(fused.chem_cells.len());
+        reserve_for(&mut fused.chem_cells, cells_extra, "fused chemistry cells")?;
+        set_len_reuse(&mut fused.chem_cells, cell_words, FUSED_CHEMISTRY_SKIP_CELL);
+        let grants_extra = n.saturating_sub(fused.chem_grants.len());
+        reserve_for(
+            &mut fused.chem_grants,
+            grants_extra,
+            "fused chemistry grants",
+        )?;
+        set_len_reuse(&mut fused.chem_grants, n, [0.0; 4]);
+        let dots_extra = dot_words.saturating_sub(fused.chem_dots_words.len());
+        reserve_for(
+            &mut fused.chem_dots_words,
+            dots_extra,
+            "fused chemistry dots",
+        )?;
+        set_len_reuse(&mut fused.chem_dots_words, dot_words, 0_u32);
+    }
+
     let resolve_job = |s_idx: usize| -> Result<SensedControllerJob<'_>, CoreError> {
         let row_idx = spatial_rows[s_idx] as usize;
         let organism = &rows[row_idx];
@@ -12491,73 +13083,133 @@ fn try_decide_fused_sensed_v1(
             controller,
             sensing_scale: traits.sensing_scale(),
             motion_response: traits.motion_response(),
+            affinity: traits.affinity(),
         })
     };
-    match device.stage_fused_sensed_keys_v1(
-        &fused_field,
-        sensed_keys.as_slice(),
-        sensed_dynamic.as_slice(),
-        flat_outputs,
-        &resolve_job,
-    ) {
-        Ok(false) => return Ok(None),
-        Ok(true) => {}
-        Err(error) => {
-            flat_outputs.clear();
-            ov.reset_for_fallback();
-            return Ok(Some(Batched::Device(error)));
-        }
-    }
 
-    let sensed_dyn_ref: &[SensedOrganismDynamic] = sensed_dynamic.as_slice();
-    let demands = &mut *ov.demands;
-    let grants = &mut *ov.grants;
-    let by_demand = &mut *ov.by_demand;
-    let packet_compositions = &mut *ov.packet_compositions;
-    let spatial_uptake = &mut *ov.spatial_uptake;
-    let uptake_result = &mut ov.uptake_result;
-    let fused_chem_done = &mut ov.fused_chem_done;
-
-    let (eval_res, ()) = match flife_core::pool::overlap_off_cpu(
-        worker_budget,
-        "overlap fused sensors+controllers and phase 5-6",
-        || {
-            device.finish_staged_fused_sensed_keys_v1(
-                &fused_field,
-                sensed_dyn_ref,
-                flat_outputs,
-                sensed_accel.as_mut_slice(),
-                sensed_valid.as_mut_slice(),
-            )
-        },
-        |cpu_workers| {
-            run_overlapped_phase56_readonly(
-                rules,
-                population,
-                observed,
-                rows,
-                spatial_rows,
-                row_to_spatial,
-                spatial_tile_offsets,
-                lanes,
-                cpu_workers,
-                demands,
-                grants,
-                by_demand,
-                chem_comps,
-                packet_compositions,
-                spatial_uptake,
-                uptake_result,
-                fused_chem_done,
-            );
-        },
-    ) {
-        Ok(pair) => pair,
-        Err(error) => {
-            flat_outputs.clear();
-            ov.reset_for_fallback();
-            return Err(error);
+    let mut chem_packed_ok = false;
+    let eval_res = {
+        let observed_ro: &FieldState = &*observed;
+        let fused_field = FusedSensorField {
+            grid_width: rules.grid.cells_x(),
+            grid_height: rules.grid.cells_y(),
+            world_width: rules.grid.world_width(),
+            world_height: rules.grid.world_height(),
+            levels: pyramid.levels(),
+            scales: rules.scales,
+            field_f32: observed_ro.as_slice(),
+        };
+        match device.stage_fused_sensed_keys_v1(
+            &fused_field,
+            fused.keys.as_slice(),
+            fused.dynamic.as_slice(),
+            flat_outputs,
+            &resolve_job,
+        ) {
+            Ok(false) => return Ok(None),
+            Ok(true) => {}
+            Err(error) => {
+                flat_outputs.clear();
+                ov.reset_for_fallback();
+                return Ok(Some(Batched::Device(error)));
+            }
         }
+
+        let sensed_dyn_ref: &[SensedOrganismDynamic] = fused.dynamic.as_slice();
+        let sensed_accel_mut = fused.accel.as_mut_slice();
+        let sensed_valid_mut = fused.valid.as_mut_slice();
+        let chem_cells_mut = fused.chem_cells.as_mut_slice();
+        let chem_grants_mut = fused.chem_grants.as_mut_slice();
+        let demands = &mut *ov.demands;
+        let grants = &mut *ov.grants;
+        let by_demand = &mut *ov.by_demand;
+        let packet_compositions = &mut *ov.packet_compositions;
+        let spatial_uptake = &mut *ov.spatial_uptake;
+        let uptake_result = &mut ov.uptake_result;
+        let fused_chem_done = &mut ov.fused_chem_done;
+
+        let (eval_res, ()) = match flife_core::pool::overlap_off_cpu(
+            worker_budget,
+            "overlap fused sensors+controllers and phase 5-6",
+            || {
+                device.finish_staged_fused_sensed_keys_v1(
+                    &fused_field,
+                    sensed_dyn_ref,
+                    flat_outputs,
+                    sensed_accel_mut,
+                    sensed_valid_mut,
+                )
+            },
+            |cpu_workers| {
+                if use_gpu_chem {
+                    let rule = RequestRule {
+                        step: rules.step,
+                        capacity_per_second: rules.uptake_capacity,
+                        half_saturation_density: rules.half_saturation,
+                    };
+                    let uptake_res = demands_on_lanes(
+                        observed_ro,
+                        &rule,
+                        rules.exchange,
+                        rows,
+                        demands,
+                        lanes,
+                        cpu_workers,
+                    )
+                    .and_then(|()| {
+                        resolve_uptake_packets_with_by_demand_on_workers(
+                            observed_ro,
+                            rules.exchange,
+                            demands,
+                            grants,
+                            by_demand,
+                            cpu_workers,
+                        )
+                    });
+                    let uptake_ok = uptake_res.is_ok();
+                    *uptake_result = Some(uptake_res);
+                    if uptake_ok && !row_to_spatial.is_empty() {
+                        chem_packed_ok = pack_fused_chem_cells_spatial(
+                            spatial_rows,
+                            sub_specs,
+                            (by_demand, grants.packets()),
+                            total_cells,
+                            cpu_workers,
+                            chem_cells_mut,
+                            chem_grants_mut,
+                        );
+                    }
+                } else {
+                    run_overlapped_phase56_readonly(
+                        rules,
+                        population,
+                        observed_ro,
+                        rows,
+                        spatial_rows,
+                        row_to_spatial,
+                        spatial_tile_offsets,
+                        lanes,
+                        cpu_workers,
+                        demands,
+                        grants,
+                        by_demand,
+                        chem_comps,
+                        packet_compositions,
+                        spatial_uptake,
+                        uptake_result,
+                        fused_chem_done,
+                    );
+                }
+            },
+        ) {
+            Ok(pair) => pair,
+            Err(error) => {
+                flat_outputs.clear();
+                ov.reset_for_fallback();
+                return Err(error);
+            }
+        };
+        eval_res
     };
 
     if let Err(error) = eval_res {
@@ -12565,7 +13217,7 @@ fn try_decide_fused_sensed_v1(
         ov.reset_for_fallback();
         return Ok(Some(Batched::Device(error)));
     }
-    let device_nanoseconds = device.last_device_nanoseconds();
+    let mut device_nanoseconds = device.last_device_nanoseconds();
     if flat_outputs.valid.len() != n
         || flat_outputs.output_width != ACTION_WIDTH
         || flat_outputs.values.len() != n.saturating_mul(ACTION_WIDTH)
@@ -12584,7 +13236,147 @@ fn try_decide_fused_sensed_v1(
         return Ok(Some(Batched::Device(mismatch)));
     }
 
-    if !ov.fused_chem_done || !ov.uptake_result.as_ref().is_some_and(Result::is_ok) {
+    if !ov.uptake_result.as_ref().is_some_and(Result::is_ok) {
+        ov.reset_for_fallback();
+        return Err(CoreError::StateConflict {
+            operation: "fused sensed phase 5-6 overlap",
+            detail: "overlapped uptake did not complete; retrying canonical decide".to_owned(),
+        });
+    }
+
+    let sensor_deferred = fused.valid.iter().filter(|&&v| v == 0).count();
+    let ctrl_deferred = flat_outputs.valid.iter().filter(|&&v| v == 0).count();
+    let dt = rules.step.seconds_per_tick();
+    let count_u64 = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+
+    // Steady-state GPU chemistry dots overlapped with Phase 9 `apply_grants_on`
+    // (Overlap #3): zero CPU genome/field chemistry reads and zero `spatial_uptake`
+    // staging. `observed` is mutated ONLY here after zero sensor/controller
+    // deferrals are confirmed.
+    if use_gpu_chem
+        && chem_packed_ok
+        && sensor_deferred == 0
+        && ctrl_deferred == 0
+        && rules.decoding.can_decode_v1_finite_f32_for_dt(dt)
+    {
+        let chem_cells_ref = fused.chem_cells.as_slice();
+        let chem_dots_mut = fused.chem_dots_words.as_mut_slice();
+        let can_apply = ov.can_apply_grants;
+        let grants_mut: &mut Grants = ov.grants;
+        let mut applied_now = false;
+        let (dots_res, ()) = match flife_core::pool::overlap_off_cpu(
+            worker_budget,
+            "overlap fused chemistry dots and apply_grants",
+            || device.run_fused_chemistry_dots_v1(chem_cells_ref, chem_dots_mut),
+            |cpu_workers| {
+                if can_apply {
+                    applied_now = apply_grants_on(observed, grants_mut, cpu_workers).is_ok();
+                }
+            },
+        ) {
+            Ok(pair) => pair,
+            Err(error) => {
+                ov.grants_applied = applied_now;
+                if applied_now {
+                    return Ok(Some(Batched::Fatal(error)));
+                }
+                ov.reset_for_fallback();
+                return Err(error);
+            }
+        };
+        ov.grants_applied = applied_now;
+        match dots_res {
+            Ok(true) => {
+                device_nanoseconds =
+                    device_nanoseconds.saturating_add(device.last_device_nanoseconds());
+                match gather_and_pre_settle_stage123_fused(
+                    rules,
+                    rows,
+                    (
+                        row_to_spatial,
+                        PrecomputedChemistry::GpuDots {
+                            cells: fused.chem_cells.as_slice(),
+                            grants: fused.chem_grants.as_slice(),
+                            dots_words: fused.chem_dots_words.as_slice(),
+                        },
+                    ),
+                    (meta_all, Some(fused.accel.as_slice())),
+                    ov.working,
+                    ov.settle_tiles,
+                    worker_budget,
+                ) {
+                    Ok(active_tiles) if active_tiles > 0 => {
+                        ov.fused_chem_done = true;
+                        ov.working_spatial = true;
+                        ov.working_result = Some(Ok(()));
+                        ov.pre_settled_tiles = active_tiles;
+                        ov.fused_accel_prefix = Some(comp_prefix);
+                        ov.fused_flat_held = true;
+                        return Ok(Some(Batched::Done {
+                            batched: count_u64(n),
+                            deferred: 0,
+                            device_nanoseconds,
+                        }));
+                    }
+                    Ok(_) => {
+                        let err = CoreError::StateConflict {
+                            operation: "fused sensed pre-settle stages 1-3",
+                            detail: "pre-settle did not complete; retrying canonical decide"
+                                .to_owned(),
+                        };
+                        if ov.grants_applied {
+                            return Ok(Some(Batched::Fatal(err)));
+                        }
+                        ov.reset_for_fallback();
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        if ov.grants_applied {
+                            return Ok(Some(Batched::Fatal(err)));
+                        }
+                        ov.reset_for_fallback();
+                        return Err(err);
+                    }
+                }
+            }
+            Ok(false) => {
+                if ov.grants_applied {
+                    return Ok(Some(Batched::Fatal(CoreError::StateConflict {
+                        operation: "fused chemistry dots",
+                        detail: "backend declined fused chemistry after grants were applied"
+                            .to_owned(),
+                    })));
+                }
+            }
+            Err(error) => {
+                if ov.grants_applied {
+                    return Ok(Some(Batched::Fatal(error)));
+                }
+                flat_outputs.clear();
+                ov.reset_for_fallback();
+                return Ok(Some(Batched::Device(error)));
+            }
+        }
+    }
+
+    // Fallback or non-GPU-chemistry path (`observed` is guaranteed untouched):
+    // settle CPU spatial chemistry if it was deferred for GPU dots.
+    if use_gpu_chem && !ov.fused_chem_done {
+        ov.fused_chem_done = spatial_chemistry_prepass_fused_slice(
+            rules,
+            population,
+            &*observed,
+            (ov.by_demand, ov.grants.packets(), ov.grants.bins()),
+            n,
+            worker_budget,
+            spatial_rows,
+            row_to_spatial,
+            spatial_tile_offsets,
+            (chem_comps, ov.packet_compositions),
+            ov.spatial_uptake,
+        );
+    }
+    if !ov.fused_chem_done {
         ov.reset_for_fallback();
         return Err(CoreError::StateConflict {
             operation: "fused sensed phase 5-6 overlap",
@@ -12593,15 +13385,12 @@ fn try_decide_fused_sensed_v1(
         });
     }
 
-    let sensor_deferred = sensed_valid.iter().filter(|&&v| v == 0).count();
-    let ctrl_deferred = flat_outputs.valid.iter().filter(|&&v| v == 0).count();
-
     if sensor_deferred > 0 {
-        if let Err(error) = ensure_pyramid(pyramid, pyramid_built, observed, pyramid_workers) {
+        if let Err(error) = ensure_pyramid(pyramid, pyramid_built, &*observed, pyramid_workers) {
             ov.reset_for_fallback();
             return Err(error);
         }
-        let view = match pyramid.view(observed) {
+        let view = match pyramid.view(&*observed) {
             Ok(v) => v,
             Err(error) => {
                 ov.reset_for_fallback();
@@ -12610,7 +13399,7 @@ fn try_decide_fused_sensed_v1(
         };
         let mut grads_scratch = [[0.0_f64; 2]; RESPONSE_TERMS];
         let mut in_arr = [0.0_f32; SENSOR_WIDTH];
-        for (s_idx, &valid) in sensed_valid.iter().enumerate() {
+        for (s_idx, &valid) in fused.valid.iter().enumerate() {
             if valid != 0 {
                 continue;
             }
@@ -12623,7 +13412,7 @@ fn try_decide_fused_sensed_v1(
                     return Err(error);
                 }
             };
-            let dyn_row = &sensed_dynamic[s_idx];
+            let dyn_row = &fused.dynamic[s_idx];
             let raw = match view.sample(organism.position, job.sensing_scale) {
                 Ok(r) => r,
                 Err(error) => {
@@ -12651,17 +13440,20 @@ fn try_decide_fused_sensed_v1(
                     return Err(error);
                 }
             };
-            sensed_accel[s_idx] = accel_sum;
+            fused.accel[s_idx] = accel_sum;
         }
     }
 
-    // Pass `sensed_accel` directly into `gather_and_pre_settle_stage123_fused`
+    // Pass `fused.accel` directly into `gather_and_pre_settle_stage123_fused`
     // without a separate parallel copy barrier into `meta_all`.
     match gather_and_pre_settle_stage123_fused(
         rules,
         rows,
-        (row_to_spatial, ov.spatial_uptake.as_slice()),
-        (meta_all, Some(sensed_accel.as_slice())),
+        (
+            row_to_spatial,
+            PrecomputedChemistry::Settled(ov.spatial_uptake.as_slice()),
+        ),
+        (meta_all, Some(fused.accel.as_slice())),
         ov.working,
         ov.settle_tiles,
         worker_budget,
@@ -12681,8 +13473,6 @@ fn try_decide_fused_sensed_v1(
         }
     }
 
-    let dt = rules.step.seconds_per_tick();
-    let count_u64 = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
     if ctrl_deferred == 0 && rules.decoding.can_decode_v1_finite_f32_for_dt(dt) {
         ov.fused_flat_held = true;
         return Ok(Some(Batched::Done {
@@ -12695,11 +13485,11 @@ fn try_decide_fused_sensed_v1(
     // Rare deferred controller rows or non-fused decoding: decode `decisions`
     // in parallel, lazily building the CPU pyramid only when `ctrl_deferred > 0`.
     let view_opt = if ctrl_deferred > 0 {
-        if let Err(error) = ensure_pyramid(pyramid, pyramid_built, observed, pyramid_workers) {
+        if let Err(error) = ensure_pyramid(pyramid, pyramid_built, &*observed, pyramid_workers) {
             ov.reset_for_fallback();
             return Err(error);
         }
-        match pyramid.view(observed) {
+        match pyramid.view(&*observed) {
             Ok(v) => Some(v),
             Err(error) => {
                 ov.reset_for_fallback();
@@ -12710,6 +13500,7 @@ fn try_decide_fused_sensed_v1(
         None
     };
 
+    let sensed_dyn_ref = fused.dynamic.as_slice();
     let flat_out_ref: &FlatOutputs = flat_outputs;
     struct FusedPass2Tile<'a> {
         row_indices: &'a [u32],
@@ -12838,10 +13629,7 @@ fn decide_batched_flat_f32(
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
     flat_outputs: &mut FlatOutputs,
-    sensed_keys: &mut Vec<SensedControllerKey>,
-    sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
-    sensed_accel: &mut Vec<[f64; 2]>,
-    sensed_valid: &mut Vec<u8>,
+    fused: &mut FusedScratch,
     mut overlap: Option<&mut OverlapPhase56<'_>>,
 ) -> Result<Batched, CoreError> {
     row_to_spatial.clear();
@@ -12988,10 +13776,7 @@ fn decide_batched_flat_f32(
                         cpu_workers,
                         flat_inputs_f32,
                         flat_inputs_finite,
-                        sensed_keys,
-                        sensed_dynamic,
-                        sensed_accel,
-                        sensed_valid,
+                        fused,
                         compositions,
                     )?;
                     Ok((Some(part), Some(sub_specs)))
@@ -13085,7 +13870,7 @@ fn decide_batched_flat_f32(
                 pyramid,
                 pyramid_built,
                 pyramid_workers,
-                &*observed,
+                observed,
                 rows,
                 [from, to],
                 decisions.as_mut_slice(),
@@ -13101,10 +13886,7 @@ fn decide_batched_flat_f32(
                 flat_inputs_f32,
                 flat_inputs_finite,
                 flat_outputs,
-                sensed_keys,
-                sensed_dynamic,
-                sensed_accel,
-                sensed_valid,
+                fused,
                 ov,
             )?
         {
@@ -13117,10 +13899,7 @@ fn decide_batched_flat_f32(
                 quantity: "flat controller inputs",
             })?;
         if flat_inputs_f32.capacity() < total_input_elems {
-            *sensed_keys = Vec::new();
-            *sensed_dynamic = Vec::new();
-            *sensed_accel = Vec::new();
-            *sensed_valid = Vec::new();
+            fused.clear_storage();
         }
         reserve_for(
             flat_inputs_f32,
@@ -13735,10 +14514,7 @@ fn decide_batched_flat_f32(
             quantity: "flat controller inputs",
         })?;
     if flat_inputs_f32.capacity() < total_input_elems {
-        *sensed_keys = Vec::new();
-        *sensed_dynamic = Vec::new();
-        *sensed_accel = Vec::new();
-        *sensed_valid = Vec::new();
+        fused.clear_storage();
     }
     reserve_for(
         flat_inputs_f32,

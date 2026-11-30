@@ -12,14 +12,16 @@
 use std::time::Instant;
 
 use flife_backend_metal::sensors_fused::{
-    DYNAMIC_WORDS, FUSED_PLANES, FusedFieldGeometry, FusedSensors, SENSE_JOB_WORDS, TRAIT_WORDS,
-    blend_for_scale, pack_dynamic_into, pack_traits_into,
+    DYNAMIC_WORDS, FUSED_MOMENTS, FUSED_PLANES, FusedFieldGeometry, FusedSensors, SENSE_JOB_WORDS,
+    TRAIT_WORDS, blend_for_scale, pack_dynamic_into, pack_traits_into,
 };
 use flife_backend_metal::{DeviceOwner, Limits};
 use flife_core::CoreError;
+use flife_engine::{Affinity, Chemistry, composition};
 use flife_field::{BufferLimits, FieldGrid, FieldState, SensorPyramid};
 use flife_neural::{
-    Intrinsic, SENSOR_WIDTH, SensorScales, observe_for_controller_f32_checked_into,
+    FUSED_CHEMISTRY_CELL_WORDS, FUSED_CHEMISTRY_DOT_WORDS, FUSED_CHEMISTRY_SKIP_CELL, Intrinsic,
+    SENSOR_WIDTH, SensorScales, observe_for_controller_f32_checked_into,
 };
 
 struct SplitMix64(u64);
@@ -157,7 +159,14 @@ fn verify_regime(
             [i * TRAIT_WORDS..(i + 1) * TRAIT_WORDS])
             .try_into()
             .expect("trait slice");
-        pack_traits_into(&motion_response, level, blends, blend_t, trait_arr);
+        pack_traits_into(
+            &motion_response,
+            &[0.0; FUSED_MOMENTS],
+            level,
+            blends,
+            blend_t,
+            trait_arr,
+        );
         jobs_words[i * SENSE_JOB_WORDS] = i as u32;
         jobs_words[i * SENSE_JOB_WORDS + 1] = i as u32;
 
@@ -349,7 +358,14 @@ fn fused_metal_sensors_match_cpu_bit_for_bit_across_geometries_and_faults() {
             [i * TRAIT_WORDS..(i + 1) * TRAIT_WORDS])
             .try_into()
             .expect("trait slice");
-        pack_traits_into(&[0.5; FUSED_PLANES], 0, 0, 0.0, trait_arr);
+        pack_traits_into(
+            &[0.5; FUSED_PLANES],
+            &[0.0; FUSED_MOMENTS],
+            0,
+            0,
+            0.0,
+            trait_arr,
+        );
         jobs_words[i * SENSE_JOB_WORDS] = i as u32;
         jobs_words[i * SENSE_JOB_WORDS + 1] = i as u32;
     }
@@ -428,7 +444,7 @@ fn benchmark_400k_fused_metal_sensors_gpu_time() {
             [i * TRAIT_WORDS..(i + 1) * TRAIT_WORDS])
             .try_into()
             .expect("trait slice");
-        pack_traits_into(&resp, lvl, blends, t, trait_arr);
+        pack_traits_into(&resp, &[0.05; FUSED_MOMENTS], lvl, blends, t, trait_arr);
         jobs_words[i * SENSE_JOB_WORDS] = i as u32;
         jobs_words[i * SENSE_JOB_WORDS + 1] = i as u32;
     }
@@ -495,4 +511,245 @@ fn benchmark_400k_fused_metal_sensors_gpu_time() {
         r_s * 1000.0,
         (t_s + p_s + e_s + m_s + r_s) * 1000.0
     );
+}
+
+fn read_f64(words: &[u32], at: usize) -> f64 {
+    f64::from_bits(u64::from(words[at]) | (u64::from(words[at + 1]) << 32))
+}
+
+#[test]
+fn chemistry_fused_v1_matches_reference_bit_for_bit_and_times_400k() {
+    let Some(mut fused) = open_fused() else {
+        return;
+    };
+
+    // 1. Exhaustive 0-ULP parity of exact channel-order `a · z_k` dot products
+    //    across 0..=4 packets, zero & subnormal cells, and wide random moments.
+    let geom = FusedFieldGeometry {
+        grid_width: 32,
+        grid_height: 32,
+        world_width: 32.0,
+        world_height: 32.0,
+        levels: 2,
+    };
+    let grid = FieldGrid::new(
+        geom.grid_width,
+        geom.grid_height,
+        geom.world_width,
+        geom.world_height,
+    )
+    .expect("grid");
+    let mut field = FieldState::zeroed(grid, &BufferLimits::host()).expect("field");
+    let cells = usize::try_from(grid.cell_count()).expect("cells");
+    let mut rng = SplitMix64(0xC4E3_5E77);
+    {
+        let data = field.as_mut_slice();
+        for cell in 0..cells {
+            let energy = match cell % 11 {
+                0 => 0.0_f32,
+                1 => f32::from_bits(1),
+                2 => f32::from_bits(0x0000_07FF),
+                _ => (rng.unit() * 8.0 + 1.0e-5) as f32,
+            };
+            data[cell] = energy;
+            let mut dir = [0.0_f64; FUSED_MOMENTS];
+            let mut norm_sq = 0.0_f64;
+            for d in &mut dir {
+                let v = rng.signed();
+                *d = v;
+                norm_sq += v * v;
+            }
+            let scale = if norm_sq > 0.0 && energy > 0.0 {
+                (f64::from(energy) * rng.unit() * 0.99) / norm_sq.sqrt()
+            } else {
+                0.0
+            };
+            for (c, &d) in dir.iter().enumerate() {
+                data[(c + 1) * cells + cell] = (d * scale) as f32;
+            }
+        }
+    }
+
+    let chem = Chemistry::new(0.8, 3.0, 0.25, 1.5, 1.0).expect("chemistry");
+    let n = 4096_usize;
+    let mut traits_words = vec![0_u32; n * TRAIT_WORDS];
+    let mut jobs_words = vec![0_u32; n * SENSE_JOB_WORDS];
+    let mut cells_words = vec![FUSED_CHEMISTRY_SKIP_CELL; n * FUSED_CHEMISTRY_CELL_WORDS];
+    let mut expected_dots = vec![[0.0_f64; 4]; n];
+
+    for i in 0..n {
+        let mut raw_aff = [0.0_f64; FUSED_MOMENTS];
+        let mut sq = 0.0_f64;
+        for a in &mut raw_aff {
+            let v = rng.signed();
+            *a = v;
+            sq += v * v;
+        }
+        let target_norm = rng.unit() * 0.99;
+        if sq > 0.0 {
+            let s = target_norm / sq.sqrt();
+            for a in &mut raw_aff {
+                *a *= s;
+            }
+        }
+        let aff = Affinity::new(raw_aff, &chem).expect("valid affinity");
+        let pkt_count = match i % 9 {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            _ => 4,
+        };
+        let trait_arr: &mut [u32; TRAIT_WORDS] = (&mut traits_words
+            [i * TRAIT_WORDS..(i + 1) * TRAIT_WORDS])
+            .try_into()
+            .expect("trait slice");
+        pack_traits_into(&[0.0; FUSED_PLANES], aff.direction(), 0, 0, 0.0, trait_arr);
+        jobs_words[i * SENSE_JOB_WORDS] = i as u32;
+        jobs_words[i * SENSE_JOB_WORDS + 1] = i as u32;
+
+        let cbase = i * FUSED_CHEMISTRY_CELL_WORDS;
+        for k in 0..pkt_count {
+            let cell = (rng.next_u64() as usize) % cells;
+            cells_words[cbase + k] = cell as u32;
+            let comp = composition(&field, cell).expect("comp");
+            let mut dot = 0.0_f64;
+            for (&a, &z) in aff.direction().iter().zip(&comp) {
+                dot += a * z;
+            }
+            expected_dots[i][k] = dot;
+        }
+    }
+
+    let mut gpu_dots = vec![0_u32; n * FUSED_CHEMISTRY_DOT_WORDS];
+    let _gpu_s = fused
+        .run_chemistry_dots_standalone(
+            geom,
+            field.as_slice(),
+            &traits_words,
+            &jobs_words,
+            &cells_words,
+            n,
+            &mut gpu_dots,
+        )
+        .expect("gpu fused chemistry dots");
+
+    for (i, exp) in expected_dots.iter().enumerate() {
+        let base = i * FUSED_CHEMISTRY_DOT_WORDS;
+        for (k, &want) in exp.iter().enumerate() {
+            let got = read_f64(&gpu_dots, base + 2 * k);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "org {i} pkt {k}: gpu={got:?} ({:#018x}) != cpu={want:?} ({:#018x})",
+                got.to_bits(),
+                want.to_bits()
+            );
+        }
+    }
+    eprintln!("[chemistry_dots_v1 parity] {n}/{n} orgs 0-ULP bit-exact");
+
+    // 2. Non-finite / out-of-bounds cell produces NaN dot so CPU settlement faults cleanly.
+    let mut bad_field = field.as_slice().to_vec();
+    bad_field[5] = f32::NAN;
+    let bad_n = 2_usize;
+    let mut bad_traits = vec![0_u32; bad_n * TRAIT_WORDS];
+    let mut bad_jobs = vec![0_u32; bad_n * SENSE_JOB_WORDS];
+    let mut bad_cells = vec![FUSED_CHEMISTRY_SKIP_CELL; bad_n * FUSED_CHEMISTRY_CELL_WORDS];
+    for i in 0..bad_n {
+        let trait_arr: &mut [u32; TRAIT_WORDS] = (&mut bad_traits
+            [i * TRAIT_WORDS..(i + 1) * TRAIT_WORDS])
+            .try_into()
+            .expect("trait");
+        pack_traits_into(
+            &[0.0; FUSED_PLANES],
+            &[0.1; FUSED_MOMENTS],
+            0,
+            0,
+            0.0,
+            trait_arr,
+        );
+        bad_jobs[i * SENSE_JOB_WORDS] = i as u32;
+        bad_jobs[i * SENSE_JOB_WORDS + 1] = i as u32;
+        bad_cells[i * FUSED_CHEMISTRY_CELL_WORDS] = if i == 0 { cells as u32 } else { 5 };
+    }
+    let mut bad_dots = vec![0_u32; bad_n * FUSED_CHEMISTRY_DOT_WORDS];
+    fused
+        .run_chemistry_dots_standalone(
+            geom,
+            &bad_field,
+            &bad_traits,
+            &bad_jobs,
+            &bad_cells,
+            bad_n,
+            &mut bad_dots,
+        )
+        .expect("bad cases dispatch");
+    assert!(read_f64(&bad_dots, 0).is_nan(), "oob cell must produce NaN");
+    assert!(
+        read_f64(&bad_dots, FUSED_CHEMISTRY_DOT_WORDS).is_nan(),
+        "NaN field cell must produce NaN"
+    );
+
+    // 3. 400k x 4-packet spatially-tiled GPU timing on 1024x1024x33.
+    let geom_400k = FusedFieldGeometry {
+        grid_width: 1024,
+        grid_height: 1024,
+        world_width: 1024.0,
+        world_height: 1024.0,
+        levels: 4,
+    };
+    let orgs_400k = 400_000_usize;
+    let cells_400k = 1024_usize * 1024;
+    let mut field_400k = vec![0.0_f32; cells_400k * FUSED_PLANES];
+    for c in 0..cells_400k {
+        field_400k[c] = 0.25 + ((c % 97) as f32) * 0.08;
+        let base = ((c % 53) as f32 - 26.0) * 0.002;
+        for p in 1..FUSED_PLANES {
+            field_400k[p * cells_400k + c] =
+                base * (if (c + p).is_multiple_of(2) { 1.0 } else { -0.7 });
+        }
+    }
+    let mut traits_400k = vec![0_u32; orgs_400k * TRAIT_WORDS];
+    let mut jobs_400k = vec![0_u32; orgs_400k * SENSE_JOB_WORDS];
+    let mut cells_400k_buf = vec![0_u32; orgs_400k * FUSED_CHEMISTRY_CELL_WORDS];
+    let aff_400k = [0.1_f64; FUSED_MOMENTS];
+    for i in 0..orgs_400k {
+        let trait_arr: &mut [u32; TRAIT_WORDS] = (&mut traits_400k
+            [i * TRAIT_WORDS..(i + 1) * TRAIT_WORDS])
+            .try_into()
+            .expect("trait");
+        pack_traits_into(&[0.0; FUSED_PLANES], &aff_400k, 0, 0, 0.0, trait_arr);
+        jobs_400k[i * SENSE_JOB_WORDS] = i as u32;
+        jobs_400k[i * SENSE_JOB_WORDS + 1] = i as u32;
+        let tile = (i * 256) / orgs_400k;
+        let tx = tile & 15;
+        let ty = tile >> 4;
+        let cx = tx * 64 + ((i * 7) & 63);
+        let cy = ty * 64 + ((i * 13) & 63);
+        let cb = i * FUSED_CHEMISTRY_CELL_WORDS;
+        cells_400k_buf[cb] = (cy * 1024 + cx) as u32;
+        cells_400k_buf[cb + 1] = (cy * 1024 + ((cx + 1) & 1023)) as u32;
+        cells_400k_buf[cb + 2] = (((cy + 1) & 1023) * 1024 + cx) as u32;
+        cells_400k_buf[cb + 3] = (((cy + 1) & 1023) * 1024 + ((cx + 1) & 1023)) as u32;
+    }
+    let mut dots_400k = vec![0_u32; orgs_400k * FUSED_CHEMISTRY_DOT_WORDS];
+    for iter in 0..4 {
+        let gpu_s = fused
+            .run_chemistry_dots_standalone(
+                geom_400k,
+                &field_400k,
+                &traits_400k,
+                &jobs_400k,
+                &cells_400k_buf,
+                orgs_400k,
+                &mut dots_400k,
+            )
+            .expect("400k chem dots");
+        eprintln!(
+            "[400k chemistry_dots_v1 iter {iter}] gpu_compute={:.2} ms",
+            gpu_s * 1000.0
+        );
+    }
+    assert!(read_f64(&dots_400k, 0).is_finite());
 }

@@ -1524,6 +1524,10 @@ pub struct MetalBackend {
     /// by [`ControllerBackend::preupload_fused_field_v1`], consumed once by
     /// [`Self::finish_staged_fused_sensed_v1_inner`].
     preuploaded_field_geom: Option<FusedFieldGeometry>,
+    /// Row count of the last full fused sensing + controller dispatch whose
+    /// `field`, `moments_aos`, `dynamic`, `traits`, and `sense_jobs` remain
+    /// resident for an immediate [`ControllerBackend::run_fused_chemistry_dots_v1`].
+    last_fused_chem_ready: Option<usize>,
     /// The last batch's command: kernels run and device seconds.
     last_command: Option<(usize, f64)>,
 }
@@ -1633,6 +1637,7 @@ impl MetalBackend {
             fused_fault_words: Vec::new(),
             staged_fused: None,
             preuploaded_field_geom: None,
+            last_fused_chem_ready: None,
             last_command: None,
         })
     }
@@ -3693,6 +3698,7 @@ impl MetalBackend {
     ) -> Result<(), CoreError> {
         self.staged_flat = None;
         self.staged_fused = None;
+        self.last_fused_chem_ready = None;
         self.last_command = None;
         if jobs.is_empty() {
             outputs.clear();
@@ -3780,6 +3786,7 @@ impl MetalBackend {
     ) -> Result<(), CoreError> {
         self.staged_flat = None;
         self.staged_fused = None;
+        self.last_fused_chem_ready = None;
         self.last_command = None;
         let expected_inputs = jobs
             .len()
@@ -4080,6 +4087,7 @@ impl MetalBackend {
     ) -> Result<bool, CoreError> {
         self.staged_flat = None;
         self.staged_fused = None;
+        self.last_fused_chem_ready = None;
         self.last_command = None;
 
         if jobs.len() != dynamic.len() {
@@ -4647,7 +4655,14 @@ impl MetalBackend {
                         geom.levels,
                     )
                     .unwrap_or((u32::MAX, 0, 0.0));
-                    pack_traits_into(job.motion_response, level, blends, blend_t, dst_arr);
+                    pack_traits_into(
+                        job.motion_response,
+                        job.affinity,
+                        level,
+                        blends,
+                        blend_t,
+                        dst_arr,
+                    );
                 }
                 let Some(shard) = self
                     .buckets
@@ -5207,7 +5222,14 @@ impl MetalBackend {
                     let (level, blends, blend_t) =
                         blend_for_scale(job.sensing_scale, finest, geom.levels)
                             .unwrap_or((u32::MAX, 0, 0.0));
-                    pack_traits_into(job.motion_response, level, blends, blend_t, dst_arr);
+                    pack_traits_into(
+                        job.motion_response,
+                        job.affinity,
+                        level,
+                        blends,
+                        blend_t,
+                        dst_arr,
+                    );
                 }
                 let (topology, shard_idx) = active_shards[s];
                 if let Some(shard) = self.buckets[topology]
@@ -5429,6 +5451,7 @@ impl MetalBackend {
     ) -> Result<bool, CoreError> {
         self.staged_fused = None;
         self.staged_flat = None;
+        self.last_fused_chem_ready = None;
         if let Some(staged) =
             self.try_stage_fused_keys_steady_fast(field, keys, dynamic, outputs, resolve_job)?
         {
@@ -5859,7 +5882,9 @@ impl MetalBackend {
                 *s_valid = u8::from(s_ok);
                 *c_valid = u8::from(s_ok && c_flag == 0);
             }
+            self.last_fused_chem_ready = Some(count);
         } else {
+            self.last_fused_chem_ready = None;
             self.read_back_results(count, staged.output_width, None)?;
             let Some(fused) = self.fused_sensors.as_ref() else {
                 return Err(CoreError::StateConflict {
@@ -5895,6 +5920,53 @@ impl MetalBackend {
             }
         }
         Ok(())
+    }
+
+    fn run_fused_chemistry_dots_v1_inner(
+        &mut self,
+        cells_words: &[u32],
+        dots_out_words: &mut [u32],
+    ) -> Result<bool, CoreError> {
+        self.last_command = None;
+        let Some(row_count) = self.last_fused_chem_ready.take() else {
+            return Ok(false);
+        };
+        let Some(fused) = self.fused_sensors.as_ref() else {
+            return Ok(false);
+        };
+        let mut shards: Vec<(usize, Buffer<u32>, Buffer<u32>)> =
+            Vec::with_capacity(self.touched.len());
+        for &(topology, key) in &self.touched {
+            let Some(shard) = self
+                .buckets
+                .get(topology)
+                .and_then(Option::as_ref)
+                .and_then(|b| b.shards.get(key))
+            else {
+                return Err(CoreError::StateConflict {
+                    operation: "run fused chemistry dots",
+                    detail: format!("touched shard ({topology}, {key}) missing"),
+                });
+            };
+            let sc = shard.staged.len() / JOB_WORDS;
+            if sc == 0 {
+                continue;
+            }
+            let (Some(traits_buf), Some(sense_jobs_buf)) = (
+                shard.traits.as_ref().map(Owned::buffer),
+                shard.sense_jobs.as_ref().map(Owned::buffer),
+            ) else {
+                return Err(CoreError::StateConflict {
+                    operation: "run fused chemistry dots",
+                    detail: format!("shard ({topology}, {key}) missing fused trait/job buffers"),
+                });
+            };
+            shards.push((sc, traits_buf, sense_jobs_buf));
+        }
+        let (kernels, device_seconds) =
+            fused.run_chemistry_dots_shards(row_count, cells_words, &shards, dots_out_words)?;
+        self.last_command = Some((kernels, device_seconds));
+        Ok(true)
     }
 }
 
@@ -5951,12 +6023,14 @@ impl ControllerBackend for MetalBackend {
         self.staged_flat = None;
         self.staged_fused = None;
         self.preuploaded_field_geom = None;
+        self.last_fused_chem_ready = None;
     }
 
     fn release_slots(&mut self, slots: &[ArenaSlot]) {
         self.staged_flat = None;
         self.staged_fused = None;
         self.preuploaded_field_geom = None;
+        self.last_fused_chem_ready = None;
         for &slot in slots {
             let Ok(topology) = usize::try_from(slot.topology()) else {
                 continue;
@@ -6044,6 +6118,7 @@ impl ControllerBackend for MetalBackend {
 
     fn preupload_fused_field_v1(&mut self, field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
         self.preuploaded_field_geom = None;
+        self.last_fused_chem_ready = None;
         let geom = FusedFieldGeometry {
             grid_width: field.grid_width,
             grid_height: field.grid_height,
@@ -6099,7 +6174,24 @@ impl ControllerBackend for MetalBackend {
         );
         if result.is_err() {
             self.staged_fused = None;
+            self.last_fused_chem_ready = None;
             outputs.clear();
+        }
+        result
+    }
+
+    fn supports_fused_chemistry_dots_v1(&self) -> bool {
+        true
+    }
+
+    fn run_fused_chemistry_dots_v1(
+        &mut self,
+        cells_words: &[u32],
+        dots_out_words: &mut [u32],
+    ) -> Result<bool, CoreError> {
+        let result = self.run_fused_chemistry_dots_v1_inner(cells_words, dots_out_words);
+        if result.is_err() {
+            self.last_fused_chem_ready = None;
         }
         result
     }

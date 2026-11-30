@@ -43,7 +43,8 @@ pub use actions::{
 };
 pub use arena::{ArenaSlot, F16_SLOT_ALIGNMENT_ELEMENTS, Placement, ShardGeometry};
 pub use backend::{
-    BackendBudget, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs,
+    BackendBudget, ControllerBackend, ControllerJob, FUSED_CHEMISTRY_CELL_WORDS,
+    FUSED_CHEMISTRY_DOT_WORDS, FUSED_CHEMISTRY_SKIP_CELL, FlatControllerJob, FlatOutputs,
     FusedSensorField, SensedControllerJob, SensedControllerKey, SensedOrganismDynamic,
 };
 pub use controller::{

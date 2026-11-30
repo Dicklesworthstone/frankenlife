@@ -108,35 +108,18 @@ pub struct SensedControllerJob<'a> {
     pub affinity: &'a [f64; PLANES - 1],
 }
 
-/// Words per organism packed into `packets_words` for
-/// [`ControllerBackend::run_fused_chemistry_v1`]: 4 packets of
-/// `[cell, granted_lo, granted_hi]`. Unused packet slots carry
-/// [`FUSED_CHEMISTRY_SKIP_CELL`] (`u32::MAX`) in `cell`.
-pub const FUSED_CHEMISTRY_PACKET_WORDS: usize = 12;
-/// Words per organism written into `outcomes_words` by
-/// [`ControllerBackend::run_fused_chemistry_v1`]:
-/// `[status, absorbed(2), gain(2), tox_req(2), tox_paid(2), remaining(2), exhausted]`.
-pub const FUSED_CHEMISTRY_OUTCOME_WORDS: usize = 12;
-/// Sentinel `cell` value marking an empty packet slot in `packets_words`.
+/// Words per organism packed into `cells_words` for
+/// [`ControllerBackend::run_fused_chemistry_dots_v1`]: 4 cell indices
+/// `[cell_0, cell_1, cell_2, cell_3]`. Unused packet slots carry
+/// [`FUSED_CHEMISTRY_SKIP_CELL`] (`u32::MAX`).
+pub const FUSED_CHEMISTRY_CELL_WORDS: usize = 4;
+/// Words per organism written into `dots_out_words` by
+/// [`ControllerBackend::run_fused_chemistry_dots_v1`]: 4 binary64 dot products
+/// `[dot_0(2), dot_1(2), dot_2(2), dot_3(2)]` (`a · z_k` in exact `0..32`
+/// channel order).
+pub const FUSED_CHEMISTRY_DOT_WORDS: usize = 8;
+/// Sentinel cell index marking an unused packet slot in `cells_words`.
 pub const FUSED_CHEMISTRY_SKIP_CELL: u32 = u32::MAX;
-/// Outcome `status` word indicating bit-exact device settlement succeeded.
-pub const FUSED_CHEMISTRY_STATUS_OK: u32 = 0;
-
-/// Immutable per-run chemistry constants handed to
-/// [`ControllerBackend::run_fused_chemistry_v1`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FusedChemistryConstants {
-    /// Maximum positive uptake conversion efficiency `eta_max`.
-    pub eta_max: f64,
-    /// Metabolic efficiency gain `k`.
-    pub gain: f64,
-    /// Metabolic efficiency threshold `b`.
-    pub threshold: f64,
-    /// Toxicity sensitivity `kappa`.
-    pub toxicity_sensitivity: f64,
-    /// Maximum allowed Euclidean norm of chemical affinity vector.
-    pub affinity_norm_limit: f64,
-}
 
 /// Compact `'static` handle identifying an organism's controller and arena
 /// slot for [`ControllerBackend::stage_fused_sensed_keys_v1`], avoiding
@@ -489,32 +472,32 @@ pub trait ControllerBackend: Debug + Send {
         })
     }
 
-    /// Whether this backend can execute plain-V1 Phase-6 chemistry directly on
-    /// device via [`Self::run_fused_chemistry_v1`] reusing the field snapshot,
-    /// transposed AoS-32 moments, per-tick organism energies, and resident
-    /// genome traits already prepared by
-    /// [`Self::finish_staged_fused_sensed_keys_v1`] or
+    /// Whether this backend can compute plain-V1 Phase-6 exact F64 chemical
+    /// dot products `a · (m_c / e_c)` directly on device via
+    /// [`Self::run_fused_chemistry_dots_v1`] reusing the field snapshot,
+    /// transposed AoS-32 moments, and resident genome affinities already
+    /// prepared by [`Self::finish_staged_fused_sensed_keys_v1`] or
     /// [`Self::finish_staged_fused_sensed_v1`].
-    fn supports_fused_chemistry_v1(&self) -> bool {
+    fn supports_fused_chemistry_dots_v1(&self) -> bool {
         false
     }
 
-    /// Execute plain-V1 Phase-6 (`0..=4` packets/organism) chemistry on device
+    /// Compute exact channel-order (`0..32`) binary64 dot products `a · z_k`
+    /// for up to 4 granted cell packets per organism directly on device
     /// immediately after a full fused sensing + controller dispatch, running
     /// purely on the single off-CPU overlap thread (zero CPU worker pool calls)
-    /// and writing [`FUSED_CHEMISTRY_OUTCOME_WORDS`] words per row into
-    /// `outcomes_words`.
+    /// and writing [`FUSED_CHEMISTRY_DOT_WORDS`] words per row into
+    /// `dots_out_words`.
     ///
     /// Returns `Ok(true)` when executed on device, or `Ok(false)` to decline
     /// cleanly (for instance, if no full fused batch is currently resident).
     ///
     /// # Errors
     /// Layout mismatch or device failure.
-    fn run_fused_chemistry_v1(
+    fn run_fused_chemistry_dots_v1(
         &mut self,
-        _constants: &FusedChemistryConstants,
-        _packets_words: &[u32],
-        _outcomes_words: &mut [u32],
+        _cells_words: &[u32],
+        _dots_out_words: &mut [u32],
     ) -> Result<bool, CoreError> {
         Ok(false)
     }
@@ -907,18 +890,11 @@ mod tests {
         assert!(flat.valid.is_empty());
         assert!(flat.values.is_empty());
 
-        assert!(!backend.supports_fused_chemistry_v1());
-        let chem_consts = FusedChemistryConstants {
-            eta_max: 0.75,
-            gain: 2.0,
-            threshold: 0.1,
-            toxicity_sensitivity: 0.5,
-            affinity_norm_limit: 4.0,
-        };
+        assert!(!backend.supports_fused_chemistry_dots_v1());
         assert!(
             !backend
-                .run_fused_chemistry_v1(&chem_consts, &[], &mut [])
-                .expect("default fused chemistry declines")
+                .run_fused_chemistry_dots_v1(&[], &mut [])
+                .expect("default fused chemistry dots declines")
         );
     }
 }

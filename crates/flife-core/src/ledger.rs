@@ -568,6 +568,7 @@ impl TickLedger {
             controller: &'a [f64],
             motion: &'a [f64],
             other: &'a [Logged],
+            mixed: bool,
         }
         let views: Vec<LogView<'_>> = logs
             .iter()
@@ -578,18 +579,22 @@ impl TickLedger {
                 controller: log.controller.as_slice(),
                 motion: log.motion.as_slice(),
                 other: log.other.as_slice(),
+                mixed: log.has_mixed_uptake_loss,
             })
             .collect();
         let views_ref: &[LogView<'_>] = &views;
 
-        // Partition `TickLedger`'s independent `CompensatedSum` fields into 7
+        // Partition `TickLedger`'s independent `CompensatedSum` fields into 10
         // strictly disjoint lanes (every `Flow` and `Transfer` variant covered
-        // exhaustively) streaming directly from columnar slices so each lane
-        // touches only its own compact `f64` stream in exact log-and-entry order.
-        let mut debited = self.debited;
-        let mut credited = self.credited;
-        let mut loss_sums = [
-            self.flows[Flow::UptakeInefficiency.index()],
+        // exhaustively) so no single lane exceeds ~N `CompensatedSum::add`
+        // operations and non-mixed uptake lanes never scan `view.other`.
+        const UPTAKE_IDX: usize = Transfer::Uptake.index();
+        let mut debited_uptake = self.debited[UPTAKE_IDX];
+        let mut credited_uptake = self.credited[UPTAKE_IDX];
+        let mut loss_uptake = self.flows[Flow::UptakeInefficiency.index()];
+        let mut debited_other = self.debited;
+        let mut credited_other = self.credited;
+        let mut loss_other = [
             self.flows[Flow::EmissionLoss.index()],
             self.flows[Flow::ReproductionLoss.index()],
             self.flows[Flow::UnrecycledDeath.index()],
@@ -609,9 +614,12 @@ impl TickLedger {
             self.flows[Flow::TinyReservoir.index()],
         ];
 
-        let debited_ref = &mut debited;
-        let credited_ref = &mut credited;
-        let loss_ref = &mut loss_sums;
+        let debited_uptake_ref = &mut debited_uptake;
+        let credited_uptake_ref = &mut credited_uptake;
+        let loss_uptake_ref = &mut loss_uptake;
+        let debited_other_ref = &mut debited_other;
+        let credited_other_ref = &mut credited_other;
+        let loss_other_ref = &mut loss_other;
         let maint_ref = &mut maint_sum;
         let sensor_ref = &mut sensor_sum;
         let ctrl_ref = &mut ctrl_sum;
@@ -621,42 +629,96 @@ impl TickLedger {
         let run_side = |_, task: &mut T| side_fn_ref(task);
 
         crate::pool::scope_workers(workers, "replay ledger logs", |scope| {
-            // Spawn the 6 serial Neumaier ledger lanes first, then fan out
+            // Spawn the 9 background Neumaier ledger lanes first, then fan out
             // `side_tasks` (e.g. emission deposit merge slices) across the
-            // remaining cores.
+            // remaining cores while main runs `debited_uptake`.
             scope.spawn(move || {
                 for view in views_ref {
-                    for &(d, c) in view.uptake {
-                        let loss = d - c;
-                        if loss != 0.0 {
-                            loss_ref[0].add(loss);
+                    if !view.mixed {
+                        for &(_, c) in view.uptake {
+                            credited_uptake_ref.add(c);
+                        }
+                    } else {
+                        for &entry in view.other {
+                            if let Logged::Transfer(Transfer::Uptake, d, c) = entry
+                                && (d != 0.0 || c != 0.0)
+                            {
+                                credited_uptake_ref.add(c);
+                            }
                         }
                     }
-                    for &entry in view.other {
-                        match entry {
-                            Logged::Transfer(transfer, d, c) => {
-                                if d != 0.0 || c != 0.0 {
+                }
+            });
+            scope.spawn(move || {
+                for view in views_ref {
+                    if !view.mixed {
+                        for &(d, c) in view.uptake {
+                            let loss = d - c;
+                            if loss != 0.0 {
+                                loss_uptake_ref.add(loss);
+                            }
+                        }
+                    } else {
+                        for &entry in view.other {
+                            match entry {
+                                Logged::Transfer(
+                                    Transfer::Uptake | Transfer::MetabolicByproduct,
+                                    d,
+                                    c,
+                                ) if d != 0.0 || c != 0.0 => {
                                     let loss = d - c;
                                     if loss != 0.0 {
-                                        let slot = match transfer {
-                                            Transfer::Uptake | Transfer::MetabolicByproduct => 0,
-                                            Transfer::Emission => 1,
-                                            Transfer::ChildEndowment => 2,
-                                            Transfer::Recycling => 3,
-                                            Transfer::Trophallaxis => 4,
-                                        };
-                                        loss_ref[slot].add(loss);
+                                        loss_uptake_ref.add(loss);
                                     }
+                                }
+                                Logged::Flow(Flow::UptakeInefficiency, amount) if amount != 0.0 => {
+                                    loss_uptake_ref.add(amount);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for view in views_ref {
+                    for &entry in view.other {
+                        if let Logged::Transfer(transfer, d, c) = entry
+                            && transfer != Transfer::Uptake
+                            && (d != 0.0 || c != 0.0)
+                        {
+                            let idx = transfer.index();
+                            debited_other_ref[idx].add(d);
+                            credited_other_ref[idx].add(c);
+                        }
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for view in views_ref {
+                    for &entry in view.other {
+                        match entry {
+                            Logged::Transfer(transfer, d, c) if d != 0.0 || c != 0.0 => {
+                                let loss = d - c;
+                                if loss != 0.0 {
+                                    let slot = match transfer {
+                                        Transfer::Uptake | Transfer::MetabolicByproduct => continue,
+                                        Transfer::Emission => 0,
+                                        Transfer::ChildEndowment => 1,
+                                        Transfer::Recycling => 2,
+                                        Transfer::Trophallaxis => 3,
+                                    };
+                                    loss_other_ref[slot].add(loss);
                                 }
                             }
                             Logged::Flow(flow, amount) if amount != 0.0 => {
                                 let slot = match flow {
-                                    Flow::UptakeInefficiency => 0,
-                                    Flow::EmissionLoss => 1,
-                                    Flow::ReproductionLoss => 2,
-                                    Flow::UnrecycledDeath => 3,
-                                    Flow::TrophallaxisLoss => 4,
-                                    Flow::Maintenance
+                                    Flow::EmissionLoss => 0,
+                                    Flow::ReproductionLoss => 1,
+                                    Flow::UnrecycledDeath => 2,
+                                    Flow::TrophallaxisLoss => 3,
+                                    Flow::UptakeInefficiency
+                                    | Flow::Maintenance
                                     | Flow::SensorCost
                                     | Flow::ControllerCost
                                     | Flow::MotionCost
@@ -668,9 +730,9 @@ impl TickLedger {
                                     | Flow::Toxicity
                                     | Flow::TinyReservoir => continue,
                                 };
-                                loss_ref[slot].add(amount);
+                                loss_other_ref[slot].add(amount);
                             }
-                            Logged::Flow(_, _) => {}
+                            Logged::Transfer(_, _, _) | Logged::Flow(_, _) => {}
                         }
                     }
                 }
@@ -735,31 +797,33 @@ impl TickLedger {
             if !side_tasks.is_empty() {
                 scope.spawn_indexed(0, side_tasks, &run_side);
             }
-            // Main thread runs Lane 0 (`debited` + `credited` for all transfers).
+            // Main thread runs Lane 0 (`debited_uptake`).
             for view in views_ref {
-                for &(d, c) in view.uptake {
-                    debited_ref[Transfer::Uptake.index()].add(d);
-                    credited_ref[Transfer::Uptake.index()].add(c);
-                }
-                for &entry in view.other {
-                    if let Logged::Transfer(transfer, d, c) = entry
-                        && (d != 0.0 || c != 0.0)
-                    {
-                        let idx = transfer.index();
-                        debited_ref[idx].add(d);
-                        credited_ref[idx].add(c);
+                if !view.mixed {
+                    for &(d, _) in view.uptake {
+                        debited_uptake_ref.add(d);
+                    }
+                } else {
+                    for &entry in view.other {
+                        if let Logged::Transfer(Transfer::Uptake, d, c) = entry
+                            && (d != 0.0 || c != 0.0)
+                        {
+                            debited_uptake_ref.add(d);
+                        }
                     }
                 }
             }
         })?;
 
-        self.debited = debited;
-        self.credited = credited;
-        self.flows[Flow::UptakeInefficiency.index()] = loss_sums[0];
-        self.flows[Flow::EmissionLoss.index()] = loss_sums[1];
-        self.flows[Flow::ReproductionLoss.index()] = loss_sums[2];
-        self.flows[Flow::UnrecycledDeath.index()] = loss_sums[3];
-        self.flows[Flow::TrophallaxisLoss.index()] = loss_sums[4];
+        debited_other[UPTAKE_IDX] = debited_uptake;
+        credited_other[UPTAKE_IDX] = credited_uptake;
+        self.debited = debited_other;
+        self.credited = credited_other;
+        self.flows[Flow::UptakeInefficiency.index()] = loss_uptake;
+        self.flows[Flow::EmissionLoss.index()] = loss_other[0];
+        self.flows[Flow::ReproductionLoss.index()] = loss_other[1];
+        self.flows[Flow::UnrecycledDeath.index()] = loss_other[2];
+        self.flows[Flow::TrophallaxisLoss.index()] = loss_other[3];
         self.flows[Flow::Maintenance.index()] = maint_sum;
         self.flows[Flow::SensorCost.index()] = sensor_sum;
         self.flows[Flow::ControllerCost.index()] = ctrl_sum;

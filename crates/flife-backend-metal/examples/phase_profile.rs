@@ -60,8 +60,9 @@ use flife_field::{
     Source, SourceKernel, TransportPlan, UptakeBackend, UptakeCell,
 };
 use flife_neural::{
-    ArenaSlot, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs, FusedSensorField,
-    RawOutputs, SensedControllerJob, SensedOrganismDynamic,
+    ArenaSlot, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs,
+    FusedChemistryConstants, FusedSensorField, RawOutputs, SensedControllerJob,
+    SensedOrganismDynamic,
 };
 
 const BUNDLE_A_TOML: &str = include_str!("../../../presets/morphogenesis-tissue-v2.toml");
@@ -631,6 +632,13 @@ impl ControllerBackend for TimedController {
             })
     }
 
+    fn preupload_fused_field_v1(&mut self, field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
+        let inner = &mut self.inner;
+        self.counters.record(Subphase::ControllerEval, None, || {
+            inner.preupload_fused_field_v1(field)
+        })
+    }
+
     fn stage_fused_sensed_keys_v1<'a>(
         &mut self,
         field: &FusedSensorField<'_>,
@@ -664,6 +672,24 @@ impl ControllerBackend for TimedController {
                     accel_out,
                     sensor_valid_out,
                 )
+            })
+    }
+
+    fn supports_fused_chemistry_v1(&self) -> bool {
+        self.inner.supports_fused_chemistry_v1()
+    }
+
+    fn run_fused_chemistry_v1(
+        &mut self,
+        constants: &FusedChemistryConstants,
+        packets_words: &[u32],
+        outcomes_words: &mut [u32],
+    ) -> Result<bool, CoreError> {
+        let owner = &self.owner;
+        let inner = &mut self.inner;
+        self.counters
+            .record(Subphase::SettleChemistry, Some(owner), || {
+                inner.run_fused_chemistry_v1(constants, packets_words, outcomes_words)
             })
     }
 

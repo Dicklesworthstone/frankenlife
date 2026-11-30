@@ -590,6 +590,66 @@ impl FusedSensors {
         Ok(())
     }
 
+    /// Copy only the plane-major `field_f32` snapshot into already-prepared
+    /// device buffers (never allocating). Returns `Ok(true)` when copied, or
+    /// `Ok(false)` if buffers are not yet prepared for `geom`.
+    ///
+    /// # Errors
+    /// [`CoreError::LayoutMismatch`], [`CoreError::Overflow`], or write error.
+    pub fn preupload_field(
+        &self,
+        geom: FusedFieldGeometry,
+        field_f32: &[f32],
+    ) -> Result<bool, CoreError> {
+        let Some(buf) = self.buffers.as_ref() else {
+            return Ok(false);
+        };
+        if buf.geom != geom {
+            return Ok(false);
+        }
+        let expected_field = buf.levels_layout[0]
+            .cells
+            .checked_mul(FUSED_PLANES)
+            .ok_or_else(overflow)?;
+        if field_f32.len() != expected_field {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "metal fused sensor field",
+                detail: format!(
+                    "expected {expected_field} field values, got {}",
+                    field_f32.len()
+                ),
+            });
+        }
+        self.owner.write_slice(buf.field.buffer(), 0, field_f32)?;
+        Ok(true)
+    }
+
+    /// Upload only per-tick `dynamic_words` and `sense_params` when the field
+    /// snapshot was already uploaded by [`Self::preupload_field`].
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`], [`CoreError::Overflow`], or write error.
+    pub fn upload_dynamic_and_params(
+        &mut self,
+        geom: FusedFieldGeometry,
+        scales: &SensorScales,
+        dynamic_words: &[u32],
+        job_count: usize,
+    ) -> Result<(), CoreError> {
+        let Some(buf) = self.buffers.as_ref() else {
+            return Err(CoreError::StateConflict {
+                operation: "upload fused sensors",
+                detail: "buffers not prepared".to_owned(),
+            });
+        };
+        if !dynamic_words.is_empty() {
+            self.owner
+                .write_slice(buf.dynamic.buffer(), 0, dynamic_words)?;
+        }
+        self.write_sense_params(geom, scales, job_count)?;
+        Ok(())
+    }
+
     /// Upload `field_f32`, `dynamic_words`, and `sense_params`.
     ///
     /// # Errors

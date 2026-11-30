@@ -7716,7 +7716,11 @@ fn compute_tile_compositions(
     new_cells: &[u32],
     comps_out: &mut [[f64; CHANNELS]],
 ) -> Result<(), CoreError> {
-    const COMP_BATCH: usize = 32;
+    // 68 cells fits an entire 66-cell `1024²` (`64×64` tile + 2-cell halo) row
+    // in a single contiguous 32-plane sweep (eliminating 3× per-row 4 MiB plane
+    // jumps and 2-cell remainders) while keeping `plane_tmp` (2.1 KiB) and the
+    // active `comps_out` slice (17 KiB) comfortably inside Apple Silicon's L1D.
+    const COMP_BATCH: usize = 68;
 
     let energy_plane = observed.energy();
     let total_cells = energy_plane.len();
@@ -8184,6 +8188,7 @@ fn spatial_chemistry_prepass_fused_inner(
     let x_shift = gx.trailing_zeros();
     let x_mask = gx - 1;
     let y_mask = gy - 1;
+    let compact_dense = population.is_compact_dense();
 
     let ok = flife_core::pool::try_parallel_tasks_with_lanes(
         workers,
@@ -8375,6 +8380,7 @@ fn spatial_chemistry_prepass_fused_inner(
             fn load_org_4<'a, 'c>(
                 row_u32: u32,
                 ordered_slots: &[u32],
+                compact_dense: bool,
                 population: &'a Population,
                 by_demand: &Bins,
                 granted: &[GrantPacket],
@@ -8386,7 +8392,11 @@ fn spatial_chemistry_prepass_fused_inner(
                 let &[at0, at1, at2, at3] = by_demand.bucket(row_idx) else {
                     return None;
                 };
-                let phys_slot = *ordered_slots.get(row_idx)? as usize;
+                let phys_slot = if compact_dense {
+                    row_idx
+                } else {
+                    *ordered_slots.get(row_idx)? as usize
+                };
                 let (energy, genome) = population.chemistry_slot_read(phys_slot)?;
                 let p0 = granted.get(at0 as usize)?;
                 let p1 = granted.get(at1 as usize)?;
@@ -8419,13 +8429,90 @@ fn spatial_chemistry_prepass_fused_inner(
 
             let (row_triples, row_rem) = tile.row_indices.as_chunks::<3>();
             let (out_triples, out_rem) = tile.out.as_chunks_mut::<3>();
+            // Stage 4 triples (12 organisms) of `load_org_4` pointer-chases
+            // before executing `settle_triple_4_refs_into` so Apple Silicon's
+            // out-of-order window overlaps random `by_demand`/`granted`/`genomes`
+            // cache misses across 12 organisms at once.
+            let (row_quads, row_triple_rem) = row_triples.as_chunks::<4>();
+            let (out_quads, out_triple_rem) = out_triples.as_chunks_mut::<4>();
+            for (quad_rows, quad_outs) in row_quads.iter().zip(out_quads.iter_mut()) {
+                let loaded: [Option<[Org4Input<'_, '_>; 3]>; 4] = std::array::from_fn(|q| {
+                    let [ra, rb, rc] = quad_rows[q];
+                    Some([
+                        load_org_4(
+                            ra,
+                            ordered_slots,
+                            compact_dense,
+                            population,
+                            by_demand,
+                            granted,
+                            halo_map,
+                            comps_ready,
+                            geom,
+                        )?,
+                        load_org_4(
+                            rb,
+                            ordered_slots,
+                            compact_dense,
+                            population,
+                            by_demand,
+                            granted,
+                            halo_map,
+                            comps_ready,
+                            geom,
+                        )?,
+                        load_org_4(
+                            rc,
+                            ordered_slots,
+                            compact_dense,
+                            population,
+                            by_demand,
+                            granted,
+                            halo_map,
+                            comps_ready,
+                            geom,
+                        )?,
+                    ])
+                });
+                for ((item, triple_rows), out_triple) in loaded
+                    .iter()
+                    .zip(quad_rows.iter())
+                    .zip(quad_outs.iter_mut())
+                {
+                    if let Some(inputs) = item {
+                        rules
+                            .chemistry
+                            .settle_triple_4_refs_into(inputs, out_triple)?;
+                    } else {
+                        for (&row_u32, out_slot) in triple_rows.iter().zip(out_triple.iter_mut()) {
+                            let mut org = load_org(
+                                row_u32,
+                                ordered_slots,
+                                population,
+                                by_demand,
+                                granted,
+                                halo_map,
+                                geom,
+                            )?;
+                            let settlement = rules.chemistry.settle_indexed_slice(
+                                org.aff,
+                                &org.pkts[..org.n],
+                                comps_ready,
+                                &mut org.budget,
+                            )?;
+                            *out_slot = (settlement, org.budget);
+                        }
+                    }
+                }
+            }
             for (&[row_a, row_b, row_c], out_triple) in
-                row_triples.iter().zip(out_triples.iter_mut())
+                row_triple_rem.iter().zip(out_triple_rem.iter_mut())
             {
                 if let (Some(in_a), Some(in_b), Some(in_c)) = (
                     load_org_4(
                         row_a,
                         ordered_slots,
+                        compact_dense,
                         population,
                         by_demand,
                         granted,
@@ -8436,6 +8523,7 @@ fn spatial_chemistry_prepass_fused_inner(
                     load_org_4(
                         row_b,
                         ordered_slots,
+                        compact_dense,
                         population,
                         by_demand,
                         granted,
@@ -8446,6 +8534,7 @@ fn spatial_chemistry_prepass_fused_inner(
                     load_org_4(
                         row_c,
                         ordered_slots,
+                        compact_dense,
                         population,
                         by_demand,
                         granted,
@@ -8485,6 +8574,7 @@ fn spatial_chemistry_prepass_fused_inner(
                     load_org_4(
                         row_a,
                         ordered_slots,
+                        compact_dense,
                         population,
                         by_demand,
                         granted,
@@ -8495,6 +8585,7 @@ fn spatial_chemistry_prepass_fused_inner(
                     load_org_4(
                         row_b,
                         ordered_slots,
+                        compact_dense,
                         population,
                         by_demand,
                         granted,
@@ -10492,9 +10583,9 @@ struct SpatialPartition {
 
 /// Partition `rows` into 16×16 spatial macro-tiles (`SPATIAL_TILES = 256`),
 /// keeping each tile's `(tile_w + 2) × (tile_h + 2)` halo L2-resident on both
-/// `512²` (`34×34 = 1,156` cells) and `1024²` (`66×66 = 4,356 <= 4,608` cells,
-/// activating fused L2 chemistry + GPU overlap at 400k Screenshot scale) while
-/// preserving exact containment inside `PyramidView`'s `8×4` coarse tiles.
+/// `512²` (`34×34 = 1,156` cells) and `1024²` (`66×66 = 4,356 <= 4,608` cells)
+/// while minimizing halo redundancy and preserving exact containment inside
+/// `PyramidView`'s `8×4` coarse tiles.
 /// Populates `spatial_tile_offsets`, `spatial_rows` (tile-grouped row indices),
 /// and `row_to_spatial` (identity row -> spatial slot index).
 ///
@@ -10522,11 +10613,12 @@ fn partition_spatial_tiles(
         .min(rows.len().div_ceil(1_024))
         .max(1);
     let bin_len = rows.len().div_ceil(bin_chunks);
+    let all_due_interval = rules.interval == 1;
     struct BinTask<'a> {
         rows: &'a [Organism],
         tile_ids: &'a mut [u32],
-        counts: [usize; SPATIAL_TILES],
-        due: [usize; SPATIAL_TILES],
+        counts: [u32; SPATIAL_TILES],
+        due: [u32; SPATIAL_TILES],
         ok: bool,
     }
     let mut bin_tasks: Vec<BinTask<'_>> = rows
@@ -10561,25 +10653,27 @@ fn partition_spatial_tiles(
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "0 <= x < width and 0 <= y < height checked above, clamped to 0..16"
+                    reason = "0 <= x < width and 0 <= y < height checked above, clamped to 0..SPATIAL_NX"
                 )]
                 let tx = ((x * inv_w) as usize).min(SPATIAL_NX - 1);
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "0 <= x < width and 0 <= y < height checked above, clamped to 0..16"
+                    reason = "0 <= x < width and 0 <= y < height checked above, clamped to 0..SPATIAL_NY"
                 )]
                 let ty = ((y * inv_h) as usize).min(SPATIAL_NY - 1);
                 let tile = ty * SPATIAL_NX + tx;
                 #[expect(
                     clippy::cast_possible_truncation,
-                    reason = "tile < SPATIAL_TILES (256) <= u32::MAX"
+                    reason = "tile < SPATIAL_TILES (1024) <= u32::MAX"
                 )]
                 {
                     *tile_out = tile as u32;
                 }
                 task.counts[tile] += 1;
-                task.due[tile] += usize::from(due_at_phase(tick_phase, organism));
+                if !all_due_interval {
+                    task.due[tile] += u32::from(due_at_phase(tick_phase, organism));
+                }
             }
         },
     )?;
@@ -10590,10 +10684,19 @@ fn partition_spatial_tiles(
     }
     let mut tile_counts = [0_usize; SPATIAL_TILES];
     let mut tile_due = [0_usize; SPATIAL_TILES];
-    for task in &bin_tasks {
-        for t in 0..SPATIAL_TILES {
-            tile_counts[t] += task.counts[t];
-            tile_due[t] += task.due[t];
+    if all_due_interval {
+        for task in &bin_tasks {
+            for t in 0..SPATIAL_TILES {
+                tile_counts[t] += task.counts[t] as usize;
+            }
+        }
+        tile_due = tile_counts;
+    } else {
+        for task in &bin_tasks {
+            for t in 0..SPATIAL_TILES {
+                tile_counts[t] += task.counts[t] as usize;
+                tile_due[t] += task.due[t] as usize;
+            }
         }
     }
     let mut tile_offsets = [0_usize; SPATIAL_TILES + 1];
@@ -11990,11 +12093,16 @@ fn pack_fused_sensed_spatial_tile(
     let exp_is_one = s_exp.to_bits() == 1.0_f64.to_bits();
     let exp_is_zero = s_exp == 0.0;
     let unit_is_one = s_unit.to_bits() == 1.0_f64.to_bits();
+    let compact_dense = population.is_compact_dense();
 
     for (i, &row_u32) in row_indices.iter().enumerate() {
         let row_idx = row_u32 as usize;
         let organism = &rows[row_idx];
-        let phys_slot = ordered_slots[row_idx] as usize;
+        let phys_slot = if compact_dense {
+            row_idx
+        } else {
+            ordered_slots[row_idx] as usize
+        };
         let Some((slot_id, slot, sensing_scale)) =
             population.id_arena_and_sensing_scale_at_slot(phys_slot)
         else {
@@ -12087,52 +12195,90 @@ fn pack_fused_sensed_spatial_tile(
     Ok(())
 }
 
-/// GPU-resident zero-Pass-1 plain-V1 execution path: chains Metal sensor
-/// pyramid, bilinear sensing, F32 encoding, F64 motion acceleration, and
-/// controller evaluation inside one command buffer overlapped with read-only
-/// CPU Phases 5–6, skipping CPU `pyramid.build_on`, `flat_inputs_f32`, and
-/// per-tick `SensedControllerJob` allocations on steady-state ticks.
-///
-/// Returns `Ok(None)` when the backend cleanly declines staging (e.g., tight
-/// `BackendBudget`), leaving state ready for the Wave-24 CPU Pass-1 fallback.
+/// Build spatial tile subdivision specs from [`SpatialPartition`] so heavily
+/// clustered tiles are split while normal tiles stay whole.
+fn build_spatial_sub_specs(
+    rules: &Rules,
+    rows: &[Organism],
+    to: Tick,
+    worker_budget: usize,
+    spatial_rows: &[u32],
+    tile_offsets: &[usize; SPATIAL_TILES + 1],
+    partition: &SpatialPartition,
+) -> Vec<SpatialSubSpec> {
+    let max_sub_tile = rows
+        .len()
+        .div_ceil(worker_budget.saturating_mul(4))
+        .max(MINIMUM_ROWS_PER_LANE);
+    let mut sub_specs: Vec<SpatialSubSpec> = Vec::with_capacity(SPATIAL_TILES);
+    let mut due_cursor = 0_usize;
+    let all_due_interval = rules.interval == 1;
+    for t in 0..SPATIAL_TILES {
+        let count = partition.tile_counts[t];
+        if count == 0 {
+            continue;
+        }
+        let base = tile_offsets[t];
+        if count <= max_sub_tile {
+            sub_specs.push(SpatialSubSpec {
+                start: base,
+                len: count,
+                due_offset: due_cursor,
+                due_count: partition.tile_due[t],
+            });
+            due_cursor += partition.tile_due[t];
+        } else {
+            let mut off = 0_usize;
+            while off < count {
+                let sub_len = (count - off).min(max_sub_tile);
+                let sub_due = if all_due_interval {
+                    sub_len
+                } else {
+                    spatial_rows[base + off..base + off + sub_len]
+                        .iter()
+                        .filter(|&&r| due(rules, &rows[r as usize], to))
+                        .count()
+                };
+                sub_specs.push(SpatialSubSpec {
+                    start: base + off,
+                    len: sub_len,
+                    due_offset: due_cursor,
+                    due_count: sub_due,
+                });
+                due_cursor += sub_due;
+                off += sub_len;
+            }
+        }
+    }
+    sub_specs
+}
+
+/// Reserve/pack `sensed_keys`, `sensed_dynamic`, and maintenance-cost metadata
+/// (`meta_all` in the unused tail of `ov.compositions`) across `pack_workers`.
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "end-to-end zero-Pass-1 fused GPU sensing+controller overlap with exact lazy-pyramid deferral recovery"
+    reason = "shared fused key/dynamic/cost packer used both overlapped with field upload and directly"
 )]
-fn try_decide_fused_sensed_v1(
+fn pack_fused_sensed_inputs(
     rules: &Rules,
     population: &Population,
     ordered_slots: &[u32],
-    pyramid: &mut SensorPyramid,
-    pyramid_built: &mut bool,
-    pyramid_workers: usize,
-    observed: &FieldState,
     rows: &[Organism],
-    [from, to]: [Tick; 2],
-    decisions: &mut [Decision],
+    from: Tick,
     spatial_rows: &[u32],
-    row_to_spatial: &[u32],
-    spatial_tile_offsets: &[usize; SPATIAL_TILES + 1],
     sub_specs: &[SpatialSubSpec],
     comp_prefix: usize,
     meta_slots: usize,
-    lanes: &mut [DecisionLane],
-    device: &mut dyn ControllerBackend,
+    pack_workers: usize,
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
-    flat_outputs: &mut FlatOutputs,
     sensed_keys: &mut Vec<SensedControllerKey>,
     sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
     sensed_accel: &mut Vec<[f64; 2]>,
     sensed_valid: &mut Vec<u8>,
-    ov: &mut OverlapPhase56<'_>,
-) -> Result<Option<Batched>, CoreError> {
-    let worker_budget = lanes.len().max(1);
+    compositions: &mut Vec<[f64; CHANNELS]>,
+) -> Result<(), CoreError> {
     let n = rows.len();
-
-    // Reclaim unused `flat_inputs_f32` before growing `sensed_*` so total
-    // scratch stays strictly within `flat_f32_batched_bytes`.
     if sensed_keys.capacity() < n
         || sensed_dynamic.capacity() < n
         || sensed_accel.capacity() < n
@@ -12187,8 +12333,8 @@ fn try_decide_fused_sensed_v1(
         })
         .collect();
 
-    set_len_reuse(ov.compositions, comp_prefix + meta_slots, [0.0; CHANNELS]);
-    let (chem_comps, meta_tail) = ov.compositions.split_at_mut(comp_prefix);
+    set_len_reuse(compositions, comp_prefix + meta_slots, [0.0; CHANNELS]);
+    let (_, meta_tail) = compositions.split_at_mut(comp_prefix);
     let meta_all = &mut meta_tail.as_flattened_mut().as_chunks_mut::<4>().0[..n];
 
     struct PackTile<'a> {
@@ -12216,7 +12362,7 @@ fn try_decide_fused_sensed_v1(
         });
     }
     flife_core::pool::try_parallel_tasks(
-        worker_budget,
+        pack_workers,
         "pack fused sensed inputs",
         &mut pack_tiles,
         |_, tile| {
@@ -12233,7 +12379,79 @@ fn try_decide_fused_sensed_v1(
                 tile.meta,
             )
         },
-    )?;
+    )
+}
+
+/// GPU-resident zero-Pass-1 plain-V1 execution path: chains Metal sensor
+/// pyramid, bilinear sensing, F32 controller-input encoding, F64 motion
+/// acceleration, and controller evaluation inside one command buffer
+/// overlapped with read-only CPU Phases 5–6, skipping CPU `pyramid.build_on`,
+/// `flat_inputs_f32`, and per-tick `SensedControllerJob` allocations on
+/// steady-state ticks.
+///
+/// Returns `Ok(None)` when the backend cleanly declines staging (e.g., tight
+/// `BackendBudget`), leaving state ready for the Wave-24 CPU Pass-1 fallback.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "end-to-end zero-Pass-1 fused GPU sensing+controller overlap with exact lazy-pyramid deferral recovery"
+)]
+fn try_decide_fused_sensed_v1(
+    rules: &Rules,
+    population: &Population,
+    ordered_slots: &[u32],
+    pyramid: &mut SensorPyramid,
+    pyramid_built: &mut bool,
+    pyramid_workers: usize,
+    observed: &FieldState,
+    rows: &[Organism],
+    [from, to]: [Tick; 2],
+    decisions: &mut [Decision],
+    spatial_rows: &[u32],
+    row_to_spatial: &[u32],
+    spatial_tile_offsets: &[usize; SPATIAL_TILES + 1],
+    sub_specs: &[SpatialSubSpec],
+    comp_prefix: usize,
+    meta_slots: usize,
+    pre_packed: bool,
+    lanes: &mut [DecisionLane],
+    device: &mut dyn ControllerBackend,
+    flat_inputs_f32: &mut Vec<f32>,
+    flat_inputs_finite: &mut Vec<u8>,
+    flat_outputs: &mut FlatOutputs,
+    sensed_keys: &mut Vec<SensedControllerKey>,
+    sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
+    sensed_accel: &mut Vec<[f64; 2]>,
+    sensed_valid: &mut Vec<u8>,
+    ov: &mut OverlapPhase56<'_>,
+) -> Result<Option<Batched>, CoreError> {
+    let worker_budget = lanes.len().max(1);
+    let n = rows.len();
+
+    if !pre_packed {
+        pack_fused_sensed_inputs(
+            rules,
+            population,
+            ordered_slots,
+            rows,
+            from,
+            spatial_rows,
+            sub_specs,
+            comp_prefix,
+            meta_slots,
+            worker_budget,
+            flat_inputs_f32,
+            flat_inputs_finite,
+            sensed_keys,
+            sensed_dynamic,
+            sensed_accel,
+            sensed_valid,
+            ov.compositions,
+        )?;
+    }
+
+    let (chem_comps, meta_tail) = ov.compositions.split_at_mut(comp_prefix);
+    let meta_all = &mut meta_tail.as_flattened_mut().as_chunks_mut::<4>().0[..n];
 
     let fused_field = FusedSensorField {
         grid_width: rules.grid.cells_x(),
@@ -12676,63 +12894,151 @@ fn decide_batched_flat_f32(
         && row_to_spatial.capacity() >= rows.len()
         && u32::try_from(rows.len()).is_ok();
 
-    if try_spatial
-        && let Some(SpatialPartition {
-            tile_counts,
-            tile_due,
-            total_due,
-        }) = partition_spatial_tiles(
-            rules,
-            rows,
-            to,
-            worker_budget,
-            spatial_rows,
-            row_to_spatial,
-            spatial_tile_offsets,
-        )?
+    // On eligible plain-V1 fused GPU worlds (`rules.interval == 1`), overlap
+    // the 138 MB `field_f32` host->device copy (`preupload_fused_field_v1`)
+    // directly with `partition_spatial_tiles` + `pack_fused_sensed_inputs` so
+    // the GPU command buffer launches ~5.5 ms earlier with zero field-copy wait.
+    let preupload_cfg = if try_spatial
+        && rules.interval == 1
+        && device.supports_fused_sensed_v1()
+        && device.prefers_cpu_overlap()
+        && worker_budget >= 2
+        && rules.v2.feature_bitmask() == 0
+        && rules.contact.is_none()
+        && rules.recurrent_state_width == 0
+        && input_width == SENSOR_WIDTH
+        && raw_output_width == ACTION_WIDTH
+        && !rules.variant.decides_from_zero()
+        && matches!(rules.exchange, ExchangeKernel::GridCicV1)
+        && grid_supports_fused_sensed(&rules.grid, pyramid.levels())
+        && rules.limits.motion_response_norm() <= rules.motion.response_norm_limit()
+        && rules.limits.affinity_norm() <= rules.chemistry.affinity_norm_limit()
     {
-        let tile_offsets = *spatial_tile_offsets;
-        // Subdivide heavily clustered spatial tiles so all workers stay
-        // load-balanced even if every organism congregates in one corner.
-        let max_sub_tile = rows
-            .len()
-            .div_ceil(worker_budget.saturating_mul(4))
-            .max(MINIMUM_ROWS_PER_LANE);
-        let mut sub_specs: Vec<SpatialSubSpec> = Vec::with_capacity(SPATIAL_TILES);
-        let mut due_cursor = 0_usize;
-        for t in 0..SPATIAL_TILES {
-            let count = tile_counts[t];
-            if count == 0 {
-                continue;
-            }
-            let base = tile_offsets[t];
-            if count <= max_sub_tile {
-                sub_specs.push(SpatialSubSpec {
-                    start: base,
-                    len: count,
-                    due_offset: due_cursor,
-                    due_count: tile_due[t],
-                });
-                due_cursor += tile_due[t];
+        overlap.as_deref().and_then(|ov| {
+            if ov.watch_organism.is_none() && ov.run_fused_chem && !ov.settle_tiles.is_empty() {
+                fused_accel_layout(
+                    rules,
+                    worker_budget,
+                    rows.len(),
+                    ov.compositions.capacity(),
+                    ov.packet_compositions.capacity(),
+                )
             } else {
-                let mut off = 0_usize;
-                while off < count {
-                    let sub_len = (count - off).min(max_sub_tile);
-                    let sub_due = spatial_rows[base + off..base + off + sub_len]
-                        .iter()
-                        .filter(|&&r| due(rules, &rows[r as usize], to))
-                        .count();
-                    sub_specs.push(SpatialSubSpec {
-                        start: base + off,
-                        len: sub_len,
-                        due_offset: due_cursor,
-                        due_count: sub_due,
-                    });
-                    due_cursor += sub_due;
-                    off += sub_len;
-                }
+                None
             }
+        })
+    } else {
+        None
+    };
+
+    let (spatial_partition, pre_packed_sub_specs): (
+        Option<SpatialPartition>,
+        Option<Vec<SpatialSubSpec>>,
+    ) = if let (Some((comp_prefix, meta_slots)), Some(ov)) =
+        (preupload_cfg, overlap.as_deref_mut())
+    {
+        let fused_field = FusedSensorField {
+            grid_width: rules.grid.cells_x(),
+            grid_height: rules.grid.cells_y(),
+            world_width: rules.grid.world_width(),
+            world_height: rules.grid.world_height(),
+            levels: pyramid.levels(),
+            scales: rules.scales,
+            field_f32: observed.as_slice(),
+        };
+        let compositions = &mut *ov.compositions;
+        let (upload_res, cpu_res) = flife_core::pool::overlap_off_cpu(
+            worker_budget,
+            "overlap fused field preupload and spatial pack",
+            || device.preupload_fused_field_v1(&fused_field),
+            |cpu_workers| -> Result<(Option<SpatialPartition>, Option<Vec<SpatialSubSpec>>), CoreError> {
+                let Some(part) = partition_spatial_tiles(
+                    rules,
+                    rows,
+                    to,
+                    cpu_workers,
+                    spatial_rows,
+                    row_to_spatial,
+                    spatial_tile_offsets,
+                )?
+                else {
+                    return Ok((None, None));
+                };
+                let tile_offsets = *spatial_tile_offsets;
+                let sub_specs = build_spatial_sub_specs(
+                    rules,
+                    rows,
+                    to,
+                    worker_budget,
+                    spatial_rows,
+                    &tile_offsets,
+                    &part,
+                );
+                if part.total_due == rows.len() {
+                    pack_fused_sensed_inputs(
+                        rules,
+                        population,
+                        ordered_slots,
+                        rows,
+                        from,
+                        spatial_rows,
+                        &sub_specs,
+                        comp_prefix,
+                        meta_slots,
+                        cpu_workers,
+                        flat_inputs_f32,
+                        flat_inputs_finite,
+                        sensed_keys,
+                        sensed_dynamic,
+                        sensed_accel,
+                        sensed_valid,
+                        compositions,
+                    )?;
+                    Ok((Some(part), Some(sub_specs)))
+                } else {
+                    Ok((Some(part), None))
+                }
+            },
+        )?;
+        if let Err(error) = upload_res {
+            flat_outputs.clear();
+            ov.reset_for_fallback();
+            return Ok(Batched::Device(error));
         }
+        cpu_res?
+    } else if try_spatial {
+        (
+            partition_spatial_tiles(
+                rules,
+                rows,
+                to,
+                worker_budget,
+                spatial_rows,
+                row_to_spatial,
+                spatial_tile_offsets,
+            )?,
+            None,
+        )
+    } else {
+        (None, None)
+    };
+
+    if let Some(part) = spatial_partition {
+        let total_due = part.total_due;
+        let tile_offsets = *spatial_tile_offsets;
+        let pre_packed = pre_packed_sub_specs.is_some();
+        let sub_specs = match pre_packed_sub_specs {
+            Some(specs) => specs,
+            None => build_spatial_sub_specs(
+                rules,
+                rows,
+                to,
+                worker_budget,
+                spatial_rows,
+                &tile_offsets,
+                &part,
+            ),
+        };
 
         let all_due = total_due == rows.len();
         let fused_accel_cfg = if all_due
@@ -12789,6 +13095,7 @@ fn decide_batched_flat_f32(
                 &sub_specs,
                 comp_prefix,
                 meta_slots,
+                pre_packed,
                 lanes,
                 device,
                 flat_inputs_f32,

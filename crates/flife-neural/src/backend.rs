@@ -89,8 +89,8 @@ pub struct SensedOrganismDynamic {
     pub energy_change_per_second: f64,
 }
 
-/// One due organism's controller and genome-immutable sensing traits for
-/// [`ControllerBackend::stage_fused_sensed_v1`] and
+/// One due organism's controller and genome-immutable sensing and chemistry
+/// traits for [`ControllerBackend::stage_fused_sensed_v1`] and
 /// [`ControllerBackend::finish_staged_fused_sensed_v1`].
 #[derive(Debug, Clone, Copy)]
 pub struct SensedControllerJob<'a> {
@@ -104,6 +104,38 @@ pub struct SensedControllerJob<'a> {
     pub sensing_scale: f64,
     /// The genome's 33 motion-response weights `[c_0, c_1..=c_32]`.
     pub motion_response: &'a [f64; PLANES],
+    /// The genome's 32 chemical affinity weights `a[0..32]`.
+    pub affinity: &'a [f64; PLANES - 1],
+}
+
+/// Words per organism packed into `packets_words` for
+/// [`ControllerBackend::run_fused_chemistry_v1`]: 4 packets of
+/// `[cell, granted_lo, granted_hi]`. Unused packet slots carry
+/// [`FUSED_CHEMISTRY_SKIP_CELL`] (`u32::MAX`) in `cell`.
+pub const FUSED_CHEMISTRY_PACKET_WORDS: usize = 12;
+/// Words per organism written into `outcomes_words` by
+/// [`ControllerBackend::run_fused_chemistry_v1`]:
+/// `[status, absorbed(2), gain(2), tox_req(2), tox_paid(2), remaining(2), exhausted]`.
+pub const FUSED_CHEMISTRY_OUTCOME_WORDS: usize = 12;
+/// Sentinel `cell` value marking an empty packet slot in `packets_words`.
+pub const FUSED_CHEMISTRY_SKIP_CELL: u32 = u32::MAX;
+/// Outcome `status` word indicating bit-exact device settlement succeeded.
+pub const FUSED_CHEMISTRY_STATUS_OK: u32 = 0;
+
+/// Immutable per-run chemistry constants handed to
+/// [`ControllerBackend::run_fused_chemistry_v1`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FusedChemistryConstants {
+    /// Maximum positive uptake conversion efficiency `eta_max`.
+    pub eta_max: f64,
+    /// Metabolic efficiency gain `k`.
+    pub gain: f64,
+    /// Metabolic efficiency threshold `b`.
+    pub threshold: f64,
+    /// Toxicity sensitivity `kappa`.
+    pub toxicity_sensitivity: f64,
+    /// Maximum allowed Euclidean norm of chemical affinity vector.
+    pub affinity_norm_limit: f64,
 }
 
 /// Compact `'static` handle identifying an organism's controller and arena
@@ -400,6 +432,23 @@ pub trait ControllerBackend: Debug + Send {
         })
     }
 
+    /// Optional pre-staging upload of the tick's plane-major F32 field snapshot
+    /// into already-prepared device buffers so callers may overlap the host to
+    /// device copy with spatial tiling and key/dynamic packing before
+    /// [`Self::stage_fused_sensed_keys_v1`].
+    ///
+    /// Returns `Ok(true)` when the field was copied into already-prepared
+    /// buffers and will be reused by the immediately following
+    /// [`Self::finish_staged_fused_sensed_keys_v1`], or `Ok(false)` when
+    /// unsupported or buffers are not yet initialized (never allocating device
+    /// memory).
+    ///
+    /// # Errors
+    /// Device or layout failure.
+    fn preupload_fused_field_v1(&mut self, _field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
     /// Optional steady-state fused plain-V1 staging path accepting compact
     /// `'static` [`SensedControllerKey`] handles so the engine avoids per-tick
     /// [`SensedControllerJob`] allocations and invokes `resolve_job(idx)` only
@@ -438,6 +487,36 @@ pub trait ControllerBackend: Debug + Send {
             operation: "finish staged fused sensed controller batch",
             detail: "backend does not have a staged fused sensed batch".to_owned(),
         })
+    }
+
+    /// Whether this backend can execute plain-V1 Phase-6 chemistry directly on
+    /// device via [`Self::run_fused_chemistry_v1`] reusing the field snapshot,
+    /// transposed AoS-32 moments, per-tick organism energies, and resident
+    /// genome traits already prepared by
+    /// [`Self::finish_staged_fused_sensed_keys_v1`] or
+    /// [`Self::finish_staged_fused_sensed_v1`].
+    fn supports_fused_chemistry_v1(&self) -> bool {
+        false
+    }
+
+    /// Execute plain-V1 Phase-6 (`0..=4` packets/organism) chemistry on device
+    /// immediately after a full fused sensing + controller dispatch, running
+    /// purely on the single off-CPU overlap thread (zero CPU worker pool calls)
+    /// and writing [`FUSED_CHEMISTRY_OUTCOME_WORDS`] words per row into
+    /// `outcomes_words`.
+    ///
+    /// Returns `Ok(true)` when executed on device, or `Ok(false)` to decline
+    /// cleanly (for instance, if no full fused batch is currently resident).
+    ///
+    /// # Errors
+    /// Layout mismatch or device failure.
+    fn run_fused_chemistry_v1(
+        &mut self,
+        _constants: &FusedChemistryConstants,
+        _packets_words: &[u32],
+        _outcomes_words: &mut [u32],
+    ) -> Result<bool, CoreError> {
+        Ok(false)
     }
 
     /// Whether [`Self::finish_staged_flat_f32`] runs purely on the single
@@ -827,5 +906,19 @@ mod tests {
         assert!(matches!(err, Err(CoreError::StateConflict { .. })));
         assert!(flat.valid.is_empty());
         assert!(flat.values.is_empty());
+
+        assert!(!backend.supports_fused_chemistry_v1());
+        let chem_consts = FusedChemistryConstants {
+            eta_max: 0.75,
+            gain: 2.0,
+            threshold: 0.1,
+            toxicity_sensitivity: 0.5,
+            affinity_norm_limit: 4.0,
+        };
+        assert!(
+            !backend
+                .run_fused_chemistry_v1(&chem_consts, &[], &mut [])
+                .expect("default fused chemistry declines")
+        );
     }
 }

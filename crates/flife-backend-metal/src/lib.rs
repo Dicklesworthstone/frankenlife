@@ -1520,6 +1520,10 @@ pub struct MetalBackend {
     /// Pending fused sensed+controller batch staged by
     /// [`ControllerBackend::stage_fused_sensed_v1`].
     staged_fused: Option<StagedFusedBatch>,
+    /// Geometry of the field snapshot already copied into `fused_sensors.field`
+    /// by [`ControllerBackend::preupload_fused_field_v1`], consumed once by
+    /// [`Self::finish_staged_fused_sensed_v1_inner`].
+    preuploaded_field_geom: Option<FusedFieldGeometry>,
     /// The last batch's command: kernels run and device seconds.
     last_command: Option<(usize, f64)>,
 }
@@ -1628,6 +1632,7 @@ impl MetalBackend {
             fused_accel_words: Vec::new(),
             fused_fault_words: Vec::new(),
             staged_fused: None,
+            preuploaded_field_geom: None,
             last_command: None,
         })
     }
@@ -5558,8 +5563,10 @@ impl MetalBackend {
             }
         }
 
-        // 1. Upload field, dynamic words, sense_params, per-shard sense_jobs +
-        //    controller jobs, and dims uniform (sequential on off-CPU thread).
+        // 1. Upload field (unless already copied by `preupload_fused_field_v1`),
+        //    dynamic words, sense_params, per-shard sense_jobs + controller
+        //    jobs, and dims uniform (sequential on off-CPU thread).
+        let preuploaded = self.preuploaded_field_geom.take() == Some(staged.geom);
         {
             let Some(fused) = self.fused_sensors.as_mut() else {
                 return Err(CoreError::StateConflict {
@@ -5567,13 +5574,22 @@ impl MetalBackend {
                     detail: "fused sensor pipeline missing".to_owned(),
                 });
             };
-            fused.upload_inputs(
-                staged.geom,
-                &field.scales,
-                field.field_f32,
-                &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
-                count,
-            )?;
+            if preuploaded {
+                fused.upload_dynamic_and_params(
+                    staged.geom,
+                    &field.scales,
+                    &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
+                    count,
+                )?;
+            } else {
+                fused.upload_inputs(
+                    staged.geom,
+                    &field.scales,
+                    field.field_f32,
+                    &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
+                    count,
+                )?;
+            }
         }
         for &(topology, key) in &self.touched {
             if let Some(shard) = self
@@ -5934,11 +5950,13 @@ impl ControllerBackend for MetalBackend {
         self.uploads = 0;
         self.staged_flat = None;
         self.staged_fused = None;
+        self.preuploaded_field_geom = None;
     }
 
     fn release_slots(&mut self, slots: &[ArenaSlot]) {
         self.staged_flat = None;
         self.staged_fused = None;
+        self.preuploaded_field_geom = None;
         for &slot in slots {
             let Ok(topology) = usize::try_from(slot.topology()) else {
                 continue;
@@ -6024,6 +6042,25 @@ impl ControllerBackend for MetalBackend {
         result
     }
 
+    fn preupload_fused_field_v1(&mut self, field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
+        self.preuploaded_field_geom = None;
+        let geom = FusedFieldGeometry {
+            grid_width: field.grid_width,
+            grid_height: field.grid_height,
+            world_width: field.world_width,
+            world_height: field.world_height,
+            levels: field.levels,
+        };
+        let Some(fused) = self.fused_sensors.as_ref() else {
+            return Ok(false);
+        };
+        let uploaded = fused.preupload_field(geom, field.field_f32)?;
+        if uploaded {
+            self.preuploaded_field_geom = Some(geom);
+        }
+        Ok(uploaded)
+    }
+
     fn stage_fused_sensed_keys_v1<'a>(
         &mut self,
         field: &FusedSensorField<'_>,
@@ -6034,6 +6071,9 @@ impl ControllerBackend for MetalBackend {
     ) -> Result<bool, CoreError> {
         let result =
             self.stage_fused_sensed_keys_v1_inner(field, keys, dynamic, outputs, resolve_job);
+        if !matches!(result, Ok(true)) {
+            self.preuploaded_field_geom = None;
+        }
         if result.is_err() {
             self.staged_fused = None;
             outputs.clear();

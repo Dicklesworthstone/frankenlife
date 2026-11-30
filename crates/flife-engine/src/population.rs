@@ -1719,7 +1719,7 @@ impl Population {
     /// ascending identity order (always true under [`Arrangement::Compact`],
     /// and under [`Arrangement::FreeList`] before its first removal).
     #[inline]
-    fn is_compact_dense(&self) -> bool {
+    pub(crate) fn is_compact_dense(&self) -> bool {
         self.slots_dense_ascending && self.occupants.len() == self.ordered_slots.len()
     }
 

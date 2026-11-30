@@ -235,8 +235,11 @@ static d64 d_mul(d64 a, d64 b) {
     return round_pack(sz, ez, sig);
 }
 
-// Division by restoring long division: 63 quotient bits with the leading one
-// at bit 62, and a nonzero remainder as the sticky bit.
+// Exact IEEE-754 binary64 division via hardware F32 reciprocal + 1 Newton-Raphson
+// step + exact 128-bit remainder correction: produces the exact 54-bit quotient
+// q54 = floor(sa * 2^53 / sb) in [2^53, 2^54) and exact sticky bit (rem != 0),
+// placed identically to restoring division (leading one at bit 62, round bit at
+// bit 9, sticky at bit 0) for round_pack.
 static d64 d_div(d64 a, d64 b) {
     bool sz = d_sign(a) != d_sign(b);
     int ea = d_exp(a);
@@ -265,18 +268,38 @@ static d64 d_div(d64 a, d64 b) {
         ez -= 1;
         sa <<= 1;
     }
-    ulong r = sa;
-    ulong q = 0ul;
-    for (int i = 0; i < 63; ++i) {
-        q <<= 1;
-        if (r >= sb) {
-            r -= sb;
-            q |= 1ul;
-        }
-        r <<= 1;
+    // 2^52 <= sb < 2^53, sb <= sa < 2*sb.
+    // Hardware F32 estimate r0 ~= 2^114 / sb in [2^61, 2^62] (~23 bits accurate).
+    ulong r0 = ulong(as_type<float>(0x78800000u) / float(sb));
+    // One Newton-Raphson step in Q125: r1 ~= 2^114 / sb (~45 bits accurate).
+    ulong p_hi = mulhi(r0, sb << 11);
+    ulong r1 = mulhi(r0, (1ul << 62) - p_hi) << 3;
+    // Initial 54-bit quotient estimate q ~= sa * 2^53 / sb (within +-512 of q54).
+    ulong q = mulhi(sa << 3, r1);
+    ulong a_hi = sa >> 11;
+    ulong a_lo = sa << 53;
+    ulong qb_hi = mulhi(q, sb);
+    ulong qb_lo = q * sb;
+    if (a_hi > qb_hi || (a_hi == qb_hi && a_lo >= qb_lo)) {
+        ulong rem = a_lo - qb_lo;
+        q += mulhi(rem, r1) >> 50;
+    } else {
+        ulong mag = qb_lo - a_lo;
+        q -= (mulhi(mag, r1) >> 50) + 1ul;
     }
-    q |= ulong(r != 0ul);
-    return round_pack(sz, ez, q);
+    // Now |sa * 2^53 - q * sb| < 3 * sb < 2^55 << 2^63, so mod-2^64 signed
+    // difference equals the exact 128-bit remainder.
+    long srem = long(a_lo - q * sb);
+    while (srem < 0l) {
+        q -= 1ul;
+        srem += long(sb);
+    }
+    while (ulong(srem) >= sb) {
+        q += 1ul;
+        srem -= long(sb);
+    }
+    ulong sig = (q << 9) | ulong(srem != 0l);
+    return round_pack(sz, ez, sig);
 }
 
 // Rust's `f64::round`: half away from zero.

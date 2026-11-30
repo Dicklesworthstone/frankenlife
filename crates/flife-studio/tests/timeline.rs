@@ -1191,3 +1191,34 @@ fn agreement(ours: &[u8], theirs: &[u8]) -> (f64, f64) {
     let psnr = 10.0 * (255.0 * 255.0 / (squared / count).max(1e-9)).log10();
     (psnr, shift / count)
 }
+
+/// Clone introductions use an integer donor and bit-exact energy in recorded
+/// timelines, including identities beyond the exact range of an F64 number.
+/// This format test needs neither a window nor a Metal device.
+#[test]
+fn clone_introduction_timeline_preserves_full_donor_and_energy_bits() {
+    let intervention = Intervention::IntroduceClones {
+        donor: flife_core::ids::OrganismId::new(u64::MAX),
+        cell: [3, 7],
+        count: 2,
+        energy: f64::from_bits(0x3ff0_0000_0000_0001),
+    };
+    let record = TimelineIntervention::from(&intervention);
+    let json = serde_json::to_string(&record).expect("serialize clone introduction");
+    assert_eq!(
+        json,
+        r#"{"kind":"introduce-clones","donor":18446744073709551615,"cell":[3,7],"count":2,"energy":"3ff0000000000001"}"#
+    );
+    let restored: TimelineIntervention =
+        serde_json::from_str(&json).expect("read clone introduction");
+    assert_eq!(restored, record);
+    assert_eq!(restored.intervention().expect("payload"), intervention);
+
+    for malformed in [
+        r#"{"kind":"introduce-clones","cell":[3,7],"count":2,"energy":"3ff0000000000001"}"#,
+        r#"{"kind":"introduce-clones","donor":18446744073709551616,"cell":[3,7],"count":2,"energy":"3ff0000000000001"}"#,
+        r#"{"kind":"introduce-clones","donor":7,"cell":[3,7],"count":2,"energy":"1.0"}"#,
+    ] {
+        assert!(serde_json::from_str::<TimelineIntervention>(malformed).is_err());
+    }
+}

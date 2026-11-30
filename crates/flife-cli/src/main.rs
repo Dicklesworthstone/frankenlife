@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use flife_cli::{
-    BranchOptions, CancelToken, CheckpointMode, ColorMapping, CompareOptions, ControllerChoice,
-    DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage,
-    Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles,
-    Persistence, RegionInjection, RegionMaterial, Removal, ResumeCommands, ResumeOptions,
-    RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style,
-    TransplantOptions, Until, Validation,
+    BranchOptions, CancelToken, CheckpointMode, CloneIntroduction, ColorMapping, CompareOptions,
+    ControllerChoice, DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome,
+    EnsembleStage, Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look,
+    Material, Particles, Persistence, RegionInjection, RegionMaterial, Removal, ResumeCommands,
+    ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, Stop,
+    StoreDurability, Style, TransplantOptions, Until, Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -97,7 +97,7 @@ impl RefusedFeatureFlags {
     }
 }
 
-/// Area brushes and source edits available when founding, branching or resuming.
+/// Additional interventions available when founding, branching or resuming.
 #[derive(Debug, clap::Args)]
 struct RegionBrushFlags {
     /// Share AMOUNT total energy across cell centres in a periodic disk;
@@ -119,6 +119,35 @@ struct RegionBrushFlags {
     /// norm at most one. Repeatable; numbered after region brush commands.
     #[arg(long = "edit-source", value_name = "TICK:SOURCE:POWER:K=V,...")]
     source_edits: Vec<SourceEdit>,
+    /// Introduce COUNT exact copies of DONOR's genome into field cell X,Y,
+    /// each endowed with ENERGY. DONOR is resolved at committed TICK; an
+    /// absent donor or insufficient capacity introduces none. Each clone
+    /// has a fresh identity, lineage and controller state. Repeatable;
+    /// numbered after all other intervention groups.
+    #[arg(long = "clone", value_name = "TICK:DONOR:X,Y:COUNT:ENERGY")]
+    clones: Vec<CloneIntroduction>,
+}
+
+impl RegionBrushFlags {
+    fn commands(
+        &self,
+        injections: &[Injection],
+        materials: &[Material],
+        removals: &[Removal],
+        introductions: &[Introduction],
+    ) -> Vec<ScheduledCommand> {
+        let mut commands = ScheduledCommand::listed_with_sources(
+            injections,
+            materials,
+            removals,
+            introductions,
+            &self.region_injections,
+            &self.region_materials,
+            &self.source_edits,
+        );
+        commands.extend(self.clones.iter().copied().map(ScheduledCommand::from));
+        commands
+    }
 }
 
 /// Additional interventions for an existing run. Reuses the founding and
@@ -160,14 +189,11 @@ impl ResumeCommandFlags {
         ResumeCommands {
             first_id: self.first_id,
             cancellations: self.cancellations.clone(),
-            commands: ScheduledCommand::listed_with_sources(
+            commands: self.regions.commands(
                 &self.injections,
                 &self.materials,
                 &self.removals,
                 &self.introductions,
-                &self.regions.region_injections,
-                &self.regions.region_materials,
-                &self.regions.source_edits,
             ),
         }
     }
@@ -347,7 +373,7 @@ enum Command {
     },
     /// Branch a run directory at one of its checkpoints into a new run
     /// directory: a control branch, or with `--inject`, `--inject-material`,
-    /// `--remove` or `--introduce` an intervention branch. Continue it with `flife resume`.
+    /// `--remove`, `--introduce` or `--clone` an intervention branch. Continue it with `flife resume`.
     Branch {
         /// The run directory to branch.
         parent: PathBuf,
@@ -913,15 +939,7 @@ fn main() -> ExitCode {
                     controllers,
                     metrics_every,
                 },
-                &ScheduledCommand::listed_with_sources(
-                    &injections,
-                    &materials,
-                    &removals,
-                    &introductions,
-                    &regions.region_injections,
-                    &regions.region_materials,
-                    &regions.source_edits,
-                ),
+                &regions.commands(&injections, &materials, &removals, &introductions),
                 persistence.as_ref(),
                 print,
             ))
@@ -943,15 +961,7 @@ fn main() -> ExitCode {
             &BranchOptions {
                 at,
                 name,
-                commands: ScheduledCommand::listed_with_sources(
-                    &injections,
-                    &materials,
-                    &removals,
-                    &introductions,
-                    &regions.region_injections,
-                    &regions.region_materials,
-                    &regions.source_edits,
-                ),
+                commands: regions.commands(&injections, &materials, &removals, &introductions),
                 durability: checkpoint_durability,
             },
         ) {
@@ -1526,6 +1536,69 @@ mod tests {
         matches
             .subcommand()
             .map_or_else(Vec::new, |(_, sub)| ordered_overrides(sub))
+    }
+
+    #[test]
+    fn clone_flags_work_on_run_branch_resume_and_step_without_renumbering_older_commands() {
+        for mut argv in [
+            vec!["flife", "run", "config.toml"],
+            vec!["flife", "branch", "parent", "child"],
+            vec!["flife", "resume", "run", "--until", "20"],
+            vec!["flife", "step", "run"],
+        ] {
+            argv.extend([
+                "--clone",
+                "4:1:2,3:4:1.5",
+                "--inject",
+                "2:0,0:1",
+                "--edit-source",
+                "3:0:0:0=0",
+                "--clone",
+                "8:9:1,1:2:3",
+            ]);
+            let parsed = Cli::try_parse_from(argv).expect("clone flags");
+            let commands = match parsed.command {
+                Some(Command::Run {
+                    injections,
+                    materials,
+                    removals,
+                    introductions,
+                    regions,
+                    ..
+                })
+                | Some(Command::Branch {
+                    injections,
+                    materials,
+                    removals,
+                    introductions,
+                    regions,
+                    ..
+                }) => regions.commands(&injections, &materials, &removals, &introductions),
+                Some(Command::Resume { commands, .. }) | Some(Command::Step { commands, .. }) => {
+                    commands.commands().commands
+                }
+                _ => panic!("run, branch, resume or step"),
+            };
+            assert_eq!(commands.len(), 4);
+            assert!(matches!(commands[0], ScheduledCommand::Inject(_)));
+            assert!(matches!(commands[1], ScheduledCommand::EditSource(_)));
+            assert!(matches!(
+                commands[2],
+                ScheduledCommand::IntroduceClones(CloneIntroduction {
+                    donor: 1,
+                    count: 4,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                commands[3],
+                ScheduledCommand::IntroduceClones(CloneIntroduction {
+                    donor: 9,
+                    tick: 8,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

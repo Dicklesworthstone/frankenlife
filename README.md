@@ -113,6 +113,13 @@ with its identity would be and founding its own lineage, all or none under the p
 the parent's verified chunk files instead of copying them and writes only its command closure. Its journal
 starts with the history it inherited. A control branch resumes to exactly the parent's uninterrupted world,
 while its intervention sibling matches it until its brush applies and differs after.
+`--clone TICK:DONOR:X,Y:COUNT:ENERGY` introduces exact copies of a chosen organism's immutable genome.
+It is available on `run`, `branch`, `resume`, and `step`. DONOR is a stable organism identity resolved
+at the requested boundary; each copy gets independently charged genome storage, a new founder lineage,
+fresh controller state, and the declared external energy endowment. If the donor is already absent or
+the complete batch cannot fit, the command introduces nothing and reports zero applied energy. The
+donor may die during the target tick because its committed boundary genome is the template. The command
+journal, checkpoints, command listings, and recorded timelines preserve the donor identity and exact payload.
 FL-040 adds metrics to `flife run` and `flife resume`: `--metrics-every M` folds every published tick's report
 into a tracker that checks every identity as it goes, and prints a record every M ticks. The complete figures are
 births, deaths, lifespans, mutation acceptance, energy flows, uptake contention, the architecture distribution and
@@ -123,7 +130,9 @@ overrides, a parameter sweep) over discovery and held-out seeds. It catalogs eve
 reached its tick, died out, paused or was refused, keeps each run's records and Appendix B.1 manifest, and reports
 each condition against the control as an effect over k of n paired seeds with an exact sign-flip p-value. A
 selection rule sees only the discovery runs. The report is the same bytes at any worker count, and after a kill and
-a continuation.
+a continuation. Run records stream through a fixed 64 KiB buffer with incremental SHA-256, so the
+recording buffer does not grow with simulation duration. A complete file is synced and published before
+its catalog row; serialization or storage errors stop the job without cataloging a false result.
 FL-042 saves discoveries: `flife discover DIR BUNDLE --at T --region X,Y,R --description TEXT` (or `--lineage L`)
 writes a bundle with the run/checkpoint reference, the selection measured in the committed world, a thumbnail framed
 on the region, the presentation settings and the description. It also writes the full-world export `world/`, a

@@ -61,7 +61,7 @@ use flife_core::canonical::Sha256Digest;
 use flife_core::checkpoint::{
     ByteReader, CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _,
 };
-use flife_core::ids::{CommandId, SessionId};
+use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
 use flife_runtime::{
@@ -457,6 +457,48 @@ impl FromStr for Introduction {
     }
 }
 
+/// Copies of a chosen organism's genome introduced as new external founders.
+/// Written `TICK:DONOR:X,Y:COUNT:ENERGY`. The donor is resolved in the
+/// committed population at `tick`; if absent, the introduction applies zero.
+/// Each clone receives fresh mutable state and its own identity and lineage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloneIntroduction {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// Stable identity of the organism whose immutable genome is copied.
+    pub donor: u64,
+    /// The destination field cell, `[x, y]`.
+    pub cell: [u32; 2],
+    /// How many independent copies to introduce, all or none.
+    pub count: u32,
+    /// Declared external energy endowed to each clone.
+    pub energy: f64,
+}
+
+impl FromStr for CloneIntroduction {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("`{text}` is not TICK:DONOR:X,Y:COUNT:ENERGY");
+        let mut parts = text.splitn(3, ':');
+        let (Some(tick), Some(donor), Some(introduction)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad());
+        };
+        let introduction: Introduction = format!("{tick}:{introduction}")
+            .parse()
+            .map_err(|_| bad())?;
+        Ok(Self {
+            tick: introduction.tick,
+            donor: donor.trim().parse().map_err(|_| bad())?,
+            cell: introduction.cell,
+            count: introduction.count,
+            energy: introduction.energy,
+        })
+    }
+}
+
 /// A command scheduled from the command line. Three variants carry a
 /// material's 32 components, so no variant is much larger than the next and
 /// the command stays `Copy`.
@@ -476,6 +518,8 @@ pub enum ScheduledCommand {
     Remove(Removal),
     /// New organisms into a field cell.
     Introduce(Introduction),
+    /// Independent copies of a chosen donor's genome, with external endowments.
+    IntroduceClones(CloneIntroduction),
 }
 
 impl ScheduledCommand {
@@ -490,6 +534,7 @@ impl ScheduledCommand {
             Self::EditSource(edit) => edit.tick,
             Self::Remove(removal) => removal.tick,
             Self::Introduce(introduction) => introduction.tick,
+            Self::IntroduceClones(introduction) => introduction.tick,
         }
     }
 
@@ -558,6 +603,18 @@ impl ScheduledCommand {
                 energy,
                 ..
             }) => Intervention::IntroduceOrganisms {
+                cell,
+                count,
+                energy,
+            },
+            Self::IntroduceClones(CloneIntroduction {
+                donor,
+                cell,
+                count,
+                energy,
+                ..
+            }) => Intervention::IntroduceClones {
+                donor: OrganismId::new(donor),
                 cell,
                 count,
                 energy,
@@ -666,6 +723,12 @@ impl From<Removal> for ScheduledCommand {
 impl From<Introduction> for ScheduledCommand {
     fn from(introduction: Introduction) -> Self {
         Self::Introduce(introduction)
+    }
+}
+
+impl From<CloneIntroduction> for ScheduledCommand {
+    fn from(introduction: CloneIntroduction) -> Self {
+        Self::IntroduceClones(introduction)
     }
 }
 
@@ -2366,7 +2429,8 @@ pub fn resume_with(
                     .iter()
                     .filter(|(command, _)| book.command(command.id).is_none())
                     .map(|(command, _)| match command.intervention {
-                        Intervention::IntroduceOrganisms { count, .. } => {
+                        Intervention::IntroduceOrganisms { count, .. }
+                        | Intervention::IntroduceClones { count, .. } => {
                             usize::try_from(count).unwrap_or(usize::MAX)
                         }
                         _ => 0,
@@ -2380,13 +2444,17 @@ pub fn resume_with(
         .schedule()
         .filter_map(|(_, _, id)| book.command(id))
         .map(|command| match command.intervention {
-            Intervention::IntroduceOrganisms { count, .. } => {
+            Intervention::IntroduceOrganisms { count, .. }
+            | Intervention::IntroduceClones { count, .. } => {
                 usize::try_from(count).unwrap_or(usize::MAX)
             }
             _ => 0,
         })
         .chain(commands.commands.iter().map(|command| match command {
             ScheduledCommand::Introduce(intro) => {
+                usize::try_from(intro.count).unwrap_or(usize::MAX)
+            }
+            ScheduledCommand::IntroduceClones(intro) => {
                 usize::try_from(intro.count).unwrap_or(usize::MAX)
             }
             _ => 0,
@@ -2449,10 +2517,50 @@ pub fn resume_with(
 #[cfg(test)]
 mod tests {
     use super::{
-        Injection, Introduction, Material, RegionInjection, RegionMaterial, Removal,
-        ScheduledCommand, SourceEdit,
+        CloneIntroduction, Injection, Introduction, Material, RegionInjection, RegionMaterial,
+        Removal, ScheduledCommand, SourceEdit,
     };
     use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+
+    #[test]
+    fn clone_introductions_parse_exact_donor_and_existing_introduction_fields() {
+        let cloning: CloneIntroduction = " 40 : 18446744073709551615 : 3 , 7 : 2 : 12.5 "
+            .parse()
+            .expect("clone introduction");
+        assert_eq!(
+            cloning,
+            CloneIntroduction {
+                tick: 40,
+                donor: u64::MAX,
+                cell: [3, 7],
+                count: 2,
+                energy: 12.5,
+            }
+        );
+        let command = ScheduledCommand::from(cloning);
+        assert_eq!(command.tick(), 40);
+        assert_eq!(
+            command.intervention(),
+            Intervention::IntroduceClones {
+                donor: flife_core::ids::OrganismId::new(u64::MAX),
+                cell: [3, 7],
+                count: 2,
+                energy: 12.5,
+            }
+        );
+        for invalid in [
+            "40:3,7:2:12.5",
+            "40:1:3,7:2:12.5:extra",
+            "40:-1:3,7:2:12.5",
+            "40:18446744073709551616:3,7:2:12.5",
+            "-1:1:3,7:2:12.5",
+            "40:1:3,7,8:2:12.5",
+            "40:1:3,7:-1:12.5",
+            "40:1:3,7:2:no",
+        ] {
+            assert!(invalid.parse::<CloneIntroduction>().is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn source_edits_require_an_explicit_replacement_power_and_composition() {

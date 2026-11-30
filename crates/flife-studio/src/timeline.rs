@@ -244,6 +244,17 @@ pub enum TimelineIntervention {
         /// Each one's endowment.
         energy: Exact,
     },
+    /// [`Intervention::IntroduceClones`].
+    IntroduceClones {
+        /// The donor's stable organism identity, never a storage slot.
+        donor: u64,
+        /// The cell.
+        cell: [u32; 2],
+        /// How many.
+        count: u32,
+        /// Each one's endowment.
+        energy: Exact,
+    },
 }
 
 impl From<&Intervention> for TimelineIntervention {
@@ -310,6 +321,17 @@ impl From<&Intervention> for TimelineIntervention {
                 count,
                 energy,
             } => Self::IntroduceOrganisms {
+                cell,
+                count,
+                energy: Exact(energy),
+            },
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Self::IntroduceClones {
+                donor: donor.get(),
                 cell,
                 count,
                 energy: Exact(energy),
@@ -421,6 +443,17 @@ impl TimelineIntervention {
                 count,
                 energy,
             } => Intervention::IntroduceOrganisms {
+                cell: *cell,
+                count: *count,
+                energy: energy.0,
+            },
+            Self::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Intervention::IntroduceClones {
+                donor: OrganismId::new(*donor),
                 cell: *cell,
                 count: *count,
                 energy: energy.0,

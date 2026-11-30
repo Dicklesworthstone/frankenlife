@@ -3740,7 +3740,10 @@ impl Report {
 
 #[cfg(test)]
 mod record_tests {
-    #![allow(clippy::expect_used, reason = "test failures identify the recording operation")]
+    #![allow(
+        clippy::expect_used,
+        reason = "test failures identify the recording operation"
+    )]
 
     use super::*;
     use serde::ser::SerializeMap as _;
@@ -3749,7 +3752,10 @@ mod record_tests {
         let directory = std::env::temp_dir().join(format!(
             "flife-records-{}-{}-{name}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
         ));
         std::fs::create_dir_all(&directory).expect("test directory");
         directory.join("records.ndjson")
@@ -3774,7 +3780,9 @@ mod record_tests {
         }
         assert!(!path.exists(), "an unfinished job has no published records");
         assert!(
-            std::fs::metadata(path.with_extension("partial")).expect("partial").len()
+            std::fs::metadata(path.with_extension("partial"))
+                .expect("partial")
+                .len()
                 > RECORD_BUFFER_BYTES as u64,
             "records reach disk before the run ends"
         );
@@ -3807,7 +3815,10 @@ mod record_tests {
     #[test]
     fn short_writes_hash_only_accepted_bytes_and_preserve_write_errors() {
         let mut output = HashedWriter {
-            writer: ShortWriter { bytes: Vec::new(), limit: 9 },
+            writer: ShortWriter {
+                bytes: Vec::new(),
+                limit: 9,
+            },
             hash: Sha256Stream::new(),
         };
         let error = write_record(&mut output, &"abcdefghijklmnopqrstuvwxyz")
@@ -3837,10 +3848,16 @@ mod record_tests {
             file.record(&serde_json::json!({"ignored": true}));
             assert!(matches!(
                 file.finish(),
-                Err(CoreError::StateConflict { operation: "serialize experiment record", .. })
+                Err(CoreError::StateConflict {
+                    operation: "serialize experiment record",
+                    ..
+                })
             ));
         }
-        assert_eq!(std::fs::read(&path).expect("previous artifact"), b"previous complete artifact\n");
+        assert_eq!(
+            std::fs::read(&path).expect("previous artifact"),
+            b"previous complete artifact\n"
+        );
         assert!(!path.with_extension("partial").exists());
     }
 
@@ -3859,6 +3876,9 @@ mod record_tests {
         let mut file = RecordFile::create(&path).expect("retry opens records");
         file.record(&serde_json::json!({"complete": true}));
         file.finish().expect("retry publishes");
-        assert_eq!(std::fs::read(&path).expect("records"), b"{\"complete\":true}\n");
+        assert_eq!(
+            std::fs::read(&path).expect("records"),
+            b"{\"complete\":true}\n"
+        );
     }
 }

@@ -152,10 +152,11 @@ pub use package::{
     PACKAGE_WORLD_FILE, Package, PackageSource, PackageWorld, read_package, write_package,
 };
 pub use persist::{
-    CATALOG_FILE, CONFIG_FILE, Checkpoints, HistoricalRun, Injection, Introduction, MANIFEST_FILE,
-    Material, Persistence, Recovered, RegionInjection, RegionMaterial, Removal, ResumeCommands,
-    ResumeOptions, STORE_DIR, ScheduledCommand, SourceEdit, StoreDurability, create, open_session,
-    recover, recover_at, restore_checkpoint, resume, resume_with, vacant, write_studio_manifest,
+    CATALOG_FILE, CONFIG_FILE, Checkpoints, CloneIntroduction, HistoricalRun, Injection,
+    Introduction, MANIFEST_FILE, Material, Persistence, Recovered, RegionInjection, RegionMaterial,
+    Removal, ResumeCommands, ResumeOptions, STORE_DIR, ScheduledCommand, SourceEdit,
+    StoreDurability, create, open_session, recover, recover_at, restore_checkpoint, resume,
+    resume_with, vacant, write_studio_manifest,
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,

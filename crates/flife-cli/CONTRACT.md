@@ -103,6 +103,17 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     the population cap and genome quota, numbered after the `--inject`, `--inject-material` and `--remove`
     commands. A count of 0 or above 4096, or an endowment that is not a finite positive energy at most `f32::MAX`,
     is refused at admission: exit 2 before any tick.
+  - FL-022: `--clone TICK:DONOR:X,Y:COUNT:ENERGY`, repeatable on `run`, `branch`, `resume` and `step`:
+    an `IntroduceClones` command. DONOR is a stable organism identity resolved from the committed input
+    population at the effective boundary. Its complete immutable genotype is copied exactly, with independent
+    genome allocation and full quota charging for every clone; mutable controller state, age, cooldowns and
+    ancestry are initialized as for externally introduced founders. Endowments are `command-injection`.
+    A donor absent at the boundary or a batch exceeding population/genome capacity introduces nothing, consumes
+    no identities and applies zero energy. A donor dying during the tick is still available; a donor introduced
+    during that tick is first available at the next boundary. Clones are numbered after source edits, preserving
+    every older command identity. Canonical commands retain the donor, destination, count and energy through
+    idempotent retries, checkpoints, journal replay, branch histories and `flife commands` listings. Observer
+    admission counts their possible new lineages on founding and resumed runs, including pending journal tails.
   - FL-022: `--inject-region TICK:X,Y:RADIUS:AMOUNT` and
     `--inject-material-region TICK:X,Y:RADIUS:AMOUNT:K=V,…`, repeatable on `run` and `branch`.
     X, Y and RADIUS are world units. Each brush shares one total AMOUNT of ecological energy uniformly
@@ -130,8 +141,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     held applied control and damaged-checkpoint replay; `tests/branch.rs` checks exact boundary timing,
     isolation, and refusal without creating an output directory.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
-  It also accepts the founding command's seven intervention flags: `--inject`, `--inject-material`, `--remove`,
-  `--introduce`, `--inject-region`, `--inject-material-region`, and `--edit-source`. Targets are absolute
+  It also accepts the founding command's eight intervention flags: `--inject`, `--inject-material`, `--remove`,
+  `--introduce`, `--inject-region`, `--inject-material-region`, `--edit-source`, and `--clone`. Targets are absolute
   committed boundaries. A new command may target the current boundary when it is still open, or a future one.
   The complete requested batch is validated against the journal-replayed world before accepting any new command
   or cancellation. Invalid invocations suspend the saved owner before releasing its final client handle, so a
@@ -797,7 +808,11 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     the same way when the experiment is continued after its held-out runs are cataloged. A tie goes to the
     condition listed first; when no candidate has a complete discovery run, nothing is picked and only the control
     runs on the held-out seeds.
-  - A run's records are written, flushed and renamed into place before its catalog row is committed. A continued
+  - A run's records stream through a fixed 64 KiB buffer with incremental SHA-256, retaining only the latest
+    metrics sample rather than the complete NDJSON history. The complete file is flushed, synced and renamed
+    into place before its catalog row is committed. The first serialization or recording error stops execution
+    at a committed boundary and is returned without cataloging a false scientific result. Graceful cancellation
+    discards the job's temporary output, while retry replaces a crash-left temporary deterministically. A continued
     experiment skips every cataloged ordinal and runs the rest; a run killed before its row commits runs again.
     Cataloging an ordinal again with another row is refused.
   - The report is computed from the catalog and the specification alone: no wall time, host, build or worker count

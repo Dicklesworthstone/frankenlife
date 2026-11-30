@@ -64,6 +64,19 @@ brush cannot write an `m` that breaks `||m||₂ ≤ e`. And it adds `Interventio
 introduction (§12.3, §14.3): `count` new organisms, each endowed with declared energy, placed in one cell at the end
 of the tick, each drawn exactly as a founder with its identity would be.
 
+Chosen-genome introduction (`Intervention::IntroduceClones { donor, cell, count, energy }`, FL-022)
+uses the same end-of-tick transaction, but each new genome copies the donor's topology, stored F32/F16
+parameter bits and complete heritable traits into a separate, fully quota-charged allocation. The donor is
+resolved in the committed input population: it can be removed or die during the tick, while a new organism
+entering that tick cannot itself serve as a donor yet. An absent donor or an insufficient population/genome
+quota introduces nothing and applies zero energy; neither consumes identities, and neither stops the run.
+Clones are externally introduced founders with their own lineages, generation zero, no reproductive parent,
+fresh recurrent state/held actions, and the normal introduction position, polarity and cooldown initialization.
+The command preserves the donor identity for provenance, and its endowments enter `command-injection`.
+`tests/introduction.rs` compares against donor bits for both dtypes, checks all-or-none quotas, donor removal,
+cancellation and checkpoint/worker replay, and preserves V2 cadherin/polarity traits while resetting acquired
+epigenetic state.
+
 Source editing (§14.3, H5): `Intervention::EditSource { source, power, direction }` replaces an existing
 zero-based source's total ecological-energy/s and admissible chemical direction at the command boundary.
 Zero power disables its supply. The source retains its seeded path and Gaussian support. The explicit power
@@ -1270,8 +1283,8 @@ velocity, first-order splitting at the configured fixed timestep.
   energy budget; an empty subcell disk falls back to its containing cell. They apply in phase 2 and leave
   Carrier 1 untouched. `tests/region_brush.rs` checks candidate cancellation, checkpoint replay and worker
   neutrality; `intervention` unit tests independently pin the seam, refinement and conservative arithmetic.
-- Introducing a chosen genome rather than founder draws remains unbuilt. Exhibition-mode stable-ID
-  birth rejection is registered as
+- Chosen genomes can be introduced from a donor present at the command's committed boundary. Importing a
+  standalone archived genotype is not yet supported. Exhibition-mode stable-ID birth rejection is registered as
   `refuse-excess-births-v1` (`CapacityPolicy::RefuseExcessBirths`).
 - `stop-and-preserve` keeps the committed state and the fault's description, which names the quantity and,
   where the operator knows it, the organism. It does not yet retain the faulted candidate's buffers for

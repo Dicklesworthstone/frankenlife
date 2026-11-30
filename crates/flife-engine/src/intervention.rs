@@ -78,16 +78,27 @@
 //! births and the introductions before it, or the genome quota cannot cover
 //! all of their genomes, it introduces nothing and applies zero energy. It
 //! never pauses the run.
+//!
+//! `IntroduceClones` uses the same transaction with a chosen donor's genome
+//! instead of founder draws. The donor is read from the committed population
+//! at the command's boundary, before any of that tick's removals or deaths;
+//! an absent donor refuses the whole introduction with zero applied energy.
+//! Each clone receives a separate, fully charged parameter allocation with
+//! exactly the donor's topology, parameter bits and heritable traits. It is
+//! an externally introduced founder, not a reproductive descendant: its
+//! lineage, age, neural state, velocity and cooldown start as for any other
+//! introduction. The donor identity stays in the command for provenance.
 
 use flife_core::clock::{TickSpan, stable_phase};
-use flife_core::ids::{Generation, LineageId};
+use flife_core::ids::{Generation, GenomeId, LineageId, OrganismId};
 use flife_core::ledger::{CompensatedSum, Flow, TickLedger, add_down, sub_down};
 use flife_core::rng::SemanticRng;
 use flife_core::{CoreError, Tick};
 use flife_field::sources::squared_norm;
 use flife_field::state::CHANNELS;
 use flife_field::{Deposits, ExchangeKernel, FieldGrid, FieldState};
-use flife_genome::{GenomeQuota, TopologyCatalog, TraitLimits, founder_v2};
+use flife_genome::{Genome, GenomeQuota, TopologyCatalog, TraitLimits, WeightsMut, founder_v2};
+use flife_neural::Weights;
 
 use crate::emission::INITIAL_SECRETORY_READINESS;
 use crate::lifecycle::{Death, Disposition, Recycling};
@@ -190,6 +201,21 @@ pub enum Intervention {
         /// `f32::MAX`.
         energy: f64,
     },
+    /// Introduce `count` founders with a chosen donor's exact genome and
+    /// declared external endowments. The donor is resolved in the committed
+    /// population at the target boundary; if absent, nothing is introduced.
+    /// Mutable organism/controller state is initialized afresh.
+    IntroduceClones {
+        /// Stable identity of the organism whose genome to copy.
+        donor: OrganismId,
+        /// The field cell containing the introduced organisms.
+        cell: [u32; 2],
+        /// How many: at least one and at most [`MAXIMUM_INTRODUCTION`].
+        count: u32,
+        /// Each clone's declared external energy, finite, positive and at
+        /// most `f32::MAX`.
+        energy: f64,
+    },
 }
 
 impl Intervention {
@@ -277,6 +303,12 @@ impl Intervention {
                 cell,
                 count,
                 energy,
+            }
+            | Self::IntroduceClones {
+                cell,
+                count,
+                energy,
+                ..
             } => {
                 check_cell(grid, cell, "introduction cell")?;
                 if !(1..=MAXIMUM_INTRODUCTION).contains(&count) {
@@ -303,7 +335,8 @@ impl Intervention {
             | Self::InjectEnergyRegion { amount, .. }
             | Self::InjectMaterialRegion { amount, .. } => amount,
             Self::EditSource { .. } | Self::RemoveOrganisms { .. } => 0.0,
-            Self::IntroduceOrganisms { count, energy, .. } => f64::from(count) * energy,
+            Self::IntroduceOrganisms { count, energy, .. }
+            | Self::IntroduceClones { count, energy, .. } => f64::from(count) * energy,
         }
     }
 
@@ -320,7 +353,8 @@ impl Intervention {
             | Self::InjectEnergyRegion { .. }
             | Self::InjectMaterialRegion { .. }
             | Self::EditSource { .. }
-            | Self::IntroduceOrganisms { .. } => Ok(false),
+            | Self::IntroduceOrganisms { .. }
+            | Self::IntroduceClones { .. } => Ok(false),
             Self::RemoveOrganisms { center, radius, .. } => {
                 let [dx, dy] = grid.displacement(center, position)?;
                 Ok(within_radius(dx, dy, radius))
@@ -476,6 +510,7 @@ pub(crate) fn apply(
             Intervention::EditSource { .. }
                 | Intervention::RemoveOrganisms { .. }
                 | Intervention::IntroduceOrganisms { .. }
+                | Intervention::IntroduceClones { .. }
         ) {
             continue;
         }
@@ -500,7 +535,8 @@ pub(crate) fn apply(
             } => inject_region(field, center, radius, amount, Some(direction))?,
             Intervention::EditSource { .. }
             | Intervention::RemoveOrganisms { .. }
-            | Intervention::IntroduceOrganisms { .. } => {
+            | Intervention::IntroduceOrganisms { .. }
+            | Intervention::IntroduceClones { .. } => {
                 continue;
             }
         };
@@ -560,6 +596,7 @@ pub(crate) fn introduce(
     tick: Tick,
     interventions: &[Intervention],
     founding: &Founding<'_>,
+    population: &Population,
     survivors: usize,
     identities: &mut Identities,
     quota: &mut GenomeQuota,
@@ -570,19 +607,29 @@ pub(crate) fn introduce(
     let to = tick.next()?;
     let cooldown_deadline = to.checked_add(founding.cooldown)?;
     for (position, intervention) in interventions.iter().enumerate() {
-        let Intervention::IntroduceOrganisms {
-            cell,
-            count,
-            energy,
-        } = *intervention
-        else {
-            continue;
+        let (cell, count, energy, donor) = match *intervention {
+            Intervention::IntroduceOrganisms {
+                cell,
+                count,
+                energy,
+            } => (cell, count, energy, None),
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => (cell, count, energy, Some(donor)),
+            _ => continue,
         };
         intervention.check(founding.grid)?;
+        let template = donor.and_then(|id| population.genome(id));
         let live = u64::try_from(survivors.saturating_add(entrants.len())).unwrap_or(u64::MAX);
-        let staged = if live.saturating_add(u64::from(count)) <= founding.maximum_population {
+        let staged = if (donor.is_none() || template.is_some())
+            && live.saturating_add(u64::from(count)) <= founding.maximum_population
+        {
             stage_introduction(
                 founding,
+                template,
                 cell,
                 count,
                 energy,
@@ -624,6 +671,7 @@ pub(crate) fn introduce(
 )]
 fn stage_introduction(
     founding: &Founding<'_>,
+    template: Option<&Genome>,
     cell: [u32; 2],
     count: u32,
     energy: f64,
@@ -648,15 +696,19 @@ fn stage_introduction(
     for _ in 0..count {
         let id = trial_identities.organisms.issue()?;
         let genome_id = trial_identities.genomes.issue()?;
-        let genome = match founder_v2(
-            founding.rng,
-            id,
-            genome_id,
-            founding.catalog,
-            &mut trial_quota,
-            founding.limits,
-            founding.initial_scale,
-        ) {
+        let proposed = match template {
+            Some(genome) => copy_genome(founding, genome, genome_id, &mut trial_quota),
+            None => founder_v2(
+                founding.rng,
+                id,
+                genome_id,
+                founding.catalog,
+                &mut trial_quota,
+                founding.limits,
+                founding.initial_scale,
+            ),
+        };
+        let genome = match proposed {
             Ok(genome) => genome,
             // The trial quota and every genome staged so far are dropped
             // together, so nothing was charged.
@@ -699,6 +751,41 @@ fn stage_introduction(
     *identities = trial_identities;
     *quota = trial_quota;
     Ok(Some(staged))
+}
+
+/// Copy an admitted donor's complete immutable genotype into an independent
+/// founder allocation. In particular, F16 values are copied as bits, never
+/// widened and requantized; optional V2 traits keep their exact values.
+fn copy_genome(
+    founding: &Founding<'_>,
+    donor: &Genome,
+    id: GenomeId,
+    quota: &mut GenomeQuota,
+) -> Result<Genome, CoreError> {
+    let traits = donor.traits().reseal(founding.limits)?;
+    let mut buffer = quota.allocate(founding.catalog, donor.topology())?;
+    match (buffer.values_mut(), donor.parameters()) {
+        (WeightsMut::F32(to), Weights::F32(from)) if to.len() == from.len() => {
+            to.copy_from_slice(from);
+        }
+        (WeightsMut::F16(to), Weights::F16(from)) if to.len() == from.len() => {
+            to.copy_from_slice(from);
+        }
+        _ => {
+            quota.abandon(buffer)?;
+            return Err(CoreError::LayoutMismatch {
+                buffer: "cloned genome",
+                detail: format!(
+                    "donor {} does not fit its topology's parameter buffer",
+                    donor.id()
+                ),
+            });
+        }
+    }
+    Genome::seal(buffer, id, founding.catalog, traits, None, founding.limits).or_else(|unsealed| {
+        quota.abandon(unsealed.buffer)?;
+        Err(unsealed.error)
+    })
 }
 
 /// An admissible material packet, shared by the cell and region brushes.

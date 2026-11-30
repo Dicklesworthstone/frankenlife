@@ -195,6 +195,17 @@ pub enum CommandIntervention {
         /// External energy per organism.
         energy: f64,
     },
+    /// Exact copies of a live donor's genome introduced into a field cell.
+    IntroduceClones {
+        /// The donor's stable organism identity, never a storage slot.
+        donor: u64,
+        /// Cell coordinates.
+        cell: [u32; 2],
+        /// Number of organisms.
+        count: u32,
+        /// External energy per organism.
+        energy: f64,
+    },
 }
 
 impl From<Intervention> for CommandIntervention {
@@ -253,6 +264,17 @@ impl From<Intervention> for CommandIntervention {
                 count,
                 energy,
             } => Self::IntroduceOrganisms {
+                cell,
+                count,
+                energy,
+            },
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Self::IntroduceClones {
+                donor: donor.get(),
                 cell,
                 count,
                 energy,

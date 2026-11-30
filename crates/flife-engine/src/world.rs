@@ -262,9 +262,9 @@ pub struct BirthEvent {
     pub record: MutationRecord,
 }
 
-/// One organism a published tick introduced (FL-022's seeded
+/// One organism a published tick introduced (FL-022's seeded or chosen-genome
 /// introduction): a founder of its own lineage, generation zero, born at the
-/// tick.
+/// tick. A clone's donor is recorded in the applied intervention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntroductionEvent {
     /// The organism, also its lineage.
@@ -4357,7 +4357,8 @@ impl World {
         let intro_requested = interventions
             .iter()
             .filter_map(|item| match *item {
-                Intervention::IntroduceOrganisms { count, .. } => usize::try_from(count).ok(),
+                Intervention::IntroduceOrganisms { count, .. }
+                | Intervention::IntroduceClones { count, .. } => usize::try_from(count).ok(),
                 _ => None,
             })
             .fold(0_usize, usize::saturating_add);
@@ -4396,6 +4397,7 @@ impl World {
                 maximum_population: rules.maximum_population,
                 pcp_polarity: rules.v2.polarity().is_some(),
             },
+            population,
             survivors.len(),
             &mut next_identities,
             &mut next_quota,

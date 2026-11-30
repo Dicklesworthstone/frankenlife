@@ -620,6 +620,9 @@ pub(crate) fn run_with_cancel(
             ScheduledCommand::Introduce(intro) => {
                 usize::try_from(intro.count).unwrap_or(usize::MAX)
             }
+            ScheduledCommand::IntroduceClones(intro) => {
+                usize::try_from(intro.count).unwrap_or(usize::MAX)
+            }
             _ => 0,
         })
         .fold(0_usize, usize::saturating_add);

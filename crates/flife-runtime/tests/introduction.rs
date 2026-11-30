@@ -15,10 +15,12 @@
 mod common;
 
 use common::{SESSION, advance, at, command, ecology, found, inject, reference};
-use flife_core::ids::CommandId;
+use flife_core::ids::{CommandId, OrganismId};
 use flife_core::{CoreError, Tick};
 use flife_engine::Intervention;
-use flife_runtime::{Admission, Command, CommandBook, CommandStatus, Outcome};
+use flife_runtime::{
+    Admission, Command, CommandBook, CommandStatus, Outcome, Rejection, checkpoint, restore,
+};
 
 const fn introduce(cell: [u32; 2], count: u32, energy: f64) -> Intervention {
     Intervention::IntroduceOrganisms {
@@ -135,4 +137,170 @@ fn the_book_applies_an_introduction_at_its_boundary() {
         world.digest(),
         reference(&config, 20, &[(9, intervention)]).digest()
     );
+}
+
+/// A clone record retains the full stable donor identity before its cell,
+/// count and endowment. Changing any component changes idempotency content.
+#[test]
+fn clone_introduction_records_preserve_donor_identity_and_exact_energy() {
+    let donor = OrganismId::new(0x0102_0304_0506_0708);
+    let intervention = Intervention::IntroduceClones {
+        donor,
+        cell: [3, 9],
+        count: 12,
+        energy: 1.5,
+    };
+    let cloning = command(4, at(7), intervention);
+    let bytes = cloning.canonical_bytes();
+    let mut tail = b"introduce-clones\0".to_vec();
+    tail.extend_from_slice(&[8, 7, 6, 5, 4, 3, 2, 1]);
+    tail.extend_from_slice(&[3, 0, 0, 0, 9, 0, 0, 0, 12, 0, 0, 0]);
+    tail.extend_from_slice(&[0, 0, 0, 0, 0, 0, 248, 63]);
+    let energy = command(4, at(7), inject([3, 9], 1.5)).canonical_bytes();
+    let prefix = energy.len() - (b"inject-energy\0".len() + 4 + 4 + 8);
+    assert_eq!(bytes[..prefix], energy[..prefix]);
+    assert_eq!(&bytes[prefix..], tail.as_slice());
+    assert_eq!(
+        Command::from_canonical_bytes(&bytes).expect("decodes"),
+        cloning
+    );
+
+    let hash = cloning.content_hash();
+    for other in [
+        Intervention::IntroduceClones {
+            donor: OrganismId::new(donor.get() + 1),
+            cell: [3, 9],
+            count: 12,
+            energy: 1.5,
+        },
+        Intervention::IntroduceClones {
+            donor,
+            cell: [9, 3],
+            count: 12,
+            energy: 1.5,
+        },
+        Intervention::IntroduceClones {
+            donor,
+            cell: [3, 9],
+            count: 13,
+            energy: 1.5,
+        },
+        Intervention::IntroduceClones {
+            donor,
+            cell: [3, 9],
+            count: 12,
+            energy: 1.25,
+        },
+        introduce([3, 9], 12, 1.5),
+    ] {
+        assert_ne!(command(4, at(7), other).content_hash(), hash, "{other:?}");
+    }
+    let mut extended = bytes.clone();
+    extended.push(0);
+    let mut misnamed = bytes.clone();
+    misnamed[prefix] = b'I';
+    for refused in [bytes[..bytes.len() - 1].to_vec(), extended, misnamed] {
+        assert!(matches!(
+            Command::from_canonical_bytes(&refused),
+            Err(CoreError::IncompatibleCheckpoint { .. })
+        ));
+    }
+}
+
+/// Pending clone introductions survive an actual checkpoint and apply once,
+/// matching a directly stepped world before and after an idempotent retry.
+#[test]
+fn pending_clone_introduction_restores_and_applies_once_at_its_boundary() {
+    let config = ecology(&[
+        ("population", "initial_energy", "10.0"),
+        ("reproduction", "maximum_attempt_rate_per_second", "0.0"),
+    ]);
+    let mut world = found(&config);
+    let donor = world.population().ids().next().expect("a living donor");
+    let grid = *world.field().grid();
+    let intervention = Intervention::IntroduceClones {
+        donor,
+        cell: [8, 8],
+        count: 3,
+        energy: 2.25,
+    };
+    let cloning = command(11, at(7), intervention);
+    let mut book = CommandBook::new(SESSION, config.config_hash(), 16);
+    assert!(matches!(
+        book.admit(cloning, world.tick(), &grid, false),
+        Admission::Accepted { retry: false, .. }
+    ));
+    while world.tick().get() < 3 {
+        advance(&mut world, &mut book);
+    }
+    let bytes = checkpoint(&world, &book).expect("checkpoint with pending clones");
+    let mut restored = restore(&bytes, world.profile()).expect("restore pending clones");
+    assert_eq!(restored.world.digest(), world.digest());
+    assert_eq!(
+        restored.book.status(cloning.id),
+        Some(&CommandStatus::Pending)
+    );
+    assert_eq!(
+        checkpoint(&restored.world, &restored.book).expect("canonical checkpoint"),
+        bytes
+    );
+    assert!(matches!(
+        restored
+            .book
+            .admit(cloning, restored.world.tick(), &grid, false),
+        Admission::Accepted {
+            retry: true,
+            status: CommandStatus::Pending,
+            ..
+        }
+    ));
+
+    let mut applications = 0;
+    while world.tick().get() < 12 {
+        let report = advance(&mut world, &mut book);
+        let replayed = advance(&mut restored.world, &mut restored.book);
+        assert_eq!(report, replayed);
+        if report.from == Tick::new(7) {
+            let [applied] = report.interventions.as_slice() else {
+                panic!("one clone introduction: {:?}", report.interventions);
+            };
+            assert_eq!(applied.intervention, intervention);
+            assert_eq!(applied.introduced, 3);
+            assert_eq!(applied.applied.to_bits(), 6.75_f64.to_bits());
+            applications += 1;
+        } else {
+            assert!(report.interventions.is_empty());
+        }
+    }
+    assert_eq!(applications, 1);
+    assert_eq!(restored.book.unfinished(), 0);
+    assert_eq!(restored.world.digest(), world.digest());
+    assert_eq!(
+        world.digest(),
+        reference(&config, 12, &[(7, intervention)]).digest()
+    );
+    assert!(matches!(
+        restored
+            .book
+            .admit(cloning, restored.world.tick(), &grid, false),
+        Admission::Accepted {
+            retry: true,
+            status: CommandStatus::Terminal(Outcome::Applied { .. }),
+            ..
+        }
+    ));
+    let mut conflicting = cloning;
+    conflicting.intervention = Intervention::IntroduceClones {
+        donor: OrganismId::new(donor.get() + 1),
+        cell: [8, 8],
+        count: 3,
+        energy: 2.25,
+    };
+    assert!(matches!(
+        restored
+            .book
+            .admit(conflicting, restored.world.tick(), &grid, false),
+        Admission::Rejected(Rejection::ConflictingReuse { .. })
+    ));
+    assert_eq!(restored.book.outcome_stream(), book.outcome_stream());
 }

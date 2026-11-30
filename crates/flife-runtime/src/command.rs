@@ -9,7 +9,7 @@
 
 use flife_core::canonical::Sha256Digest;
 use flife_core::checkpoint::ByteReader;
-use flife_core::ids::{CommandId, ResourceEpoch, SessionId};
+use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
 
@@ -70,7 +70,8 @@ impl Command {
     /// components;
     /// `remove-organisms`, the centre, the radius and the
     /// NUL-terminated disposition name; or
-    /// `introduce-organisms`, the cell, the count and the energy.
+    /// `introduce-organisms`, the cell, the count and the energy; or
+    /// `introduce-clones`, the stable donor identity, cell, count and energy.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(128);
@@ -179,6 +180,20 @@ impl Command {
                 bytes.extend_from_slice(&count.to_le_bytes());
                 bytes.extend_from_slice(&energy.to_bits().to_le_bytes());
             }
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => {
+                bytes.extend_from_slice(b"introduce-clones");
+                bytes.push(0);
+                bytes.extend_from_slice(&donor.get().to_le_bytes());
+                bytes.extend_from_slice(&cell[0].to_le_bytes());
+                bytes.extend_from_slice(&cell[1].to_le_bytes());
+                bytes.extend_from_slice(&count.to_le_bytes());
+                bytes.extend_from_slice(&energy.to_bits().to_le_bytes());
+            }
         }
         bytes
     }
@@ -277,6 +292,12 @@ impl Command {
                 }
             }
             b"introduce-organisms" => Intervention::IntroduceOrganisms {
+                cell: [input.u32()?, input.u32()?],
+                count: input.u32()?,
+                energy: input.f64()?,
+            },
+            b"introduce-clones" => Intervention::IntroduceClones {
+                donor: OrganismId::new(input.u64()?),
                 cell: [input.u32()?, input.u32()?],
                 count: input.u32()?,
                 energy: input.f64()?,

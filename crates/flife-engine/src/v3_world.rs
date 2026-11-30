@@ -515,7 +515,11 @@ impl V3World {
                 age_seconds: age_s,
                 energy_change_rate: org.recent_energy_delta,
                 affinity: org.genome.affinity,
-                recurrent_state: org.recurrent_state,
+                recurrent_state: if self.v3.control.recurrent_enabled {
+                    org.recurrent_state
+                } else {
+                    [0.0_f32; V3_REC_LEN]
+                },
             };
             let obs = observe_v3(&self.obs_field, &self.scales, &sense_in);
 
@@ -530,16 +534,24 @@ impl V3World {
                         &obs.inputs,
                     )?,
                 };
-                let mut h_next = org.recurrent_state;
-                update_recurrent_state(
-                    &org.recurrent_state,
-                    &raw_out[36..V3_RAW_OUTPUT_LEN],
-                    self.v3.control.epigenetic_gate_bias,
-                    &mut h_next,
-                )?;
+                let mut h_next = if self.v3.control.recurrent_enabled {
+                    org.recurrent_state
+                } else {
+                    [0.0_f32; V3_REC_LEN]
+                };
+                if self.v3.control.recurrent_enabled {
+                    update_recurrent_state(
+                        &org.recurrent_state,
+                        &raw_out[36..V3_RAW_OUTPUT_LEN],
+                        self.v3.control.epigenetic_gate_bias,
+                        &mut h_next,
+                    )?;
+                }
                 (raw_out, h_next)
-            } else {
+            } else if self.v3.control.recurrent_enabled {
                 (org.held_raw, org.recurrent_state)
+            } else {
+                (org.held_raw, [0.0_f32; V3_REC_LEN])
             };
 
             let actions = decode_v3_actions(&raw, &self.decoding)?;
@@ -917,7 +929,13 @@ impl V3World {
                             )?;
 
                             // Oriented budding displacement & asymmetric epigenetic state kick
-                            let bud_angle = new_heading + act.budding_angle_offset;
+                            // Option A (`oriented_budding = true`): neural-chosen angle relative to heading.
+                            // Option B (`oriented_budding = false`): deterministic isotropic uniform angle.
+                            let bud_angle = if self.v3.control.oriented_budding {
+                                new_heading + act.budding_angle_offset
+                            } else {
+                                half_open_unit(b_words[1]) * TAU
+                            };
                             let r_bud = self.v3.control.budding_offset_radius;
                             let raw_child_pos = [
                                 new_pos[0] + r_bud * bud_angle.cos(),
@@ -925,11 +943,15 @@ impl V3World {
                             ];
                             let child_pos = snap_to_fluid_position(&self.obs_field, raw_child_pos)?;
 
-                            let mut child_h = next_rec_states[i];
+                            let mut child_h = if self.v3.control.recurrent_enabled {
+                                next_rec_states[i]
+                            } else {
+                                [0.0_f32; V3_REC_LEN]
+                            };
                             let kick_amp = (act.asymmetric_diff_kick
                                 * self.v3.control.asymmetric_division_kick)
                                 as f32;
-                            if kick_amp > 0.0 {
+                            if self.v3.control.recurrent_enabled && kick_amp > 0.0 {
                                 for (k, hk) in child_h.iter_mut().enumerate() {
                                     *hk = (*hk + kick_amp * org.genome.epigenetic_kick_dir[k])
                                         .clamp(-1.0, 1.0);
@@ -1357,6 +1379,10 @@ impl V3World {
         }
         flife_field::v3_env::rebuild_wall_proximity(world.field_pair.current_mut());
         world.field_pair.current_mut().rebuild_energy_far();
+        flife_field::v3_fluid::recompute_derived_pressure_and_vorticity(
+            world.field_pair.current_mut(),
+            &world.v3.pressure,
+        );
         world
             .obs_field
             .copy_static_environment_from(world.field_pair.current());

@@ -455,7 +455,9 @@ impl Default for V3EnvironmentConfig {
 pub struct V3PressureConfig {
     /// Enable continuum steric pressure `-grad P(rho)`.
     pub enabled: bool,
-    /// Equation-of-state stiffness `kappa_P` in `P(rho) = min(P_max, kappa_P * max(0, rho - rho_0)^2)`.
+    /// Equation-of-state mode: `"quadratic"` (Option A default), `"cubic"` (Option B stiffer crystal packing), or `"linear"` (Option C soft gas).
+    pub eos_mode: String,
+    /// Equation-of-state stiffness `kappa_P` in `P(rho) = min(P_max, kappa_P * max(0, rho - rho_0)^p)`.
     pub stiffness_kappa: f64,
     /// Rest organism density threshold `rho_0` (organisms per cell) above which steric pressure rises.
     pub rest_density: f64,
@@ -471,6 +473,7 @@ impl Default for V3PressureConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            eos_mode: "quadratic".to_owned(),
             stiffness_kappa: 0.35,
             rest_density: 0.75,
             max_pressure: 8.0,
@@ -524,8 +527,12 @@ impl Default for V3FluidConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct V3ControlConfig {
-    /// Include direct `64 -> 12` linear sensor-to-motor skip matrix `W_skip`.
+    /// Include direct `64 -> 12` linear sensor-to-motor skip matrix `W_skip` (Option A `true` vs Option B `false` pure recurrent).
     pub skip_enabled: bool,
+    /// Enable 8D recurrent epigenetic state updates (Option A `true` vs Option B `false` feedforward).
+    pub recurrent_enabled: bool,
+    /// Enable neural-steered oriented budding angle (Option A `true` vs Option B `false` isotropic random angle).
+    pub oriented_budding: bool,
     /// Gain on dynamic neural nutrient chemotaxis `w_q * grad(q_near)`.
     pub nutrient_chemotaxis_gain: f64,
     /// Gain on per-channel nonlinear neural morphogen chemotaxis `sum_k w_s[k] * grad(s_k)`.
@@ -548,6 +555,8 @@ impl Default for V3ControlConfig {
     fn default() -> Self {
         Self {
             skip_enabled: true,
+            recurrent_enabled: true,
+            oriented_budding: true,
             nutrient_chemotaxis_gain: 1.5,
             morphogen_chemotaxis_gain: 2.0,
             thrust_gain: 1.5,
@@ -685,10 +694,16 @@ pub(crate) fn validate_v3_text(path: &str, text: &str) -> Option<String> {
                 "expected `open`, `border`, `grid`, or `maze`, got `{other}`"
             )),
         },
-        "v3.visual.style" => match text {
-            "cellular" | "points" | "raw-energy" | "morphogen" | "pressure" | "vorticity" => None,
+        "v3.pressure.eos_mode" => match text {
+            "linear" | "quadratic" | "cubic" => None,
             other => Some(format!(
-                "expected `cellular`, `points`, `raw-energy`, `morphogen`, `pressure`, or `vorticity`, got `{other}`"
+                "expected `linear`, `quadratic`, or `cubic`, got `{other}`"
+            )),
+        },
+        "v3.visual.style" => match text {
+            "cellular" | "spheres" | "points" | "raw-energy" | "morphogen" | "pressure" | "vorticity" => None,
+            other => Some(format!(
+                "expected `cellular`, `spheres`, `points`, `raw-energy`, `morphogen`, `pressure`, or `vorticity`, got `{other}`"
             )),
         },
         _ => Some(format!("unrecognized v3 text key `{path}`")),

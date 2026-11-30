@@ -25,8 +25,12 @@ pub const V3_MAX_ZOOM: f64 = 150.0;
 /// Presentation view style (pure `INV-09`; never affects physics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3RenderStyle {
-    /// Adaptive Voronoi-clipped shaded cells at close zoom + crisp HDR splats at wide zoom.
+    /// Option A: Adaptive Voronoi-clipped shaded cells at close zoom + crisp HDR splats at wide zoom.
     Cellular,
+    /// Option B: Pure 3D shaded spheres without Voronoi bisector flattening at close zoom.
+    Spheres,
+    /// Option C: Crisp HDR chromatic density splats at all magnifications.
+    Points,
     /// Raw false-color conserved ecological energy `e`.
     RawEnergy,
     /// Raw false-color morphogen octave (`0..=3` for `s_0, s_2, s_4, s_6`).
@@ -42,7 +46,9 @@ impl V3RenderStyle {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "cellular" | "points" => Some(Self::Cellular),
+            "cellular" => Some(Self::Cellular),
+            "spheres" => Some(Self::Spheres),
+            "points" => Some(Self::Points),
             "raw-energy" | "energy" => Some(Self::RawEnergy),
             "morphogen" | "morphogen-0" => Some(Self::Morphogen(0)),
             "morphogen-1" => Some(Self::Morphogen(1)),
@@ -160,12 +166,12 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
         .vorticity
         .iter()
         .map(|v| v.abs())
-        .fold(0.01_f32, f32::max);
+        .fold(1e-4_f32, f32::max);
     let max_m = [0, 1, 2, 3].map(|o| {
         epoch.morphogen_octaves[o]
             .iter()
             .copied()
-            .fold(0.01_f32, f32::max)
+            .fold(1e-4_f32, f32::max)
     });
 
     for py in 0..h {
@@ -182,17 +188,17 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                 let ix = ((u.rem_euclid(1.0) * (gw as f64)).floor() as usize).min(gw.saturating_sub(1));
                 let iy = ((v.rem_euclid(1.0) * (gh as f64)).floor() as usize).min(gh.saturating_sub(1));
                 if epoch.barrier.get(iy * gw + ix).copied().unwrap_or(0.0) > 0.5 {
-                    hdr[row + px] = [0.16, 0.17, 0.20];
+                    hdr[row + px] = [0.055, 0.060, 0.072];
                     continue;
                 }
             }
 
             hdr[row + px] = match cam.style {
-                V3RenderStyle::Cellular => {
-                    // Obsidian dark base + subtle ambient energy & multi-octave morphogen glow
-                    let mut r = 0.008_f32;
-                    let mut g = 0.010_f32;
-                    let mut b = 0.015_f32;
+                V3RenderStyle::Cellular | V3RenderStyle::Spheres | V3RenderStyle::Points => {
+                    // Deep obsidian dark base + subtle squared ambient/morphogen aura so carved moats pop black
+                    let mut r = 0.0012_f32;
+                    let mut g = 0.0015_f32;
+                    let mut b = 0.0024_f32;
                     let gain = cam.morphogen_overlay_gain;
                     if gain > 0.0 {
                         let e_norm =
@@ -206,9 +212,10 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                         let m2 = (sample_grid_bilinear(&epoch.morphogen_octaves[2], gw, gh, u, v)
                             / max_m[2])
                             .clamp(0.0, 1.0);
-                        r += gain * (0.10 * e_norm + 0.30 * m0 + 0.15 * m2);
-                        g += gain * (0.14 * e_norm + 0.25 * m1 + 0.10 * m0);
-                        b += gain * (0.18 * e_norm + 0.30 * m2 + 0.12 * m1);
+                        let e2 = e_norm * e_norm;
+                        r += gain * (0.04 * e2 + 0.14 * m0 * m0 + 0.07 * m2 * m2);
+                        g += gain * (0.05 * e2 + 0.12 * m1 * m1 + 0.05 * m0 * m0);
+                        b += gain * (0.07 * e2 + 0.16 * m2 * m2 + 0.06 * m1 * m1);
                     }
                     [r, g, b]
                 }
@@ -216,7 +223,7 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                     let val = (sample_grid_bilinear(&epoch.energy, gw, gh, u, v) / max_e)
                         .clamp(0.0, 1.0)
                         .sqrt();
-                    [val * 0.95, val * val * 0.85, 0.08 + 0.45 * val]
+                    [val * 0.95, val * val * 0.85, 0.02 + 0.45 * val]
                 }
                 V3RenderStyle::Morphogen(oct) => {
                     let o = oct.min(3);
@@ -224,31 +231,35 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                         / max_m[o])
                         .clamp(0.0, 1.0)
                         .sqrt();
-                    [0.08 + 0.9 * val, 0.15 * val + 0.7 * val * val, 0.9 * val.powf(0.6)]
+                    [0.01 + 0.92 * val, 0.02 + 0.15 * val + 0.72 * val * val, 0.03 + 0.90 * val.powf(0.65)]
                 }
                 V3RenderStyle::Pressure => {
                     let val = (sample_grid_bilinear(&epoch.pressure, gw, gh, u, v) / max_p)
                         .clamp(0.0, 1.0)
                         .sqrt();
-                    [0.95 * val, 0.45 * val * val, 0.10 * val]
+                    [0.95 * val, 0.45 * val * val, 0.08 * val]
                 }
                 V3RenderStyle::Vorticity => {
                     let val = (sample_grid_bilinear(&epoch.vorticity, gw, gh, u, v) / max_vort)
                         .clamp(-1.0, 1.0);
                     if val >= 0.0 {
                         let a = val.sqrt();
-                        [0.04 + 0.92 * a, 0.08 + 0.25 * a, 0.06]
+                        [0.005 + 0.96 * a, 0.006 + 0.30 * a * a, 0.008]
                     } else {
                         let a = (-val).sqrt();
-                        [0.06, 0.08 + 0.35 * a, 0.04 + 0.94 * a]
+                        [0.008, 0.006 + 0.45 * a, 0.005 + 0.96 * a]
                     }
                 }
             };
         }
     }
 
-    // 2. Cellular / organism rendering layer (only in Cellular mode)
-    if cam.style == V3RenderStyle::Cellular && !epoch.cells.is_empty() {
+    // 2. Cellular / organism rendering layer (Cellular, Spheres, or Points modes)
+    let draw_cells = matches!(
+        cam.style,
+        V3RenderStyle::Cellular | V3RenderStyle::Spheres | V3RenderStyle::Points
+    );
+    if draw_cells && !epoch.cells.is_empty() {
         // Project visible organisms (with small margin for Voronoi neighbors) into screen pixels
         let margin_world = cell_r_world * 3.5;
         let half_w = 0.5 * view_w + margin_world;
@@ -288,8 +299,11 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
             }
         }
 
-        if cell_r_px >= 2.0 {
-            // High-magnification exact local Voronoi-clipped 3D shaded cellular pass!
+        if cell_r_px >= 2.0 && cam.style != V3RenderStyle::Points {
+            // High-magnification 3D shaded cellular pass!
+            // Option A (`Cellular`): exact local Voronoi bisector clipping ("matchboard"/"stone").
+            // Option B (`Spheres`): smooth unclipped 3D spheres for A/B visual comparison.
+            let use_voronoi = cam.style == V3RenderStyle::Cellular;
             // Build uniform screen-space spatial hash with bucket side = 2.2 * r_px.
             let bucket_px = (cell_r_px * 2.2).max(4.0);
             let inv_bucket = 1.0 / bucket_px;
@@ -363,31 +377,33 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                     let rel_y = fy - owner.py;
 
                     // Compute exact signed distance to nearest Voronoi bisector plane
-                    // among all neighboring cells in 3x3 buckets (clips circles cleanly
-                    // into flat matchboard coin stacks or stone cobblestones!).
+                    // among all neighboring cells in 3x3 buckets (Option A: `Cellular`),
+                    // or skip clipping in Option B (`Spheres`).
                     let mut min_bisector = f32::INFINITY;
-                    for dy_b in -1..=1 {
-                        let by = (by_c + dy_b).clamp(0, (by_n - 1) as isize) as usize;
-                        for dx_b in -1..=1 {
-                            let bx = (bx_c + dx_b).clamp(0, (bx_n - 1) as isize) as usize;
-                            let b = by * bx_n + bx;
-                            for &vi in &sorted_idx[offsets[b]..offsets[b + 1]] {
-                                if vi == best_idx {
-                                    continue;
-                                }
-                                let nb = &visible[vi];
-                                let vx = nb.px - owner.px;
-                                let vy = nb.py - owner.py;
-                                let v_len = vx.hypot(vy);
-                                if v_len < 1e-4 || v_len > 2.6 * cell_r_px {
-                                    continue;
-                                }
-                                // Signed distance from pixel to perpendicular bisector of owner & nb:
-                                // positive on owner's side, 0 on bisector.
-                                let proj = (rel_x * vx + rel_y * vy) / v_len;
-                                let dist_to_bisector = 0.5 * v_len - proj;
-                                if dist_to_bisector < min_bisector {
-                                    min_bisector = dist_to_bisector;
+                    if use_voronoi {
+                        for dy_b in -1..=1 {
+                            let by = (by_c + dy_b).clamp(0, (by_n - 1) as isize) as usize;
+                            for dx_b in -1..=1 {
+                                let bx = (bx_c + dx_b).clamp(0, (bx_n - 1) as isize) as usize;
+                                let b = by * bx_n + bx;
+                                for &vi in &sorted_idx[offsets[b]..offsets[b + 1]] {
+                                    if vi == best_idx {
+                                        continue;
+                                    }
+                                    let nb = &visible[vi];
+                                    let vx = nb.px - owner.px;
+                                    let vy = nb.py - owner.py;
+                                    let v_len = vx.hypot(vy);
+                                    if v_len < 1e-4 || v_len > 2.6 * cell_r_px {
+                                        continue;
+                                    }
+                                    // Signed distance from pixel to perpendicular bisector of owner & nb:
+                                    // positive on owner's side, 0 on bisector.
+                                    let proj = (rel_x * vx + rel_y * vy) / v_len;
+                                    let dist_to_bisector = 0.5 * v_len - proj;
+                                    if dist_to_bisector < min_bisector {
+                                        min_bisector = dist_to_bisector;
+                                    }
                                 }
                             }
                         }
@@ -495,6 +511,26 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                 dst[0] = dst[0] * (1.0 - alpha) + (mean_r * boost) * alpha;
                 dst[1] = dst[1] * (1.0 - alpha) + (mean_g * boost) * alpha;
                 dst[2] = dst[2] * (1.0 - alpha) + (mean_b * boost) * alpha;
+            }
+        }
+    }
+
+    // 2.5. Re-mask solid barrier cells so adjacent organism radii rest flush
+    // against architectural walls instead of bleeding over them.
+    if cam.show_barriers && !epoch.barrier.is_empty() {
+        for py in 0..h {
+            let wy = center[1] + (0.5 - (py as f64 + 0.5) / (h as f64)) * view_h;
+            let v = wy / epoch.world_height;
+            let iy = ((v.rem_euclid(1.0) * (gh as f64)).floor() as usize).min(gh.saturating_sub(1));
+            let row = py * w;
+            for px in 0..w {
+                let wx = center[0] + ((px as f64 + 0.5) / (w as f64) - 0.5) * view_w;
+                let u = wx / epoch.world_width;
+                let ix =
+                    ((u.rem_euclid(1.0) * (gw as f64)).floor() as usize).min(gw.saturating_sub(1));
+                if epoch.barrier[iy * gw + ix] > 0.5 {
+                    hdr[row + px] = [0.055, 0.060, 0.072];
+                }
             }
         }
     }

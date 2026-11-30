@@ -133,6 +133,11 @@ pub fn update_steric_density_and_pressure(
     let kappa = pressure_cfg.stiffness_kappa;
     let rho0 = pressure_cfg.rest_density;
     let p_max = pressure_cfg.max_pressure;
+    let eos_kind: u8 = match pressure_cfg.eos_mode.as_str() {
+        "linear" => 1,
+        "cubic" => 3,
+        _ => 2,
+    };
 
     for idx in 0..cells {
         if field.as_slice()[barrier_start + idx] > 0.5 {
@@ -142,8 +147,76 @@ pub fn update_steric_density_and_pressure(
         }
         let rho = f64::from(field.density()[idx]);
         let excess = (rho - rho0).max(0.0);
-        let p = (kappa * excess * excess).min(p_max);
+        let raw_p = match eos_kind {
+            1 => kappa * excess,
+            3 => kappa * excess * excess * excess,
+            _ => kappa * excess * excess,
+        };
+        let p = raw_p.min(p_max);
         field.pressure_mut()[idx] = p as f32;
+    }
+}
+
+/// Recompute derived `pressure` (from `density`) and `vorticity` (from `(u_x, u_y)`)
+/// after restoring a `V3FieldState` from Checkpoint v4 (`V3-07`).
+pub fn recompute_derived_pressure_and_vorticity(
+    field: &mut V3FieldState,
+    pressure_cfg: &V3PressureConfig,
+) {
+    let gx = field.grid().cells_x() as usize;
+    let gy = field.grid().cells_y() as usize;
+    let cells = field.cell_count();
+    let barrier_copy: Vec<f32> = field.barrier().to_vec();
+
+    if !pressure_cfg.enabled || pressure_cfg.stiffness_kappa <= 0.0 {
+        field.pressure_mut().fill(0.0);
+    } else {
+        let kappa = pressure_cfg.stiffness_kappa;
+        let rho0 = pressure_cfg.rest_density;
+        let p_max = pressure_cfg.max_pressure;
+        let eos_kind: u8 = match pressure_cfg.eos_mode.as_str() {
+            "linear" => 1,
+            "cubic" => 3,
+            _ => 2,
+        };
+        for idx in 0..cells {
+            if barrier_copy[idx] > 0.5 {
+                field.pressure_mut()[idx] = 0.0;
+                continue;
+            }
+            let excess = (f64::from(field.density()[idx]) - rho0).max(0.0);
+            let raw_p = match eos_kind {
+                1 => kappa * excess,
+                3 => kappa * excess * excess * excess,
+                _ => kappa * excess * excess,
+            };
+            field.pressure_mut()[idx] = raw_p.min(p_max) as f32;
+        }
+    }
+
+    let inv_2hx = (0.5 / field.grid().cell_width()) as f32;
+    let inv_2hy = (0.5 / field.grid().cell_height()) as f32;
+    let ux_copy: Vec<f32> = field.fluid_ux().to_vec();
+    let uy_copy: Vec<f32> = field.fluid_uy().to_vec();
+    let vort_out = field.vorticity_mut();
+    for y in 0..gy {
+        let yn = if y + 1 < gy { y + 1 } else { 0 };
+        let ys = if y > 0 { y - 1 } else { gy - 1 };
+        let row = y * gx;
+        let row_n = yn * gx;
+        let row_s = ys * gx;
+        for x in 0..gx {
+            let idx = row + x;
+            if barrier_copy[idx] > 0.5 {
+                vort_out[idx] = 0.0;
+                continue;
+            }
+            let xe = if x + 1 < gx { x + 1 } else { 0 };
+            let xw = if x > 0 { x - 1 } else { gx - 1 };
+            let dv_dx = (uy_copy[row + xe] - uy_copy[row + xw]) * inv_2hx;
+            let du_dy = (ux_copy[row_n + x] - ux_copy[row_s + x]) * inv_2hy;
+            vort_out[idx] = dv_dx - du_dy;
+        }
     }
 }
 

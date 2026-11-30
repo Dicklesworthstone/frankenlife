@@ -1763,6 +1763,7 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
 
         let p = &v3.pressure;
         r.boolean("v3.pressure", "enabled", p.enabled);
+        r.text("v3.pressure", "eos_mode", &p.eos_mode);
         r.float("v3.pressure", "stiffness_kappa", p.stiffness_kappa, U::Dimensionless, NonNegative);
         r.float("v3.pressure", "rest_density", p.rest_density, U::Dimensionless, NonNegative);
         r.float("v3.pressure", "max_pressure", p.max_pressure, U::Dimensionless, Positive);
@@ -1782,6 +1783,8 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
 
         let c = &v3.control;
         r.boolean("v3.control", "skip_enabled", c.skip_enabled);
+        r.boolean("v3.control", "recurrent_enabled", c.recurrent_enabled);
+        r.boolean("v3.control", "oriented_budding", c.oriented_budding);
         r.float("v3.control", "nutrient_chemotaxis_gain", c.nutrient_chemotaxis_gain, U::Dimensionless, NonNegative);
         r.float("v3.control", "morphogen_chemotaxis_gain", c.morphogen_chemotaxis_gain, U::Dimensionless, NonNegative);
         r.float("v3.control", "thrust_gain", c.thrust_gain, U::Dimensionless, NonNegative);

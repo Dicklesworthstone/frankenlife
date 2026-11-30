@@ -601,6 +601,140 @@ enum Command {
         #[command(flatten)]
         features: FeatureFlags,
     },
+    /// First-principles `field-ecology-v3` engine, Voronoi cellular renderer,
+    /// Checkpoint v4 handoff, cross-backend parity verifier, and CUDA runner.
+    V3 {
+        #[command(subcommand)]
+        action: V3Action,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum V3Action {
+    /// Initialize a sealed Checkpoint v4 from a `v3` preset with optional overrides.
+    InitCkpt {
+        preset: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        layout: Option<String>,
+        #[arg(long)]
+        no_fluid: bool,
+        #[arg(long)]
+        no_morphogens: bool,
+        /// Repeatable modular A/B experiment switches (`KEY=VALUE`), e.g. `--ab fluid=damped --ab pressure=cubic`.
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Run `field-ecology-v3` on the Reference CPU engine.
+    Run {
+        input: PathBuf,
+        #[arg(long, default_value_t = 200)]
+        ticks: u64,
+        #[arg(long, default_value_t = 20)]
+        every: u64,
+        #[arg(long)]
+        out_ckpt: Option<PathBuf>,
+        #[arg(long)]
+        render_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 20)]
+        render_every: u64,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "cellular")]
+        style: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        layout: Option<String>,
+        #[arg(long)]
+        no_fluid: bool,
+        #[arg(long)]
+        no_morphogens: bool,
+        /// Repeatable modular A/B experiment switches (`KEY=VALUE`), e.g. `--ab controller=pure-recurrent`.
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Render one `.v3epoch` or Checkpoint v4 to a Voronoi cellular or diagnostic PNG.
+    RenderEpoch {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "cellular")]
+        style: String,
+    },
+    /// Batch-render a directory of `.v3epoch`/`.v4` files to PNGs and optional MP4.
+    BatchRender {
+        in_dir: PathBuf,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long)]
+        video: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "cellular")]
+        style: String,
+    },
+    /// Verify cross-backend parity between two Checkpoint v4 files.
+    Parity {
+        ckpt_a: PathBuf,
+        ckpt_b: PathBuf,
+    },
+    /// Supervise the native CUDA `field-ecology-v3` worker (`cuda/flife_cuda_v3`).
+    CudaRun {
+        #[arg(long, default_value = "cuda/flife_cuda_v3")]
+        cuda_bin: PathBuf,
+        #[arg(long)]
+        in_ckpt: PathBuf,
+        #[arg(long)]
+        out_ckpt: Option<PathBuf>,
+        #[arg(long)]
+        render_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 1000)]
+        ticks: u64,
+        #[arg(long, default_value_t = 100)]
+        report_every: u64,
+        #[arg(long, default_value_t = 100)]
+        render_every: u64,
+        #[arg(long, default_value_t = 0)]
+        device: u32,
+        #[arg(long)]
+        dual_gpu: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -783,6 +917,7 @@ fn main() -> ExitCode {
                 ),
             )
         }
+        Command::V3 { action } => run_v3_action(action),
         Command::Run {
             config,
             ticks,
@@ -1119,6 +1254,259 @@ fn main() -> ExitCode {
                 print,
             ))
         }
+    }
+}
+
+fn run_v3_action(action: V3Action) -> ExitCode {
+    use flife_cli::v3_cli::{
+        V3InitOverrides, batch_render_v3_epochs, compare_v3_checkpoints, init_v3_checkpoint,
+        load_v3_epoch_or_ckpt, parse_center_xy, parse_v3_style, run_v3_cpu, run_v3_cuda_worker,
+        write_epoch_png,
+    };
+    use flife_manim::cellular::V3CameraStyle;
+
+    match action {
+        V3Action::InitCkpt {
+            preset,
+            out,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            layout,
+            no_fluid,
+            no_morphogens,
+            ab,
+        } => {
+            let overrides = V3InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                layout,
+                disable_fluid: no_fluid,
+                disable_morphogens: no_morphogens,
+                ab_switches: ab,
+            };
+            match init_v3_checkpoint(&preset, &out, &overrides) {
+                Ok((population, digest)) => {
+                    #[derive(Serialize)]
+                    struct InitRecord<'a> {
+                        schema: &'static str,
+                        out: &'a str,
+                        population: u32,
+                        digest: String,
+                    }
+                    print(&InitRecord {
+                        schema: "frankenlife.v3.init_ckpt.v1",
+                        out: &out.to_string_lossy(),
+                        population,
+                        digest,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V3Action::Run {
+            input,
+            ticks,
+            every,
+            out_ckpt,
+            render_dir,
+            render_every,
+            size,
+            zoom,
+            center,
+            style,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            layout,
+            no_fluid,
+            no_morphogens,
+            ab,
+        } => {
+            let render_style = match parse_v3_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V3CameraStyle {
+                width: size,
+                height: size,
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                ..V3CameraStyle::default()
+            };
+            let overrides = V3InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                layout,
+                disable_fluid: no_fluid,
+                disable_morphogens: no_morphogens,
+                ab_switches: ab,
+            };
+            match run_v3_cpu(
+                &input,
+                &overrides,
+                ticks,
+                every,
+                out_ckpt.as_deref(),
+                render_dir.as_deref(),
+                render_every,
+                &camera,
+                print,
+            ) {
+                Ok(digest) => {
+                    #[derive(Serialize)]
+                    struct DoneRecord {
+                        schema: &'static str,
+                        digest: String,
+                    }
+                    print(&DoneRecord {
+                        schema: "frankenlife.v3.done.v1",
+                        digest,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V3Action::RenderEpoch {
+            input,
+            out,
+            size,
+            zoom,
+            center,
+            style,
+        } => {
+            let render_style = match parse_v3_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let epoch = match load_v3_epoch_or_ckpt(&input) {
+                Ok(e) => e,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V3CameraStyle {
+                width: size,
+                height: size,
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                ..V3CameraStyle::default()
+            };
+            match write_epoch_png(&epoch, &camera, &out) {
+                Ok(()) => {
+                    #[derive(Serialize)]
+                    struct RenderRecord<'a> {
+                        schema: &'static str,
+                        tick: u64,
+                        population: usize,
+                        out: &'a str,
+                    }
+                    print(&RenderRecord {
+                        schema: "frankenlife.v3.render_epoch.v1",
+                        tick: epoch.tick,
+                        population: epoch.cells.len(),
+                        out: &out.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V3Action::BatchRender {
+            in_dir,
+            out_dir,
+            video,
+            fps,
+            size,
+            zoom,
+            center,
+            style,
+        } => {
+            let render_style = match parse_v3_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V3CameraStyle {
+                width: size,
+                height: size,
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                ..V3CameraStyle::default()
+            };
+            match batch_render_v3_epochs(&in_dir, &out_dir, &camera, video.as_deref(), fps) {
+                Ok(frames) => {
+                    #[derive(Serialize)]
+                    struct BatchRecord<'a> {
+                        schema: &'static str,
+                        frames: usize,
+                        out_dir: &'a str,
+                    }
+                    print(&BatchRecord {
+                        schema: "frankenlife.v3.batch_render.v1",
+                        frames,
+                        out_dir: &out_dir.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V3Action::Parity { ckpt_a, ckpt_b } => match compare_v3_checkpoints(&ckpt_a, &ckpt_b) {
+            Ok(report) => {
+                print(&report);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+        V3Action::CudaRun {
+            cuda_bin,
+            in_ckpt,
+            out_ckpt,
+            render_dir,
+            ticks,
+            report_every,
+            render_every,
+            device,
+            dual_gpu,
+        } => match run_v3_cuda_worker(
+            &cuda_bin,
+            &in_ckpt,
+            out_ckpt.as_deref(),
+            render_dir.as_deref(),
+            ticks,
+            report_every,
+            render_every,
+            device,
+            dual_gpu,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
     }
 }
 

@@ -415,19 +415,19 @@ impl V2Rules {
                     detail: format!("{tox_frac} must lie in [0.0, 0.90]"),
                 });
             }
-            let toxicity_lysis_direction = match v2.metabolism.lysis.toxicity_lysis_direction.as_str()
-            {
-                "negated-affinity" => CorpseDirection::NegatedAffinity,
-                "symplectic-affinity" => CorpseDirection::SymplecticAffinity,
-                "genetic-affinity" => CorpseDirection::GeneticAffinity,
-                "neutral" => CorpseDirection::Neutral,
-                other => {
-                    return Err(CoreError::UnknownAlgorithm {
-                        role: "v2.metabolism.lysis.toxicity_lysis_direction",
-                        name: other.to_owned(),
-                    });
-                }
-            };
+            let toxicity_lysis_direction =
+                match v2.metabolism.lysis.toxicity_lysis_direction.as_str() {
+                    "negated-affinity" => CorpseDirection::NegatedAffinity,
+                    "symplectic-affinity" => CorpseDirection::SymplecticAffinity,
+                    "genetic-affinity" => CorpseDirection::GeneticAffinity,
+                    "neutral" => CorpseDirection::Neutral,
+                    other => {
+                        return Err(CoreError::UnknownAlgorithm {
+                            role: "v2.metabolism.lysis.toxicity_lysis_direction",
+                            name: other.to_owned(),
+                        });
+                    }
+                };
             Some(LysisRules {
                 viability_energy_floor: floor + 0.0,
                 corpse_direction,

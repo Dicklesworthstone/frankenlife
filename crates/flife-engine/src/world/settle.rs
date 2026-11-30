@@ -178,7 +178,14 @@ pub(super) fn settle_with(
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
     settle: &mut Settle,
-) -> Result<(usize, super::IndexedBirthIntents, super::IndexedToxicityLysed), CoreError> {
+) -> Result<
+    (
+        usize,
+        super::IndexedBirthIntents,
+        super::IndexedToxicityLysed,
+    ),
+    CoreError,
+> {
     let (by_demand, granted, grants_bins) = grants;
     let (cell_compositions, packet_compositions) = compositions;
     let super::SpatialSettle {

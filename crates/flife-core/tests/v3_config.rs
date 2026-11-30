@@ -237,12 +237,16 @@ fn signaling_flow_closes_energy_ledger_and_replays_in_parallel() {
 }
 
 #[test]
-fn all_four_flagship_v3_presets_validate_and_round_trip() {
+fn all_five_flagship_v3_presets_validate_and_round_trip() {
     for (name, toml) in [
         ("biosphere-v3", include_str!("../../../presets/biosphere-v3.toml")),
         ("chambers-v3", include_str!("../../../presets/chambers-v3.toml")),
         ("fluid-membranes-v3", include_str!("../../../presets/fluid-membranes-v3.toml")),
         ("giant-3m-v3", include_str!("../../../presets/giant-3m-v3.toml")),
+        (
+            "multicellular-colonies-v3",
+            include_str!("../../../presets/multicellular-colonies-v3.toml"),
+        ),
     ] {
         let validated = ValidatedConfig::from_toml(toml)
             .unwrap_or_else(|e| panic!("preset {name} failed validation: {e}"));

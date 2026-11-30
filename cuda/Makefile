@@ -1,6 +1,6 @@
 NVCC ?= nvcc
 ARCH ?= sm_89
-CXXFLAGS ?= -O3 -std=c++17 -arch=$(ARCH) --expt-relaxed-constexpr -Xcompiler -Wall,-Wextra
+CXXFLAGS ?= -O3 -std=c++17 -arch=$(ARCH) --expt-relaxed-constexpr -Xcompiler -O3,-Wall,-Wextra
 
 all: flife_cuda_v3
 

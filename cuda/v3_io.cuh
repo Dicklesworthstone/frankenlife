@@ -609,13 +609,16 @@ static inline HostCheckpointV4 read_checkpoint_v4(const std::string& path) {
     if (field_elems != expected_elems)
         throw std::runtime_error("checkpoint field size mismatch");
     ck.field.resize(field_elems);
-    for (uint64_t i = 0; i < field_elems; ++i) ck.field[i] = r.f32();
+    r.need(field_elems * sizeof(float));
+    std::memcpy(ck.field.data(), r.ptr + r.cur, field_elems * sizeof(float));
+    r.cur += field_elems * sizeof(float);
 
     uint32_t n_orgs = r.u32();
     uint32_t total_params = r.u32();
     if (total_params != ck.cfg.total_params)
         throw std::runtime_error("checkpoint total_params mismatch");
     ck.orgs.resize(n_orgs);
+    size_t w_bytes = size_t(total_params) * sizeof(uint16_t);
     for (uint32_t i = 0; i < n_orgs; ++i) {
         HostOrganism& o = ck.orgs[i];
         o.id = r.u64();
@@ -630,12 +633,22 @@ static inline HostCheckpointV4 read_checkpoint_v4(const std::string& path) {
         o.heading = r.f64();
         o.energy = r.f64();
         o.dE = r.f64();
-        for (int k = 0; k < V3_RAW_OUT_LEN; ++k) o.held_raw[k] = r.f32();
-        for (int k = 0; k < V3_REC_LEN; ++k) o.rec[k] = r.f32();
-        for (int k = 0; k < V3_MOMENTS; ++k) o.affinity[k] = r.f64();
-        for (int k = 0; k < V3_REC_LEN; ++k) o.epi_kick[k] = r.f32();
+        r.need(V3_RAW_OUT_LEN * sizeof(float));
+        std::memcpy(o.held_raw, r.ptr + r.cur, V3_RAW_OUT_LEN * sizeof(float));
+        r.cur += V3_RAW_OUT_LEN * sizeof(float);
+        r.need(V3_REC_LEN * sizeof(float));
+        std::memcpy(o.rec, r.ptr + r.cur, V3_REC_LEN * sizeof(float));
+        r.cur += V3_REC_LEN * sizeof(float);
+        r.need(V3_MOMENTS * sizeof(double));
+        std::memcpy(o.affinity, r.ptr + r.cur, V3_MOMENTS * sizeof(double));
+        r.cur += V3_MOMENTS * sizeof(double);
+        r.need(V3_REC_LEN * sizeof(float));
+        std::memcpy(o.epi_kick, r.ptr + r.cur, V3_REC_LEN * sizeof(float));
+        r.cur += V3_REC_LEN * sizeof(float);
         o.weights_f16.resize(total_params);
-        for (uint32_t p = 0; p < total_params; ++p) o.weights_f16[p] = r.u16();
+        r.need(w_bytes);
+        std::memcpy(o.weights_f16.data(), r.ptr + r.cur, w_bytes);
+        r.cur += w_bytes;
     }
     return ck;
 }

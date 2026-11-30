@@ -680,6 +680,7 @@ int main(int argc, char** argv) {
         uint64_t ticks = 1000, report_every = 100, render_every = 100;
         int device = 0;
         bool dual_gpu = false;
+        bool trace = false;
 
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -695,6 +696,7 @@ int main(int argc, char** argv) {
             else if (a == "--render-every") render_every = std::stoull(need_val());
             else if (a == "--device") device = std::stoi(need_val());
             else if (a == "--dual-gpu") dual_gpu = true;
+            else if (a == "--trace") trace = true;
             else throw std::runtime_error("unknown flag: " + a);
         }
         if (in_ckpt.empty()) throw std::runtime_error("required: --in-ckpt <path>");
@@ -704,7 +706,9 @@ int main(int argc, char** argv) {
         if (dev_count <= 0) throw std::runtime_error("no CUDA devices available");
         if (dual_gpu && dev_count < 2) throw std::runtime_error("--dual-gpu requires >= 2 CUDA GPUs");
 
+        if (trace) std::fprintf(stderr, "[trace] reading ckpt %s\n", in_ckpt.c_str());
         HostCheckpointV4 ck = read_checkpoint_v4(in_ckpt);
+        if (trace) std::fprintf(stderr, "[trace] read ckpt ok: orgs=%zu grid=%ux%u H=%u\n", ck.orgs.size(), ck.cfg.gx, ck.cfg.gy, ck.cfg.hidden_width);
         const V3SimConfig& cfg = ck.cfg;
         if (!render_dir.empty()) mkdir_p(render_dir);
 
@@ -723,11 +727,15 @@ int main(int argc, char** argv) {
         }
 
         std::vector<std::vector<HostOrganism>> slices(n_gpus);
-        for (size_t i = 0; i < ck.orgs.size(); ++i) slices[i % size_t(n_gpus)].push_back(ck.orgs[i]);
+        for (size_t i = 0; i < ck.orgs.size(); ++i) slices[i % size_t(n_gpus)].push_back(std::move(ck.orgs[i]));
+        ck.orgs.clear();
         for (int g = 0; g < n_gpus; ++g) {
             int dev = dual_gpu ? g : device;
+            if (trace) std::fprintf(stderr, "[trace] alloc+upload gpu %d cap=%d n=%zu\n", dev, per_gpu_cap, slices[g].size());
             gpus[g].allocate(dev, per_gpu_cap, cfg);
             gpus[g].upload(ck.field, slices[g], ck.next_org_id + uint64_t(g));
+            slices[g].clear();
+            if (trace) std::fprintf(stderr, "[trace] upload gpu %d done\n", dev);
         }
 
         if (!render_dir.empty()) export_epoch_file(render_dir, ck.tick, cfg, gpus);
@@ -742,6 +750,7 @@ int main(int argc, char** argv) {
             uint64_t next_tick = cur_tick + 1ull;
             bool do_report = (step % rep_ev == 0 || step == ticks);
 
+            if (trace && step <= 3) std::fprintf(stderr, "[trace] step %llu p1a\n", (unsigned long long)step);
             for (int g = 0; g < n_gpus; ++g) gpus[g].launch_phase1a(cfg, cur_tick);
             if (dual_gpu) {
                 p2p_sum_pair(gpus[0], gpus[1],
@@ -750,17 +759,20 @@ int main(int argc, char** argv) {
                              gpus[0].cells);
             }
 
+            if (trace && step <= 3) std::fprintf(stderr, "[trace] step %llu p1b+2 (active=%d)\n", (unsigned long long)step, gpus[0].n_active_cur);
             for (int g = 0; g < n_gpus; ++g) gpus[g].launch_phase1b_and_2(cfg, next_tick);
             if (dual_gpu) {
                 p2p_sum_pair(gpus[0], gpus[1], gpus[0].d_demand, gpus[1].d_demand, gpus[0].cells);
             }
 
+            if (trace && step <= 3) std::fprintf(stderr, "[trace] step %llu p3+4\n", (unsigned long long)step);
             for (int g = 0; g < n_gpus; ++g) gpus[g].launch_phase3_and_4(cfg, cur_tick, uint64_t(n_gpus));
             if (dual_gpu) {
                 // Single-shot 19-plane contiguous P2P all-reduce!
                 p2p_sum_pair(gpus[0], gpus[1], gpus[0].d_dep_all, gpus[1].d_dep_all, DEP_PLANES * gpus[0].cells);
             }
 
+            if (trace && step <= 3) std::fprintf(stderr, "[trace] step %llu p4c+5\n", (unsigned long long)step);
             for (int g = 0; g < n_gpus; ++g) gpus[g].launch_phase4c_and_5(cfg, cur_tick, do_report);
             cur_tick = next_tick;
             win_ticks += 1;

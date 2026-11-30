@@ -60,7 +60,8 @@ use flife_field::{
     Source, SourceKernel, TransportPlan, UptakeBackend, UptakeCell,
 };
 use flife_neural::{
-    ArenaSlot, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs, RawOutputs,
+    ArenaSlot, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs, FusedSensorField,
+    RawOutputs, SensedControllerJob, SensedOrganismDynamic,
 };
 
 const BUNDLE_A_TOML: &str = include_str!("../../../presets/morphogenesis-tissue-v2.toml");
@@ -550,6 +551,84 @@ impl ControllerBackend for TimedController {
 
     fn supports_flat_f32(&self) -> bool {
         self.inner.supports_flat_f32()
+    }
+
+    fn prefers_cpu_overlap(&self) -> bool {
+        self.inner.prefers_cpu_overlap()
+    }
+
+    fn overlaps_staged_finish(&self) -> bool {
+        self.inner.overlaps_staged_finish()
+    }
+
+    fn stage_flat_f32(
+        &mut self,
+        jobs: &[FlatControllerJob<'_>],
+        input_width: usize,
+        inputs_f32: &[f32],
+        inputs_finite: &[u8],
+        outputs: &mut FlatOutputs,
+    ) -> Result<bool, CoreError> {
+        let inner = &mut self.inner;
+        self.counters.record(Subphase::ControllerEval, None, || {
+            inner.stage_flat_f32(jobs, input_width, inputs_f32, inputs_finite, outputs)
+        })
+    }
+
+    fn finish_staged_flat_f32(
+        &mut self,
+        jobs: &[FlatControllerJob<'_>],
+        input_width: usize,
+        inputs_f32: &[f32],
+        outputs: &mut FlatOutputs,
+    ) -> Result<(), CoreError> {
+        let owner = &self.owner;
+        let inner = &mut self.inner;
+        self.counters
+            .record(Subphase::ControllerEval, Some(owner), || {
+                inner.finish_staged_flat_f32(jobs, input_width, inputs_f32, outputs)
+            })
+    }
+
+    fn supports_fused_sensed_v1(&self) -> bool {
+        self.inner.supports_fused_sensed_v1()
+    }
+
+    fn stage_fused_sensed_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        jobs: &[SensedControllerJob<'_>],
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+    ) -> Result<bool, CoreError> {
+        let inner = &mut self.inner;
+        self.counters.record(Subphase::ControllerEval, None, || {
+            inner.stage_fused_sensed_v1(field, jobs, dynamic, outputs)
+        })
+    }
+
+    fn finish_staged_fused_sensed_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        jobs: &[SensedControllerJob<'_>],
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        accel_out: &mut [[f64; 2]],
+        sensor_valid_out: &mut [u8],
+    ) -> Result<(), CoreError> {
+        let owner = &self.owner;
+        let inner = &mut self.inner;
+        self.counters
+            .record(Subphase::ControllerEval, Some(owner), || {
+                inner.finish_staged_fused_sensed_v1(
+                    field,
+                    jobs,
+                    dynamic,
+                    outputs,
+                    accel_out,
+                    sensor_valid_out,
+                )
+            })
     }
 
     fn evaluate_flat_f32(

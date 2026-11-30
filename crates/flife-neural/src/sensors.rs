@@ -438,6 +438,21 @@ impl SensorScales {
         self.gradient_length
     }
 
+    /// All seven normalizers `[R_scale, L_gradient, R_floor, E_scale,
+    /// age_scale, v_scale, change_scale]` in [`SensorScales::new`] order.
+    #[must_use]
+    pub const fn normalizers(&self) -> [f64; 7] {
+        [
+            self.energy_density,
+            self.gradient_length,
+            self.composition_floor,
+            self.internal_energy,
+            self.age_seconds,
+            self.velocity,
+            self.energy_change_per_second,
+        ]
+    }
+
     /// Whether `scale` is an admitted sensing scale.
     #[must_use]
     pub fn admits_scale(&self, scale: f64) -> bool {

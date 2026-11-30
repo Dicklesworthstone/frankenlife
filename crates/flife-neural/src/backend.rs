@@ -14,8 +14,9 @@ use std::fmt::Debug;
 
 use flife_core::CoreError;
 use flife_core::ids::GenomeId;
+use flife_field::pyramid::PLANES;
 
-use crate::{ArenaSlot, RawOutputs, ReferenceController};
+use crate::{ArenaSlot, RawOutputs, ReferenceController, SensorScales};
 
 /// One due organism's controller evaluation.
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +49,61 @@ pub struct FlatControllerJob<'a> {
     pub slot: ArenaSlot,
     /// The organism's controller, admitted under the run's limits.
     pub controller: ReferenceController<'a>,
+}
+
+/// Immutable single-carrier field snapshot, pyramid geometry, and fixed sensor
+/// normalization parameters handed to
+/// [`ControllerBackend::stage_fused_sensed_v1`] and
+/// [`ControllerBackend::finish_staged_fused_sensed_v1`].
+#[derive(Debug, Clone, Copy)]
+pub struct FusedSensorField<'a> {
+    /// Grid cells along `x`.
+    pub grid_width: u32,
+    /// Grid cells along `y`.
+    pub grid_height: u32,
+    /// World width in world units.
+    pub world_width: f64,
+    /// World height in world units.
+    pub world_height: f64,
+    /// Coarse pyramid levels (`L >= 0`).
+    pub levels: u32,
+    /// Fixed local sensor normalization scales (`fixed-local-scales-v1`).
+    pub scales: SensorScales,
+    /// Plane-major F32 field snapshot (`33 * grid_width * grid_height`).
+    pub field_f32: &'a [f32],
+}
+
+/// Per-tick dynamic sensing state for one organism on the fused V1 sensor +
+/// controller path.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SensedOrganismDynamic {
+    /// Organism position in world units.
+    pub position: [f64; 2],
+    /// Organism velocity in world units per second.
+    pub velocity: [f64; 2],
+    /// Organism internal energy at tick start.
+    pub energy: f64,
+    /// Organism age in seconds at tick start.
+    pub age_seconds: f64,
+    /// Organism previous-tick energy change rate in energy per second.
+    pub energy_change_per_second: f64,
+}
+
+/// One due organism's controller and genome-immutable sensing traits for
+/// [`ControllerBackend::stage_fused_sensed_v1`] and
+/// [`ControllerBackend::finish_staged_fused_sensed_v1`].
+#[derive(Debug, Clone, Copy)]
+pub struct SensedControllerJob<'a> {
+    /// The organism's genome.
+    pub genome: GenomeId,
+    /// The genome's arena slot and generation.
+    pub slot: ArenaSlot,
+    /// The organism's controller, admitted under the run's limits.
+    pub controller: ReferenceController<'a>,
+    /// The genome's sensing scale in world units.
+    pub sensing_scale: f64,
+    /// The genome's 33 motion-response weights `[c_0, c_1..=c_32]`.
+    pub motion_response: &'a [f64; PLANES],
 }
 
 /// Contiguous row-major F32 controller outputs returned by
@@ -255,6 +311,70 @@ pub trait ControllerBackend: Debug + Send {
         Err(CoreError::StateConflict {
             operation: "finish staged flat controller batch",
             detail: "backend does not have a staged flat batch".to_owned(),
+        })
+    }
+
+    /// Whether this backend can execute plain-V1 Phase-3 sensor pyramid
+    /// construction, bilinear sensing, F32 controller-input encoding, F64
+    /// motion-acceleration dot products, and Phase-4 controller evaluation
+    /// chained directly on device through [`Self::stage_fused_sensed_v1`] and
+    /// [`Self::finish_staged_fused_sensed_v1`].
+    fn supports_fused_sensed_v1(&self) -> bool {
+        false
+    }
+
+    /// Optional CPU-parallel staging phase for fused plain-V1 on-device
+    /// sensing and controller evaluation, invoked on the engine's full worker
+    /// budget before overlapping off-CPU execution with CPU Phases 5–6.
+    ///
+    /// Returns `Ok(true)` when staged and ready for
+    /// [`Self::finish_staged_fused_sensed_v1`] on the off-CPU overlap thread,
+    /// or `Ok(false)` to decline cleanly (for instance, when fused sensor
+    /// buffers would exceed the backend's [`BackendBudget`] or geometry is
+    /// unsupported) so the engine falls back to CPU sensing +
+    /// [`Self::stage_flat_f32`].
+    ///
+    /// # Errors
+    /// Device or layout failure; clears `outputs` on error.
+    fn stage_fused_sensed_v1(
+        &mut self,
+        _field: &FusedSensorField<'_>,
+        _jobs: &[SensedControllerJob<'_>],
+        _dynamic: &[SensedOrganismDynamic],
+        _outputs: &mut FlatOutputs,
+    ) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
+    /// Complete a fused plain-V1 sensing + controller batch staged by
+    /// [`Self::stage_fused_sensed_v1`] returning `Ok(true)`. Runs purely on
+    /// the single off-CPU overlap thread without acquiring CPU worker pool
+    /// threads, writing bit-identical F32 raw controller outputs into
+    /// `outputs`, exact F64 `motion_response · gradients` into `accel_out`,
+    /// and per-row sensor validity (`1` = exact, `0` = deferred/faulted) into
+    /// `sensor_valid_out`.
+    ///
+    /// Any row with `sensor_valid_out[i] == 0` MUST also set
+    /// `outputs.valid[i] = 0` so the engine recomputes both sensing and
+    /// controller evaluation on the CPU reference.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] if called without a matching preceding
+    /// [`Self::stage_fused_sensed_v1`] returning `Ok(true)`, or any device
+    /// error; clears `outputs` on failure.
+    fn finish_staged_fused_sensed_v1(
+        &mut self,
+        _field: &FusedSensorField<'_>,
+        _jobs: &[SensedControllerJob<'_>],
+        _dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        _accel_out: &mut [[f64; 2]],
+        _sensor_valid_out: &mut [u8],
+    ) -> Result<(), CoreError> {
+        outputs.clear();
+        Err(CoreError::StateConflict {
+            operation: "finish staged fused sensed controller batch",
+            detail: "backend does not have a staged fused sensed batch".to_owned(),
         })
     }
 
@@ -617,6 +737,31 @@ mod tests {
         flat.prepare(2, 4).expect("prepare before collect");
         flat.valid.fill(1);
         let err = backend.collect_staged_flat_f32(&[], 0, &mut flat);
+        assert!(matches!(err, Err(CoreError::StateConflict { .. })));
+        assert!(flat.valid.is_empty());
+        assert!(flat.values.is_empty());
+
+        assert!(!backend.supports_fused_sensed_v1());
+        let scales =
+            SensorScales::new([8.0, 1.0, 1.0e-6, 4.0, 60.0, 1.5, 1.0], 1.0, 16.0).expect("scales");
+        let field = FusedSensorField {
+            grid_width: 16,
+            grid_height: 16,
+            world_width: 16.0,
+            world_height: 16.0,
+            levels: 2,
+            scales,
+            field_f32: &[],
+        };
+        assert!(
+            !backend
+                .stage_fused_sensed_v1(&field, &[], &[], &mut flat)
+                .expect("default fused stage declines")
+        );
+        flat.prepare(2, 4).expect("prepare before fused finish");
+        flat.valid.fill(1);
+        let err =
+            backend.finish_staged_fused_sensed_v1(&field, &[], &[], &mut flat, &mut [], &mut []);
         assert!(matches!(err, Err(CoreError::StateConflict { .. })));
         assert!(flat.valid.is_empty());
         assert!(flat.values.is_empty());

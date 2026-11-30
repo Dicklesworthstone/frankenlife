@@ -44,6 +44,7 @@ pub use actions::{
 pub use arena::{ArenaSlot, F16_SLOT_ALIGNMENT_ELEMENTS, Placement, ShardGeometry};
 pub use backend::{
     BackendBudget, ControllerBackend, ControllerJob, FlatControllerJob, FlatOutputs,
+    FusedSensorField, SensedControllerJob, SensedOrganismDynamic,
 };
 pub use controller::{
     ControllerScratch, DenseTopology, INDEPENDENT_DENSE_MLP_V1, INDEPENDENT_RECURRENT_MLP_V1,

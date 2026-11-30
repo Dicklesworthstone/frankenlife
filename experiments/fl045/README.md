@@ -1,8 +1,8 @@
 # FL-045: Full-Evaluation 400k Screenshot-Scale Operating Profile (`presets/screenshot-world.toml`)
 
-> **Status:** **Observed (`5ee847f`, 2026-11-27)** — complete energy/environment preset (`presets/screenshot-world.toml`), preflight memory admission, compact CPU/Metal parity tests (`crates/flife-cli/tests/screenshot_preset.rs`), and real Apple M5 Ultra Metal full-evaluation 400k measurements with explicit capacity-limit accounting per M4's exit decision (*"Publish full-profile measurements or a precise capacity limit"*, plan §22.1).
+> **Status:** **Observed (`5ee847f` baseline 2026-11-27; updated with GPU-resident fused Phase-3 sensing + Phase-4 controller chaining and 8,192-tick ecological carrying-capacity proof on `flife-ksj`, 2026-11-30)** — complete energy/environment preset (`presets/screenshot-world.toml`), preflight memory admission, compact CPU/Metal parity tests (`crates/flife-cli/tests/screenshot_preset.rs`), real Apple M5 Ultra Metal full-evaluation 400k measurements, and 8,192-tick evolved-ecology stability check with explicit capacity-limit accounting per M4's exit decision (*"Publish full-profile measurements or a precise capacity limit"*, plan §22.1).
 >
-> **Four-Claims discipline:** Performance measurements on named hardware establish none of the four scientific claims (Rules, Implementation, Visual, Ecological). Ledger residual `|INV-03|` and genome distinctness are reported alongside distinct simulation, wall, and GPU clocks.
+> **Four-Claims discipline:** Performance measurements on named hardware establish none of the four scientific claims (Rules, Implementation, Visual, Ecological). Ledger residual `|INV-03|`, bit-exact 0-ULP digests, genome distinctness, and multi-generation lineage/topology diversity are reported alongside distinct simulation, wall, and GPU clocks.
 
 ---
 
@@ -37,9 +37,46 @@
 
 ---
 
-## 3. Honest Capacity Limit vs Gate G7 Target (M4 Exit Decision)
+## 3. Observed GPU-Resident Fused Sensing + Controllers Breakthrough (`flife-ksj`, 2026-11-30)
+
+Moving plain-V1 Phase-3 sensor pyramid construction, bilinear sampling, F32 controller-input encoding, and exact F64 `motion_response · gradients` reduction onto Apple Metal (`crates/flife-backend-metal/src/sensors_fused.{metal,rs}` chained into the same single Metal command buffer ahead of `controller_forward_half`, overlapped with read-only CPU Phases 5–6, skipping CPU `pyramid.build_on` and 166 MB `flat_inputs_f32` staging completely) more than **doubled** full-evaluation 400k throughput with **0-ULP bit-exact digest parity** and **zero deferrals**:
+
+| Configuration (Apple M5 Ultra, `release`, shared host `loadavg 36–49`) | Steady Throughput (`t/s`) | Steady Latency (`ms/tick`) | Combined Phase 3+4 GPU (`ms/tick`) | CPU `user` / `sys` (`time -l`) | Metal Resident Peak / RSS | Deferrals | 0-ULP Digest |
+|---|---|---|---|---|---|---|---|
+| `screenshot-world` 400k, `64t`, `--every 4`, `w=16` (`flife-ksj`) | **`13.18` median (`13.64` peak)** | **`75.9` median (`73.3` min)** | **`23.07`** (`43.3` sweeps/s) | `79.65s` / `15.25s` (`real 12.83s`) | `8.65 GiB` / `20.4 GiB` | `0 / 25,600,000` | `27bb8907…` (exact) |
+| `screenshot-world` 400k, `64t`, `--every 4`, `w=32` (`flife-ksj`) | **`11.32` median (`11.65` peak, `10.78` mean)** | **`88.3` median (`85.8` min)** | **`23.34`** | `85.93s` / `38.93s` (`real 16.44s`) | `8.65 GiB` / `20.40 GiB` | `0 / 25,600,000` | `27bb8907…` (exact) |
+| `screenshot-world` 400k, `96t`, `--every 16`, `w=32` (`flife-ksj`) | `8.58` median (`10.48` peak, `8.10` mean) | `116.5` median (`95.5` min) | `24.99` | `105.37s` / `31.59s` (`real 25.03s`) | `8.68 GiB` / `20.40 GiB` | `0 / 38,400,180` | `fec952fa…` (exact) |
+| `desktop-world` 100k, `128t`, `--every 64`, `w=16` (`flife-ksj`) | **`27.68` mean** (ticks `64..128`) | **`36.1`** | **`11.45`** | `real 8.51s` | `2.20 GiB` | `0 / 12,800,521` | `9584bef6…` (exact) |
+| `desktop-world` 100k, `128t`, `--every 16`, `w=32` (`flife-ksj`) | `21.22` mean (`22.75` peak) | `47.1` median (`44.0` min) | `11.62` | `31.91s` / `16.65s` (`real 9.29s`) | `2.20 GiB` / `5.18 GiB` | `0 / 12,800,521` | `9584bef6…` (exact) |
+| **Same-process `tick_throughput`** 400k `w=32` (`torch` vs `metal`, `8×4+8t`) | `5.362` vs **`10.851`** (**`2.024×`**) | `186.5` vs **`92.2`** | `27.58` | — | — | `0 / 16,000,000` | `digests_equal: true` |
+| **Same-process `tick_throughput`** 100k `w=32` (`torch` vs `metal`, `16×4+16t`) | `16.263` vs **`24.587`** (**`1.512×`**, `CV 4.66%`) | `61.5` vs **`40.7`** | `11.57` | — | — | `0 / 8,000,000` | `digests_equal: true` |
+
+Standalone 5-stage GPU sensor timing on `400,000` organisms × `1024² × 33` with all 32 moment planes nonzero (`crates/flife-backend-metal/tests/sensors_fused.rs`): `transpose = 0.27 ms`, `pyramid = 0.80 ms`, `prep_energy = 0.88 ms`, `moments = 8.66 ms`, `reduce_accel = 0.68 ms` (**`11.30 ms` summed GPU compute**, `0 / 400,000` deferrals, 0-ULP exact).
+
+- **Speedup vs prior baselines (`screenshot-world` 400k):** **`2.04×`** vs FL-045 (`5ee847f`, `6.46 t/s`), **`2.01×`** vs Wave-24 median (`152.4 ms/tick` → `75.9 ms/tick` at `w=16`; `1.73×` at `w=32`), delivering **`52.65 Gparam-evals/s`** median (**`54.49 Gparam-evals/s`** peak) end-to-end.
+
+---
+
+## 4. Observed 8,192-Tick Ecological Carrying-Capacity Verification (`flife-ksj`, 2026-11-30)
+
+To verify that `presets/screenshot-world.toml` sustains Gate G7's ecological carrying-capacity band (`≥ 380,000` live organisms) past the founding bottleneck without capacity clipping or artificial reseeding, a full `8,192`-tick run (`64.0` simulated seconds, seed `42`, `--controllers metal --cpu-workers 16`, `wall = 2,751.83 s` on the prior Wave-24 binary) completed to horizon:
+
+| Metric | Observed (`t = 8,192`, seed `42`) |
+|---|---|
+| Committed Digest (`t = 8,192`) | `4f0864cfc71fd75caaeac73625580a2c46199be8b15e2df07cfe2c601a937327` |
+| Population Trajectory | `400,000` (`t=0`) → bottleneck `61,285` (`t≈512`) → rebound `424,078` (`t=2,048`) → peak `484,985` (`t≈2,560`) → damped trough `377,086` (`t=4,096`) → **settled `386,694` (`381,111–390,350` across `t = 4,864..8,192`)** |
+| Gate G7 Band (`≥ 380,000` live) | **Sustained** (`386,694` at `t=8,192`, zero capacity clipping: `0` refused births, `0` rejected births) |
+| Evolutionary Turnover | `1,548,088` births, `1,561,394` deaths, `max_generation = 21` (`265` founders + `386,429` descendants alive) |
+| Genetic & Structural Diversity | `3,514` alive lineages (`1,188.8` effective lineages), `386,694` distinct genomes (`386,278` distinct parameter sets), `15,546` topology mutations, **all `5` topologies active** (`0: 6,866`, `1: 6,745`, `2: 360,836`, `3: 6,228`, `4: 6,019`) |
+| Controller Reliability | **`2,892,334,845` Metal evaluations, `0` deferred, `0` reference fallback ticks**, `failure = null`, `resident_peak = 10.48 GB` (`10,480,537,448 B`) |
+| Energy Conservation (`|INV-03|`) | **`1.498 × 10⁻⁹`** normalized residual across all `8,192` ticks |
+
+---
+
+## 5. Honest Capacity Limit vs Gate G7 Target (M4 Exit Decision)
 
 Per plan §21.3 and §22.1, FrankenLife states the precise measured capacity limit without lowering cadence, enlarging `Δt`, or sharing weights:
-- **What passes today:** `presets/screenshot-world.toml` validates, admits within `64 GiB`, runs `400,000` independent `9,988`-parameter `F16` controllers on `1024² × 33` with `0` Metal deferrals, `|INV-03| = 1.77e-12`, and **Metal neural inference alone already runs at `68.8 full sweeps/s` (`14.54 ms/tick`, `549.4 GB/s`) — `2.29×` faster than Gate G7's `30 t/s` threshold**.
-- **Where the honest wall sits:** End-to-end full-evaluation throughput on the current hybrid host-CPU-tick + Metal-controller architecture is **`6.46 steady ticks/s`** on a loaded 36-core M5 Ultra (`~140 ms/tick` spent in host CPU field/pyramid/sensing/uptake/deposit phases vs `14.5 ms/tick` on Metal GPU), below Gate G7's `30 t/s` sustained 10-minute target. Reaching `≥ 30 t/s` end-to-end at 400k requires moving the remaining host field/sensing/uptake phases onto a GPU-resident tick.
-- **Short-window limit:** The `64`-tick measurement above verifies founding admission, steady bandwidth, and `INV-03` conservation, not a 10-minute evolved-population ecological band check (`≥ 380k` live over `10` wall minutes).
+- **What passes today:**
+  - `presets/screenshot-world.toml` validates, admits within `64 GiB`, runs `400,000` independent `9,988`-parameter `F16` controllers on `1024² × 33` with `0` deferrals across `2.89B` evaluations, `|INV-03| = 1.50e-9`, and **sustains `~387k` live organisms (`386,694` at `t=8,192`, `max_gen = 21`, `3,514` lineages, all 5 topologies)** without capacity clipping.
+  - **Combined Phase-3 GPU sensing + Phase-4 neural inference runs at `23.07 ms/tick` (`43.3 full sweeps/s` — `1.44×` faster than Gate G7's `30 t/s` threshold)** in one Metal command buffer (`0` deferrals, 0-ULP bit-exact).
+- **Where the remaining honest wall sits:** End-to-end full-evaluation throughput reached **`13.18` steady median ticks/s (`13.64 t/s` peak, `75.9 ms/tick`)** on a loaded 36-core M5 Ultra (`loadavg ~36–49`), up `2.04×` from `6.46 t/s`, still below Gate G7's `30 t/s` (`33.3 ms/tick`) sustained 10-minute target. With Phase 3+4 already down to `23.07 ms/tick` on Metal, the remaining `~53 ms/tick` sits in host CPU Phase 2 transport/sources, Phase 7–8 settle/survivor construction, and Phase 9–10 field deposits/checks; reaching `≥ 30 t/s` end-to-end requires keeping the field resident on GPU across Phases 2, 5, 6, 9, and 10 (eliminating the remaining host↔device field copy and host Phase 2/9 work).

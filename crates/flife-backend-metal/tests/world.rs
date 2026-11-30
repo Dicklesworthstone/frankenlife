@@ -712,3 +712,105 @@ fn deaths_reclaim_emptied_device_shards_in_a_world() {
         after.bytes
     );
 }
+
+/// `flife-ksj`: end-to-end zero-Pass-1 GPU-resident fused Phase-3 sensing +
+/// Phase-4 controller chaining over multiple shards (8,192 organisms on a
+/// 256×128 power-of-two grid, `shard_slots = 2,048` -> 4+ shards) reproduces
+/// the CPU reference world digest for digest across births, deaths, and slot
+/// reuse, with zero deferrals and constant `World::allocated().scratch`.
+#[test]
+fn fused_sensed_v1_multi_shard_world_matches_reference_bit_for_bit() {
+    let Some(backend) = (match MetalBackend::with_shard_slots(2_048) {
+        Ok(backend) => Some(backend),
+        Err(CoreError::MissingCapability { .. }) if !cfg!(target_os = "macos") => None,
+        Err(error) => panic!("this host should have Metal: {error}"),
+    }) else {
+        return;
+    };
+    let toml = PRESET
+        .replace(
+            "canonical_weight_dtype = \"f32\"",
+            "canonical_weight_dtype = \"f16\"",
+        )
+        .replace("initial_count = 4096", "initial_count = 9216")
+        .replace("maximum_count = 16384", "maximum_count = 32768")
+        .replace("grid_width = 128", "grid_width = 256")
+        .replace("world_width = 128.0", "world_width = 256.0");
+    assert!(
+        toml.contains("initial_count = 9216")
+            && toml.contains("maximum_count = 32768")
+            && toml.contains("grid_width = 256")
+            && toml.contains("canonical_weight_dtype = \"f16\""),
+        "test preset replacements must match"
+    );
+    let mut reference = found_from(&toml);
+    let mut metal_world = found_from(&toml);
+    let workers = NonZeroUsize::new(
+        std::thread::available_parallelism()
+            .map_or(2, NonZeroUsize::get)
+            .clamp(2, 8),
+    )
+    .expect("nonzero");
+    reference.set_cpu_workers(workers).expect("ref workers");
+    metal_world.set_cpu_workers(workers).expect("metal workers");
+
+    let before_scratch = metal_world.allocated().scratch;
+    let max_batched_scratch = metal_world.flat_f32_batched_bytes();
+    metal_world.set_controller_backend(Some(Box::new(backend)));
+    let installed_scratch = metal_world.allocated().scratch;
+    assert!(
+        installed_scratch <= before_scratch + max_batched_scratch,
+        "fused sensed scratch ({installed_scratch}) exceeded flat_f32 admission ({})",
+        before_scratch + max_batched_scratch
+    );
+
+    let (difference, evaluated, _births, live) = race(&mut reference, &mut metal_world, 32);
+    let report = metal_world.controller_report();
+    assert_eq!(
+        difference, None,
+        "fused sensed world diverged from CPU reference"
+    );
+    assert_eq!(report.failure, None);
+    assert_eq!(report.reference_ticks, 0);
+    assert_eq!(report.deferred, 0, "expected zero deferrals: {report:?}");
+    assert_eq!(report.batched, evaluated);
+    assert!(live > 0);
+    assert_eq!(
+        metal_world.allocated().scratch,
+        installed_scratch,
+        "fused sensed scratch must not grow across ticks"
+    );
+
+    // Also verify tight-budget decline: when `BackendBudget` is too small for
+    // the fused sensor buffers, `stage_fused_sensed_v1` declines cleanly
+    // without violating `budget.bytes` or `flat_f32_batched_bytes` and still
+    // matches the CPU reference bit-for-bit.
+    let tight_budget = BackendBudget {
+        bytes: 64 << 20,
+        organisms: 32_768,
+    };
+    let tight_backend =
+        MetalBackend::with_budget(2_048, tight_budget).expect("tight budgeted backend");
+    let mut ref2 = found_from(&toml);
+    let mut tight_world = found_from(&toml);
+    ref2.set_cpu_workers(workers).expect("ref2 workers");
+    tight_world.set_cpu_workers(workers).expect("tight workers");
+    let before_tight_scratch = tight_world.allocated().scratch;
+    tight_world.set_controller_backend(Some(Box::new(tight_backend)));
+    let (diff2, eval2, _, _) = race(&mut ref2, &mut tight_world, 8);
+    let rep2 = tight_world.controller_report();
+    assert_eq!(diff2, None, "tight-budget fallback diverged from reference");
+    assert_eq!(rep2.failure, None);
+    assert_eq!(rep2.reference_ticks, 0);
+    assert_eq!(rep2.batched + rep2.deferred, eval2);
+    assert!(
+        rep2.resident_peak_bytes <= tight_budget.bytes,
+        "tight backend exceeded budget: {} > {}",
+        rep2.resident_peak_bytes,
+        tight_budget.bytes
+    );
+    assert!(
+        tight_world.allocated().scratch <= before_tight_scratch + max_batched_scratch,
+        "tight fallback scratch exceeded flat_f32 admission"
+    );
+}

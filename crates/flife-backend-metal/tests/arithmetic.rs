@@ -193,6 +193,137 @@ fn the_software_binary64_is_ieee_round_to_nearest_even() -> Result<(), CoreError
     Ok(())
 }
 
+/// Adversarial IEEE-754 binary64 division corner cases targeting reciprocal-NR
+/// quotient bounds (`sa == sb`, `sa == sb - 1`, `sa == 2^53 - 1`, `sb == 2^52`),
+/// `float(sb)` rounding boundaries, exact halfway ties (both parities),
+/// subnormal inputs/outputs, underflow/overflow, signed zeros, infinities, and
+/// NaNs.
+#[test]
+fn the_software_binary64_div_matches_ieee_on_adversarial_corner_cases() -> Result<(), CoreError> {
+    let Some(controllers) = controllers() else {
+        return Ok(());
+    };
+    let special: [u64; 18] = [
+        0.0_f64.to_bits(),
+        (-0.0_f64).to_bits(),
+        1.0_f64.to_bits(),
+        (-1.0_f64).to_bits(),
+        2.0_f64.to_bits(),
+        0.5_f64.to_bits(),
+        f64::MIN_POSITIVE.to_bits(),
+        f64::from_bits(1).to_bits(), // smallest subnormal
+        f64::from_bits(0x000F_FFFF_FFFF_FFFF).to_bits(), // largest subnormal
+        f64::from_bits(0x0008_0000_0000_0000).to_bits(), // mid subnormal
+        f64::MAX.to_bits(),
+        (-f64::MAX).to_bits(),
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        f64::NAN.to_bits(),
+        f64::from_bits(0x3FF0_0000_0000_0001).to_bits(), // 1 + 2^-52
+        f64::from_bits(0x3FEF_FFFF_FFFF_FFFF).to_bits(), // 1 - 2^-53
+        f64::from_bits(0x3FFF_FFFF_FFFF_FFFF).to_bits(), // 2 - 2^-52
+    ];
+    let mut pairs: Vec<[u64; 2]> = Vec::new();
+    for &a in &special {
+        for &b in &special {
+            pairs.push([a, b]);
+        }
+    }
+    // Near-equal mantissas, extreme ratios, and `float(sb)` rounding edges.
+    let mantissas: [u64; 16] = [
+        0,
+        1,
+        2,
+        3,
+        (1 << 28) - 1,
+        1 << 28,
+        (1 << 28) + 1,
+        (1 << 29) - 1,
+        1 << 29,
+        (1 << 29) + 1,
+        (1 << 51) - 1,
+        1 << 51,
+        (1 << 51) + 1,
+        0x000F_FFFF_FFFF_FFFD,
+        0x000F_FFFF_FFFF_FFFE,
+        0x000F_FFFF_FFFF_FFFF,
+    ];
+    let exps: [u64; 7] = [0, 1, 2, 53, 0x3FF, 0x7FD, 0x7FE];
+    for &ma in &mantissas {
+        for &mb in &mantissas {
+            for &(ea, eb) in &[(0x3FF_u64, 0x3FF_u64), (0x3FF, 0x3FE), (1, 0x3FF), (0, 1)] {
+                let a = (ea << 52) | ma;
+                let b = (eb << 52) | mb;
+                pairs.push([a, b]);
+                pairs.push([a ^ (1 << 63), b]);
+            }
+        }
+    }
+    // Exact halfway ties and +/-1 ULP neighbors across odd denominators.
+    for &eb in &exps {
+        for &d in &[3_u64, 5, 7, 9, 15, 17, 255, 257, 65537] {
+            let b = (eb << 52) | d;
+            for delta in [-2_i64, -1, 0, 1, 2] {
+                let ma = (d.wrapping_add_signed(delta)) & 0x000F_FFFF_FFFF_FFFF;
+                pairs.push([(0x3FF_u64 << 52) | ma, b]);
+            }
+        }
+    }
+    // Exact quotient `q` with zero remainder and ±1 ULP on dividend (`a = (2^k + 1) * b`).
+    for &b_sig in &[
+        (1_u64 << 52) | 1,
+        (1_u64 << 52) | 3,
+        (1_u64 << 52) | 0x000F_FFFF_FFFF_FFFF,
+        (1_u64 << 52) | 0x0008_0000_0000_0001,
+    ] {
+        let b = (0x3FF_u64 << 52) | (b_sig & 0x000F_FFFF_FFFF_FFFF);
+        let bf = f64::from_bits(b);
+        for &k in &[1_u64, 3, 5, 7, 11, 13, 255, 1023] {
+            let exact = bf * (k as f64);
+            if exact.is_finite() {
+                let eb = exact.to_bits();
+                for off in [-2_i64, -1, 0, 1, 2] {
+                    pairs.push([eb.wrapping_add_signed(off), b]);
+                }
+            }
+        }
+    }
+    // Gradual underflow ties: `a / b` landing right on subnormal midpoints.
+    for s in 1_u64..=52 {
+        let a = (0x001_u64 << 52) | ((1_u64 << s) - 1);
+        let b = (0x3FF + s) << 52;
+        pairs.push([a, b]);
+        pairs.push([a + 1, b]);
+        pairs.push([a.saturating_sub(1), b]);
+    }
+    // Pad to a multiple of 64 as required by `binary64_ops`.
+    while !pairs.len().is_multiple_of(64) {
+        pairs.push([1.0_f64.to_bits(), 3.0_f64.to_bits()]);
+    }
+    let mut results = Vec::new();
+    controllers.binary64_ops(&pairs, &mut results)?;
+    for (index, (&[a, b], row)) in pairs.iter().zip(&results).enumerate() {
+        let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+        let got_div = u64::from(row[6]) | (u64::from(row[7]) << 32);
+        if !x.is_finite() || !y.is_finite() {
+            assert!(
+                f64::from_bits(got_div).is_nan(),
+                "non-finite div pair {index}: {x:e} / {y:e} must propagate NaN, got {:e} ({got_div:#018x})",
+                f64::from_bits(got_div)
+            );
+            continue;
+        }
+        let want_div = x / y;
+        assert!(
+            same_f64(got_div, want_div),
+            "adversarial div pair {index}: {x:e} ({a:#018x}) / {y:e} ({b:#018x}) gave {:e} ({got_div:#018x}), not {want_div:e} ({:#018x})",
+            f64::from_bits(got_div),
+            want_div.to_bits()
+        );
+    }
+    Ok(())
+}
+
 /// The reference activation of the F32 with bits `bits`.
 fn reference(bits: u32) -> u32 {
     tanh(f64::from(f32::from_bits(bits))).map_or(u32::MAX, |value| (value as f32).to_bits())

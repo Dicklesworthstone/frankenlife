@@ -12,8 +12,8 @@ bounded snapshot at its committed boundary (§14.2), with what the committed fie
 children's and descendants' counts and the ancestors its line passes through (the world traces its ancestry from
 the founding), and what it sensed, its controller's activations and what its budget stages paid and received once
 the session has stepped while watching it, and draws it as a panel in the
-overlay, read again once a second while the world runs. FL-022 (`flife-2jj`, part) adds energy, removal, material and
-seeded-introduction brushes: a click becomes a world-space command that the session applies at its next open boundary, the region a click would act on is outlined on the world, and the Studio reports the tick it applied
+overlay, read again once a second while the world runs. FL-022 (`flife-2jj`, part) adds energy, removal, material,
+seeded-introduction and selected-genome cloning brushes: a click becomes a world-space command that the session applies at its next open boundary, the region a click would act on is outlined on the world, and the Studio reports the tick it applied
 at and the energy it moved (§14.3, §12.3); T has the camera track the selected organism (§14.3's camera-follow
 target). FL-024 (`flife-xut`, part) reports its clocks honestly (§12.2): the
 scientific ticks committed per wall second and the simulation-time to wall-time ratio, beside the frames presented.
@@ -117,6 +117,7 @@ directory, with its pending commands and its checkpoint chain.
     | X | arm the removal brush, or disarm it (FL-022) |
     | M | arm the material brush, or disarm it (FL-022) |
     | I | arm the introduction brush, or disarm it (FL-022) |
+    | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
     | W (without ⌘) | dump the selected organism's whole controller (a `CameraMove::Weights`, FL-021) |
     | T | track the selected organism, or stop (a `CameraMove::Track`, plan §14.3) |
     | G | arm the measuring tool, or put it and its disk away (plan §14.3's temporary measurement region) |
@@ -260,11 +261,11 @@ directory, with its pending commands and its checkpoint chain.
   as fallback if none are covered. The material direction is captured from `Supplies::material`; no material
   means no stroke. `drawing_brush` previews exactly that release, `preview_region` outlines its disk in the
   adding colour, and the line names the total energy and radius. `DrawnNoMaterial` explains that the release
-  needs a selected organism. Clicks retain their single-cell payloads; introduction drags still pan.
+  needs a selected organism. Clicks retain their single-cell payloads; introduction and cloning drags still pan.
   `stroke(brush, viewport, logical, cells, at, supplies)` maps the logical point `at` through the viewport to the
   world point under it, `None` in the letterbox margin or while the content area is empty. `Supplies::settings`
-  is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and the introduction's
-  count as a power of two of its default, `BRUSH_ENERGY × 2^k` for `k` in `ENERGY_STEPS` = −6 to 6 (1 to 4,096
+  is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and separate counts
+  for founder introduction (`count()`) and cloning (`clone_count()`), each a power of two of its default, `BRUSH_ENERGY × 2^k` for `k` in `ENERGY_STEPS` = −6 to 6 (1 to 4,096
   energy) and `BRUSH_INTRODUCTION × 2^k` for `k` in `INTRODUCTION_STEPS` = −3 to 3 (1 to 64 organisms), and the
   removal's `Disposition`; `BrushSettings::DEFAULT` is 64, 8 and `Recycle`. `scaled(brush, up)` doubles or halves
   that brush's own amount or count, unchanged at the end of its range and for the removal;
@@ -287,7 +288,24 @@ directory, with its pending commands and its checkpoint chain.
     the brush adds the material that organism converts best; the cell's composition moves towards it;
   - introduction: `Stroke::Introduction { cell, count, energy }` in the same cell, `count` organisms (by default
     `BRUSH_INTRODUCTION`, 8) drawn as founders, each with `Supplies::founder_energy` (`population.initial_energy`);
-    `Intervention::IntroduceOrganisms`.
+    `Intervention::IntroduceOrganisms`;
+  - cloning: `Stroke::Cloning { donor, cell, count, energy }` in the same cell, carrying
+    `Supplies::donor`, the selected stable `OrganismId`. K arms it; `-` and `=` halve and double
+    its own count from 1 to 64, initially 8. Each clone receives `Supplies::founder_energy` as declared
+    external energy; `Intervention::IntroduceClones` copies the donor's immutable genome with fresh
+    founder state. Selection and cloning clicks drained in one input batch retain their order: a stroke
+    keeps the donor and count at its click, even if a later click selects another organism. No inspection
+    or full-genome readback is needed to make the stroke.
+    Without a selection, no stroke is submitted and `Preview::NoDonor` explains why. With a donor,
+    the preview outlines the destination cell in the adding colour and names the full donor identity,
+    count, per-clone endowment, total external energy and cell index, for example
+    `clone #42: 8 x 2.00 = +16.0 energy; cell [10, 13]`.
+    The session resolves that exact donor at its next admissible boundary. An absent donor, or insufficient
+    capacity for the whole introduction, yields zero introduced organisms and zero applied energy under
+    the engine's existing all-or-none introduction semantics. The `submitted` record includes `donor`
+    as a full `u64`; its absence leaves other brushes' record shapes unchanged.
+    K toggles the tool only. Already submitted strokes follow the existing command lifecycle:
+    closing an unkept paused session cancels pending strokes, while kept sessions suspend them for recovery.
 
   The removal's preview line says where its energy goes: recycled, `…: 50% of their energy to the field, the rest
   dissipated, none out of the world`; dissipated, `…: all their energy dissipated, none to the field, none out of
@@ -1598,3 +1616,26 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
     and speeds (a frame of tick 1,280 read `running · tick 1,271 · 34.4 ticks/s`), so it would misstate the sampled
     frame; a live capture still draws it (`tests/cinema_overlay.rs`, found in FL-024's G5 review).
   - Kept-session shutdown (`keep::close`, `session.rs`): explicitly drops `Checkpoints` (releasing the chunk-store writer lock) immediately after `drain(...)` before suspending the session or awaiting watcher teardown.
+
+
+## Selected-genome cloning regression coverage (FL-022)
+
+The new tests exercise the existing input and session interfaces:
+
+- `tests/brush.rs::cloning_previews_the_selected_donor_count_and_external_endowment` checks a
+  hand-computed destination cell and rectangle at three display densities, the stable donor, count,
+  endowment, adding outline, absent selection and letterbox refusal.
+- `tests/brush.rs::a_paused_studio_session_clones_the_donor_and_reports_absence` drives the real session
+  thread and compares its receipts and final world against direct `IntroduceClones` interventions;
+  `closing_with_a_pending_clone_stroke_leaves_the_world_unchanged` checks the existing close path.
+- `tests/controls.rs::k_arms_cloning_and_captures_its_independent_count` checks native key rules, count
+  bounds and independence, click-time settings, disarming, panning and lost pointer capture.
+- `tests/overlay.rs` includes exact clone-preview text and the new brush in the existing exhaustive
+  widest-overlay budget test. The binary's payload test preserves a donor of `u64::MAX`.
+- `tests/offscreen.rs::cloning_uses_the_selection_at_each_click_and_the_existing_command_path`
+  checks selection and cloning in one input batch, a later selection and count change, the submitted
+  donor, application, and the final direct-world digest. It requires Metal and returns early without it.
+
+These tests were added and source-reviewed, but were not executed in the implementation session because
+the executor was unavailable. No native-window, Metal, HUD-budget or behavioral qualification is claimed
+for this increment.

@@ -6,7 +6,7 @@ use flife_manim::Viewport;
 use flife_studio::{
     BRUSH_ENERGY, BRUSH_INTRODUCTION, Brush, BrushSettings, CameraMove, ColorMapping, Controls,
     ENERGY_STEPS, FieldComponent, FieldMapping, INTRODUCTION_STEPS, Intent, KEY_C, KEY_D,
-    KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_LEFT_BRACKET, KEY_M,
+    KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_K, KEY_LEFT_BRACKET, KEY_M,
     KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_SLASH, KEY_SPACE, KEY_T, KEY_W,
     KEY_X, KEY_ZERO, Look, Particles, Style, ZOOM_PER_LINE, ZOOM_PER_POINT, ZOOM_STEP_LIMIT,
     scroll_zoom,
@@ -832,6 +832,7 @@ fn g_arms_the_measuring_tool_apart_from_the_brushes() {
         (KEY_X, Brush::Removal),
         (KEY_M, Brush::Material),
         (KEY_I, Brush::Introduction),
+        (KEY_K, Brush::Cloning),
     ] {
         tap(&mut controls, code);
         assert_eq!(controls.brush(), Some(brush));
@@ -1400,4 +1401,78 @@ fn v2_visual_keys_8_9_and_c_cycle_gate_cleanly_on_feature_flag() {
     v2.set_v2_visual_enabled(false);
     assert_eq!(v2.style().mapping, ColorMapping::Lineage);
     assert_eq!(v2.style().field_mapping, FieldMapping::Energy);
+}
+
+
+/// K follows the brush key rules, with its own count. Clicks capture that
+/// count before later keys; disarming restores selection, and drags pan.
+#[test]
+fn k_arms_cloning_and_captures_its_independent_count() {
+    assert_eq!(KEY_K, 0x28);
+    let mut controls = Controls::new();
+    let style = controls.style();
+    for (repeat, modifiers) in [
+        (true, Modifiers::NONE),
+        (false, Modifiers { command: true, ..Modifiers::NONE }),
+    ] {
+        assert_eq!(controls.apply(&key(KEY_K, true, repeat, modifiers)), None);
+        assert_eq!(controls.brush(), None);
+    }
+    tap(&mut controls, KEY_G);
+    assert!(controls.measuring());
+    assert!(tap(&mut controls, KEY_K).is_empty());
+    assert_eq!(controls.brush(), Some(Brush::Cloning));
+    assert!(!controls.measuring());
+    assert_eq!(controls.settings().clone_count(), 8);
+    tap(&mut controls, KEY_I);
+    tap(&mut controls, KEY_EQUAL);
+    assert_eq!(controls.settings().count(), 16);
+    tap(&mut controls, KEY_K);
+    assert_eq!(controls.settings().clone_count(), 8);
+    for _ in 0..20 {
+        tap(&mut controls, KEY_MINUS);
+    }
+    assert_eq!(controls.settings().clone_count(), 1);
+    for _ in 0..20 {
+        tap(&mut controls, KEY_EQUAL);
+    }
+    assert_eq!(controls.settings().clone_count(), 64);
+    assert_eq!(controls.settings().count(), 16);
+    tap(&mut controls, KEY_MINUS);
+    tap(&mut controls, KEY_MINUS);
+    let clicked = controls.settings();
+    assert_eq!(clicked.clone_count(), 16);
+    controls.apply(&button(true, point(40.0, 50.0)));
+    controls.apply(&button(false, point(40.0, 50.0)));
+    tap(&mut controls, KEY_EQUAL);
+    assert_eq!(controls.settings().clone_count(), 32);
+    tap(&mut controls, KEY_K);
+    assert_eq!(controls.brush(), None);
+    controls.apply(&button(true, point(3.0, 4.0)));
+    controls.apply(&button(false, point(3.0, 4.0)));
+    tap(&mut controls, KEY_K);
+    controls.apply(&button(true, point(10.0, 10.0)));
+    controls.apply(&drag_to(point(30.0, 10.0)));
+    assert_eq!(controls.drawing(), None);
+    controls.apply(&button(false, point(30.0, 10.0)));
+    assert_eq!(
+        moves(&mut controls),
+        [
+            CameraMove::Brush {
+                at: point(40.0, 50.0),
+                brush: Brush::Cloning,
+                settings: clicked,
+            },
+            CameraMove::Select { at: point(3.0, 4.0) },
+            CameraMove::Pan { delta: [20.0, 0.0] },
+        ]
+    );
+    // A lost press cannot submit a clone when a stale release arrives.
+    controls.apply(&button(true, point(9.0, 9.0)));
+    controls.apply(&InputEvent::PointerCaptureLost {
+        released: ButtonSet::EMPTY.with(PointerButton::Primary),
+    });
+    controls.apply(&button(false, point(9.0, 9.0)));
+    assert!(moves(&mut controls).is_empty());
+    assert_eq!(controls.style(), style);
 }

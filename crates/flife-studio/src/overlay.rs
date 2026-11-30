@@ -428,6 +428,9 @@ pub fn preview_line(preview: &BrushPreview) -> String {
         Preview::NoMaterial => {
             return "a click does nothing: select an organism for its material".to_owned();
         }
+        Preview::NoDonor => {
+            return "a click does nothing: select an organism to clone its genome".to_owned();
+        }
         Preview::DrawnNoMaterial => {
             return "a release does nothing: select an organism for its material".to_owned();
         }
@@ -464,6 +467,20 @@ pub fn preview_line(preview: &BrushPreview) -> String {
             decimal(energy, 2),
             decimal(f64::from(count) * energy, 1),
             place(cell, region)
+        ),
+        Stroke::Cloning {
+            donor,
+            cell,
+            count,
+            energy,
+        } => format!(
+            "clone #{}: {} x {} = +{} energy; cell [{}, {}]",
+            donor.get(),
+            grouped(u64::from(count)),
+            decimal(energy, 2),
+            decimal(f64::from(count) * energy, 1),
+            cell[0],
+            cell[1]
         ),
         Stroke::Removal {
             radius,

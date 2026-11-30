@@ -29,7 +29,7 @@ use flife_manim::{
 use flife_runtime::Outcome;
 use flife_studio::{
     Brush, BrushSettings, ColorMapping, ControllerChoice, FrameTimes, KEY_DIGITS, KEY_E, KEY_EQUAL,
-    KEY_G, KEY_I, KEY_M, KEY_MINUS, KEY_PERIOD, KEY_SLASH, KEY_SPACE, KEY_T, KEY_W, KEY_X,
+    KEY_G, KEY_I, KEY_K, KEY_M, KEY_MINUS, KEY_PERIOD, KEY_SLASH, KEY_SPACE, KEY_T, KEY_W, KEY_X,
     KEY_ZERO, MeasurePreview, PICK_RADIUS_POINTS, Preview, Status, Stroke, Studio, StudioOptions,
     Supplies, Surface, TimelineRecord, cell_region, drawn, legends, material_for, measure,
     preview_region, scroll_zoom, stroke,
@@ -1127,6 +1127,7 @@ fn brush_clicks_offscreen_apply_where_they_were_made() {
         }
         let supplies = Supplies {
             material,
+            donor: None,
             founder_energy: config.config().population.initial_energy,
             settings,
         };
@@ -1713,6 +1714,7 @@ fn an_armed_brushs_preview_is_the_stroke_a_click_there_submits() {
     let viewport = *studio.view().viewport();
     let supplies = Supplies {
         material: None,
+        donor: None,
         founder_energy: config.config().population.initial_energy,
         settings: BrushSettings::DEFAULT,
     };
@@ -1929,4 +1931,138 @@ fn oversize_live_resize_is_refused_without_exceeding_maximum_total_bytes() {
     assert_eq!(studio.view().viewport().drawable(), [800, 500]);
     assert_eq!(studio.surface_metrics().expect("metrics"), valid);
     studio.close().expect("closes");
+}
+
+
+/// Selection, K, count keys and a destination click can arrive in one native
+/// input batch. Each clone stroke keeps the donor and count at that click,
+/// even when a later click selects another organism before the next frame.
+#[test]
+fn cloning_uses_the_selection_at_each_click_and_the_existing_command_path() {
+    if !MetalRenderer::is_available() {
+        println!("no Metal device: skipped");
+        return;
+    }
+    let config = config();
+    let mut studio = Studio::open(&config, &options(false)).expect("opens offscreen");
+    studio.frame().expect("the first frame");
+    let destination = [f64::from(SIZE[0]) / 2.0, f64::from(SIZE[1]) / 2.0];
+    tap(&mut studio, KEY_K, "k");
+    hover(&mut studio, destination);
+    let frame = studio.frame().expect("no donor preview");
+    assert_eq!(frame.brush, Some(Brush::Cloning));
+    assert_eq!(frame.preview, Some(Preview::NoDonor));
+    assert_eq!(studio.view().region(), None);
+    click(&mut studio, destination);
+    studio.frame().expect("a click with no donor");
+    assert_eq!(studio.tally().strokes, 0);
+    assert_eq!(studio.tally().unstroked, 1);
+
+    let viewport = *studio.view().viewport();
+    let density = f64::from(SCALE);
+    let mut choices: Vec<(OrganismId, [f64; 2])> = Vec::new();
+    for (_, position) in studio.view().shown_rows() {
+        let drawable = viewport.world_to_drawable(position);
+        if let Some(organism) =
+            studio.view().pick_in(&viewport, drawable, PICK_RADIUS_POINTS * density)
+            && !choices.iter().any(|(seen, _)| *seen == organism)
+        {
+            choices.push((organism, drawable.map(|value| value / density)));
+            if choices.len() == 2 {
+                break;
+            }
+        }
+    }
+    assert_eq!(choices.len(), 2, "two selectable organisms");
+    let (first, at_first) = choices[0];
+    let (later, at_later) = choices[1];
+    // Disarm, select A, clone A, then disarm and select B, all before the
+    // host drains the moves. B must not replace the already clicked donor.
+    tap(&mut studio, KEY_K, "k");
+    click(&mut studio, at_first);
+    tap(&mut studio, KEY_K, "k");
+    tap(&mut studio, KEY_EQUAL, "=");
+    click(&mut studio, destination);
+    tap(&mut studio, KEY_EQUAL, "=");
+    tap(&mut studio, KEY_K, "k");
+    click(&mut studio, at_later);
+    tap(&mut studio, KEY_K, "k");
+    hover(&mut studio, destination);
+    let frame = studio.frame().expect("the ordered input batch");
+    assert_eq!(frame.selected, Some(later));
+    let world = &config.config().world;
+    let cell = [world.grid_width / 2, world.grid_height / 2];
+    let energy = config.config().population.initial_energy;
+    let expected = Stroke::Cloning {
+        donor: first,
+        cell,
+        count: 16,
+        energy,
+    };
+    let Some(Preview::Stroke { stroke, .. }) = frame.preview else {
+        panic!("a clone preview: {:?}", frame.preview);
+    };
+    assert_eq!(
+        stroke,
+        Stroke::Cloning {
+            donor: later,
+            cell,
+            count: 32,
+            energy,
+        }
+    );
+    assert_eq!(studio.view().region().expect("cell outline").effect, RegionEffect::Adds);
+    assert_eq!(studio.tally().strokes, 1);
+    let mut submitted = Vec::new();
+    until(&mut studio, "the clone submission", |_, statuses| {
+        submitted = statuses
+            .iter()
+            .filter_map(|status| match status {
+                Status::Submitted { stroke, seen, effective, .. } => {
+                    Some((*stroke, *seen, *effective))
+                }
+                _ => None,
+            })
+            .collect();
+        submitted.len() == 1
+    });
+    assert_eq!(submitted, [(expected, Tick::ZERO, Tick::ZERO)]);
+    tap(&mut studio, KEY_PERIOD, ".");
+    let mut applied = None;
+    until(&mut studio, "the clone outcome", |_, statuses| {
+        applied = statuses.iter().find_map(|status| match status {
+            Status::Finished {
+                outcome: Outcome::Applied { applied, .. },
+                ..
+            } => Some(*applied),
+            _ => None,
+        });
+        applied.is_some()
+    });
+    assert_eq!(
+        applied.expect("applied").to_bits(),
+        (16.0 * energy).to_bits()
+    );
+    let mut direct = World::found(
+        &config,
+        Arrangement::FreeList,
+        NumericalProfile::reference_f32().expect("profile"),
+    )
+    .expect("founds");
+    let report = match direct
+        .step_with(&[flife_engine::Intervention::IntroduceClones {
+            donor: first,
+            cell,
+            count: 16,
+            energy,
+        }])
+        .expect("steps")
+    {
+        Stepped::Published(report) => report,
+        Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    };
+    assert_eq!(report.interventions[0].introduced, 16);
+    let closed = studio.close().expect("closes");
+    assert_eq!(closed.session.boundary.tick, Tick::new(1));
+    assert_eq!(closed.session.world.digest(), direct.digest());
 }

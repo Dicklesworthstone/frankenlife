@@ -120,6 +120,12 @@ fresh controller state, and the declared external energy endowment. If the donor
 the complete batch cannot fit, the command introduces nothing and reports zero applied energy. The
 donor may die during the target tick because its committed boundary genome is the template. The command
 journal, checkpoints, command listings, and recorded timelines preserve the donor identity and exact payload.
+In the Studio, select an organism, press **K**, and click a destination cell to schedule clones at the
+next open boundary. The preview shows the donor, destination, clone count and external energy.
+Use **-** and **=** to halve or double the cloning count from 1 to 64 (initially 8); it is independent
+of the seeded-introduction brush. Each click retains the donor and count chosen then. Without a
+selection the preview asks for a donor and no command is submitted. Press K again to return to selection;
+dragging still pans, and a paused world applies the command when stepped or resumed.
 FL-040 adds metrics to `flife run` and `flife resume`: `--metrics-every M` folds every published tick's report
 into a tracker that checks every identity as it goes, and prints a record every M ticks. The complete figures are
 births, deaths, lifespans, mutation acceptance, energy flows, uptake contention, the architecture distribution and

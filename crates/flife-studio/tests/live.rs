@@ -844,6 +844,7 @@ fn live() -> Result<Vec<String>, String> {
         [at[0] / density, at[1] / density],
         &flife_studio::Supplies {
             material: None,
+            donor: None,
             founder_energy: config.config().population.initial_energy,
             settings: flife_studio::BrushSettings::default(),
         },

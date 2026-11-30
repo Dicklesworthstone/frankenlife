@@ -8,6 +8,7 @@
 //! | removal | X | `RemoveOrganisms` in a disk [`BRUSH_RADIUS_POINTS`] in radius on screen about the click, `recycle`d as deaths are; a drag draws the disk instead ([`drawn`]) |
 //! | material | M | `InjectMaterial` of [`BRUSH_ENERGY`] into the cell under the click, its composition the selected organism's affinity direction ([`material_for`]) |
 //! | introduction | I | `IntroduceOrganisms`: [`BRUSH_INTRODUCTION`] founder-drawn organisms in the cell under the click, each with a founder's endowment |
+//! | cloning | K | `IntroduceClones`: exact copies of the selected organism's genome in the cell under the click, with fresh founder state and external endowments |
 //!
 //! Those are the defaults. [`BrushSettings`] holds each brush's amount or
 //! count as a power of two of its default and the removal's disposition
@@ -30,6 +31,7 @@
 //! outlines on the world: the cell or the disc, coloured by
 //! whether the stroke adds energy or removes it.
 
+use flife_core::ids::OrganismId;
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
 use flife_field::sources::unit_direction;
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
@@ -58,6 +60,9 @@ pub enum Brush {
     Material,
     /// Introduces founder-drawn organisms in the field cell under a click.
     Introduction,
+    /// Introduces exact copies of the selected organism's genome in the
+    /// field cell under a click, with fresh state and external energy.
+    Cloning,
 }
 
 impl Brush {
@@ -69,6 +74,7 @@ impl Brush {
             Self::Removal => "removal",
             Self::Material => "material",
             Self::Introduction => "introduction",
+            Self::Cloning => "cloning",
         }
     }
 }
@@ -133,6 +139,18 @@ pub enum Stroke {
         /// Each one's endowment.
         energy: f64,
     },
+    /// Exact copies of a chosen organism's genome into one field cell.
+    Cloning {
+        /// The stable identity selected when the click was made. The
+        /// session resolves it at the command's boundary, never by slot.
+        donor: OrganismId,
+        /// The cell's `[x, y]` index on the field grid.
+        cell: [u32; 2],
+        /// How many.
+        count: u32,
+        /// Each clone's declared external endowment.
+        energy: f64,
+    },
 }
 
 impl Stroke {
@@ -142,7 +160,8 @@ impl Stroke {
         match self {
             Self::Energy { cell, .. }
             | Self::Material { cell, .. }
-            | Self::Introduction { cell, .. } => Some(cell),
+            | Self::Introduction { cell, .. }
+            | Self::Cloning { cell, .. } => Some(cell),
             Self::EnergyRegion { .. } | Self::MaterialRegion { .. } | Self::Removal { .. } => None,
         }
     }
@@ -155,6 +174,7 @@ impl Stroke {
             Self::Removal { .. } => Brush::Removal,
             Self::Material { .. } | Self::MaterialRegion { .. } => Brush::Material,
             Self::Introduction { .. } => Brush::Introduction,
+            Self::Cloning { .. } => Brush::Cloning,
         }
     }
 
@@ -176,7 +196,7 @@ impl Stroke {
     /// [`Intervention::InjectEnergyRegion`],
     /// [`Intervention::RemoveOrganisms`] with its disposition,
     /// [`Intervention::InjectMaterial`] or [`Intervention::InjectMaterialRegion`], or
-    /// [`Intervention::IntroduceOrganisms`].
+    /// [`Intervention::IntroduceOrganisms`] or [`Intervention::IntroduceClones`].
     #[must_use]
     pub const fn intervention(self) -> Intervention {
         match self {
@@ -228,6 +248,17 @@ impl Stroke {
                 count,
                 energy,
             },
+            Self::Cloning {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            },
         }
     }
 }
@@ -240,6 +271,9 @@ pub struct Supplies {
     /// organism's [`material_for`], or `None` while no organism is
     /// selected or its affinity is not yet known.
     pub material: Option<[f64; MATERIAL_CHANNELS]>,
+    /// The selected organism's stable identity. Cloning needs no genome
+    /// readback; the session resolves the donor at the command's boundary.
+    pub donor: Option<OrganismId>,
     /// Each introduced organism's endowment: `population.initial_energy`.
     pub founder_energy: f64,
     /// The brushes' amounts and the removal's disposition.
@@ -250,13 +284,13 @@ pub struct Supplies {
 /// about [`BRUSH_ENERGY`]: from 1 to 4,096 units.
 pub const ENERGY_STEPS: [i8; 2] = [-6, 6];
 
-/// The steps of a power of two the introduction brush's count takes about
+/// The steps of a power of two the introduction and cloning counts take about
 /// [`BRUSH_INTRODUCTION`]: from 1 to 64 organisms.
 pub const INTRODUCTION_STEPS: [i8; 2] = [-3, 3];
 
 /// How much each brush puts in or takes out (plan §14.3's intervention
 /// tools; FL-022's amount, count and disposition): the energy and material
-/// brushes' amounts and the introduction brush's count, each a power of two
+/// brushes' amounts and each introduction brush's own count, each a power of two
 /// of its default, and where the removal brush sends the energy of the
 /// organisms it removes. The default is [`BRUSH_ENERGY`],
 /// [`BRUSH_INTRODUCTION`] and [`Disposition::Recycle`], a death's.
@@ -265,6 +299,7 @@ pub struct BrushSettings {
     energy: i8,
     material: i8,
     introduction: i8,
+    cloning: i8,
     disposition: Disposition,
 }
 
@@ -281,6 +316,7 @@ impl BrushSettings {
         energy: 0,
         material: 0,
         introduction: 0,
+        cloning: 0,
         disposition: Disposition::Recycle,
     };
 
@@ -291,7 +327,7 @@ impl BrushSettings {
         let step = match brush {
             Brush::Energy => self.energy,
             Brush::Material => self.material,
-            Brush::Removal | Brush::Introduction => return None,
+            Brush::Removal | Brush::Introduction | Brush::Cloning => return None,
         };
         Some(BRUSH_ENERGY * 2.0_f64.powi(i32::from(step)))
     }
@@ -304,6 +340,17 @@ impl BrushSettings {
             BRUSH_INTRODUCTION << self.introduction.unsigned_abs()
         } else {
             BRUSH_INTRODUCTION >> self.introduction.unsigned_abs()
+        }
+    }
+
+    /// The clones a click introduces, independently of the founder-drawn
+    /// introduction's count, within the same 1–64 range.
+    #[must_use]
+    pub const fn clone_count(self) -> u32 {
+        if self.cloning >= 0 {
+            BRUSH_INTRODUCTION << self.cloning.unsigned_abs()
+        } else {
+            BRUSH_INTRODUCTION >> self.cloning.unsigned_abs()
         }
     }
 
@@ -336,6 +383,10 @@ impl BrushSettings {
             },
             Brush::Introduction => Self {
                 introduction: step(self.introduction, INTRODUCTION_STEPS),
+                ..self
+            },
+            Brush::Cloning => Self {
+                cloning: step(self.cloning, INTRODUCTION_STEPS),
                 ..self
             },
             Brush::Removal => self,
@@ -373,9 +424,10 @@ pub fn material_for(affinity: &[f64; MATERIAL_CHANNELS]) -> Option<[f64; MATERIA
 /// through `viewport`, with a content area of `logical` points over a
 /// field of `cells` cells per axis, drawing on `supplies`. `None` in the
 /// letterbox margin, while the content area is empty, for a field with no
-/// cells, and for the material brush without a material.
+/// cells, for the material brush without a material, and for cloning
+/// without a selected donor.
 ///
-/// - Energy, material and introduction: the cell whose square holds the
+/// - Energy, material and either introduction: the cell whose square holds the
 ///   world point under the click, `⌊x / (L / cells)⌋` on each axis.
 /// - Removal: centred on that world point, [`BRUSH_RADIUS_POINTS`] on
 ///   screen at the drawable's density and the view's zoom, in world units,
@@ -416,6 +468,12 @@ pub fn stroke(
         Brush::Introduction => Some(Stroke::Introduction {
             cell: cell()?,
             count: settings.count(),
+            energy: supplies.founder_energy,
+        }),
+        Brush::Cloning => Some(Stroke::Cloning {
+            donor: supplies.donor?,
+            cell: cell()?,
+            count: settings.clone_count(),
             energy: supplies.founder_energy,
         }),
         Brush::Removal => removal(viewport, logical, world, BRUSH_RADIUS_POINTS)
@@ -471,7 +529,7 @@ pub fn drawn(
 /// across the disk's cell centres, with the containing cell as fallback
 /// for a disk too small to reach any centre. The material's direction and
 /// the amount are captured in the stroke; no material means no stroke.
-/// The introduction brush does not draw a disk.
+/// The introduction and cloning brushes do not draw a disk.
 #[must_use]
 pub fn drawn_brush(
     brush: Brush,
@@ -501,7 +559,7 @@ pub fn drawn_brush(
             radius,
             disposition: supplies.settings.disposition(),
         }),
-        Brush::Introduction => None,
+        Brush::Introduction | Brush::Cloning => None,
     }
 }
 
@@ -543,6 +601,8 @@ pub enum Preview {
     /// The material brush over the world with no material: no organism is
     /// selected, or its affinity has not been read yet.
     NoMaterial,
+    /// Cloning over the world with no selected donor. No command is made.
+    NoDonor,
     /// A valid material disk is being drawn, but no material is selected.
     DrawnNoMaterial,
     /// A brush's disk being drawn by a drag: what a release with
@@ -582,6 +642,12 @@ pub fn preview(
             && viewport.logical_to_world(at, logical).is_some() =>
         {
             Preview::NoMaterial
+        }
+        None if brush == Brush::Cloning
+            && supplies.donor.is_none()
+            && viewport.logical_to_world(at, logical).is_some() =>
+        {
+            Preview::NoDonor
         }
         None => Preview::OffWorld,
     }

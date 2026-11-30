@@ -933,14 +933,15 @@ impl Studio {
     }
 
     /// What the brushes draw on now: the selected organism's material,
-    /// once its inspection has answered, a founder's endowment, and
-    /// `settings`.
+    /// once its inspection has answered, its stable donor identity, a
+    /// founder's endowment, and `settings`.
     fn supplies(&self, settings: BrushSettings) -> Supplies {
         Supplies {
             material: self
                 .material
                 .filter(|(organism, _)| self.view.selected() == Some(*organism))
                 .and_then(|(_, material)| material),
+            donor: self.view.selected(),
             founder_energy: self.founder_energy,
             settings,
         }
@@ -1147,6 +1148,10 @@ impl Studio {
                     {
                         let radius = PICK_RADIUS_POINTS * per_point[0].min(per_point[1]);
                         picked = Some(self.view.pick_in(&viewport, point, radius));
+                        // A later clone click in the same input batch uses
+                        // this selection; a later selection cannot rewrite
+                        // any stroke already made.
+                        supplies.donor = picked.flatten();
                     }
                 }
                 // Through the view as it was at the click, as a selection,

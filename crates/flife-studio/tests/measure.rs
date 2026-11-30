@@ -32,6 +32,7 @@ const PRESET: &str = include_str!("../../../presets/reference-small-world.toml")
 
 const NONE: Supplies = Supplies {
     material: None,
+    donor: None,
     founder_energy: 2.0,
     settings: BrushSettings::DEFAULT,
 };

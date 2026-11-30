@@ -19,7 +19,7 @@
 
 use std::time::{Duration, Instant};
 
-use flife_core::ids::{CommandId, SessionId};
+use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{Tick, ValidatedConfig};
 use flife_engine::{
     AppliedIntervention, Arrangement, Disposition, Intervention, NumericalProfile, Stepped, World,
@@ -38,6 +38,7 @@ const PRESET: &str = include_str!("../../../presets/reference-small-world.toml")
 /// No material, the preset's founder endowment, and the brushes' defaults.
 const NONE: Supplies = Supplies {
     material: None,
+    donor: None,
     founder_energy: 2.0,
     settings: BrushSettings::DEFAULT,
 };
@@ -719,6 +720,7 @@ fn material_and_introduction_clicks_carry_their_supplies() {
     direction[17] = -0.8;
     let supplied = Supplies {
         material: Some(direction),
+        donor: None,
         founder_energy: 2.5,
         settings: BrushSettings::DEFAULT,
     };
@@ -821,6 +823,7 @@ fn each_setting_scales_its_brush_and_sends_the_removal() {
     direction[17] = -0.8;
     let defaults = Supplies {
         material: Some(direction),
+        donor: None,
         founder_energy: 2.5,
         settings: BrushSettings::DEFAULT,
     };
@@ -1355,4 +1358,205 @@ fn a_studio_session_refuses_bad_strokes_and_closes_with_one_pending() {
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(closed.boundary.tick, Tick::new(0));
     assert_eq!(closed.world.digest(), undisturbed);
+}
+
+
+/// Cloning uses the selected stable identity without an affinity or genome
+/// readback, and the same cell under a click at every display density.
+#[test]
+fn cloning_previews_the_selected_donor_count_and_external_endowment() {
+    let donor = OrganismId::new(u64::MAX);
+    let supplies = Supplies {
+        donor: Some(donor),
+        founder_energy: 2.25,
+        settings: BrushSettings::DEFAULT.scaled(Brush::Cloning, true),
+        ..NONE
+    };
+    let expected = Stroke::Cloning {
+        donor,
+        cell: [10, 13],
+        count: 16,
+        energy: 2.25,
+    };
+    assert_eq!(expected.brush(), Brush::Cloning);
+    assert_eq!(expected.brush().name(), "cloning");
+    assert_eq!(expected.cell(), Some([10, 13]));
+    assert_eq!(
+        expected.intervention(),
+        Intervention::IntroduceClones {
+            donor,
+            cell: [10, 13],
+            count: 16,
+            energy: 2.25,
+        }
+    );
+    assert_eq!(supplies.settings.count(), BRUSH_INTRODUCTION);
+    assert_eq!(supplies.settings.amount(Brush::Cloning), None);
+    let region = [[5.0, 5.5], [26.0, 28.0]];
+    for density in [1, 2, 3] {
+        let viewport = Viewport::fit([32.0, 32.0], [800 * density, 600 * density])
+            .expect("fits")
+            .with_view([5.0, 27.0], 1.7)
+            .expect("views");
+        let logical = [800.0, 600.0];
+        let cells = [64, 16];
+        let at = [400.0, 300.0];
+        assert_eq!(
+            stroke(Brush::Cloning, &viewport, logical, cells, at, &supplies),
+            Some(expected)
+        );
+        let shown = preview(
+            Brush::Cloning,
+            &viewport,
+            Some(logical),
+            cells,
+            Some(at),
+            &supplies,
+        );
+        assert_eq!(
+            shown,
+            Preview::Stroke {
+                stroke: expected,
+                region: Some(region),
+            }
+        );
+        assert_eq!(
+            preview_region(&shown),
+            Some(Region {
+                shape: RegionShape::Rectangle(region),
+                effect: RegionEffect::Adds,
+            })
+        );
+        let absent = Supplies { donor: None, ..supplies };
+        assert_eq!(
+            stroke(Brush::Cloning, &viewport, logical, cells, at, &absent),
+            None
+        );
+        assert_eq!(
+            preview(
+                Brush::Cloning,
+                &viewport,
+                Some(logical),
+                cells,
+                Some(at),
+                &absent,
+            ),
+            Preview::NoDonor
+        );
+        assert_eq!(preview_region(&Preview::NoDonor), None);
+        for supplied in [&supplies, &absent] {
+            assert_eq!(
+                preview(
+                    Brush::Cloning,
+                    &viewport,
+                    Some(logical),
+                    cells,
+                    Some([10.0, 300.0]),
+                    supplied,
+                ),
+                Preview::OffWorld
+            );
+        }
+        assert_eq!(
+            drawn_brush(
+                Brush::Cloning,
+                &viewport,
+                logical,
+                at,
+                [450.0, 350.0],
+                &supplies,
+            ),
+            None
+        );
+    }
+}
+
+/// Real session admission and publication preserve the chosen genome. A donor
+/// absent at the command boundary applies zero energy rather than substituting
+/// a random founder or another live organism.
+#[test]
+fn a_paused_studio_session_clones_the_donor_and_reports_absence() {
+    let config = small();
+    let mut direct = found(&config);
+    let donor = direct.population().ids().nth(11).expect("a living donor");
+    let session = spawn(&config);
+    let strokes = [donor, OrganismId::new(u64::MAX)].map(|donor| Stroke::Cloning {
+        donor,
+        cell: [2, 29],
+        count: 3,
+        energy: 2.25,
+    });
+    for stroke in strokes {
+        session
+            .send(Intent::Intervene {
+                stroke,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+    }
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        count(statuses, is_submitted) == 2
+    });
+    assert_eq!(
+        submissions(&statuses),
+        [
+            (CommandId::new(1), strokes[0], Tick::ZERO, Tick::ZERO),
+            (CommandId::new(2), strokes[1], Tick::ZERO, Tick::ZERO),
+        ]
+    );
+    session.send(Intent::Step).expect("offered");
+    let statuses = gather(&session, statuses, |statuses| {
+        count(statuses, is_finished) == 2
+    });
+    let expected = [donor, OrganismId::new(u64::MAX)].map(|donor| {
+        Intervention::IntroduceClones {
+            donor,
+            cell: [2, 29],
+            count: 3,
+            energy: 2.25,
+        }
+    });
+    let reports = step_with(&mut direct, &expected);
+    assert_eq!(reports[0].introduced, 3);
+    assert_eq!(reports[0].applied.to_bits(), 6.75_f64.to_bits());
+    assert_eq!(reports[1].introduced, 0);
+    assert_eq!(reports[1].applied.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(
+        applied(&statuses),
+        [
+            (CommandId::new(1), Tick::ZERO, Tick::new(1), 6.75),
+            (CommandId::new(2), Tick::ZERO, Tick::new(1), 0.0),
+        ]
+    );
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::new(1));
+    assert_eq!(closed.world.digest(), direct.digest());
+}
+
+/// Closing an unkept paused session uses its existing cancellation path;
+/// an accepted clone stroke that has not reached publication creates nothing.
+#[test]
+fn closing_with_a_pending_clone_stroke_leaves_the_world_unchanged() {
+    let config = small();
+    let direct = found(&config);
+    let donor = direct.population().ids().next().expect("a living donor");
+    let session = spawn(&config);
+    session
+        .send(Intent::Intervene {
+            stroke: Stroke::Cloning {
+                donor,
+                cell: [4, 5],
+                count: 8,
+                energy: 2.0,
+            },
+            seen: Tick::ZERO,
+        })
+        .expect("offered");
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        count(statuses, is_submitted) == 1
+    });
+    assert_eq!(count(&statuses, is_finished), 0);
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::ZERO);
+    assert_eq!(closed.world.digest(), direct.digest());
 }

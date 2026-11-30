@@ -843,6 +843,10 @@ enum Record<'a> {
 /// A stroke's payload, its absent fields null (FL-022).
 #[derive(Serialize, Default)]
 struct Payload {
+    /// The chosen stable donor for a clone introduction; absent for the
+    /// existing brushes so their records keep their shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    donor: Option<u64>,
     cell: Option<[u32; 2]>,
     amount: Option<f64>,
     /// The material's composition per unit energy.
@@ -912,6 +916,18 @@ impl Payload {
                 count,
                 energy,
             } => Self {
+                cell: Some(cell),
+                count: Some(count),
+                endowment: Some(energy),
+                ..Self::default()
+            },
+            Stroke::Cloning {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Self {
+                donor: Some(donor.get()),
                 cell: Some(cell),
                 count: Some(count),
                 endowment: Some(energy),
@@ -2517,6 +2533,41 @@ mod tests {
                 "behind_ticks": 1,
                 "evaluations": 4096,
                 "evaluations_per_second": 3276.8
+            })
+        );
+    }
+
+    #[test]
+    fn submitted_clone_records_keep_the_full_donor_and_external_endowment() {
+        let record = line(&Status::Submitted {
+            command: CommandId::new(7),
+            stroke: Stroke::Cloning {
+                donor: flife_core::ids::OrganismId::new(u64::MAX),
+                cell: [9, 1],
+                count: 3,
+                energy: 2.25,
+            },
+            seen: Tick::new(4),
+            effective: Tick::new(5),
+        });
+        assert_eq!(
+            record,
+            json!({
+                "record": "submitted",
+                "schema": "frankenlife.studio.v1",
+                "command": 7,
+                "brush": "cloning",
+                "donor": u64::MAX,
+                "cell": [9, 1],
+                "amount": null,
+                "direction": null,
+                "center": null,
+                "radius": null,
+                "disposition": null,
+                "count": 3,
+                "endowment": 2.25,
+                "seen_tick": 4,
+                "effective_tick": 5
             })
         );
     }

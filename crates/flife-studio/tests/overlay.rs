@@ -196,6 +196,12 @@ fn widest_preview(brush: Brush, settings: BrushSettings) -> BrushPreview {
             count: settings.count(),
             energy: 99_999.994,
         },
+        Brush::Cloning => Stroke::Cloning {
+            donor: OrganismId::new(u64::MAX),
+            cell,
+            count: settings.clone_count(),
+            energy: 99_999.994,
+        },
         Brush::Removal => Stroke::Removal {
             center: [0.0; 2],
             radius: 1.0e-7,
@@ -1316,6 +1322,7 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         Brush::Removal,
         Brush::Material,
         Brush::Introduction,
+        Brush::Cloning,
     ]
     .into_iter()
     .flat_map(|brush| {
@@ -1336,9 +1343,9 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         (None, None, Some(placed), 26),
     ])
     .collect();
-    // 13 amounts of each energy brush, 7 counts, 3 dispositions clicked and
-    // 3 drawn, and the measuring tool's 2.
-    assert_eq!(tools.len(), 13 + 3 + 13 + 7 + 3 + 2);
+    // 13 amounts of each energy brush, 7 counts of each introduction,
+    // 3 dispositions clicked and 3 drawn, and the measuring tool's 2.
+    assert_eq!(tools.len(), 13 + 3 + 13 + 7 + 7 + 3 + 2);
     let mut most = (0, 0);
     for ((mapping, legend), (brush, preview, measuring, lines)) in keys
         .iter()
@@ -2145,4 +2152,31 @@ fn v2_inspector_panel_surfaces_v2_actions_and_state_within_hud_cap() {
             }
         }
     }
+}
+
+
+/// The donor is an exact stable identity; the preview declares the clone
+/// count, each external endowment and their total beside the outlined cell.
+#[test]
+fn a_clone_preview_names_the_donor_and_declared_energy() {
+    let preview = |preview| BrushPreview {
+        preview,
+        recycle_fraction: 0.5,
+    };
+    assert_eq!(
+        preview_line(&preview(Preview::Stroke {
+            stroke: Stroke::Cloning {
+                donor: OrganismId::new(u64::MAX),
+                cell: [10, 13],
+                count: 16,
+                energy: 2.25,
+            },
+            region: Some([[5.0, 5.5], [26.0, 28.0]]),
+        })),
+        "clone #18446744073709551615: 16 x 2.25 = +36.0 energy; cell [10, 13]"
+    );
+    assert_eq!(
+        preview_line(&preview(Preview::NoDonor)),
+        "a click does nothing: select an organism to clone its genome"
+    );
 }

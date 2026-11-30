@@ -38,7 +38,8 @@
 //! | X | arm the removal brush, or disarm it (FL-022) |
 //! | M | arm the material brush, or disarm it (FL-022) |
 //! | I | arm the introduction brush, or disarm it (FL-022) |
-//! | `-` or `=` | halve or double the armed energy or material brush's amount, or the introduction brush's count, within [`ENERGY_STEPS`](crate::brush::ENERGY_STEPS) or [`INTRODUCTION_STEPS`](crate::brush::INTRODUCTION_STEPS) of its default (FL-022) |
+//! | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
+//! | `-` or `=` | halve or double the armed energy or material brush's amount, or the introduction or cloning brush's own count, within [`ENERGY_STEPS`](crate::brush::ENERGY_STEPS) or [`INTRODUCTION_STEPS`](crate::brush::INTRODUCTION_STEPS) of its default (FL-022) |
 //! | `/` | with the removal brush armed, send what it removes to the next disposition: recycled as a death's, dissipated, or taken out of the world ([`BrushSettings::next_disposition`]) (FL-022) |
 //! | G | arm the measuring tool, or put it and its disk away (plan §14.3) |
 //! | W | dump the selected organism's whole controller (FL-021) |
@@ -105,6 +106,8 @@ pub const KEY_X: u16 = 7;
 pub const KEY_M: u16 = 46;
 /// `kVK_ANSI_I`.
 pub const KEY_I: u16 = 34;
+/// `kVK_ANSI_K`.
+pub const KEY_K: u16 = 40;
 /// `kVK_ANSI_T`.
 pub const KEY_T: u16 = 17;
 /// `kVK_ANSI_G`.
@@ -470,6 +473,10 @@ impl Controls {
                         self.arm(Brush::Introduction);
                         None
                     }
+                    KEY_K => {
+                        self.arm(Brush::Cloning);
+                        None
+                    }
                     KEY_MINUS | KEY_EQUAL => {
                         if let Some(brush) = self.brush {
                             self.settings = self.settings.scaled(brush, *code == KEY_EQUAL);
@@ -579,7 +586,7 @@ impl Controls {
                         brush,
                         settings: self.settings,
                     }),
-                    Brush::Introduction => {}
+                    Brush::Introduction | Brush::Cloning => {}
                 }
             } else if drawing == Some(Drawer::Measuring) && self.measuring {
                 self.push(CameraMove::Measure {

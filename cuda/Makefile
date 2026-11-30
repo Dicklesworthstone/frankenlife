@@ -1,0 +1,13 @@
+NVCC ?= nvcc
+ARCH ?= sm_89
+CXXFLAGS ?= -O3 -std=c++17 -arch=$(ARCH) --expt-relaxed-constexpr -Xcompiler -Wall,-Wextra
+
+all: flife_cuda_v3
+
+flife_cuda_v3: flife_cuda_v3.cu v3_io.cuh v3_kernels.cuh
+	$(NVCC) $(CXXFLAGS) -o $@ flife_cuda_v3.cu
+
+clean:
+	rm -f flife_cuda_v3
+
+.PHONY: all clean

@@ -173,11 +173,12 @@ pub(super) fn settle_with(
     from: Tick,
     watched: Option<OrganismId>,
     decisions: &[Decision],
+    trail_gradients: &[[f64; 2]],
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
     settle: &mut Settle,
-) -> Result<(usize, Vec<(usize, BirthIntent)>), CoreError> {
+) -> Result<(usize, Vec<(usize, BirthIntent)>, Vec<(usize, f64)>), CoreError> {
     let (by_demand, granted, grants_bins) = grants;
     let (cell_compositions, packet_compositions) = compositions;
     let super::SpatialSettle {
@@ -203,13 +204,14 @@ pub(super) fn settle_with(
             from,
             watched,
             decisions,
+            trail_gradients,
             working,
             lanes,
             work,
         ) {
-            Ok(intents) => {
+            Ok((intents, toxicity_lysed)) => {
                 report.ticks = report.ticks.saturating_add(1);
-                return Ok((0, intents));
+                return Ok((0, intents, toxicity_lysed));
             }
             Err(error) => {
                 report.reference_ticks = report.reference_ticks.saturating_add(1);
@@ -224,7 +226,7 @@ pub(super) fn settle_with(
         && pre_settled_tiles <= settle_tiles.len()
     {
         if let Some(flat_values) = fused_flat_values {
-            return super::finish_pre_settled_stage45_fused(
+            let (tiles, intents) = super::finish_pre_settled_stage45_fused(
                 rules,
                 from,
                 flat_values,
@@ -232,9 +234,10 @@ pub(super) fn settle_with(
                 lanes,
                 settle_tiles,
                 pre_settled_tiles,
-            );
+            )?;
+            return Ok((tiles, intents, Vec::new()));
         }
-        return super::finish_pre_settled_stage45(
+        let (tiles, intents) = super::finish_pre_settled_stage45(
             rules,
             from,
             decisions,
@@ -242,7 +245,8 @@ pub(super) fn settle_with(
             lanes,
             settle_tiles,
             pre_settled_tiles,
-        );
+        )?;
+        return Ok((tiles, intents, Vec::new()));
     }
     let fused = if precomputed_fused_chem
         && spatial_uptake.len() == working.len()
@@ -285,7 +289,7 @@ pub(super) fn settle_with(
             spatial_uptake,
         );
     }
-    let (active_tiles, intents) = settle_all(
+    let (active_tiles, intents, toxicity_lysed) = settle_all(
         rules,
         population,
         (by_demand, granted, cell_compositions, packet_compositions),
@@ -293,6 +297,7 @@ pub(super) fn settle_with(
         from,
         watched,
         decisions,
+        trail_gradients,
         working,
         lanes,
         settle_tiles,
@@ -301,7 +306,7 @@ pub(super) fn settle_with(
         report.failure = failure;
         *backend = None;
     }
-    Ok((active_tiles, intents))
+    Ok((active_tiles, intents, toxicity_lysed))
 }
 
 /// Phases 6 and 7 with `device`'s chemistry, maintenance, motion, emission
@@ -319,10 +324,11 @@ fn settle_on(
     from: Tick,
     watched: Option<OrganismId>,
     decisions: &[Decision],
+    trail_gradients: &[[f64; 2]],
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     work: &mut SettleWork,
-) -> Result<Vec<(usize, BirthIntent)>, CoreError> {
+) -> Result<(Vec<(usize, BirthIntent)>, Vec<(usize, f64)>), CoreError> {
     // Before any dispatch: a model or exchange kernel the port does not
     // implement is refused here, not after its chemistry has run.
     if !rules.exchange.is_grid_cic() {
@@ -419,6 +425,10 @@ fn settle_on(
                     .actions
                     .motor
                     .map_or_else(MotorSteeringInputs::default, MotorSteeringInputs::from),
+                trail_gradient: trail_gradients
+                    .get(organism.decision_index as usize)
+                    .copied()
+                    .unwrap_or([0.0, 0.0]),
             });
         }
     }
@@ -573,6 +583,7 @@ fn settle_on(
                     .get(start)
                     .map(|first| population.ascending_from(first.committed.id));
                 let mut local_intents = Vec::new();
+                let mut local_toxicity_lysed = Vec::new();
                 for (offset, slot) in run.iter_mut().enumerate() {
                     let index = start + offset;
                     let missing = || differ(format!("no outcome for row {index}"));
@@ -610,25 +621,32 @@ fn settle_on(
                         record,
                     )?;
                     stages.check_fate(organism.committed.id, &settled_row.vitality)?;
+                    if settled_row.toxicity_lysed > 0.0 {
+                        local_toxicity_lysed.push((index, settled_row.toxicity_lysed));
+                    }
                     *slot = settled_row;
                     if let Some(intent) = intent {
                         local_intents.push((index, intent));
                     }
                 }
-                Ok(local_intents)
+                Ok((local_intents, local_toxicity_lysed))
             },
         )?
     };
     for (organism, settled) in working.iter_mut().zip(settled.iter()) {
         settled.apply(organism);
     }
-    let total_intents: usize = lane_intents.iter().map(Vec::len).sum();
+    let total_intents: usize = lane_intents.iter().map(|(intents, _)| intents.len()).sum();
+    let total_tox: usize = lane_intents.iter().map(|(_, tox)| tox.len()).sum();
     let mut intents = Vec::new();
     reserve_for(&mut intents, total_intents, "birth intents")?;
-    for local in lane_intents {
-        intents.extend(local);
+    let mut toxicity_lysed = Vec::new();
+    reserve_for(&mut toxicity_lysed, total_tox, "toxicity lysis")?;
+    for (local_intents, local_tox) in lane_intents {
+        intents.extend(local_intents);
+        toxicity_lysed.extend(local_tox);
     }
-    Ok(intents)
+    Ok((intents, toxicity_lysed))
 }
 
 /// The constants maintenance and motion use, as the port takes them.

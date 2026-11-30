@@ -1286,7 +1286,7 @@ fn observe_for_controller_f32_into_writes_own_and_trail_when_finite_acc_overflow
     let mut out_inputs_f32 = [-999.0_f32; SENSOR_WIDTH];
     let mut out_trail_f32 = [-999.0_f32; 4];
     let mut out_gradients = [[-999.0_f64; 2]; PLANES];
-    observe_dual_for_controller_f32_into(
+    let trail_grad = observe_dual_for_controller_f32_into(
         &dual,
         &intrinsic,
         &scales,
@@ -1296,6 +1296,11 @@ fn observe_for_controller_f32_into_writes_own_and_trail_when_finite_acc_overflow
         &mut out_gradients,
     )
     .expect("dual f32 into");
+    assert_eq!(
+        trail_grad.map(f64::to_bits),
+        expected.trail_gradient.map(f64::to_bits),
+        "dual trail gradient mismatch"
+    );
     for k in 0..SENSOR_WIDTH {
         assert_eq!(
             out_inputs_f32[k].to_bits(),

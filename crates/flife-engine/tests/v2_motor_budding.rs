@@ -137,6 +137,9 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
         chiral_contour_gain: 0.75,
         heading_propulsion_fraction: 0.4,
         internal_energy_scale: 2.0,
+        free_steering_fraction: 0.0,
+        free_chemotaxis_floor: 0.0,
+        trail_gradient_gain: 0.0,
     };
 
     let mut coeffs = [0.0_f64; RESPONSE_TERMS];
@@ -162,51 +165,93 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
             3.5,
             &constants,
             MotorSteeringInputs::default(),
+            [0.0, 0.0],
         )
         .expect("zero motor acceleration");
     assert_eq!(baseline[0].to_bits(), v2_zero[0].to_bits());
     assert_eq!(baseline[1].to_bits(), v2_zero[1].to_bits());
 
-    // 2. SO(2) equivariance across 90°, 180°, 270°, and 37°.
+    // 2. SO(2) equivariance across 90°, 180°, 270°, and 37° (including free
+    //    2D rudder, ungated chemotaxis floor, and Carrier-1 trail steering).
+    let constants_full = MotorSteeringConstants {
+        free_steering_fraction: 0.35,
+        free_chemotaxis_floor: 0.40,
+        trail_gradient_gain: 1.5,
+        ..constants
+    };
     let active_motor = MotorSteeringInputs {
         energy_gradient: 0.6,
         chemical_gradient: -0.45,
         chiral_contour: 0.8,
         heading_propulsion: 0.7,
     };
-    let a0 = motion
-        .acceleration_v2(
-            0.75,
-            &response,
-            &gradients,
-            velocity,
-            4.0,
-            &constants,
-            active_motor,
-        )
-        .expect("active motor acceleration");
-    for degrees in [90.0_f64, 180.0, 270.0, 37.0] {
-        let theta = degrees.to_radians();
-        let rot_gradients = gradients.map(|g| rotate(g, theta));
-        let rot_velocity = rotate(velocity, theta);
-        let a_rot = motion
+    let trail_grad = [0.42, -0.31];
+    for (cfg_c, u_ratio, tg) in [
+        (&constants, 0.75, [0.0, 0.0]),
+        (&constants_full, 0.0, trail_grad),
+    ] {
+        let a0 = motion
             .acceleration_v2(
-                0.75,
+                u_ratio,
                 &response,
-                &rot_gradients,
-                rot_velocity,
+                &gradients,
+                velocity,
                 4.0,
-                &constants,
+                cfg_c,
                 active_motor,
+                tg,
             )
-            .expect("rotated acceleration");
-        let expected = rotate(a0, theta);
-        let err = (a_rot[0] - expected[0]).hypot(a_rot[1] - expected[1]);
-        assert!(
-            err <= 1.0e-13,
-            "SO(2) equivariance error {err:e} at {degrees} deg exceeded 1e-13"
-        );
+            .expect("active motor acceleration");
+        for degrees in [90.0_f64, 180.0, 270.0, 37.0] {
+            let theta = degrees.to_radians();
+            let rot_gradients = gradients.map(|g| rotate(g, theta));
+            let rot_velocity = rotate(velocity, theta);
+            let rot_tg = rotate(tg, theta);
+            let a_rot = motion
+                .acceleration_v2(
+                    u_ratio,
+                    &response,
+                    &rot_gradients,
+                    rot_velocity,
+                    4.0,
+                    cfg_c,
+                    active_motor,
+                    rot_tg,
+                )
+                .expect("rotated acceleration");
+            let expected = rotate(a0, theta);
+            let err = (a_rot[0] - expected[0]).hypot(a_rot[1] - expected[1]);
+            assert!(
+                err <= 1.0e-13,
+                "SO(2) equivariance error {err:e} at {degrees} deg exceeded 1e-13"
+            );
+        }
     }
+
+    // 2b. Dark-space 2D free steering rudder produces perpendicular turn at uptake_ratio=0, grad=0.
+    let rudder_only = MotorSteeringInputs {
+        energy_gradient: 0.0,
+        chemical_gradient: 0.0,
+        chiral_contour: 1.0,
+        heading_propulsion: 0.0,
+    };
+    let zero_grads = [[0.0_f64; 2]; RESPONSE_TERMS];
+    let a_turn = motion
+        .acceleration_v2(
+            0.0,
+            &response,
+            &zero_grads,
+            [1.0, 0.0],
+            4.0,
+            &constants_full,
+            rudder_only,
+            [0.0, 0.0],
+        )
+        .expect("free rudder acceleration");
+    assert!(
+        a_turn[0].abs() <= 1.0e-15 && a_turn[1] > 0.0,
+        "rudder on +x heading must steer strictly along +y: {a_turn:?}"
+    );
 
     // 3. Heading fallbacks (`v = 0` -> `g_sum / ||g_sum||`; `v = 0 && g_sum = 0` -> `[0, 0]`).
     let prop_only = MotorSteeringInputs {
@@ -229,11 +274,11 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
             2.0,
             &constants,
             prop_only,
+            [0.0, 0.0],
         )
         .expect("v=0 fallback");
     assert!(a_from_grad[0] > 0.0 && a_from_grad[1].abs() <= 1.0e-15);
 
-    let zero_grads = [[0.0_f64; 2]; RESPONSE_TERMS];
     let a_all_zero = motion
         .acceleration_v2(
             0.5,
@@ -243,6 +288,7 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
             2.0,
             &constants,
             prop_only,
+            [0.0, 0.0],
         )
         .expect("v=0 g_sum=0 fallback");
     assert_eq!(a_all_zero, [0.0, 0.0]);
@@ -257,6 +303,7 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
             0.0,
             &constants,
             prop_only,
+            [0.0, 0.0],
         )
         .expect("remaining=0");
     let a_low_e = motion
@@ -268,6 +315,7 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
             1.0,
             &constants,
             prop_only,
+            [0.0, 0.0],
         )
         .expect("remaining=1");
     let a_high_e = motion
@@ -279,6 +327,7 @@ fn so2_motor_zero_fast_path_equivariance_fallbacks_and_energy_gate() {
             8.0,
             &constants,
             prop_only,
+            [0.0, 0.0],
         )
         .expect("remaining=8");
     assert_eq!(a_zero_e, [0.0, 0.0]);

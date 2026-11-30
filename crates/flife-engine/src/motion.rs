@@ -292,7 +292,7 @@ impl Motion {
     /// intermediates.
     #[expect(
         clippy::too_many_arguments,
-        reason = "V2-05 motion acceleration requires post-maintenance budget, velocity, constants, and steering"
+        reason = "V2-05 motion acceleration requires post-maintenance budget, velocity, constants, steering, and optional Carrier-1 trail gradient"
     )]
     pub fn acceleration_v2(
         &self,
@@ -303,6 +303,7 @@ impl Motion {
         remaining: f64,
         constants: &MotorSteeringConstants,
         motor: MotorSteeringInputs,
+        trail_gradient: [f64; 2],
     ) -> Result<[f64; 2], CoreError> {
         #[cold]
         #[inline(never)]
@@ -473,19 +474,45 @@ impl Motion {
 
         let chem_x = (w_e * ge_x + w_c * gc_x) + w_perp * gperp_x;
         let chem_y = (w_e * ge_y + w_c * gc_y) + w_perp * gperp_y;
-        let grad_x = uptake_ratio * chem_x;
-        let grad_y = uptake_ratio * chem_y;
 
         let e_denom = remaining + constants.internal_energy_scale;
         if !e_denom.is_finite() || e_denom == 0.0 {
             return Err(err_e_denom(e_denom));
         }
         let energy_gate = remaining / e_denom;
+
+        let chem_gate = if constants.free_chemotaxis_floor > 0.0 {
+            uptake_ratio.max(constants.free_chemotaxis_floor * energy_gate)
+        } else {
+            uptake_ratio
+        };
+        let grad_x = chem_gate * chem_x;
+        let grad_y = chem_gate * chem_y;
+
         let prop_mag = ((constants.heading_propulsion_fraction * self.maximum_acceleration)
             * energy_gate)
             * motor.heading_propulsion;
-        let ax = grad_x + prop_mag * hx;
-        let ay = grad_y + prop_mag * hy;
+        let mut ax = grad_x + prop_mag * hx;
+        let mut ay = grad_y + prop_mag * hy;
+
+        if constants.free_steering_fraction > 0.0 {
+            let steer_mag = ((constants.free_steering_fraction * self.maximum_acceleration)
+                * energy_gate)
+                * motor.chiral_contour;
+            ax += steer_mag * (-hy);
+            ay += steer_mag * hx;
+        }
+
+        if constants.trail_gradient_gain > 0.0 {
+            if !trail_gradient[0].is_finite() || !trail_gradient[1].is_finite() {
+                return Err(err_nonfinite_gradient(trail_gradient));
+            }
+            let trail_scale =
+                (constants.trail_gradient_gain * motor.chemical_gradient) * energy_gate;
+            ax += trail_scale * trail_gradient[0];
+            ay += trail_scale * trail_gradient[1];
+        }
+
         clamp_radius("chemical acceleration", [ax, ay], self.maximum_acceleration)
     }
 

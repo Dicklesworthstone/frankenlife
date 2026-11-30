@@ -44,12 +44,13 @@ pub const MOTION_MSL: &str = concat!(
 );
 
 /// `motion.metal`'s layouts, in words.
-const PARAMS: usize = 41;
-const ORGANISM: usize = 17 + 6 * MOTION_TERMS + 10;
+const PARAMS: usize = 47;
+const ORGANISM: usize = 17 + 6 * MOTION_TERMS + 14;
 const RESPONSE: usize = 17;
 const GRADIENTS: usize = RESPONSE + 2 * MOTION_TERMS;
 const BASAL_MULT: usize = GRADIENTS + 4 * MOTION_TERMS;
 const MOTOR: usize = BASAL_MULT + 2;
+const TRAIL_GRAD: usize = MOTOR + 8;
 const OUTCOME: usize = 32;
 /// Words per row of [`MetalMotion::motion_ops`]'s results.
 pub const MOTION_OPS_WORDS: usize = 8;
@@ -213,6 +214,9 @@ impl MetalMotion {
                 chiral_contour_gain: 0.0,
                 heading_propulsion_fraction: 0.0,
                 internal_energy_scale: 1.0,
+                free_steering_fraction: 0.0,
+                free_chemotaxis_floor: 0.0,
+                trail_gradient_gain: 0.0,
             },
         };
         if motor_constants.is_none()
@@ -257,6 +261,9 @@ impl MetalMotion {
             (35, motor_params.chiral_contour_gain),
             (37, motor_params.heading_propulsion_fraction),
             (39, motor_params.internal_energy_scale),
+            (41, motor_params.free_steering_fraction),
+            (43, motor_params.free_chemotaxis_floor),
+            (45, motor_params.trail_gradient_gain),
         ] {
             put(&mut params, at, constant);
         }
@@ -295,6 +302,8 @@ impl MetalMotion {
             put(&mut row, MOTOR + 2, extra.motor.chemical_gradient);
             put(&mut row, MOTOR + 4, extra.motor.chiral_contour);
             put(&mut row, MOTOR + 6, extra.motor.heading_propulsion);
+            put(&mut row, TRAIL_GRAD, extra.trail_gradient[0]);
+            put(&mut row, TRAIL_GRAD + 2, extra.trail_gradient[1]);
             host.extend_from_slice(&row);
         }
 
@@ -518,6 +527,9 @@ fn check_motor_constants(constants: &MotorSteeringConstants) -> Result<(), CoreE
         chiral_contour_gain,
         heading_propulsion_fraction,
         internal_energy_scale,
+        free_steering_fraction,
+        free_chemotaxis_floor,
+        trail_gradient_gain,
     } = *constants;
     for (quantity, value, admissible) in [
         (
@@ -544,6 +556,21 @@ fn check_motor_constants(constants: &MotorSteeringConstants) -> Result<(), CoreE
             "sensors.internal_energy_scale",
             internal_energy_scale,
             internal_energy_scale > 0.0,
+        ),
+        (
+            "v2.motor.free_steering_fraction",
+            free_steering_fraction,
+            (0.0..=1.0).contains(&free_steering_fraction),
+        ),
+        (
+            "v2.motor.free_chemotaxis_floor",
+            free_chemotaxis_floor,
+            (0.0..=1.0).contains(&free_chemotaxis_floor),
+        ),
+        (
+            "v2.motor.trail_gradient_gain",
+            trail_gradient_gain,
+            trail_gradient_gain >= 0.0,
         ),
     ] {
         if !value.is_finite() || !admissible {

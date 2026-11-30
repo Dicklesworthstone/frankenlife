@@ -1124,13 +1124,36 @@ fn reference_v2(
             (w_e * ge[0] + w_c * gc[0]) + w_perp * gperp[0],
             (w_e * ge[1] + w_c * gc[1]) + w_perp * gperp[1],
         ];
-        let grad = [ratio * chem[0], ratio * chem[1]];
         let rem = budget.remaining();
         let energy_gate = rem / (rem + mc.internal_energy_scale);
+        let chem_gate = if mc.free_chemotaxis_floor > 0.0 {
+            ratio.max(mc.free_chemotaxis_floor * energy_gate)
+        } else {
+            ratio
+        };
+        let grad = [chem_gate * chem[0], chem_gate * chem[1]];
         let prop_mag = ((mc.heading_propulsion_fraction * rules.constants.maximum_acceleration)
             * energy_gate)
             * m.heading_propulsion;
-        let raw = [grad[0] + prop_mag * h[0], grad[1] + prop_mag * h[1]];
+        let mut raw = [grad[0] + prop_mag * h[0], grad[1] + prop_mag * h[1]];
+        if mc.free_steering_fraction > 0.0 {
+            let steer_mag = ((mc.free_steering_fraction * rules.constants.maximum_acceleration)
+                * energy_gate)
+                * m.chiral_contour;
+            raw[0] += steer_mag * (-h[1]);
+            raw[1] += steer_mag * h[0];
+        }
+        if mc.trail_gradient_gain > 0.0 {
+            if !extra.trail_gradient[0].is_finite() || !extra.trail_gradient[1].is_finite() {
+                return Err(CoreError::NumericalInvalid {
+                    quantity: "trail gradient",
+                    detail: format!("{:?}", extra.trail_gradient),
+                });
+            }
+            let trail_scale = (mc.trail_gradient_gain * m.chemical_gradient) * energy_gate;
+            raw[0] += trail_scale * extra.trail_gradient[0];
+            raw[1] += trail_scale * extra.trail_gradient[1];
+        }
         clamp_radius_oracle(raw, rules.constants.maximum_acceleration)
     };
     let proposed = rules.motion.propose(organism.velocity, acceleration)?;
@@ -1187,6 +1210,9 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
         chiral_contour_gain: 1.0,
         heading_propulsion_fraction: 0.5,
         internal_energy_scale: 1.5,
+        free_steering_fraction: 0.35,
+        free_chemotaxis_floor: 0.30,
+        trail_gradient_gain: 1.25,
     };
 
     // 1. 1,536 organisms spanning senescence multipliers [1, 64], zero motor
@@ -1249,6 +1275,7 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
         let extra = MotionV2Extras {
             basal_multiplier,
             motor,
+            trail_gradient: [rng.signed() * 2.5, rng.signed() * 2.5],
         };
         if reference(&rules, &org).is_ok()
             && let Ok(outcome) = reference_v2(&rules, Some(&motor_constants), &org, &extra)
@@ -1297,6 +1324,7 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
     let active_extra = MotionV2Extras {
         basal_multiplier: 1.75,
         motor: MotorSteering::decode([0.85, -1.1, 0.65, 0.9])?.into(),
+        trail_gradient: [0.65, -0.45],
     };
     let rotate = |v: [f64; 2], c: f64, s: f64| [c * v[0] - s * v[1], s * v[0] + c * v[1]];
     let mut base_out = Vec::new();
@@ -1317,12 +1345,16 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
         for (slot, &g) in rot_org.gradients.iter_mut().zip(&base.gradients) {
             *slot = rotate(g, c, s);
         }
+        let rot_extra = MotionV2Extras {
+            trail_gradient: rotate(active_extra.trail_gradient, c, s),
+            ..active_extra
+        };
         let mut rot_out = Vec::new();
         device.settle_v2(
             &rules.constants,
             Some(&motor_constants),
             &[rot_org],
-            &[active_extra],
+            &[rot_extra],
             &mut rot_out,
         )?;
         let got_prop = rot_out[0].movement.expect("rotated moved").proposed;
@@ -1399,6 +1431,7 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
                 energy_gradient: 1.01,
                 ..MotorSteeringInputs::default()
             },
+            trail_gradient: [0.0, 0.0],
         },
         MotionV2Extras {
             basal_multiplier: 1.0,
@@ -1406,6 +1439,12 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
                 heading_propulsion: f64::NAN,
                 ..MotorSteeringInputs::default()
             },
+            trail_gradient: [0.0, 0.0],
+        },
+        MotionV2Extras {
+            basal_multiplier: 1.0,
+            motor: active_extra.motor,
+            trail_gradient: [f64::NAN, 0.0],
         },
     ] {
         assert!(refused_by_device(&device.settle_v2(
@@ -1428,6 +1467,7 @@ fn metal_v2_senescence_and_so2_motor_bit_exact_and_so2_equivariant() -> Result<(
             energy_gradient: f64::NAN,
             ..MotorSteeringInputs::default()
         },
+        trail_gradient: [f64::NAN, f64::INFINITY],
     };
     let mut dead_out = Vec::new();
     device.settle_v2(

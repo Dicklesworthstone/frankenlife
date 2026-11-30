@@ -1257,6 +1257,9 @@ pub struct DualObservation {
     /// Appended 4 Carrier-1 trail sensor channels (`q_1`, `tanh(L ∂_x q_1)`,
     /// `tanh(L ∂_y q_1)`, `‖Z^(1)‖_2.min(1.0)`).
     pub trail_inputs: [f64; DUAL_CARRIER_TRAIL_INPUTS],
+    /// Unsaturated SO(2)-covariant Carrier-1 energy gradient `[∂_x q_1, ∂_y q_1]`
+    /// for `so2-motor` trail-gradient steering.
+    pub trail_gradient: [f64; 2],
 }
 
 /// Encode a 34-plane [`DualRawSample`] and `intrinsic` using `scales` and
@@ -1322,12 +1325,19 @@ pub fn observe_dual_for_controller(
         }
     }
     check_finite_gradients(&dual.gradients)?;
+    if !dual.dq1_x.is_finite() || !dual.dq1_y.is_finite() {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "trail gradient",
+            detail: format!("[{}, {}] is not finite", dual.dq1_x, dual.dq1_y),
+        });
+    }
     Ok(DualObservation {
         base: Observation {
             inputs,
             gradients: dual.gradients,
         },
         trail_inputs,
+        trail_gradient: [dual.dq1_x, dual.dq1_y],
     })
 }
 
@@ -1348,7 +1358,9 @@ fn check_finite_dual_parts_slow(dual: &NormalizedDual) -> Result<(), CoreError> 
 
 /// Encode a 34-plane [`DualRawSample`] directly into F32 controller buffers
 /// `out_inputs_f32`, `out_trail_f32`, and caller-owned unsaturated F64
-/// `out_gradients`, eliminating intermediate gradient/array stack copies.
+/// `out_gradients`, eliminating intermediate gradient/array stack copies, and
+/// returning the unsaturated SO(2)-covariant Carrier-1 trail gradient
+/// `[∂_x q_1, ∂_y q_1]`.
 ///
 /// # Errors
 /// As [`observe_dual`].
@@ -1361,7 +1373,7 @@ pub fn observe_dual_for_controller_f32_into(
     out_inputs_f32: &mut [f32; SENSOR_WIDTH],
     out_trail_f32: &mut [f32; DUAL_CARRIER_TRAIL_INPUTS],
     out_gradients: &mut [[f64; 2]; PLANES],
-) -> Result<(), CoreError> {
+) -> Result<[f64; 2], CoreError> {
     let (observed, own) = out_inputs_f32.split_at_mut(3 * PLANES);
     let (value_slots, derivative_slots) = observed.split_at_mut(PLANES);
     let (x_slots, y_slots) = derivative_slots.split_at_mut(PLANES);
@@ -1395,7 +1407,7 @@ pub fn observe_dual_for_controller_f32_into(
         de,
     ]);
     *out_trail_f32 = [scalars.q1 as f32, t1x, t1y, scalars.z1_norm as f32];
-    Ok(())
+    Ok([scalars.dq1_x, scalars.dq1_y])
 }
 
 /// Encode a 34-plane [`DualRawSample`] directly into F32 controller buffers
@@ -1433,7 +1445,8 @@ pub fn observe_dual_for_controller_f32(
 /// Write only the unsaturated F64 motion gradients directly into
 /// `out_gradients` for a 34-plane dual-carrier organism whose controller is not
 /// due this tick (skipping all 71 `tanh` saturations), while enforcing the
-/// exact same normalization and finiteness error checks as [`observe_dual`].
+/// exact same normalization and finiteness error checks as [`observe_dual`],
+/// and returning the unsaturated Carrier-1 trail gradient `[∂_x q_1, ∂_y q_1]`.
 ///
 /// # Errors
 /// As [`observe_dual`].
@@ -1444,7 +1457,7 @@ pub fn observe_dual_gradients_only_into(
     scales: &SensorScales,
     trail_energy_density_scale: f64,
     out_gradients: &mut [[f64; 2]; PLANES],
-) -> Result<(), CoreError> {
+) -> Result<[f64; 2], CoreError> {
     let scalars = normalize_dual_gradients_into(
         raw,
         intrinsic,
@@ -1481,9 +1494,9 @@ pub fn observe_dual_gradients_only_into(
     let parts_acc =
         scalars.val_acc + (scalars.energy_norm + scalars.age_norm) + (scalars.q1 + scalars.z1_norm);
     if !parts_acc.is_finite() {
-        return check_finite_dual_from_raw_slow(raw, intrinsic, scales, trail_energy_density_scale);
+        check_finite_dual_from_raw_slow(raw, intrinsic, scales, trail_energy_density_scale)?;
     }
-    Ok(())
+    Ok([scalars.dq1_x, scalars.dq1_y])
 }
 
 /// Compute only the unsaturated F64 motion gradients for a 34-plane
@@ -2126,12 +2139,19 @@ fn observe_dual_with(
         }
     }
     check_finite_gradients(&dual.gradients)?;
+    if !dual.dq1_x.is_finite() || !dual.dq1_y.is_finite() {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "trail gradient",
+            detail: format!("[{}, {}] is not finite", dual.dq1_x, dual.dq1_y),
+        });
+    }
     Ok(DualObservation {
         base: Observation {
             inputs,
             gradients: dual.gradients,
         },
         trail_inputs,
+        trail_gradient: [dual.dq1_x, dual.dq1_y],
     })
 }
 

@@ -898,6 +898,7 @@ fn wave1_settle_and_field_v2_seams_delegate_v1_and_refuse_active_v2() {
     let senescent = MotionV2Extras {
         basal_multiplier: 1.5,
         motor: MotorSteeringInputs::default(),
+        trail_gradient: [0.0, 0.0],
     };
     assert!(matches!(
         backend.motion_v2(&constants, None, &[org], &[senescent], &mut m_out),
@@ -913,6 +914,7 @@ fn wave1_settle_and_field_v2_seams_delegate_v1_and_refuse_active_v2() {
             chiral_contour: 0.0,
             heading_propulsion: 0.5,
         },
+        trail_gradient: [0.0, 0.0],
     };
     let motor_c = MotorSteeringConstants {
         energy_gradient_gain: 2.0,
@@ -920,6 +922,9 @@ fn wave1_settle_and_field_v2_seams_delegate_v1_and_refuse_active_v2() {
         chiral_contour_gain: 1.0,
         heading_propulsion_fraction: 0.5,
         internal_energy_scale: 1.0,
+        free_steering_fraction: 0.0,
+        free_chemotaxis_floor: 0.0,
+        trail_gradient_gain: 0.0,
     };
     assert!(matches!(
         backend.motion_v2(&constants, Some(&motor_c), &[org], &[steered], &mut m_out),
@@ -939,6 +944,7 @@ fn wave1_settle_and_field_v2_seams_delegate_v1_and_refuse_active_v2() {
             &[MotionV2Extras {
                 basal_multiplier: 0.5,
                 motor: MotorSteeringInputs::default(),
+                trail_gradient: [0.0, 0.0],
             }],
             &mut m_out,
         ),

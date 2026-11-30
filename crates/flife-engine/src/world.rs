@@ -126,8 +126,8 @@ use flife_neural::{
 
 use crate::ancestry::{Ancestry, AncestryHeld, Followed};
 use crate::chemistry::{
-    Affinity, Chemistry, Org4Input, UptakeSettlement, composition, corpse_affinity_direction,
-    effective_affinity, symplectic_waste_direction,
+    Affinity, Chemistry, Org4Input, UptakeSettlement, blend_lysis_directions, composition,
+    corpse_affinity_direction, effective_affinity, symplectic_waste_direction,
 };
 use crate::contact::{
     ContactRules, ContactV2Buffers, ContactV2Sweep, ContactWork, CrowdingWork, PcpSweepParams,
@@ -914,6 +914,10 @@ struct Scratch {
     /// `row_to_spatial` is empty, or in spatial macro-tile order indexed by
     /// `row_to_spatial[row_idx]` on large multi-worker flat-F32 ticks.
     decisions: Vec<Decision>,
+    /// Unsaturated Carrier-1 trail energy gradients indexed by `decision_index`
+    /// when `dual-carrier-trails` + `so2-motor` + `trail_gradient_gain > 0` are
+    /// active; empty (`0` bytes) on all v1 and existing v2 presets.
+    trail_gradients: Vec<[f64; 2]>,
     /// Row indices partitioned into 8×8 spatial macro-tiles during large
     /// multi-worker flat-F32 Pass 1/Pass 2 ticks (`capacity >= 8,192` and
     /// `cells >= 32,768`; empty / 0 bytes otherwise).
@@ -1020,6 +1024,9 @@ struct DecisionLane {
     exchange: ExchangeScratch,
     /// Legacy batched path's observations of this lane's run.
     observed: Vec<Observation>,
+    /// Legacy batched path's unsaturated Carrier-1 trail gradients; empty (`0` bytes)
+    /// unless `dual-carrier-trails` + `so2-motor` + `trail_gradient_gain > 0`.
+    trail_gradients: Vec<[f64; 2]>,
     /// Expanded controller input vectors for legacy batched runs whose layout
     /// exceeds baseline `SENSOR_WIDTH` (recurrent or v2 extra sensors); empty
     /// (0 bytes) on baseline 104-input worlds.
@@ -2351,6 +2358,7 @@ impl World {
                 lane.controller.allocated_bytes(),
                 lane.exchange.allocated_bytes(),
                 capacity_bytes(&lane.observed),
+                capacity_bytes(&lane.trail_gradients),
                 capacity_bytes(&lane.controller_inputs),
                 capacity_bytes(&lane.packets),
                 lane.flows.allocated_bytes(),
@@ -2367,6 +2375,7 @@ impl World {
             [
                 capacity_bytes(&scratch.rows),
                 capacity_bytes(&scratch.decisions),
+                capacity_bytes(&scratch.trail_gradients),
                 capacity_bytes(&scratch.spatial_rows),
                 capacity_bytes(&scratch.row_to_spatial),
                 capacity_bytes(&scratch.spatial_uptake),
@@ -3073,6 +3082,7 @@ impl World {
             pyramid,
             rows,
             decisions,
+            trail_gradients,
             spatial_rows,
             row_to_spatial,
             spatial_tile_offsets,
@@ -3330,6 +3340,7 @@ impl World {
             crowding_counts,
             [from, to],
             decisions,
+            trail_gradients,
             spatial_rows,
             row_to_spatial,
             spatial_tile_offsets,
@@ -3473,7 +3484,7 @@ impl World {
         // The tick then takes each lane's ledger flows and staged emissions
         // in lane order: what one thread settling every organism in identity
         // order would have recorded, in its order.
-        let (active_settle_tiles, tick_intents) = settle_with(
+        let (active_settle_tiles, tick_intents, tick_toxicity_lysed) = settle_with(
             rules,
             population,
             observed,
@@ -3491,6 +3502,7 @@ impl World {
             from,
             watch.organism,
             decisions,
+            trail_gradients,
             working,
             lanes,
             settle_tiles,
@@ -4262,7 +4274,26 @@ impl World {
                     }
                 }
             }
-            for (index, stage) in die_list {
+            let mut di = 0_usize;
+            let mut ti = 0_usize;
+            while di < die_list.len() || ti < tick_toxicity_lysed.len() {
+                let next_die = die_list.get(di).map_or(usize::MAX, |&(i, _)| i);
+                let next_tox = tick_toxicity_lysed.get(ti).map_or(usize::MAX, |&(i, _)| i);
+                let index = next_die.min(next_tox);
+                let death_stage = if next_die == index {
+                    let stage = die_list[di].1;
+                    di += 1;
+                    Some(stage)
+                } else {
+                    None
+                };
+                let tox_lysed = if next_tox == index {
+                    let amount = tick_toxicity_lysed[ti].1;
+                    ti += 1;
+                    amount
+                } else {
+                    0.0
+                };
                 let organism = &working[index];
                 // By identity after a removal, as for the births above.
                 let genome = ordered_slots
@@ -4284,50 +4315,64 @@ impl World {
                 } else {
                     organism.decision(decisions).held.recurrent_state_array()[0]
                 };
-                let (death, corpse_dir) = if organism.lysed_residual > 0.0 {
-                    let death = Death::lysed(
-                        &rows[index],
-                        to,
-                        organism.position,
-                        stage,
-                        organism.lysed_residual,
-                    )?;
-                    let direction = rules
-                        .v2
-                        .lysis()
-                        .map_or(CorpseDirection::GeneticAffinity, |lysis| {
-                            lysis.corpse_direction
-                        });
-                    let a_eff = effective_affinity(
-                        genome.traits(),
-                        recurrent_h0,
-                        &rules.v2,
-                        rules.chemistry.affinity_norm_limit(),
-                    )?;
-                    let corpse_dir = corpse_affinity_direction(
-                        &a_eff,
-                        direction,
-                        rules.v2.active_carrier0_channels(),
-                        rules.chemistry.affinity_norm_limit(),
-                    )?;
-                    (death, corpse_dir)
-                } else {
-                    let death = Death::exhausted(&rows[index], to, organism.position, stage)?;
-                    (death, *genome.traits().affinity())
-                };
-                rules
-                    .recycling
-                    .settle_with(&rules.grid, rules.exchange, &death, &corpse_dir, recycling)?
-                    .record(&mut tick_ledger)?;
-                deaths.push(death);
+                stage_death_and_lysis(
+                    rules,
+                    &rows[index],
+                    organism,
+                    genome,
+                    recurrent_h0,
+                    to,
+                    death_stage,
+                    tox_lysed,
+                    recycling,
+                    &mut tick_ledger,
+                    deaths,
+                )?;
             }
         } else {
             let mut death_genomes = population.ascending();
+            let mut tox_cursor = 0_usize;
             survivors.clear();
             for (index, organism) in working.iter().enumerate() {
                 emitted += usize::from(organism.emitted);
+                let tox_lysed = if tick_toxicity_lysed
+                    .get(tox_cursor)
+                    .is_some_and(|&(i, _)| i == index)
+                {
+                    let amount = tick_toxicity_lysed[tox_cursor].1;
+                    tox_cursor += 1;
+                    amount
+                } else {
+                    0.0
+                };
                 match organism.vitality.fate()? {
                     Fate::Survives => {
+                        if tox_lysed > 0.0 {
+                            let genome = death_genomes.next(organism.committed.id).0.ok_or_else(
+                                || CoreError::StateConflict {
+                                    operation: "read genome",
+                                    detail: format!("{} has no genome", organism.committed.id),
+                                },
+                            )?;
+                            let recurrent_h0 = if fused_flat_values.is_some() {
+                                0.0_f32
+                            } else {
+                                organism.decision(decisions).held.recurrent_state_array()[0]
+                            };
+                            stage_death_and_lysis(
+                                rules,
+                                &rows[index],
+                                organism,
+                                genome,
+                                recurrent_h0,
+                                to,
+                                None,
+                                tox_lysed,
+                                recycling,
+                                &mut tick_ledger,
+                                deaths,
+                            )?;
+                        }
                         #[expect(
                             clippy::cast_precision_loss,
                             reason = "signed per-organism quantum delta is exact in f64 for |delta_k| <= 2^53"
@@ -4433,49 +4478,19 @@ impl World {
                         } else {
                             organism.decision(decisions).held.recurrent_state_array()[0]
                         };
-                        let (death, corpse_dir) = if organism.lysed_residual > 0.0 {
-                            let death = Death::lysed(
-                                &rows[index],
-                                to,
-                                organism.position,
-                                stage,
-                                organism.lysed_residual,
-                            )?;
-                            let direction = rules
-                                .v2
-                                .lysis()
-                                .map_or(CorpseDirection::GeneticAffinity, |lysis| {
-                                    lysis.corpse_direction
-                                });
-                            let a_eff = effective_affinity(
-                                genome.traits(),
-                                recurrent_h0,
-                                &rules.v2,
-                                rules.chemistry.affinity_norm_limit(),
-                            )?;
-                            let corpse_dir = corpse_affinity_direction(
-                                &a_eff,
-                                direction,
-                                rules.v2.active_carrier0_channels(),
-                                rules.chemistry.affinity_norm_limit(),
-                            )?;
-                            (death, corpse_dir)
-                        } else {
-                            let death =
-                                Death::exhausted(&rows[index], to, organism.position, stage)?;
-                            (death, *genome.traits().affinity())
-                        };
-                        rules
-                            .recycling
-                            .settle_with(
-                                &rules.grid,
-                                rules.exchange,
-                                &death,
-                                &corpse_dir,
-                                recycling,
-                            )?
-                            .record(&mut tick_ledger)?;
-                        deaths.push(death);
+                        stage_death_and_lysis(
+                            rules,
+                            &rows[index],
+                            organism,
+                            genome,
+                            recurrent_h0,
+                            to,
+                            Some(stage),
+                            tox_lysed,
+                            recycling,
+                            &mut tick_ledger,
+                            deaths,
+                        )?;
                     }
                 }
             }
@@ -5040,6 +5055,11 @@ impl Scratch {
             pyramid: SensorPyramid::from_config(config, &limits)?,
             rows: reserved(rows, "organism rows")?,
             decisions: reserved(rows, "decisions")?,
+            trail_gradients: if rules.v2.needs_trail_gradient() {
+                reserved(rows, "trail gradients")?
+            } else {
+                Vec::new()
+            },
             spatial_rows,
             row_to_spatial,
             spatial_tile_offsets: [0; SPATIAL_TILES + 1],
@@ -6733,7 +6753,8 @@ fn encode_for_controller_f32_into(
 }
 
 /// Direct F32 dual-carrier sensor encoding (`V2-15`) into `out_inputs_f32`,
-/// `out_trail_f32`, and `out_gradients`.
+/// `out_trail_f32`, and `out_gradients`, returning the unsaturated Carrier-1
+/// trail energy gradient `[∂_x q_1, ∂_y q_1]`.
 #[inline]
 fn encode_dual_for_controller_f32_into(
     rules: &Rules,
@@ -6743,7 +6764,7 @@ fn encode_dual_for_controller_f32_into(
     out_inputs_f32: &mut [f32; SENSOR_WIDTH],
     out_trail_f32: &mut [f32; 4],
     out_gradients: &mut [[f64; 2]; RESPONSE_TERMS],
-) -> Result<(), CoreError> {
+) -> Result<[f64; 2], CoreError> {
     let dual = rules
         .v2
         .dual_carrier()
@@ -6788,7 +6809,8 @@ fn encode_gradients_only_into(
 }
 
 /// Gradient-only dual-carrier encoding (`V2-15`) directly into `out_gradients`
-/// for an organism whose controller is not due this tick (skips 71 `tanh`s).
+/// for an organism whose controller is not due this tick (skips 71 `tanh`s),
+/// returning the unsaturated Carrier-1 trail energy gradient `[∂_x q_1, ∂_y q_1]`.
 #[inline]
 fn encode_dual_gradients_only_into(
     rules: &Rules,
@@ -6796,7 +6818,7 @@ fn encode_dual_gradients_only_into(
     raw: &DualRawSample,
     from: Tick,
     out_gradients: &mut [[f64; 2]; RESPONSE_TERMS],
-) -> Result<(), CoreError> {
+) -> Result<[f64; 2], CoreError> {
     let dual = rules
         .v2
         .dual_carrier()
@@ -7194,11 +7216,13 @@ fn decide_from_dual_raw(
     local_crowding: Option<u32>,
     [from, to]: [Tick; 2],
     controller: &mut ControllerScratch,
-) -> Result<Decision, CoreError> {
+) -> Result<(Decision, [f64; 2]), CoreError> {
     if !due(rules, organism, to) {
         let mut gradients = [[0.0; 2]; RESPONSE_TERMS];
-        encode_dual_gradients_only_into(rules, organism, raw, from, &mut gradients)?;
-        return finish_from_gradients(rules, organism, organism.held, false, gradients);
+        let trail_grad =
+            encode_dual_gradients_only_into(rules, organism, raw, from, &mut gradients)?;
+        let dec = finish_from_gradients(rules, organism, organism.held, false, gradients)?;
+        return Ok((dec, trail_grad));
     }
     let dual_obs = encode_dual_for_controller(rules, organism, raw, from)?;
     let held = evaluate_reference_held(
@@ -7211,7 +7235,8 @@ fn decide_from_dual_raw(
         to,
         controller,
     )?;
-    finish(rules, organism, held, true, &dual_obs.base)
+    let dec = finish(rules, organism, held, true, &dual_obs.base)?;
+    Ok((dec, dual_obs.trail_gradient))
 }
 
 /// Run `work` over `rows` on at most `lanes.len()` threads: this one and
@@ -8959,6 +8984,7 @@ struct SettleTileTask<'a> {
     run: &'a mut [Working],
     buf: &'a mut SettleTileBuf,
     intents: Vec<(usize, BirthIntent)>,
+    toxicity_lysed: Vec<(usize, f64)>,
 }
 
 /// Cold out-of-line baseline-V1 reproduction attempt evaluation for
@@ -9137,6 +9163,7 @@ fn finish_pre_settled_stage45_fused(
             run,
             buf,
             intents: Vec::new(),
+            toxicity_lysed: Vec::new(),
         })
         .collect();
     let res = flife_core::pool::try_parallel_tasks(
@@ -9296,6 +9323,7 @@ fn finish_pre_settled_stage45(
             run,
             buf,
             intents: Vec::new(),
+            toxicity_lysed: Vec::new(),
         })
         .collect();
     flife_core::pool::try_parallel_tasks_with_lanes(
@@ -9402,10 +9430,11 @@ fn settle_all(
     from: Tick,
     watched: Option<OrganismId>,
     decisions: &[Decision],
+    trail_gradients: &[[f64; 2]],
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
-) -> Result<(usize, Vec<(usize, BirthIntent)>), CoreError> {
+) -> Result<(usize, Vec<(usize, BirthIntent)>, Vec<(usize, f64)>), CoreError> {
     let (by_demand, granted, compositions, packet_compositions) = grants;
     let (row_to_spatial, spatial_uptake) = spatial_precomputed;
     let use_precomputed = !spatial_uptake.is_empty()
@@ -9461,6 +9490,7 @@ fn settle_all(
                 run,
                 buf,
                 intents: Vec::new(),
+                toxicity_lysed: Vec::new(),
             })
             .collect();
         flife_core::pool::try_parallel_tasks_with_lanes(
@@ -9518,10 +9548,15 @@ fn settle_all(
                             detail: format!("{} has no genome", organism.committed.id),
                         })?;
                     let decision = organism.decision(decisions);
+                    let trail_gradient = trail_gradients
+                        .get(organism.decision_index as usize)
+                        .copied()
+                        .unwrap_or([0.0, 0.0]);
                     let traits = genome.traits();
                     let mut stages = Reference {
                         traits,
                         decision,
+                        trail_gradient,
                         parameters: parameter_count(&rules.catalog, genome)?,
                         packets: packet_slice,
                         compositions,
@@ -9543,6 +9578,9 @@ fn settle_all(
                         exchange,
                         record,
                     )?;
+                    if settled.toxicity_lysed > 0.0 {
+                        task.toxicity_lysed.push((row_idx, settled.toxicity_lysed));
+                    }
                     settled.apply(organism);
                     if let Some(intent) = intent {
                         task.intents.push((row_idx, intent));
@@ -9552,12 +9590,16 @@ fn settle_all(
             },
         )?;
         let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
+        let total_tox: usize = tasks.iter().map(|t| t.toxicity_lysed.len()).sum();
         let mut intents = Vec::new();
         reserve_for(&mut intents, total_intents, "birth intents")?;
+        let mut toxicity_lysed = Vec::new();
+        reserve_for(&mut toxicity_lysed, total_tox, "toxicity lysis")?;
         for task in tasks {
             intents.extend(task.intents);
+            toxicity_lysed.extend(task.toxicity_lysed);
         }
-        return Ok((active_tiles, intents));
+        return Ok((active_tiles, intents, toxicity_lysed));
     }
     let lane_intents = in_runs_mut(working, lanes, "settle", &|start, run, lane| {
         let DecisionLane {
@@ -9575,6 +9617,7 @@ fn settle_all(
             .map(|first| population.ascending_from(first.committed.id));
         let mut stack_packets = [(0.0_f64, 0_u32); PACKETS_PER_ORGANISM];
         let mut local_intents = Vec::new();
+        let mut local_toxicity_lysed = Vec::new();
         for (offset, organism) in run.iter_mut().enumerate() {
             let row_idx = start + offset;
             let precomputed_uptake: Option<PrecomputedUptake> =
@@ -9616,10 +9659,15 @@ fn settle_all(
                     detail: format!("{} has no genome", organism.committed.id),
                 })?;
             let decision = organism.decision(decisions);
+            let trail_gradient = trail_gradients
+                .get(organism.decision_index as usize)
+                .copied()
+                .unwrap_or([0.0, 0.0]);
             let traits = genome.traits();
             let mut stages = Reference {
                 traits,
                 decision,
+                trail_gradient,
                 parameters: parameter_count(&rules.catalog, genome)?,
                 packets: packet_slice,
                 compositions,
@@ -9640,20 +9688,27 @@ fn settle_all(
                 exchange,
                 record,
             )?;
+            if settled.toxicity_lysed > 0.0 {
+                local_toxicity_lysed.push((row_idx, settled.toxicity_lysed));
+            }
             settled.apply(organism);
             if let Some(intent) = intent {
                 local_intents.push((row_idx, intent));
             }
         }
-        Ok(local_intents)
+        Ok((local_intents, local_toxicity_lysed))
     })?;
-    let total_intents: usize = lane_intents.iter().map(Vec::len).sum();
+    let total_intents: usize = lane_intents.iter().map(|(intents, _)| intents.len()).sum();
+    let total_tox: usize = lane_intents.iter().map(|(_, tox)| tox.len()).sum();
     let mut intents = Vec::new();
     reserve_for(&mut intents, total_intents, "birth intents")?;
-    for local in lane_intents {
-        intents.extend(local);
+    let mut toxicity_lysed = Vec::new();
+    reserve_for(&mut toxicity_lysed, total_tox, "toxicity lysis")?;
+    for (local_intents, local_tox) in lane_intents {
+        intents.extend(local_intents);
+        toxicity_lysed.extend(local_tox);
     }
-    Ok((0, intents))
+    Ok((0, intents, toxicity_lysed))
 }
 
 /// The fewest unique debited cells a lane takes in [`compositions_into`].
@@ -9935,11 +9990,14 @@ fn decide_all(
     crowding_counts: &[u32],
     ticks: [Tick; 2],
     decisions: &mut Vec<Decision>,
+    trail_gradients: &mut Vec<[f64; 2]>,
     lanes: &mut [DecisionLane],
 ) -> Result<usize, CoreError> {
     let dual_carrier = rules.v2.dual_carrier().is_some();
+    let capture_trail = rules.v2.needs_trail_gradient();
     if rows.is_empty() {
         decisions.clear();
+        trail_gradients.clear();
         return Ok(0);
     }
     reserve_for(
@@ -9948,6 +10006,16 @@ fn decide_all(
         "decisions",
     )?;
     set_len_reuse(decisions, rows.len(), Decision::empty());
+    if capture_trail {
+        reserve_for(
+            trail_gradients,
+            rows.len().saturating_sub(trail_gradients.len()),
+            "trail gradients",
+        )?;
+        set_len_reuse(trail_gradients, rows.len(), [0.0, 0.0]);
+    } else {
+        trail_gradients.clear();
+    }
     let worker_budget = lanes.len().max(1);
     let max_tiles = rows.len().div_ceil(MINIMUM_ROWS_PER_LANE).max(1);
     let tile_count = if worker_budget <= 1 || max_tiles <= 1 {
@@ -9964,19 +10032,31 @@ fn decide_all(
         start: usize,
         run: &'a [Organism],
         dec_out: &'a mut [Decision],
+        trail_out: &'a mut [[f64; 2]],
         evaluated: usize,
     }
-    let mut tiles: Vec<DecideTile<'_>> = rows
+    let mut rem_trail = trail_gradients.as_mut_slice();
+    let mut tiles: Vec<DecideTile<'_>> = Vec::with_capacity(tile_count);
+    for (idx, (run, dec_out)) in rows
         .chunks(tile_len)
         .zip(decisions.chunks_mut(tile_len))
         .enumerate()
-        .map(|(idx, (run, dec_out))| DecideTile {
+    {
+        let trail_out = if rem_trail.is_empty() {
+            &mut [][..]
+        } else {
+            let (my_trail, next_trail) = rem_trail.split_at_mut(run.len());
+            rem_trail = next_trail;
+            my_trail
+        };
+        tiles.push(DecideTile {
             start: idx * tile_len,
             run,
             dec_out,
+            trail_out,
             evaluated: 0,
-        })
-        .collect();
+        });
+    }
     flife_core::pool::try_parallel_tasks_with_lanes(
         worker_budget,
         "decide",
@@ -9986,6 +10066,7 @@ fn decide_all(
             let start = tile.start;
             let run = tile.run;
             let dec_out = &mut *tile.dec_out;
+            let trail_out = &mut *tile.trail_out;
             let mut local_eval = 0_usize;
             let DecisionLane { controller, .. } = lane;
             let mut live = run.first().map(|first| population.ascending_from(first.id));
@@ -10005,7 +10086,7 @@ fn decide_all(
                             None => view
                                 .sample_dual(organism.position, genome.traits().sensing_scale())?,
                         };
-                        *slot = decide_from_dual_raw(
+                        let (dec, trail_grad) = decide_from_dual_raw(
                             rules,
                             genome,
                             organism,
@@ -10014,6 +10095,10 @@ fn decide_all(
                             ticks,
                             controller,
                         )?;
+                        *slot = dec;
+                        if let Some(t) = trail_out.get_mut(index) {
+                            *t = trail_grad;
+                        }
                         local_eval += usize::from(slot.evaluated);
                     }
                     tile.evaluated = local_eval;
@@ -10030,7 +10115,8 @@ fn decide_all(
                     .enumerate()
                 {
                     let count = chunk.len();
-                    let base = start + chunk_idx * SAMPLE_BATCH;
+                    let local_base = chunk_idx * SAMPLE_BATCH;
+                    let base = start + local_base;
                     for i in 0..count {
                         let organism = &chunk[i];
                         let genome = live
@@ -10050,7 +10136,7 @@ fn decide_all(
                         let Some(genome) = batch_genomes[i] else {
                             return Ok(());
                         };
-                        let dec = decide_from_dual_raw(
+                        let (dec, trail_grad) = decide_from_dual_raw(
                             rules,
                             genome,
                             &chunk[i],
@@ -10061,6 +10147,9 @@ fn decide_all(
                         )?;
                         local_eval += usize::from(dec.evaluated);
                         dec_chunk[i] = dec;
+                        if let Some(t) = trail_out.get_mut(local_base + i) {
+                            *t = trail_grad;
+                        }
                         Ok(())
                     })?;
                 }
@@ -10356,6 +10445,7 @@ fn decide_all_spatial(
     crowding_counts: &[u32],
     ticks: [Tick; 2],
     decisions: &mut Vec<Decision>,
+    trail_gradients: &mut Vec<[f64; 2]>,
     spatial_rows: &mut Vec<u32>,
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
@@ -10394,6 +10484,16 @@ fn decide_all_spatial(
         "decisions",
     )?;
     set_len_reuse(decisions, rows.len(), Decision::empty());
+    if rules.v2.needs_trail_gradient() {
+        reserve_for(
+            trail_gradients,
+            rows.len().saturating_sub(trail_gradients.len()),
+            "trail gradients",
+        )?;
+        set_len_reuse(trail_gradients, rows.len(), [0.0, 0.0]);
+    } else {
+        trail_gradients.clear();
+    }
 
     let max_sub_tile = rows
         .len()
@@ -10402,10 +10502,12 @@ fn decide_all_spatial(
     struct SpatialRefTile<'a> {
         row_indices: &'a [u32],
         dec_out: &'a mut [Decision],
+        trail_out: &'a mut [[f64; 2]],
         evaluated: usize,
     }
     let mut tiles: Vec<SpatialRefTile<'_>> = Vec::with_capacity(SPATIAL_TILES);
     let mut rem_dec = decisions.as_mut_slice();
+    let mut rem_trail = trail_gradients.as_mut_slice();
     for (t, &count) in tile_counts.iter().enumerate() {
         if count == 0 {
             continue;
@@ -10416,9 +10518,17 @@ fn decide_all_spatial(
             let sub_len = (count - off).min(max_sub_tile);
             let (my_dec, next_dec) = rem_dec.split_at_mut(sub_len);
             rem_dec = next_dec;
+            let my_trail = if rem_trail.is_empty() {
+                &mut [][..]
+            } else {
+                let (head, tail) = rem_trail.split_at_mut(sub_len);
+                rem_trail = tail;
+                head
+            };
             tiles.push(SpatialRefTile {
                 row_indices: &spatial_rows[base + off..base + off + sub_len],
                 dec_out: my_dec,
+                trail_out: my_trail,
                 evaluated: 0,
             });
             off += sub_len;
@@ -10440,12 +10550,14 @@ fn decide_all_spatial(
                 scale: 1.0,
             }; SAMPLE_BATCH];
             let mut batch_genomes: [Option<&Genome>; SAMPLE_BATCH] = [None; SAMPLE_BATCH];
-            for (idx_chunk, dec_chunk) in tile
+            for (chunk_idx, (idx_chunk, dec_chunk)) in tile
                 .row_indices
                 .chunks(SAMPLE_BATCH)
                 .zip(tile.dec_out.chunks_mut(SAMPLE_BATCH))
+                .enumerate()
             {
                 let count = idx_chunk.len();
+                let local_base = chunk_idx * SAMPLE_BATCH;
                 for i in 0..count {
                     let row_idx = idx_chunk[i] as usize;
                     let organism = &rows[row_idx];
@@ -10473,7 +10585,7 @@ fn decide_all_spatial(
                             return Ok(());
                         };
                         let row_idx = idx_chunk[i] as usize;
-                        let dec = decide_from_dual_raw(
+                        let (dec, trail_grad) = decide_from_dual_raw(
                             rules,
                             genome,
                             &rows[row_idx],
@@ -10484,6 +10596,9 @@ fn decide_all_spatial(
                         )?;
                         local_eval += usize::from(dec.evaluated);
                         dec_chunk[i] = dec;
+                        if let Some(t) = tile.trail_out.get_mut(local_base + i) {
+                            *t = trail_grad;
+                        }
                         Ok(())
                     })?;
                 } else {
@@ -10533,6 +10648,7 @@ fn decide_with(
     crowding_counts: &[u32],
     ticks: [Tick; 2],
     decisions: &mut Vec<Decision>,
+    trail_gradients: &mut Vec<[f64; 2]>,
     spatial_rows: &mut Vec<u32>,
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
@@ -10559,6 +10675,7 @@ fn decide_with(
             crowding_counts,
             ticks,
             decisions,
+            trail_gradients,
             spatial_rows,
             row_to_spatial,
             spatial_tile_offsets,
@@ -10577,6 +10694,7 @@ fn decide_with(
             crowding_counts,
             ticks,
             decisions,
+            trail_gradients,
             lanes,
         );
     };
@@ -10591,6 +10709,7 @@ fn decide_with(
             crowding_counts,
             ticks,
             decisions,
+            trail_gradients,
             spatial_rows,
             row_to_spatial,
             spatial_tile_offsets,
@@ -10614,6 +10733,7 @@ fn decide_with(
             crowding_counts,
             ticks,
             decisions,
+            trail_gradients,
             lanes,
             device,
             outputs,
@@ -10660,6 +10780,7 @@ fn decide_with(
                 crowding_counts,
                 ticks,
                 decisions,
+                trail_gradients,
                 lanes,
             )
         }
@@ -10677,6 +10798,7 @@ fn decide_with(
                 crowding_counts,
                 ticks,
                 decisions,
+                trail_gradients,
                 lanes,
             )
         }
@@ -10702,6 +10824,7 @@ fn pass1_flat_f32<'p>(
     start: usize,
     run: &[Organism],
     decisions_out: &mut [Decision],
+    trail_out: &mut [[f64; 2]],
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut Vec<FlatControllerJob<'p>>,
@@ -10798,7 +10921,7 @@ fn pass1_flat_f32<'p>(
                             detail: "flat input slice narrower than SENSOR_WIDTH".to_owned(),
                         })?;
                     let mut trail_f32 = [0.0_f32; 4];
-                    encode_dual_for_controller_f32_into(
+                    let trail_grad = encode_dual_for_controller_f32_into(
                         rules,
                         organism,
                         &raw,
@@ -10807,6 +10930,9 @@ fn pass1_flat_f32<'p>(
                         &mut trail_f32,
                         &mut dec.gradients,
                     )?;
+                    if let Some(t) = trail_out.get_mut(index) {
+                        *t = trail_grad;
+                    }
                     let finite_slot =
                         in_finite
                             .get_mut(local_due)
@@ -10820,13 +10946,16 @@ fn pass1_flat_f32<'p>(
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {
-                    encode_dual_gradients_only_into(
+                    let trail_grad = encode_dual_gradients_only_into(
                         rules,
                         organism,
                         &raw,
                         from,
                         &mut dec.gradients,
                     )?;
+                    if let Some(t) = trail_out.get_mut(index) {
+                        *t = trail_grad;
+                    }
                     dec.held.copy_active_from(&organism.held);
                     dec.evaluated = false;
                     decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
@@ -10907,7 +11036,7 @@ fn pass1_flat_f32<'p>(
                             detail: "flat input slice narrower than SENSOR_WIDTH".to_owned(),
                         })?;
                     let mut trail_f32 = [0.0_f32; 4];
-                    encode_dual_for_controller_f32_into(
+                    let trail_grad = encode_dual_for_controller_f32_into(
                         rules,
                         organism,
                         raw,
@@ -10916,6 +11045,9 @@ fn pass1_flat_f32<'p>(
                         &mut trail_f32,
                         &mut dec.gradients,
                     )?;
+                    if let Some(t) = trail_out.get_mut(local_base + i) {
+                        *t = trail_grad;
+                    }
                     finish_due_row(
                         dst,
                         &mut chunk_in_fin[d],
@@ -10927,13 +11059,16 @@ fn pass1_flat_f32<'p>(
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {
-                    encode_dual_gradients_only_into(
+                    let trail_grad = encode_dual_gradients_only_into(
                         rules,
                         organism,
                         raw,
                         from,
                         &mut dec.gradients,
                     )?;
+                    if let Some(t) = trail_out.get_mut(local_base + i) {
+                        *t = trail_grad;
+                    }
                     dec.held.copy_active_from(&organism.held);
                     dec.evaluated = false;
                     decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
@@ -11156,6 +11291,7 @@ fn pass1_flat_f32_spatial<'p>(
     [from, to]: [Tick; 2],
     row_indices: &[u32],
     decisions_out: &mut [Decision],
+    trail_out: &mut [[f64; 2]],
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut [FlatControllerJob<'p>],
@@ -11313,7 +11449,7 @@ fn pass1_flat_f32_spatial<'p>(
                             detail: "flat input slice narrower than SENSOR_WIDTH".to_owned(),
                         })?;
                     let mut trail_f32 = [0.0_f32; 4];
-                    encode_dual_for_controller_f32_into(
+                    let trail_grad = encode_dual_for_controller_f32_into(
                         rules,
                         organism,
                         raw,
@@ -11322,6 +11458,9 @@ fn pass1_flat_f32_spatial<'p>(
                         &mut trail_f32,
                         &mut dec.gradients,
                     )?;
+                    if let Some(t) = trail_out.get_mut(local_base + i) {
+                        *t = trail_grad;
+                    }
                     finish_due_row(
                         dst,
                         &mut chunk_in_fin[d],
@@ -11332,13 +11471,16 @@ fn pass1_flat_f32_spatial<'p>(
                     // Pass 2 overwrites `dec.held` for every evaluated organism.
                     dec.evaluated = true;
                 } else {
-                    encode_dual_gradients_only_into(
+                    let trail_grad = encode_dual_gradients_only_into(
                         rules,
                         organism,
                         raw,
                         from,
                         &mut dec.gradients,
                     )?;
+                    if let Some(t) = trail_out.get_mut(local_base + i) {
+                        *t = trail_grad;
+                    }
                     dec.held.copy_active_from(&organism.held);
                     dec.evaluated = false;
                     decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
@@ -11606,6 +11748,7 @@ fn decide_batched_flat_f32(
     crowding_counts: &[u32],
     [from, to]: [Tick; 2],
     decisions: &mut Vec<Decision>,
+    trail_gradients: &mut Vec<[f64; 2]>,
     spatial_rows: &mut Vec<u32>,
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
@@ -11624,6 +11767,7 @@ fn decide_batched_flat_f32(
     }
     if rows.is_empty() {
         decisions.clear();
+        trail_gradients.clear();
         flat_inputs_f32.clear();
         flat_inputs_finite.clear();
         flat_outputs.clear();
@@ -11639,6 +11783,16 @@ fn decide_batched_flat_f32(
         "decisions",
     )?;
     set_len_reuse(decisions, rows.len(), Decision::empty());
+    if rules.v2.needs_trail_gradient() {
+        reserve_for(
+            trail_gradients,
+            rows.len().saturating_sub(trail_gradients.len()),
+            "trail gradients",
+        )?;
+        set_len_reuse(trail_gradients, rows.len(), [0.0, 0.0]);
+    } else {
+        trail_gradients.clear();
+    }
     let sensors = rules.v2.sensors();
     let actions = rules.v2.actions();
     let input_width = sensors.input_width();
@@ -11778,6 +11932,7 @@ fn decide_batched_flat_f32(
                         [from, to],
                         &spatial_rows[first_spec.start..first_spec.start + first_spec.len],
                         &mut decisions[..first_spec.len],
+                        &mut [],
                         &mut flat_inputs_f32[..first_spec.due_count * input_width],
                         &mut flat_inputs_finite[..first_spec.due_count],
                         &mut [],
@@ -11886,18 +12041,27 @@ fn decide_batched_flat_f32(
                 struct Pass1SpatialTile<'a, 'p> {
                     row_indices: &'a [u32],
                     decisions: &'a mut [Decision],
+                    trail_out: &'a mut [[f64; 2]],
                     in_f32: &'a mut [f32],
                     in_fin: &'a mut [u8],
                     jobs: &'a mut [FlatControllerJob<'p>],
                 }
                 let mut tiles: Vec<Pass1SpatialTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
                 let mut rem_dec = decisions.as_mut_slice();
+                let mut rem_trail = trail_gradients.as_mut_slice();
                 let mut rem_f32 = flat_inputs_f32.as_mut_slice();
                 let mut rem_fin = flat_inputs_finite.as_mut_slice();
                 let mut rem_jobs = flat_jobs.as_mut_slice();
                 for spec in &sub_specs {
                     let (my_dec, next_dec) = rem_dec.split_at_mut(spec.len);
                     rem_dec = next_dec;
+                    let my_trail = if rem_trail.is_empty() {
+                        &mut [][..]
+                    } else {
+                        let (head, tail) = rem_trail.split_at_mut(spec.len);
+                        rem_trail = tail;
+                        head
+                    };
                     let (my_f32, next_f32) = rem_f32.split_at_mut(spec.due_count * input_width);
                     rem_f32 = next_f32;
                     let (my_fin, next_fin) = rem_fin.split_at_mut(spec.due_count);
@@ -11907,6 +12071,7 @@ fn decide_batched_flat_f32(
                     tiles.push(Pass1SpatialTile {
                         row_indices: &spatial_rows[spec.start..spec.start + spec.len],
                         decisions: my_dec,
+                        trail_out: my_trail,
                         in_f32: my_f32,
                         in_fin: my_fin,
                         jobs: my_jobs,
@@ -11927,6 +12092,7 @@ fn decide_batched_flat_f32(
                             [from, to],
                             tile.row_indices,
                             tile.decisions,
+                            tile.trail_out,
                             tile.in_f32,
                             tile.in_fin,
                             tile.jobs,
@@ -12378,6 +12544,7 @@ fn decide_batched_flat_f32(
                 0,
                 rows,
                 decisions.as_mut_slice(),
+                trail_gradients.as_mut_slice(),
                 flat_inputs_f32.as_mut_slice(),
                 flat_inputs_finite.as_mut_slice(),
                 &mut jobs,
@@ -12388,11 +12555,13 @@ fn decide_batched_flat_f32(
                 start: usize,
                 run: &'a [Organism],
                 decisions: &'a mut [Decision],
+                trail_out: &'a mut [[f64; 2]],
                 in_f32: &'a mut [f32],
                 in_fin: &'a mut [u8],
                 jobs: Vec<FlatControllerJob<'p>>,
             }
             let mut tiles: Vec<Pass1Tile<'_, '_>> = Vec::with_capacity(tile_due_info.len());
+            let mut rem_trail = trail_gradients.as_mut_slice();
             let mut rem_f32 = flat_inputs_f32.as_mut_slice();
             let mut rem_fin = flat_inputs_finite.as_mut_slice();
             for (idx, ((run, dec_slice), &(_, due_count))) in rows
@@ -12401,6 +12570,13 @@ fn decide_batched_flat_f32(
                 .zip(tile_due_info.iter())
                 .enumerate()
             {
+                let my_trail = if rem_trail.is_empty() {
+                    &mut [][..]
+                } else {
+                    let (head, tail) = rem_trail.split_at_mut(run.len());
+                    rem_trail = tail;
+                    head
+                };
                 let (my_f32, next_f32) = rem_f32.split_at_mut(due_count * input_width);
                 rem_f32 = next_f32;
                 let (my_fin, next_fin) = rem_fin.split_at_mut(due_count);
@@ -12411,6 +12587,7 @@ fn decide_batched_flat_f32(
                     start: idx * tile_len,
                     run,
                     decisions: dec_slice,
+                    trail_out: my_trail,
                     in_f32: my_f32,
                     in_fin: my_fin,
                     jobs,
@@ -12431,6 +12608,7 @@ fn decide_batched_flat_f32(
                         tile.start,
                         tile.run,
                         tile.decisions,
+                        tile.trail_out,
                         tile.in_f32,
                         tile.in_fin,
                         &mut tile.jobs,
@@ -12675,6 +12853,7 @@ fn decide_batched(
     crowding_counts: &[u32],
     [from, to]: [Tick; 2],
     decisions: &mut Vec<Decision>,
+    trail_gradients: &mut Vec<[f64; 2]>,
     lanes: &mut [DecisionLane],
     device: &mut dyn ControllerBackend,
     outputs: &mut Vec<Option<RawOutputs>>,
@@ -12687,9 +12866,11 @@ fn decide_batched(
     let raw_output_width = actions.raw_output_width();
     let needs_expanded = input_width > SENSOR_WIDTH;
     let dual_carrier = rules.v2.dual_carrier().is_some();
+    let capture_trail = rules.v2.needs_trail_gradient();
 
     for lane in lanes.iter_mut() {
         lane.observed.clear();
+        lane.trail_gradients.clear();
         lane.controller_inputs.clear();
         lane.due_offset = 0;
         lane.due_count = 0;
@@ -12701,10 +12882,14 @@ fn decide_batched(
         };
         let DecisionLane {
             observed,
+            trail_gradients: lane_trails,
             controller_inputs,
             ..
         } = lane;
         reserve_for(observed, run.len(), "observations")?;
+        if capture_trail {
+            reserve_for(lane_trails, run.len(), "trail gradients")?;
+        }
         if needs_expanded {
             reserve_for(controller_inputs, run.len(), "controller inputs")?;
         }
@@ -12759,6 +12944,9 @@ fn decide_batched(
                         ));
                     }
                     observed.push(dual_obs.base);
+                    if capture_trail {
+                        lane_trails.push(dual_obs.trail_gradient);
+                    }
                 }
                 return Ok(());
             }
@@ -12785,6 +12973,14 @@ fn decide_batched(
                 let obs_base = observed.len();
                 observed.resize(obs_base + count, ZERO_OBS);
                 let obs_slice = &mut observed[obs_base..obs_base + count];
+                if capture_trail {
+                    lane_trails.resize(obs_base + count, [0.0, 0.0]);
+                }
+                let trail_slice = if capture_trail {
+                    &mut lane_trails[obs_base..obs_base + count]
+                } else {
+                    &mut [][..]
+                };
                 if needs_expanded {
                     let in_base = controller_inputs.len();
                     controller_inputs.resize(in_base + count, [0.0_f64; MAX_SENSOR_WIDTH]);
@@ -12799,12 +12995,18 @@ fn decide_batched(
                             crowding_counts.get(base + i).copied(),
                         );
                         obs_slice[i] = dual_obs.base;
+                        if let Some(t) = trail_slice.get_mut(i) {
+                            *t = dual_obs.trail_gradient;
+                        }
                         Ok(())
                     })?;
                 } else {
                     view.sample_dual_batch_each(&queries[..count], |i, raw| {
                         let dual_obs = encode_dual_for_controller(rules, &chunk[i], raw, from)?;
                         obs_slice[i] = dual_obs.base;
+                        if let Some(t) = trail_slice.get_mut(i) {
+                            *t = dual_obs.trail_gradient;
+                        }
                         Ok(())
                     })?;
                 }
@@ -12987,6 +13189,7 @@ fn decide_batched(
 
     if rows.is_empty() {
         decisions.clear();
+        trail_gradients.clear();
     } else {
         reserve_for(
             decisions,
@@ -12994,6 +13197,13 @@ fn decide_batched(
             "decisions",
         )?;
         set_len_reuse(decisions, rows.len(), Decision::empty());
+        trail_gradients.clear();
+        if capture_trail {
+            reserve_for(trail_gradients, rows.len(), "trail gradients")?;
+            for lane in lanes.iter() {
+                trail_gradients.extend_from_slice(&lane.trail_gradients);
+            }
+        }
     }
     let outputs_slice: &[Option<RawOutputs>] = outputs;
     let worker_budget = lanes.len();
@@ -13110,6 +13320,126 @@ fn find(working: &[Working], id: OrganismId) -> Option<&Working> {
         .binary_search_by_key(&id, |organism| organism.committed.id)
         .ok()
         .and_then(|index| working.get(index))
+}
+
+/// Stage an organism's Phase-8 death and/or conserved Stage-1 toxicity lysis
+/// into `recycling` (at most ONE `Deposits` entry per organism, respecting
+/// Trap C) and append any death record to `deaths`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Phase-8 recycling helper combining viability-floor corpse lysis and Stage-1 toxicity lysis"
+)]
+fn stage_death_and_lysis(
+    rules: &Rules,
+    row: &Organism,
+    organism: &Working,
+    genome: &Genome,
+    recurrent_h0: f32,
+    to: Tick,
+    death_stage: Option<BudgetStage>,
+    toxicity_lysed: f64,
+    recycling: &mut Deposits,
+    tick_ledger: &mut TickLedger,
+    deaths: &mut Vec<Death>,
+) -> Result<(), CoreError> {
+    let active_ch = rules.v2.active_carrier0_channels();
+    let norm_limit = rules.chemistry.affinity_norm_limit();
+    if let Some(stage) = death_stage {
+        if toxicity_lysed > 0.0 {
+            let a_eff = effective_affinity(genome.traits(), recurrent_h0, &rules.v2, norm_limit)?;
+            let tox_dir_kind = rules
+                .v2
+                .lysis()
+                .map_or(CorpseDirection::NegatedAffinity, |lysis| {
+                    lysis.toxicity_lysis_direction
+                });
+            let tox_dir = corpse_affinity_direction(&a_eff, tox_dir_kind, active_ch, norm_limit)?;
+            if organism.lysed_residual > 0.0 {
+                let death = Death::lysed(row, to, organism.position, stage, organism.lysed_residual)?;
+                let corpse_dir_kind = rules
+                    .v2
+                    .lysis()
+                    .map_or(CorpseDirection::GeneticAffinity, |lysis| {
+                        lysis.corpse_direction
+                    });
+                let corpse_dir =
+                    corpse_affinity_direction(&a_eff, corpse_dir_kind, active_ch, norm_limit)?;
+                let corpse_offered = rules.recycling.fraction() * organism.lysed_residual;
+                let total_paid = organism.lysed_residual + toxicity_lysed;
+                let total_offered = (corpse_offered + toxicity_lysed).min(total_paid);
+                let blended = blend_lysis_directions(
+                    &corpse_dir,
+                    corpse_offered,
+                    &tox_dir,
+                    toxicity_lysed,
+                    norm_limit,
+                )?;
+                recycling.push_with(
+                    &rules.grid,
+                    rules.exchange,
+                    organism.committed.id,
+                    organism.position,
+                    total_paid,
+                    total_offered,
+                    &blended,
+                )?;
+                deaths.push(death);
+            } else {
+                let death = Death::exhausted(row, to, organism.position, stage)?;
+                recycling.push_with(
+                    &rules.grid,
+                    rules.exchange,
+                    organism.committed.id,
+                    organism.position,
+                    toxicity_lysed,
+                    toxicity_lysed,
+                    &tox_dir,
+                )?;
+                deaths.push(death);
+            }
+        } else {
+            let (death, corpse_dir) = if organism.lysed_residual > 0.0 {
+                let death = Death::lysed(row, to, organism.position, stage, organism.lysed_residual)?;
+                let direction = rules
+                    .v2
+                    .lysis()
+                    .map_or(CorpseDirection::GeneticAffinity, |lysis| {
+                        lysis.corpse_direction
+                    });
+                let a_eff = effective_affinity(genome.traits(), recurrent_h0, &rules.v2, norm_limit)?;
+                let corpse_dir =
+                    corpse_affinity_direction(&a_eff, direction, active_ch, norm_limit)?;
+                (death, corpse_dir)
+            } else {
+                let death = Death::exhausted(row, to, organism.position, stage)?;
+                (death, *genome.traits().affinity())
+            };
+            rules
+                .recycling
+                .settle_with(&rules.grid, rules.exchange, &death, &corpse_dir, recycling)?
+                .record(tick_ledger)?;
+            deaths.push(death);
+        }
+    } else if toxicity_lysed > 0.0 {
+        let a_eff = effective_affinity(genome.traits(), recurrent_h0, &rules.v2, norm_limit)?;
+        let tox_dir_kind = rules
+            .v2
+            .lysis()
+            .map_or(CorpseDirection::NegatedAffinity, |lysis| {
+                lysis.toxicity_lysis_direction
+            });
+        let tox_dir = corpse_affinity_direction(&a_eff, tox_dir_kind, active_ch, norm_limit)?;
+        recycling.push_with(
+            &rules.grid,
+            rules.exchange,
+            organism.committed.id,
+            organism.committed.position,
+            toxicity_lysed,
+            toxicity_lysed,
+            &tox_dir,
+        )?;
+    }
+    Ok(())
 }
 
 /// The tiny-reservoir / viability-floor lysis stage, the last of §8.2.
@@ -13264,6 +13594,7 @@ struct Settled {
     emitted: bool,
     has_intent: bool,
     emission_paid: f64,
+    toxicity_lysed: f64,
 }
 
 impl Settled {
@@ -13279,6 +13610,7 @@ impl Settled {
             emitted: organism.emitted,
             has_intent: organism.has_intent,
             emission_paid: organism.emission_paid,
+            toxicity_lysed: 0.0,
         }
     }
 
@@ -13374,6 +13706,7 @@ trait Stages {
 struct Reference<'a> {
     traits: &'a Traits,
     decision: &'a Decision,
+    trail_gradient: [f64; 2],
     parameters: u32,
     packets: &'a [(f64, u32)],
     compositions: &'a [[f64; CHANNELS]],
@@ -13461,6 +13794,7 @@ impl Stages for Reference<'_> {
                     budget.remaining(),
                     &constants,
                     MotorSteeringInputs::from(motor),
+                    self.trail_gradient,
                 )?
             }
             _ if trusted => rules.motion.acceleration_slice(
@@ -14177,6 +14511,19 @@ fn settle_stages(
     let mut footprint = CachedFootprint::new();
     let opening = settled.budget.remaining();
     let uptake = stages.uptake(rules, organism, &mut settled.budget)?;
+    let (toxicity_lysed, toxicity_dissipated) = if let Some(lysis) = rules
+        .v2
+        .lysis()
+        .filter(|lysis| lysis.toxicity_lysis_fraction > 0.0)
+        && uptake.toxicity.paid > 0.0
+    {
+        let lysed =
+            (lysis.toxicity_lysis_fraction * uptake.toxicity.paid).min(uptake.toxicity.paid);
+        (lysed, uptake.toxicity.paid - lysed)
+    } else {
+        (0.0, uptake.toxicity.paid)
+    };
+    settled.toxicity_lysed = toxicity_lysed;
     let mut byproduct_staged = 0.0;
     if let (Some(waste_rule), Some(byproducts)) = (rules.v2.waste(), byproducts) {
         let unconverted = sub_down(uptake.absorbed, uptake.gain).max(0.0);
@@ -14209,12 +14556,24 @@ fn settle_stages(
             if retained_uptake != 0.0 || uptake.gain != 0.0 {
                 ledger.transfer(Transfer::Uptake, retained_uptake, uptake.gain)?;
             }
-            if uptake.toxicity.paid != 0.0 {
-                ledger.record(Flow::Toxicity, uptake.toxicity.paid)?;
+            if toxicity_dissipated != 0.0 {
+                ledger.record(Flow::Toxicity, toxicity_dissipated)?;
             }
             byproduct_staged = candidate;
         } else {
-            uptake.record(ledger)?;
+            if uptake.absorbed != 0.0 || uptake.gain != 0.0 {
+                ledger.transfer(Transfer::Uptake, uptake.absorbed, uptake.gain)?;
+            }
+            if toxicity_dissipated != 0.0 {
+                ledger.record(Flow::Toxicity, toxicity_dissipated)?;
+            }
+        }
+    } else if toxicity_lysed > 0.0 {
+        if uptake.absorbed != 0.0 || uptake.gain != 0.0 {
+            ledger.transfer(Transfer::Uptake, uptake.absorbed, uptake.gain)?;
+        }
+        if toxicity_dissipated != 0.0 {
+            ledger.record(Flow::Toxicity, toxicity_dissipated)?;
         }
     } else {
         uptake.record(ledger)?;

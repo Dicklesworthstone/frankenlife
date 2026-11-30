@@ -163,7 +163,9 @@ pub struct MotionOrganism {
 }
 
 /// Run-constant parameters for `V2-05` (`so2-motor`) neural chemotaxis,
-/// chiral contour patrol, and energy-scaled guarded heading propulsion.
+/// chiral contour patrol, energy-scaled guarded heading propulsion,
+/// optional free-space 2D steering rudder, ungated chemotaxis floor, and
+/// Carrier-1 trail-gradient steering.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MotorSteeringConstants {
     /// `v2.motor.energy_gradient_gain` (`κ_E ≥ 0`).
@@ -176,6 +178,17 @@ pub struct MotorSteeringConstants {
     pub heading_propulsion_fraction: f64,
     /// `sensors.internal_energy_scale` (`E_s > 0`).
     pub internal_energy_scale: f64,
+    /// `v2.motor.free_steering_fraction` (`a_steer / a_max ∈ [0, 1]`, default `0.0`).
+    /// Drives energy-gated perpendicular rudder `h_perp = (-hy, hx)` via `m_perp`.
+    pub free_steering_fraction: f64,
+    /// `v2.motor.free_chemotaxis_floor` (`∈ [0, 1]`, default `0.0`).
+    /// Raises the chemotaxis gate from `uptake_ratio` to
+    /// `max(uptake_ratio, floor * energy_gate)` so well-fed organisms can steer
+    /// across dark space and recoil from toxins before entering lethal cells.
+    pub free_chemotaxis_floor: f64,
+    /// `v2.motor.trail_gradient_gain` (`κ_trail ≥ 0`, default `0.0`).
+    /// Scales energy-gated Carrier-1 trail-gradient steering `κ_trail * m_c * ∇q_1`.
+    pub trail_gradient_gain: f64,
 }
 
 /// Per-organism decoded `V2-05` (`so2-motor`) steering controls, each in
@@ -216,6 +229,10 @@ pub struct MotionV2Extras {
     /// `V2-05` (`so2-motor`) decoded steering outputs (all zero when disabled
     /// or `chemistry-only`, engaging the exact `v1` fast-path).
     pub motor: MotorSteeringInputs,
+    /// Unsaturated Carrier-1 trail energy gradient `[∂_x q_1, ∂_y q_1]` when
+    /// `dual-carrier-trails` and `trail_gradient_gain > 0` are active
+    /// (`[0.0, 0.0]` otherwise).
+    pub trail_gradient: [f64; 2],
 }
 
 impl Default for MotionV2Extras {
@@ -223,6 +240,7 @@ impl Default for MotionV2Extras {
         Self {
             basal_multiplier: 1.0,
             motor: MotorSteeringInputs::default(),
+            trail_gradient: [0.0, 0.0],
         }
     }
 }
@@ -237,12 +255,16 @@ impl MotionV2Extras {
             chiral_contour: 0.0,
             heading_propulsion: 0.0,
         },
+        trail_gradient: [0.0, 0.0],
     };
 
     /// Whether this organism's extensions match the exact `v1` identity.
     #[must_use]
     pub fn is_v1_identity(&self) -> bool {
-        self.basal_multiplier == 1.0 && self.motor.is_zero()
+        self.basal_multiplier == 1.0
+            && self.motor.is_zero()
+            && self.trail_gradient[0] == 0.0
+            && self.trail_gradient[1] == 0.0
     }
 }
 

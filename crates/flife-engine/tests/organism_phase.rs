@@ -1211,6 +1211,9 @@ fn acceleration_v2_catches_nonfinite_gradients_and_invalid_inputs() {
         chiral_contour_gain: 0.25,
         heading_propulsion_fraction: 0.2,
         internal_energy_scale: 1.0,
+        free_steering_fraction: 0.0,
+        free_chemotaxis_floor: 0.0,
+        trail_gradient_gain: 0.0,
     };
     let active_motor = MotorSteeringInputs {
         energy_gradient: 0.25,
@@ -1233,6 +1236,7 @@ fn acceleration_v2_catches_nonfinite_gradients_and_invalid_inputs() {
                             2.0,
                             &constants,
                             active_motor,
+                            [0.0, 0.0],
                         ),
                         Err(CoreError::NumericalInvalid {
                             quantity: "sensor gradient",
@@ -1257,6 +1261,7 @@ fn acceleration_v2_catches_nonfinite_gradients_and_invalid_inputs() {
                 energy_gradient: 1.5,
                 ..active_motor
             },
+            [0.0, 0.0],
         ),
         Err(CoreError::NumericalInvalid {
             quantity: "motor.energy_gradient",
@@ -1272,6 +1277,7 @@ fn acceleration_v2_catches_nonfinite_gradients_and_invalid_inputs() {
             -0.1,
             &constants,
             active_motor,
+            [0.0, 0.0],
         ),
         Err(CoreError::NumericalInvalid {
             quantity: "post-maintenance energy",

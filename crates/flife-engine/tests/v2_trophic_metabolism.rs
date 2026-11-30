@@ -826,4 +826,245 @@ fn corpse_affinity_direction_rejects_nonfinite_on_full_and_dual_carrier_paths() 
     let out = corpse_affinity_direction(&neg_zero, CorpseDirection::GeneticAffinity, CHANNELS, 1.0)
         .expect("finite");
     assert_eq!(out[0].to_bits(), 0.0_f64.to_bits());
+    // Neutral direction yields exact all-zeros.
+    let neutral = corpse_affinity_direction(&neg_zero, CorpseDirection::Neutral, CHANNELS, 1.0)
+        .expect("neutral");
+    assert_eq!(neutral, [0.0_f64; CHANNELS]);
+}
+
+#[test]
+fn toxicity_lysis_conserves_energy_handles_survivors_and_combines_with_corpse_lysis() {
+    use flife_engine::Intervention;
+
+    let profile = NumericalProfile::reference_f32().expect("profile");
+    // Test both same-direction (negated/negated) and distinct-direction (symplectic corpse +
+    // negated toxicity) to verify Trap C single-deposit blending and exact INV-03 closure across
+    // wounded survivors, acute toxicity deaths, and combined Stage-1 + Stage-6 deaths.
+    for (corpse_dir, tox_dir) in [
+        ("negated-affinity", "negated-affinity"),
+        ("symplectic-affinity", "negated-affinity"),
+        ("genetic-affinity", "neutral"),
+    ] {
+        let toml = ecology_toml(
+            "field-ecology-v2",
+            &[
+                ("world", "width", "16.0"),
+                ("world", "height", "16.0"),
+                ("world", "grid_width", "32"),
+                ("world", "grid_height", "32"),
+                ("world", "tick_numerator", "1"),
+                ("world", "tick_denominator", "32"),
+                ("population", "initial_count", "48"),
+                ("population", "maximum_count", "256"),
+                ("population", "initial_energy", "1.5"),
+                ("chemistry", "toxicity_sensitivity", "3.0"),
+                ("chemistry", "discrimination_threshold", "1.2"),
+                ("sources", "count", "4"),
+                ("sources", "power_per_source", "220.0"),
+                ("sources", "sigma_world_units", "2.0"),
+                ("sources", "path_direction_interval_seconds", "2.0"),
+                ("execution", "command_durability", "\"volatile-in-memory\""),
+            ],
+            &format!(
+                r#"
+[v2]
+profile = "minimal"
+
+[v2.metabolism.lysis]
+enabled = true
+viability_energy_floor = 0.20
+corpse_direction = "{corpse_dir}"
+toxicity_lysis_fraction = 0.75
+toxicity_lysis_direction = "{tox_dir}"
+"#
+            ),
+        );
+        let cfg = ValidatedConfig::from_toml(&toml).expect("toxicity lysis config");
+        // Canonical TOML round-trip preserves toxicity lysis keys idempotently.
+        let round = ValidatedConfig::from_toml(&cfg.canonical_toml()).expect("round-trip");
+        assert_eq!(round.config_hash(), cfg.config_hash());
+
+        let mut world = World::found(&cfg, Arrangement::Compact, profile).expect("found");
+        // Inject strong opposite-affinity venom directly on top of founder 0 so we deterministically
+        // trigger acute Stage-1 toxicity lysis on tick 1 (both surviving wounds and lethal bursts).
+        let first = world.population().iter().next().expect("founder");
+        let a0 = *world
+            .population()
+            .genome(first.id)
+            .expect("genome")
+            .traits()
+            .affinity();
+        let neg_a0 = a0.map(|v| if v == 0.0 { 0.0 } else { -v });
+        let venom = Intervention::InjectMaterialRegion {
+            center: first.position,
+            radius: 4.0,
+            amount: 60.0,
+            direction: neg_a0,
+        };
+        let mut saw_tox_and_recycle = false;
+        let mut max_rel = 0.0_f64;
+        for step_idx in 0..32 {
+            let interventions: &[Intervention] = if step_idx == 0 { &[venom] } else { &[] };
+            let Stepped::Published(report) = world
+                .step_with(interventions)
+                .expect("step with venom")
+            else {
+                panic!("unexpected pause");
+            };
+            let tox_flow = report.closure.flow(Flow::Toxicity);
+            let rec_debited = report.closure.debited(Transfer::Recycling);
+            let rec_credited = report.closure.credited(Transfer::Recycling);
+            if tox_flow > 0.0 && rec_debited > 0.0 {
+                saw_tox_and_recycle = true;
+                // Because 75% of paid toxicity is recycled and 25% goes to Flow::Toxicity,
+                // rec_debited must be at least 3x tox_flow (minus tiny F64 rounding), and
+                // credited must never exceed debited.
+                assert!(
+                    rec_debited + 1e-12 >= 3.0 * tox_flow,
+                    "expected >= 3x Flow::Toxicity in Recycling: rec={rec_debited}, tox={tox_flow}"
+                );
+                assert!(rec_credited <= rec_debited + 1e-12);
+            }
+            max_rel =
+                max_rel.max(report.closure.residual().abs() / report.closure.scale().max(1.0));
+        }
+        assert!(
+            saw_tox_and_recycle,
+            "({corpse_dir}, {tox_dir}): expected simultaneous toxicity dissipation + lytic recycling"
+        );
+        check_inv03(&world, profile, max_rel);
+    }
+}
+
+#[test]
+fn toxicity_lysis_and_free_swimming_c7_workers_checkpoint_and_validation() {
+    let profile = NumericalProfile::reference_f32().expect("profile");
+    let toml = ecology_toml(
+        "field-ecology-v2",
+        &[
+            ("world", "width", "16.0"),
+            ("world", "height", "16.0"),
+            ("world", "grid_width", "32"),
+            ("world", "grid_height", "32"),
+            ("world", "tick_numerator", "1"),
+            ("world", "tick_denominator", "32"),
+            ("population", "initial_count", "64"),
+            ("population", "maximum_count", "256"),
+            ("population", "initial_energy", "2.5"),
+            ("chemistry", "toxicity_sensitivity", "2.5"),
+            ("sources", "count", "4"),
+            ("sources", "power_per_source", "250.0"),
+            ("sources", "sigma_world_units", "2.0"),
+            ("sources", "path_direction_interval_seconds", "2.0"),
+            ("execution", "command_durability", "\"volatile-in-memory\""),
+        ],
+        r#"
+[v2]
+profile = "supercolony"
+
+[v2.motor]
+enabled = true
+energy_gradient_gain = 2.0
+chemical_gradient_gain = 2.0
+chiral_contour_gain = 1.5
+heading_propulsion_fraction = 0.6
+free_steering_fraction = 0.45
+free_chemotaxis_floor = 0.35
+trail_gradient_gain = 1.8
+
+[v2.budding]
+enabled = false
+
+[v2.metabolism.lysis]
+enabled = true
+viability_energy_floor = 0.15
+corpse_direction = "negated-affinity"
+toxicity_lysis_fraction = 0.75
+toxicity_lysis_direction = "negated-affinity"
+
+[v2.metabolism.waste]
+enabled = true
+byproduct_recycle_fraction = 0.35
+
+[v2.crowding]
+enabled = true
+mode = "cell-occupancy-v1"
+arrest_threshold = 4.0
+expose_sensor = false
+
+[v2.differentiation]
+enabled = true
+state_width = 4
+epigenetic_gate_bias = 2.0
+state_inheritance = "symmetric-epigenetic-v1"
+inheritance_retention = 0.8
+inheritance_jitter = 0.05
+affinity_rotation_enabled = true
+emt_adhesion_enabled = false
+"#,
+    );
+    let cfg = ValidatedConfig::from_toml(&toml).expect("living ecosystem config");
+    // Verify 4-aligned ABI: 104 + 4 (dual-carrier) + 4 (S=4) = 112 inputs, 40 actions, 48 raw outputs, 34 planes.
+    let v2 = cfg.config().v2.as_ref().expect("v2");
+    let abi = v2.abi(&cfg.config().controller);
+    assert_eq!(
+        (abi.input_width, abi.action_width, abi.raw_output_width, abi.field_planes),
+        (112, 40, 48, 34)
+    );
+    assert!(v2.inv08_pure_field(cfg.config().contact.is_some()));
+
+    // Verify canonical TOML round-trip idempotence.
+    let round = ValidatedConfig::from_toml(&cfg.canonical_toml()).expect("round-trip");
+    assert_eq!(round.config_hash(), cfg.config_hash());
+
+    let mut c1 = World::found(&cfg, Arrangement::Compact, profile).expect("c1");
+    let mut fl1 = World::found(&cfg, Arrangement::FreeList, profile).expect("fl1");
+    let mut c4 = World::found(&cfg, Arrangement::Compact, profile).expect("c4");
+    c4.set_cpu_workers(NonZeroUsize::new(4).expect("4")).expect("4w");
+
+    let mut max_rel = 0.0_f64;
+    for tick in 0..16 {
+        let Stepped::Published(r1) = c1.step().expect("c1 step") else {
+            panic!("pause");
+        };
+        let _ = fl1.step().expect("fl1 step");
+        let _ = c4.step().expect("c4 step");
+        assert_eq!(c1.digest(), fl1.digest(), "C.7 mismatch at tick {tick}");
+        assert_eq!(c1.digest(), c4.digest(), "1 vs 4 worker mismatch at tick {tick}");
+        max_rel = max_rel.max(r1.closure.residual().abs() / r1.closure.scale().max(1.0));
+    }
+
+    // Checkpoint round-trip bit-exact over 8 more ticks.
+    let mut writer = CheckpointWriter::new(c1.config().config().model.as_str());
+    c1.write_checkpoint(&mut writer).expect("write checkpoint");
+    let bytes = writer.finish().expect("finish checkpoint");
+    let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parse");
+    let mut restored = World::read_checkpoint(&reader, profile).expect("restore");
+    assert_eq!(restored.digest(), c1.digest());
+    for tick in 0..8 {
+        let Stepped::Published(r1) = c1.step().expect("c1 post") else {
+            panic!("pause");
+        };
+        let _ = restored.step().expect("restored post");
+        assert_eq!(c1.digest(), restored.digest(), "checkpoint mismatch at {tick}");
+        max_rel = max_rel.max(r1.closure.residual().abs() / r1.closure.scale().max(1.0));
+    }
+    check_inv03(&c1, profile, max_rel);
+
+    // Validation must refuse out-of-range toxicity_lysis_fraction (>0.90 or <0),
+    // invalid toxicity_lysis_direction, and out-of-range motor extensions.
+    for bad_tail in [
+        "[v2]\nprofile = \"minimal\"\n[v2.metabolism.lysis]\nenabled = true\ntoxicity_lysis_fraction = 0.95\n",
+        "[v2]\nprofile = \"minimal\"\n[v2.metabolism.lysis]\nenabled = true\ntoxicity_lysis_fraction = -0.1\n",
+        "[v2]\nprofile = \"minimal\"\n[v2.metabolism.lysis]\nenabled = true\ntoxicity_lysis_fraction = 0.5\ntoxicity_lysis_direction = \"bogus\"\n",
+        "[v2]\nprofile = \"minimal\"\n[v2.motor]\nenabled = true\nfree_steering_fraction = 1.05\n",
+        "[v2]\nprofile = \"minimal\"\n[v2.motor]\nenabled = true\nfree_chemotaxis_floor = -0.05\n",
+        "[v2]\nprofile = \"minimal\"\n[v2.motor]\nenabled = true\ntrail_gradient_gain = -0.5\n",
+    ] {
+        let bad_toml = ecology_toml("field-ecology-v2", small_overrides(), bad_tail);
+        assert!(
+            ValidatedConfig::from_toml(&bad_toml).is_err(),
+            "expected validation error for:\n{bad_tail}"
+        );
+    }
 }

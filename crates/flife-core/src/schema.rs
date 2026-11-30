@@ -1312,6 +1312,33 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
             U::Dimensionless,
             UnitClosed,
         );
+        if v2.motor.free_steering_fraction != 0.0 {
+            r.float(
+                "v2.motor",
+                "free_steering_fraction",
+                v2.motor.free_steering_fraction,
+                U::Dimensionless,
+                UnitClosed,
+            );
+        }
+        if v2.motor.free_chemotaxis_floor != 0.0 {
+            r.float(
+                "v2.motor",
+                "free_chemotaxis_floor",
+                v2.motor.free_chemotaxis_floor,
+                U::Dimensionless,
+                UnitClosed,
+            );
+        }
+        if v2.motor.trail_gradient_gain != 0.0 {
+            r.float(
+                "v2.motor",
+                "trail_gradient_gain",
+                v2.motor.trail_gradient_gain,
+                U::Dimensionless,
+                NonNegative,
+            );
+        }
 
         if let Some(enabled) = v2.budding.enabled {
             r.boolean("v2.budding", "enabled", enabled);
@@ -1432,6 +1459,22 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
             "corpse_direction",
             &ly.corpse_direction,
         );
+        if ly.toxicity_lysis_fraction != 0.0 {
+            r.float(
+                "v2.metabolism.lysis",
+                "toxicity_lysis_fraction",
+                ly.toxicity_lysis_fraction,
+                U::Dimensionless,
+                UnitClosed,
+            );
+        }
+        if ly.toxicity_lysis_fraction != 0.0 || ly.toxicity_lysis_direction != "negated-affinity" {
+            r.text(
+                "v2.metabolism.lysis",
+                "toxicity_lysis_direction",
+                &ly.toxicity_lysis_direction,
+            );
+        }
 
         let wa = &v2.metabolism.waste;
         if let Some(enabled) = wa.enabled {

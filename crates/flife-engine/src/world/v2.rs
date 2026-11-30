@@ -68,24 +68,32 @@ pub struct BuddingRules {
     pub local_offset_radius: f64,
 }
 
-/// Chemical direction carried by a lysed corpse (`V2-11`, `lysis-recycling`).
+/// Chemical direction carried by a lysed corpse or toxic lysis burst (`V2-11`, `lysis-recycling`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CorpseDirection {
-    /// `-a_eff`: negated effective affinity (necrophoresis, immune to Trap D).
+    /// `-a_eff`: negated effective affinity (necrophoresis / predator-edible lysate, immune to Trap D).
     NegatedAffinity,
     /// `J a_eff`: 90°-rotated effective affinity (strictly orthogonal to `a_eff`).
     SymplecticAffinity,
     /// `+a_eff`: organism's own effective affinity direction.
     GeneticAffinity,
+    /// `0`: chemically neutral lysate (usable on `toxicity_lysis_direction`).
+    Neutral,
 }
 
-/// Resolved viability-floor corpse lysis parameters (`V2-11`, `lysis-recycling`).
+/// Resolved viability-floor corpse lysis & conserved toxicity lysis parameters
+/// (`V2-11`, `lysis-recycling`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LysisRules {
     /// Viability energy floor `E_viable > 0`.
     pub viability_energy_floor: f64,
     /// Chemical direction deposited when a lysed corpse recycles.
     pub corpse_direction: CorpseDirection,
+    /// Fraction `λ ∈ [0.0, 0.90]` of paid Stage-1 toxicity energy recycled into
+    /// the field as lysate (`0.0` disables toxicity lysis; `1 - λ` dissipates to `Flow::Toxicity`).
+    pub toxicity_lysis_fraction: f64,
+    /// Chemical direction carried by Stage-1 toxicity lysate.
+    pub toxicity_lysis_direction: CorpseDirection,
 }
 
 /// Resolved obligate symplectic metabolic waste parameters (`V2-11`,
@@ -308,6 +316,13 @@ impl V2Rules {
                 chiral_contour_gain: v2.motor.chiral_contour_gain,
                 heading_propulsion_fraction: v2.motor.heading_propulsion_fraction,
                 internal_energy_scale: config.config().sensors.internal_energy_scale,
+                free_steering_fraction: v2.motor.free_steering_fraction,
+                free_chemotaxis_floor: v2.motor.free_chemotaxis_floor,
+                trail_gradient_gain: if dual_carrier.is_some() {
+                    v2.motor.trail_gradient_gain
+                } else {
+                    0.0
+                },
             });
         let budding = v2_config
             .as_ref()
@@ -393,9 +408,31 @@ impl V2Rules {
                     });
                 }
             };
+            let tox_frac = v2.metabolism.lysis.toxicity_lysis_fraction;
+            if !tox_frac.is_finite() || !(0.0..=0.90).contains(&tox_frac) {
+                return Err(CoreError::NumericalInvalid {
+                    quantity: "v2.metabolism.lysis.toxicity_lysis_fraction",
+                    detail: format!("{tox_frac} must lie in [0.0, 0.90]"),
+                });
+            }
+            let toxicity_lysis_direction = match v2.metabolism.lysis.toxicity_lysis_direction.as_str()
+            {
+                "negated-affinity" => CorpseDirection::NegatedAffinity,
+                "symplectic-affinity" => CorpseDirection::SymplecticAffinity,
+                "genetic-affinity" => CorpseDirection::GeneticAffinity,
+                "neutral" => CorpseDirection::Neutral,
+                other => {
+                    return Err(CoreError::UnknownAlgorithm {
+                        role: "v2.metabolism.lysis.toxicity_lysis_direction",
+                        name: other.to_owned(),
+                    });
+                }
+            };
             Some(LysisRules {
                 viability_energy_floor: floor + 0.0,
                 corpse_direction,
+                toxicity_lysis_fraction: tox_frac + 0.0,
+                toxicity_lysis_direction,
             })
         } else {
             None
@@ -881,6 +918,24 @@ impl V2Rules {
     #[must_use]
     pub const fn lysis(&self) -> Option<LysisRules> {
         self.lysis
+    }
+
+    /// Whether Stage-1 conserved toxicity lysis (`toxicity_lysis_fraction > 0`) is active.
+    #[must_use]
+    pub fn toxicity_lysis_enabled(&self) -> bool {
+        self.lysis
+            .is_some_and(|lysis| lysis.toxicity_lysis_fraction > 0.0)
+    }
+
+    /// Whether Phase 3/4 must capture per-organism unsaturated Carrier-1 trail
+    /// gradients for `so2-motor` trail-gradient steering (`dual-carrier-trails`
+    /// + `so2-motor` + `trail_gradient_gain > 0`).
+    #[must_use]
+    pub fn needs_trail_gradient(&self) -> bool {
+        self.dual_carrier.is_some()
+            && self
+                .motor
+                .is_some_and(|motor| motor.trail_gradient_gain > 0.0)
     }
 
     /// Resolved obligate symplectic metabolic waste rules (`V2-11`), if enabled.

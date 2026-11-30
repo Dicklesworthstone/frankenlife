@@ -1301,7 +1301,86 @@ pub fn corpse_affinity_direction(
         CorpseDirection::SymplecticAffinity => {
             symplectic_rotate_channels(affinity, active_carrier0_channels, affinity_norm_limit)
         }
+        CorpseDirection::Neutral => Ok([0.0_f64; CHANNELS]),
     }
+}
+
+/// Blend two chemical directions `(dir_a, w_a)` and `(dir_b, w_b)` into a single
+/// unit-ball direction `(w_a * dir_a + w_b * dir_b) / (w_a + w_b)` (combining
+/// Stage-1 toxicity lysis and Stage-6 viability-floor lysis into one deposit per
+/// organism to respect single-deposit-per-organism semantics). Guarantees exact
+/// identity when either weight is zero or directions match, and shrinks radially
+/// if F64 left-fold rounding exceeds `affinity_norm_limit^2`.
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] if weights are negative/nonfinite or the
+/// blended direction cannot fit inside `affinity_norm_limit`.
+pub fn blend_lysis_directions(
+    dir_a: &[f64; CHANNELS],
+    weight_a: f64,
+    dir_b: &[f64; CHANNELS],
+    weight_b: f64,
+    affinity_norm_limit: f64,
+) -> Result<[f64; CHANNELS], CoreError> {
+    if !weight_a.is_finite() || weight_a < 0.0 || !weight_b.is_finite() || weight_b < 0.0 {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "lysis blend weights",
+            detail: format!("({weight_a}, {weight_b}) must be finite and nonnegative"),
+        });
+    }
+    if weight_b == 0.0 || dir_a == dir_b {
+        return Ok(*dir_a);
+    }
+    if weight_a == 0.0 {
+        return Ok(*dir_b);
+    }
+    let total = weight_a + weight_b;
+    if !total.is_finite() || total <= 0.0 {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "lysis blend total weight",
+            detail: format!("{total} is not finite and positive"),
+        });
+    }
+    let mut out = [0.0_f64; CHANNELS];
+    for k in 0..CHANNELS {
+        let v = (weight_a * dir_a[k] + weight_b * dir_b[k]) / total;
+        out[k] = if v == 0.0 { 0.0 } else { v };
+    }
+    let bound = affinity_norm_limit * affinity_norm_limit;
+    let mut norm_sq = 0.0_f64;
+    for &c in &out {
+        norm_sq += c * c;
+    }
+    if !norm_sq.is_finite() {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "blended lysis direction",
+            detail: "squared norm is not finite".to_owned(),
+        });
+    }
+    if norm_sq > bound {
+        let scale = affinity_norm_limit / norm_sq.sqrt();
+        for c in &mut out {
+            *c *= scale;
+        }
+        const SHRINK: f64 = 1.0 - f64::EPSILON * 0.5;
+        for _ in 0..64 {
+            let mut sq = 0.0_f64;
+            for &c in &out {
+                sq += c * c;
+            }
+            if sq <= bound {
+                return Ok(out);
+            }
+            for c in &mut out {
+                *c *= SHRINK;
+            }
+        }
+        return Err(CoreError::NumericalInvalid {
+            quantity: "blended lysis direction",
+            detail: "failed to fit inside affinity norm limit".to_owned(),
+        });
+    }
+    Ok(out)
 }
 
 /// Chemical direction `J a_eff` deposited by obligate symplectic metabolic waste

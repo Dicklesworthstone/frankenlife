@@ -18,8 +18,10 @@
 // [25] the world's width and [27] height; [29] the sensor scale cost exponent;
 // and V2-05 so2-motor constants: [31] energy_gradient_gain,
 // [33] chemical_gradient_gain, [35] chiral_contour_gain,
-// [37] heading_propulsion_fraction, [39] internal_energy_scale.
-constant uint M_PARAMS = 41u;
+// [37] heading_propulsion_fraction, [39] internal_energy_scale,
+// [41] free_steering_fraction, [43] free_chemotaxis_floor,
+// [45] trail_gradient_gain.
+constant uint M_PARAMS = 47u;
 
 constant uint M_TERMS = 33u;
 
@@ -29,12 +31,14 @@ constant uint M_TERMS = 33u;
 // [7] its absorbed uptake U, [9] its velocity and [13] position; [17] its
 // 33 motion-response coefficients; [83] its 33 sensor gradients, x then y;
 // [215] V2-03 basal_multiplier (>= 1.0, 1.0 for v1); [217] V2-05 motor
-// steering controls (m_e, m_c, m_perp, m_prop), 4 word pairs (all 0.0 for v1).
-constant uint M_ORGANISM = 225u;
+// steering controls (m_e, m_c, m_perp, m_prop), 4 word pairs (all 0.0 for v1);
+// [225] Carrier-1 trail energy gradient (dq1_x, dq1_y), 2 word pairs (0.0 for v1).
+constant uint M_ORGANISM = 229u;
 constant uint M_RESPONSE = 17u;
 constant uint M_GRADIENTS = 83u;
 constant uint M_BASAL_MULT = 215u;
 constant uint M_MOTOR = 217u;
+constant uint M_TRAIL_GRAD = 225u;
 
 // An outcome: [0] status; [1] the stage that exhausted the budget (0 none,
 // 1 chemistry, 2 maintenance, 3 motion); word pairs [2] the maintenance
@@ -337,8 +341,6 @@ kernel void motion_settle(
 
             d64 chem_x = d_add(d_add(d_mul(w_e, ge_x), d_mul(w_c, gc_x)), d_mul(w_perp, gperp_x));
             d64 chem_y = d_add(d_add(d_mul(w_e, ge_y), d_mul(w_c, gc_y)), d_mul(w_perp, gperp_y));
-            d64 grad_x = d_mul(ratio, chem_x);
-            d64 grad_y = d_mul(ratio, chem_y);
 
             d64 e_denom = d_add(remaining, m_load(params, 39u));
             if (!d_finite(e_denom) || d_eq(e_denom, 0ul)) {
@@ -346,10 +348,41 @@ kernel void motion_settle(
                 return;
             }
             d64 energy_gate = d_div(remaining, e_denom);
+
+            d64 chem_floor = m_load(params, 43u);
+            d64 chem_gate = ratio;
+            if (d_lt(0ul, chem_floor)) {
+                d64 floor_gate = d_mul(chem_floor, energy_gate);
+                chem_gate = d_lt(ratio, floor_gate) ? floor_gate : ratio;
+            }
+            d64 grad_x = d_mul(chem_gate, chem_x);
+            d64 grad_y = d_mul(chem_gate, chem_y);
+
             d64 prop_mag =
                 d_mul(d_mul(d_mul(m_load(params, 37u), m_load(params, 17u)), energy_gate), m_prop);
             ax = d_add(grad_x, d_mul(prop_mag, hx));
             ay = d_add(grad_y, d_mul(prop_mag, hy));
+
+            d64 free_steer = m_load(params, 41u);
+            if (d_lt(0ul, free_steer)) {
+                d64 steer_mag =
+                    d_mul(d_mul(d_mul(free_steer, m_load(params, 17u)), energy_gate), m_perp);
+                ax = d_add(ax, d_mul(steer_mag, hy ^ D_SIGN));
+                ay = d_add(ay, d_mul(steer_mag, hx));
+            }
+
+            d64 trail_gain = m_load(params, 45u);
+            if (d_lt(0ul, trail_gain)) {
+                d64 tgx = m_load(organism, M_TRAIL_GRAD);
+                d64 tgy = m_load(organism, M_TRAIL_GRAD + 2u);
+                if (!d_finite(tgx) || !d_finite(tgy)) {
+                    outcome[0] = STATUS_GRADIENT;
+                    return;
+                }
+                d64 trail_scale = d_mul(d_mul(trail_gain, m_c), energy_gate);
+                ax = d_add(ax, d_mul(trail_scale, tgx));
+                ay = d_add(ay, d_mul(trail_scale, tgy));
+            }
         }
         if (!clamp_radius(ax, ay, m_load(params, 17u))) {
             outcome[0] = STATUS_CLAMP;

@@ -852,6 +852,12 @@ pub struct V2MotorConfig {
     pub chiral_contour_gain: f64,
     #[serde(default = "default_half")]
     pub heading_propulsion_fraction: f64,
+    #[serde(default = "default_zero")]
+    pub free_steering_fraction: f64,
+    #[serde(default = "default_zero")]
+    pub free_chemotaxis_floor: f64,
+    #[serde(default = "default_zero")]
+    pub trail_gradient_gain: f64,
 }
 
 impl Default for V2MotorConfig {
@@ -862,6 +868,9 @@ impl Default for V2MotorConfig {
             chemical_gradient_gain: default_two(),
             chiral_contour_gain: default_one(),
             heading_propulsion_fraction: default_half(),
+            free_steering_fraction: default_zero(),
+            free_chemotaxis_floor: default_zero(),
+            trail_gradient_gain: default_zero(),
         }
     }
 }
@@ -992,6 +1001,10 @@ pub struct V2LysisConfig {
     pub viability_energy_floor: Option<f64>,
     #[serde(default = "default_corpse_direction")]
     pub corpse_direction: String,
+    #[serde(default = "default_zero")]
+    pub toxicity_lysis_fraction: f64,
+    #[serde(default = "default_corpse_direction")]
+    pub toxicity_lysis_direction: String,
 }
 
 impl Default for V2LysisConfig {
@@ -1000,6 +1013,8 @@ impl Default for V2LysisConfig {
             enabled: None,
             viability_energy_floor: None,
             corpse_direction: default_corpse_direction(),
+            toxicity_lysis_fraction: default_zero(),
+            toxicity_lysis_direction: default_corpse_direction(),
         }
     }
 }
@@ -1960,6 +1975,18 @@ pub(crate) fn validate_v2(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         }
     }
 
+    if v2.metabolism.lysis.toxicity_lysis_fraction.is_finite()
+        && !(0.0..=0.90).contains(&v2.metabolism.lysis.toxicity_lysis_fraction)
+    {
+        issues.push(ConfigIssue {
+            path: "v2.metabolism.lysis.toxicity_lysis_fraction".into(),
+            problem: format!(
+                "must be in [0.0, 0.90] (strictly < 1.0 thermodynamic dissipation margin), got {:?}",
+                v2.metabolism.lysis.toxicity_lysis_fraction
+            ),
+        });
+    }
+
     if v2.metabolism.waste.byproduct_recycle_fraction.is_finite()
         && !(0.0..=0.65).contains(&v2.metabolism.waste.byproduct_recycle_fraction)
     {
@@ -2154,6 +2181,10 @@ pub(crate) fn validate_v2_text(path: &str, text: &str) -> Option<String> {
         "v2.metabolism.lysis.corpse_direction" => matches!(
             text,
             "negated-affinity" | "symplectic-affinity" | "genetic-affinity"
+        ),
+        "v2.metabolism.lysis.toxicity_lysis_direction" => matches!(
+            text,
+            "negated-affinity" | "symplectic-affinity" | "genetic-affinity" | "neutral"
         ),
         "v2.differentiation.state_inheritance" => matches!(
             text,

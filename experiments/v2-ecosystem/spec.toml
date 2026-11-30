@@ -1,0 +1,45 @@
+schema = "frankenlife.experiment.v1"
+name = "v2-living-ecosystem-ablations"
+hypothesis = """Causal ablation suite for presets/living-ecosystem-v2.toml (flife-f04, pure-field \
+INV-08 multi-trophic predator-prey and free-space 2D neural swimming ecosystem) across Discovery \
+seeds [42, 43] and unseen Held-Out seeds [101, 102] over 2,048 ticks (64.0 s simulated time). \
+Declared primary measures before execution: final_live, births, lineages_alive, effective_lineages, \
+mean_speed, max_speed, mean_generation, emission_total, cross_feeding_recycling, \
+lytic_toxicity_recycling (tracked in structured window metrics), and topology diversity. \
+Six conditions compare full treatment against: (1) no-lytic-predation (toxicity_lysis_fraction = 0), \
+(2) no-free-swim (free_steering_fraction = 0, free_chemotaxis_floor = 0, trail_gradient_gain = 0), \
+(3) chemistry-only (neural controller disabled), (4) fresh-offspring (heritable evolution ablated), \
+and (5) v1-compat (all FieldEcologyV2 mechanisms disabled). All runs — including any extinct, \
+paused, or failed runs — are retained and reported under the Four Claims."""
+base = "../../presets/living-ecosystem-v2.toml"
+ticks = 2048
+metrics_every = 512
+control = "treatment"
+selection = "No selection: all 6 conditions execute on every discovery and held-out seed, and every run is reported."
+
+[seeds]
+discovery = [42, 43]
+held_out = [101, 102]
+
+[[conditions]]
+name = "treatment"
+
+[[conditions]]
+name = "no-lytic-predation"
+set = { "v2.metabolism.lysis.toxicity_lysis_fraction" = 0.0 }
+
+[[conditions]]
+name = "no-free-swim"
+set = { "v2.motor.free_steering_fraction" = 0.0, "v2.motor.free_chemotaxis_floor" = 0.0, "v2.motor.trail_gradient_gain" = 0.0 }
+
+[[conditions]]
+name = "chemistry-only"
+ablation = "chemistry-only"
+
+[[conditions]]
+name = "fresh-offspring"
+ablation = "fresh-offspring"
+
+[[conditions]]
+name = "v1-compat"
+v1_compat = true

@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::io::Write as _;
+use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -51,7 +51,7 @@ use flife_core::config::CONFIG_SCHEMA;
 use flife_core::model::is_v2_model;
 use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
-    ValidatedConfig,
+    Sha256Stream, ValidatedConfig,
 };
 use flife_engine::World;
 use flife_store::{CatalogedRun, ExperimentCatalog};
@@ -1795,6 +1795,146 @@ pub enum ExperimentRecord {
     },
 }
 
+/// Bound the recording buffer independently of run duration and record count.
+/// Serialization writes directly into it, including records larger than the buffer.
+const RECORD_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Hash only bytes accepted by the writer, including short writes. Publication
+/// still requires the buffered bytes to be flushed and the file to be synced.
+struct HashedWriter<W> {
+    writer: W,
+    hash: Sha256Stream,
+}
+
+impl<W: Write> Write for HashedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.writer.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+fn write_record(output: &mut impl Write, record: &impl Serialize) -> Result<(), serde_json::Error> {
+    serde_json::to_writer(&mut *output, record)?;
+    output.write_all(b"\n").map_err(serde_json::Error::io)
+}
+
+/// An artifact is visible under its final name only after its complete contents
+/// are synced. Interrupted jobs leave no published records or catalog row; a
+/// process crash can leave a partial file, which the same job replaces on retry.
+struct RecordFile {
+    path: PathBuf,
+    temporary: PathBuf,
+    output: Option<BufWriter<HashedWriter<std::fs::File>>>,
+    error: Option<CoreError>,
+    published: bool,
+}
+
+impl RecordFile {
+    fn create(path: &Path) -> Result<Self, CoreError> {
+        let temporary = path.with_extension("partial");
+        let file = std::fs::File::create(&temporary)
+            .map_err(|error| Self::storage_error(path, "create experiment records", &error))?;
+        Ok(Self {
+            path: path.to_owned(),
+            temporary,
+            output: Some(BufWriter::with_capacity(
+                RECORD_BUFFER_BYTES,
+                HashedWriter {
+                    writer: file,
+                    hash: Sha256Stream::new(),
+                },
+            )),
+            error: None,
+            published: false,
+        })
+    }
+
+    fn storage_error(path: &Path, operation: &'static str, error: &std::io::Error) -> CoreError {
+        CoreError::StorageFailed {
+            operation,
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        }
+    }
+
+    fn record(&mut self, record: &impl Serialize) {
+        if self.error.is_some() {
+            return;
+        }
+        let result = self
+            .output
+            .as_mut()
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "write experiment records",
+                detail: "the record file has already been sealed".to_owned(),
+            })
+            .and_then(|output| {
+                write_record(output, record).map_err(|error| {
+                    if error.is_io() {
+                        CoreError::StorageFailed {
+                            operation: "write experiment records",
+                            path: self.path.display().to_string(),
+                            reason: error.to_string(),
+                        }
+                    } else {
+                        CoreError::StateConflict {
+                            operation: "serialize experiment record",
+                            detail: error.to_string(),
+                        }
+                    }
+                })
+            });
+        if let Err(error) = result {
+            self.error = Some(error);
+        }
+    }
+
+    fn finish(&mut self) -> Result<Sha256Digest, CoreError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        let mut output = self.output.take().ok_or_else(|| CoreError::StateConflict {
+            operation: "publish experiment records",
+            detail: "the record file has already been sealed".to_owned(),
+        })?;
+        output
+            .flush()
+            .map_err(|error| Self::storage_error(&self.path, "flush experiment records", &error))?;
+        output
+            .get_ref()
+            .writer
+            .sync_all()
+            .map_err(|error| Self::storage_error(&self.path, "sync experiment records", &error))?;
+        let (output, _) = output.into_parts();
+        let hash = output.hash.finish();
+        drop(output.writer);
+        std::fs::rename(&self.temporary, &self.path).map_err(|error| {
+            Self::storage_error(&self.path, "publish experiment records", &error)
+        })?;
+        self.published = true;
+        Ok(hash)
+    }
+}
+
+impl Drop for RecordFile {
+    fn drop(&mut self) {
+        // Discard unwritten buffered bytes on cancellation or failure. The
+        // final artifact is untouched; only this job's temporary is removed.
+        if let Some(output) = self.output.take() {
+            let (file, _) = output.into_parts();
+            drop(file);
+        }
+        if !self.published {
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
 /// Write `bytes` to `path` through a temporary file, flushed, then renamed.
 fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let failed = |operation: &'static str, error: std::io::Error| CoreError::StorageFailed {
@@ -2984,9 +3124,9 @@ struct Ran {
     wall_seconds: f64,
 }
 
-/// Run one planned run and write its records; the caller catalogs it.
-/// Returns `Ok(None)` when cooperatively cancelled without writing partial
-/// records or cataloging a bogus row.
+/// Run one planned run and stream its records; the caller catalogs it only
+/// after publication. Returns `Ok(None)` when cooperatively cancelled,
+/// without publishing partial records or cataloging a bogus row.
 fn run_one_cancellable(
     experiment: &Experiment,
     planned: Planned,
@@ -3013,8 +3153,11 @@ fn run_one_cancellable(
             planned.seed,
         )
         .to_hex();
-    let lines = Arc::new(Mutex::new(String::new()));
-    let sink = Arc::clone(&lines);
+    let records_path = runs_dir.join(format!("run-{:06}.ndjson", planned.ordinal));
+    let records = Arc::new(Mutex::new(RecordFile::create(&records_path)?));
+    let sink = Arc::clone(&records);
+    let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let recording_cancel = Arc::clone(&cancel);
     let last_metrics: Arc<Mutex<Option<Metrics>>> = Arc::new(Mutex::new(None));
     let last_sink = Arc::clone(&last_metrics);
     let clock = Instant::now();
@@ -3031,20 +3174,27 @@ fn run_one_cancellable(
             },
             &[],
             None,
-            cancel,
+            Some(cancel),
             move |record| {
                 if let Record::Metrics(metrics) = record {
                     *last_sink.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some(metrics.as_ref().clone());
                 }
-                if let Ok(line) = serde_json::to_string(record) {
-                    let mut held = sink.lock().unwrap_or_else(PoisonError::into_inner);
-                    held.push_str(&line);
-                    held.push('\n');
+                let mut held = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                held.record(record);
+                if held.error.is_some() {
+                    // Stop at the next committed boundary, but report the
+                    // recording error below, not a user cancellation or a
+                    // falsely successful scientific result.
+                    recording_cancel.store(true, Ordering::Release);
                 }
             },
         )
     });
+    let mut records = records.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(error) = &records.error {
+        return Err(error.clone());
+    }
     if matches!(&finished, Err(CoreError::Cancelled { .. })) {
         return Ok(None);
     }
@@ -3062,20 +3212,16 @@ fn run_one_cancellable(
         },
         Err(error) => RunResult::error(error),
     };
-    let mut records = std::mem::take(&mut *lines.lock().unwrap_or_else(PoisonError::into_inner));
     if let Err(error) = &finished {
         let line = serde_json::json!({
             "schema": crate::ERROR_SCHEMA,
             "kind": error.kind(),
             "detail": error.to_string(),
         });
-        records.push_str(&line.to_string());
-        records.push('\n');
+        records.record(&line);
     }
     let relative = format!("{RUNS_DIR}/run-{:06}.ndjson", planned.ordinal);
-    let records_path = runs_dir.join(format!("run-{:06}.ndjson", planned.ordinal));
-    write_durably(&records_path, records.as_bytes())?;
-    let records_sha256 = Sha256Digest::of(records.as_bytes()).to_hex();
+    let records_sha256 = records.finish()?.to_hex();
     let finished = finished.ok();
     let controllers = finished
         .as_ref()
@@ -3589,5 +3735,130 @@ impl Report {
             })?;
         text.push('\n');
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    #![allow(clippy::expect_used, reason = "test failures identify the recording operation")]
+
+    use super::*;
+    use serde::ser::SerializeMap as _;
+
+    fn path(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "flife-records-{}-{}-{name}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).expect("test directory");
+        directory.join("records.ndjson")
+    }
+
+    #[test]
+    fn streamed_records_preserve_ndjson_bytes_and_incremental_digest() {
+        let path = path("bytes");
+        let records = [
+            serde_json::json!({"tick": 1, "text": "a quoted \"line\"\n🦀", "energy": -0.0}),
+            serde_json::json!({"tick": 2, "payload": "x".repeat(3 * RECORD_BUFFER_BYTES)}),
+            serde_json::json!({"tick": 3, "values": [null, true, 1.25, -2]}),
+        ];
+        // This is the former recording path, kept only as the serialization
+        // compatibility oracle. The production path never holds this string.
+        let mut previous = String::new();
+        let mut file = RecordFile::create(&path).expect("open records");
+        for record in &records {
+            previous.push_str(&serde_json::to_string(record).expect("serialize"));
+            previous.push('\n');
+            file.record(record);
+        }
+        assert!(!path.exists(), "an unfinished job has no published records");
+        assert!(
+            std::fs::metadata(path.with_extension("partial")).expect("partial").len()
+                > RECORD_BUFFER_BYTES as u64,
+            "records reach disk before the run ends"
+        );
+        let hash = file.finish().expect("publish");
+        assert_eq!(hash, Sha256Digest::of(previous.as_bytes()));
+        assert_eq!(std::fs::read(&path).expect("records"), previous.as_bytes());
+        assert!(!path.with_extension("partial").exists());
+    }
+
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.bytes.len() == self.limit {
+                return Err(std::io::Error::other("recording sink filled"));
+            }
+            let count = bytes.len().min(3).min(self.limit - self.bytes.len());
+            self.bytes.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn short_writes_hash_only_accepted_bytes_and_preserve_write_errors() {
+        let mut output = HashedWriter {
+            writer: ShortWriter { bytes: Vec::new(), limit: 9 },
+            hash: Sha256Stream::new(),
+        };
+        let error = write_record(&mut output, &"abcdefghijklmnopqrstuvwxyz")
+            .expect_err("the sink fills partway through the record");
+        assert!(error.is_io());
+        assert_eq!(output.writer.bytes, b"\"abcdefgh");
+        assert_eq!(output.hash.finish(), Sha256Digest::of(b"\"abcdefgh"));
+    }
+
+    struct InvalidRecord;
+
+    impl Serialize for InvalidRecord {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("written", &true)?;
+            Err(serde::ser::Error::custom("a record cannot be serialized"))
+        }
+    }
+
+    #[test]
+    fn serialization_failure_is_sticky_and_preserves_previous_artifact() {
+        let path = path("serialization-error");
+        std::fs::write(&path, b"previous complete artifact\n").expect("previous artifact");
+        {
+            let mut file = RecordFile::create(&path).expect("open records");
+            file.record(&InvalidRecord);
+            file.record(&serde_json::json!({"ignored": true}));
+            assert!(matches!(
+                file.finish(),
+                Err(CoreError::StateConflict { operation: "serialize experiment record", .. })
+            ));
+        }
+        assert_eq!(std::fs::read(&path).expect("previous artifact"), b"previous complete artifact\n");
+        assert!(!path.with_extension("partial").exists());
+    }
+
+    #[test]
+    fn interrupted_recording_discards_temporary_and_can_be_retried() {
+        let path = path("interruption");
+        {
+            let mut file = RecordFile::create(&path).expect("open records");
+            file.record(&"x".repeat(2 * RECORD_BUFFER_BYTES));
+            assert!(path.with_extension("partial").exists());
+        }
+        assert!(!path.exists());
+        assert!(!path.with_extension("partial").exists());
+        // A process crash bypasses Drop; retry must replace its temporary too.
+        std::fs::write(path.with_extension("partial"), b"interrupted JSON").expect("crash prefix");
+        let mut file = RecordFile::create(&path).expect("retry opens records");
+        file.record(&serde_json::json!({"complete": true}));
+        file.finish().expect("retry publishes");
+        assert_eq!(std::fs::read(&path).expect("records"), b"{\"complete\":true}\n");
     }
 }

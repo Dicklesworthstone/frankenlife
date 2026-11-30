@@ -28,6 +28,23 @@ use serde_json::Value;
 
 const BUNDLE_A_RAW: &str = include_str!("../../../presets/morphogenesis-tissue-v2.toml");
 const BUNDLE_B_RAW: &str = include_str!("../../../presets/supercolony-v2.toml");
+const LIVING_ECOSYSTEM_RAW: &str = include_str!("../../../presets/living-ecosystem-v2.toml");
+
+const LIVING_ECOSYSTEM_MODEL_FEATURES: [&str; 13] = [
+    "dual-carrier-trails",
+    "epigenetic-recurrence",
+    "excitable-relay",
+    "hippo-crowding",
+    "lysis-recycling",
+    "oases",
+    "senescence",
+    "so2-motor",
+    "surplus-emission",
+    "symplectic-waste",
+    "tight-junctions",
+    "vascular-field",
+    "wake-offset",
+];
 
 const BUNDLE_A_MODEL_FEATURES: [&str; 13] = [
     "cadherin-4d",
@@ -641,6 +658,143 @@ fn bundle_a_and_bundle_b_presets_validate_and_round_trip() {
             ),
         ],
     );
+}
+
+/// Validates unmodified `presets/living-ecosystem-v2.toml` (`flife-f04`,
+/// `112/40/48/34`, strictly `inv08_pure_field = true`), then verifies compact
+/// 64×64 checkpoint v3 round-trip, `--disable dual-carrier-trails` graceful
+/// degradation, raw + diagnostic V2 renders (`INV-09`/`C.7`), `w=1` vs `w=4`
+/// worker invariance (`INV-11`), and CPU Reference vs `torch` vs Metal F16
+/// bit-exact digest parity with zero Metal alignment deferrals.
+#[test]
+fn living_ecosystem_v2_preset_validates_round_trips_and_matches_backends() {
+    verify_unmodified_preset(
+        "living-ecosystem-v2.toml",
+        LIVING_ECOSYSTEM_RAW,
+        "living-ecosystem-v2",
+        true,
+        (112, 40, 48, 34),
+        "112/40/48/34",
+        &LIVING_ECOSYSTEM_MODEL_FEATURES,
+    );
+
+    let dir = scratch("living_ecosystem_v2");
+    verify_preset_round_trip(
+        &dir,
+        "living_ecosystem",
+        LIVING_ECOSYSTEM_RAW,
+        true,
+        &LIVING_ECOSYSTEM_MODEL_FEATURES,
+        "dual-carrier-trails",
+        &[
+            (
+                "cell_state_trail",
+                &["--color", "cell-state", "--field-mapping", "trail-carrier"],
+                "cell-state",
+                "trail-carrier",
+            ),
+            (
+                "vascular",
+                &["--field-mapping", "vascular-conductance"],
+                "lineage-energy",
+                "vascular-conductance",
+            ),
+        ],
+    );
+
+    let cfg_path = dir.join("living_ecosystem_64.toml");
+    let (status, cpu1_out, err) = flife(&[
+        "run",
+        text(&cfg_path),
+        "--ticks",
+        "12",
+        "--every",
+        "0",
+        "--cpu-workers",
+        "1",
+        "--controllers",
+        "cpu",
+    ]);
+    assert_eq!(status, Some(0), "living-ecosystem cpu w=1 failed: {err:?}");
+    let (cpu1_digest, _, _) =
+        assert_healthy_end(find_record(&cpu1_out, "end"), 12, "living-ecosystem cpu1");
+
+    let (status, cpu4_out, err) = flife(&[
+        "run",
+        text(&cfg_path),
+        "--ticks",
+        "12",
+        "--every",
+        "0",
+        "--cpu-workers",
+        "4",
+        "--controllers",
+        "cpu",
+    ]);
+    assert_eq!(status, Some(0), "living-ecosystem cpu w=4 failed: {err:?}");
+    let (cpu4_digest, _, _) =
+        assert_healthy_end(find_record(&cpu4_out, "end"), 12, "living-ecosystem cpu4");
+    assert_eq!(
+        cpu4_digest, cpu1_digest,
+        "living-ecosystem-v2 must be bit-exact across worker counts (INV-11)"
+    );
+
+    let (status, torch_out, err) = flife(&[
+        "run",
+        text(&cfg_path),
+        "--ticks",
+        "12",
+        "--every",
+        "0",
+        "--cpu-workers",
+        "4",
+        "--controllers",
+        "torch",
+    ]);
+    assert_eq!(status, Some(0), "living-ecosystem torch failed: {err:?}");
+    let (torch_digest, _, _) = assert_healthy_end(
+        find_record(&torch_out, "end"),
+        12,
+        "living-ecosystem torch",
+    );
+    assert_eq!(
+        torch_digest, cpu1_digest,
+        "living-ecosystem-v2 must match bit-for-bit on FrankenTorch CPU backend"
+    );
+
+    if metal_available() {
+        let (status, metal_out, err) = flife(&[
+            "run",
+            text(&cfg_path),
+            "--ticks",
+            "12",
+            "--every",
+            "0",
+            "--cpu-workers",
+            "4",
+            "--controllers",
+            "metal",
+        ]);
+        assert_eq!(status, Some(0), "living-ecosystem metal failed: {err:?}");
+        let metal_end = find_record(&metal_out, "end");
+        let (metal_digest, _, _) = assert_healthy_end(metal_end, 12, "living-ecosystem metal");
+        assert_eq!(
+            metal_digest, cpu1_digest,
+            "living-ecosystem-v2 must match bit-for-bit on Metal F16 backend"
+        );
+        assert!(
+            metal_end["controllers"]["batched"]
+                .as_u64()
+                .expect("metal batched count")
+                > 0,
+            "living-ecosystem-v2 must dispatch batched evaluations on Metal"
+        );
+        assert_eq!(
+            metal_end["controllers"]["deferred"].as_u64(),
+            Some(0),
+            "living-ecosystem-v2 112/40/48/34 ABI must incur zero Metal deferrals"
+        );
+    }
 }
 
 fn verify_all21_inspection(inspected: &[Value], expected_digest: &str) -> [f64; 2] {

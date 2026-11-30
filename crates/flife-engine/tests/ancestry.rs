@@ -26,12 +26,13 @@
 
 use std::collections::BTreeMap;
 
+use flife_core::checkpoint::{ByteReader, CheckpointReader, CheckpointWriter, ChunkFamily};
 use flife_core::ids::{Generation, OrganismId};
 use flife_core::model::FIELD_ECOLOGY_V1;
 use flife_core::{Tick, ValidatedConfig};
 use flife_engine::{
     ANCESTRY_PATH, Ancestor, Arrangement, Descendants, Disposition, Followed, Intervention,
-    NumericalProfile, ROOM_PER_ORGANISM, Stepped, TickReport, World,
+    NumericalProfile, ROOM_PER_ORGANISM, Stepped, TickReport, WORLD_CHECKPOINT_CHUNKS, World,
 };
 
 const PLAN: &str = include_str!("../../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md");
@@ -603,4 +604,285 @@ fn a_followed_line_passes_to_the_heir_the_genealogy_names() {
     // does.)
     assert!(handoffs >= 3, "handoffs {handoffs}");
     assert!(ended >= 1, "ended {ended}");
+}
+
+
+/// A checkpoint made through the same writer used by sessions.
+fn checkpoint(world: &World) -> Vec<u8> {
+    let mut writer = CheckpointWriter::new(FIELD_ECOLOGY_V1);
+    world.write_checkpoint(&mut writer).expect("checkpoints");
+    writer.finish().expect("seals")
+}
+
+fn restored(bytes: &[u8]) -> World {
+    let reader = CheckpointReader::parse(bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+    World::read_checkpoint(
+        &reader,
+        NumericalProfile::reference_f32().expect("profile"),
+    )
+    .expect("restores")
+}
+
+fn assert_genealogy(world: &World, genealogy: &Genealogy) {
+    let expected = genealogy.expected();
+    assert_eq!(expected.len(), world.population().len());
+    for (&id, descendants) in &expected {
+        assert_eq!(
+            world.descendants(id).as_ref(),
+            Some(descendants),
+            "tick {}: {id}",
+            world.tick().get()
+        );
+    }
+}
+
+/// Repeated resumes, including a retained dead ancestor and compacted
+/// tombstones, retain the complete-history oracle's answers. Subsequent
+/// reports, digests and canonical checkpoints match an uninterrupted run.
+#[test]
+fn checkpoints_preserve_genealogy_and_continuation() {
+    let config = config();
+    let mut uninterrupted = found(&config);
+    uninterrupted.trace_ancestry().expect("traces");
+    let mut genealogy = Genealogy::begin(&uninterrupted);
+    let mut resumed = restored(&checkpoint(&uninterrupted));
+    let mut saved_dead_ancestor = false;
+    let mut compacted = false;
+    while uninterrupted.tick().get() < 1_200 {
+        let report = step(&mut uninterrupted);
+        assert_eq!(step(&mut resumed), report);
+        assert_eq!(resumed.digest(), uninterrupted.digest());
+        genealogy.fold(&report, &uninterrupted);
+        let held = uninterrupted.ancestry_held().expect("traced");
+        if report.tick.get().is_multiple_of(125)
+            || (!saved_dead_ancestor && held.dead > 0)
+        {
+            assert_genealogy(&uninterrupted, &genealogy);
+            assert_genealogy(&resumed, &genealogy);
+            let bytes = checkpoint(&uninterrupted);
+            assert_eq!(checkpoint(&resumed), bytes);
+            resumed = restored(&bytes);
+            assert_eq!(checkpoint(&resumed), bytes);
+            assert_eq!(resumed.restored_bytes(), bytes.len() as u64);
+            let after = resumed.ancestry_held().expect("restored ancestry");
+            assert_eq!(after.since, held.since);
+            assert_eq!(after.members, held.members);
+            assert_eq!(after.dead, held.dead);
+            assert_eq!(after.room, held.room);
+            assert_eq!(after.bytes, held.bytes);
+            assert_eq!(after.entries, after.members);
+            compacted |= held.entries > after.entries;
+            saved_dead_ancestor |= held.dead > 0;
+            assert_genealogy(&resumed, &genealogy);
+        }
+    }
+    assert!(saved_dead_ancestor, "checkpointed a dead branching ancestor");
+    assert!(compacted, "checkpointed an index with discarded tombstones");
+    assert_genealogy(&resumed, &genealogy);
+}
+
+/// Begin observing at the very tick a child is born while its parent
+/// lives: the existing live relation counts, but that birth predates the
+/// observation boundary. Resume must keep that boundary and its zeros.
+#[test]
+fn late_trace_checkpoint_preserves_its_observation_boundary() {
+    let config = config();
+    let mut world = found(&config);
+    let parent = loop {
+        assert!(world.tick().get() < 1_200, "a living parent bears a child");
+        let report = step(&mut world);
+        if let Some(parent) = report.births.iter().find_map(|birth| {
+            (world.population().contains(birth.parent)
+                && world.population().contains(birth.child))
+            .then_some(birth.parent)
+        }) {
+            break parent;
+        }
+    };
+    let since = world.tick();
+    world.trace_ancestry().expect("traces");
+    let mut genealogy = Genealogy::begin(&world);
+    let counts = world.descendants(parent).expect("living parent");
+    assert!(counts.children_living > 0);
+    assert_eq!(counts.children_born, 0);
+    assert_eq!(counts.born, 0);
+    let bytes = checkpoint(&world);
+    // Selection belongs to the view; the persisted index does not hold it.
+    world.follow(Some(parent)).expect("follows");
+    assert_eq!(checkpoint(&world), bytes);
+    let mut resumed = restored(&bytes);
+    assert_eq!(resumed.followed(), None);
+    resumed.trace_ancestry().expect("idempotent trace");
+    assert_eq!(resumed.ancestry_held().expect("traced").since, since);
+    assert_genealogy(&resumed, &genealogy);
+    while world.tick().get() < since.get() + 200 {
+        let report = step(&mut world);
+        assert_eq!(step(&mut resumed), report);
+        assert_eq!(resumed.digest(), world.digest());
+        genealogy.fold(&report, &world);
+    }
+    assert_genealogy(&resumed, &genealogy);
+    assert_eq!(checkpoint(&resumed), checkpoint(&world));
+}
+
+/// An empty retained graph still remembers tracing and the last identity
+/// it saw. A resumed extinction can accept fresh founders and keep counting.
+#[test]
+fn extinct_trace_checkpoint_preserves_identity_watermark() {
+    let config = config();
+    let mut world = found(&config);
+    world.trace_ancestry().expect("traces");
+    let newest = world.population().ids().last().expect("founders");
+    match world
+        .step_with(&[Intervention::RemoveOrganisms {
+            center: [16.0, 16.0],
+            radius: 64.0,
+            disposition: Disposition::Recycle,
+        }])
+        .expect("removes every founder")
+    {
+        Stepped::Published(report) => assert!(report.births.is_empty()),
+        Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    }
+    assert_eq!(world.population().len(), 0);
+    let bytes = checkpoint(&world);
+    let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+    let chunk = reader.chunk(ChunkFamily::Ancestry).expect("ancestry");
+    assert_eq!(chunk.items, 0);
+    let mut input = ByteReader::new(chunk.bytes, "ancestry test");
+    assert_eq!(input.u64().expect("since"), 0);
+    assert_eq!(input.option_u64().expect("newest"), Some(newest.get()));
+    assert_eq!(input.u64().expect("members"), 0);
+    input.finish().expect("no records");
+    let mut resumed = restored(&bytes);
+    assert_eq!(resumed.ancestry_held().expect("traced").members, 0);
+    assert_eq!(checkpoint(&resumed), bytes);
+    let introduction = [Intervention::IntroduceOrganisms {
+        cell: [1, 1],
+        count: 2,
+        energy: 2.5,
+    }];
+    let report = match world.step_with(&introduction).expect("introduces") {
+        Stepped::Published(report) => *report,
+        Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    };
+    match resumed.step_with(&introduction).expect("introduces after resume") {
+        Stepped::Published(after) => assert_eq!(*after, report),
+        Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    }
+    assert_eq!(report.introductions.len(), 2);
+    for introduction in &report.introductions {
+        assert!(introduction.organism > newest);
+        let counts = resumed.descendants(introduction.organism).expect("traced");
+        assert_eq!(counts.since, Tick::ZERO);
+        assert_eq!(counts.born, 0);
+        assert_eq!(counts.living, 0);
+    }
+    assert_eq!(resumed.digest(), world.digest());
+    assert_eq!(checkpoint(&resumed), checkpoint(&world));
+}
+
+/// Replace just the ancestry payload, rehashing and sealing the container,
+/// so a refusal below tests semantic decoding rather than a stale checksum.
+fn replaced_ancestry(bytes: &[u8], version: u16, items: u64, payload: &[u8]) -> Vec<u8> {
+    let reader = CheckpointReader::parse(bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+    let mut writer = CheckpointWriter::new(FIELD_ECOLOGY_V1);
+    for family in reader.families() {
+        let chunk = reader.chunk(family).expect("chunk");
+        let (version, items, bytes) = if family == ChunkFamily::Ancestry {
+            (version, items, payload)
+        } else {
+            (chunk.version, chunk.items, chunk.bytes)
+        };
+        writer
+            .chunk(family, version, items, bytes.to_vec(), &[])
+            .expect("writes");
+    }
+    writer.finish().expect("seals")
+}
+
+/// An untraced checkpoint keeps exactly the original required families
+/// and scientific bytes. A traced checkpoint is refused on malformed
+/// metadata, bounds, identities, live rows or historical totals.
+#[test]
+fn ancestry_chunk_is_optional_and_rejects_malformed_history() {
+    let config = config();
+    let mut world = found(&config);
+    let plain = checkpoint(&world);
+    let plain_reader =
+        CheckpointReader::parse(&plain, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+    assert_eq!(
+        plain_reader.families().collect::<Vec<_>>(),
+        WORLD_CHECKPOINT_CHUNKS.to_vec()
+    );
+    let untraced = restored(&plain);
+    assert_eq!(untraced.ancestry_held(), None);
+    assert_eq!(checkpoint(&untraced), plain);
+    let before = world.digest();
+    world.trace_ancestry().expect("traces");
+    let bytes = checkpoint(&world);
+    let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+    for family in WORLD_CHECKPOINT_CHUNKS {
+        assert_eq!(
+            reader.chunk(family).expect("scientific chunk"),
+            plain_reader.chunk(family).expect("original chunk")
+        );
+    }
+    assert_eq!(world.digest(), before);
+    let resumed = restored(&bytes);
+    let held = resumed.ancestry_held().expect("traced");
+    assert_eq!(resumed.restored_bytes(), bytes.len() as u64);
+    assert_eq!(resumed.footprint().state, untraced.footprint().state + held.bytes);
+
+    let chunk = reader.chunk(ChunkFamily::Ancestry).expect("ancestry");
+    assert_eq!(chunk.version, 1);
+    // v1 header: since, optional newest, count. Founders have neither
+    // parent nor link, so each record occupies exactly 39 bytes.
+    assert_eq!(chunk.bytes.len(), 25 + 39 * 48);
+    let refuse = |name: &str, version: u16, items: u64, payload: &[u8]| {
+        let damaged = replaced_ancestry(&bytes, version, items, payload);
+        let reader =
+            CheckpointReader::parse(&damaged, &WORLD_CHECKPOINT_CHUNKS).expect("valid container");
+        assert!(
+            World::read_checkpoint(
+                &reader,
+                NumericalProfile::reference_f32().expect("profile")
+            )
+            .is_err(),
+            "accepted {name}"
+        );
+    };
+    refuse("unknown version", 2, chunk.items, chunk.bytes);
+    refuse("wrong manifest count", 1, chunk.items - 1, chunk.bytes);
+    refuse("truncated record", 1, chunk.items, &chunk.bytes[..chunk.bytes.len() - 1]);
+    let mut trailing = chunk.bytes.to_vec();
+    trailing.push(0);
+    refuse("trailing byte", 1, chunk.items, &trailing);
+    let first_id = world.population().ids().next().expect("founder").get();
+    for (name, offset, replacement) in [
+        ("future observation boundary", 0, 1_u64),
+        ("unissued identity watermark", 9, u64::MAX),
+        ("unbounded member count", 17, u64::MAX),
+        ("duplicate identity", 64, first_id),
+        ("future birth", 39, 1),
+        ("births before observation starts", 56, 1),
+        ("children exceed descendants", 48, 1),
+    ] {
+        let mut payload = chunk.bytes.to_vec();
+        payload[offset..offset + 8].copy_from_slice(&replacement.to_le_bytes());
+        refuse(name, 1, chunk.items, &payload);
+    }
+    for (name, offset, value) in [
+        ("invalid optional identity", 8, 2),
+        ("dead live row", 47, 0),
+        ("invalid standing", 47, 2),
+        ("founder generation mismatch", 35, 1),
+    ] {
+        let mut payload = chunk.bytes.to_vec();
+        payload[offset] = value;
+        refuse(name, 1, chunk.items, &payload);
+    }
+    let mut omitted = chunk.bytes[..chunk.bytes.len() - 39].to_vec();
+    omitted[17..25].copy_from_slice(&(chunk.items - 1).to_le_bytes());
+    refuse("omitted live organism", 1, chunk.items - 1, &omitted);
 }

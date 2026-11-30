@@ -1635,4 +1635,58 @@ mod tests {
             })
         );
     }
+
+    /// A retained child's historical descendants are disjoint from the
+    /// ancestor's own direct births. Checking each bound separately would
+    /// accept four alleged direct births plus three grandchildren as only
+    /// four total descendants.
+    #[test]
+    fn checkpoint_history_rejects_overlapping_birth_totals() {
+        for corrupt in [false, true] {
+            let (mut index, _) = founded(1, 8);
+            let [ancestor, child, a, b, c] = [0, 1, 2, 3, 4].map(OrganismId::new);
+            index.fold_events(
+                Tick::new(1),
+                [(ancestor, child)].into_iter(),
+                [].into_iter(),
+                [].into_iter(),
+            );
+            index.fold_events(
+                Tick::new(2),
+                [(child, a), (child, b), (child, c)].into_iter(),
+                [].into_iter(),
+                [].into_iter(),
+            );
+            index.fold_events(
+                Tick::new(3),
+                [].into_iter(),
+                [a, b, c].into_iter(),
+                [].into_iter(),
+            );
+            let expected = index.descendants(ancestor).expect("live ancestor");
+            assert_eq!((expected.children_born, expected.born), (1, 4));
+            let below = index.descendants(child).expect("live child");
+            assert_eq!((below.children_born, below.born), (3, 3));
+            // These two live records are exactly the retained wire graph;
+            // the three dead leaves do not have checkpoint records.
+            index.entries.retain(Entry::member);
+            assert_eq!(index.entries.len(), 2);
+            if corrupt {
+                index.entries[0].children_born = 4;
+            }
+            for entry in &mut index.entries {
+                entry.lines = 0;
+                entry.children_living = 0;
+                entry.living = entry.children_born;
+            }
+            let result = index.validate_counts();
+            if corrupt {
+                assert!(result.is_err(), "direct births and grandchildren overlap");
+            } else {
+                result.expect("the complete history is consistent");
+                assert_eq!(index.descendants(ancestor), Some(expected));
+                assert_eq!(index.descendants(child), Some(below));
+            }
+        }
+    }
 }

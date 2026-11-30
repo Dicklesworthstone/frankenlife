@@ -32,6 +32,10 @@
 //!   with its manifest whatever its ending, continues after a kill, and
 //!   writes a [`Report`] of paired comparisons with the control that
 //!   depends only on the catalog.
+//! - [`mod@trajectories`]: paired time-series observations from an experiment.
+//!   [`trajectories()`] verifies recorded artifacts, then streams aligned
+//!   committed-tick comparisons with explicit missing and undefined seeds;
+//!   no simulation runs and no source artifact changes.
 //! - [`mod@discovery`]: saved discoveries (FL-042). [`discover()`] saves a
 //!   run checkpoint's discovery (selection, thumbnail, presentation,
 //!   description) into a bundle directory with a full-world export and,
@@ -73,7 +77,8 @@
 //! `flife commands DIR [--id ID] [--pending]`,
 //! `flife discover DIR BUNDLE [--at T] [--region X,Y,R | --lineage L]`,
 //! `flife transplant PACKAGE DIR --config HOST --at X,Y [--name N]`,
-//! `flife experiment SPEC --out DIR` and `flife analyze DIR DIR…`. The
+//! `flife experiment SPEC --out DIR`, `flife analyze DIR DIR…`, and
+//! `flife trajectories DIR`. The
 //! repository's presets live in `presets/`.
 
 #![forbid(unsafe_code)]
@@ -96,6 +101,7 @@ pub mod package;
 pub mod persist;
 pub mod render;
 pub mod run;
+pub mod trajectories;
 pub mod transplant;
 pub mod v2_diagnostics;
 pub mod validate;
@@ -169,6 +175,7 @@ pub use run::{
     Record, RunOptions, SkippedCheckpoint, Stop, Until, auto_workers, configure,
     configure_with_observers, found, found_on, run, run_with, start,
 };
+pub use trajectories::{Record as TrajectoryRecord, SCHEMA as TRAJECTORY_SCHEMA, trajectories};
 pub use transplant::{
     GraftRecord, HeldEnergy, TRANSPLANT_FILE, TransplantHost, TransplantOptions, TransplantPackage,
     transplant, transplant_session,

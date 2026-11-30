@@ -1,6 +1,10 @@
 //! Designed perturbations must reach the same worlds and outcomes as direct
 //! engine interventions, including in independent shards and pooled analyses.
-#![allow(clippy::expect_used, clippy::panic, reason = "integration test oracles")]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test oracles"
+)]
 
 #[allow(dead_code)]
 mod common;
@@ -142,7 +146,9 @@ fn fixture(label: &str) -> (PathBuf, String) {
     config.costs.basal_energy_per_second = 0.0;
     config.execution.cpu_workers = 1;
     config.execution.command_durability = "volatile-in-memory".into();
-    let base = validate(config).expect("valid small ecology").canonical_toml();
+    let base = validate(config)
+        .expect("valid small ecology")
+        .canonical_toml();
     fs::write(root.join("base.toml"), &base).expect("base configuration");
     (root, base)
 }
@@ -218,21 +224,63 @@ fn reference(config: &ValidatedConfig, condition: &str) -> (String, Vec<Value>) 
         "injury" => vec![(3, injury())],
         "recovery" => vec![
             (3, injury()),
-            (0, Intervention::IntroduceClones {
-                donor: OrganismId::new(0), cell: [4, 5], count: 2, energy: 2.5,
-            }),
-            (0, Intervention::IntroduceOrganisms {
-                cell: [6, 7], count: 1, energy: 3.0,
-            }),
-            (1, Intervention::InjectEnergy { cell: [1, 2], amount: 2.5 }),
-            (1, Intervention::InjectMaterial { cell: [2, 3], amount: 1.25, direction }),
-            (2, Intervention::InjectEnergyRegion {
-                center: [0.5, 0.5], radius: 1.25, amount: 4.0,
-            }),
-            (5, Intervention::InjectMaterialRegion {
-                center: [15.5, 15.5], radius: 1.25, amount: 2.0, direction,
-            }),
-            (6, Intervention::EditSource { source: 0, power: 0.0, direction }),
+            (
+                0,
+                Intervention::IntroduceClones {
+                    donor: OrganismId::new(0),
+                    cell: [4, 5],
+                    count: 2,
+                    energy: 2.5,
+                },
+            ),
+            (
+                0,
+                Intervention::IntroduceOrganisms {
+                    cell: [6, 7],
+                    count: 1,
+                    energy: 3.0,
+                },
+            ),
+            (
+                1,
+                Intervention::InjectEnergy {
+                    cell: [1, 2],
+                    amount: 2.5,
+                },
+            ),
+            (
+                1,
+                Intervention::InjectMaterial {
+                    cell: [2, 3],
+                    amount: 1.25,
+                    direction,
+                },
+            ),
+            (
+                2,
+                Intervention::InjectEnergyRegion {
+                    center: [0.5, 0.5],
+                    radius: 1.25,
+                    amount: 4.0,
+                },
+            ),
+            (
+                5,
+                Intervention::InjectMaterialRegion {
+                    center: [15.5, 15.5],
+                    radius: 1.25,
+                    amount: 2.0,
+                    direction,
+                },
+            ),
+            (
+                6,
+                Intervention::EditSource {
+                    source: 0,
+                    power: 0.0,
+                    direction,
+                },
+            ),
         ],
         _ => panic!("unknown condition"),
     };
@@ -242,7 +290,9 @@ fn reference(config: &ValidatedConfig, condition: &str) -> (String, Vec<Value>) 
     let mut cursor = 0_u64;
     while world.tick().get() < HORIZON {
         let tick = world.tick().get();
-        let due: Vec<_> = actions.iter().enumerate()
+        let due: Vec<_> = actions
+            .iter()
+            .enumerate()
             .filter(|(_, (at, _))| *at == tick)
             .collect();
         let batch: Vec<_> = due.iter().map(|(_, (_, action))| *action).collect();
@@ -279,18 +329,32 @@ fn declared_perturbations_match_engine_worlds_outcomes_and_distributed_reports()
     let serial = root.join("serial");
     let output = common::output(
         Command::new(env!("CARGO_BIN_EXE_flife"))
-            .arg("experiment").arg(&spec_path).arg("--out").arg(&serial)
-            .args(["--controllers", "cpu", "--cpu-workers", "2"])
+            .arg("experiment")
+            .arg(&spec_path)
+            .arg("--out")
+            .arg(&serial)
+            .args(["--controllers", "cpu", "--cpu-workers", "2"]),
     );
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let serial_report = fs::read(serial.join(REPORT_FILE)).expect("CLI report");
     let catalog = ExperimentCatalog::read(&serial.join(EXPERIMENT_CATALOG_FILE))
-        .expect("CLI catalog").runs().expect("cataloged runs");
+        .expect("CLI catalog")
+        .runs()
+        .expect("cataloged runs");
     assert_eq!(catalog.len(), 9);
     for row in &catalog {
-        let condition = experiment.conditions.iter()
-            .position(|condition| condition.name == row.condition).expect("condition index");
-        let config = experiment.configuration(condition, row.seed).expect("configuration");
+        let condition = experiment
+            .conditions
+            .iter()
+            .position(|condition| condition.name == row.condition)
+            .expect("condition index");
+        let config = experiment
+            .configuration(condition, row.seed)
+            .expect("configuration");
         let (digest, outcomes) = reference(&config, &row.condition);
         let result: RunResult = serde_json::from_str(&row.result).expect("run result");
         assert_eq!(result.status, "reached");
@@ -303,25 +367,37 @@ fn declared_perturbations_match_engine_worlds_outcomes_and_distributed_reports()
             assert!(provenance.get("scheduled_interventions").is_none());
             assert!(provenance.get("intervention_outcomes").is_none());
         } else {
-            let expected = serde_json::to_value(
-                &declared["conditions"][condition]["interventions"]
-            ).expect("input protocol as JSON");
+            let expected =
+                serde_json::to_value(&declared["conditions"][condition]["interventions"])
+                    .expect("input protocol as JSON");
             assert_eq!(provenance["scheduled_interventions"], expected);
             assert_eq!(provenance["intervention_outcomes"], json!(outcomes));
         }
-        let bytes = fs::read(serial.join(RUNS_DIR)
-            .join(format!("run-{:06}.ndjson", row.ordinal))).expect("records");
+        let bytes = fs::read(
+            serial
+                .join(RUNS_DIR)
+                .join(format!("run-{:06}.ndjson", row.ordinal)),
+        )
+        .expect("records");
         assert_eq!(row.records_sha256, Sha256Digest::of(&bytes).to_hex());
         let end: Value = serde_json::from_str(
-            std::str::from_utf8(&bytes).expect("UTF-8").lines().last().expect("end record")
-        ).expect("end JSON");
+            std::str::from_utf8(&bytes)
+                .expect("UTF-8")
+                .lines()
+                .last()
+                .expect("end record"),
+        )
+        .expect("end JSON");
         assert_eq!(end["record"], "end");
         assert_eq!(end["digest"], digest);
     }
 
     let parallel = root.join("parallel");
     complete(&experiment, &parallel, &options(2));
-    assert_eq!(fs::read(parallel.join(REPORT_FILE)).expect("parallel report"), serial_report);
+    assert_eq!(
+        fs::read(parallel.join(REPORT_FILE)).expect("parallel report"),
+        serial_report
+    );
     let mut shards = Vec::new();
     for shard in ["1/2", "2/2"] {
         let dir = root.join(format!("shard-{}", shards.len()));
@@ -336,10 +412,19 @@ fn declared_perturbations_match_engine_worlds_outcomes_and_distributed_reports()
         shards.push(dir);
     }
     let assembled = root.join("assembled");
-    complete(&experiment, &assembled, &EnsembleOptions {
-        imports: shards, report_only: true, ..options(1)
-    });
-    assert_eq!(fs::read(assembled.join(REPORT_FILE)).expect("assembled report"), serial_report);
+    complete(
+        &experiment,
+        &assembled,
+        &EnsembleOptions {
+            imports: shards,
+            report_only: true,
+            ..options(1)
+        },
+    );
+    assert_eq!(
+        fs::read(assembled.join(REPORT_FILE)).expect("assembled report"),
+        serial_report
+    );
 
     // A genuine result and unchanged record hash cannot authenticate a
     // declaration altered inside its manifest under the same job identity.
@@ -349,14 +434,19 @@ fn declared_perturbations_match_engine_worlds_outcomes_and_distributed_reports()
         &forged.join(EXPERIMENT_CATALOG_FILE),
         &experiment.identity().to_hex(),
         experiment.design(),
-    ).expect("same-design shard catalog");
+    )
+    .expect("same-design shard catalog");
     let mut changed = false;
     for mut row in catalog {
         let filename = format!("run-{:06}.ndjson", row.ordinal);
-        fs::copy(serial.join(RUNS_DIR).join(&filename), forged.join(RUNS_DIR).join(&filename))
-            .expect("unchanged genuine records");
+        fs::copy(
+            serial.join(RUNS_DIR).join(&filename),
+            forged.join(RUNS_DIR).join(&filename),
+        )
+        .expect("unchanged genuine records");
         if !changed && row.condition == "recovery" {
-            let mut manifest: Value = serde_json::from_str(&row.manifest).expect("genuine manifest");
+            let mut manifest: Value =
+                serde_json::from_str(&row.manifest).expect("genuine manifest");
             manifest["provenance"]["scheduled_interventions"][0]["tick"] = json!(2);
             row.manifest = serde_json::to_string(&manifest).expect("altered declaration");
             changed = true;
@@ -370,9 +460,19 @@ fn declared_perturbations_match_engine_worlds_outcomes_and_distributed_reports()
         import_shards(&experiment, &rejected, &[forged]),
         Err(CoreError::StateConflict { .. })
     ));
-    assert!(ExperimentCatalog::read(&rejected.join(EXPERIMENT_CATALOG_FILE))
-        .expect("rejected destination").runs().expect("destination rows").is_empty());
-    assert_eq!(fs::read_dir(rejected.join(RUNS_DIR)).expect("destination records").count(), 0);
+    assert!(
+        ExperimentCatalog::read(&rejected.join(EXPERIMENT_CATALOG_FILE))
+            .expect("rejected destination")
+            .runs()
+            .expect("destination rows")
+            .is_empty()
+    );
+    assert_eq!(
+        fs::read_dir(rejected.join(RUNS_DIR))
+            .expect("destination records")
+            .count(),
+        0
+    );
 }
 
 #[test]
@@ -380,12 +480,20 @@ fn protocol_identity_preserves_empty_designs_and_distinguishes_payload_bits_and_
     let (_root, base) = fixture("identity");
     let old_text = specification(&treatment(""), &[11], &[]);
     let old = resolve(&base, &old_text);
-    let explicit_empty = resolve(&base, &specification(&treatment("interventions = []"), &[11], &[]));
+    let explicit_empty = resolve(
+        &base,
+        &specification(&treatment("interventions = []"), &[11], &[]),
+    );
     assert_eq!(old.design(), explicit_empty.design());
     assert_eq!(old.identity(), explicit_empty.identity());
     let legacy: Value = serde_json::from_str(old.design()).expect("design");
-    assert!(legacy["conditions"].as_array().expect("conditions").iter()
-        .all(|condition| condition.get("interventions").is_none()));
+    assert!(
+        legacy["conditions"]
+            .as_array()
+            .expect("conditions")
+            .iter()
+            .all(|condition| condition.get("interventions").is_none())
+    );
 
     let baseline = resolve(&base, &specification(&treatment(REGION), &[11], &[]));
     for protocol in [
@@ -395,8 +503,14 @@ fn protocol_identity_preserves_empty_designs_and_distinguishes_payload_bits_and_
     ] {
         let changed = resolve(&base, &specification(&treatment(&protocol), &[11], &[]));
         assert_eq!(
-            baseline.configuration(1, 11).expect("base configuration").config_hash(),
-            changed.configuration(1, 11).expect("changed configuration").config_hash()
+            baseline
+                .configuration(1, 11)
+                .expect("base configuration")
+                .config_hash(),
+            changed
+                .configuration(1, 11)
+                .expect("changed configuration")
+                .config_hash()
         );
         assert_ne!(baseline.identity(), changed.identity());
         assert_ne!(
@@ -405,10 +519,14 @@ fn protocol_identity_preserves_empty_designs_and_distinguishes_payload_bits_and_
         );
     }
     let second = REGION.replace("amount = 1.0", "amount = 2.0");
-    let first_then_second = resolve(&base,
-        &specification(&treatment(&format!("{REGION}{second}")), &[11], &[]));
-    let second_then_first = resolve(&base,
-        &specification(&treatment(&format!("{second}{REGION}")), &[11], &[]));
+    let first_then_second = resolve(
+        &base,
+        &specification(&treatment(&format!("{REGION}{second}")), &[11], &[]),
+    );
+    let second_then_first = resolve(
+        &base,
+        &specification(&treatment(&format!("{second}{REGION}")), &[11], &[]),
+    );
     assert_ne!(first_then_second.identity(), second_then_first.identity());
 }
 
@@ -417,10 +535,14 @@ fn pooling_and_catalog_reuse_refuse_a_different_protocol_under_the_same_conditio
     let (root, base) = fixture("pooling");
     let mut directories = Vec::new();
     for (index, protocol) in [
-        REGION.to_owned(), REGION.to_owned(),
+        REGION.to_owned(),
+        REGION.to_owned(),
         REGION.replace("tick = 1", "tick = 2"),
         REGION.replace("center = [0.0", "center = [-0.0"),
-    ].iter().enumerate() {
+    ]
+    .iter()
+    .enumerate()
+    {
         let seed = 100 + u64::try_from(index).expect("small seed index");
         let experiment = resolve(&base, &specification(&treatment(protocol), &[seed], &[]));
         let dir = root.join(format!("pool-{index}"));
@@ -430,20 +552,31 @@ fn pooling_and_catalog_reuse_refuse_a_different_protocol_under_the_same_conditio
     analyze(&[directories[0].as_path(), directories[1].as_path()])
         .expect("identical protocols on disjoint seeds can pool");
     for dir in &directories[2..] {
-        assert!(matches!(
-            analyze(&[directories[0].as_path(), dir.as_path()]),
-            Err(CoreError::StateConflict { .. })
-        ), "different schedules must not pool as one condition");
+        assert!(
+            matches!(
+                analyze(&[directories[0].as_path(), dir.as_path()]),
+                Err(CoreError::StateConflict { .. })
+            ),
+            "different schedules must not pool as one condition"
+        );
     }
-    let changed = resolve(&base, &specification(
-        &treatment(&REGION.replace("tick = 1", "tick = 2")), &[100], &[]
-    ));
+    let changed = resolve(
+        &base,
+        &specification(
+            &treatment(&REGION.replace("tick = 1", "tick = 2")),
+            &[100],
+            &[],
+        ),
+    );
     let report_before = fs::read(directories[0].join(REPORT_FILE)).expect("original report");
     assert!(matches!(
         run_ensemble(&changed, &directories[0], &options(1), |_| {}),
         Err(CoreError::StateConflict { .. })
     ));
-    assert_eq!(fs::read(directories[0].join(REPORT_FILE)).expect("retained report"), report_before);
+    assert_eq!(
+        fs::read(directories[0].join(REPORT_FILE)).expect("retained report"),
+        report_before
+    );
     assert!(matches!(
         import_shards(&changed, &root.join("mismatched-import"), &directories[..1]),
         Err(CoreError::StateConflict { .. })
@@ -469,18 +602,33 @@ fn invalid_protocols_are_rejected_before_any_run_directory_is_created() {
     for (index, protocol) in cases.iter().enumerate() {
         let text = specification(&treatment(protocol), &[11], &[]);
         if let Ok(spec) = toml::from_str::<Spec>(&text) {
-            assert!(Experiment::new(spec, &base).is_err(), "invalid protocol {index}");
+            assert!(
+                Experiment::new(spec, &base).is_err(),
+                "invalid protocol {index}"
+            );
         }
         let path = save_spec(&root, &format!("invalid-{index}"), &text);
-        assert!(Experiment::load(&path).is_err(), "load must preflight protocol {index}");
+        assert!(
+            Experiment::load(&path).is_err(),
+            "load must preflight protocol {index}"
+        );
         let out = root.join(format!("rejected-{index}"));
         let output = common::output(
             Command::new(env!("CARGO_BIN_EXE_flife"))
-                .arg("experiment").arg(&path).arg("--out").arg(&out)
-                .args(["--controllers", "cpu", "--cpu-workers", "1"])
+                .arg("experiment")
+                .arg(&path)
+                .arg("--out")
+                .arg(&out)
+                .args(["--controllers", "cpu", "--cpu-workers", "1"]),
         );
-        assert!(!output.status.success(), "invalid protocol {index} must fail");
-        assert!(!out.exists(), "protocol {index} must fail before catalog creation");
+        assert!(
+            !output.status.success(),
+            "invalid protocol {index} must fail"
+        );
+        assert!(
+            !out.exists(),
+            "protocol {index} must fail before catalog creation"
+        );
     }
 }
 
@@ -509,19 +657,34 @@ energy = 3.0
     let out = root.join("recorded");
     complete(&experiment, &out, &options(1));
     let rows = ExperimentCatalog::read(&out.join(EXPERIMENT_CATALOG_FILE))
-        .expect("catalog").runs().expect("runs");
+        .expect("catalog")
+        .runs()
+        .expect("runs");
     assert_eq!(rows.len(), 2);
     let control: RunResult = serde_json::from_str(
-        &rows.iter().find(|row| row.condition == "control").expect("control").result
-    ).expect("control result");
-    let row = rows.iter().find(|row| row.condition == "treated").expect("treatment");
+        &rows
+            .iter()
+            .find(|row| row.condition == "control")
+            .expect("control")
+            .result,
+    )
+    .expect("control result");
+    let row = rows
+        .iter()
+        .find(|row| row.condition == "treated")
+        .expect("treatment");
     let result: RunResult = serde_json::from_str(&row.result).expect("treatment result");
     assert_eq!(result.status, "reached");
-    assert_eq!(result.digest, control.digest, "refused introductions change no world state");
+    assert_eq!(
+        result.digest, control.digest,
+        "refused introductions change no world state"
+    );
     let manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
     let provenance = &manifest["provenance"];
     assert_eq!(provenance["interventions"], 2);
-    let outcomes = provenance["intervention_outcomes"].as_array().expect("outcomes");
+    let outcomes = provenance["intervention_outcomes"]
+        .as_array()
+        .expect("outcomes");
     assert_eq!(outcomes.len(), 2);
     for (index, outcome) in outcomes.iter().enumerate() {
         assert_eq!(outcome["id"], index + 1);
@@ -530,8 +693,15 @@ energy = 3.0
         assert_eq!(outcome["status"]["published"], 1);
         assert_eq!(outcome["status"]["applied"], 0.0);
     }
-    let records = fs::read_to_string(out.join(RUNS_DIR)
-        .join(format!("run-{:06}.ndjson", row.ordinal))).expect("records");
-    assert!(records.lines().map(|line| serde_json::from_str::<Value>(line).expect("record"))
-        .all(|record| record["record"] != "metrics"));
+    let records = fs::read_to_string(
+        out.join(RUNS_DIR)
+            .join(format!("run-{:06}.ndjson", row.ordinal)),
+    )
+    .expect("records");
+    assert!(
+        records
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("record"))
+            .all(|record| record["record"] != "metrics")
+    );
 }

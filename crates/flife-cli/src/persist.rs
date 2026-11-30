@@ -2573,7 +2573,9 @@ mod tests {
     fn scheduled_json_roundtrips_preserve_canonical_command_bits() {
         let scheduled = [
             ScheduledCommand::from(
-                "2:1,2:1.0000000000000002".parse::<Injection>().expect("energy"),
+                "2:1,2:1.0000000000000002"
+                    .parse::<Injection>()
+                    .expect("energy"),
             ),
             ScheduledCommand::from(
                 "2:1,2:1.2345678901234567:0=-0.0,7=0.6"
@@ -2601,7 +2603,9 @@ mod tests {
                     .expect("removal"),
             ),
             ScheduledCommand::from(
-                "5:1,2:3:1.2345678901234567".parse::<Introduction>().expect("founders"),
+                "5:1,2:3:1.2345678901234567"
+                    .parse::<Introduction>()
+                    .expect("founders"),
             ),
             ScheduledCommand::from(
                 "5:18446744073709551615:1,2:3:1.0000000000000002"
@@ -2611,8 +2615,7 @@ mod tests {
         ];
         for command in scheduled {
             let text = serde_json::to_string(&command).expect("serialize schedule");
-            let restored: ScheduledCommand =
-                serde_json::from_str(&text).expect("read schedule");
+            let restored: ScheduledCommand = serde_json::from_str(&text).expect("read schedule");
             assert_eq!(
                 super::commands(&[restored])[0].canonical_bytes(),
                 super::commands(&[command])[0].canonical_bytes(),

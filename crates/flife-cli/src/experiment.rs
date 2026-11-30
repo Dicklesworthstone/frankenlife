@@ -62,8 +62,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandState;
 use crate::metrics::Metrics;
-use crate::persist::ScheduledCommand;
 use crate::observe::{Survey, Tally};
+use crate::persist::ScheduledCommand;
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
@@ -637,11 +637,7 @@ impl Experiment {
     /// Validate a treatment without founding a world. Donor existence remains
     /// an application-time question: a future clone command may legitimately
     /// name a newborn or an organism that has already died at its boundary.
-    fn check_interventions(
-        &self,
-        index: usize,
-        config: &ValidatedConfig,
-    ) -> Result<(), CoreError> {
+    fn check_interventions(&self, index: usize, config: &ValidatedConfig) -> Result<(), CoreError> {
         let condition = self
             .conditions
             .get(index)
@@ -1563,8 +1559,8 @@ fn manifest(
             serde_json::json!(condition.interventions);
         manifest["provenance"]["interventions"] =
             serde_json::json!(execution.book.map(CommandBook::admitted));
-        manifest["provenance"]["intervention_outcomes"] = serde_json::json!(
-            execution.book.map(|book| {
+        manifest["provenance"]["intervention_outcomes"] =
+            serde_json::json!(execution.book.map(|book| {
                 book.history()
                     .accepted
                     .into_iter()
@@ -1576,8 +1572,7 @@ fn manifest(
                         })
                     })
                     .collect::<Vec<_>>()
-            })
-        );
+            }));
     }
     manifest
 }
@@ -2330,14 +2325,15 @@ fn verify_import_row<'a>(
         .get("provenance")
         .and_then(|provenance| provenance.get("scheduled_interventions"));
     if !condition.interventions.is_empty() || declared_protocol.is_some() {
-        let declared: Vec<ScheduledCommand> = serde_json::from_value(
-            declared_protocol.cloned().ok_or_else(|| {
+        let declared: Vec<ScheduledCommand> =
+            serde_json::from_value(declared_protocol.cloned().ok_or_else(|| {
                 manifest_conflict("manifest missing scheduled intervention protocol".to_owned())
-            })?,
-        )
-        .map_err(|error| {
-            manifest_conflict(format!("manifest intervention protocol is invalid: {error}"))
-        })?;
+            })?)
+            .map_err(|error| {
+                manifest_conflict(format!(
+                    "manifest intervention protocol is invalid: {error}"
+                ))
+            })?;
         // Compare typed canonical representations, preserving signed zero
         // and every payload bit without depending on JSON object key order.
         if json(&declared)? != json(&condition.interventions)? {

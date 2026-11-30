@@ -31,6 +31,9 @@ discovery and held-out seeds and the selection procedure in words. `flife experi
 seed it plans, catalogs every run however it ended in FrankenSQLite (`flife-store`'s experiment catalog), keeps each
 run's records and Appendix B.1 manifest, and writes a report computed from the catalog alone. A report is the same
 bytes at any worker count and backend, and after a kill and a continuation.
+`flife trajectories DIR`, in `trajectories`, adds paired curves from the experiment's recorded metric
+observations: actual committed-tick alignment, explicit missing/undefined coverage, and retained historical
+samples from runs that later stopped, without rerunning a simulation or changing the source artifacts.
 
 FL-042 (`flife-gfl`), first slice, adds `flife discover` (plan §14.5, §16.7), in `discovery`. It saves a discovery of
 a run directory's durable checkpoint into a new bundle directory: the run/checkpoint reference, the selected region
@@ -275,6 +278,35 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     `schema-mismatch`.
   - The record depends on the catalogs alone (no path, host or time): the same catalogs print the same bytes.
 
+- `flife trajectories DIR` (plan §14.4, §14.6, §15.2–§15.5) reads one experiment directory's catalog and
+  finalized run records, then streams `frankenlife.trajectories.v1` NDJSON:
+  - `start` declares experiment provenance/design, seed splits and the measure definitions.
+  - `run` retains every cataloged run's final status/tick and records hash, its metrics count and its first/last
+    observed tick, including runs that did not reach their intended horizon.
+  - `point` names `condition`, `control`, `split`, `tick` and `measure`. It carries `n`,
+    `control_mean`, `condition_mean`, `delta_mean`, `delta_min`, `delta_max`, `paired_seeds`,
+    `unpaired_seeds` and `undefined_seeds`. Deltas are condition minus control, with mean and range over
+    the usable seed pairs. All five aggregates are nullable and are null when `n = 0`.
+  - `end` reports comparison and point counts. A failed callback or output write does not report successful
+    completion.
+  - Measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and `lineage_entropy`.
+    A comparison exists only when its non-control condition has a cataloged row in that split; its coverage
+    still uses the full declared discovery or held-out seed list. Splits remain separate.
+  - Alignment uses the exact union of committed metric ticks. Both members of a seed pair must have an actual
+    observation at that tick; there is no interpolation or carried-forward value. Earlier samples from a run
+    that later failed, stopped or went extinct are retained. Undefined values are named by seed. The output
+    is descriptive and includes no significance test or p-value.
+  - Every cataloged artifact's SHA-256/schema and record framing are verified before the first callback.
+    Metrics disabled for the experiment, or no metric observations, is an error before any output. The reader
+    admits at most 256 actual control/treatment record files per comparison (128 fully present pairs) and
+    bounds each NDJSON record to 8 MiB before output. Working memory depends on active runs and catalog
+    metadata, not the number of historical ticks.
+  - In the library: `trajectories(directory: &Path, emit: impl FnMut(&trajectories::Record) ->
+    Result<(), CoreError>) -> Result<(), CoreError>`; the root re-exports `TrajectoryRecord`,
+    `TRAJECTORY_SCHEMA` and `trajectories`. The callback is fallible. The CLI writes JSON and its newline
+    through a checked writer and propagates final stdout flush errors as `state-conflict` with operation
+    `write trajectory output`, exit 2. It creates no output file and changes no source artifact; shell
+    redirection may save its stdout.
 - FL-042: `flife discover DIR BUNDLE --at T --name NAME --description TEXT (--region X,Y,R | --lineage L) --width W
   --height H --no-world --no-package --render-threads N --color C --look L --density --no-field --field-mapping F
   --checkpoint-durability D`.

@@ -147,6 +147,10 @@ declared schedule and actual command outcomes, including applied-zero introducti
 [`experiments/perturbation-recovery/spec.toml`](experiments/perturbation-recovery/spec.toml) is a complete
 four-arm injury-and-rescue design; its [guide](experiments/perturbation-recovery/README.md) explains the controls
 and how to run it. It contains no claimed experimental results.
+`flife trajectories DIR` reads those experiments' recorded metrics to compare recovery over time:
+population, field and organism energy, live lineages and lineage entropy at the committed ticks actually
+observed. It streams paired differences with missing and undefined seeds explicitly listed, keeps earlier
+observations from runs that later stopped, and verifies record hashes and schemas before output.
 FL-042 saves discoveries: `flife discover DIR BUNDLE --at T --region X,Y,R --description TEXT` (or `--lineage L`)
 writes a bundle with the run/checkpoint reference, the selection measured in the committed world, a thumbnail framed
 on the region, the presentation settings and the description. It also writes the full-world export `world/`, a
@@ -790,6 +794,7 @@ flife experiment            # seed ensembles, sweeps and ablations against a con
 flife discover              # a pinned discovery bundle: reference, selection, thumbnail, full-world export, local package (exists)
 flife transplant            # a local package grafted into a founded host, as a run that resumes (exists)
 flife analyze <dir> <dir>…  # experiments' cataloged effects pooled by condition, refused unless comparable (exists)
+flife trajectories <dir>   # paired metric curves from one experiment's verified recorded observations (exists)
 flife render | export       # simulation-time frames and video through FrankenManim (including 4K60 and V2 overlays); render --run-dir continues from checkpoint (render exists)
 flife-studio <preset>       # the interactive microscope + headless 1080p/4K Cinema --export (exists, macOS)
 ```
@@ -840,6 +845,43 @@ flife compare runs/control runs/treatment --at 400 --until 512 --every 16
 Both branches must share the same configuration and fork checkpoint. The final tick is always sampled;
 increase `--every` for trajectories that would exceed 4,096 samples. A paired trajectory describes this
 branch experiment; seed-ensemble effect estimates remain the job of `experiment` and `analyze`.
+
+For recovery curves across an experiment's seeds, use its existing recorded observations:
+
+```bash
+flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair --controllers cpu
+flife trajectories runs/repair > repair-trajectories.ndjson
+```
+
+The trajectory command reads the experiment catalog and run records without rerunning worlds or changing the
+experiment directory. Its `frankenlife.trajectories.v1` NDJSON stream contains:
+
+| Record | Contents |
+|---|---|
+| `start` | Experiment provenance, design, discovery and held-out seeds, and measure declarations |
+| `run` | Every cataloged run's ending status and tick, records hash, metrics count, and first/last observed tick |
+| `point` | One condition versus its control, split, committed tick and measure, with paired means and differences |
+| `end` | The numbers of comparisons and points emitted |
+
+The five measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and
+`lineage_entropy`. Each point carries `n`, `control_mean`, `condition_mean`, `delta_mean`,
+`delta_min` and `delta_max`; differences are condition minus control. `paired_seeds`,
+`unpaired_seeds` and `undefined_seeds` expose coverage against the full declared seed split.
+When no usable pair exists, `n` is zero and all aggregates are `null`.
+
+Ticks are the union of the actual recorded metric ticks; a seed contributes a pair only where both runs
+were observed at that same committed tick. No interpolation or carried-forward values fill gaps. Earlier
+samples from a run that later failed, went extinct or stopped remain available, while its `run` record
+retains that ending. Discovery and held-out splits stay separate. These are descriptive trajectories of
+the complete condition, including its declared interventions; the command reports no significance test
+or p-value.
+
+Before the first record, the reader verifies finalized artifacts, SHA-256 hashes and schemas. It refuses
+metrics-disabled experiments or experiments with no observations. A comparison admits at most 256 actual
+control/treatment record files (128 fully present pairs), and each NDJSON record is bounded to 8 MiB.
+The reader keeps current observations and catalog metadata, so memory does not grow with trajectory length.
+Malformed or oversized inputs and stdout write failures return an error; consumers should require the final
+`end` record and a successful exit before treating a stream as complete.
 
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and

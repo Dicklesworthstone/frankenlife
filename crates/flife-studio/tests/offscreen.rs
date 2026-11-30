@@ -1933,7 +1933,6 @@ fn oversize_live_resize_is_refused_without_exceeding_maximum_total_bytes() {
     studio.close().expect("closes");
 }
 
-
 /// Selection, K, count keys and a destination click can arrive in one native
 /// input batch. Each clone stroke keeps the donor and count at that click,
 /// even when a later click selects another organism before the next frame.
@@ -1964,7 +1963,9 @@ fn cloning_uses_the_selection_at_each_click_and_the_existing_command_path() {
     for (_, position) in studio.view().shown_rows() {
         let drawable = viewport.world_to_drawable(position);
         if let Some(organism) =
-            studio.view().pick_in(&viewport, drawable, PICK_RADIUS_POINTS * density)
+            studio
+                .view()
+                .pick_in(&viewport, drawable, PICK_RADIUS_POINTS * density)
             && !choices.iter().any(|(seen, _)| *seen == organism)
         {
             choices.push((organism, drawable.map(|value| value / density)));
@@ -2011,16 +2012,22 @@ fn cloning_uses_the_selection_at_each_click_and_the_existing_command_path() {
             energy,
         }
     );
-    assert_eq!(studio.view().region().expect("cell outline").effect, RegionEffect::Adds);
+    assert_eq!(
+        studio.view().region().expect("cell outline").effect,
+        RegionEffect::Adds
+    );
     assert_eq!(studio.tally().strokes, 1);
     let mut submitted = Vec::new();
     until(&mut studio, "the clone submission", |_, statuses| {
         submitted = statuses
             .iter()
             .filter_map(|status| match status {
-                Status::Submitted { stroke, seen, effective, .. } => {
-                    Some((*stroke, *seen, *effective))
-                }
+                Status::Submitted {
+                    stroke,
+                    seen,
+                    effective,
+                    ..
+                } => Some((*stroke, *seen, *effective)),
                 _ => None,
             })
             .collect();

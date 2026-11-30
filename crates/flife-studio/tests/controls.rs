@@ -1403,7 +1403,6 @@ fn v2_visual_keys_8_9_and_c_cycle_gate_cleanly_on_feature_flag() {
     assert_eq!(v2.style().field_mapping, FieldMapping::Energy);
 }
 
-
 /// K follows the brush key rules, with its own count. Clicks capture that
 /// count before later keys; disarming restores selection, and drags pan.
 #[test]
@@ -1413,7 +1412,13 @@ fn k_arms_cloning_and_captures_its_independent_count() {
     let style = controls.style();
     for (repeat, modifiers) in [
         (true, Modifiers::NONE),
-        (false, Modifiers { command: true, ..Modifiers::NONE }),
+        (
+            false,
+            Modifiers {
+                command: true,
+                ..Modifiers::NONE
+            },
+        ),
     ] {
         assert_eq!(controls.apply(&key(KEY_K, true, repeat, modifiers)), None);
         assert_eq!(controls.brush(), None);
@@ -1463,7 +1468,9 @@ fn k_arms_cloning_and_captures_its_independent_count() {
                 brush: Brush::Cloning,
                 settings: clicked,
             },
-            CameraMove::Select { at: point(3.0, 4.0) },
+            CameraMove::Select {
+                at: point(3.0, 4.0)
+            },
             CameraMove::Pan { delta: [20.0, 0.0] },
         ]
     );

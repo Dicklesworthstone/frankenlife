@@ -2154,7 +2154,6 @@ fn v2_inspector_panel_surfaces_v2_actions_and_state_within_hud_cap() {
     }
 }
 
-
 /// The donor is an exact stable identity; the preview declares the clone
 /// count, each external endowment and their total beside the outlined cell.
 #[test]

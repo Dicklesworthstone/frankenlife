@@ -1360,7 +1360,6 @@ fn a_studio_session_refuses_bad_strokes_and_closes_with_one_pending() {
     assert_eq!(closed.world.digest(), undisturbed);
 }
 
-
 /// Cloning uses the selected stable identity without an affinity or genome
 /// readback, and the same cell under a click at every display density.
 #[test]
@@ -1427,7 +1426,10 @@ fn cloning_previews_the_selected_donor_count_and_external_endowment() {
                 effect: RegionEffect::Adds,
             })
         );
-        let absent = Supplies { donor: None, ..supplies };
+        let absent = Supplies {
+            donor: None,
+            ..supplies
+        };
         assert_eq!(
             stroke(Brush::Cloning, &viewport, logical, cells, at, &absent),
             None
@@ -1508,13 +1510,11 @@ fn a_paused_studio_session_clones_the_donor_and_reports_absence() {
     let statuses = gather(&session, statuses, |statuses| {
         count(statuses, is_finished) == 2
     });
-    let expected = [donor, OrganismId::new(u64::MAX)].map(|donor| {
-        Intervention::IntroduceClones {
-            donor,
-            cell: [2, 29],
-            count: 3,
-            energy: 2.25,
-        }
+    let expected = [donor, OrganismId::new(u64::MAX)].map(|donor| Intervention::IntroduceClones {
+        donor,
+        cell: [2, 29],
+        count: 3,
+        energy: 2.25,
     });
     let reports = step_with(&mut direct, &expected);
     assert_eq!(reports[0].introduced, 3);

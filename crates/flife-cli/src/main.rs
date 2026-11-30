@@ -34,7 +34,7 @@ struct DiscoverRecord<'a> {
     #[serde(flatten)]
     discovery: &'a Discovery,
 }
-use flife_core::{FeatureOverride, ValidatedConfig};
+use flife_core::{CoreError, FeatureOverride, ValidatedConfig};
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
@@ -494,6 +494,13 @@ enum Command {
         /// Two or more experiment directories `flife experiment` made.
         #[arg(required = true, num_args = 2..)]
         experiments: Vec<PathBuf>,
+    },
+    /// Stream paired metric trajectories from one experiment directory,
+    /// read-only, as versioned NDJSON. Verifies recorded artifacts first;
+    /// aligns actual committed ticks without interpolation or rerunning worlds.
+    Trajectories {
+        /// The experiment directory that `flife experiment` created.
+        directory: PathBuf,
     },
     /// Print a run directory's committed state at an exact historical tick
     /// as NDJSON: a header, every live organism in identity order, with
@@ -1182,6 +1189,17 @@ fn main() -> ExitCode {
                 Err(error) => fail(error.kind(), error.to_string()),
             }
         }
+        Command::Trajectories { directory } => {
+            let mut output = std::io::stdout().lock();
+            let result = flife_cli::trajectories(&directory, |record| {
+                write_trajectory_record(&mut output, record)
+            })
+            .and_then(|()| output.flush().map_err(trajectory_output_error));
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
         Command::Resume {
             run_dir,
             until,
@@ -1500,6 +1518,22 @@ fn load(path: &PathBuf, overrides: &[FeatureOverride]) -> Result<ValidatedConfig
         .map_err(|error| fail(error.kind(), error.to_string()))
 }
 
+/// A streamed record succeeds only after its JSON and newline were written.
+fn write_trajectory_record(
+    output: &mut impl Write,
+    record: &impl Serialize,
+) -> Result<(), CoreError> {
+    serde_json::to_writer(&mut *output, record).map_err(trajectory_output_error)?;
+    output.write_all(b"\n").map_err(trajectory_output_error)
+}
+
+fn trajectory_output_error(error: impl std::fmt::Display) -> CoreError {
+    CoreError::StateConflict {
+        operation: "write trajectory output",
+        detail: error.to_string(),
+    }
+}
+
 fn print(record: &impl Serialize) {
     match serde_json::to_string(record) {
         Ok(line) => {
@@ -1536,6 +1570,41 @@ mod tests {
         matches
             .subcommand()
             .map_or_else(Vec::new, |(_, sub)| ordered_overrides(sub))
+    }
+
+    #[test]
+    fn trajectories_accepts_exactly_one_experiment_directory() {
+        let parsed = Cli::try_parse_from(["flife", "trajectories", "saved-ensemble"])
+            .expect("trajectory command");
+        assert!(matches!(
+            parsed.command,
+            Some(Command::Trajectories { directory })
+                if directory == PathBuf::from("saved-ensemble")
+        ));
+        assert!(Cli::try_parse_from(["flife", "trajectories"]).is_err());
+        assert!(Cli::try_parse_from(["flife", "trajectories", "first", "second"]).is_err());
+    }
+
+    #[test]
+    fn trajectory_output_reports_json_and_newline_write_failures() {
+        let record = serde_json::json!({"record": "point"});
+        let expected = b"{\"record\":\"point\"}\n";
+        let mut complete = Vec::new();
+        write_trajectory_record(&mut complete, &record).expect("a complete record");
+        assert_eq!(complete.as_slice(), &expected[..]);
+        // A fixed slice cannot grow: zero bytes refuses the JSON, while
+        // exactly the JSON's length refuses its mandatory trailing newline.
+        for capacity in [0, expected.len() - 1] {
+            let mut storage = vec![0_u8; capacity];
+            let mut limited = std::io::Cursor::new(storage.as_mut_slice());
+            assert!(matches!(
+                write_trajectory_record(&mut limited, &record),
+                Err(CoreError::StateConflict {
+                    operation: "write trajectory output",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

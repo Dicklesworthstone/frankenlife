@@ -283,7 +283,10 @@ fn conditions(loaded: &[Loaded]) -> Result<Vec<DesignedCondition>, CoreError> {
     // including command order, so pooling never changes a treatment.
     let canonical = |condition: &DesignedCondition| {
         serde_json::to_string(condition).map_err(|error| {
-            refused(format!("cannot encode condition `{}`: {error}", condition.name))
+            refused(format!(
+                "cannot encode condition `{}`: {error}",
+                condition.name
+            ))
         })
     };
     let mut all: Vec<DesignedCondition> = Vec::new();

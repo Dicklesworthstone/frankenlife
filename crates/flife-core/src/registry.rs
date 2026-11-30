@@ -352,6 +352,25 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             "V2-01",
         )
     },
+    entry("field-ecology-v3", Role::Model, "V3-EPIC, §17.2", "V3-01"),
+    entry(
+        "field-ecology-v3-chemistry-only",
+        Role::Model,
+        "V3-EPIC, §15.3, §21.6",
+        "V3-01",
+    ),
+    entry(
+        "field-ecology-v3-fresh-offspring",
+        Role::Model,
+        "V3-EPIC, §15.3, §21.6",
+        "V3-01",
+    ),
+    entry(
+        "field-ecology-v3-fixed-controller",
+        Role::Model,
+        "V3-EPIC, §15.3, §21.6",
+        "V3-01",
+    ),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-field::tests/field_layout.rs::minimum_image_is_half_open_and_adds_no_rounding",
@@ -601,6 +620,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             "FL-007",
         )
     },
+    entry(
+        "body-frame-multiscale-64-v3",
+        Role::SensorSchema,
+        "V3-05",
+        "V3-05",
+    ),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-neural::tests/sensing.rs::observations_follow_the_abi_order_and_formulas",
@@ -646,6 +671,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             "FL-054",
         )
     },
+    entry(
+        "independent-skip-recurrent-mlp-v1",
+        Role::ControllerFamily,
+        "V3-06",
+        "V3-06",
+    ),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-neural::tests/controller.rs::c16_a_tanh_layer_is_not_an_identity",
@@ -723,6 +754,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             "FL-054",
         )
     },
+    entry(
+        "skip-recurrent-64-36-catalog-v1",
+        Role::TopologyCatalog,
+        "V3-06",
+        "V3-06",
+    ),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-genome::tests/genomes.rs::equal_depth_widening_preserves_the_parent_function",
@@ -842,6 +879,8 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         },
         ..entry("cpu-reference", Role::Backend, "§10.1, §18.1", "FL-013")
     },
+    entry("metal-v3", Role::Backend, "V3-09", "V3-09"),
+    entry("cuda-v3", Role::Backend, "V3-10", "V3-10"),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-engine::tests/world.rs::c7_compact_and_free_list_worlds_publish_the_same_epochs",
@@ -978,6 +1017,8 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         },
         ..entry("polarity-v1", Role::ColorMapping, "V2-16", "V2-16")
     },
+    entry("cellular-v3", Role::ColorMapping, "V3-08", "V3-08"),
+    entry("epigenetic-v3", Role::ColorMapping, "V3-08", "V3-08"),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-render::tests/interpolation.rs::interpolation_follows_each_organism_on_its_true_path_across_the_seams",

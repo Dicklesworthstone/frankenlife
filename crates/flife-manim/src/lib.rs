@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cellular;
 mod cloud;
 mod density;
 mod field;

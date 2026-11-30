@@ -68,7 +68,7 @@ fn exact(value: f64) -> i128 {
 
 #[test]
 fn flows_have_one_class_and_transfers_charge_named_losses() {
-    assert_eq!(FLOW_KINDS, 16);
+    assert_eq!(FLOW_KINDS, 17);
     assert_eq!(TRANSFER_KINDS, 6);
     let mut names: Vec<&str> = Flow::ALL.iter().map(|flow| flow.name()).collect();
     names.extend(Transfer::ALL.iter().map(|transfer| transfer.name()));

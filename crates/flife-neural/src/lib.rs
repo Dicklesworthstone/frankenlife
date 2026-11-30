@@ -32,6 +32,8 @@ pub mod arena;
 pub mod backend;
 pub mod controller;
 pub mod sensors;
+pub mod v3_abi;
+pub mod v3_controller;
 pub mod weights;
 
 pub use actions::{

@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::error::{ConfigIssue, CoreError};
 use crate::v2::{V2Abi, V2Config, V2Feature};
+use crate::v3::{V3Abi, V3Config, V3Feature};
 
 /// The configuration schema this build reads.
 pub const CONFIG_SCHEMA: &str = "frankenlife.config.v1";
@@ -72,6 +73,12 @@ pub struct RunConfig {
     /// 100% byte-identical.
     #[serde(default)]
     pub v2: Option<V2Config>,
+    /// `[v3]`: modular feature configuration for `field-ecology-v3*` models
+    /// (`V3-01`). Refused on all `v1*` and `v2*` models; omitted from
+    /// `schema::fields` when `None` so v1 and v2 canonical TOML and hashes
+    /// remain 100% byte-identical.
+    #[serde(default)]
+    pub v3: Option<V3Config>,
 }
 
 /// `[contact]` (plan §5.4): the contact models' body and its adhesion.
@@ -158,6 +165,25 @@ impl RunConfig {
     #[must_use]
     pub fn v2_feature_bitmask(&self) -> u64 {
         self.v2.as_ref().map_or(0, V2Config::feature_bitmask)
+    }
+
+    /// Effective pure-scientific 4-aligned ABI for `field-ecology-v3*` models,
+    /// or `None` on `v1*`/`v2*` models.
+    #[must_use]
+    pub fn v3_abi(&self) -> Option<V3Abi> {
+        self.v3.as_ref().map(V3Config::abi)
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v3*` configuration.
+    #[must_use]
+    pub fn is_v3_feature_enabled(&self, feature: V3Feature) -> bool {
+        self.v3.as_ref().is_some_and(|v3| v3.is_enabled(feature))
+    }
+
+    /// Bitmask of active v3 features (`0` for all `v1`/`v2` configs).
+    #[must_use]
+    pub fn v3_feature_bitmask(&self) -> u64 {
+        self.v3.as_ref().map_or(0, V3Config::feature_bitmask)
     }
 }
 

@@ -81,6 +81,8 @@ pub enum Flow {
     TinyReservoir,
     /// Energy dissipated during passive kin trophallaxis (`V2-13`).
     TrophallaxisLoss,
+    /// Energy dissipated to secrete non-harvestable morphogen signals (`V3-01`, `V3-02`).
+    Signaling,
 }
 
 /// The number of [`Flow`] kinds.
@@ -88,7 +90,7 @@ pub const FLOW_KINDS: usize = Flow::ALL.len();
 
 impl Flow {
     /// Every flow, in the fixed reporting and summation order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::SourcePower,
         Self::InitialEndowment,
         Self::CommandInjection,
@@ -105,6 +107,7 @@ impl Flow {
         Self::UnrecycledDeath,
         Self::TinyReservoir,
         Self::TrophallaxisLoss,
+        Self::Signaling,
     ];
 
     /// The class this flow belongs to.
@@ -126,7 +129,8 @@ impl Flow {
             | Self::ReproductionLoss
             | Self::UnrecycledDeath
             | Self::TinyReservoir
-            | Self::TrophallaxisLoss => FlowClass::Dissipation,
+            | Self::TrophallaxisLoss
+            | Self::Signaling => FlowClass::Dissipation,
         }
     }
 
@@ -150,6 +154,7 @@ impl Flow {
             Self::UnrecycledDeath => "unrecycled-death",
             Self::TinyReservoir => "tiny-reservoir",
             Self::TrophallaxisLoss => "trophallaxis-loss",
+            Self::Signaling => "signaling",
         }
     }
 
@@ -612,6 +617,7 @@ impl TickLedger {
             self.flows[Flow::Decay.index()],
             self.flows[Flow::Toxicity.index()],
             self.flows[Flow::TinyReservoir.index()],
+            self.flows[Flow::Signaling.index()],
         ];
 
         let debited_uptake_ref = &mut debited_uptake;
@@ -728,7 +734,8 @@ impl TickLedger {
                                     | Flow::CommandRemoval
                                     | Flow::Decay
                                     | Flow::Toxicity
-                                    | Flow::TinyReservoir => continue,
+                                    | Flow::TinyReservoir
+                                    | Flow::Signaling => continue,
                                 };
                                 loss_other_ref[slot].add(amount);
                             }
@@ -779,6 +786,7 @@ impl TickLedger {
                                 Flow::Decay => 4,
                                 Flow::Toxicity => 5,
                                 Flow::TinyReservoir => 6,
+                                Flow::Signaling => 7,
                                 Flow::UptakeInefficiency
                                 | Flow::EmissionLoss
                                 | Flow::ReproductionLoss
@@ -835,6 +843,7 @@ impl TickLedger {
         self.flows[Flow::Decay.index()] = other_sums[4];
         self.flows[Flow::Toxicity.index()] = other_sums[5];
         self.flows[Flow::TinyReservoir.index()] = other_sums[6];
+        self.flows[Flow::Signaling.index()] = other_sums[7];
 
         for log in logs.iter_mut() {
             log.clear();

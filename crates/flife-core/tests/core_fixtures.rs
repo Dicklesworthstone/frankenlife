@@ -760,7 +760,7 @@ fn registry_names_are_unique_per_role_and_cite_their_owners() {
             && entry.owner.starts_with("FL-0")
             && entry.owner[3..].chars().all(|c| c.is_ascii_digit()))
             || (entry.owner.len() == 5
-                && entry.owner.starts_with("V2-")
+                && (entry.owner.starts_with("V2-") || entry.owner.starts_with("V3-"))
                 && entry.owner[3..].chars().all(|c| c.is_ascii_digit()));
         assert!(owner_ok, "{} has owner {}", entry.name, entry.owner);
         if let Status::Implemented { evidence } = entry.status {

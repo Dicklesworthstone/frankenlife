@@ -33,6 +33,7 @@ pub mod init;
 pub mod mutation;
 pub mod quota;
 pub mod transition;
+pub mod v3_mutation;
 
 pub use arena::GenomeArena;
 pub use catalog::{

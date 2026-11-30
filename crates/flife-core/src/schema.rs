@@ -121,7 +121,9 @@ fn scope_of(section: &str, key: &str) -> Scope {
         ("", _) => Scope::Run,
         ("execution", "determinism" | "math_mode") => Scope::Numerics,
         ("execution", _) => Scope::Execution,
-        ("presentation" | "recording" | "persistence" | "v2.visual", _) => Scope::Presentation,
+        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual", _) => {
+            Scope::Presentation
+        }
         _ => Scope::Model,
     }
 }
@@ -1720,6 +1722,97 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         if let Some(enabled) = v2.visual.enabled {
             r.boolean("v2.visual", "enabled", enabled);
         }
+    }
+
+    if let Some(v3) = &config.v3 {
+        let m = &v3.morphogens;
+        r.boolean("v3.morphogens", "enabled", m.enabled);
+        r.float("v3.morphogens", "octave0_diffusion", m.octave0_diffusion, U::Diffusion, NonNegative);
+        r.float("v3.morphogens", "octave0_decay_per_second", m.octave0_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.morphogens", "octave1_diffusion", m.octave1_diffusion, U::Diffusion, NonNegative);
+        r.float("v3.morphogens", "octave1_decay_per_second", m.octave1_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.morphogens", "octave2_diffusion", m.octave2_diffusion, U::Diffusion, NonNegative);
+        r.float("v3.morphogens", "octave2_decay_per_second", m.octave2_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.morphogens", "octave3_diffusion", m.octave3_diffusion, U::Diffusion, NonNegative);
+        r.float("v3.morphogens", "octave3_decay_per_second", m.octave3_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.morphogens", "secretion_cost_per_unit", m.secretion_cost_per_unit, U::Energy, NonNegative);
+        r.float("v3.morphogens", "max_secretion_rate_per_second", m.max_secretion_rate_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.morphogens", "sensing_scale", m.sensing_scale, U::Dimensionless, Positive);
+        r.float("v3.morphogens", "gradient_length_scale", m.gradient_length_scale, U::WorldLength, Positive);
+
+        let a = &v3.ambient;
+        r.boolean("v3.ambient", "enabled", a.enabled);
+        r.float("v3.ambient", "power_per_area", a.power_per_area, U::EnergyPerSecond, NonNegative);
+        r.float("v3.ambient", "spatial_gradient_y", a.spatial_gradient_y, U::Dimensionless, FloatBound::Finite);
+        r.float("v3.ambient", "wave_amplitude", a.wave_amplitude, U::Dimensionless, NonNegative);
+        r.float("v3.ambient", "wave_period_seconds", a.wave_period_seconds, U::SimulationSeconds, Positive);
+        r.text("v3.ambient", "chemical_mode", &a.chemical_mode);
+        r.float("v3.ambient", "chemical_purity", a.chemical_purity, U::Dimensionless, UnitClosed);
+
+        let e = &v3.environment;
+        r.boolean("v3.environment", "enabled", e.enabled);
+        r.text("v3.environment", "layout", &e.layout);
+        r.int("v3.environment", "grid_cols", e.grid_cols, U::Count, AtLeastOne);
+        r.int("v3.environment", "grid_rows", e.grid_rows, U::Count, AtLeastOne);
+        r.int("v3.environment", "wall_thickness_cells", e.wall_thickness_cells, U::Count, AtLeastOne);
+        r.int("v3.environment", "slit_width_cells", e.slit_width_cells, U::Count, Any);
+        r.float("v3.environment", "maze_braid_fraction", e.maze_braid_fraction, U::Dimensionless, UnitClosed);
+        r.float("v3.environment", "wall_restitution", e.wall_restitution, U::Dimensionless, UnitClosed);
+        r.float("v3.environment", "gravity_x", e.gravity_x, U::WorldLengthPerSecondSquared, FloatBound::Finite);
+        r.float("v3.environment", "gravity_y", e.gravity_y, U::WorldLengthPerSecondSquared, FloatBound::Finite);
+
+        let p = &v3.pressure;
+        r.boolean("v3.pressure", "enabled", p.enabled);
+        r.float("v3.pressure", "stiffness_kappa", p.stiffness_kappa, U::Dimensionless, NonNegative);
+        r.float("v3.pressure", "rest_density", p.rest_density, U::Dimensionless, NonNegative);
+        r.float("v3.pressure", "max_pressure", p.max_pressure, U::Dimensionless, Positive);
+        r.float("v3.pressure", "force_gain", p.force_gain, U::Dimensionless, NonNegative);
+        r.float("v3.pressure", "density_sensing_scale", p.density_sensing_scale, U::Dimensionless, Positive);
+
+        let f = &v3.fluid;
+        r.boolean("v3.fluid", "enabled", f.enabled);
+        r.float("v3.fluid", "viscosity", f.viscosity, U::Diffusion, NonNegative);
+        r.float("v3.fluid", "friction_per_second", f.friction_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.fluid", "reaction_coupling", f.reaction_coupling, U::Dimensionless, NonNegative);
+        r.float("v3.fluid", "max_speed", f.max_speed, U::WorldLengthPerSecond, Positive);
+        r.int("v3.fluid", "projection_sweeps", f.projection_sweeps, U::Count, Any);
+        r.boolean("v3.fluid", "advect_conserved", f.advect_conserved);
+        r.boolean("v3.fluid", "advect_morphogens", f.advect_morphogens);
+        r.float("v3.fluid", "vorticity_turn_coupling", f.vorticity_turn_coupling, U::Dimensionless, NonNegative);
+
+        let c = &v3.control;
+        r.boolean("v3.control", "skip_enabled", c.skip_enabled);
+        r.float("v3.control", "nutrient_chemotaxis_gain", c.nutrient_chemotaxis_gain, U::Dimensionless, NonNegative);
+        r.float("v3.control", "morphogen_chemotaxis_gain", c.morphogen_chemotaxis_gain, U::Dimensionless, NonNegative);
+        r.float("v3.control", "thrust_gain", c.thrust_gain, U::Dimensionless, NonNegative);
+        r.float("v3.control", "turn_rate_limit", c.turn_rate_limit, U::PerSimulationSecond, NonNegative);
+        r.float("v3.control", "epigenetic_gate_bias", c.epigenetic_gate_bias, U::Dimensionless, FloatBound::Finite);
+        r.float("v3.control", "asymmetric_division_kick", c.asymmetric_division_kick, U::Dimensionless, NonNegative);
+        r.float("v3.control", "budding_offset_radius", c.budding_offset_radius, U::WorldLength, NonNegative);
+        r.float("v3.control", "uptake_throttle_floor", c.uptake_throttle_floor, U::Dimensionless, UnitClosed);
+
+        let mu = &v3.mutation;
+        r.float("v3.mutation", "correlated_neuron_probability", mu.correlated_neuron_probability, U::Probability, UnitClosed);
+        r.float("v3.mutation", "correlated_channel_probability", mu.correlated_channel_probability, U::Probability, UnitClosed);
+        r.float("v3.mutation", "skip_reflex_probability", mu.skip_reflex_probability, U::Probability, UnitClosed);
+        r.float("v3.mutation", "correlated_std", mu.correlated_std, U::Dimensionless, NonNegative);
+        r.float("v3.mutation", "chemistry_mutation_std", mu.chemistry_mutation_std, U::Dimensionless, NonNegative);
+        r.float("v3.mutation", "epigenetic_bias_mutation_std", mu.epigenetic_bias_mutation_std, U::Dimensionless, NonNegative);
+
+        let t = &v3.trophics;
+        r.boolean("v3.trophics", "lysis_enabled", t.lysis_enabled);
+        r.float("v3.trophics", "lysis_rate_per_second", t.lysis_rate_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v3.trophics", "lysis_efficiency", t.lysis_efficiency, U::Dimensionless, UnitClosed);
+        r.float("v3.trophics", "symplectic_waste_fraction", t.symplectic_waste_fraction, U::Dimensionless, UnitClosed);
+        r.float("v3.trophics", "senescence_scale_seconds", t.senescence_scale_seconds, U::SimulationSeconds, NonNegative);
+        r.float("v3.trophics", "senescence_max_multiplier", t.senescence_max_multiplier, U::Dimensionless, Positive);
+
+        let vis = &v3.visual;
+        r.text("v3.visual", "style", &vis.style);
+        r.float("v3.visual", "cell_radius_world_units", vis.cell_radius_world_units, U::WorldLength, Positive);
+        r.float("v3.visual", "voronoi_sharpness", vis.voronoi_sharpness, U::Dimensionless, Positive);
+        r.boolean("v3.visual", "show_barriers", vis.show_barriers);
+        r.float("v3.visual", "morphogen_overlay_gain", vis.morphogen_overlay_gain, U::Dimensionless, UnitClosed);
     }
 
     r.0

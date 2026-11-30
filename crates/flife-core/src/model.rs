@@ -105,6 +105,25 @@ pub const FIELD_ECOLOGY_V2_FRESH_OFFSPRING: &str = "field-ecology-v2-fresh-offsp
 /// while chemistry, motion, sensing, and v2 heritable traits mutate normally.
 pub const FIELD_ECOLOGY_V2_FIXED_CONTROLLER: &str = "field-ecology-v2-fixed-controller";
 
+/// First-principles multi-scale neural biosphere (`V3-01`..`V3-12`):
+/// 8-channel conserved nutrient carrier + 8-channel 4-octave dissipative
+/// morphogens, continuous ambient substrate, static impermeable barriers &
+/// gravity, `O(N)` CIC steric pressure, damped 2D viscous fluid momentum field
+/// with flux-conservative upwind advection, 64-input SO(2) body-frame sensors,
+/// per-channel nonlinear neural chemotaxis, and compact 4-aligned skip-recurrent
+/// controllers. Strictly `INV-08` pure-field.
+pub const FIELD_ECOLOGY_V3: &str = "field-ecology-v3";
+
+/// [`FIELD_ECOLOGY_V3`] with all-zero raw controller outputs (chemistry-only control).
+pub const FIELD_ECOLOGY_V3_CHEMISTRY_ONLY: &str = "field-ecology-v3-chemistry-only";
+
+/// [`FIELD_ECOLOGY_V3`] with founder-drawn newborn genomes (inheritance control).
+pub const FIELD_ECOLOGY_V3_FRESH_OFFSPRING: &str = "field-ecology-v3-fresh-offspring";
+
+/// [`FIELD_ECOLOGY_V3`] with fixed controller weights across births while
+/// chemistry and physiological traits mutate normally.
+pub const FIELD_ECOLOGY_V3_FIXED_CONTROLLER: &str = "field-ecology-v3-fixed-controller";
+
 /// Whether `model` names one of the four `field-ecology-v2*` models.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
@@ -116,6 +135,46 @@ pub fn is_v2_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V2_FIXED_CONTROLLER
     )
 }
+
+/// Whether `model` names one of the four `field-ecology-v3*` models.
+#[must_use]
+pub fn is_v3_model(model: &str) -> bool {
+    matches!(
+        model,
+        FIELD_ECOLOGY_V3
+            | FIELD_ECOLOGY_V3_CHEMISTRY_ONLY
+            | FIELD_ECOLOGY_V3_FRESH_OFFSPRING
+            | FIELD_ECOLOGY_V3_FIXED_CONTROLLER
+    )
+}
+
+/// Conserved chemical moment channels in `field-ecology-v3` (`V3-01`, `V3-02`).
+pub const V3_MOMENT_CHANNELS: u32 = 8;
+
+/// Dissipative 4-octave morphogen channels in `field-ecology-v3` (`V3-01`, `V3-02`).
+pub const V3_MORPHOGEN_CHANNELS: u32 = 8;
+
+/// Total planar F32 field planes in `V3FieldState`:
+/// `1` energy + `8` moments + `8` morphogens + `1` density + `2` fluid velocity + `1` barrier.
+pub const V3_FIELD_PLANES: u32 = 21;
+
+/// Non-recurrent SO(2) body-frame observation inputs in `field-ecology-v3` (`V3-05`).
+pub const V3_OBSERVATION_WIDTH: u32 = 56;
+
+/// Recurrent epigenetic internal state width in `field-ecology-v3` (`V3-05`).
+pub const V3_RECURRENT_WIDTH: u32 = 8;
+
+/// Total 4-aligned controller input width in `field-ecology-v3` (`56 + 8 = 64`).
+pub const V3_SENSOR_WIDTH: u32 = V3_OBSERVATION_WIDTH + V3_RECURRENT_WIDTH;
+
+/// Decoded action outputs in `field-ecology-v3` (`36 % 4 == 0`).
+pub const V3_ACTION_WIDTH: u32 = 36;
+
+/// Total linear controller outputs in `field-ecology-v3` (`36 + 2 * 8 = 52`, `52 % 4 == 0`).
+pub const V3_RAW_OUTPUT_WIDTH: u32 = V3_ACTION_WIDTH + 2 * V3_RECURRENT_WIDTH;
+
+/// Direct sensor-to-motor residual skip output width in `independent-skip-recurrent-mlp-v1` (`12 % 4 == 0`).
+pub const V3_SKIP_OUTPUT_WIDTH: u32 = 12;
 
 /// The most contact sweeps a tick may run.
 pub const MAXIMUM_CONTACT_SWEEPS: u32 = 16;
@@ -179,6 +238,36 @@ pub fn dense_parameter_count(input: u32, hidden: &[u32], output: u32) -> Result<
         fan_in = fan_out;
     }
     Ok(total)
+}
+
+/// Parameters, weights plus biases, of a compact skip-connected recurrent MLP
+/// `input -> hidden -> output` plus an optional direct linear skip matrix
+/// `W_skip: [skip_output x input]` added onto `output[0..skip_output]` (`V3-06`).
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] for zero `input`, `hidden`, or `output`, or
+/// if `skip_output > output`; [`CoreError::Overflow`] past `u64::MAX`.
+pub fn skip_recurrent_parameter_count(
+    input: u32,
+    hidden: u32,
+    output: u32,
+    skip_output: u32,
+) -> Result<u64, CoreError> {
+    if skip_output > output {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "skip output width",
+            detail: format!("skip_output ({skip_output}) exceeds output width ({output})"),
+        });
+    }
+    let dense = dense_parameter_count(input, &[hidden], output)?;
+    let skip = u64::from(input)
+        .checked_mul(u64::from(skip_output))
+        .ok_or(CoreError::Overflow {
+            quantity: "skip parameter count",
+        })?;
+    dense.checked_add(skip).ok_or(CoreError::Overflow {
+        quantity: "parameter count",
+    })
 }
 
 /// Bytes for `organisms` genomes of `parameters` each at `dtype_bytes`

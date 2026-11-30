@@ -56,6 +56,7 @@ pub mod measure;
 pub mod motion;
 pub mod population;
 pub mod reproduction;
+pub mod v3_world;
 pub mod world;
 
 pub use ancestry::{

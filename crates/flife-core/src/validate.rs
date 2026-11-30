@@ -23,12 +23,15 @@ use crate::model::{
     FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
-    INTRINSIC_INPUTS, MAXIMUM_CONTACT_SWEEPS, MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH,
-    MOMENT_CHANNELS, SENSOR_WIDTH, dense_parameter_count, genome_bank_bytes, is_v2_model,
+    FIELD_ECOLOGY_V3_FIXED_CONTROLLER, INTRINSIC_INPUTS, MAXIMUM_CONTACT_SWEEPS,
+    MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH, MOMENT_CHANNELS, SENSOR_WIDTH,
+    V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, dense_parameter_count,
+    genome_bank_bytes, is_v2_model, is_v3_model, skip_recurrent_parameter_count,
 };
 use crate::registry::{self, REGISTRY};
 use crate::schema::{self, FloatBound, IntBound, Kind, Value};
 use crate::v2::{self, FeatureOverride, V2Abi, V2Feature};
+use crate::v3::{self, V3Abi, V3Feature};
 
 /// Quantities derived while validating (plan A.2).
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +167,24 @@ impl ValidatedConfig {
     pub fn v2_feature_bitmask(&self) -> u64 {
         self.config.v2_feature_bitmask()
     }
+
+    /// Effective 4-aligned pure-scientific ABI for `field-ecology-v3*` models.
+    #[must_use]
+    pub fn v3_abi(&self) -> Option<V3Abi> {
+        self.config.v3_abi()
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v3*` configuration.
+    #[must_use]
+    pub fn is_v3_feature_enabled(&self, feature: V3Feature) -> bool {
+        self.config.is_v3_feature_enabled(feature)
+    }
+
+    /// Bitmask of active v3 features (`0` on all `v1`/`v2` models).
+    #[must_use]
+    pub fn v3_feature_bitmask(&self) -> u64 {
+        self.config.v3_feature_bitmask()
+    }
 }
 
 #[derive(Default)]
@@ -284,6 +305,11 @@ fn check_text(path: &str, text: &str, issues: &mut Issues) {
                 issues.add(path, problem);
             }
         }
+        p if p.starts_with("v3.") => {
+            if let Some(problem) = v3::validate_v3_text(p, text) {
+                issues.add(path, problem);
+            }
+        }
         _ => issues.add(path, "has no text format rule"),
     }
 }
@@ -295,11 +321,13 @@ fn check_text(path: &str, text: &str, issues: &mut Issues) {
 pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
     let mut issues = Issues::default();
     v2::prepare_v2(&mut config, &mut issues.0);
+    v3::prepare_v3(&mut config, &mut issues.0);
     check_generic(&config, &mut issues);
     check_contact(&config, &mut issues);
     check_exchange(&config, &mut issues);
     check_controller(&config, &mut issues);
     v2::validate_v2(&config, &mut issues.0);
+    v3::validate_v3(&config, &mut issues.0);
     let report = check_model(&config, &mut issues);
     match report {
         Some(report) if issues.0.is_empty() => Ok(ValidatedConfig { config, report }),
@@ -320,6 +348,10 @@ pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
 /// its presence in `v2::validate_v2`).
 fn check_contact(config: &RunConfig, issues: &mut Issues) {
     let model = config.model.as_str();
+    if is_v3_model(model) {
+        // `v3::validate_v3` refuses `[contact]` explicitly to preserve INV-08.
+        return;
+    }
     if is_v2_model(model) {
         if let Some(contact) = &config.contact {
             if let Some(sweeps) = contact.sweeps
@@ -545,21 +577,35 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
         _ => {}
     }
     match (family, catalog) {
-        ("independent-dense-mlp-v1", "recurrent-104-36-catalog-v1") => {
+        ("independent-dense-mlp-v1", "recurrent-104-36-catalog-v1" | "skip-recurrent-64-36-catalog-v1") => {
             issues.add(
                 "architecture_mutation.catalog",
-                "recurrent-104-36-catalog-v1 belongs to independent-recurrent-mlp-v1, not \
-                 independent-dense-mlp-v1",
+                format!(
+                    "{catalog} does not belong to independent-dense-mlp-v1"
+                ),
             );
         }
-        ("independent-recurrent-mlp-v1", "dense-104-36-catalog-v1") => {
+        ("independent-recurrent-mlp-v1", "dense-104-36-catalog-v1" | "skip-recurrent-64-36-catalog-v1") => {
             issues.add(
                 "architecture_mutation.catalog",
                 "independent-recurrent-mlp-v1 needs architecture_mutation.catalog = \
                  \"recurrent-104-36-catalog-v1\"",
             );
         }
+        ("independent-skip-recurrent-mlp-v1", other) if other != "skip-recurrent-64-36-catalog-v1" => {
+            issues.add(
+                "architecture_mutation.catalog",
+                "independent-skip-recurrent-mlp-v1 needs architecture_mutation.catalog = \
+                 \"skip-recurrent-64-36-catalog-v1\"",
+            );
+        }
         _ => {}
+    }
+    if family == "independent-skip-recurrent-mlp-v1" && !is_v3_model(&config.model) {
+        issues.add(
+            "controller.family",
+            "independent-skip-recurrent-mlp-v1 belongs only to field-ecology-v3* models",
+        );
     }
 }
 
@@ -576,73 +622,123 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     let reproduction = &config.reproduction;
     let execution = &config.execution;
 
-    // Channel counts and the fixed sensor/action ABI (§6.1, §6.3).
-    if world.moment_channels != MOMENT_CHANNELS {
-        issues.add(
-            "world.moment_channels",
-            format!(
-                "field-ecology-v1 has {MOMENT_CHANNELS} channels, got {}",
-                world.moment_channels
-            ),
-        );
-    }
-    let expected_inputs = u64::from(world.moment_channels)
-        .saturating_add(1)
-        .saturating_mul(3)
-        + u64::from(INTRINSIC_INPUTS);
-    if u64::from(controller.input_width) != expected_inputs
-        || controller.input_width != SENSOR_WIDTH
-    {
-        issues.add(
-            "controller.input_width",
-            format!(
-                "the energy-moment-gradient-104-v1 sensors produce {SENSOR_WIDTH} inputs, got {}",
-                controller.input_width
-            ),
-        );
-    }
-    if controller.output_width != ACTION_WIDTH {
-        issues.add(
-            "controller.output_width",
-            format!(
-                "field-ecology-v1 decodes {ACTION_WIDTH} outputs, got {}",
-                controller.output_width
-            ),
-        );
-    }
-    if controller.hidden_widths.is_empty() || controller.hidden_widths.len() > MAXIMUM_HIDDEN_LAYERS
-    {
-        issues.add(
-            "controller.hidden_widths",
-            format!(
-                "the dense catalog admits 1 or 2 hidden layers, got {}",
-                controller.hidden_widths.len()
-            ),
-        );
-    }
-    let default_parameter_count = if is_v2_model(&config.model) {
-        let abi = config.v2_abi();
-        dense_parameter_count(
-            abi.input_width,
-            &controller.hidden_widths,
-            abi.raw_output_width,
-        )
+    // Channel counts and the fixed sensor/action ABI (§6.1, §6.3, V3-01).
+    let v3_model = is_v3_model(&config.model);
+    let default_parameter_count = if v3_model {
+        if world.moment_channels != V3_MOMENT_CHANNELS {
+            issues.add(
+                "world.moment_channels",
+                format!(
+                    "field-ecology-v3 has {V3_MOMENT_CHANNELS} conserved moment channels, got {}",
+                    world.moment_channels
+                ),
+            );
+        }
+        if sensors.schema != "body-frame-multiscale-64-v3" {
+            issues.add(
+                "sensors.schema",
+                format!(
+                    "field-ecology-v3 requires sensors.schema = \"body-frame-multiscale-64-v3\", got `{}`",
+                    sensors.schema
+                ),
+            );
+        }
+        if controller.input_width != V3_OBSERVATION_WIDTH {
+            issues.add(
+                "controller.input_width",
+                format!(
+                    "body-frame-multiscale-64-v3 produces {V3_OBSERVATION_WIDTH} observation inputs (+ 8 recurrent = 64), got {}",
+                    controller.input_width
+                ),
+            );
+        }
+        if controller.output_width != V3_ACTION_WIDTH {
+            issues.add(
+                "controller.output_width",
+                format!(
+                    "field-ecology-v3 decodes {V3_ACTION_WIDTH} action outputs (+ 16 recurrent = 52), got {}",
+                    controller.output_width
+                ),
+            );
+        }
+        let abi = config.v3_abi().unwrap_or_else(|| v3::V3Abi::canonical(true));
+        let hidden = controller.hidden_widths.first().copied().unwrap_or(0);
+        skip_recurrent_parameter_count(abi.input_width, hidden, abi.raw_output_width, abi.skip_output_width)
     } else {
-        let recurrent_width = match (controller.family.as_str(), controller.recurrent_state_width) {
-            ("independent-recurrent-mlp-v1", Some(width))
-                if (1..=MAXIMUM_RECURRENT_STATE_WIDTH).contains(&width) =>
-            {
-                width
-            }
-            _ => 0,
-        };
-        dense_parameter_count(
-            controller.input_width.saturating_add(recurrent_width),
-            &controller.hidden_widths,
-            controller
-                .output_width
-                .saturating_add(recurrent_width.saturating_mul(2)),
-        )
+        if world.moment_channels != MOMENT_CHANNELS {
+            issues.add(
+                "world.moment_channels",
+                format!(
+                    "field-ecology-v1 has {MOMENT_CHANNELS} channels, got {}",
+                    world.moment_channels
+                ),
+            );
+        }
+        if sensors.schema == "body-frame-multiscale-64-v3" {
+            issues.add(
+                "sensors.schema",
+                "body-frame-multiscale-64-v3 belongs only to field-ecology-v3* models",
+            );
+        }
+        let expected_inputs = u64::from(world.moment_channels)
+            .saturating_add(1)
+            .saturating_mul(3)
+            + u64::from(INTRINSIC_INPUTS);
+        if u64::from(controller.input_width) != expected_inputs
+            || controller.input_width != SENSOR_WIDTH
+        {
+            issues.add(
+                "controller.input_width",
+                format!(
+                    "the energy-moment-gradient-104-v1 sensors produce {SENSOR_WIDTH} inputs, got {}",
+                    controller.input_width
+                ),
+            );
+        }
+        if controller.output_width != ACTION_WIDTH {
+            issues.add(
+                "controller.output_width",
+                format!(
+                    "field-ecology-v1 decodes {ACTION_WIDTH} outputs, got {}",
+                    controller.output_width
+                ),
+            );
+        }
+        if controller.hidden_widths.is_empty()
+            || controller.hidden_widths.len() > MAXIMUM_HIDDEN_LAYERS
+        {
+            issues.add(
+                "controller.hidden_widths",
+                format!(
+                    "the dense catalog admits 1 or 2 hidden layers, got {}",
+                    controller.hidden_widths.len()
+                ),
+            );
+        }
+        if is_v2_model(&config.model) {
+            let abi = config.v2_abi();
+            dense_parameter_count(
+                abi.input_width,
+                &controller.hidden_widths,
+                abi.raw_output_width,
+            )
+        } else {
+            let recurrent_width = match (controller.family.as_str(), controller.recurrent_state_width) {
+                ("independent-recurrent-mlp-v1", Some(width))
+                    if (1..=MAXIMUM_RECURRENT_STATE_WIDTH).contains(&width) =>
+                {
+                    width
+                }
+                _ => 0,
+            };
+            dense_parameter_count(
+                controller.input_width.saturating_add(recurrent_width),
+                &controller.hidden_widths,
+                controller
+                    .output_width
+                    .saturating_add(recurrent_width.saturating_mul(2)),
+            )
+        }
     };
     if let Err(error) = &default_parameter_count {
         issues.add("controller.hidden_widths", error.to_string());
@@ -741,19 +837,33 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     // A strict no-op rule with no mutation source can never produce a child (A.2).
     let mutation = &config.mutation;
     let architecture = &config.architecture_mutation;
-    let fixed_controller = config.model == FIELD_ECOLOGY_V2_FIXED_CONTROLLER;
-    let any_controller_mutation = !fixed_controller
+    let fixed_controller = config.model == FIELD_ECOLOGY_V2_FIXED_CONTROLLER
+        || config.model == FIELD_ECOLOGY_V3_FIXED_CONTROLLER;
+    let any_v3_controller_mutation = !fixed_controller
+        && config.v3.as_ref().is_some_and(|v3| {
+            v3.mutation.correlated_std > 0.0
+                && (v3.mutation.correlated_neuron_probability > 0.0
+                    || v3.mutation.correlated_channel_probability > 0.0
+                    || v3.mutation.skip_reflex_probability > 0.0)
+        });
+    let any_controller_mutation = (!fixed_controller
         && ((mutation.weight_probability > 0.0 && mutation.weight_standard_deviation > 0.0)
             || mutation.replacement_probability > 0.0
-            || (architecture.enabled && architecture.probability_per_birth > 0.0));
+            || (architecture.enabled && architecture.probability_per_birth > 0.0)))
+        || any_v3_controller_mutation;
     let any_v2_trait_mutation = config.v2.as_ref().is_some_and(|v2| {
         (v2.is_enabled(V2Feature::PcpPolarity) && v2.polarity.polarity_mutation_std > 0.0)
             || (v2.is_enabled(V2Feature::Cadherin4d) && v2.contact.cadherin.mutation_std > 0.0)
     });
+    let any_v3_trait_mutation = config.v3.as_ref().is_some_and(|v3| {
+        v3.mutation.chemistry_mutation_std > 0.0
+            || v3.mutation.epigenetic_bias_mutation_std > 0.0
+    });
     let any_mutation = any_controller_mutation
         || mutation.chemistry_standard_deviation > 0.0
         || mutation.sensing_log_scale_standard_deviation > 0.0
-        || any_v2_trait_mutation;
+        || any_v2_trait_mutation
+        || any_v3_trait_mutation;
     if mutation.reject_effective_noop && !any_mutation {
         issues.add(
             "mutation.reject_effective_noop",

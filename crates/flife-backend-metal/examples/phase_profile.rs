@@ -631,6 +631,42 @@ impl ControllerBackend for TimedController {
             })
     }
 
+    fn stage_fused_sensed_keys_v1<'a>(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        keys: &[flife_neural::SensedControllerKey],
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        resolve_job: &(dyn Fn(usize) -> Result<SensedControllerJob<'a>, CoreError> + Sync),
+    ) -> Result<bool, CoreError> {
+        let inner = &mut self.inner;
+        self.counters.record(Subphase::ControllerEval, None, || {
+            inner.stage_fused_sensed_keys_v1(field, keys, dynamic, outputs, resolve_job)
+        })
+    }
+
+    fn finish_staged_fused_sensed_keys_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        accel_out: &mut [[f64; 2]],
+        sensor_valid_out: &mut [u8],
+    ) -> Result<(), CoreError> {
+        let owner = &self.owner;
+        let inner = &mut self.inner;
+        self.counters
+            .record(Subphase::ControllerEval, Some(owner), || {
+                inner.finish_staged_fused_sensed_keys_v1(
+                    field,
+                    dynamic,
+                    outputs,
+                    accel_out,
+                    sensor_valid_out,
+                )
+            })
+    }
+
     fn evaluate_flat_f32(
         &mut self,
         jobs: &[FlatControllerJob<'_>],

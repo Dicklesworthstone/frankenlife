@@ -106,6 +106,28 @@ pub struct SensedControllerJob<'a> {
     pub motion_response: &'a [f64; PLANES],
 }
 
+/// Compact `'static` handle identifying an organism's controller and arena
+/// slot for [`ControllerBackend::stage_fused_sensed_keys_v1`], avoiding
+/// per-tick lifetime-bound [`SensedControllerJob`] allocations and steady-state
+/// genome/controller lookups for already-resident organisms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensedControllerKey {
+    /// The organism's genome.
+    pub genome: GenomeId,
+    /// The genome's arena slot and generation.
+    pub slot: ArenaSlot,
+}
+
+impl Default for SensedControllerKey {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            genome: GenomeId::new(0),
+            slot: ArenaSlot::new(0, 0, 0),
+        }
+    }
+}
+
 /// Contiguous row-major F32 controller outputs returned by
 /// [`ControllerBackend::evaluate_flat_f32`], avoiding per-job
 /// `Option<RawOutputs>` unpack copies on large populations.
@@ -366,6 +388,46 @@ pub trait ControllerBackend: Debug + Send {
         &mut self,
         _field: &FusedSensorField<'_>,
         _jobs: &[SensedControllerJob<'_>],
+        _dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        _accel_out: &mut [[f64; 2]],
+        _sensor_valid_out: &mut [u8],
+    ) -> Result<(), CoreError> {
+        outputs.clear();
+        Err(CoreError::StateConflict {
+            operation: "finish staged fused sensed controller batch",
+            detail: "backend does not have a staged fused sensed batch".to_owned(),
+        })
+    }
+
+    /// Optional steady-state fused plain-V1 staging path accepting compact
+    /// `'static` [`SensedControllerKey`] handles so the engine avoids per-tick
+    /// [`SensedControllerJob`] allocations and invokes `resolve_job(idx)` only
+    /// for uncached/newborn slots or cold-start shard setup.
+    ///
+    /// # Errors
+    /// Device, resolution, or layout failure; clears `outputs` on error.
+    fn stage_fused_sensed_keys_v1<'a>(
+        &mut self,
+        _field: &FusedSensorField<'_>,
+        _keys: &[SensedControllerKey],
+        _dynamic: &[SensedOrganismDynamic],
+        _outputs: &mut FlatOutputs,
+        _resolve_job: &(dyn Fn(usize) -> Result<SensedControllerJob<'a>, CoreError> + Sync),
+    ) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
+    /// Complete a fused plain-V1 sensing + controller batch staged by
+    /// [`Self::stage_fused_sensed_keys_v1`] returning `Ok(true)`, running
+    /// purely on the single off-CPU overlap thread.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] if no batch was staged, or any device
+    /// error; clears `outputs` on failure.
+    fn finish_staged_fused_sensed_keys_v1(
+        &mut self,
+        _field: &FusedSensorField<'_>,
         _dynamic: &[SensedOrganismDynamic],
         outputs: &mut FlatOutputs,
         _accel_out: &mut [[f64; 2]],

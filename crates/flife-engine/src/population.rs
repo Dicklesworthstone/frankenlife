@@ -1691,6 +1691,21 @@ impl Population {
         Some((id, genome, arena))
     }
 
+    /// Direct O(1) occupant identity, arena slot, and sensing scale read at a
+    /// physical `slot` for steady-state fused GPU sensing without constructing
+    /// [`flife_neural::ReferenceController`] or touching `motion_response` /
+    /// controller weights.
+    #[inline]
+    pub(crate) fn id_arena_and_sensing_scale_at_slot(
+        &self,
+        slot: usize,
+    ) -> Option<(OrganismId, Option<ArenaSlot>, f64)> {
+        let id = self.occupants.get(slot).copied().flatten()?;
+        let genome = self.genomes.get(slot).and_then(Option::as_ref)?;
+        let arena = self.arena_slots.get(slot).copied().flatten();
+        Some((id, arena, genome.traits().sensing_scale()))
+    }
+
     /// Direct O(1) occupant identity and genome read at a physical `slot`
     /// without touching `arena_slots` (for Phase-7 Stages 1–3 pre-settle).
     #[inline]

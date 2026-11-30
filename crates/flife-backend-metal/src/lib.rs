@@ -34,8 +34,8 @@ use flife_core::{CoreError, pool};
 use flife_neural::{
     ArenaSlot, ControllerBackend, ControllerJob, DenseTopology, FlatControllerJob, FlatOutputs,
     FusedSensorField, MAX_CONTROLLER_OUTPUT_WIDTH, MAX_SENSOR_WIDTH, RawOutputs,
-    ReferenceController, SENSOR_WIDTH, SensedControllerJob, SensedOrganismDynamic, ShardGeometry,
-    WeightDtype, Weights,
+    ReferenceController, SENSOR_WIDTH, SensedControllerJob, SensedControllerKey,
+    SensedOrganismDynamic, ShardGeometry, WeightDtype, Weights,
 };
 use ft_kernel_metal::compute::{Grid, MathMode, Pipeline};
 use sensors_fused::{
@@ -4698,6 +4698,767 @@ impl MetalBackend {
         Ok(true)
     }
 
+    /// Steady-state zero-allocation parallel staging path for
+    /// [`Self::stage_fused_sensed_keys_v1_inner`]: verifies residency and
+    /// sensing-trait occupancy directly from compact `'static`
+    /// [`SensedControllerKey`] handles in Pass A, resolves and uploads only
+    /// rare empty-slot newborns/missing traits via `resolve_job`, and emits
+    /// both `shard.staged` (`JOB_WORDS`) and `shard.sense_jobs_staged`
+    /// (`SENSE_JOB_WORDS`) in one single parallel Pass B across all workers
+    /// (eliminating both the `28.8 MB/tick` `SensedControllerJob` buffer and
+    /// the third `DenseSenseTask` pass).
+    ///
+    /// Returns `Ok(None)` without mutating state whenever any cold-start or
+    /// growth condition requires full [`Self::stage_fused_sensed_v1_inner`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "two-pass fused resident key verification, rare newborn/trait upload, and combined job+sense staging"
+    )]
+    fn try_stage_fused_keys_steady_fast<'a>(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        keys: &[SensedControllerKey],
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        resolve_job: &(dyn Fn(usize) -> Result<SensedControllerJob<'a>, CoreError> + Sync),
+    ) -> Result<Option<bool>, CoreError> {
+        const MAX_FAST_SHARDS: usize = 64;
+        const MAX_FAST_DENSE_SHARDS: usize = 64;
+        const MAX_FAST_NEWBORNS: usize = 64;
+
+        #[derive(Clone, Copy)]
+        struct FastTopoInfo {
+            dtype: WeightDtype,
+            shape_words: [u32; 3],
+            params: u64,
+            slots_div: FastDivU64,
+            stride: u64,
+        }
+
+        #[derive(Clone, Copy)]
+        struct NewbornKey {
+            job_idx: usize,
+            active_shard: usize,
+            local: usize,
+            offset: u64,
+            own: (u32, GenomeId),
+        }
+
+        #[derive(Clone, Copy)]
+        struct MissingTraitKey {
+            job_idx: usize,
+            active_shard: usize,
+            local: usize,
+            own: (u32, GenomeId),
+        }
+
+        if keys.len() < 1_024 || dynamic.len() != keys.len() || u32::try_from(keys.len()).is_err() {
+            return Ok(None);
+        }
+        let geom = FusedFieldGeometry {
+            grid_width: field.grid_width,
+            grid_height: field.grid_height,
+            world_width: field.world_width,
+            world_height: field.world_height,
+            levels: field.levels,
+        };
+        let cells = (geom.grid_width as usize)
+            .checked_mul(geom.grid_height as usize)
+            .ok_or(CoreError::Overflow {
+                quantity: "metal fused sensor cells",
+            })?;
+        let expected_field = cells.checked_mul(FUSED_PLANES).ok_or(CoreError::Overflow {
+            quantity: "metal fused sensor field",
+        })?;
+        if field.field_f32.len() != expected_field {
+            return Ok(None);
+        }
+        let Some(fused) = self.fused_sensors.as_ref() else {
+            return Ok(None);
+        };
+        if fused.additional_device_bytes(geom, keys.len())? != 0 {
+            return Ok(None);
+        }
+        let need_inputs = keys
+            .len()
+            .checked_mul(SENSOR_WIDTH)
+            .ok_or(CoreError::Overflow {
+                quantity: "metal controller input elements",
+            })?;
+        if self.inputs.is_none()
+            || self.raw.is_none()
+            || self.faults.is_none()
+            || self.dims.is_none()
+            || self.input_capacity < need_inputs
+            || self.fault_capacity < keys.len()
+        {
+            return Ok(None);
+        }
+        let need_dyn_words = keys
+            .len()
+            .checked_mul(FUSED_DYNAMIC_WORDS)
+            .ok_or(CoreError::Overflow {
+                quantity: "metal fused dynamic inputs",
+            })?;
+        if self.fused_dynamic_words.capacity() < need_dyn_words {
+            return Ok(None);
+        }
+
+        let finest = geom.finest_scale();
+        let pyr_key = (finest.to_bits(), geom.levels);
+        let mut output_width: Option<usize> = None;
+        let mut active_shards = [(0_usize, 0_usize); MAX_FAST_SHARDS];
+        let mut active_len = 0_usize;
+        let mut shard_map = [[u8::MAX; MAX_FAST_DENSE_SHARDS]; TOPO_CACHE_SLOTS];
+        let mut topo_info: [Option<FastTopoInfo>; TOPO_CACHE_SLOTS] = [None; TOPO_CACHE_SLOTS];
+
+        for (topology, bucket_opt) in self.buckets.iter().enumerate() {
+            let Some(bucket) = bucket_opt.as_ref() else {
+                continue;
+            };
+            if !bucket.shards.sparse.is_empty() {
+                return Ok(None);
+            }
+            if bucket.topology.input_width() != SENSOR_WIDTH {
+                return Ok(None);
+            }
+            let bw = bucket.topology.raw_output_width();
+            match output_width {
+                None => output_width = Some(bw),
+                Some(prev) if prev != bw => return Ok(None),
+                Some(_) => {}
+            }
+            let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words) else {
+                if bucket.shards.dense.iter().any(Option::is_some) {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let Some(slots_div) = FastDivU64::new(geometry.slots_per_shard()) else {
+                return Ok(None);
+            };
+            topo_info[topology] = Some(FastTopoInfo {
+                dtype: bucket.dtype,
+                shape_words,
+                params: geometry.parameters(),
+                slots_div,
+                stride: geometry.slot_stride_elements(),
+            });
+            for (shard_idx, shard_opt) in bucket.shards.dense.iter().enumerate() {
+                let Some(shard) = shard_opt.as_ref() else {
+                    continue;
+                };
+                if shard_idx >= MAX_FAST_DENSE_SHARDS
+                    || active_len >= MAX_FAST_SHARDS
+                    || shard.traits.is_none()
+                    || shard.trait_pyramid_key != Some(pyr_key)
+                    || shard.trait_occupants.len() != shard.slot_capacity
+                    || shard.occupants.len() != shard.slot_capacity
+                    || shard.jobs.is_none()
+                    || shard.sense_jobs.is_none()
+                {
+                    return Ok(None);
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "active_len < MAX_FAST_SHARDS (64) <= u8::MAX"
+                )]
+                {
+                    shard_map[topology][shard_idx] = active_len as u8;
+                }
+                active_shards[active_len] = (topology, shard_idx);
+                active_len += 1;
+            }
+        }
+        let Some(output_width) = output_width else {
+            return Ok(None);
+        };
+        if active_len == 0 {
+            return Ok(None);
+        }
+        let need_outputs = keys
+            .len()
+            .checked_mul(output_width)
+            .ok_or(CoreError::Overflow {
+                quantity: "metal controller output elements",
+            })?;
+        if self.output_capacity < need_outputs {
+            return Ok(None);
+        }
+
+        let workers = self.staging_workers.max(1);
+        let chunk_count = workers
+            .saturating_mul(4)
+            .min(128)
+            .min(keys.len().div_ceil(512))
+            .max(1);
+        let chunk_len = keys.len().div_ceil(chunk_count);
+
+        // Pass A (read-only): verify parameter & trait residency, count jobs
+        // per active shard, and gather rare empty-slot newborns/missing traits.
+        let (chunk_counts, newborns, missing_traits): (
+            Vec<[usize; MAX_FAST_SHARDS]>,
+            Vec<NewbornKey>,
+            Vec<MissingTraitKey>,
+        ) = {
+            let mut occupant_slices: [&[Option<(u32, GenomeId)>]; MAX_FAST_SHARDS] =
+                [&[]; MAX_FAST_SHARDS];
+            let mut trait_occ_slices: [&[Option<(u32, GenomeId)>]; MAX_FAST_SHARDS] =
+                [&[]; MAX_FAST_SHARDS];
+            for s in 0..active_len {
+                let (topology, shard_idx) = active_shards[s];
+                let Some(shard) = self.buckets[topology]
+                    .as_ref()
+                    .and_then(|b| b.shards.dense.get(shard_idx))
+                    .and_then(Option::as_ref)
+                else {
+                    return Ok(None);
+                };
+                occupant_slices[s] = shard.occupants.as_slice();
+                trait_occ_slices[s] = shard.trait_occupants.as_slice();
+            }
+
+            struct VerifyKeysChunk<'k> {
+                base: usize,
+                keys: &'k [SensedControllerKey],
+                counts: [usize; MAX_FAST_SHARDS],
+                newborns: Vec<NewbornKey>,
+                missing_traits: Vec<MissingTraitKey>,
+                fallback: bool,
+            }
+            let mut tasks: Vec<VerifyKeysChunk<'_>> = keys
+                .chunks(chunk_len)
+                .enumerate()
+                .map(|(idx, chunk)| VerifyKeysChunk {
+                    base: idx * chunk_len,
+                    keys: chunk,
+                    counts: [0; MAX_FAST_SHARDS],
+                    newborns: Vec::new(),
+                    missing_traits: Vec::new(),
+                    fallback: false,
+                })
+                .collect();
+
+            pool::parallel_tasks(workers, "metal fused key verify", &mut tasks, |_, task| {
+                for (local_i, key) in task.keys.iter().enumerate() {
+                    let slot = key.slot;
+                    let topology = slot.topology() as usize;
+                    if topology >= TOPO_CACHE_SLOTS {
+                        task.fallback = true;
+                        return;
+                    }
+                    let Some(info) = topo_info[topology] else {
+                        task.fallback = true;
+                        return;
+                    };
+                    let (shard_idx_u64, local_u64) = info.slots_div.div_rem(slot.slot());
+                    let offset_u64 = local_u64 * info.stride;
+                    if shard_idx_u64 >= MAX_FAST_DENSE_SHARDS as u64
+                        || u32::try_from(offset_u64).is_err()
+                        || u32::try_from(local_u64).is_err()
+                    {
+                        task.fallback = true;
+                        return;
+                    }
+                    let active_id = shard_map[topology][shard_idx_u64 as usize];
+                    if active_id == u8::MAX {
+                        task.fallback = true;
+                        return;
+                    }
+                    let s = active_id as usize;
+                    let Ok(local) = usize::try_from(local_u64) else {
+                        task.fallback = true;
+                        return;
+                    };
+                    let Some(&occupant) = occupant_slices[s].get(local) else {
+                        task.fallback = true;
+                        return;
+                    };
+                    let own = (slot.generation(), key.genome);
+                    if occupant == Some(own) {
+                        task.counts[s] += 1;
+                        if trait_occ_slices[s].get(local).copied().flatten() != Some(own) {
+                            if task.missing_traits.len() >= MAX_FAST_NEWBORNS {
+                                task.fallback = true;
+                                return;
+                            }
+                            task.missing_traits.push(MissingTraitKey {
+                                job_idx: task.base + local_i,
+                                active_shard: s,
+                                local,
+                                own,
+                            });
+                        }
+                    } else if occupant.is_none() {
+                        if task.newborns.len() >= MAX_FAST_NEWBORNS
+                            || task.missing_traits.len() >= MAX_FAST_NEWBORNS
+                        {
+                            task.fallback = true;
+                            return;
+                        }
+                        let job_idx = task.base + local_i;
+                        task.newborns.push(NewbornKey {
+                            job_idx,
+                            active_shard: s,
+                            local,
+                            offset: offset_u64,
+                            own,
+                        });
+                        task.missing_traits.push(MissingTraitKey {
+                            job_idx,
+                            active_shard: s,
+                            local,
+                            own,
+                        });
+                        task.counts[s] += 1;
+                    } else {
+                        task.fallback = true;
+                        return;
+                    }
+                }
+            })?;
+
+            if tasks.iter().any(|t| t.fallback) {
+                return Ok(None);
+            }
+            let total_newborns: usize = tasks.iter().map(|t| t.newborns.len()).sum();
+            let total_missing: usize = tasks.iter().map(|t| t.missing_traits.len()).sum();
+            if total_newborns > MAX_FAST_NEWBORNS || total_missing > MAX_FAST_NEWBORNS {
+                return Ok(None);
+            }
+            let mut all_counts = Vec::with_capacity(tasks.len());
+            let mut all_newborns = Vec::with_capacity(total_newborns);
+            let mut all_missing = Vec::with_capacity(total_missing);
+            for mut task in tasks {
+                all_counts.push(task.counts);
+                all_newborns.append(&mut task.newborns);
+                all_missing.append(&mut task.missing_traits);
+            }
+            (all_counts, all_newborns, all_missing)
+        };
+
+        // Pre-check all touched shard capacities BEFORE mutating any state so
+        // growth always goes through the full budget-admitted cold path.
+        let mut shard_totals = [0_usize; MAX_FAST_SHARDS];
+        for counts in &chunk_counts {
+            for s in 0..active_len {
+                shard_totals[s] += counts[s];
+            }
+        }
+        for (s, &count) in shard_totals.iter().enumerate().take(active_len) {
+            if count == 0 {
+                continue;
+            }
+            let (topology, shard_idx) = active_shards[s];
+            let Some(shard) = self.buckets[topology]
+                .as_ref()
+                .and_then(|b| b.shards.dense.get(shard_idx))
+                .and_then(Option::as_ref)
+            else {
+                return Ok(None);
+            };
+            let needed_job_words = count.checked_mul(JOB_WORDS).ok_or(CoreError::Overflow {
+                quantity: "metal jobs",
+            })?;
+            let needed_sense_words = SENSE_JOBS_HEADER
+                .checked_add(count.checked_mul(SENSE_JOB_WORDS).ok_or(
+                    CoreError::Overflow {
+                        quantity: "metal shard sense jobs",
+                    },
+                )?)
+                .ok_or(CoreError::Overflow {
+                    quantity: "metal shard sense jobs",
+                })?;
+            if shard.job_capacity < count
+                || shard.sense_job_capacity < count
+                || shard.staged.capacity() < needed_job_words
+                || shard.sense_jobs_staged.capacity() < needed_sense_words
+            {
+                return Ok(None);
+            }
+        }
+
+        // Pre-validate and upload rare empty-slot newborns (0..=64).
+        if !newborns.is_empty() {
+            let mut resolved_newborns: Vec<SensedControllerJob<'a>> =
+                Vec::with_capacity(newborns.len());
+            for (i, nb) in newborns.iter().enumerate() {
+                if newborns[..i]
+                    .iter()
+                    .any(|prev| prev.active_shard == nb.active_shard && prev.local == nb.local)
+                {
+                    return Ok(None);
+                }
+                if usize::try_from(nb.offset).is_err() {
+                    return Ok(None);
+                }
+                let job = resolve_job(nb.job_idx)?;
+                let key = keys[nb.job_idx];
+                if job.genome != key.genome || job.slot != key.slot {
+                    return Ok(None);
+                }
+                let (topology, shard_idx) = active_shards[nb.active_shard];
+                let Some(bucket) = self.buckets[topology].as_ref() else {
+                    return Ok(None);
+                };
+                let Some(info) = topo_info[topology] else {
+                    return Ok(None);
+                };
+                let job_topo = job.controller.topology();
+                let job_params = job.controller.parameters();
+                if job_topo.input_width() != SENSOR_WIDTH
+                    || job_topo.raw_output_width() != output_width
+                    || job_params.dtype() != info.dtype
+                    || job_params.len() as u64 != info.params
+                    || job_topo != &bucket.topology
+                {
+                    return Ok(None);
+                }
+                let Some(shard) = bucket.shards.dense.get(shard_idx).and_then(Option::as_ref)
+                else {
+                    return Ok(None);
+                };
+                if shard.occupants.get(nb.local).copied().flatten().is_some() {
+                    return Ok(None);
+                }
+                let dtype_matches = matches!(
+                    (&shard.parameters, job_params),
+                    (ShardParameters::F32(_), Weights::F32(_))
+                        | (ShardParameters::F16(_), Weights::F16(_))
+                );
+                if !dtype_matches {
+                    return Ok(None);
+                }
+                resolved_newborns.push(job);
+            }
+            let owner = &self.controllers.owner;
+            let mut active_lease: Option<(usize, ShardWriteLease)> = None;
+            for (nb, job) in newborns.iter().zip(&resolved_newborns) {
+                let (topology, shard_idx) = active_shards[nb.active_shard];
+                let Some(shard) = self.buckets[topology]
+                    .as_mut()
+                    .and_then(|b| b.shards.dense.get_mut(shard_idx))
+                    .and_then(Option::as_mut)
+                else {
+                    return Ok(None);
+                };
+                let offset = usize::try_from(nb.offset).map_err(|_| CoreError::Overflow {
+                    quantity: "arena offset",
+                })?;
+                if !matches!(active_lease, Some((ls, _)) if ls == nb.active_shard) {
+                    drop(active_lease.take());
+                    let lease = match &shard.parameters {
+                        ShardParameters::F32(buffer) => {
+                            ShardWriteLease::F32(owner.write(buffer.buffer())?)
+                        }
+                        ShardParameters::F16(words) => {
+                            ShardWriteLease::F16(owner.write(words.buffer())?)
+                        }
+                    };
+                    active_lease = Some((nb.active_shard, lease));
+                }
+                match (
+                    active_lease.as_mut().map(|(_, lease)| lease),
+                    job.controller.parameters(),
+                ) {
+                    (Some(ShardWriteLease::F32(lease)), Weights::F32(values)) => {
+                        lease.write(offset, values)?;
+                    }
+                    (Some(ShardWriteLease::F16(lease)), Weights::F16(values)) => {
+                        pack_f16_for_metal(job.controller.topology(), values, &mut self.packed_f16)?;
+                        lease.write(offset / 2, &self.packed_f16)?;
+                    }
+                    _ => return Ok(None),
+                }
+                shard.occupants[nb.local] = Some(nb.own);
+                shard.live_count += 1;
+                self.uploads += 1;
+            }
+            drop(active_lease);
+        }
+
+        // Upload rare missing sensing traits (0..=64).
+        if !missing_traits.is_empty() {
+            let owner = self.controllers.owner.clone();
+            let mut missing_sorted = missing_traits;
+            missing_sorted.sort_unstable_by_key(|m| (m.active_shard, m.local));
+            missing_sorted.dedup_by_key(|m| (m.active_shard, m.local));
+            let mut trait_wave = vec![0_u32; missing_sorted.len() * FUSED_TRAIT_WORDS];
+            let mut start = 0_usize;
+            while start < missing_sorted.len() {
+                let s = missing_sorted[start].active_shard;
+                let mut end = start + 1;
+                while end < missing_sorted.len() && missing_sorted[end].active_shard == s {
+                    end += 1;
+                }
+                let group = &missing_sorted[start..end];
+                let wave_words = group.len() * FUSED_TRAIT_WORDS;
+                let wave_slice = &mut trait_wave[..wave_words];
+                for (item, dst_arr) in group
+                    .iter()
+                    .zip(wave_slice.as_chunks_mut::<FUSED_TRAIT_WORDS>().0)
+                {
+                    let job = resolve_job(item.job_idx)?;
+                    let (level, blends, blend_t) =
+                        blend_for_scale(job.sensing_scale, finest, geom.levels)
+                            .unwrap_or((u32::MAX, 0, 0.0));
+                    pack_traits_into(job.motion_response, level, blends, blend_t, dst_arr);
+                }
+                let (topology, shard_idx) = active_shards[s];
+                if let Some(shard) = self.buckets[topology]
+                    .as_mut()
+                    .and_then(|b| b.shards.dense.get_mut(shard_idx))
+                    .and_then(Option::as_mut)
+                    && let Some(traits_buf) = shard.traits.as_ref().map(Owned::buffer)
+                {
+                    let mut writes: Vec<(usize, &[u32])> = Vec::with_capacity(group.len());
+                    for (i, item) in group.iter().enumerate() {
+                        let off = i * FUSED_TRAIT_WORDS;
+                        writes.push((
+                            item.local * FUSED_TRAIT_WORDS,
+                            &wave_slice[off..off + FUSED_TRAIT_WORDS],
+                        ));
+                    }
+                    owner.write(traits_buf)?.write_many(&writes)?;
+                    for item in group {
+                        if let Some(occ) = shard.trait_occupants.get_mut(item.local) {
+                            *occ = Some(item.own);
+                        }
+                    }
+                }
+                start = end;
+            }
+        }
+
+        // Size already-reserved host staging slices and write per-shard sense
+        // job headers (`[shard_count, job_base]`).
+        self.dispatched.clear();
+        self.touched.clear();
+        let touched_count = shard_totals[..active_len]
+            .iter()
+            .filter(|&&c| c > 0)
+            .count();
+        if self.touched.capacity() < touched_count {
+            reserve(&mut self.touched, touched_count, "metal controller shards")?;
+        }
+        let mut job_base = 0_usize;
+        for (s, &count) in shard_totals.iter().enumerate().take(active_len) {
+            let (topology, shard_idx) = active_shards[s];
+            let Some(shard) = self.buckets[topology]
+                .as_mut()
+                .and_then(|b| b.shards.dense.get_mut(shard_idx))
+                .and_then(Option::as_mut)
+            else {
+                return Ok(None);
+            };
+            if count == 0 {
+                shard.staged.clear();
+                continue;
+            }
+            self.touched.push((topology, shard_idx as u64));
+            let needed_job_words = count * JOB_WORDS;
+            if shard.staged.len() >= needed_job_words {
+                shard.staged.truncate(needed_job_words);
+            } else {
+                shard.staged.resize(needed_job_words, 0);
+            }
+            let needed_sense_words = SENSE_JOBS_HEADER + count * SENSE_JOB_WORDS;
+            if shard.sense_jobs_staged.len() >= needed_sense_words {
+                shard.sense_jobs_staged.truncate(needed_sense_words);
+            } else {
+                shard.sense_jobs_staged.resize(needed_sense_words, 0);
+            }
+            shard.sense_jobs_staged[0] =
+                u32::try_from(count).map_err(|_| CoreError::Overflow {
+                    quantity: "metal shard sense jobs",
+                })?;
+            shard.sense_jobs_staged[1] =
+                u32::try_from(job_base).map_err(|_| CoreError::Overflow {
+                    quantity: "metal shard sense job base",
+                })?;
+            job_base = job_base.checked_add(count).ok_or(CoreError::Overflow {
+                quantity: "metal fused sensor job base",
+            })?;
+        }
+
+        // Pass B (parallel across all workers): emit BOTH `shard.staged`
+        // (`JOB_WORDS`) AND `shard.sense_jobs_staged[SENSE_JOBS_HEADER..]`
+        // (`SENSE_JOB_WORDS`) in one pass, completely eliminating `DenseSenseTask`.
+        let actual_chunks = chunk_counts.len();
+        struct EmitFusedChunk<'a> {
+            base: usize,
+            keys: &'a [SensedControllerKey],
+            job_outs: [&'a mut [u32]; MAX_FAST_SHARDS],
+            sense_outs: [&'a mut [u32]; MAX_FAST_SHARDS],
+        }
+        let mut emit_tasks: Vec<EmitFusedChunk<'_>> = keys
+            .chunks(chunk_len)
+            .enumerate()
+            .map(|(idx, k_chunk)| EmitFusedChunk {
+                base: idx * chunk_len,
+                keys: k_chunk,
+                job_outs: std::array::from_fn(|_| <&mut [u32]>::default()),
+                sense_outs: std::array::from_fn(|_| <&mut [u32]>::default()),
+            })
+            .collect();
+
+        let mut job_slices: [&mut [u32]; MAX_FAST_SHARDS] =
+            std::array::from_fn(|_| <&mut [u32]>::default());
+        let mut sense_slices: [&mut [u32]; MAX_FAST_SHARDS] =
+            std::array::from_fn(|_| <&mut [u32]>::default());
+        {
+            let mut active_cursor = 0_usize;
+            for bucket in self.buckets.iter_mut().flatten() {
+                for shard in bucket.shards.dense.iter_mut().flatten() {
+                    if active_cursor < active_len {
+                        job_slices[active_cursor] = shard.staged.as_mut_slice();
+                        if shard.sense_jobs_staged.len() >= SENSE_JOBS_HEADER {
+                            sense_slices[active_cursor] =
+                                &mut shard.sense_jobs_staged[SENSE_JOBS_HEADER..];
+                        }
+                        active_cursor += 1;
+                    }
+                }
+            }
+        }
+        for s in 0..active_len {
+            if shard_totals[s] == 0 {
+                continue;
+            }
+            let mut rem_jobs = std::mem::take(&mut job_slices[s]);
+            let mut rem_sense = std::mem::take(&mut sense_slices[s]);
+            for t in 0..actual_chunks {
+                let c = chunk_counts[t][s];
+                let Some((jh, jt)) = rem_jobs.split_at_mut_checked(c * JOB_WORDS) else {
+                    return Err(CoreError::LayoutMismatch {
+                        buffer: "metal jobs",
+                        detail: format!("shard {s} job staging slice underrun for chunk {t}"),
+                    });
+                };
+                rem_jobs = jt;
+                emit_tasks[t].job_outs[s] = jh;
+
+                let Some((sh, st)) = rem_sense.split_at_mut_checked(c * SENSE_JOB_WORDS) else {
+                    return Err(CoreError::LayoutMismatch {
+                        buffer: "metal shard sense jobs",
+                        detail: format!("shard {s} sense staging slice underrun for chunk {t}"),
+                    });
+                };
+                rem_sense = st;
+                emit_tasks[t].sense_outs[s] = sh;
+            }
+        }
+
+        pool::parallel_tasks(
+            workers,
+            "metal fused emit stage",
+            &mut emit_tasks,
+            |_, task| {
+                let mut job_cursors = [0_usize; MAX_FAST_SHARDS];
+                let mut sense_cursors = [0_usize; MAX_FAST_SHARDS];
+                for (local_i, key) in task.keys.iter().enumerate() {
+                    let slot = key.slot;
+                    let topology = slot.topology() as usize;
+                    let Some(info) = topo_info[topology] else {
+                        continue;
+                    };
+                    let (shard_idx_u64, local_u64) = info.slots_div.div_rem(slot.slot());
+                    let shard_idx = shard_idx_u64 as usize;
+                    let offset_u64 = local_u64 * info.stride;
+                    let s = shard_map[topology][shard_idx] as usize;
+                    let jpos = job_cursors[s];
+                    job_cursors[s] = jpos + JOB_WORDS;
+                    let spos = sense_cursors[s];
+                    sense_cursors[s] = spos + SENSE_JOB_WORDS;
+                    let jout = &mut task.job_outs[s][jpos..jpos + JOB_WORDS];
+                    let sout = &mut task.sense_outs[s][spos..spos + SENSE_JOB_WORDS];
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "keys.len(), offset_u64, and local_u64 <= u32::MAX verified in Pass A"
+                    )]
+                    let row_word = (task.base + local_i) as u32;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "offset_u64 <= u32::MAX verified in Pass A"
+                    )]
+                    let offset_word = offset_u64 as u32;
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "local_u64 <= u32::MAX verified in Pass A"
+                    )]
+                    let local_word = local_u64 as u32;
+                    jout[0] = row_word;
+                    jout[1] = offset_word;
+                    jout[2] = info.shape_words[0];
+                    jout[3] = info.shape_words[1];
+                    jout[4] = info.shape_words[2];
+                    sout[0] = row_word;
+                    sout[1] = local_word;
+                }
+            },
+        )?;
+
+        self.fused_dynamic_words.resize(need_dyn_words, 0);
+        outputs.prepare(keys.len(), output_width)?;
+        self.staged_fused = Some(StagedFusedBatch {
+            geom,
+            jobs_len: keys.len(),
+            count: keys.len(),
+            output_width,
+            all_dispatched: true,
+        });
+        Ok(Some(true))
+    }
+
+    /// Key-based fused V1 staging: serves steady-state ticks via
+    /// [`Self::try_stage_fused_keys_steady_fast`] without materializing a
+    /// `SensedControllerJob` buffer, falling back cleanly to
+    /// [`Self::stage_fused_sensed_v1_inner`] on tick 1, growth, or tight budgets.
+    fn stage_fused_sensed_keys_v1_inner<'a>(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        keys: &[SensedControllerKey],
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        resolve_job: &(dyn Fn(usize) -> Result<SensedControllerJob<'a>, CoreError> + Sync),
+    ) -> Result<bool, CoreError> {
+        self.staged_fused = None;
+        self.staged_flat = None;
+        if let Some(staged) =
+            self.try_stage_fused_keys_steady_fast(field, keys, dynamic, outputs, resolve_job)?
+        {
+            return Ok(staged);
+        }
+        // Cold start / shard growth / budget admission: materialize full jobs
+        // once and reuse the canonical budget-checked staging path.
+        let mut jobs = Vec::new();
+        if !keys.is_empty() {
+            let first = resolve_job(0)?;
+            jobs.try_reserve_exact(keys.len())
+                .map_err(|_| CoreError::AllocationFailed {
+                    buffer: "metal cold fused controller jobs",
+                    bytes: bytes_for::<SensedControllerJob<'_>>(keys.len()),
+                })?;
+            jobs.resize(keys.len(), first);
+            if keys.len() > 1 {
+                let workers = self.staging_workers.max(1);
+                pool::try_parallel_chunks_mut(
+                    workers,
+                    "metal resolve cold fused jobs",
+                    &mut jobs[1..],
+                    1024,
+                    |offset, chunk| {
+                        for (i, slot) in chunk.iter_mut().enumerate() {
+                            *slot = resolve_job(1 + offset + i)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+        }
+        self.stage_fused_sensed_v1_inner(field, &jobs, dynamic, outputs)
+    }
+
     /// Execute the single-command-buffer fused Phase-3 sensor + Phase-4
     /// controller pipeline on the off-CPU overlap thread (zero CPU worker pool
     /// calls) and read back raw outputs, exact F64 motion accelerations, and
@@ -4709,7 +5470,7 @@ impl MetalBackend {
     fn finish_staged_fused_sensed_v1_inner(
         &mut self,
         field: &FusedSensorField<'_>,
-        jobs: &[SensedControllerJob<'_>],
+        jobs_len: usize,
         dynamic: &[SensedOrganismDynamic],
         outputs: &mut FlatOutputs,
         accel_out: &mut [[f64; 2]],
@@ -4722,7 +5483,7 @@ impl MetalBackend {
                 operation: "finish staged fused sensed controller batch",
                 detail: "no staged fused sensed batch pending".to_owned(),
             })?;
-        if jobs.len() != staged.jobs_len
+        if jobs_len != staged.jobs_len
             || dynamic.len() != staged.jobs_len
             || accel_out.len() != staged.jobs_len
             || sensor_valid_out.len() != staged.jobs_len
@@ -4732,7 +5493,7 @@ impl MetalBackend {
                 detail: format!(
                     "batch length mismatch: staged {}, got jobs {}, dyn {}, accel {}, valid {}",
                     staged.jobs_len,
-                    jobs.len(),
+                    jobs_len,
                     dynamic.len(),
                     accel_out.len(),
                     sensor_valid_out.len()
@@ -4745,14 +5506,14 @@ impl MetalBackend {
             return Ok(());
         }
         let expected_outputs =
-            jobs.len()
+            jobs_len
                 .checked_mul(staged.output_width)
                 .ok_or(CoreError::Overflow {
                     quantity: "flat controller outputs",
                 })?;
         if outputs.output_width != staged.output_width
             || outputs.values.len() != expected_outputs
-            || outputs.valid.len() != jobs.len()
+            || outputs.valid.len() != jobs_len
         {
             return Err(CoreError::StateConflict {
                 operation: "finish staged fused sensed controller batch",
@@ -4768,7 +5529,7 @@ impl MetalBackend {
         //    barrier).
         let need_dyn_words = count * FUSED_DYNAMIC_WORDS;
         let dyn_out = &mut self.fused_dynamic_words[..need_dyn_words];
-        if staged.all_dispatched && count == jobs.len() {
+        if staged.all_dispatched && count == jobs_len {
             for (org, out) in dynamic
                 .iter()
                 .zip(dyn_out.as_chunks_mut::<FUSED_DYNAMIC_WORDS>().0)
@@ -5055,7 +5816,7 @@ impl MetalBackend {
             )?;
             self.fused_accel_words.resize(need_accel_words, 0);
         }
-        if staged.all_dispatched && count == jobs.len() {
+        if staged.all_dispatched && count == jobs_len {
             self.read_back_results(count, staged.output_width, Some(&mut outputs.values))?;
             let Some(fused) = self.fused_sensors.as_ref() else {
                 return Err(CoreError::StateConflict {
@@ -5250,7 +6011,47 @@ impl ControllerBackend for MetalBackend {
     ) -> Result<(), CoreError> {
         let result = self.finish_staged_fused_sensed_v1_inner(
             field,
-            jobs,
+            jobs.len(),
+            dynamic,
+            outputs,
+            accel_out,
+            sensor_valid_out,
+        );
+        if result.is_err() {
+            self.staged_fused = None;
+            outputs.clear();
+        }
+        result
+    }
+
+    fn stage_fused_sensed_keys_v1<'a>(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        keys: &[SensedControllerKey],
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        resolve_job: &(dyn Fn(usize) -> Result<SensedControllerJob<'a>, CoreError> + Sync),
+    ) -> Result<bool, CoreError> {
+        let result =
+            self.stage_fused_sensed_keys_v1_inner(field, keys, dynamic, outputs, resolve_job);
+        if result.is_err() {
+            self.staged_fused = None;
+            outputs.clear();
+        }
+        result
+    }
+
+    fn finish_staged_fused_sensed_keys_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        dynamic: &[SensedOrganismDynamic],
+        outputs: &mut FlatOutputs,
+        accel_out: &mut [[f64; 2]],
+        sensor_valid_out: &mut [u8],
+    ) -> Result<(), CoreError> {
+        let result = self.finish_staged_fused_sensed_v1_inner(
+            field,
+            dynamic.len(),
             dynamic,
             outputs,
             accel_out,

@@ -117,10 +117,10 @@ use flife_neural::{
     DecodedActions, DualObservation, Emission, F16TileScratch, FlatControllerJob, FlatOutputs,
     FusedSensorField, Intrinsic, MAX_ACTION_WIDTH, MAX_SENSOR_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH,
     Observation, RawOutputs, ReferenceController, SENSOR_WIDTH, SensedControllerJob,
-    SensedOrganismDynamic, SensorLayout, SensorScales, decode_v1_emission_only_f32_finite_into,
-    decode_with_layout, decode_with_layout_f32_finite_into, new_f16_tile_scratch,
-    observe_dual_for_controller, observe_dual_for_controller_f32_into,
-    observe_dual_gradients_only_into, observe_for_controller,
+    SensedControllerKey, SensedOrganismDynamic, SensorLayout, SensorScales,
+    decode_v1_emission_only_f32_finite_into, decode_with_layout,
+    decode_with_layout_f32_finite_into, new_f16_tile_scratch, observe_dual_for_controller,
+    observe_dual_for_controller_f32_into, observe_dual_gradients_only_into, observe_for_controller,
     observe_for_controller_f32_checked_into, observe_for_controller_f32_into,
     observe_gradients_only_into, update_recurrent_state, widen_slice,
 };
@@ -1314,8 +1314,10 @@ struct Controllers {
     /// Flat F32 path: contiguous row-major F32 outputs and validity flags.
     flat_outputs: FlatOutputs,
     /// Fused plain-V1 sensor+controller path (`supports_fused_sensed_v1`):
-    /// reusable per-tick dynamic organism state, returned F64 motion
-    /// accelerations, and per-row sensor validity flags.
+    /// reusable compact `'static` controller keys, per-tick dynamic organism
+    /// state, returned F64 motion accelerations, and per-row sensor validity
+    /// flags.
+    sensed_keys: Vec<SensedControllerKey>,
     sensed_dynamic: Vec<SensedOrganismDynamic>,
     sensed_accel: Vec<[f64; 2]>,
     sensed_valid: Vec<u8>,
@@ -1829,6 +1831,11 @@ impl World {
                 controllers.flat_inputs_f32 = Vec::new();
                 controllers.flat_inputs_finite = Vec::new();
                 fit(
+                    &mut controllers.sensed_keys,
+                    rows,
+                    "fused sensed controller keys",
+                )?;
+                fit(
                     &mut controllers.sensed_dynamic,
                     rows,
                     "fused sensed dynamic state",
@@ -1847,6 +1854,7 @@ impl World {
                 let flat_in = rows.checked_mul(input_width).ok_or(CoreError::Overflow {
                     quantity: "flat controller inputs",
                 })?;
+                controllers.sensed_keys = Vec::new();
                 controllers.sensed_dynamic = Vec::new();
                 controllers.sensed_accel = Vec::new();
                 controllers.sensed_valid = Vec::new();
@@ -1877,6 +1885,7 @@ impl World {
             let controllers = &mut self.controllers;
             controllers.flat_inputs_f32 = Vec::new();
             controllers.flat_inputs_finite = Vec::new();
+            controllers.sensed_keys = Vec::new();
             controllers.sensed_dynamic = Vec::new();
             controllers.sensed_accel = Vec::new();
             controllers.sensed_valid = Vec::new();
@@ -1891,6 +1900,7 @@ impl World {
         self.controllers.outputs = Vec::new();
         self.controllers.flat_inputs_f32 = Vec::new();
         self.controllers.flat_inputs_finite = Vec::new();
+        self.controllers.sensed_keys = Vec::new();
         self.controllers.sensed_dynamic = Vec::new();
         self.controllers.sensed_accel = Vec::new();
         self.controllers.sensed_valid = Vec::new();
@@ -2473,6 +2483,7 @@ impl World {
                 capacity_bytes(&self.controllers.outputs),
                 capacity_bytes(&self.controllers.flat_inputs_f32),
                 capacity_bytes(&self.controllers.flat_inputs_finite),
+                capacity_bytes(&self.controllers.sensed_keys),
                 capacity_bytes(&self.controllers.sensed_dynamic),
                 capacity_bytes(&self.controllers.sensed_accel),
                 capacity_bytes(&self.controllers.sensed_valid),
@@ -10864,6 +10875,7 @@ fn decide_with(
         flat_inputs_f32,
         flat_inputs_finite,
         flat_outputs,
+        sensed_keys,
         sensed_dynamic,
         sensed_accel,
         sensed_valid,
@@ -10925,6 +10937,7 @@ fn decide_with(
             flat_inputs_f32,
             flat_inputs_finite,
             flat_outputs,
+            sensed_keys,
             sensed_dynamic,
             sensed_accel,
             sensed_valid,
@@ -11946,21 +11959,24 @@ struct SpatialSubSpec {
 }
 
 /// Lightweight parallel Pass-1 replacement for GPU-resident fused plain-V1
-/// sensing (`ControllerBackend::stage_fused_sensed_v1`): packs genome-immutable
-/// controller/trait handles, per-tick dynamic state, and maintenance bill costs
-/// without reading the field or sensor pyramid or writing `flat_inputs_f32`.
+/// sensing (`ControllerBackend::stage_fused_sensed_keys_v1`): packs compact
+/// `'static` controller keys, per-tick dynamic state, and precomputed
+/// maintenance bill costs without constructing `ReferenceController`, calling
+/// `bill_with_seconds_and_basal_multiplier` on the common exponent-1 path, or
+/// touching `motion_response` / field planes / `flat_inputs_f32`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "packs per-tile fused sensing jobs, dynamic state, and maintenance costs in one pass"
+    reason = "packs per-tile compact keys, dynamic state, and maintenance costs in one pass"
 )]
-fn pack_fused_sensed_spatial_tile<'p>(
-    rules: &'p Rules,
-    population: &'p Population,
+fn pack_fused_sensed_spatial_tile(
+    rules: &Rules,
+    population: &Population,
     ordered_slots: &[u32],
     rows: &[Organism],
     from: Tick,
+    topo_ctrl_cost: &[f64],
     row_indices: &[u32],
-    jobs_out: &mut [SensedControllerJob<'p>],
+    keys_out: &mut [SensedControllerKey],
     dynamic_out: &mut [SensedOrganismDynamic],
     meta_out: &mut [[f64; 4]],
 ) -> Result<(), CoreError> {
@@ -11968,13 +11984,19 @@ fn pack_fused_sensed_spatial_tile<'p>(
     let step_is_unit_pow2 =
         rules.step.numerator() == 1 && rules.step.denominator().is_power_of_two();
     let from_raw = from.get();
-    let base_basal = step_seconds * rules.costs.coefficients().0;
+    let (c_basal, c_sensor, s_unit, s_exp, _) = rules.costs.coefficients();
+    let base_basal = step_seconds * c_basal;
+    let basal_ok = flife_core::numerics::is_finite_nonneg(base_basal);
+    let exp_is_one = s_exp.to_bits() == 1.0_f64.to_bits();
+    let exp_is_zero = s_exp == 0.0;
+    let unit_is_one = s_unit.to_bits() == 1.0_f64.to_bits();
 
     for (i, &row_u32) in row_indices.iter().enumerate() {
         let row_idx = row_u32 as usize;
         let organism = &rows[row_idx];
         let phys_slot = ordered_slots[row_idx] as usize;
-        let Some((slot_id, genome, slot)) = population.id_genome_and_arena_at_slot(phys_slot)
+        let Some((slot_id, slot, sensing_scale)) =
+            population.id_arena_and_sensing_scale_at_slot(phys_slot)
         else {
             return Err(CoreError::StateConflict {
                 operation: "read genome",
@@ -11991,10 +12013,39 @@ fn pack_fused_sensed_spatial_tile<'p>(
             operation: "controller batch",
             detail: format!("{} holds no arena slot", organism.id),
         })?;
-        let controller = genome.controller(&rules.catalog, &rules.limits)?;
-        let traits = genome.traits();
-        let sensing_scale = traits.sensing_scale();
-        let (sensor_cost, controller_cost) =
+        let topo_idx = arena_slot.topology() as usize;
+        let (sensor_cost, controller_cost) = if let Some(&ctrl_cost) = topo_ctrl_cost.get(topo_idx)
+            && basal_ok
+            && ctrl_cost.is_finite()
+            && (exp_is_one || exp_is_zero)
+            && flife_core::numerics::is_finite_positive(sensing_scale)
+        {
+            let factor = if exp_is_one {
+                if unit_is_one {
+                    sensing_scale
+                } else {
+                    sensing_scale / s_unit
+                }
+            } else {
+                1.0
+            };
+            let sensor = step_seconds * (c_sensor * factor);
+            if factor.is_finite()
+                && flife_core::numerics::is_finite_nonneg(sensor)
+                && (base_basal + sensor + ctrl_cost).is_finite()
+            {
+                (sensor, ctrl_cost)
+            } else {
+                (f64::NAN, f64::NAN)
+            }
+        } else {
+            let Some((_, genome, _)) = population.id_genome_and_arena_at_slot(phys_slot) else {
+                return Err(CoreError::StateConflict {
+                    operation: "read genome",
+                    detail: format!("{} missing genome", organism.id),
+                });
+            };
+            let controller = genome.controller(&rules.catalog, &rules.limits)?;
             match u32::try_from(controller.topology().parameter_count())
                 .ok()
                 .and_then(|parameters| {
@@ -12012,18 +12063,16 @@ fn pack_fused_sensed_spatial_tile<'p>(
                 }) {
                 Some(bill) => (bill.sensor, bill.controller),
                 None => (f64::NAN, f64::NAN),
-            };
+            }
+        };
         let age_secs = if step_is_unit_pow2 && from_raw >= organism.birth_tick.get() {
             ((from_raw - organism.birth_tick.get()) as f64) * step_seconds
         } else {
             age_seconds(organism.birth_tick, from, rules.step)?
         };
-        jobs_out[i] = SensedControllerJob {
+        keys_out[i] = SensedControllerKey {
             genome: organism.genome,
             slot: arena_slot,
-            controller,
-            sensing_scale,
-            motion_response: traits.motion_response(),
         };
         dynamic_out[i] = SensedOrganismDynamic {
             position: organism.position,
@@ -12041,8 +12090,8 @@ fn pack_fused_sensed_spatial_tile<'p>(
 /// GPU-resident zero-Pass-1 plain-V1 execution path: chains Metal sensor
 /// pyramid, bilinear sensing, F32 encoding, F64 motion acceleration, and
 /// controller evaluation inside one command buffer overlapped with read-only
-/// CPU Phases 5–6, skipping CPU `pyramid.build_on` and `flat_inputs_f32`
-/// completely on steady-state ticks.
+/// CPU Phases 5–6, skipping CPU `pyramid.build_on`, `flat_inputs_f32`, and
+/// per-tick `SensedControllerJob` allocations on steady-state ticks.
 ///
 /// Returns `Ok(None)` when the backend cleanly declines staging (e.g., tight
 /// `BackendBudget`), leaving state ready for the Wave-24 CPU Pass-1 fallback.
@@ -12073,6 +12122,7 @@ fn try_decide_fused_sensed_v1(
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
     flat_outputs: &mut FlatOutputs,
+    sensed_keys: &mut Vec<SensedControllerKey>,
     sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
     sensed_accel: &mut Vec<[f64; 2]>,
     sensed_valid: &mut Vec<u8>,
@@ -12081,37 +12131,22 @@ fn try_decide_fused_sensed_v1(
     let worker_budget = lanes.len().max(1);
     let n = rows.len();
 
-    // Find any valid template job so `sensed_jobs` allocates once and is filled
-    // directly in parallel per spatial sub-tile.
-    let mut template = None;
-    for &row_u32 in spatial_rows {
-        let row_idx = row_u32 as usize;
-        let organism = &rows[row_idx];
-        let phys_slot = ordered_slots[row_idx] as usize;
-        if let (Some(genome), Some(arena_slot)) = population.genome_and_arena_at_slot(phys_slot)
-            && let Ok(controller) = genome.controller(&rules.catalog, &rules.limits)
-        {
-            let traits = genome.traits();
-            template = Some(SensedControllerJob {
-                genome: organism.genome,
-                slot: arena_slot,
-                controller,
-                sensing_scale: traits.sensing_scale(),
-                motion_response: traits.motion_response(),
-            });
-            break;
-        }
-    }
-    let Some(seed_job) = template else {
-        return Ok(None);
-    };
-
     // Reclaim unused `flat_inputs_f32` before growing `sensed_*` so total
     // scratch stays strictly within `flat_f32_batched_bytes`.
-    if sensed_dynamic.capacity() < n || sensed_accel.capacity() < n || sensed_valid.capacity() < n {
+    if sensed_keys.capacity() < n
+        || sensed_dynamic.capacity() < n
+        || sensed_accel.capacity() < n
+        || sensed_valid.capacity() < n
+    {
         *flat_inputs_f32 = Vec::new();
         *flat_inputs_finite = Vec::new();
     }
+    reserve_for(
+        sensed_keys,
+        n.saturating_sub(sensed_keys.len()),
+        "fused sensed controller keys",
+    )?;
+    set_len_reuse(sensed_keys, n, SensedControllerKey::default());
     reserve_for(
         sensed_dynamic,
         n.saturating_sub(sensed_dynamic.len()),
@@ -12131,34 +12166,51 @@ fn try_decide_fused_sensed_v1(
     )?;
     set_len_reuse(sensed_valid, n, 0_u8);
 
-    let mut sensed_jobs = Vec::new();
-    reserve_for(&mut sensed_jobs, n, "fused controller jobs")?;
-    sensed_jobs.resize(n, seed_job);
+    // Precompute exact per-topology controller maintenance costs once per tick.
+    let (_, _, _, _, c_neural) = rules.costs.coefficients();
+    let topo_ctrl_cost: Vec<f64> = rules
+        .catalog
+        .ids()
+        .map(|topo_id| {
+            rules
+                .catalog
+                .topology(topo_id)
+                .and_then(|topo| u32::try_from(topo.parameter_count()).ok())
+                .map_or(f64::NAN, |params| {
+                    let cost = c_neural * f64::from(params);
+                    if flife_core::numerics::is_finite_nonneg(cost) {
+                        cost
+                    } else {
+                        f64::NAN
+                    }
+                })
+        })
+        .collect();
 
     set_len_reuse(ov.compositions, comp_prefix + meta_slots, [0.0; CHANNELS]);
     let (chem_comps, meta_tail) = ov.compositions.split_at_mut(comp_prefix);
     let meta_all = &mut meta_tail.as_flattened_mut().as_chunks_mut::<4>().0[..n];
 
-    struct PackTile<'a, 'p> {
+    struct PackTile<'a> {
         row_indices: &'a [u32],
-        jobs: &'a mut [SensedControllerJob<'p>],
+        keys: &'a mut [SensedControllerKey],
         dynamic: &'a mut [SensedOrganismDynamic],
         meta: &'a mut [[f64; 4]],
     }
-    let mut pack_tiles: Vec<PackTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
-    let mut rem_jobs = sensed_jobs.as_mut_slice();
+    let mut pack_tiles: Vec<PackTile<'_>> = Vec::with_capacity(sub_specs.len());
+    let mut rem_keys = sensed_keys.as_mut_slice();
     let mut rem_dyn = sensed_dynamic.as_mut_slice();
     let mut rem_meta = &mut *meta_all;
     for spec in sub_specs {
-        let (my_jobs, next_jobs) = rem_jobs.split_at_mut(spec.len);
-        rem_jobs = next_jobs;
+        let (my_keys, next_keys) = rem_keys.split_at_mut(spec.len);
+        rem_keys = next_keys;
         let (my_dyn, next_dyn) = rem_dyn.split_at_mut(spec.len);
         rem_dyn = next_dyn;
         let (my_meta, next_meta) = rem_meta.split_at_mut(spec.len);
         rem_meta = next_meta;
         pack_tiles.push(PackTile {
             row_indices: &spatial_rows[spec.start..spec.start + spec.len],
-            jobs: my_jobs,
+            keys: my_keys,
             dynamic: my_dyn,
             meta: my_meta,
         });
@@ -12174,8 +12226,9 @@ fn try_decide_fused_sensed_v1(
                 ordered_slots,
                 rows,
                 from,
+                &topo_ctrl_cost,
                 tile.row_indices,
-                tile.jobs,
+                tile.keys,
                 tile.dynamic,
                 tile.meta,
             )
@@ -12191,7 +12244,44 @@ fn try_decide_fused_sensed_v1(
         scales: rules.scales,
         field_f32: observed.as_slice(),
     };
-    match device.stage_fused_sensed_v1(&fused_field, &sensed_jobs, sensed_dynamic, flat_outputs) {
+    let resolve_job = |s_idx: usize| -> Result<SensedControllerJob<'_>, CoreError> {
+        let row_idx = spatial_rows[s_idx] as usize;
+        let organism = &rows[row_idx];
+        let phys_slot = ordered_slots[row_idx] as usize;
+        let Some((slot_id, genome, slot)) = population.id_genome_and_arena_at_slot(phys_slot)
+        else {
+            return Err(CoreError::StateConflict {
+                operation: "read genome",
+                detail: format!("{} slot mismatch or missing genome", organism.id),
+            });
+        };
+        if slot_id != organism.id {
+            return Err(CoreError::StateConflict {
+                operation: "read genome",
+                detail: format!("{} slot mismatch", organism.id),
+            });
+        }
+        let arena_slot = slot.ok_or_else(|| CoreError::StateConflict {
+            operation: "controller batch",
+            detail: format!("{} holds no arena slot", organism.id),
+        })?;
+        let controller = genome.controller(&rules.catalog, &rules.limits)?;
+        let traits = genome.traits();
+        Ok(SensedControllerJob {
+            genome: organism.genome,
+            slot: arena_slot,
+            controller,
+            sensing_scale: traits.sensing_scale(),
+            motion_response: traits.motion_response(),
+        })
+    };
+    match device.stage_fused_sensed_keys_v1(
+        &fused_field,
+        sensed_keys.as_slice(),
+        sensed_dynamic.as_slice(),
+        flat_outputs,
+        &resolve_job,
+    ) {
         Ok(false) => return Ok(None),
         Ok(true) => {}
         Err(error) => {
@@ -12201,7 +12291,6 @@ fn try_decide_fused_sensed_v1(
         }
     }
 
-    let sensed_jobs_ref: &[SensedControllerJob<'_>] = &sensed_jobs;
     let sensed_dyn_ref: &[SensedOrganismDynamic] = sensed_dynamic.as_slice();
     let demands = &mut *ov.demands;
     let grants = &mut *ov.grants;
@@ -12215,9 +12304,8 @@ fn try_decide_fused_sensed_v1(
         worker_budget,
         "overlap fused sensors+controllers and phase 5-6",
         || {
-            device.finish_staged_fused_sensed_v1(
+            device.finish_staged_fused_sensed_keys_v1(
                 &fused_field,
-                sensed_jobs_ref,
                 sensed_dyn_ref,
                 flat_outputs,
                 sensed_accel.as_mut_slice(),
@@ -12310,7 +12398,13 @@ fn try_decide_fused_sensed_v1(
             }
             let row_idx = spatial_rows[s_idx] as usize;
             let organism = &rows[row_idx];
-            let job = &sensed_jobs[s_idx];
+            let job = match resolve_job(s_idx) {
+                Ok(j) => j,
+                Err(error) => {
+                    ov.reset_for_fallback();
+                    return Err(error);
+                }
+            };
             let dyn_row = &sensed_dynamic[s_idx];
             let raw = match view.sample(organism.position, job.sensing_scale) {
                 Ok(r) => r,
@@ -12449,7 +12543,7 @@ fn try_decide_fused_sensed_v1(
                                 detail: "missing pyramid view for deferred controller".to_owned(),
                             });
                         };
-                        let job = &sensed_jobs_ref[s_idx];
+                        let job = resolve_job(s_idx)?;
                         let dyn_row = &sensed_dyn_ref[s_idx];
                         let raw = view.sample(organism.position, job.sensing_scale)?;
                         let intrinsic = Intrinsic {
@@ -12526,6 +12620,7 @@ fn decide_batched_flat_f32(
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
     flat_outputs: &mut FlatOutputs,
+    sensed_keys: &mut Vec<SensedControllerKey>,
     sensed_dynamic: &mut Vec<SensedOrganismDynamic>,
     sensed_accel: &mut Vec<[f64; 2]>,
     sensed_valid: &mut Vec<u8>,
@@ -12699,6 +12794,7 @@ fn decide_batched_flat_f32(
                 flat_inputs_f32,
                 flat_inputs_finite,
                 flat_outputs,
+                sensed_keys,
                 sensed_dynamic,
                 sensed_accel,
                 sensed_valid,
@@ -12714,6 +12810,7 @@ fn decide_batched_flat_f32(
                 quantity: "flat controller inputs",
             })?;
         if flat_inputs_f32.capacity() < total_input_elems {
+            *sensed_keys = Vec::new();
             *sensed_dynamic = Vec::new();
             *sensed_accel = Vec::new();
             *sensed_valid = Vec::new();
@@ -13331,6 +13428,7 @@ fn decide_batched_flat_f32(
             quantity: "flat controller inputs",
         })?;
     if flat_inputs_f32.capacity() < total_input_elems {
+        *sensed_keys = Vec::new();
         *sensed_dynamic = Vec::new();
         *sensed_accel = Vec::new();
         *sensed_valid = Vec::new();

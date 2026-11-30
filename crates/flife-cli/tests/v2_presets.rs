@@ -752,11 +752,8 @@ fn living_ecosystem_v2_preset_validates_round_trips_and_matches_backends() {
         "torch",
     ]);
     assert_eq!(status, Some(0), "living-ecosystem torch failed: {err:?}");
-    let (torch_digest, _, _) = assert_healthy_end(
-        find_record(&torch_out, "end"),
-        12,
-        "living-ecosystem torch",
-    );
+    let (torch_digest, _, _) =
+        assert_healthy_end(find_record(&torch_out, "end"), 12, "living-ecosystem torch");
     assert_eq!(
         torch_digest, cpu1_digest,
         "living-ecosystem-v2 must match bit-for-bit on FrankenTorch CPU backend"

@@ -300,10 +300,9 @@ TOML toggles (`--disable vascular-field`, `--disable pcp-polarity`, `--disable e
 
 - `presets/morphogenesis-tissue-v2.toml` (**Bundle A**, `inv08_pure_field = false`, `320×320×33`, `108/40/44` ABI)
 - `presets/supercolony-v2.toml` (**Bundle B**, `inv08_pure_field = true`, `320×320×34`, `108/40/40` ABI)
+- `presets/living-ecosystem-v2.toml` (**Pure-Field Multi-Trophic Flagship**, `inv08_pure_field = true`, `320×320×34`, `112/40/48` ABI — conserved lytic toxicity predation + free-space 2D neural steering + Carrier-1 trail steering + 4D epigenetic memory)
 
-Stage-1 (`V2-10`) and Stage-2 (`V2-17`, `104 / 104` multi-seed `320×320` runs) empirical results and honest
-Four-Claims evaluations live in [`experiments/v2-quickies/README.md`](experiments/v2-quickies/README.md) and
-[`experiments/v2-emergence/README.md`](experiments/v2-emergence/README.md).
+Stage-1 (`V2-10`), Stage-2 (`V2-17`, `104 / 104` multi-seed `320×320` runs), and `living-ecosystem-v2` (`24 / 24` causal ablation runs where independent neural controllers outperform `chemistry-only` by `1.83×` biomass and `3.88×` speed across `4/4` seeds) empirical results and honest Four-Claims evaluations live in [`experiments/v2-quickies/README.md`](experiments/v2-quickies/README.md), [`experiments/v2-emergence/README.md`](experiments/v2-emergence/README.md), and [`experiments/v2-ecosystem/README.md`](experiments/v2-ecosystem/README.md).
 
 ---
 
@@ -567,6 +566,8 @@ Two authored `field-ecology-v2` presets (`V2-17` Stage-2 bundles; **Observed** 1
 - `presets/supercolony-v2.toml` (Bundle B, `supercolony`, strictly `INV-08` pure-field, no `[contact]`):
   16,384 founders, ceiling 262,144, 320 × 320 × 34 dual-carrier field with Murray vascular conductances,
   11 active showcase features (108 inputs, 40 actions).
+- `presets/living-ecosystem-v2.toml` (pure-field multi-trophic flagship, strictly `INV-08` pure-field, no `[contact]`, `experiments/v2-ecosystem/README.md`):
+  32,768 founders, ceiling 131,072, 320 × 320 × 34 dual-carrier field with conserved lytic toxicity predation (`0.80` recycled to `-a_victim` lysate), free-space 2D neural steering, Carrier-1 trail steering, 4D epigenetic memory, and pure-field Hippo crowding (112 inputs, 40 actions, 48 raw outputs, drawn in `founder-lineage-energy-v1`).
 
 The Studio opens running (`--paused` to start paused). Space runs or pauses, → or `.` steps one tick while paused,
 and Esc or ⌘W closes. It prints `frankenlife.studio.v1` NDJSON (status changes, a per-second frame summary, a `view`

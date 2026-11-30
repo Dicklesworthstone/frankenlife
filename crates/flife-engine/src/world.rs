@@ -9418,6 +9418,9 @@ fn finish_pre_settled_stage45(
 /// Returns the number of populated `settle_tiles` (`0` when results live in
 /// `lanes`). The error returned is the first in identity order, as a single
 /// thread would report it.
+type IndexedBirthIntents = Vec<(usize, BirthIntent)>;
+type IndexedToxicityLysed = Vec<(usize, f64)>;
+
 #[expect(
     clippy::too_many_arguments,
     reason = "private phase-6/7 runner receiving the tick's working state and reusable tile buffers"
@@ -9434,7 +9437,7 @@ fn settle_all(
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
-) -> Result<(usize, Vec<(usize, BirthIntent)>, Vec<(usize, f64)>), CoreError> {
+) -> Result<(usize, IndexedBirthIntents, IndexedToxicityLysed), CoreError> {
     let (by_demand, granted, compositions, packet_compositions) = grants;
     let (row_to_spatial, spatial_uptake) = spatial_precomputed;
     let use_precomputed = !spatial_uptake.is_empty()

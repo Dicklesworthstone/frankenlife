@@ -64,7 +64,7 @@ use crate::lifecycle::{BudgetStage, Vitality};
 use crate::motion::MotionSettlement;
 use crate::population::Population;
 use crate::reproduction::{
-    BirthIntent, BirthRequest, ParentState, ReproductionProposal, Unviable, check_probability,
+    BirthRequest, ParentState, ReproductionProposal, Unviable, check_probability,
 };
 
 /// The world's phase 6 backend and the host's lists for it.
@@ -178,7 +178,7 @@ pub(super) fn settle_with(
     lanes: &mut [DecisionLane],
     settle_tiles: &mut Vec<SettleTileBuf>,
     settle: &mut Settle,
-) -> Result<(usize, Vec<(usize, BirthIntent)>, Vec<(usize, f64)>), CoreError> {
+) -> Result<(usize, super::IndexedBirthIntents, super::IndexedToxicityLysed), CoreError> {
     let (by_demand, granted, grants_bins) = grants;
     let (cell_compositions, packet_compositions) = compositions;
     let super::SpatialSettle {
@@ -328,7 +328,7 @@ fn settle_on(
     working: &mut [Working],
     lanes: &mut [DecisionLane],
     work: &mut SettleWork,
-) -> Result<(Vec<(usize, BirthIntent)>, Vec<(usize, f64)>), CoreError> {
+) -> Result<(super::IndexedBirthIntents, super::IndexedToxicityLysed), CoreError> {
     // Before any dispatch: a model or exchange kernel the port does not
     // implement is refused here, not after its chemistry has run.
     if !rules.exchange.is_grid_cic() {

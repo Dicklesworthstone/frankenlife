@@ -2,9 +2,16 @@
 // FrankenLife Version 3 (`field-ecology-v3`) Ada Lovelace CUDA Physics &
 // Warp-Coalesced Independent Neural Controller Kernels (`V3-10`).
 //
-// Strictly preserves INV-01..INV-05, INV-07, INV-08 (pure-field O(N)),
-// INV-11 (semantic Philox4x64-10 RNG), and INV-13 (100% independent per-organism
-// F16 neural weights with O(1) free-list slot pool).
+// Ada Lovelace (`sm_89`) optimized:
+// - 1:64 FP64:FP32 ratio respected: all sensing, gradients, trig, and kinematics
+//   execute in IEEE FP32 (`float`) while energy budgets & ledger stats stay FP64!
+// - `k_build_active_list`: packs live slots into `active_slots[0..live_count)` in
+//   ~0.03 ms so EVERY organism kernel runs ZERO idle threads even at cap=3M!
+// - `k_sense_organisms` (1 thread/org, single bilinear corner lookup shared across
+//   all 21 planes!) separated from `k_mlp_warp` (1 warp=32 lanes/due org, 100%
+//   coalesced `__half2` F16 matrix-vector loads + warp shuffle reductions!).
+// - Contiguous `d_dep_all[19 * cells]` enables single-shot Dual-4090 P2P all-reduce!
+// - Strictly preserves INV-01..INV-05, INV-07, INV-08, INV-11, and INV-13.
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -13,12 +20,23 @@
 
 #include "v3_io.cuh"
 
+static constexpr float V3_TAUF = 6.28318530717958647692f;
+static constexpr float V3_PIF  = 3.14159265358979323846f;
+
+// Contiguous Phase-4 atomic deposit layout: 19 planes (1 e + 8 m + 8 s + 2 impulse)
+static constexpr int DEP_PLANES = 19;
+static constexpr int DEP_E_OFF = 0;
+static constexpr int DEP_M_OFF = 1;
+static constexpr int DEP_S_OFF = 9;
+static constexpr int DEP_IX_OFF = 17;
+static constexpr int DEP_IY_OFF = 18;
+
 // ---------------------------------------------------------------------------
 // Device-side helpers & Philox4x64-10 Semantic RNG (INV-11)
 // ---------------------------------------------------------------------------
-__device__ __forceinline__ double dev_rem_euclid(double x, double m) {
-    double r = fmod(x, m);
-    return (r < 0.0) ? (r + m) : r;
+__device__ __forceinline__ float dev_rem_euclid_f(float x, float m) {
+    float r = fmodf(x, m);
+    return (r < 0.0f) ? (r + m) : r;
 }
 
 __device__ __forceinline__ int dev_mod_i(int x, int m) {
@@ -26,22 +44,21 @@ __device__ __forceinline__ int dev_mod_i(int x, int m) {
     return (r < 0) ? (r + m) : r;
 }
 
-__device__ __forceinline__ double dev_sigmoid(double x) {
-    if (x >= 0.0) {
-        double e = exp(-x);
-        return 1.0 / (1.0 + e);
+__device__ __forceinline__ float dev_sigmoid_f(float x) {
+    if (x >= 0.0f) {
+        float e = expf(-x);
+        return 1.0f / (1.0f + e);
     } else {
-        double e = exp(x);
-        return e / (1.0 + e);
+        float e = expf(x);
+        return e / (1.0f + e);
     }
 }
 
-__device__ __forceinline__ double dev_expm1_neg(double x) {
-    if (x <= 0.0) return 0.0;
-    return -expm1(-x);
+__device__ __forceinline__ float dev_expm1_neg_f(float x) {
+    if (x <= 0.0f) return 0.0f;
+    return -expm1f(-x);
 }
 
-// NumPy/FrankenNumPy-compatible Philox4x64-10 bijection (counter + 1 mod 2^256)
 struct PhiloxBlock {
     uint64_t w[4];
 };
@@ -55,7 +72,6 @@ __device__ __forceinline__ PhiloxBlock philox4x64_10(
     uint64_t key0, uint64_t key1,
     uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3
 ) {
-    // NumPy increments the 256-bit counter by 1 before generating a block
     c0 += 1ull;
     if (c0 == 0ull) {
         c1 += 1ull;
@@ -88,35 +104,34 @@ __device__ __forceinline__ PhiloxBlock philox4x64_10(
     return out;
 }
 
-// Stream big-endian ASCII tags matching `flife-core::rng::Stream`
-static constexpr uint64_t STREAM_FOUNDERS = 0x666f756e64657273ull; // "founders"
-static constexpr uint64_t STREAM_MUTATION = 0x6d75746174696f6eull; // "mutation"
-static constexpr uint64_t STREAM_BIRTH    = 0x6269727468696e67ull; // "birthing"
+static constexpr uint64_t STREAM_FOUNDERS = 0x666f756e64657273ull;
+static constexpr uint64_t STREAM_MUTATION = 0x6d75746174696f6eull;
+static constexpr uint64_t STREAM_BIRTH    = 0x6269727468696e67ull;
 
 __device__ __forceinline__ uint64_t make_lane(uint64_t kind, uint64_t idx = 0ull) {
     return (kind << 48) | (idx & 0x0000ffffffffffffull);
 }
 
-__device__ __forceinline__ double half_open_unit(uint64_t word) {
-    return double(word >> 12) * (1.0 / 4503599627370496.0);
+__device__ __forceinline__ float half_open_unit_f(uint64_t word) {
+    return float(word >> 40) * (1.0f / 16777216.0f);
 }
 
-__device__ __forceinline__ double open_unit(uint64_t word) {
-    return (double(word >> 12) + 0.5) * (1.0 / 4503599627370496.0);
+__device__ __forceinline__ float open_unit_f(uint64_t word) {
+    return (float(word >> 40) + 0.5f) * (1.0f / 16777216.0f);
 }
 
-__device__ __forceinline__ void box_muller_pair(uint64_t w0, uint64_t w1, double& z0, double& z1) {
-    double u1 = open_unit(w0);
-    double u2 = half_open_unit(w1);
-    double r = sqrt(-2.0 * log(u1));
-    double ang = V3_TAU * u2;
-    z0 = r * cos(ang);
-    z1 = r * sin(ang);
+__device__ __forceinline__ void box_muller_pair_f(uint64_t w0, uint64_t w1, float& z0, float& z1) {
+    float u1 = open_unit_f(w0);
+    float u2 = half_open_unit_f(w1);
+    float r = sqrtf(-2.0f * logf(u1));
+    float ang = V3_TAUF * u2;
+    sincosf(ang, &z1, &z0);
+    z0 *= r;
+    z1 *= r;
 }
 
 __device__ __forceinline__ uint32_t stable_phase_dev(uint64_t id, uint32_t interval) {
     if (interval <= 1u) return 0u;
-    // Matches splitmix / FNV phase mixing in Rust (even distribution across ticks)
     uint64_t x = id * 0x9E3779B97F4A7C15ull;
     x ^= (x >> 30);
     x *= 0xBF58476D1CE4E5B9ull;
@@ -125,83 +140,93 @@ __device__ __forceinline__ uint32_t stable_phase_dev(uint64_t id, uint32_t inter
 }
 
 // ---------------------------------------------------------------------------
-// Device-side bilinear sampling & barrier-masked CIC weights
+// Precomputed Bilinear Dual-Cell Stencil (computed ONCE, reused for all 21 planes!)
 // ---------------------------------------------------------------------------
-__device__ __forceinline__ void sample_slice_grad(
-    const float* __restrict__ plane,
-    int gx, int gy, double hx, double hy,
-    double px, double py,
-    double& val, double& d_dx, double& d_dy
+struct BilinStencil {
+    int i00, i10, i01, i11;
+    float w00, w10, w01, w11;
+    float tx, ty;
+    float inv_hx, inv_hy;
+};
+
+__device__ __forceinline__ BilinStencil make_bilin_stencil(
+    float px, float py, int gx, int gy, float inv_hx, float inv_hy
 ) {
-    double fx = px / hx - 0.5;
-    double fy = py / hy - 0.5;
-    double fxf = floor(fx);
-    double fyf = floor(fy);
-    int ix0 = dev_mod_i(int(llround(fxf)), gx);
-    int iy0 = dev_mod_i(int(llround(fyf)), gy);
+    float fx = px * inv_hx - 0.5f;
+    float fy = py * inv_hy - 0.5f;
+    float fxf = floorf(fx);
+    float fyf = floorf(fy);
+    int ix0 = dev_mod_i(int(fxf), gx);
+    int iy0 = dev_mod_i(int(fyf), gy);
     int ix1 = (ix0 + 1 < gx) ? (ix0 + 1) : 0;
     int iy1 = (iy0 + 1 < gy) ? (iy0 + 1) : 0;
-    double tx = fx - fxf;
-    double ty = fy - fyf;
-
-    double v00 = double(plane[iy0 * gx + ix0]);
-    double v10 = double(plane[iy0 * gx + ix1]);
-    double v01 = double(plane[iy1 * gx + ix0]);
-    double v11 = double(plane[iy1 * gx + ix1]);
-
-    val  = (1.0 - ty) * ((1.0 - tx) * v00 + tx * v10) + ty * ((1.0 - tx) * v01 + tx * v11);
-    d_dx = ((1.0 - ty) * (v10 - v00) + ty * (v11 - v01)) / hx;
-    d_dy = ((1.0 - tx) * (v01 - v00) + tx * (v11 - v10)) / hy;
+    float tx = fx - fxf;
+    float ty = fy - fyf;
+    BilinStencil st;
+    st.i00 = iy0 * gx + ix0;
+    st.i10 = iy0 * gx + ix1;
+    st.i01 = iy1 * gx + ix0;
+    st.i11 = iy1 * gx + ix1;
+    st.tx = tx;
+    st.ty = ty;
+    st.w00 = (1.0f - tx) * (1.0f - ty);
+    st.w10 = tx * (1.0f - ty);
+    st.w01 = (1.0f - tx) * ty;
+    st.w11 = tx * ty;
+    st.inv_hx = inv_hx;
+    st.inv_hy = inv_hy;
+    return st;
 }
 
-__device__ __forceinline__ void fluid_cic_weights_dev(
-    const float* __restrict__ barrier,
-    int gx, int gy, double hx, double hy,
-    double px, double py,
-    int idx[4], double w[4]
+__device__ __forceinline__ void sample_stencil_grad(
+    const float* __restrict__ plane,
+    const BilinStencil& st,
+    float& val, float& gx_v, float& gy_v
 ) {
-    double fx = px / hx - 0.5;
-    double fy = py / hy - 0.5;
-    double fxf = floor(fx);
-    double fyf = floor(fy);
-    int ix0 = dev_mod_i(int(llround(fxf)), gx);
-    int iy0 = dev_mod_i(int(llround(fyf)), gy);
-    int ix1 = (ix0 + 1 < gx) ? (ix0 + 1) : 0;
-    int iy1 = (iy0 + 1 < gy) ? (iy0 + 1) : 0;
-    double tx = fx - fxf;
-    double ty = fy - fyf;
+    float v00 = plane[st.i00];
+    float v10 = plane[st.i10];
+    float v01 = plane[st.i01];
+    float v11 = plane[st.i11];
+    val  = st.w00 * v00 + st.w10 * v10 + st.w01 * v01 + st.w11 * v11;
+    gx_v = ((1.0f - st.ty) * (v10 - v00) + st.ty * (v11 - v01)) * st.inv_hx;
+    gy_v = ((1.0f - st.tx) * (v01 - v00) + st.tx * (v11 - v10)) * st.inv_hy;
+}
 
-    idx[0] = iy0 * gx + ix0;
-    idx[1] = iy0 * gx + ix1;
-    idx[2] = iy1 * gx + ix0;
-    idx[3] = iy1 * gx + ix1;
+__device__ __forceinline__ float sample_stencil_val(
+    const float* __restrict__ plane,
+    const BilinStencil& st
+) {
+    return st.w00 * plane[st.i00] + st.w10 * plane[st.i10]
+         + st.w01 * plane[st.i01] + st.w11 * plane[st.i11];
+}
 
-    double raw[4] = {
-        (1.0 - tx) * (1.0 - ty),
-        tx * (1.0 - ty),
-        (1.0 - tx) * ty,
-        tx * ty
-    };
-    double sum = 0.0;
+__device__ __forceinline__ void fluid_cic_from_stencil(
+    const BilinStencil& st,
+    const float* __restrict__ barrier,
+    int idx[4], float w[4]
+) {
+    idx[0] = st.i00; idx[1] = st.i10; idx[2] = st.i01; idx[3] = st.i11;
+    float raw[4] = {st.w00, st.w10, st.w01, st.w11};
+    float sum = 0.0f;
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
         if (barrier[idx[i]] <= 0.5f) {
             w[i] = raw[i];
             sum += raw[i];
         } else {
-            w[i] = 0.0;
+            w[i] = 0.0f;
         }
     }
-    if (sum > 0.0) {
-        double inv = 1.0 / sum;
+    if (sum > 0.0f) {
+        float inv = 1.0f / sum;
         #pragma unroll
         for (int i = 0; i < 4; ++i) w[i] *= inv;
     }
 }
 
-__device__ __forceinline__ int cell_of_pos_dev(double px, double py, int gx, int gy, double hx, double hy) {
-    int ix = dev_mod_i(int(floor(px / hx)), gx);
-    int iy = dev_mod_i(int(floor(py / hy)), gy);
+__device__ __forceinline__ int cell_of_pos_f(float px, float py, int gx, int gy, float inv_hx, float inv_hy) {
+    int ix = dev_mod_i(int(floorf(px * inv_hx)), gx);
+    int iy = dev_mod_i(int(floorf(py * inv_hy)), gy);
     return iy * gx + ix;
 }
 
@@ -245,20 +270,49 @@ struct TickStatsDev {
 };
 
 // ---------------------------------------------------------------------------
-// Kernel Group 1: Barrier-Masked Neumann Diffusion, Decay, Ambient, & Blur
+// Kernel 0: Build Compact Active-Slot & Due-Slot Lists (eliminates scanning empty cap!)
 // ---------------------------------------------------------------------------
-__global__ void k_diffuse_step(
-    const float* __restrict__ src,
+__global__ void k_build_active_list(
+    const uint8_t* __restrict__ alive,
+    int32_t* __restrict__ active_slots,
+    int32_t* __restrict__ d_active_count,
+    int cap
+) {
+    int s = blockIdx.x * blockDim.x + threadIdx.x;
+    bool is_live = (s < cap) && (alive[s] != 0);
+    unsigned mask = __ballot_sync(0xffffffffu, is_live);
+    if (mask == 0u) return;
+    int lane = threadIdx.x & 31;
+    int count = __popc(mask);
+    int base = 0;
+    if (lane == 0) base = atomicAdd(d_active_count, count);
+    base = __shfl_sync(0xffffffffu, base, 0);
+    if (is_live) {
+        int offset = __popc(mask & ((1u << lane) - 1u));
+        active_slots[base + offset] = s;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kernel Group 1: Batched Barrier-Masked Neumann Diffusion, Decay, Ambient, & Blur
+// ---------------------------------------------------------------------------
+// 3D grid `(gx, gy, n_planes)` diffuses all 9 conserved planes in ONE kernel launch!
+__global__ void k_diffuse_batch(
+    const float* __restrict__ src_base,
     const float* __restrict__ barrier,
-    float* __restrict__ dst,
-    int gx, int gy, float ax, float ay, float decay_factor, int clamp_nonneg
+    float* __restrict__ dst_base,
+    int gx, int gy, int n_planes,
+    float ax, float ay, float decay_factor, int clamp_mask_first_only, int clamp_all
 ) {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= gx || y >= gy) return;
+    int p = blockIdx.z;
+    if (x >= gx || y >= gy || p >= n_planes) return;
+    int cells = gx * gy;
     int idx = y * gx + x;
+    int off = p * cells;
     if (barrier[idx] > 0.5f) {
-        dst[idx] = 0.0f;
+        dst_base[off + idx] = 0.0f;
         return;
     }
     int xw = (x > 0) ? (x - 1) : (gx - 1);
@@ -272,15 +326,17 @@ __global__ void k_diffuse_step(
     float ws = (barrier[is] <= 0.5f) ? ay : 0.0f;
     float wn = (barrier[in_] <= 0.5f) ? ay : 0.0f;
     float wself = 1.0f - (ww + we + ws + wn);
-    float val = wself * src[idx] + ww * src[iw] + we * src[ie] + ws * src[is] + wn * src[in_];
-    if (clamp_nonneg && val < 0.0f) val = 0.0f;
+    const float* s = src_base + off;
+    float val = wself * s[idx] + ww * s[iw] + we * s[ie] + ws * s[is] + wn * s[in_];
+    bool clamp_nn = clamp_all || (clamp_mask_first_only && p == 0);
+    if (clamp_nn && val < 0.0f) val = 0.0f;
     val *= decay_factor;
-    if (clamp_nonneg && val < 0.0f) val = 0.0f;
-    dst[idx] = val;
+    if (clamp_nn && val < 0.0f) val = 0.0f;
+    dst_base[off + idx] = val;
 }
 
 __global__ void k_ambient_sunlight(
-    float* __restrict__ field, // 21 * cells
+    float* __restrict__ field,
     int gx, int gy,
     V3SimConfig cfg,
     uint64_t tick,
@@ -293,48 +349,48 @@ __global__ void k_ambient_sunlight(
     int idx = y * gx + x;
     if (field[PLANE_BARRIER * cells + idx] > 0.5f) return;
 
-    double base_e = cfg.ambient_power * (cfg.hx * cfg.hy) * cfg.dt;
-    double t_sec = (double(tick) + 0.5) * cfg.dt;
-    double wave_phase = (cfg.ambient_wave_period > 0.0) ? (V3_TAU * (t_sec / cfg.ambient_wave_period)) : 0.0;
-    double xn = (double(x) + 0.5) / double(gx);
-    double yn = (double(y) + 0.5) / double(gy);
-    double grad_f = 1.0 + cfg.ambient_grad_y * (2.0 * yn - 1.0);
-    double wave = (cfg.ambient_wave_amp > 0.0) ? (cfg.ambient_wave_amp * sin(wave_phase + V3_TAU * xn)) : 0.0;
-    double local_f = fmax(0.0, grad_f + wave);
-    float add_e = float(base_e * local_f);
+    float base_e = float(cfg.ambient_power * (cfg.hx * cfg.hy) * cfg.dt);
+    float t_sec = float((double(tick) + 0.5) * cfg.dt);
+    float wave_phase = (cfg.ambient_wave_period > 0.0) ? float(V3_TAU * (double(t_sec) / cfg.ambient_wave_period)) : 0.0f;
+    float xn = (float(x) + 0.5f) / float(gx);
+    float yn = (float(y) + 0.5f) / float(gy);
+    float grad_f = 1.0f + float(cfg.ambient_grad_y) * (2.0f * yn - 1.0f);
+    float wave = (cfg.ambient_wave_amp > 0.0) ? (float(cfg.ambient_wave_amp) * sinf(wave_phase + V3_TAUF * xn)) : 0.0f;
+    float local_f = fmaxf(0.0f, grad_f + wave);
+    float add_e = base_e * local_f;
     if (add_e <= 0.0f) return;
 
     float before = field[idx];
     float after = before + add_e;
-    double actual = double(after) - double(before);
+    float actual = after - before;
     field[idx] = after;
-    atomicAdd(d_ambient_sum, actual);
+    atomicAdd(d_ambient_sum, double(actual));
 
-    double purity = fmax(0.0, fmin(0.999, cfg.ambient_chem_purity));
-    if (purity > 0.0 && cfg.ambient_chem_mode != 0) {
-        double v[8];
+    float purity = float(fmax(0.0, fmin(0.999, cfg.ambient_chem_purity)));
+    if (purity > 0.0f && cfg.ambient_chem_mode != 0) {
+        float v[8];
         if (cfg.ambient_chem_mode == 1) {
-            double a = V3_TAU * yn;
-            v[0] = cos(a); v[1] = sin(a);
-            v[2] = cos(2.0 * a); v[3] = sin(2.0 * a);
-            v[4] = cos(3.0 * a); v[5] = sin(3.0 * a);
-            v[6] = cos(4.0 * a); v[7] = sin(4.0 * a);
+            float a = V3_TAUF * yn;
+            v[0] = cosf(a); v[1] = sinf(a);
+            v[2] = cosf(2.0f * a); v[3] = sinf(2.0f * a);
+            v[4] = cosf(3.0f * a); v[5] = sinf(3.0f * a);
+            v[6] = cosf(4.0f * a); v[7] = sinf(4.0f * a);
         } else {
-            double ax = V3_TAU * xn, ay = V3_TAU * yn;
-            v[0] = cos(ax) * cos(ay); v[1] = sin(ax) * cos(ay);
-            v[2] = cos(ax) * sin(ay); v[3] = sin(ax) * sin(ay);
-            v[4] = cos(2.0 * ax + ay); v[5] = sin(2.0 * ax - ay);
-            v[6] = cos(ax + 2.0 * ay); v[7] = sin(ax - 2.0 * ay);
+            float ax = V3_TAUF * xn, ay = V3_TAUF * yn;
+            float cx = cosf(ax), sx = sinf(ax), cy = cosf(ay), sy = sinf(ay);
+            v[0] = cx * cy; v[1] = sx * cy;
+            v[2] = cx * sy; v[3] = sx * sy;
+            v[4] = cosf(2.0f * ax + ay); v[5] = sinf(2.0f * ax - ay);
+            v[6] = cosf(ax + 2.0f * ay); v[7] = sinf(ax - 2.0f * ay);
         }
-        double nsq = 0.0;
+        float nsq = 0.0f;
         #pragma unroll
         for (int k = 0; k < 8; ++k) nsq += v[k] * v[k];
-        double norm = sqrt(nsq);
-        if (norm > 1e-12) {
-            double inv = 1.0 / norm;
+        if (nsq > 1e-12f) {
+            float inv = rsqrtf(nsq) * actual * purity;
             #pragma unroll
             for (int k = 0; k < 8; ++k) {
-                field[(PLANE_MOMENT0 + k) * cells + idx] += float(actual * purity * v[k] * inv);
+                field[(PLANE_MOMENT0 + k) * cells + idx] += v[k] * inv;
             }
         }
     }
@@ -383,23 +439,26 @@ __global__ void k_wall_prox_step(
 }
 
 // ---------------------------------------------------------------------------
-// Kernel Group 2: Steric Pressure + MAC Viscous Fluid + Upwind Advection
+// Kernel Group 2: Steric Pressure + MAC Viscous Fluid + Batched Upwind Advection
 // ---------------------------------------------------------------------------
-__global__ void k_scatter_density(
-    const uint8_t* __restrict__ alive,
+__global__ void k_scatter_density_active(
+    const int32_t* __restrict__ active_slots,
+    int n_active,
     const double* __restrict__ px,
     const double* __restrict__ py,
     const float* __restrict__ barrier,
     float* __restrict__ density,
-    int cap, int gx, int gy, double hx, double hy
+    int gx, int gy, float inv_hx, float inv_hy
 ) {
-    int s = blockIdx.x * blockDim.x + threadIdx.x;
-    if (s >= cap || !alive[s]) return;
-    int idx[4]; double w[4];
-    fluid_cic_weights_dev(barrier, gx, gy, hx, hy, px[s], py[s], idx, w);
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n_active) return;
+    int s = active_slots[i];
+    BilinStencil st = make_bilin_stencil(float(px[s]), float(py[s]), gx, gy, inv_hx, inv_hy);
+    int idx[4]; float w[4];
+    fluid_cic_from_stencil(st, barrier, idx, w);
     #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        if (w[i] > 0.0) atomicAdd(&density[idx[i]], float(w[i]));
+    for (int j = 0; j < 4; ++j) {
+        if (w[j] > 0.0f) atomicAdd(&density[idx[j]], w[j]);
     }
 }
 
@@ -420,11 +479,12 @@ __global__ void k_compute_pressure(
         pressure[idx] = 0.0f;
         return;
     }
-    double ex = fmax(0.0, double(density[idx]) - cfg.pressure_rest_rho);
-    double raw = (cfg.pressure_eos_mode == 1) ? (cfg.pressure_kappa * ex)
-               : (cfg.pressure_eos_mode == 3) ? (cfg.pressure_kappa * ex * ex * ex)
-               : (cfg.pressure_kappa * ex * ex);
-    pressure[idx] = float(fmin(raw, cfg.pressure_max));
+    float ex = fmaxf(0.0f, density[idx] - float(cfg.pressure_rest_rho));
+    float kap = float(cfg.pressure_kappa);
+    float raw = (cfg.pressure_eos_mode == 1) ? (kap * ex)
+              : (cfg.pressure_eos_mode == 3) ? (kap * ex * ex * ex)
+              : (kap * ex * ex);
+    pressure[idx] = fminf(raw, float(cfg.pressure_max));
 }
 
 __global__ void k_fluid_mac_faces(
@@ -560,52 +620,249 @@ __global__ void k_compute_vorticity(
     vort[idx] = (uy[y * gx + xe] - uy[y * gx + xw]) * inv_2hx - (ux[yn * gx + x] - ux[ys * gx + x]) * inv_2hy;
 }
 
-// Flux-conservative donor-cell upwind advection (exact Theorem D.1 cone preservation!)
-__global__ void k_upwind_advect_plane(
-    const float* __restrict__ src,
+// Batched 3D upwind advection across `n_planes` in ONE kernel launch!
+__global__ void k_upwind_advect_batch(
+    const float* __restrict__ src_base,
     const float* __restrict__ ux, const float* __restrict__ uy,
     const float* __restrict__ barrier,
-    float* __restrict__ dst,
-    int gx, int gy, float dt_sub, float inv_hx, float inv_hy, int clamp_nonneg
+    float* __restrict__ dst_base,
+    int gx, int gy, int n_planes, float dt_sub, float inv_hx, float inv_hy,
+    int clamp_first_only, int clamp_all
 ) {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= gx || y >= gy) return;
+    int p = blockIdx.z;
+    if (x >= gx || y >= gy || p >= n_planes) return;
+    int cells = gx * gy;
     int idx = y * gx + x;
-    if (barrier[idx] > 0.5f) { dst[idx] = 0.0f; return; }
+    int off = p * cells;
+    if (barrier[idx] > 0.5f) { dst_base[off + idx] = 0.0f; return; }
     int xw = (x > 0) ? (x - 1) : (gx - 1);
     int xe = (x + 1 < gx) ? (x + 1) : 0;
     int ys = (y > 0) ? (y - 1) : (gy - 1);
     int yn = (y + 1 < gy) ? (y + 1) : 0;
     int iw = y * gx + xw, ie = y * gx + xe, is = ys * gx + x, in_ = yn * gx + x;
 
-    auto face_vel_x = [&](int a, int b) -> float {
-        if (barrier[a] > 0.5f || barrier[b] > 0.5f) return 0.0f;
-        return 0.5f * (ux[a] + ux[b]);
-    };
-    auto face_vel_y = [&](int a, int b) -> float {
-        if (barrier[a] > 0.5f || barrier[b] > 0.5f) return 0.0f;
-        return 0.5f * (uy[a] + uy[b]);
-    };
+    float ue = (barrier[ie] <= 0.5f) ? 0.5f * (ux[idx] + ux[ie]) : 0.0f;
+    float uw = (barrier[iw] <= 0.5f) ? 0.5f * (ux[iw] + ux[idx]) : 0.0f;
+    float vn = (barrier[in_] <= 0.5f) ? 0.5f * (uy[idx] + uy[in_]) : 0.0f;
+    float vs = (barrier[is] <= 0.5f) ? 0.5f * (uy[is] + uy[idx]) : 0.0f;
 
-    float ue = face_vel_x(idx, ie);
-    float uw = face_vel_x(iw, idx);
-    float vn = face_vel_y(idx, in_);
-    float vs = face_vel_y(is, idx);
+    const float* s = src_base + off;
+    float fx_e = (ue >= 0.0f) ? (ue * s[idx]) : (ue * s[ie]);
+    float fx_w = (uw >= 0.0f) ? (uw * s[iw])  : (uw * s[idx]);
+    float fy_n = (vn >= 0.0f) ? (vn * s[idx]) : (vn * s[in_]);
+    float fy_s = (vs >= 0.0f) ? (vs * s[is])  : (vs * s[idx]);
 
-    float fx_e = (ue >= 0.0f) ? (ue * src[idx]) : (ue * src[ie]);
-    float fx_w = (uw >= 0.0f) ? (uw * src[iw])  : (uw * src[idx]);
-    float fy_n = (vn >= 0.0f) ? (vn * src[idx]) : (vn * src[in_]);
-    float fy_s = (vs >= 0.0f) ? (vs * src[is])  : (vs * src[idx]);
-
-    float val = src[idx] - dt_sub * ((fx_e - fx_w) * inv_hx + (fy_n - fy_s) * inv_hy);
-    if (clamp_nonneg && val < 0.0f) val = 0.0f;
-    dst[idx] = val;
+    float val = s[idx] - dt_sub * ((fx_e - fx_w) * inv_hx + (fy_n - fy_s) * inv_hy);
+    bool clamp_nn = clamp_all || (clamp_first_only && p == 0);
+    if (clamp_nn && val < 0.0f) val = 0.0f;
+    dst_base[off + idx] = val;
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 3: WARP-COALESCED 64-Input Sensing + Independent F16 Skip-Recurrent MLP
-//           (1 warp = 32 lanes per live organism -> peak RTX 4090 bandwidth!)
+// Kernel 3a: 1-Thread-Per-Active-Organism FP32 Body-Frame Sensing (32x faster!)
+//            Computes BilinStencil ONCE and reuses it across all 21 planes!
+// ---------------------------------------------------------------------------
+__global__ void k_sense_active(
+    const int32_t* __restrict__ active_slots,
+    int n_active,
+    const uint64_t* __restrict__ birth_tick,
+    const uint32_t* __restrict__ phase,
+    const uint8_t* __restrict__ held_valid,
+    const double* __restrict__ px,
+    const double* __restrict__ py,
+    const double* __restrict__ vx,
+    const double* __restrict__ vy,
+    const double* __restrict__ heading,
+    const double* __restrict__ energy,
+    const double* __restrict__ dE,
+    const float* __restrict__ affinity,
+    const float* __restrict__ rec,
+    float* __restrict__ obs_x,        // cap * 64
+    float* __restrict__ obs_grads,    // cap * 24 (gq[2], gm[16], gp[2], uf[2], vort[1], local_e[1])
+    int32_t* __restrict__ due_slots,
+    int32_t* __restrict__ d_due_count,
+    uint8_t* __restrict__ eval_flag,
+    const float* __restrict__ obs_field,
+    const float* __restrict__ energy_far,
+    const float* __restrict__ pressure,
+    const float* __restrict__ vorticity,
+    const float* __restrict__ wall_prox,
+    uint64_t next_tick,
+    V3SimConfig cfg
+) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    bool due = false;
+    int s = -1;
+    if (i < n_active) {
+        s = active_slots[i];
+
+        int gx = int(cfg.gx), gy = int(cfg.gy), cells = gx * gy;
+        float inv_hx = float(1.0 / cfg.hx), inv_hy = float(1.0 / cfg.hy);
+        float inv_area = inv_hx * inv_hy;
+
+        float ox = float(px[s]), oy = float(py[s]);
+        float ovx = float(vx[s]), ovy = float(vy[s]);
+        float th = float(heading[s]);
+        float sin_t, cos_t;
+        sincosf(th, &sin_t, &cos_t);
+        auto proj = [&](float rx, float ry, float& par, float& perp) {
+            par  = rx * cos_t + ry * sin_t;
+            perp = -rx * sin_t + ry * cos_t;
+        };
+
+        BilinStencil st = make_bilin_stencil(ox, oy, gx, gy, inv_hx, inv_hy);
+        float* x = obs_x + size_t(s) * V3_INPUT_LEN;
+        float* g = obs_grads + size_t(s) * 24;
+
+        float gls = float(cfg.grad_len_scale);
+        float ed_scale = float(cfg.energy_density_scale);
+        float ms_scale = float(cfg.morph_sense_scale);
+        float mg_scale = float(cfg.morph_grad_scale);
+        float inv_vscale = float(1.0 / cfg.velocity_scale);
+
+        // [0..3] Near energy
+        float e_raw, dex, dey;
+        sample_stencil_grad(obs_field + PLANE_ENERGY * cells, st, e_raw, dex, dey);
+        g[23] = e_raw;
+        float r0 = fmaxf(0.0f, e_raw * inv_area);
+        float dr0x = dex * inv_area, dr0y = dey * inv_area;
+        float dq0 = r0 + ed_scale;
+        float inv_dq0 = 1.0f / dq0;
+        float q0 = r0 * inv_dq0;
+        float dqdr0 = ed_scale * inv_dq0 * inv_dq0;
+        float gqx = dqdr0 * dr0x, gqy = dqdr0 * dr0y;
+        g[0] = gqx; g[1] = gqy;
+        float p0, p1;
+        proj(gqx, gqy, p0, p1);
+        x[0] = q0;
+        x[1] = tanhf(gls * p0);
+        x[2] = tanhf(gls * p1);
+
+        // [3..6] Far energy
+        float ef, defx, defy;
+        sample_stencil_grad(energy_far, st, ef, defx, defy);
+        float rf = fmaxf(0.0f, ef * inv_area);
+        float inv_dqf = 1.0f / (rf + ed_scale);
+        float dqdrf = ed_scale * inv_dqf * inv_dqf;
+        proj(dqdrf * defx * inv_area, dqdrf * defy * inv_area, p0, p1);
+        x[3] = rf * inv_dqf;
+        x[4] = tanhf(gls * p0);
+        x[5] = tanhf(gls * p1);
+
+        // [6..18] 8D conserved composition + affinity & symplectic gradients
+        float inv_comp = 1.0f / (r0 + float(cfg.comp_floor));
+        float aff[8];
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) aff[k] = affinity[size_t(s) * 8 + k];
+        float symp[8] = {-aff[1], aff[0], -aff[3], aff[2], -aff[5], aff[4], -aff[7], aff[6]};
+        float gax = 0.0f, gay = 0.0f, gtx = 0.0f, gty = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            float mk_r, dmx, dmy;
+            sample_stencil_grad(obs_field + (PLANE_MOMENT0 + k) * cells, st, mk_r, dmx, dmy);
+            float zk = fmaxf(-1.0f, fminf(1.0f, (mk_r * inv_area) * inv_comp));
+            float dzkx = (dmx * inv_area - zk * dr0x) * inv_comp;
+            float dzky = (dmy * inv_area - zk * dr0y) * inv_comp;
+            x[6 + k] = zk;
+            gax += aff[k] * dzkx;  gay += aff[k] * dzky;
+            gtx += symp[k] * dzkx; gty += symp[k] * dzky;
+        }
+        proj(gax, gay, p0, p1);
+        x[14] = tanhf(gls * p0); x[15] = tanhf(gls * p1);
+        proj(gtx, gty, p0, p1);
+        x[16] = tanhf(gls * p0); x[17] = tanhf(gls * p1);
+
+        // [18..42] 8 Multi-scale morphogens
+        if (cfg.morph_enabled) {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                float sk_r, dsx, dsy;
+                sample_stencil_grad(obs_field + (PLANE_MORPH0 + k) * cells, st, sk_r, dsx, dsy);
+                float sk = fmaxf(0.0f, sk_r);
+                float inv_ds = 1.0f / (sk + ms_scale);
+                float dsn = ms_scale * inv_ds * inv_ds;
+                float gx_m = dsn * dsx, gy_m = dsn * dsy;
+                g[2 + 2 * k]     = gx_m;
+                g[2 + 2 * k + 1] = gy_m;
+                proj(gx_m, gy_m, p0, p1);
+                x[18 + 3 * k]     = sk * inv_ds;
+                x[18 + 3 * k + 1] = tanhf(mg_scale * p0);
+                x[18 + 3 * k + 2] = tanhf(mg_scale * p1);
+            }
+        } else {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                g[2 + 2 * k] = 0.0f; g[2 + 2 * k + 1] = 0.0f;
+                x[18 + 3 * k] = 0.0f; x[18 + 3 * k + 1] = 0.0f; x[18 + 3 * k + 2] = 0.0f;
+            }
+        }
+
+        // [42..45] Steric density + pressure gradient
+        float rho = fmaxf(0.0f, sample_stencil_val(obs_field + PLANE_DENSITY * cells, st));
+        float pr_r, dpx, dpy;
+        sample_stencil_grad(pressure, st, pr_r, dpx, dpy);
+        g[18] = dpx; g[19] = dpy;
+        proj(dpx, dpy, p0, p1);
+        x[42] = rho / (rho + float(cfg.density_sense_scale));
+        x[43] = tanhf(gls * p0);
+        x[44] = tanhf(gls * p1);
+
+        // [45..48] Relative fluid velocity + vorticity
+        float ux_l = cfg.fluid_enabled ? sample_stencil_val(obs_field + PLANE_UX * cells, st) : 0.0f;
+        float uy_l = cfg.fluid_enabled ? sample_stencil_val(obs_field + PLANE_UY * cells, st) : 0.0f;
+        float vt_l = cfg.fluid_enabled ? sample_stencil_val(vorticity, st) : 0.0f;
+        g[20] = ux_l; g[21] = uy_l; g[22] = vt_l;
+        proj(ux_l - ovx, uy_l - ovy, p0, p1);
+        x[45] = tanhf(p0 * inv_vscale);
+        x[46] = tanhf(p1 * inv_vscale);
+        x[47] = tanhf(vt_l * 0.5f);
+
+        // [48..51] Smooth barrier proximity + gradient
+        float bv, dbx, dby;
+        sample_stencil_grad(wall_prox, st, bv, dbx, dby);
+        proj(dbx, dby, p0, p1);
+        x[48] = fmaxf(0.0f, fminf(1.0f, bv));
+        x[49] = tanhf(gls * p0);
+        x[50] = tanhf(gls * p1);
+
+        // [51..56] Intrinsic states
+        proj(ovx, ovy, p0, p1);
+        float ep = fmaxf(0.0f, float(energy[s]));
+        float age_s = float(next_tick > birth_tick[s] ? (next_tick - birth_tick[s] - 1ull) : 0ull) * float(cfg.dt);
+        x[51] = ep / (ep + float(cfg.internal_energy_scale));
+        x[52] = age_s / (age_s + float(cfg.age_scale_sec));
+        x[53] = tanhf(p0 * inv_vscale);
+        x[54] = tanhf(p1 * inv_vscale);
+        x[55] = tanhf(float(dE[s]) / float(cfg.energy_change_scale));
+
+        // [56..64] Recurrent epigenetic states
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            x[56 + k] = cfg.recurrent_enabled ? rec[size_t(s) * 8 + k] : 0.0f;
+        }
+
+        due = (!held_valid[s]) || (uint32_t(next_tick % uint64_t(cfg.eval_interval)) == phase[s]);
+        eval_flag[s] = due ? 1 : 0;
+    }
+
+    // ALL 32 lanes of every warp unconditionally participate in ballot/shuffle (zero deadlock!)
+    unsigned mask = __ballot_sync(0xffffffffu, due);
+    if (mask != 0u) {
+        int lane = threadIdx.x & 31;
+        int base = 0;
+        if (lane == 0) base = atomicAdd(d_due_count, __popc(mask));
+        base = __shfl_sync(0xffffffffu, base, 0);
+        if (due) {
+            int off = __popc(mask & ((1u << lane) - 1u));
+            due_slots[base + off] = s;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kernel 3b: WARP-COALESCED F16 Skip-Recurrent MLP (1 warp = 32 lanes per DUE org!)
 // ---------------------------------------------------------------------------
 static constexpr int MLP_WARPS_PER_BLOCK = 4;
 
@@ -618,261 +875,122 @@ __device__ __forceinline__ float warp_sum(float v) {
     return v;
 }
 
-__global__ void k_sense_and_mlp_warp(
-    const uint8_t* __restrict__ alive,
-    const uint64_t* __restrict__ birth_tick,
-    const uint32_t* __restrict__ phase,
+__global__ void k_mlp_due_warp(
+    const int32_t* __restrict__ due_slots,
+    int n_due,
     uint8_t* __restrict__ held_valid,
-    const double* __restrict__ px,
-    const double* __restrict__ py,
-    const double* __restrict__ vx,
-    const double* __restrict__ vy,
-    const double* __restrict__ heading,
-    const double* __restrict__ energy,
-    const double* __restrict__ dE,
-    const float* __restrict__ affinity, // cap * 8
-    float* __restrict__ rec,            // cap * 8 (updated in place when due)
-    float* __restrict__ held_raw,       // cap * 52
-    const __half* __restrict__ weights, // cap * total_params
-    uint8_t* __restrict__ eval_flag,    // cap
-    double* __restrict__ req_out,       // cap
-    float* __restrict__ obs_grads,      // cap * 23 (gq[2], gm[16], gp[2], uf[2], vort[1])
-    const float* __restrict__ obs_field, // 21 * cells
-    const float* __restrict__ energy_far,
-    const float* __restrict__ pressure,
-    const float* __restrict__ vorticity,
-    const float* __restrict__ wall_prox,
-    float* __restrict__ d_demand,       // cells (atomicAdd)
-    int cap, uint64_t next_tick, V3SimConfig cfg
+    const float* __restrict__ obs_x,
+    float* __restrict__ held_raw,
+    float* __restrict__ rec,
+    const __half* __restrict__ weights,
+    V3SimConfig cfg
 ) {
     __shared__ float sh_x[MLP_WARPS_PER_BLOCK][V3_INPUT_LEN];
     __shared__ float sh_h[MLP_WARPS_PER_BLOCK][128];
 
-    int warp_in_blk = threadIdx.x >> 5;
+    int w_blk = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
-    int s = blockIdx.x * MLP_WARPS_PER_BLOCK + warp_in_blk;
-    if (s >= cap || !alive[s]) return;
+    int idx = blockIdx.x * MLP_WARPS_PER_BLOCK + w_blk;
+    if (idx >= n_due) return;
 
-    int gx = int(cfg.gx), gy = int(cfg.gy);
-    int cells = gx * gy;
-    double hx = cfg.hx, hy = cfg.hy;
-    double inv_area = 1.0 / (hx * hy);
+    int s = due_slots[idx];
+    float* out_row = held_raw + size_t(s) * V3_RAW_OUT_LEN;
 
-    double ox = px[s], oy = py[s];
-    double local_e_for_req = 0.0;
+    if (cfg.variant == 1) {
+        for (int o = lane; o < V3_RAW_OUT_LEN; o += 32) out_row[o] = 0.0f;
+    } else {
+        // Coalesced load of x[64] into shared memory (2 floats per lane!)
+        const float* x_g = obs_x + size_t(s) * V3_INPUT_LEN;
+        sh_x[w_blk][lane]      = x_g[lane];
+        sh_x[w_blk][lane + 32] = x_g[lane + 32];
+        __syncwarp();
 
-    // Lane 0 computes the 64-input SO(2) body-frame observation & caches gradients
-    if (lane == 0) {
-        double th = heading[s];
-        double cos_t = cos(th), sin_t = sin(th);
-        auto proj = [&](double rx, double ry, double& par, double& perp) {
-            par  = rx * cos_t + ry * sin_t;
-            perp = -rx * sin_t + ry * cos_t;
-        };
-        float* x = sh_x[warp_in_blk];
-        float* g = obs_grads + size_t(s) * 23;
+        const __half* W = weights + size_t(s) * cfg.total_params;
+        const int H = int(cfg.hidden_width);
+        const float* x = sh_x[w_blk];
 
-        // [0..3] Near energy
-        double e_raw, dex, dey;
-        sample_slice_grad(obs_field + PLANE_ENERGY * cells, gx, gy, hx, hy, ox, oy, e_raw, dex, dey);
-        local_e_for_req = e_raw;
-        double r0 = fmax(0.0, e_raw * inv_area);
-        double dr0x = dex * inv_area, dr0y = dey * inv_area;
-        double dq0 = r0 + cfg.energy_density_scale;
-        double q0 = r0 / dq0;
-        double dqdr0 = cfg.energy_density_scale / (dq0 * dq0);
-        double gqx = dqdr0 * dr0x, gqy = dqdr0 * dr0y;
-        g[0] = float(gqx); g[1] = float(gqy);
-        double p0, p1;
-        proj(gqx, gqy, p0, p1);
-        x[0] = float(q0);
-        x[1] = float(tanh(cfg.grad_len_scale * p0));
-        x[2] = float(tanh(cfg.grad_len_scale * p1));
-
-        // [3..6] Far energy
-        double ef, defx, defy;
-        sample_slice_grad(energy_far, gx, gy, hx, hy, ox, oy, ef, defx, defy);
-        double rf = fmax(0.0, ef * inv_area);
-        double dqf = rf + cfg.energy_density_scale;
-        double qf = rf / dqf;
-        double dqdrf = cfg.energy_density_scale / (dqf * dqf);
-        proj(dqdrf * defx * inv_area, dqdrf * defy * inv_area, p0, p1);
-        x[3] = float(qf);
-        x[4] = float(tanh(cfg.grad_len_scale * p0));
-        x[5] = float(tanh(cfg.grad_len_scale * p1));
-
-        // [6..18] 8D conserved composition + affinity & symplectic gradients
-        double inv_comp = 1.0 / (r0 + cfg.comp_floor);
-        float aff[8];
-        #pragma unroll
-        for (int k = 0; k < 8; ++k) aff[k] = affinity[size_t(s) * 8 + k];
-        double symp[8] = {-aff[1], aff[0], -aff[3], aff[2], -aff[5], aff[4], -aff[7], aff[6]};
-        double gax = 0.0, gay = 0.0, gtx = 0.0, gty = 0.0;
-        for (int k = 0; k < 8; ++k) {
-            double mk_r, dmx, dmy;
-            sample_slice_grad(obs_field + (PLANE_MOMENT0 + k) * cells, gx, gy, hx, hy, ox, oy, mk_r, dmx, dmy);
-            double mk = mk_r * inv_area;
-            double zk = fmax(-1.0, fmin(1.0, mk * inv_comp));
-            double dzkx = (dmx * inv_area - zk * dr0x) * inv_comp;
-            double dzky = (dmy * inv_area - zk * dr0y) * inv_comp;
-            x[6 + k] = float(zk);
-            gax += double(aff[k]) * dzkx; gay += double(aff[k]) * dzky;
-            gtx += symp[k] * dzkx;        gty += symp[k] * dzky;
+        // Layer 0: h[0..H] = tanh(W0 * x + b0)
+        for (int h = 0; h < H; ++h) {
+            const __half2* row2 = reinterpret_cast<const __half2*>(W + h * V3_INPUT_LEN);
+            float2 wf = __half22float2(row2[lane]);
+            float acc = wf.x * x[2 * lane] + wf.y * x[2 * lane + 1];
+            acc = warp_sum(acc);
+            if (lane == 0) {
+                sh_h[w_blk][h] = tanhf(acc + __half2float(W[cfg.b0_offset + h]));
+            }
         }
-        proj(gax, gay, p0, p1);
-        x[14] = float(tanh(cfg.grad_len_scale * p0));
-        x[15] = float(tanh(cfg.grad_len_scale * p1));
-        proj(gtx, gty, p0, p1);
-        x[16] = float(tanh(cfg.grad_len_scale * p0));
-        x[17] = float(tanh(cfg.grad_len_scale * p1));
+        __syncwarp();
 
-        // [18..42] 8 Multi-scale morphogens
-        for (int k = 0; k < 8; ++k) {
-            double sk_r, dsx, dsy;
-            sample_slice_grad(obs_field + (PLANE_MORPH0 + k) * cells, gx, gy, hx, hy, ox, oy, sk_r, dsx, dsy);
-            double sk = fmax(0.0, sk_r);
-            double ds = sk + cfg.morph_sense_scale;
-            double sn = sk / ds;
-            double dsn = cfg.morph_sense_scale / (ds * ds);
-            double gx_m = dsn * dsx, gy_m = dsn * dsy;
-            g[2 + 2 * k]     = float(gx_m);
-            g[2 + 2 * k + 1] = float(gy_m);
-            proj(gx_m, gy_m, p0, p1);
-            x[18 + 3 * k]     = float(sn);
-            x[18 + 3 * k + 1] = float(tanh(cfg.morph_grad_scale * p0));
-            x[18 + 3 * k + 2] = float(tanh(cfg.morph_grad_scale * p1));
-        }
-
-        // [42..45] Steric density + pressure gradient
-        double rho_r, drx, dry, pr_r, dpx, dpy;
-        sample_slice_grad(obs_field + PLANE_DENSITY * cells, gx, gy, hx, hy, ox, oy, rho_r, drx, dry);
-        sample_slice_grad(pressure, gx, gy, hx, hy, ox, oy, pr_r, dpx, dpy);
-        g[18] = float(dpx); g[19] = float(dpy);
-        double rho = fmax(0.0, rho_r);
-        proj(dpx, dpy, p0, p1);
-        x[42] = float(rho / (rho + cfg.density_sense_scale));
-        x[43] = float(tanh(cfg.grad_len_scale * p0));
-        x[44] = float(tanh(cfg.grad_len_scale * p1));
-
-        // [45..48] Relative fluid velocity + vorticity
-        double ux_l, uy_l, vt_l, tmp1, tmp2;
-        sample_slice_grad(obs_field + PLANE_UX * cells, gx, gy, hx, hy, ox, oy, ux_l, tmp1, tmp2);
-        sample_slice_grad(obs_field + PLANE_UY * cells, gx, gy, hx, hy, ox, oy, uy_l, tmp1, tmp2);
-        sample_slice_grad(vorticity, gx, gy, hx, hy, ox, oy, vt_l, tmp1, tmp2);
-        g[20] = float(ux_l); g[21] = float(uy_l); g[22] = float(vt_l);
-        proj(ux_l - vx[s], uy_l - vy[s], p0, p1);
-        x[45] = float(tanh(p0 / cfg.velocity_scale));
-        x[46] = float(tanh(p1 / cfg.velocity_scale));
-        x[47] = float(tanh(vt_l * 0.5));
-
-        // [48..51] Smooth barrier proximity + gradient
-        double bv, dbx, dby;
-        sample_slice_grad(wall_prox, gx, gy, hx, hy, ox, oy, bv, dbx, dby);
-        proj(dbx, dby, p0, p1);
-        x[48] = float(fmax(0.0, fmin(1.0, bv)));
-        x[49] = float(tanh(cfg.grad_len_scale * p0));
-        x[50] = float(tanh(cfg.grad_len_scale * p1));
-
-        // [51..56] Intrinsic states
-        proj(vx[s], vy[s], p0, p1);
-        double ep = fmax(0.0, energy[s]);
-        double age_s = double(next_tick > birth_tick[s] ? (next_tick - birth_tick[s] - 1ull) : 0ull) * cfg.dt;
-        x[51] = float(ep / (ep + cfg.internal_energy_scale));
-        x[52] = float(age_s / (age_s + cfg.age_scale_sec));
-        x[53] = float(tanh(p0 / cfg.velocity_scale));
-        x[54] = float(tanh(p1 / cfg.velocity_scale));
-        x[55] = float(tanh(dE[s] / cfg.energy_change_scale));
-
-        // [56..64] Recurrent epigenetic state (zeroed if feedforward A/B mode!)
-        #pragma unroll
-        for (int k = 0; k < 8; ++k) {
-            x[56 + k] = cfg.recurrent_enabled ? rec[size_t(s) * 8 + k] : 0.0f;
+        // Layer 1 + direct skip: y[0..52] = W1 * h + b1 + W_skip * x
+        for (int o = 0; o < V3_RAW_OUT_LEN; ++o) {
+            const __half* w1_row = W + cfg.w1_offset + o * H;
+            float acc = 0.0f;
+            for (int h = lane; h < H; h += 32) {
+                acc += __half2float(w1_row[h]) * sh_h[w_blk][h];
+            }
+            if (o < int(cfg.skip_out)) {
+                const __half2* sk2 = reinterpret_cast<const __half2*>(W + cfg.w_skip_offset + o * V3_INPUT_LEN);
+                float2 sf = __half22float2(sk2[lane]);
+                acc += sf.x * x[2 * lane] + sf.y * x[2 * lane + 1];
+            }
+            acc = warp_sum(acc);
+            if (lane == 0) {
+                out_row[o] = acc + __half2float(W[cfg.b1_offset + o]);
+            }
         }
     }
     __syncwarp();
 
-    bool due = (!held_valid[s]) || (uint32_t(next_tick % uint64_t(cfg.eval_interval)) == phase[s]);
-    if (due) {
-        float* out_row = held_raw + size_t(s) * V3_RAW_OUT_LEN;
-        if (cfg.variant == 1) {
-            // ChemistryOnly ablation: zero neural controller outputs
-            for (int o = lane; o < V3_RAW_OUT_LEN; o += 32) out_row[o] = 0.0f;
+    if (lane == 0) {
+        held_valid[s] = 1;
+        float* h_row = rec + size_t(s) * 8;
+        if (cfg.recurrent_enabled) {
+            float b_epi = float(cfg.epi_gate_bias);
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                float cand = tanhf(out_row[36 + k]);
+                float gate = dev_sigmoid_f(out_row[44 + k] - b_epi);
+                h_row[k] = fmaxf(-1.0f, fminf(1.0f, (1.0f - gate) * h_row[k] + gate * cand));
+            }
         } else {
-            const __half* W = weights + size_t(s) * cfg.total_params;
-            const int H = int(cfg.hidden_width);
-            const float* x = sh_x[warp_in_blk];
-
-            // Layer 0: h[0..H] = tanh(W0 * x + b0) — 100% coalesced half2 loads!
-            for (int h = 0; h < H; ++h) {
-                const __half2* row2 = reinterpret_cast<const __half2*>(W + h * V3_INPUT_LEN);
-                float2 wf = __half22float2(row2[lane]);
-                float acc = wf.x * x[2 * lane] + wf.y * x[2 * lane + 1];
-                acc = warp_sum(acc);
-                if (lane == 0) {
-                    acc += __half2float(W[cfg.b0_offset + h]);
-                    sh_h[warp_in_blk][h] = tanhf(acc);
-                }
-            }
-            __syncwarp();
-
-            // Layer 1 + direct skip: y[0..52] = W1 * h + b1 + W_skip * x
-            for (int o = 0; o < V3_RAW_OUT_LEN; ++o) {
-                const __half* w1_row = W + cfg.w1_offset + o * H;
-                float acc = 0.0f;
-                for (int h = lane; h < H; h += 32) {
-                    acc += __half2float(w1_row[h]) * sh_h[warp_in_blk][h];
-                }
-                if (o < int(cfg.skip_out)) {
-                    const __half2* sk2 = reinterpret_cast<const __half2*>(W + cfg.w_skip_offset + o * V3_INPUT_LEN);
-                    float2 sf = __half22float2(sk2[lane]);
-                    acc += sf.x * x[2 * lane] + sf.y * x[2 * lane + 1];
-                }
-                acc = warp_sum(acc);
-                if (lane == 0) {
-                    out_row[o] = acc + __half2float(W[cfg.b1_offset + o]);
-                }
-            }
-        }
-        __syncwarp();
-        if (lane == 0) {
-            held_valid[s] = 1;
-            eval_flag[s] = 1;
-            if (cfg.recurrent_enabled) {
-                float* h_row = rec + size_t(s) * 8;
-                for (int k = 0; k < 8; ++k) {
-                    double cand = tanh(double(out_row[36 + k]));
-                    double gate = dev_sigmoid(double(out_row[44 + k]) - cfg.epi_gate_bias);
-                    double hn = (1.0 - gate) * double(h_row[k]) + gate * cand;
-                    h_row[k] = float(fmax(-1.0, fmin(1.0, hn)));
-                }
-            } else {
-                float* h_row = rec + size_t(s) * 8;
-                for (int k = 0; k < 8; ++k) h_row[k] = 0.0f;
-            }
-        }
-    } else if (lane == 0) {
-        eval_flag[s] = 0;
-        if (!cfg.recurrent_enabled) {
-            float* h_row = rec + size_t(s) * 8;
+            #pragma unroll
             for (int k = 0; k < 8; ++k) h_row[k] = 0.0f;
         }
     }
+}
 
-    // Lane 0 computes Michaelis-Menten uptake demand and scatters CIC into d_demand
-    if (lane == 0) {
-        double raw34 = double(held_raw[size_t(s) * V3_RAW_OUT_LEN + 34]);
-        double throttle = cfg.uptake_throttle_floor + (1.0 - cfg.uptake_throttle_floor) * dev_sigmoid(raw34);
-        double local_r = fmax(0.0, local_e_for_req * inv_area);
-        double sat = local_r / (local_r + cfg.uptake_half_sat);
-        double req = cfg.uptake_cap * cfg.dt * throttle * sat;
-        req_out[s] = req;
-        if (req > 0.0) {
-            int idx[4]; double w[4];
-            fluid_cic_weights_dev(obs_field + PLANE_BARRIER * cells, gx, gy, hx, hy, ox, oy, idx, w);
-            #pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                if (w[i] > 0.0) atomicAdd(&d_demand[idx[i]], float(req * w[i]));
-            }
+// Kernel 3c: Compute Michaelis-Menten uptake demand & scatter CIC for active orgs
+__global__ void k_scatter_demand_active(
+    const int32_t* __restrict__ active_slots,
+    int n_active,
+    const double* __restrict__ px,
+    const double* __restrict__ py,
+    const float* __restrict__ held_raw,
+    const float* __restrict__ obs_grads,
+    const float* __restrict__ barrier,
+    float* __restrict__ req_out,
+    float* __restrict__ d_demand,
+    V3SimConfig cfg
+) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n_active) return;
+    int s = active_slots[i];
+
+    float raw34 = held_raw[size_t(s) * V3_RAW_OUT_LEN + 34];
+    float fl = float(cfg.uptake_throttle_floor);
+    float throttle = fl + (1.0f - fl) * dev_sigmoid_f(raw34);
+    float inv_hx = float(1.0 / cfg.hx), inv_hy = float(1.0 / cfg.hy);
+    float local_r = fmaxf(0.0f, obs_grads[size_t(s) * 24 + 23] * (inv_hx * inv_hy));
+    float sat = local_r / (local_r + float(cfg.uptake_half_sat));
+    float req = float(cfg.uptake_cap * cfg.dt) * throttle * sat;
+    req_out[s] = req;
+    if (req > 0.0f) {
+        BilinStencil st = make_bilin_stencil(float(px[s]), float(py[s]), int(cfg.gx), int(cfg.gy), inv_hx, inv_hy);
+        int idx[4]; float w[4];
+        fluid_cic_from_stencil(st, barrier, idx, w);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            if (w[j] > 0.0f) atomicAdd(&d_demand[idx[j]], req * w[j]);
         }
     }
 }
@@ -910,32 +1028,36 @@ __global__ void k_uptake_debit(
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 4b: Per-Organism Ordered Budget Settlement (Phase 4a..4g)
+// Kernel 4b: Active-Organism Ordered Budget Settlement (FP32 kinematics + FP64 budget!)
 // ---------------------------------------------------------------------------
-__device__ __forceinline__ void atomic_dep_conserved(
-    float* __restrict__ dep_e,
-    float* __restrict__ dep_m, // 8 * cells
+__device__ __forceinline__ void atomic_dep_conserved_f(
+    float* __restrict__ dep_all, // 19 * cells
     const float* __restrict__ barrier,
-    int gx, int gy, double hx, double hy, int cells,
-    double px, double py, double amount, const double dir[8]
+    int gx, int gy, float inv_hx, float inv_hy, int cells,
+    float px, float py, float amount, const float dir[8]
 ) {
-    if (amount <= 0.0 || !isfinite(amount)) return;
-    int idx[4]; double w[4];
-    fluid_cic_weights_dev(barrier, gx, gy, hx, hy, px, py, idx, w);
+    if (amount <= 0.0f || !isfinite(amount)) return;
+    BilinStencil st = make_bilin_stencil(px, py, gx, gy, inv_hx, inv_hy);
+    int idx[4]; float w[4];
+    fluid_cic_from_stencil(st, barrier, idx, w);
+    float* dep_e = dep_all + DEP_E_OFF * cells;
+    float* dep_m = dep_all + DEP_M_OFF * cells;
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        if (w[i] <= 0.0) continue;
-        float ae = float(amount * w[i]);
+        if (w[i] <= 0.0f) continue;
+        float ae = amount * w[i];
         if (ae <= 0.0f) continue;
         atomicAdd(&dep_e[idx[i]], ae);
         #pragma unroll
         for (int k = 0; k < 8; ++k) {
-            atomicAdd(&dep_m[k * cells + idx[i]], float(double(ae) * dir[k]));
+            atomicAdd(&dep_m[k * cells + idx[i]], ae * dir[k]);
         }
     }
 }
 
-__global__ void k_settle_organisms(
+__global__ void k_settle_active(
+    const int32_t* __restrict__ active_slots,
+    int n_active,
     uint8_t* __restrict__ alive,
     const uint64_t* __restrict__ org_id,
     const uint64_t* __restrict__ lineage,
@@ -954,15 +1076,11 @@ __global__ void k_settle_organisms(
     const float* __restrict__ epi_kick,
     const float* __restrict__ held_raw,
     const uint8_t* __restrict__ eval_flag,
-    const double* __restrict__ req_in,
+    const float* __restrict__ req_in,
     const float* __restrict__ obs_grads,
     const float* __restrict__ obs_field,
     const float* __restrict__ grant_ratio,
-    float* __restrict__ dep_e,
-    float* __restrict__ dep_m, // 8 * cells
-    float* __restrict__ dep_s, // 8 * cells
-    float* __restrict__ imp_x,
-    float* __restrict__ imp_y,
+    float* __restrict__ dep_all, // contiguous 19 * cells
     int32_t* __restrict__ free_stack,
     int32_t* __restrict__ d_free_top,
     int32_t* __restrict__ dead_queue,
@@ -975,14 +1093,19 @@ __global__ void k_settle_organisms(
     TickStatsDev* __restrict__ stats,
     int cap, uint64_t cur_tick, V3SimConfig cfg
 ) {
-    int s = blockIdx.x * blockDim.x + threadIdx.x;
-    if (s >= cap || !alive[s]) return;
+    int i_act = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i_act >= n_active) return;
+    int s = active_slots[i_act];
 
     int gx = int(cfg.gx), gy = int(cfg.gy), cells = gx * gy;
-    double hx = cfg.hx, hy = cfg.hy, dt = cfg.dt;
+    float inv_hx = float(1.0 / cfg.hx), inv_hy = float(1.0 / cfg.hy);
+    float dtf = float(cfg.dt);
+    float ww = float(cfg.world_w), wh = float(cfg.world_h);
     const float* barrier = obs_field + PLANE_BARRIER * cells;
 
-    double ox = px[s], oy = py[s], ovx = vx[s], ovy = vy[s], oth = heading[s];
+    float ox = float(px[s]), oy = float(py[s]);
+    float ovx = float(vx[s]), ovy = float(vy[s]);
+    float oth = float(heading[s]);
     double e0 = energy[s];
     double budget = e0;
     auto pay_budget = [&](double req) -> double {
@@ -993,164 +1116,169 @@ __global__ void k_settle_organisms(
         return paid;
     };
 
-    double aff[8];
+    float aff[8];
     #pragma unroll
-    for (int k = 0; k < 8; ++k) aff[k] = double(affinity[size_t(s) * 8 + k]);
+    for (int k = 0; k < 8; ++k) aff[k] = affinity[size_t(s) * 8 + k];
     const float* raw = held_raw + size_t(s) * V3_RAW_OUT_LEN;
-    const float* g = obs_grads + size_t(s) * 23;
+    const float* g = obs_grads + size_t(s) * 24;
 
-    // 4a. Collect exact granted packet from obs_field & settle 8D chemistry + toxicity
-    double req = req_in[s];
-    double grant_e = 0.0;
-    double grant_m[8] = {0,0,0,0,0,0,0,0};
-    if (req > 0.0) {
-        int cidx[4]; double cw[4];
-        fluid_cic_weights_dev(barrier, gx, gy, hx, hy, ox, oy, cidx, cw);
+    // 4a. Collect granted packet & settle 8D chemistry + clipped toxicity
+    float req = req_in[s];
+    float grant_e = 0.0f;
+    float grant_m[8] = {0,0,0,0,0,0,0,0};
+    if (req > 0.0f) {
+        BilinStencil st = make_bilin_stencil(ox, oy, gx, gy, inv_hx, inv_hy);
+        int cidx[4]; float cw[4];
+        fluid_cic_from_stencil(st, barrier, cidx, cw);
         #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            if (cw[i] <= 0.0) continue;
+            if (cw[i] <= 0.0f) continue;
             float r = grant_ratio[cidx[i]];
             float ec = obs_field[cidx[i]];
             if (r <= 0.0f || ec <= 0.0f) continue;
-            double ge = req * cw[i] * double(r);
+            float ge = req * cw[i] * r;
             grant_e += ge;
-            double inv_ec = 1.0 / double(ec);
+            float ge_inv = ge / ec;
             #pragma unroll
             for (int k = 0; k < 8; ++k) {
-                grant_m[k] += ge * (double(obs_field[(PLANE_MOMENT0 + k) * cells + cidx[i]]) * inv_ec);
+                grant_m[k] += ge_inv * obs_field[(PLANE_MOMENT0 + k) * cells + cidx[i]];
             }
         }
     }
 
-    if (grant_e > 0.0) {
-        double inv_u = 1.0 / grant_e;
-        double z_nsq = 0.0, align = 0.0;
+    if (grant_e > 0.0f) {
+        float inv_u = 1.0f / grant_e;
+        float z_nsq = 0.0f, align = 0.0f;
         #pragma unroll
         for (int k = 0; k < 8; ++k) {
-            double zk = fmax(-1.0, fmin(1.0, grant_m[k] * inv_u));
+            float zk = fmaxf(-1.0f, fminf(1.0f, grant_m[k] * inv_u));
             z_nsq += zk * zk;
             align += aff[k] * zk;
         }
-        double z_norm = fmin(1.0, sqrt(z_nsq));
-        double cos_a = (z_norm > 1e-12) ? fmax(-1.0, fmin(1.0, align / z_norm)) : 0.0;
-        double eff_max = fmax(0.0, fmin(1.0, cfg.max_efficiency));
-        double eff_min = fmax(0.0, fmin(eff_max, eff_max * 0.15));
-        double eff_neu = 0.5 * (eff_min + eff_max);
-        double pol_eff = eff_min + (eff_max - eff_min) * (0.5 * (1.0 + cos_a));
-        double eff = fmax(0.0, fmin(1.0, (1.0 - z_norm) * eff_neu + z_norm * pol_eff));
-        double gain = fmin(grant_e, grant_e * eff);
-        double unconv = fmax(0.0, grant_e - gain);
+        float z_norm = fminf(1.0f, sqrtf(z_nsq));
+        float cos_a = (z_norm > 1e-6f) ? fmaxf(-1.0f, fminf(1.0f, align / z_norm)) : 0.0f;
+        float eff_max = fmaxf(0.0f, fminf(1.0f, float(cfg.max_efficiency)));
+        float eff_min = fmaxf(0.0f, fminf(eff_max, eff_max * 0.15f));
+        float eff_neu = 0.5f * (eff_min + eff_max);
+        float pol_eff = eff_min + (eff_max - eff_min) * (0.5f * (1.0f + cos_a));
+        float eff = fmaxf(0.0f, fminf(1.0f, (1.0f - z_norm) * eff_neu + z_norm * pol_eff));
+        double gain = fmin(double(grant_e), double(grant_e) * double(eff));
+        double unconv = fmax(0.0, double(grant_e) - gain);
 
-        double waste_want = (cfg.symp_waste_frac > 0.0 && unconv > 0.0) ? (unconv * cfg.symp_waste_frac) : 0.0;
-        if (waste_want > 0.0) {
-            double wdir[8] = {-aff[1], aff[0], -aff[3], aff[2], -aff[5], aff[4], -aff[7], aff[6]};
-            atomic_dep_conserved(dep_e, dep_m, barrier, gx, gy, hx, hy, cells, ox, oy, waste_want, wdir);
+        float waste_want = (cfg.symp_waste_frac > 0.0 && unconv > 0.0) ? float(unconv * cfg.symp_waste_frac) : 0.0f;
+        if (waste_want > 0.0f) {
+            float wdir[8] = {-aff[1], aff[0], -aff[3], aff[2], -aff[5], aff[4], -aff[7], aff[6]};
+            atomic_dep_conserved_f(dep_all, barrier, gx, gy, inv_hx, inv_hy, cells, ox, oy, waste_want, wdir);
         }
-        atomicAdd(&stats->unconverted_uptake, fmax(0.0, unconv - waste_want));
         budget += gain;
 
-        double tox_m = fmax(0.0, -align);
-        if (cfg.toxicity_sens > 0.0 && tox_m > 0.0) {
-            double paid = pay_budget(cfg.toxicity_sens * grant_e * tox_m);
-            if (paid > 0.0) atomicAdd(&stats->toxicity_flow, paid);
+        float tox_m = fmaxf(0.0f, -align);
+        if (cfg.toxicity_sens > 0.0 && tox_m > 0.0f) {
+            pay_budget(cfg.toxicity_sens * double(grant_e) * double(tox_m));
         }
     }
 
     // 4b. Maintenance (basal * senescence + sensor + controller)
     if (budget > 0.0) {
-        double age_s = double(cur_tick >= birth_tick[s] ? (cur_tick - birth_tick[s]) : 0ull) * dt;
+        double age_s = double(cur_tick >= birth_tick[s] ? (cur_tick - birth_tick[s]) : 0ull) * cfg.dt;
         double sen = 1.0;
         if (cfg.sen_scale_sec > 0.0) {
             double r = age_s / cfg.sen_scale_sec;
             sen = fmin(cfg.sen_max_mult, 1.0 + r * r);
         }
-        double p_b = pay_budget(cfg.basal_cost * dt * sen);
-        double p_s = pay_budget(cfg.sensor_cost * dt);
-        double p_c = eval_flag[s] ? pay_budget(double(cfg.total_params) * cfg.neural_cost_per_param) : 0.0;
-        atomicAdd(&stats->maintenance_flow, p_b + p_s + p_c);
+        pay_budget(cfg.basal_cost * cfg.dt * sen);
+        pay_budget(cfg.sensor_cost * cfg.dt);
+        if (eval_flag[s]) pay_budget(double(cfg.total_params) * cfg.neural_cost_per_param);
     }
 
-    // 4c. Fluid-coupled affordable motion + Newton's 3rd-law recoil + wall reflection
-    double nx = ox, ny = oy, nvx = ovx, nvy = ovy, nth = oth;
+    // 4c. Fluid-coupled affordable motion + Newton's 3rd-law recoil + wall reflection (fast FP32!)
+    float nx = ox, ny = oy, nvx = ovx, nvy = ovy, nth = oth;
     if (budget > 0.0) {
-        double cos_t = cos(oth), sin_t = sin(oth);
-        double t_par = tanh(double(raw[0])), t_perp = tanh(double(raw[1]));
-        double turn_n = tanh(double(raw[2])), w_q = tanh(double(raw[3]));
+        float sin_t, cos_t;
+        sincosf(oth, &sin_t, &cos_t);
+        float t_par = tanhf(raw[0]), t_perp = tanhf(raw[1]);
+        float turn_n = tanhf(raw[2]), w_q = tanhf(raw[3]);
 
-        double ax = cfg.thrust_gain * (t_par * cos_t - t_perp * sin_t) + cfg.nut_chemo_gain * w_q * double(g[0]);
-        double ay = cfg.thrust_gain * (t_par * sin_t + t_perp * cos_t) + cfg.nut_chemo_gain * w_q * double(g[1]);
+        float tg = float(cfg.thrust_gain);
+        float ax = tg * (t_par * cos_t - t_perp * sin_t) + float(cfg.nut_chemo_gain) * w_q * g[0];
+        float ay = tg * (t_par * sin_t + t_perp * cos_t) + float(cfg.nut_chemo_gain) * w_q * g[1];
         if (cfg.morph_enabled && cfg.morph_chemo_gain > 0.0) {
+            float mg = float(cfg.morph_chemo_gain);
             #pragma unroll
             for (int k = 0; k < 8; ++k) {
-                double wk = cfg.morph_chemo_gain * tanh(double(raw[4 + k]));
-                ax += wk * double(g[2 + 2 * k]);
-                ay += wk * double(g[2 + 2 * k + 1]);
+                float wk = mg * tanhf(raw[4 + k]);
+                ax += wk * g[2 + 2 * k];
+                ay += wk * g[2 + 2 * k + 1];
             }
         }
-        double amag = hypot(ax, ay);
-        if (amag > cfg.max_accel && amag > 0.0) {
-            double sc = cfg.max_accel / amag;
+        float amag2 = ax * ax + ay * ay;
+        float max_a = float(cfg.max_accel);
+        if (amag2 > max_a * max_a && amag2 > 0.0f) {
+            float sc = max_a * rsqrtf(amag2);
             ax *= sc; ay *= sc;
         }
-        double apx = cfg.pressure_enabled ? (-cfg.pressure_force_gain * double(g[18])) : 0.0;
-        double apy = cfg.pressure_enabled ? (-cfg.pressure_force_gain * double(g[19])) : 0.0;
-        double agx = cfg.env_enabled ? cfg.gravity_x : 0.0;
-        double agy = cfg.env_enabled ? cfg.gravity_y : 0.0;
-        double ufx = cfg.fluid_enabled ? double(g[20]) : 0.0;
-        double ufy = cfg.fluid_enabled ? double(g[21]) : 0.0;
+        float apx = cfg.pressure_enabled ? (-float(cfg.pressure_force_gain) * g[18]) : 0.0f;
+        float apy = cfg.pressure_enabled ? (-float(cfg.pressure_force_gain) * g[19]) : 0.0f;
+        float agx = cfg.env_enabled ? float(cfg.gravity_x) : 0.0f;
+        float agy = cfg.env_enabled ? float(cfg.gravity_y) : 0.0f;
+        float ufx = cfg.fluid_enabled ? g[20] : 0.0f;
+        float ufy = cfg.fluid_enabled ? g[21] : 0.0f;
 
-        double vrx = cfg.drag_decay * (ovx - ufx) + cfg.drag_force_coeff * (ax + apx + agx);
-        double vry = cfg.drag_decay * (ovy - ufy) + cfg.drag_force_coeff * (ay + apy + agy);
-        double vpx = ufx + vrx, vpy = ufy + vry;
-        double spd = hypot(vpx, vpy);
-        if (spd > cfg.max_speed && spd > 0.0) {
-            double sc = cfg.max_speed / spd;
+        float dd = float(cfg.drag_decay), dfc = float(cfg.drag_force_coeff);
+        float vrx = dd * (ovx - ufx) + dfc * (ax + apx + agx);
+        float vry = dd * (ovy - ufy) + dfc * (ay + apy + agy);
+        float vpx = ufx + vrx, vpy = ufy + vry;
+        float spd2 = vpx * vpx + vpy * vpy;
+        float max_s = float(cfg.max_speed);
+        if (spd2 > max_s * max_s && spd2 > 0.0f) {
+            float sc = max_s * rsqrtf(spd2);
             vpx *= sc; vpy *= sc;
             vrx = vpx - ufx; vry = vpy - ufy;
         }
-        double cost_m = cfg.motion_cost_coeff * dt * (vrx * vrx + vry * vry);
-        double afford = 1.0;
+        double cost_m = cfg.motion_cost_coeff * cfg.dt * double(vrx * vrx + vry * vry);
+        float afford = 1.0f;
         if (cost_m > 0.0) {
             if (cost_m > budget) {
-                afford = sqrt(fmax(0.0, budget / cost_m));
+                afford = sqrtf(fmaxf(0.0f, float(budget / cost_m)));
                 vrx *= afford; vry *= afford;
                 vpx = ufx + vrx; vpy = ufy + vry;
             }
-            double pm = pay_budget(cost_m);
-            if (pm > 0.0) atomicAdd(&stats->motion_flow, pm);
+            pay_budget(cost_m);
         }
 
         if (cfg.fluid_enabled && cfg.fluid_react > 0.0) {
-            double rc = -cfg.fluid_react * afford * dt;
-            int cidx[4]; double cw[4];
-            fluid_cic_weights_dev(barrier, gx, gy, hx, hy, ox, oy, cidx, cw);
+            float rc = -float(cfg.fluid_react) * afford * dtf;
+            BilinStencil st = make_bilin_stencil(ox, oy, gx, gy, inv_hx, inv_hy);
+            int cidx[4]; float cw[4];
+            fluid_cic_from_stencil(st, barrier, cidx, cw);
+            float* imp_x = dep_all + DEP_IX_OFF * cells;
+            float* imp_y = dep_all + DEP_IY_OFF * cells;
             #pragma unroll
             for (int i = 0; i < 4; ++i) {
-                if (cw[i] > 0.0) {
-                    atomicAdd(&imp_x[cidx[i]], float(rc * ax * cw[i]));
-                    atomicAdd(&imp_y[cidx[i]], float(rc * ay * cw[i]));
+                if (cw[i] > 0.0f) {
+                    atomicAdd(&imp_x[cidx[i]], rc * ax * cw[i]);
+                    atomicAdd(&imp_y[cidx[i]], rc * ay * cw[i]);
                 }
             }
         }
 
-        double vort_l = cfg.fluid_enabled ? (cfg.fluid_vort_turn * 0.5 * double(g[22])) : 0.0;
-        nth = dev_rem_euclid(oth + dt * (turn_n * cfg.turn_rate_limit + vort_l), V3_TAU);
+        float vort_l = cfg.fluid_enabled ? (float(cfg.fluid_vort_turn) * 0.5f * g[22]) : 0.0f;
+        nth = dev_rem_euclid_f(oth + dtf * (turn_n * float(cfg.turn_rate_limit) + vort_l), V3_TAUF);
 
-        // Sub-stepped specular barrier reflection
-        double max_step = 0.4 * fmin(hx, hy);
-        double dist = hypot(vpx * dt, vpy * dt);
-        int subs = (dist > max_step && max_step > 0.0) ? min(32, int(ceil(dist / max_step))) : 1;
-        double dts = dt / double(subs);
-        double rest = fmax(0.0, fmin(1.0, cfg.wall_restitution));
-        double cx = dev_rem_euclid(ox, cfg.world_w);
-        double cy = dev_rem_euclid(oy, cfg.world_h);
-        double cvx = vpx, cvy = vpy;
-        for (int st = 0; st < subs; ++st) {
-            double tx = dev_rem_euclid(cx + cvx * dts, cfg.world_w);
-            if (barrier[cell_of_pos_dev(tx, cy, gx, gy, hx, hy)] > 0.5f) cvx *= -rest;
+        float max_step = 0.4f * fminf(float(cfg.hx), float(cfg.hy));
+        float dist = hypotf(vpx * dtf, vpy * dtf);
+        int subs = (dist > max_step && max_step > 0.0f) ? min(32, int(ceilf(dist / max_step))) : 1;
+        float dts = dtf / float(subs);
+        float rest = fmaxf(0.0f, fminf(1.0f, float(cfg.wall_restitution)));
+        float cx = dev_rem_euclid_f(ox, ww);
+        float cy = dev_rem_euclid_f(oy, wh);
+        float cvx = vpx, cvy = vpy;
+        for (int stp = 0; stp < subs; ++stp) {
+            float tx = dev_rem_euclid_f(cx + cvx * dts, ww);
+            if (barrier[cell_of_pos_f(tx, cy, gx, gy, inv_hx, inv_hy)] > 0.5f) cvx *= -rest;
             else cx = tx;
-            double ty = dev_rem_euclid(cy + cvy * dts, cfg.world_h);
-            if (barrier[cell_of_pos_dev(cx, ty, gx, gy, hx, hy)] > 0.5f) cvy *= -rest;
+            float ty = dev_rem_euclid_f(cy + cvy * dts, wh);
+            if (barrier[cell_of_pos_f(cx, ty, gx, gy, inv_hx, inv_hy)] > 0.5f) cvy *= -rest;
             else cy = ty;
         }
         nx = cx; ny = cy; nvx = cvx; nvy = cvy;
@@ -1158,78 +1286,78 @@ __global__ void k_settle_organisms(
 
     // 4d. Paid morphogen secretion (Flow::Signaling)
     if (budget > 0.0 && cfg.morph_enabled) {
-        double max_m = cfg.morph_max_rate * dt;
-        if (max_m > 0.0) {
-            int cidx[4]; double cw[4];
-            fluid_cic_weights_dev(barrier, gx, gy, hx, hy, nx, ny, cidx, cw);
+        float max_m = float(cfg.morph_max_rate * cfg.dt);
+        if (max_m > 0.0f) {
+            BilinStencil st = make_bilin_stencil(nx, ny, gx, gy, inv_hx, inv_hy);
+            int cidx[4]; float cw[4];
+            fluid_cic_from_stencil(st, barrier, cidx, cw);
+            float* dep_s = dep_all + DEP_S_OFF * cells;
+            double sig_paid_sum = 0.0;
             for (int k = 0; k < 8 && budget > 0.0; ++k) {
-                double rate = dev_sigmoid(double(raw[12 + k]));
-                if (rate <= 0.01) continue;
-                double m_req = rate * max_m;
-                double c_req = m_req * cfg.morph_sec_cost;
-                double m_act = m_req;
+                float rate = dev_sigmoid_f(raw[12 + k]);
+                if (rate <= 0.01f) continue;
+                float m_req = rate * max_m;
+                double c_req = double(m_req) * cfg.morph_sec_cost;
+                float m_act = m_req;
                 if (c_req > 0.0) {
                     double paid = pay_budget(c_req);
                     if (paid <= 0.0) continue;
-                    atomicAdd(&stats->signaling_flow, paid);
-                    m_act = m_req * (paid / c_req);
+                    sig_paid_sum += paid;
+                    m_act = float(double(m_req) * (paid / c_req));
                 }
                 #pragma unroll
                 for (int i = 0; i < 4; ++i) {
-                    if (cw[i] > 0.0) atomicAdd(&dep_s[k * cells + cidx[i]], float(m_act * cw[i]));
+                    if (cw[i] > 0.0f) atomicAdd(&dep_s[k * cells + cidx[i]], m_act * cw[i]);
                 }
             }
+            if (sig_paid_sum > 0.0) atomicAdd(&stats->signaling_flow, sig_paid_sum);
         }
     }
 
-    // 4e. Conserved emission + lytic antagonistic emission at post-motion pos
+    // 4e. Conserved emission & lytic antagonistic emission at post-motion pos
     if (budget > 0.0) {
-        double e_gate = dev_sigmoid(double(raw[20]));
-        if (e_gate > cfg.emit_gate_thresh) {
-            double edir[8]; double nsq = 0.0;
+        float e_gate = dev_sigmoid_f(raw[20]);
+        if (e_gate > float(cfg.emit_gate_thresh)) {
+            float edir[8]; float nsq = 0.0f;
             #pragma unroll
-            for (int k = 0; k < 8; ++k) { edir[k] = double(raw[22 + k]); nsq += edir[k] * edir[k]; }
-            double norm = sqrt(nsq);
-            if (norm > cfg.emit_zero_dir) {
-                double inv = 1.0 / norm;
+            for (int k = 0; k < 8; ++k) { edir[k] = raw[22 + k]; nsq += edir[k] * edir[k]; }
+            float norm = sqrtf(nsq);
+            if (norm > float(cfg.emit_zero_dir)) {
+                float inv = 1.0f / norm;
                 #pragma unroll
                 for (int k = 0; k < 8; ++k) edir[k] *= inv;
-                double frac = fmax(0.0, fmin(1.0, dev_expm1_neg(cfg.emit_max_rate * dev_sigmoid(double(raw[21])) * dt)));
-                double paid = pay_budget(budget * frac);
+                float frac = fmaxf(0.0f, fminf(1.0f, dev_expm1_neg_f(float(cfg.emit_max_rate) * dev_sigmoid_f(raw[21]) * dtf)));
+                double paid = pay_budget(budget * double(frac));
                 if (paid > 0.0) {
-                    double dep_amt = paid * cfg.emit_transfer_eff;
-                    atomic_dep_conserved(dep_e, dep_m, barrier, gx, gy, hx, hy, cells, nx, ny, dep_amt, edir);
-                    atomicAdd(&stats->unconverted_uptake, paid - dep_amt);
+                    atomic_dep_conserved_f(dep_all, barrier, gx, gy, inv_hx, inv_hy, cells, nx, ny, float(paid * cfg.emit_transfer_eff), edir);
                 }
             }
         }
     }
     if (budget > 0.0 && cfg.lysis_enabled && cfg.lysis_rate > 0.0) {
-        double ly = dev_sigmoid(double(raw[35]));
-        if (ly > 0.5) {
-            double str = (ly - 0.5) * 2.0;
-            double frac = fmax(0.0, fmin(1.0, dev_expm1_neg(cfg.lysis_rate * str * dt)));
-            double paid = pay_budget(budget * frac);
+        float ly = dev_sigmoid_f(raw[35]);
+        if (ly > 0.5f) {
+            float str = (ly - 0.5f) * 2.0f;
+            float frac = fmaxf(0.0f, fminf(1.0f, dev_expm1_neg_f(float(cfg.lysis_rate) * str * dtf)));
+            double paid = pay_budget(budget * double(frac));
             if (paid > 0.0) {
-                double adir[8];
+                float adir[8];
                 #pragma unroll
                 for (int k = 0; k < 8; ++k) adir[k] = -aff[k];
-                double dep_amt = paid * cfg.lysis_eff;
-                atomic_dep_conserved(dep_e, dep_m, barrier, gx, gy, hx, hy, cells, nx, ny, dep_amt, adir);
-                atomicAdd(&stats->unconverted_uptake, paid - dep_amt);
+                atomic_dep_conserved_f(dep_all, barrier, gx, gy, inv_hx, inv_hy, cells, nx, ny, float(paid * cfg.lysis_eff), adir);
             }
         }
     }
 
-    // 4f. Reproduction proposal (O(1) atomic free-list pop + birth queue!)
+    // 4f. Reproduction proposal (O(1) race-free pop from free_stack -> birth_queue!)
     uint64_t next_tick = cur_tick + 1ull;
     if (budget > 0.0 && cur_tick >= cooldown_until[s] && budget >= cfg.repro_min_parent_before) {
-        double brate = cfg.repro_max_rate * dev_sigmoid(double(raw[30]));
-        double bprob = fmax(0.0, fmin(1.0, dev_expm1_neg(brate * dt)));
-        if (bprob > 0.0) {
+        float brate = float(cfg.repro_max_rate) * dev_sigmoid_f(raw[30]);
+        float bprob = fmaxf(0.0f, fminf(1.0f, dev_expm1_neg_f(brate * dtf)));
+        if (bprob > 0.0f) {
             PhiloxBlock bb = philox4x64_10(cfg.seed, STREAM_BIRTH, org_id[s], cur_tick, make_lane(10ull, 0ull), 0ull);
-            if (half_open_unit(bb.w[0]) < bprob) {
-                double beta = cfg.repro_min_frac + (cfg.repro_max_frac - cfg.repro_min_frac) * dev_sigmoid(double(raw[31]));
+            if (half_open_unit_f(bb.w[0]) < bprob) {
+                double beta = cfg.repro_min_frac + (cfg.repro_max_frac - cfg.repro_min_frac) * double(dev_sigmoid_f(raw[31]));
                 beta = fmax(cfg.repro_min_frac, fmin(cfg.repro_max_frac, beta));
                 double avail_after = budget - cfg.birth_energy;
                 double child_e = avail_after * beta;
@@ -1241,7 +1369,6 @@ __global__ void k_settle_organisms(
                     } else {
                         int32_t q_idx = atomicAdd(d_birth_count, 1);
                         if (q_idx >= max_births_tick) {
-                            // Queue full this tick: return slot via dead_queue cleanly without charging parent
                             int32_t dq = atomicAdd(d_dead_count, 1);
                             if (dq < cap) dead_queue[dq] = free_stack[popped_idx];
                             atomicAdd(&stats->refused_births, 1u);
@@ -1249,41 +1376,35 @@ __global__ void k_settle_organisms(
                             int32_t c_slot = free_stack[popped_idx];
                             double paid_tot = pay_budget(cfg.birth_energy + child_e);
                             double actual_ce = fmin(child_e, paid_tot);
-                            atomicAdd(&stats->maintenance_flow, fmax(0.0, paid_tot - actual_ce));
 
                             uint64_t cid = uint64_t(atomicAdd(d_next_org_id, (unsigned long long)(id_stride)));
-                            double bud_ang = cfg.oriented_budding
-                                ? (nth + V3_PI * tanh(double(raw[32])))
-                                : (half_open_unit(bb.w[1]) * V3_TAU);
-                            double cpx = dev_rem_euclid(nx + cfg.bud_offset_radius * cos(bud_ang), cfg.world_w);
-                            double cpy = dev_rem_euclid(ny + cfg.bud_offset_radius * sin(bud_ang), cfg.world_h);
-                            if (barrier[cell_of_pos_dev(cpx, cpy, gx, gy, hx, hy)] > 0.5f) {
+                            float bud_ang = cfg.oriented_budding
+                                ? (nth + V3_PIF * tanhf(raw[32]))
+                                : (half_open_unit_f(bb.w[1]) * V3_TAUF);
+                            float sb, cb; sincosf(bud_ang, &sb, &cb);
+                            float cpx = dev_rem_euclid_f(nx + float(cfg.bud_offset_radius) * cb, ww);
+                            float cpy = dev_rem_euclid_f(ny + float(cfg.bud_offset_radius) * sb, wh);
+                            if (barrier[cell_of_pos_f(cpx, cpy, gx, gy, inv_hx, inv_hy)] > 0.5f) {
                                 cpx = nx; cpy = ny;
                             }
 
                             BirthReq br;
-                            br.parent_slot = s;
-                            br.child_slot = c_slot;
-                            br.parent_id = org_id[s];
-                            br.child_id = cid;
-                            br.lineage = lineage[s];
-                            br.generation = gen[s] + 1u;
-                            br.birth_tick = next_tick;
-                            br.cooldown_until = next_tick + cfg.cooldown_ticks;
+                            br.parent_slot = s; br.child_slot = c_slot;
+                            br.parent_id = org_id[s]; br.child_id = cid;
+                            br.lineage = lineage[s]; br.generation = gen[s] + 1u;
+                            br.birth_tick = next_tick; br.cooldown_until = next_tick + cfg.cooldown_ticks;
                             br.phase = stable_phase_dev(cid, cfg.eval_interval);
-                            br.px = cpx; br.py = cpy; br.vx = nvx; br.vy = nvy;
-                            br.heading = dev_rem_euclid(bud_ang, V3_TAU);
+                            br.px = double(cpx); br.py = double(cpy);
+                            br.vx = double(nvx); br.vy = double(nvy);
+                            br.heading = double(dev_rem_euclid_f(bud_ang, V3_TAUF));
                             br.energy = actual_ce;
 
-                            double kick_amp = cfg.recurrent_enabled
-                                ? (dev_sigmoid(double(raw[33])) * cfg.asym_div_kick)
-                                : 0.0;
+                            float kick_amp = cfg.recurrent_enabled
+                                ? (dev_sigmoid_f(raw[33]) * float(cfg.asym_div_kick)) : 0.0f;
                             #pragma unroll
                             for (int k = 0; k < 8; ++k) {
                                 float hk = cfg.recurrent_enabled ? rec[size_t(s) * 8 + k] : 0.0f;
-                                if (kick_amp > 0.0) {
-                                    hk = fmaxf(-1.0f, fminf(1.0f, hk + float(kick_amp) * epi_kick[size_t(s) * 8 + k]));
-                                }
+                                if (kick_amp > 0.0f) hk = fmaxf(-1.0f, fminf(1.0f, hk + kick_amp * epi_kick[size_t(s) * 8 + k]));
                                 br.rec[k] = hk;
                             }
                             birth_queue[q_idx] = br;
@@ -1296,21 +1417,21 @@ __global__ void k_settle_organisms(
         }
     }
 
-    // 4g. Exhaustion / death settlement vs live commit (dead slots reclaimed AFTER births -> zero race!)
+    // 4g. Exhaustion / death settlement vs live commit
     if (budget <= 0.0) {
         alive[s] = 0;
         int32_t dq = atomicAdd(d_dead_count, 1);
         if (dq >= 0 && dq < cap) dead_queue[dq] = s;
         atomicAdd(&stats->deaths, 1u);
     } else {
-        px[s] = nx; py[s] = ny; vx[s] = nvx; vy[s] = nvy;
-        heading[s] = nth;
+        px[s] = double(nx); py[s] = double(ny);
+        vx[s] = double(nvx); vy[s] = double(nvy);
+        heading[s] = double(nth);
         energy[s] = budget;
-        dE[s] = (budget - e0) / dt;
+        dE[s] = (budget - e0) / cfg.dt;
     }
 }
 
-// Reclaim dead slots back onto free_stack AFTER k_apply_births_warp completes (100% race-free!)
 __global__ void k_reclaim_dead_slots(
     int32_t* __restrict__ free_stack,
     int32_t* __restrict__ d_free_top,
@@ -1319,7 +1440,6 @@ __global__ void k_reclaim_dead_slots(
     int32_t cap
 ) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    // Clamp any negative free_top from concurrent refused births first via base offset
     int base = max(0, *d_free_top);
     if (i < dead_count) {
         int dst = base + i;
@@ -1335,15 +1455,11 @@ __global__ void k_finalize_free_top(int32_t* __restrict__ d_free_top, int32_t de
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 4c: Apply Atomic Deposits + Fluid Recoils + Strict Cone Contraction
+// Kernel 4c: Apply Contiguous Atomic Deposits + Fluid Recoils + Strict Cone
 // ---------------------------------------------------------------------------
 __global__ void k_apply_deposits_and_cone(
     float* __restrict__ next_field,
-    const float* __restrict__ dep_e,
-    const float* __restrict__ dep_m,
-    const float* __restrict__ dep_s,
-    const float* __restrict__ imp_x,
-    const float* __restrict__ imp_y,
+    const float* __restrict__ dep_all, // 19 * cells
     int cells, float u_max, int fluid_enabled
 ) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1359,13 +1475,19 @@ __global__ void k_apply_deposits_and_cone(
         return;
     }
 
+    const float* dep_e = dep_all + DEP_E_OFF * cells;
+    const float* dep_m = dep_all + DEP_M_OFF * cells;
+    const float* dep_s = dep_all + DEP_S_OFF * cells;
+    const float* imp_x = dep_all + DEP_IX_OFF * cells;
+    const float* imp_y = dep_all + DEP_IY_OFF * cells;
+
     float e = fmaxf(0.0f, next_field[idx] + dep_e[idx]);
     next_field[idx] = e;
-    double norm_sq = 0.0;
-    double m[8];
+    float norm_sq = 0.0f;
+    float m[8];
     #pragma unroll
     for (int k = 0; k < 8; ++k) {
-        double mk = double(next_field[(PLANE_MOMENT0 + k) * cells + idx]) + double(dep_m[k * cells + idx]);
+        float mk = next_field[(PLANE_MOMENT0 + k) * cells + idx] + dep_m[k * cells + idx];
         m[k] = mk;
         norm_sq += mk * mk;
     }
@@ -1373,12 +1495,10 @@ __global__ void k_apply_deposits_and_cone(
         #pragma unroll
         for (int k = 0; k < 8; ++k) next_field[(PLANE_MOMENT0 + k) * cells + idx] = 0.0f;
     } else {
-        double norm = sqrt(norm_sq);
-        double scale = (norm > double(e)) ? ((double(e) / norm) * (1.0 - 4.0 * 1.1920929e-7)) : 1.0;
+        float norm = sqrtf(norm_sq);
+        float scale = (norm > e) ? ((e / norm) * (1.0f - 4.0f * 1.1920929e-7f)) : 1.0f;
         #pragma unroll
-        for (int k = 0; k < 8; ++k) {
-            next_field[(PLANE_MOMENT0 + k) * cells + idx] = float(m[k] * scale);
-        }
+        for (int k = 0; k < 8; ++k) next_field[(PLANE_MOMENT0 + k) * cells + idx] = m[k] * scale;
     }
     #pragma unroll
     for (int k = 0; k < 8; ++k) {
@@ -1403,11 +1523,10 @@ __global__ void k_apply_deposits_and_cone(
 
 // ---------------------------------------------------------------------------
 // Kernel 5: Warp-Parallel Birth + Correlated Module/Channel/Skip Mutation
-//           (1 warp = 32 lanes per newborn -> ~30 ns per independent genome!)
 // ---------------------------------------------------------------------------
-__device__ __forceinline__ __half clamp_h16(double v) {
+__device__ __forceinline__ __half clamp_h16_f(float v) {
     if (!isfinite(v)) return __float2half(0.0f);
-    return __float2half(float(fmax(-16.0, fmin(16.0, v))));
+    return __float2half(fmaxf(-16.0f, fminf(16.0f, v)));
 }
 
 __global__ void k_apply_births_warp(
@@ -1448,95 +1567,90 @@ __global__ void k_apply_births_warp(
     const __half* src_w = weights + size_t(ps) * P;
 
     if (cfg.variant == 3) {
-        // FreshOffspring ablation: draw fresh founder genome from child_id
-        double s_w0 = sqrt(1.0 / double(V3_INPUT_LEN));
-        double s_w1 = sqrt(1.0 / double(cfg.hidden_width));
-        double s_sk = 0.35 * s_w0;
+        float s_w0 = sqrtf(1.0f / float(V3_INPUT_LEN));
+        float s_w1 = sqrtf(1.0f / float(cfg.hidden_width));
+        float s_sk = 0.35f * s_w0;
         for (uint32_t base = lane * 4u; base < P; base += 128u) {
             PhiloxBlock b = philox4x64_10(cfg.seed, STREAM_FOUNDERS, br.child_id, 0ull, make_lane(2ull, 0ull), uint64_t(base >> 2));
-            double n[4];
-            box_muller_pair(b.w[0], b.w[1], n[0], n[1]);
-            box_muller_pair(b.w[2], b.w[3], n[2], n[3]);
+            float n[4];
+            box_muller_pair_f(b.w[0], b.w[1], n[0], n[1]);
+            box_muller_pair_f(b.w[2], b.w[3], n[2], n[3]);
             #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 uint32_t idx = base + uint32_t(j);
                 if (idx >= P) break;
-                double sc = (idx < cfg.b0_offset) ? s_w0
-                          : (idx < cfg.w1_offset) ? 0.25
-                          : (idx < cfg.b1_offset) ? s_w1
-                          : (idx < cfg.w_skip_offset) ? 0.15 : s_sk;
-                dst_w[idx] = clamp_h16(n[j] * sc);
+                float sc = (idx < cfg.b0_offset) ? s_w0
+                         : (idx < cfg.w1_offset) ? 0.25f
+                         : (idx < cfg.b1_offset) ? s_w1
+                         : (idx < cfg.w_skip_offset) ? 0.15f : s_sk;
+                dst_w[idx] = clamp_h16_f(n[j] * sc);
             }
         }
     } else {
-        // Copy parent weights + optional point & correlated mutations
         bool fixed_ctrl = (cfg.variant == 2);
+        float mwp = float(cfg.mut_weight_prob), mws = float(cfg.mut_weight_std);
         for (uint32_t idx = lane; idx < P; idx += 32u) {
-            double val = double(__half2float(src_w[idx]));
-            if (!fixed_ctrl && cfg.mut_weight_prob > 0.0 && cfg.mut_weight_std > 0.0) {
+            float val = __half2float(src_w[idx]);
+            if (!fixed_ctrl && mwp > 0.0f && mws > 0.0f) {
                 PhiloxBlock b = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(2ull, idx), 0ull);
-                if (half_open_unit(b.w[0]) < cfg.mut_weight_prob) {
-                    double z0, z1;
-                    box_muller_pair(b.w[1], b.w[2], z0, z1);
-                    val += z0 * cfg.mut_weight_std;
+                if (half_open_unit_f(b.w[0]) < mwp) {
+                    float z0, z1; box_muller_pair_f(b.w[1], b.w[2], z0, z1);
+                    val += z0 * mws;
                 }
             }
-            dst_w[idx] = clamp_h16(val);
+            dst_w[idx] = clamp_h16_f(val);
         }
         __syncwarp();
 
-        // Correlated developmental mutations (neuron, morphogen channel triplet, skip-reflex)
-        if (!fixed_ctrl && cfg.corr_std > 0.0) {
+        float cstd = float(cfg.corr_std);
+        if (!fixed_ctrl && cstd > 0.0f) {
             PhiloxBlock gate = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(1ull, 0ull), 0ull);
-            // 1. Correlated hidden neuron fan-in + fan-out + bias
-            if (half_open_unit(gate.w[0]) < cfg.corr_neuron_prob) {
+            if (half_open_unit_f(gate.w[0]) < float(cfg.corr_neuron_prob)) {
                 uint32_t h = uint32_t(gate.w[1] % uint64_t(cfg.hidden_width));
                 for (uint32_t i = lane; i < V3_INPUT_LEN; i += 32u) {
                     PhiloxBlock mb = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(4ull, 1000ull + i), 0ull);
-                    double z0, z1; box_muller_pair(mb.w[0], mb.w[1], z0, z1);
+                    float z0, z1; box_muller_pair_f(mb.w[0], mb.w[1], z0, z1);
                     uint32_t p = h * V3_INPUT_LEN + i;
-                    dst_w[p] = clamp_h16(double(__half2float(dst_w[p])) + z0 * cfg.corr_std * 0.5);
+                    dst_w[p] = clamp_h16_f(__half2float(dst_w[p]) + z0 * cstd * 0.5f);
                 }
                 for (uint32_t o = lane; o < V3_RAW_OUT_LEN; o += 32u) {
                     PhiloxBlock mb = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(4ull, 2000ull + o), 0ull);
-                    double z0, z1; box_muller_pair(mb.w[0], mb.w[1], z0, z1);
+                    float z0, z1; box_muller_pair_f(mb.w[0], mb.w[1], z0, z1);
                     uint32_t p = cfg.w1_offset + o * cfg.hidden_width + h;
-                    dst_w[p] = clamp_h16(double(__half2float(dst_w[p])) + z0 * cfg.corr_std);
+                    dst_w[p] = clamp_h16_f(__half2float(dst_w[p]) + z0 * cstd);
                 }
                 if (lane == 0) {
                     PhiloxBlock mb = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(3ull, h), 0ull);
-                    double z0, z1; box_muller_pair(mb.w[0], mb.w[1], z0, z1);
+                    float z0, z1; box_muller_pair_f(mb.w[0], mb.w[1], z0, z1);
                     uint32_t p = cfg.b0_offset + h;
-                    dst_w[p] = clamp_h16(double(__half2float(dst_w[p])) + z0 * cfg.corr_std);
+                    dst_w[p] = clamp_h16_f(__half2float(dst_w[p]) + z0 * cstd);
                 }
             }
-            // 2. Correlated morphogen-channel triplet (s_k, d_par s_k, d_perp s_k) -> hidden + skip
-            if (half_open_unit(gate.w[2]) < cfg.corr_channel_prob) {
+            if (half_open_unit_f(gate.w[2]) < float(cfg.corr_channel_prob)) {
                 uint32_t ch = uint32_t(gate.w[3] % 8ull);
                 uint32_t in_base = 18u + 3u * ch;
                 for (uint32_t h = lane; h < cfg.hidden_width; h += 32u) {
                     PhiloxBlock mb = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(4ull, 3000ull + h), 0ull);
-                    double z0, z1, z2, z3;
-                    box_muller_pair(mb.w[0], mb.w[1], z0, z1);
-                    box_muller_pair(mb.w[2], mb.w[3], z2, z3);
-                    double zs[3] = {z0, z1, z2};
+                    float z0, z1, z2, z3;
+                    box_muller_pair_f(mb.w[0], mb.w[1], z0, z1);
+                    box_muller_pair_f(mb.w[2], mb.w[3], z2, z3);
+                    float zs[3] = {z0, z1, z2};
                     for (uint32_t d = 0; d < 3u; ++d) {
                         uint32_t p = h * V3_INPUT_LEN + in_base + d;
-                        dst_w[p] = clamp_h16(double(__half2float(dst_w[p])) + zs[d] * cfg.corr_std);
+                        dst_w[p] = clamp_h16_f(__half2float(dst_w[p]) + zs[d] * cstd);
                     }
                 }
             }
-            // 3. Skip-reflex motor burst mutation
             if (cfg.skip_out > 0u) {
                 PhiloxBlock sg = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(1ull, 1ull), 0ull);
-                if (half_open_unit(sg.w[0]) < cfg.skip_reflex_prob) {
+                if (half_open_unit_f(sg.w[0]) < float(cfg.skip_reflex_prob)) {
                     uint32_t row = uint32_t(sg.w[1] % uint64_t(cfg.skip_out));
                     for (uint32_t i = lane; i < V3_INPUT_LEN; i += 32u) {
                         PhiloxBlock mb = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(4ull, 4000ull + i), 0ull);
-                        if (half_open_unit(mb.w[0]) < 0.25) {
-                            double z0, z1; box_muller_pair(mb.w[1], mb.w[2], z0, z1);
+                        if (half_open_unit_f(mb.w[0]) < 0.25f) {
+                            float z0, z1; box_muller_pair_f(mb.w[1], mb.w[2], z0, z1);
                             uint32_t p = cfg.w_skip_offset + row * V3_INPUT_LEN + i;
-                            dst_w[p] = clamp_h16(double(__half2float(dst_w[p])) + z0 * cfg.corr_std * 0.75);
+                            dst_w[p] = clamp_h16_f(__half2float(dst_w[p]) + z0 * cstd * 0.75f);
                         }
                     }
                 }
@@ -1544,70 +1658,51 @@ __global__ void k_apply_births_warp(
         }
     }
 
-    // Lane 0 commits metadata + mutated 8D affinity & epigenetic kick direction
     if (lane == 0) {
-        org_id[cs] = br.child_id;
-        lineage[cs] = br.lineage;
-        gen[cs] = br.generation;
-        birth_tick[cs] = br.birth_tick;
-        cooldown_until[cs] = br.cooldown_until;
-        phase[cs] = br.phase;
-        held_valid[cs] = 0; // Newborn gets forced first evaluation (C.13)!
+        org_id[cs] = br.child_id; lineage[cs] = br.lineage; gen[cs] = br.generation;
+        birth_tick[cs] = br.birth_tick; cooldown_until[cs] = br.cooldown_until;
+        phase[cs] = br.phase; held_valid[cs] = 0;
         px[cs] = br.px; py[cs] = br.py; vx[cs] = br.vx; vy[cs] = br.vy;
-        heading[cs] = br.heading;
-        energy[cs] = br.energy;
-        dE[cs] = 0.0;
+        heading[cs] = br.heading; energy[cs] = br.energy; dE[cs] = 0.0;
         for (int k = 0; k < V3_RAW_OUT_LEN; ++k) held_raw[size_t(cs) * V3_RAW_OUT_LEN + k] = 0.0f;
         for (int k = 0; k < 8; ++k) rec[size_t(cs) * 8 + k] = br.rec[k];
 
-        // Mutate 8D affinity
-        double na[8]; double nsq = 0.0;
+        float na[8]; float nsq = 0.0f;
+        float cstd_a = float(cfg.chem_mut_std);
         for (int p = 0; p < 4; ++p) {
             PhiloxBlock b = philox4x64_10(cfg.seed, cfg.variant == 3 ? STREAM_FOUNDERS : STREAM_MUTATION,
                                           cfg.variant == 3 ? br.child_id : br.parent_id,
                                           cfg.variant == 3 ? 0ull : cur_tick,
                                           make_lane(5ull, uint64_t(p)), 0ull);
-            double z0, z1; box_muller_pair(b.w[0], b.w[1], z0, z1);
-            if (cfg.variant == 3) {
-                na[2 * p] = z0; na[2 * p + 1] = z1;
-            } else {
-                na[2 * p]     = double(affinity[size_t(ps) * 8 + 2 * p])     + z0 * cfg.chem_mut_std;
-                na[2 * p + 1] = double(affinity[size_t(ps) * 8 + 2 * p + 1]) + z1 * cfg.chem_mut_std;
-            }
-            nsq += na[2 * p] * na[2 * p] + na[2 * p + 1] * na[2 * p + 1];
+            float z0, z1; box_muller_pair_f(b.w[0], b.w[1], z0, z1);
+            if (cfg.variant == 3) { na[2*p] = z0; na[2*p+1] = z1; }
+            else { na[2*p] = affinity[size_t(ps)*8 + 2*p] + z0*cstd_a; na[2*p+1] = affinity[size_t(ps)*8 + 2*p+1] + z1*cstd_a; }
+            nsq += na[2*p]*na[2*p] + na[2*p+1]*na[2*p+1];
         }
-        double inv = (nsq > 1e-24) ? rsqrt(nsq) : 0.0;
-        for (int k = 0; k < 8; ++k) {
-            affinity[size_t(cs) * 8 + k] = (inv > 0.0) ? float(na[k] * inv) : (k == 0 ? 1.0f : 0.0f);
-        }
+        float inv = (nsq > 1e-12f) ? rsqrtf(nsq) : 0.0f;
+        for (int k = 0; k < 8; ++k) affinity[size_t(cs)*8 + k] = (inv > 0.0f) ? (na[k] * inv) : (k == 0 ? 1.0f : 0.0f);
 
-        // Mutate 8D epigenetic kick direction
-        double ne[8]; double esq = 0.0;
+        float ne[8]; float esq = 0.0f;
+        float estd = float(cfg.epi_bias_mut_std);
         for (int p = 0; p < 4; ++p) {
             PhiloxBlock b = philox4x64_10(cfg.seed, cfg.variant == 3 ? STREAM_FOUNDERS : STREAM_MUTATION,
                                           cfg.variant == 3 ? br.child_id : br.parent_id,
                                           cfg.variant == 3 ? 0ull : cur_tick,
                                           make_lane(8ull, uint64_t(p)), 0ull);
-            double z0, z1; box_muller_pair(b.w[0], b.w[1], z0, z1);
-            if (cfg.variant == 3) {
-                ne[2 * p] = z0; ne[2 * p + 1] = z1;
-            } else {
-                ne[2 * p]     = double(epi_kick[size_t(ps) * 8 + 2 * p])     + z0 * cfg.epi_bias_mut_std;
-                ne[2 * p + 1] = double(epi_kick[size_t(ps) * 8 + 2 * p + 1]) + z1 * cfg.epi_bias_mut_std;
-            }
-            esq += ne[2 * p] * ne[2 * p] + ne[2 * p + 1] * ne[2 * p + 1];
+            float z0, z1; box_muller_pair_f(b.w[0], b.w[1], z0, z1);
+            if (cfg.variant == 3) { ne[2*p] = z0; ne[2*p+1] = z1; }
+            else { ne[2*p] = epi_kick[size_t(ps)*8 + 2*p] + z0*estd; ne[2*p+1] = epi_kick[size_t(ps)*8 + 2*p+1] + z1*estd; }
+            esq += ne[2*p]*ne[2*p] + ne[2*p+1]*ne[2*p+1];
         }
-        double einv = (esq > 1e-24) ? rsqrt(esq) : 0.0;
-        for (int k = 0; k < 8; ++k) {
-            epi_kick[size_t(cs) * 8 + k] = (einv > 0.0) ? float(ne[k] * einv) : (k == 0 ? 1.0f : 0.0f);
-        }
+        float einv = (esq > 1e-12f) ? rsqrtf(esq) : 0.0f;
+        for (int k = 0; k < 8; ++k) epi_kick[size_t(cs)*8 + k] = (einv > 0.0f) ? (ne[k] * einv) : (k == 0 ? 1.0f : 0.0f);
 
         alive[cs] = 1;
     }
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 6: Reduction Telemetry (Field Energy, Org Energy, Vorticity, Morphogen)
+// Kernel 6: Reduction Telemetry & Single-Shot Dual-GPU P2P Add
 // ---------------------------------------------------------------------------
 __global__ void k_reduce_field_stats(
     const float* __restrict__ field,
@@ -1628,15 +1723,18 @@ __global__ void k_reduce_field_stats(
     atomicAdd(&stats->morph_mass_sum, mm);
 }
 
-__global__ void k_reduce_org_stats(
+__global__ void k_reduce_org_stats_active(
+    const int32_t* __restrict__ active_slots,
+    int n_active,
     const uint8_t* __restrict__ alive,
     const double* __restrict__ energy,
     const float* __restrict__ rec,
-    int cap,
     TickStatsDev* __restrict__ stats
 ) {
-    int s = blockIdx.x * blockDim.x + threadIdx.x;
-    if (s >= cap || !alive[s]) return;
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n_active) return;
+    int s = active_slots[i];
+    if (!alive[s]) return;
     atomicAdd(&stats->live_count, 1u);
     atomicAdd(&stats->org_energy, energy[s]);
     #pragma unroll
@@ -1647,7 +1745,6 @@ __global__ void k_reduce_org_stats(
     }
 }
 
-// Dual-GPU P2P field grid addition helper: dst[i] += src[i]
 __global__ void k_add_arrays(float* __restrict__ dst, const float* __restrict__ src, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] += src[i];

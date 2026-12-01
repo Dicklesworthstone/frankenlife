@@ -10,6 +10,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,10 +64,11 @@ function parseArgs(argv: readonly string[]): Record<string, string> {
 
 const args = parseArgs(process.argv.slice(2));
 const filmId = args.film ?? (() => { throw new Error("--film required"); })();
-const flife = resolve(args.flife ?? "/Volumes/SANDISK_SSD/build/frankenlife-target/release/flife");
+const defaultTargetDir = process.env.CARGO_TARGET_DIR ?? join(REPO, "target");
+const flife = resolve(args.flife ?? join(defaultTargetDir, "release", "flife"));
 const inCkpt = resolve(args["in-ckpt"] ?? (() => { throw new Error("--in-ckpt required"); })());
 const configRel = args.config ?? (() => { throw new Error("--config required (repo-relative TOML path)"); })();
-const work = resolve(args.work ?? `/Volumes/SANDISK_SSD/build/v3_films/${filmId}`);
+const work = resolve(args.work ?? join(tmpdir(), "frankenlife-v3-films", filmId));
 const ticks = Number(args.ticks ?? "3200");
 const every = Number(args.every ?? "2");
 const size = Number(args.size ?? "2160");
@@ -163,6 +165,7 @@ run(flife, [
 type FrameRec = { frame: number; tick: number; live: number; center: [number, number]; zoom: number };
 const previewMeta = JSON.parse(readFileSync(previewJsonPath, "utf8")) as FrameRec[];
 const frameCount = previewMeta.length;
+if (frameCount === 0) throw new Error(`no frames rendered from ${epochsDir}`);
 const frameTicks = previewMeta.map((r) => r.tick);
 console.error(`[media-v3:${filmId}] Running director.ts activity tracker across ${frameCount} preview frames`);
 
@@ -267,7 +270,12 @@ const socialBytes = statSync(socialTmp).size;
 const socialName = `${filmId}-social-${socialSha.slice(0, 12)}.jpg`;
 copyFileSync(socialTmp, join(PUBLIC_MEDIA, socialName));
 
-if (posterBytes > ASSET_LIMIT || socialBytes > ASSET_LIMIT) {
+if (
+  posterBytes > ASSET_LIMIT ||
+  desktopAvifBytes > ASSET_LIMIT ||
+  smallAvifBytes > ASSET_LIMIT ||
+  socialBytes > ASSET_LIMIT
+) {
   throw new Error(`static asset exceeds Cloudflare 25 MiB limit`);
 }
 
@@ -350,7 +358,7 @@ const manifest = {
     },
     zoom: frameMeta.map((r) => Number(r.zoom.toFixed(4))),
     mapping: "species-v3",
-    meaning: "chemical species colour on S^7 (vivid jewel tones + porcelain poles) shaded as Voronoi-clipped 3D cells with subtle morphogen aura",
+    meaning: "chemical species: 8D affinity on S⁷ (vivid jewel tones and porcelain poles), shaded as Voronoi-clipped 3D cells over subtle morphogen aura",
     look: "cellular",
     field_mapping: "morphogen-aura",
     controllers: "metal",

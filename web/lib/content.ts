@@ -110,7 +110,7 @@ export const filmNotes: Record<
 };
 
 /**
- * The page's six chapters, in order. Each wears one colour of the film's
+ * The page's seven chapters, in order. Each wears one colour of the film's
  * lineage palette (`LINEAGE[colour]`, lib/palette.ts), as the film colours each
  * founder's descendants; `short` is the phone dock's label.
  */
@@ -144,7 +144,7 @@ export const chapters: Chapter[] = [
   {
     id: "different",
     number: "02",
-    short: "Different",
+    short: "Rules",
     label: "Why it is different",
     title: "The structure is [earned].",
     thesis:
@@ -1168,7 +1168,7 @@ export const v3Flagships = [
     facts: ["Divergence-free fluid (div u = 0)", "Neumann zero-flux walls + slits", "Gentle shading α = 0.18", "Strict symplectic trophics"],
     measured: [
       { label: "Alive at 100k", value: "128,460", note: "0 capacity-refused births" },
-      { label: "RMS vorticity", value: "0.476", note: "8.6× V3.0 incompressible" },
+      { label: "RMS vorticity", value: "0.476", note: "peaked at 0.506; 2.3× V3.0 chambers" },
       { label: "Epi variance", value: "0.269", note: "305–350 tps on 1× RTX 4090" },
     ],
   },
@@ -1265,7 +1265,7 @@ export const v3Controls: V3ControlRow[] = [
   {
     id: "chem-only",
     label: "Chemistry-only (G9)",
-    switchSpec: "model=v3-chemistry-only",
+    switchSpec: "--ab model=field-ecology-v3-chemistry-only",
     kind: "control",
     live: 21634,
     orgEnergy: 77697,
@@ -1278,7 +1278,7 @@ export const v3Controls: V3ControlRow[] = [
   {
     id: "fresh",
     label: "Fresh offspring (G9)",
-    switchSpec: "model=v3-fresh-offspring",
+    switchSpec: "--ab model=field-ecology-v3-fresh-offspring",
     kind: "control",
     live: 0,
     orgEnergy: 0,
@@ -1345,7 +1345,7 @@ export const v3Hardware = [
     metal: "141–166 tps",
     cuda: "475–556 tps",
     ratio: "~3.4×",
-    note: "Same precision & rules; 60k V3.1 ticks in ~95s on 1× 4090",
+    note: "V3.0 matched ~44k scale; V3.1 (~32k–44k) hits 512–724 tps on 1× 4090",
   },
   {
     scale: "256² · 100,000 orgs (H=24, 3,628 F16 params)",
@@ -1499,8 +1499,8 @@ export const commands = [
   {
     comment: "Render a Voronoi cellular still or fluid vorticity diagnostic map from any Version 3 .v3epoch snapshot",
     command: [
-      "cargo run --release -p flife-cli -- v3 render-epoch v3-out/epoch_0020000.v3epoch --out v3-wide.png --size 2048 --style cellular --aura 0.04",
-      "cargo run --release -p flife-cli -- v3 render-epoch v3-out/epoch_0020000.v3epoch --out v3-vort.png --size 1024 --style vorticity",
+      "cargo run --release -p flife-cli -- v3 render-epoch v3-out/epoch_020000.v3epoch --out v3-wide.png --size 2048 --style cellular --aura 0.04",
+      "cargo run --release -p flife-cli -- v3 render-epoch v3-out/epoch_020000.v3epoch --out v3-vort.png --size 1024 --style vorticity",
     ].join("\n"),
   },
   {

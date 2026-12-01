@@ -46,8 +46,8 @@ Every row changes **one** switch relative to the V3.1 hollow-membrane treatment 
 | Condition | Switch Changed | Live Pop | Organism E | Field E | `RMS Vort` | `Epi Var` | Observed Causal Effect vs Treatment |
 |---|---|---:|---:|---:|---:|---:|---|
 | **V3.1 Treatment** | All V3.1 Option A | **43,654** | **156,376** | **203,595** | **0.469** | **0.239** | Branching hollow-lumen membranes & core-shell tissues in ~70% dark ocean |
-| **G9 Control 1** | `model=chemistry-only` | 21,634 | 77,697 | 715,004 | **0.000** | **0.000019** | **-50.4% pop**, `3.5×` worse harvesting, zero vortices/membranes (static founder streaks) |
-| **G9 Control 2** | `model=fresh-offspring` | **0** | **0** | 1,038,615 | **0.000** | **0.000** | **Total extinction:** neural heredity is strictly required for survival |
+| **G9 Control 1** | `model=field-ecology-v3-chemistry-only` | 21,634 | 77,697 | 715,004 | **0.000** | **0.000019** | **-50.4% pop**, `3.5×` worse harvesting, zero vortices/membranes (static founder streaks) |
+| **G9 Control 2** | `model=field-ecology-v3-fresh-offspring` | **0** | **0** | 1,038,615 | **0.000** | **0.000** | **Total extinction:** neural heredity is strictly required for survival |
 | **V3.1 A/B 1** | `morph-sense=michaelis` | 21,463 | 73,516 | 623,909 | 0.275 | 0.181 | **-50.8% pop**, **-53.0% biomass**, `-41%` vorticity; membrane web collapses into small solid dots |
 | **V3.1 A/B 2** | `fidelity=drift` (`p=1.0`) | 33,129 | 115,560 | 325,025 | 0.473 | 0.459 | **-24.1% pop**, **-26.1% biomass**; Eigen error-threshold meltdown restores V3.0 rainbow confetti |
 | **V3.1 A/B 3** | `junctions=off` | 43,302 | 146,689 | 204,915 | 0.526 | 0.225 | **-6.2% biomass**, lower `Epi Var` (`0.225` vs `0.239`) without compartment sealing |
@@ -139,9 +139,9 @@ flife v3 run presets/biosphere-v3.toml --backend metal \
   --ab junctions=2.5 --ab fidelity=tight --ab trophics=strict --ticks 20000
 
 # Render Voronoi cellular PNGs (species / epigenetic / lineage) or diagnostic vorticity fields:
-flife v3 render-epoch /tmp/v3_epochs/epoch_0060000.v3epoch \
+flife v3 render-epoch /tmp/v3_epochs/epoch_060000.v3epoch \
   --out /tmp/v3_wide.png --size 2048 --zoom 1.0 --style cellular --aura 0.04
-flife v3 render-epoch /tmp/v3_epochs/epoch_0060000.v3epoch \
+flife v3 render-epoch /tmp/v3_epochs/epoch_060000.v3epoch \
   --out /tmp/v3_vort.png --size 1024 --zoom 1.0 --style vorticity
 
 # Run 512x512 100k-tick flagship on NVIDIA RTX 4090 CUDA:

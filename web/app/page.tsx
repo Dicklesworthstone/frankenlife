@@ -353,7 +353,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Provenance"
             title="What you are [watching]."
-            kicker="Every frame is flife render's, from the committed world at its tick. The same commands reach the same digests on any machine."
+            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1 passes Gate G4 parity across CPU, Metal and CUDA."
           >
             <Reveal>
               <FilmFacts />

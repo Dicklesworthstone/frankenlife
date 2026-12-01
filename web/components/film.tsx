@@ -127,7 +127,7 @@ function filmModel(manifest: FilmManifest) {
     position,
     readings,
     first: readings(0),
-    label: `The ${world.name} preset, seed ${world.seed}, from tick ${grouped(world.from.tick)} to ${grouped(world.to.tick)}: organisms coloured by ${colour}${render.field_mapping === "none" ? "" : ` over the field's ${render.field_mapping}`}`,
+    label: `The ${world.name} ${world.preset ? "preset" : "world"}, seed ${world.seed}, from tick ${grouped(world.from.tick)} to ${grouped(world.to.tick)}: organisms coloured by ${colour}${render.field_mapping === "none" ? "" : ` over the field's ${render.field_mapping}`}`,
   };
 }
 

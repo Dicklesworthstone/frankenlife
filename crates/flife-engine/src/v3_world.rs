@@ -938,12 +938,26 @@ impl V3World {
                         "forward-kin" => {
                             // Option B: Forward-projected kin-safe chemical jet (`+a` ahead of nose):
                             // edible to kin (+1.0), lethal toxin (-1.0) to antipodal prey in front!
+                            // Matches Metal & CUDA: if the projected point hits a solid barrier, fall
+                            // back to `new_pos` rather than snapping across a 1-cell wall.
                             let jet_raw = [
                                 new_pos[0] + 1.4 * new_heading.cos(),
                                 new_pos[1] + 1.4 * new_heading.sin(),
                             ];
-                            let jet_pos =
-                                snap_to_fluid_position(&self.obs_field, jet_raw).unwrap_or(new_pos);
+                            let jet_pos = self
+                                .obs_field
+                                .grid()
+                                .wrap_position(jet_raw)
+                                .ok()
+                                .filter(|&p| {
+                                    !self
+                                        .obs_field
+                                        .is_solid(flife_field::v3_env::cell_of_position(
+                                            &self.obs_field,
+                                            p,
+                                        ))
+                                })
+                                .unwrap_or(new_pos);
                             (jet_pos, org.genome.affinity)
                         }
                         _ => {

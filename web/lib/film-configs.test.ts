@@ -11,7 +11,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { filmFacts, filmNotes } from "@/lib/content";
+import { chapters, filmFacts, filmNotes } from "@/lib/content";
 import { type FilmManifest, films } from "@/lib/media";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -96,6 +96,19 @@ describe("film configurations", () => {
       } else {
         expect(film.world.live.filter((count) => count !== filmFacts.ceiling)).toEqual([]);
       }
+    }
+  });
+
+  test("every film's pre-colon colour label fits the OpenGraph badge and every phone dock label stays compact", () => {
+    for (const film of films) {
+      expect(film.render.meaning.includes(":")).toBe(true);
+      const shortColour = film.render.meaning.split(":")[0]?.trim() ?? "";
+      expect(shortColour.length).toBeGreaterThan(0);
+      expect(shortColour.length).toBeLessThanOrEqual(32);
+    }
+    for (const chapter of chapters) {
+      expect(chapter.short.length).toBeGreaterThan(0);
+      expect(chapter.short.length).toBeLessThanOrEqual(6);
     }
   });
 });

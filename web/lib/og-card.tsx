@@ -4,8 +4,8 @@
 //
 // Its picture is the lead film's social card, a crop of one film frame
 // that `flife render` drew (scripts/media.ts records which); the card only
-// darkens it beside the words. Every figure it shows is that film's manifest's
-// (lib/films/confluent.json).
+// darkens it beside the words. Every figure it shows is that lead film's
+// manifest's (lib/films/index.ts).
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";

@@ -345,3 +345,95 @@ fn v3_11_metal_to_checkpoint_v4_resumes_cleanly_on_cpu_with_honest_ledger() {
         );
     }
 }
+
+#[test]
+fn v3_1_batch_render_with_camera_sorts_numerically_across_digit_widths_and_writes_frames_json() {
+    use flife_cli::camera::CameraPath;
+    use flife_cli::v3_cli::batch_render_v3_epochs_with_camera;
+
+    let preset = workspace_root().join("presets/biosphere-v3.toml");
+    let tmp = std::env::temp_dir().join(format!("flife_v3_batch_cam_{}", std::process::id()));
+    let in_dir = tmp.join("epochs");
+    let out_dir = tmp.join("frames");
+    let frames_json = tmp.join("frames.json");
+    std::fs::create_dir_all(&in_dir).expect("mkdir epochs");
+
+    // Generate 3 tiny epochs and save with 6-digit vs 7-digit filenames to verify numeric sorting
+    let overrides = V3InitOverrides {
+        seed: Some(7),
+        initial_count: Some(16),
+        maximum_count: Some(64),
+        grid_size: Some(16),
+        ..V3InitOverrides::default()
+    };
+    let ckpt = tmp.join("seed.v4");
+    init_v3_checkpoint(&preset, &ckpt, &overrides).expect("init ckpt");
+    let base_ep = load_v3_epoch_or_ckpt(&ckpt).expect("load epoch");
+
+    for (name, tick) in [
+        ("epoch_1000000.v3epoch", 1_000_000_u64),
+        ("epoch_999998.v3epoch", 999_998_u64),
+        ("epoch_999999.v3epoch", 999_999_u64),
+    ] {
+        let mut ep = base_ep.clone();
+        ep.tick = tick;
+        std::fs::write(in_dir.join(name), ep.encode_bytes()).expect("write epoch");
+    }
+
+    let path = CameraPath::from_json(
+        r#"{"keys":[
+            {"tick":999998,"center":[8.0,8.0],"zoom":1.0},
+            {"tick":1000000,"center":[4.0,12.0],"zoom":3.0}
+        ]}"#,
+    )
+    .expect("parse camera path");
+
+    let cam = V3CameraStyle {
+        width: 48,
+        height: 48,
+        morphogen_overlay_gain: 0.04,
+        ..V3CameraStyle::default()
+    };
+    let records = batch_render_v3_epochs_with_camera(
+        &in_dir,
+        &out_dir,
+        &cam,
+        Some(&path),
+        None,
+        60,
+        2,
+        Some(&frames_json),
+    )
+    .expect("batch render with camera");
+
+    assert_eq!(records.len(), 3);
+    assert_eq!(
+        records.iter().map(|r| r.tick).collect::<Vec<_>>(),
+        vec![999_998, 999_999, 1_000_000],
+        "epochs crossing 6->7 digits must sort numerically, not lexicographically"
+    );
+    assert!((records[0].zoom - 1.0).abs() < 1e-6);
+    assert!(
+        (records[1].zoom - 3.0_f64.sqrt()).abs() < 1e-6,
+        "midpoint log-zoom smoothstep should be sqrt(3), got {}",
+        records[1].zoom
+    );
+    assert!((records[1].center[0] - 6.0).abs() < 1e-6 && (records[1].center[1] - 10.0).abs() < 1e-6);
+    assert!((records[2].zoom - 3.0).abs() < 1e-6);
+    assert!(out_dir.join("frame_000002.png").exists());
+    let json_text = std::fs::read_to_string(&frames_json).expect("read frames_json");
+    assert!(json_text.contains("1000000"));
+
+    // Verify unrecognized --ab error lists newly added keys such as `junctions` and `world-scale`
+    let bad_err = init_v3_checkpoint(
+        &preset,
+        &tmp.join("bad.v4"),
+        &V3InitOverrides {
+            ab_switches: vec!["not-a-key=1".to_owned()],
+            ..V3InitOverrides::default()
+        },
+    )
+    .expect_err("unknown --ab key must error");
+    let msg = bad_err.to_string();
+    assert!(msg.contains("world-scale") && msg.contains("symp-waste"), "stale --ab help list: {msg}");
+}

@@ -477,7 +477,7 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
             return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
                 path: "--ab".to_owned(),
                 problem: format!(
-                    "unrecognized A/B module key `{key}` (supported: fluid, morphogens, morph-sense, morph-gain, chemotaxis, controller, pressure, junctions, mutations, fidelity, division, ambient, shading, power, layout, trophics, color, cell-radius, hidden, model)"
+                    "unrecognized A/B module key `{key}` (supported: fluid, morphogens, morph-sense, morph-gain, morph-cost, chemotaxis, controller, pressure, pressure-kappa, pressure-rest, pressure-gain, junctions, mutations, fidelity, division, ambient, shading, power, purity, layout, gravity, trophics, symp-waste, color, cell-radius, max-eff, decay, diffusion, basal, world-scale, hidden, model)"
                 ),
             }]));
         }
@@ -914,8 +914,8 @@ pub struct V3BatchFrameRecord {
     pub zoom: f64,
 }
 
-/// Batch-render every `.v3epoch` or `.v4` file in `in_dir` (sorted lexicographically)
-/// into PNGs in `out_dir`, optionally encoding an MP4 via `ffmpeg`.
+/// Batch-render every `.v3epoch` or `.v4` file in `in_dir` (sorted by trailing
+/// numeric tick, then filename) into PNGs in `out_dir`, optionally encoding an MP4 via `ffmpeg`.
 ///
 /// # Errors
 /// [`CoreError`] on decode, IO, or `ffmpeg` failure.
@@ -969,7 +969,25 @@ pub fn batch_render_v3_epochs_with_camera(
                 .is_some_and(|ext| ext == "v3epoch" || ext == "v4")
         })
         .collect();
-    files.sort();
+    fn epoch_sort_key(p: &Path) -> (Option<u64>, &std::ffi::OsStr) {
+        let num = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|stem| {
+                let start = stem
+                    .bytes()
+                    .rposition(|b| !b.is_ascii_digit())
+                    .map_or(0, |i| i + 1);
+                let digits = &stem[start..];
+                if digits.is_empty() {
+                    None
+                } else {
+                    digits.parse::<u64>().ok()
+                }
+            });
+        (num, p.as_os_str())
+    }
+    files.sort_by(|a, b| epoch_sort_key(a).cmp(&epoch_sort_key(b)));
     std::fs::create_dir_all(out_dir).map_err(|e| io_err("create out dir", out_dir, &e))?;
 
     let n_files = files.len();

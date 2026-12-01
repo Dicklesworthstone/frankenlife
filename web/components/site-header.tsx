@@ -104,8 +104,7 @@ export function SiteHeader() {
               />
               <span className="text-[15px] font-extrabold tracking-tight text-white">{siteConfig.name}</span>
             </a>
-            {/* From 1,024 px: the six chapters fit beside the name and GitHub only on a screen about 1,000 px wide
-                (measured in Chrome: from 768 to 960 px they ran under both; at 1,024, 14 px to spare each side),
+            {/* From 1,024 px: the seven chapters fit beside the name and GitHub only on a screen >= 1,024 px wide,
                 so narrower screens, tablets and phones held sideways included, get the dock. */}
             <nav aria-label="Chapters" className="hidden min-w-0 flex-1 justify-center lg:flex">
               <ul className="flex items-center gap-0.5">

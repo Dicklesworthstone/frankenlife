@@ -5043,7 +5043,7 @@
       1
     ],
     "mapping": "species-v3",
-    "meaning": "chemical species colour on S^7 (vivid jewel tones + porcelain poles) shaded as Voronoi-clipped 3D cells with subtle morphogen aura",
+    "meaning": "chemical species: 8D affinity on S⁷ (vivid jewel tones and porcelain poles), shaded as Voronoi-clipped 3D cells over subtle morphogen aura",
     "look": "cellular",
     "field_mapping": "morphogen-aura",
     "controllers": "metal",

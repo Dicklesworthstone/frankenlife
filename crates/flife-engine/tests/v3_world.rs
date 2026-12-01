@@ -174,3 +174,31 @@ fn v3_07_all_control_variants_run_cleanly_and_isolate_mechanisms() {
         "field-ecology-v3 must diverge from chemistry-only control"
     );
 }
+
+#[test]
+fn v3_1_forward_kin_lysis_conserves_energy_and_respects_solid_barriers() {
+    let mut raw = RunConfig::from_toml(include_str!("../../../presets/chambers-v3.toml"))
+        .expect("parse chambers-v3");
+    raw.seed = 42;
+    raw.world.grid_width = 32;
+    raw.world.grid_height = 32;
+    raw.world.width = 32.0;
+    raw.world.height = 32.0;
+    raw.population.initial_count = 64;
+    raw.population.maximum_count = 256;
+    if let Some(v3) = raw.v3.as_mut() {
+        v3.trophics.lysis_enabled = true;
+        v3.trophics.lysis_mode = "forward-kin".to_owned();
+    }
+    let cfg = validate(raw).expect("validate forward-kin");
+    let mut world = V3World::new(cfg).expect("init forward-kin world");
+    for _ in 0..25 {
+        let rep = world.step().expect("forward-kin step");
+        let tot = (rep.field.energy_total + rep.closure.closing().organisms()).max(1.0);
+        assert!(
+            rep.closure.residual().abs() / tot < 1e-6,
+            "INV-03 failed under forward-kin lysis with barriers: {}",
+            rep.closure.residual()
+        );
+    }
+}

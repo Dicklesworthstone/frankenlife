@@ -44,9 +44,9 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
   const reproduce = [
     "# flife is `cargo run --release -p flife-cli --` in the repository",
     isV3
-      ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt RUN`
+      ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
       : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
-    render.command.replace("FRAMES", "frames"),
+    (isV3 ? render.command.replace("RUN", "run.v4") : render.command).replace("FRAMES", "frames"),
     ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
   ];
 
@@ -119,9 +119,17 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
           <code>{reproduce.join("\n")}</code>
         </pre>
         <p className="px-4 pb-4 text-xs leading-relaxed text-slate-400">
-          Controllers ran on {render.controllers}; no result depends on the route. The PNG frames are flife&apos;s; the
-          page&apos;s video encodes them with flife&apos;s own BT.709 colour chain, named by its SHA-256:{" "}
-          <code className="break-all text-slate-300">{video.sha256}</code>
+          {isV3 ? (
+            <>
+              The 100,000-tick Checkpoint v4 evolved on NVIDIA RTX 4090 CUDA and the filmed window ran on Apple Metal (
+              {render.controllers}); CPU, Metal and CUDA pass Gate G4 cross-backend parity, while bit-exact digest replay
+              holds on the same GPU route rather than across devices over 100k chaotic F32/F16 ticks.
+            </>
+          ) : (
+            <>Controllers ran on {render.controllers}; no result depends on the route.</>
+          )}{" "}
+          The PNG frames are flife&apos;s; the page&apos;s video encodes them with flife&apos;s own BT.709 colour chain,
+          named by its SHA-256: <code className="break-all text-slate-300">{video.sha256}</code>
           {video.small ? (
             <>
               {" "}

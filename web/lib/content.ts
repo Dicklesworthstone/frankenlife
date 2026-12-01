@@ -24,6 +24,7 @@ export const siteConfig = {
   fl048: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/fl048/README.md",
   showcase: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/showcase/README.md",
   v2Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v2-emergence/README.md",
+  v3Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v3_emergence/README.md",
   websiteFilms: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/website-films/README.md",
   license: "https://github.com/Dicklesworthstone/frankenlife/blob/main/LICENSE",
   agents: "https://github.com/Dicklesworthstone/frankenlife/blob/main/AGENTS.md",
@@ -176,10 +177,26 @@ export const chapters: Chapter[] = [
     ],
   },
   {
-    id: "evidence",
+    id: "v3",
     number: "05",
-    short: "Evidence",
-    label: "What it can show",
+    short: "V3",
+    label: "Version 3",
+    title: "Pure-field [morphogenesis].",
+    thesis:
+      "Zero pairwise contact forces. A 21-plane field of energy, 4-octave morphogens and viscous fluid running across CPU, Apple Metal and RTX 4090 CUDA, with every V3.1 mechanism built as a modular Option A / Option B switch.",
+    colour: 2,
+    sections: [
+      { id: "v3-worlds", label: "Two 512² flagships" },
+      { id: "v3-physics", label: "Six modular switches" },
+      { id: "v3-controls", label: "Remove one mechanism" },
+      { id: "v3-hardware", label: "Metal vs CUDA, honestly" },
+    ],
+  },
+  {
+    id: "evidence",
+    number: "06",
+    short: "Proof",
+    label: "Evidence",
     title: "Claims, [kept apart].",
     thesis:
       "Replays that land on the same digest, experiments declared before they ran, the scale in arithmetic, and what is not done.",
@@ -193,15 +210,15 @@ export const chapters: Chapter[] = [
   },
   {
     id: "lab",
-    number: "06",
+    number: "07",
     short: "Lab",
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Ten worlds to open, a native Studio to watch and touch them, and a command line that records everything.",
+      "Fifteen worlds to open across v1, v2 and v3, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 7,
     sections: [
-      { id: "worlds", label: "Ten worlds" },
+      { id: "worlds", label: "Fifteen worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -910,7 +927,7 @@ export const presets: {
   grid: number;
   torus: number;
   dt: string;
-  kind: "profile" | "search" | "v2";
+  kind: "profile" | "search" | "v2" | "v3";
   chosen: string;
   body: string;
   /** A separately named preset that is this one with one change (lib/presets.test.ts checks which). */
@@ -1040,6 +1057,317 @@ export const presets: {
     chosen: "V2-17 verified · 52 Stage-2 runs",
     body: "No forces between organisms, 11 mechanisms: blooming oases, bursting emitters, trails and veins the field carves for itself.",
   },
+  {
+    file: "biosphere-v3",
+    model: "field-ecology-v3 · V3.1 damped membranes (INV-08)",
+    founders: 32768,
+    ceiling: 262144,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v3",
+    chosen: "V3.1 · hollow membranes",
+    body: "21-plane pure field with damped fluid, Weber-Fechner 4-octave morphogens, clonal fidelity, tight junctions and strict symplectic trophics.",
+  },
+  {
+    file: "chambers-v3",
+    model: "field-ecology-v3 · V3.1 4×4 vortex chambers (INV-08)",
+    founders: 32768,
+    ceiling: 262144,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v3",
+    chosen: "V3.1 · allopatric vortices",
+    body: "Sixteen Neumann chambers with doorway slits, gentle gravity and MAC-projected incompressible fluid for distinct room biomes and shear jets.",
+  },
+  {
+    file: "multicellular-colonies-v3",
+    model: "field-ecology-v3 · V3.1 damped chambers (INV-08)",
+    founders: 32768,
+    ceiling: 262144,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v3",
+    chosen: "V3.1 · chamber colonies",
+    body: "4×4 slit chambers paired with momentum-damped fluid for cohesive free-swimming colonies competing across doorway bottlenecks.",
+  },
+  {
+    file: "fluid-membranes-v3",
+    model: "field-ecology-v3 · V3.1 walled vortex dish (INV-08)",
+    founders: 32768,
+    ceiling: 262144,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v3",
+    chosen: "V3.1 · vortex swimmers",
+    body: "High-coupling incompressible fluid inside a walled dish with gentle Beer-Lambert shading to elicit layered macro-swimmers and dipole wakes.",
+  },
+  {
+    file: "giant-3m-v3",
+    model: "field-ecology-v3 · V3.1 512² GPU scale (INV-08)",
+    founders: 65536,
+    ceiling: 2000000,
+    grid: 512,
+    torus: 512,
+    dt: "1/32",
+    kind: "v3",
+    chosen: "V3.1 · 512² flagship",
+    body: "Compact H=16 independent skip-recurrent brains (2,692 F16 weights) on a 512² field: 122,000+ core-shell organisms at 305–350 ticks/s on RTX 4090.",
+  },
+];
+
+// Version 3 / V3.1 empirical data (experiments/v3_emergence/README.md).
+export const v3Flagships = [
+  {
+    id: "membranes-512",
+    tag: "V3.1 · fluid=damped · open 512²",
+    name: "Core-shell biosphere",
+    preset: "presets/giant-3m-v3.toml",
+    wideStillId: "v3-membranes-512-wide",
+    macroStillId: "v3-membranes-512-zoom",
+    picture:
+      "Dozens of discrete, free-swimming multi-species core-shell bodies (amber shells enclosing violet nuclei, cobalt rings around chartreuse cores) and a ~150-cell hollow-lumen sac across ~80% dark ocean. A 6-frame motion strip (ticks 100,000 → 101,500) confirms coherent swimming, pseudopod extension and symbiotic merging.",
+    facts: ["Zero pairwise forces (INV-08)", "2,692 F16 weights / brain", "Weber-Fechner 4-octave sensing", "Clonal fidelity + tight junctions"],
+    measured: [
+      { label: "Alive at 100k", value: "122,000", note: "0 capacity-refused births" },
+      { label: "Epi variance", value: "0.271", note: "climbed from 0.149 at 10k" },
+      { label: "RMS vorticity", value: "0.445", note: "peaked at 0.546; 224–328 tps" },
+    ],
+  },
+  {
+    id: "chambers-512",
+    tag: "V3.1 · fluid=project · 4×4 grid 512²",
+    name: "Allopatric vortex chambers",
+    preset: "presets/chambers-v3.toml",
+    wideStillId: "v3-chambers-512-wide",
+    macroStillId: "v3-chambers-512-coral",
+    picture:
+      "Sixteen semi-isolated 128×128 rooms joined by doorway slits under divergence-free MAC-projected fluid and downward gravity. Each chamber evolves a distinct biome — a hollow magenta dome, branching mint-white coral filaments, cobalt-silver medusae — coupled by doorway shear jets.",
+    facts: ["Divergence-free fluid (div u = 0)", "Neumann zero-flux walls + slits", "Gentle shading α = 0.18", "Strict symplectic trophics"],
+    measured: [
+      { label: "Alive at 100k", value: "128,460", note: "0 capacity-refused births" },
+      { label: "RMS vorticity", value: "0.476", note: "8.6× V3.0 incompressible" },
+      { label: "Epi variance", value: "0.269", note: "305–350 tps on 1× RTX 4090" },
+    ],
+  },
+];
+
+export type V3Mechanism = {
+  id: string;
+  name: string;
+  key: string;
+  optionA: { value: string; label: string; effect: string };
+  optionB: { value: string; label: string; effect: string };
+  rule: string;
+};
+
+export const v3Mechanisms: V3Mechanism[] = [
+  {
+    id: "fluid",
+    name: "2D viscous fluid",
+    key: "fluid",
+    optionA: { value: "damped", label: "Damped film", effect: "Momentum-damped compressible 2D flow unlocks free-swimming hollow membranes and core-shell bodies." },
+    optionB: { value: "project", label: "MAC incompressible", effect: "Red-Black pressure projection enforces div(u) = 0 for vortex dipole wakes and chamber gyres." },
+    rule: "Organisms exchange momentum with the fluid via Newton's 3rd-law propulsion recoil; zero pairwise particle forces.",
+  },
+  {
+    id: "morph-sense",
+    name: "4-octave morphogen sensing",
+    key: "morph-sense",
+    optionA: { value: "weber-fechner", label: "Weber-Fechner fold-change", effect: "ln(1 + s/s₀) and SO(2)-clamped L_k ∇ln(s_k + s₀) stay sensitive across 5 decades and 4 length octaves." },
+    optionB: { value: "michaelis", label: "Michaelis saturation", effect: "Legacy s/(s + s₀) derivative collapses 100–10,000× on dense colonies (-53% biomass in A/B control)." },
+    rule: "Paid via Flow::Signaling on every tick; morphogens diffuse at 4 octaves (L ≈ 1.2, 3.8, 12.1, 33.3 cells) without counterfeiting food.",
+  },
+  {
+    id: "fidelity",
+    name: "Clonal somatic fidelity",
+    key: "fidelity",
+    optionA: { value: "tight", label: "Clonal (p = 0.05 / 0.01)", effect: "Isolated LaneKind::Attempt RNG preserves coherent monochrome multi-cell tissues while allowing speciation." },
+    optionB: { value: "drift", label: "Drift (p = 1.0 / 1.0)", effect: "Mutating every birth crosses the Eigen error threshold, cutting biomass 26% and scrambling bodies into confetti." },
+    rule: "Exact clone copies inherit weights and chemistry intact unless the deterministic attempt lane fires a germline mutation.",
+  },
+  {
+    id: "trophics",
+    name: "Symplectic trophics & lysis",
+    key: "trophics",
+    optionA: { value: "strict", label: "Strict + symplectic lysis", effect: "Lysis deposits J·a (zero self-toxicity); polarized symbiotic chemistry yields up to 2.86× more energy than neutral light." },
+    optionB: { value: "legacy", label: "Legacy broad uptake", effect: "Easy raw-sunlight harvesting fills the ocean with biome-locked slabs instead of core-shell cross-feeding." },
+    rule: "Unconverted uptake returns to the field along the 90°-orthogonal symplectic partner J·a with exact INV-03 conservation.",
+  },
+  {
+    id: "junctions",
+    name: "Tight-junction permeability",
+    key: "junctions",
+    optionA: { value: "2.5", label: "Sealed compartments (κ = 2.5)", effect: "Symmetric harmonic face conductance φ(ρ) = 0.04 + 0.96/(1 + κρ) traps conserved nutrients inside membranes." },
+    optionB: { value: "off", label: "Open diffusion (κ = 0)", effect: "Conserved nutrients leak freely across dense cell walls (-6.2% biomass in matched control)." },
+    rule: "Doubly-stochastic face weights on conserved planes (e, m₀..m₇) guarantee exact INV-01/INV-02/INV-03 with zero extra CFL substeps.",
+  },
+  {
+    id: "pressure",
+    name: "Monolayer steric EOS",
+    key: "pressure",
+    optionA: { value: "cubic", label: "Cubic hard-core (rest 1.0)", effect: "Zero repulsion below ρ ≤ 1.0 lets cells pack into thin 1–3 cell membranes while resisting stacking above ρ > 1.0." },
+    optionB: { value: "quadratic", label: "Quadratic EOS", effect: "Softer density response widens thin filaments into thicker sheets." },
+    rule: "O(N) CIC density field computes continuum pressure P(ρ) and -∇P purely on the grid — never O(N²) particle-particle pairs.",
+  },
+];
+
+export type V3ControlRow = {
+  id: string;
+  label: string;
+  switchSpec: string;
+  kind: "treatment" | "control" | "ablation";
+  live: number;
+  orgEnergy: number;
+  fieldEnergy: number;
+  rmsVort: number;
+  epiVar: number;
+  stillId?: string;
+  note: string;
+};
+
+export const v3Controls: V3ControlRow[] = [
+  {
+    id: "treatment",
+    label: "Full V3.1 treatment",
+    switchSpec: "all V3.1 Option A",
+    kind: "treatment",
+    live: 43654,
+    orgEnergy: 156376,
+    fieldEnergy: 203595,
+    rmsVort: 0.469,
+    epiVar: 0.239,
+    stillId: "v3-g9-treatment",
+    note: "Branching hollow-lumen membranes & core-shell bodies in ~70% dark ocean",
+  },
+  {
+    id: "chem-only",
+    label: "Chemistry-only (G9)",
+    switchSpec: "model=v3-chemistry-only",
+    kind: "control",
+    live: 21634,
+    orgEnergy: 77697,
+    fieldEnergy: 715004,
+    rmsVort: 0.0,
+    epiVar: 0.000019,
+    stillId: "v3-g9-chem-only",
+    note: "-50% pop, 3.5× worse harvesting, 0.000 vorticity — static founder streaks",
+  },
+  {
+    id: "fresh",
+    label: "Fresh offspring (G9)",
+    switchSpec: "model=v3-fresh-offspring",
+    kind: "control",
+    live: 0,
+    orgEnergy: 0,
+    fieldEnergy: 1038615,
+    rmsVort: 0.0,
+    epiVar: 0.0,
+    note: "Total extinction — inherited neural weights are strictly required to live",
+  },
+  {
+    id: "michaelis",
+    label: "Michaelis sensing",
+    switchSpec: "--ab morph-sense=michaelis",
+    kind: "ablation",
+    live: 21463,
+    orgEnergy: 73516,
+    fieldEnergy: 623909,
+    rmsVort: 0.275,
+    epiVar: 0.181,
+    stillId: "v3-g9-michaelis",
+    note: "-51% pop, -53% biomass, -41% vorticity — membrane web collapses to small dots",
+  },
+  {
+    id: "drift",
+    label: "Drift mutations",
+    switchSpec: "--ab fidelity=drift",
+    kind: "ablation",
+    live: 33129,
+    orgEnergy: 115560,
+    fieldEnergy: 325025,
+    rmsVort: 0.473,
+    epiVar: 0.459,
+    stillId: "v3-g9-drift",
+    note: "-24% pop, -26% biomass — Eigen error-threshold meltdown restores rainbow confetti",
+  },
+  {
+    id: "no-junctions",
+    label: "No tight junctions",
+    switchSpec: "--ab junctions=off",
+    kind: "ablation",
+    live: 43302,
+    orgEnergy: 146689,
+    fieldEnergy: 204915,
+    rmsVort: 0.526,
+    epiVar: 0.225,
+    note: "-6.2% organism biomass without conserved-plane compartment sealing",
+  },
+  {
+    id: "legacy-trophics",
+    label: "Legacy trophics",
+    switchSpec: "--ab trophics=legacy",
+    kind: "ablation",
+    live: 64396,
+    orgEnergy: 221621,
+    fieldEnergy: 26942,
+    rmsVort: 0.51,
+    epiVar: 0.204,
+    note: "Easy neutral light replaces sparse core-shell symbiosis with dense biome slabs",
+  },
+];
+
+export const v3Hardware = [
+  {
+    scale: "256² · ~42k–44k orgs (H=24, 3,628 F16 params)",
+    metal: "141–166 tps",
+    cuda: "475–556 tps",
+    ratio: "~3.4×",
+    note: "Same precision & rules; 60k V3.1 ticks in ~95s on 1× 4090",
+  },
+  {
+    scale: "256² · 100,000 orgs (H=24, 3,628 F16 params)",
+    metal: "76.4–110.9 tps",
+    cuda: "303.4 tps",
+    ratio: "~2.7–4.0×",
+    note: "Exceeds 60 FPS locally on M5 Ultra; 606+ tps across 2× 4090",
+  },
+  {
+    scale: "512² · ~122k–128k orgs (H=16, 2,692 F16 params)",
+    metal: "—",
+    cuda: "305–350 tps",
+    ratio: "—",
+    note: "100,000-tick V3.1 flagships finish in ~5.5 min per GPU",
+  },
+  {
+    scale: "512² · 400,000 orgs (H=16, 2,692 F16 params)",
+    metal: "22.3 tps",
+    cuda: "109.2 tps",
+    ratio: "~4.9×",
+    note: "M5 Ultra wins single-world RAM (256 GiB vs 24.6 GiB/4090)",
+  },
+];
+
+export const v3Residuals = [
+  {
+    title: "Multi-ring concentric bullseyes are not routine yet",
+    body: "V3.1 produces core-shell bodies, hollow sacs, layered swimmers and 1-cell tendrils, but does not yet routinely self-assemble multi-ring concentric 1-cell circular membranes separated by wide circular moats like Fraser Price's 1M–3M-organism videos.",
+  },
+  {
+    title: "Scale and evolutionary horizon gap remains",
+    body: "The longest V3.1 flagships ran 122k–128k organisms on 512² for 100,000 ticks (~5.5 min on RTX 4090), still an order of magnitude smaller and shorter than multi-hour 1M–3M-organism runs.",
+  },
+  {
+    title: "Tight-knot packing vs filament width tradeoff",
+    body: "Under cubic rest_density = 1.0, thin filaments stay crisp while dense core knots occasionally show multi-way Voronoi overlaps; increasing steric repulsion separates knots cleanly but widens filaments back into carpets.",
+  },
+  {
+    title: "Live Studio viewport for V3 is not wired yet",
+    body: "Apple Metal and NVIDIA CUDA execute V3.1 end-to-end with Gate G4 parity (exact birth/population match, 4.3e-9 to 1.8e-5 energy parity), while flife-studio's live interactive window still renders v1/v2; V3 currently renders offline from .v3epoch and Checkpoint v4 files.",
+  },
 ];
 
 // Plan §22.1 / README "Milestones and gates": evidence gates, not calendar promises.
@@ -1050,7 +1378,7 @@ export const milestones = [
   { id: "M3", name: "Qualified acceleration", deliverable: "CPU/Metal parity, persistent buffers, fused population inference, variable topology", gates: ["G4"] },
   { id: "M4", name: "Screenshot-scale world", deliverable: "400k independent networks near 10k parameters on a 1024² field, interactive, honest clocks", gates: ["G7", "G8"] },
   { id: "M5", name: "Scientific and visual release", deliverable: "A seed gallery, ablations, experiment reports, reliable Cinema export", gates: ["G9", "G10"] },
-  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2, 21 mechanisms each switched at founding, in two presets: all 18 of its beads closed, 104 Stage-2 runs observed, residuals kept in experiments/v2-emergence/README.md", gates: [] },
+  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches, 104 Stage-2 runs) and field-ecology-v3 / V3.1 (pure-field 21-plane morphogens + fluid on CPU, Metal and RTX 4090 CUDA, Gate G4 parity + 512² 100k flagships + G9 controls, honest residuals kept in experiments/v3_emergence/README.md)", gates: [] },
 ];
 
 export const stack = [
@@ -1143,6 +1471,20 @@ export const commands = [
     command: "cargo run --release -p flife-studio -- presets/morphogenesis-tissue-v2.toml --look sphere --no-field",
   },
   {
+    comment: "Run Version 3.1 hollow-membrane or 4×4 vortex-chamber worlds on Apple Metal, mixing any Option A / Option B switch",
+    command: [
+      "cargo run --release -p flife-cli -- v3 run presets/biosphere-v3.toml --backend metal --ticks 20000 --epoch-dir v3-out --render-every 5000",
+      "cargo run --release -p flife-cli -- v3 run presets/chambers-v3.toml --backend metal --ab fluid=project --ab morph-sense=weber-fechner --ticks 20000",
+    ].join("\n"),
+  },
+  {
+    comment: "Render a Voronoi cellular still or fluid vorticity diagnostic map from any Version 3 .v3epoch snapshot",
+    command: [
+      "cargo run --release -p flife-cli -- v3 render-epoch v3-out/epoch_0020000.v3epoch --out v3-wide.png --size 2048 --style cellular --aura 0.04",
+      "cargo run --release -p flife-cli -- v3 render-epoch v3-out/epoch_0020000.v3epoch --out v3-vort.png --size 1024 --style vorticity",
+    ].join("\n"),
+  },
+  {
     comment: "Render 4K at 60 fps (2160 × 2160 square or 3840 × 2160 widescreen) from a kept run, or export a Studio timeline in 4K Cinema mode",
     command: [
       "cargo run --release -p flife-cli -- render --run-dir my-run --ticks 2400 --every 4 --width 2160 --height 2160 --fps 60 --out frames --video world-4k60.mp4",
@@ -1166,6 +1508,7 @@ export const cliSurface = [
   { name: "discover", body: "A pinned discovery: reference, selection, thumbnail, world export, local package" },
   { name: "transplant", body: "Graft a discovered package into a host world, as a new run that resumes" },
   { name: "render", body: "Frames and MP4 through FrankenManim (including 4K60 and V2 overlays), from a config or kept run" },
+  { name: "v3", body: "Run, initialize Checkpoint v4, mix --ab Option A/B switches and render Voronoi cellular stills for field-ecology-v3 on CPU, Metal and CUDA" },
 ];
 
 export const inspiration =

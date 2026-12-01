@@ -35,7 +35,7 @@ history and its animation are three views of the same committed state.
 > Neural-Kimchi-4B and its description: about 400,000 particles, each with a distinct untrained, randomly mutated
 > network of roughly 10,000 parameters, interacting only through a 1,000 × 1,000 × 32 field. The screenshots do
 > not give the equations. FrankenLife is therefore an original, explicit rule set (**FieldEcologyV1**, extended
-> modularly by **FieldEcologyV2**) built from the described primitives. It is not affiliated with that project
+> modularly by **FieldEcologyV2** and **FieldEcologyV3**) built from the described primitives. It is not affiliated with that project
 > and claims no numerical parity with it.
 
 ---
@@ -303,6 +303,21 @@ TOML toggles (`--disable vascular-field`, `--disable pcp-polarity`, `--disable e
 - `presets/living-ecosystem-v2.toml` (**Pure-Field Multi-Trophic Flagship**, `inv08_pure_field = true`, `320×320×34`, `112/40/48` ABI — conserved lytic toxicity predation + free-space 2D neural steering + Carrier-1 trail steering + 4D epigenetic memory)
 
 Stage-1 (`V2-10`), Stage-2 (`V2-17`, `104 / 104` multi-seed `320×320` runs), and `living-ecosystem-v2` (`24 / 24` causal ablation runs where independent neural controllers outperform `chemistry-only` by `1.83×` biomass and `3.88×` speed across `4/4` seeds) empirical results and honest Four-Claims evaluations live in [`experiments/v2-quickies/README.md`](experiments/v2-quickies/README.md), [`experiments/v2-emergence/README.md`](experiments/v2-emergence/README.md), and [`experiments/v2-ecosystem/README.md`](experiments/v2-ecosystem/README.md).
+
+### Modular extension: FieldEcologyV3 (and V3.1)
+
+`field-ecology-v3` is a strictly pure-field (`INV-08`, zero pairwise contact forces) morphogenesis engine built for long-horizon GPU evolution on **Apple Silicon Metal** (`crates/flife-backend-metal/src/v3.rs`, `#![forbid(unsafe_code)]`) and **NVIDIA RTX 4090 CUDA** (`cuda/flife_cuda_v3.cu`, single- and dual-GPU P2P), with a deterministic scalar Reference CPU oracle (`crates/flife-engine/src/v3_world.rs`) and Gate G4 cross-backend parity verified across all three backends (`pop` exact match, `4.3e-9`–`1.8e-5` relative energy parity). Every `field-ecology-v1*` and `field-ecology-v2*` config stays untouched and byte-identical.
+
+- **21-plane pure field:** conserved energy `e`, 8D chemical moments `m_0..m_7` (`‖m‖₂ ≤ e`), 8 dissipative 4-octave morphogens `s_0..s_7` (thermodynamically paid via `Flow::Signaling`), 2D viscous fluid `(u_x, u_y)` with Newton's 3rd-law propulsion recoil, static impermeable Neumann barriers, and `O(N)` CIC steric density.
+- **4-aligned independent skip-recurrent brains (`INV-13`):** 64-input SO(2) body-frame multi-scale observation + 8D recurrent epigenetic state `h` → 52 linear F32 outputs (`H=24` → `3,628` F16 params/org; `H=16` → `2,692` F16 params/org) with correlated neuron/channel/skip-reflex mutations and oriented asymmetric stem-cell budding.
+- **Modular Option A vs Option B physics (`--ab KEY=VALUE`):** Every physical mechanism — fluid (`project` vs `damped` vs `off`), morphogen sensing (`weber-fechner` vs `michaelis`), clonal somatic fidelity (`tight` vs `clonal` vs `drift`), strict symplectic trophics & non-suicidal lysis (`strict` vs `symplectic` vs `forward-kin` vs `legacy`), symmetric flux-form tight-junction permeability (`junctions=<kappa>|off`), Beer-Lambert canopy shading (`shading=<alpha>|off`), steric EOS (`cubic` vs `quadratic` vs `linear`), ambient habitat (`biome-mosaic` vs `bands` vs `neutral`), and chamber geometry (`open` vs `border` vs `grid` vs `maze`) — is independently toggleable at founding time for controlled experiments.
+- **Five V3.1 presets under `presets/`:**
+  - `presets/biosphere-v3.toml` (`256×256`, open-ocean hollow-membrane & core-shell symbiotic biosphere, `fluid=damped`)
+  - `presets/chambers-v3.toml` (`256×256`, 4×4 slit-chamber allopatric incompressible vortex swimmers, `fluid=project`)
+  - `presets/multicellular-colonies-v3.toml` (`256×256`, 4×4 slit-chamber damped hollow-membrane colonies)
+  - `presets/fluid-membranes-v3.toml` (`256×256`, walled dish high-coupling incompressible vortex macro-swimmers)
+  - `presets/giant-3m-v3.toml` (`512×512`, `H=16` GPU-scale core-shell biosphere, cap `2M` organisms)
+- **Measured V3.1 campaign & honest visual assessment:** Full Gate G4 parity, 512×512 100k-tick flagship runs (`122k–128k` live organisms at `305–350 tps` on 1× RTX 4090; `22.3–166 tps` on M5 Ultra Metal), 6-run Gate G9 & Option A/B controls (`fresh-offspring` goes extinct `0` alive; `chemistry-only` loses `-50%` pop and drops vorticity to `0.000`; `michaelis` loses `-53%` biomass vs `weber-fechner`; `drift` loses `-26%` biomass and reintroduces rainbow confetti), and honest visual residuals against Fraser's 1M–3M runs live in [`experiments/v3_emergence/README.md`](experiments/v3_emergence/README.md).
 
 ---
 
@@ -834,8 +849,9 @@ crates/flife-manim/                                   FL-018 FrankenManim adapte
 crates/flife-studio/                                  FL-018 native Studio: typed input controls, session thread, Metal presentation, live e2e test
 crates/flife-backend-cpu/                             FL-025 FrankenTorch CPU controller route: the serial population kernel on the world's lanes, bit-identical to the reference; FL-026 per-topology packed shards
 crates/flife-backend-metal/                           FL-030 fused Metal controller kernel, bit-identical to the reference; FL-026 per-topology parameter shards, each genome uploaded once, behind the engine's controller port; FL-031–FL-032 field step, sensor pyramid, uptake and settle phases behind the engine's ports
-presets/                                              FL-015 reference-small-world, FL-034 Interactive and Desktop worlds, FL-045 screenshot-world (400k), FL-046 desktop-multirate-4t, showcase worlds (experiments/showcase), and V2-17 presets (morphogenesis-tissue-v2, supercolony-v2; experiments/v2-emergence)
-experiments/                                          declared experiment specs and records (fl034, fl044, fl045, fl046, fl047, fl048, fl058, showcase, v2-quickies, v2-emergence)
+presets/                                              FL-015 reference-small-world, FL-034 Interactive and Desktop worlds, FL-045 screenshot-world (400k), FL-046 desktop-multirate-4t, showcase worlds (experiments/showcase), V2-17 presets (morphogenesis-tissue-v2, supercolony-v2, living-ecosystem-v2), and V3/V3.1 presets (biosphere-v3, chambers-v3, multicellular-colonies-v3, fluid-membranes-v3, giant-3m-v3)
+cuda/                                                 NVIDIA RTX 4090 single- & dual-GPU P2P CUDA backend for field-ecology-v3 (Gate G4 parity verified)
+experiments/                                          declared experiment specs and records (fl034, fl044, fl045, fl046, fl047, fl048, fl058, showcase, v2-quickies, v2-emergence, v2-ecosystem, v3_emergence)
 gallery/                                              FL-049 provenance-backed visual gallery manifest and documentation (gallery/manifest.json)
 ios/                                                  companion native iOS / iPadOS SwiftUI app (recorded playback + viewer)
 scripts/                                              local macOS Studio launcher (studio.sh) and FL-051 offline app/CLI packager & capability smoke verifier (package-offline.sh)

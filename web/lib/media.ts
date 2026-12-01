@@ -10,6 +10,7 @@
 import controlsManifest from "./controls.json";
 import { FILM_MANIFESTS } from "./films";
 import stillsManifest from "./stills.json";
+import v3StillsManifest from "./v3-stills.json";
 
 export const MEDIA_SCHEMA = "frankenlife.website-media.v1";
 
@@ -268,8 +269,38 @@ export type StillsManifest = {
 /** The v2 stills (lib/stills.json, written by scripts/stills.ts). */
 export const stills = stillsManifest as unknown as StillsManifest;
 
+/** One Version 3 / V3.1 still: a real Voronoi cellular render of a committed `.v3epoch` snapshot. */
+export type V3Still = MediaFile & {
+  id: string;
+  group: "flagship" | "g9";
+  label: string;
+  caption: string;
+  preset: string;
+  model: string;
+  seed: number;
+  grid: number;
+  tick: number;
+  live: number;
+  zoom: number;
+  hardware: string;
+  command: string;
+  width: number;
+  height: number;
+};
+
+export type V3StillsManifest = {
+  schema: "frankenlife.website-v3-stills.v1";
+  revision: string;
+  jpeg: string[];
+  report: string;
+  stills: V3Still[];
+};
+
+/** The Version 3 / V3.1 stills (lib/v3-stills.json). */
+export const v3Stills = v3StillsManifest as unknown as V3StillsManifest;
+
 /** Every static file the site serves from /media/ (public/media/), once each, as the manifests name them. */
-export const staticMedia: MediaFile[] = collectStaticMedia(films, [controls, stills]);
+export const staticMedia: MediaFile[] = collectStaticMedia(films, [controls, stills, v3Stills]);
 
 /** A film's videos: the film, then its phone encode if it has one, each as the site names it. */
 export function videosOf(filmManifest: FilmManifest): MediaFile[] {

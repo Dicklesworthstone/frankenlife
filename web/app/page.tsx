@@ -39,6 +39,7 @@ import { ChapterBlock, Section } from "@/components/section";
 import { SiteHeader } from "@/components/site-header";
 import { SkipOffscreen } from "@/components/skip-offscreen";
 import { BundlePanels, Residuals, TakeOneAway } from "@/components/v2-sections";
+import { V3ControlStrip, V3FlagshipPanels, V3HardwareAndResiduals, V3Switchboard } from "@/components/v3-sections";
 import {
   branchObservation,
   type Chapter,
@@ -106,6 +107,7 @@ const heroChips = [
   { label: "One shared field", href: "#world" },
   { label: "Replay and branch", href: "#replay" },
   { label: "21 v2 switches", href: "#ch-v2" },
+  { label: "V3 pure-field morphogenesis", href: "#ch-v3" },
   { label: "Controls that remove a cause", href: "#controls" },
 ];
 
@@ -552,7 +554,70 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 05 · What it can show ──────────────────────────────────── */}
+        {/* ─── 05 · Version 3 ─────────────────────────────────────────── */}
+        <ChapterBlock chapter={chapter("v3")}>
+          <Section
+            id="v3-worlds"
+            index={index("v3", "v3-worlds")}
+            layout="wide"
+            eyebrow="field-ecology-v3 · V3.1 · 512² × 100,000 ticks"
+            title="Two [pure-field] flagships."
+            kicker={
+              <>
+                Zero pairwise contact forces (INV-08): 122,000–128,460 independent F16 skip-recurrent brains evolving on
+                a 21-plane field of energy, 4-octave morphogens and viscous fluid. Toggle wide (1×) vs macro (4×) on
+                either world.{" "}
+                <a className={link} href={siteConfig.v3Report}>
+                  Full V3.1 report
+                </a>
+                .
+              </>
+            }
+          >
+            <V3FlagshipPanels />
+          </Section>
+
+          <Section
+            id="v3-physics"
+            index={index("v3", "v3-physics")}
+            layout="wide"
+            eyebrow="Modular Option A vs Option B"
+            title="Six physical [switches]."
+            kicker="Every V3.1 morphogenesis mechanism obeys INV-01–INV-15 strictly and flips independently at founding time via --ab KEY=VALUE. Pick A or B on each axis to compose a reproducible run."
+          >
+            <Reveal>
+              <V3Switchboard />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v3-controls"
+            index={index("v3", "v3-controls")}
+            layout="wide"
+            eyebrow="Gate G9 & V3.1 A/B · 60,000 ticks"
+            title="Remove one [mechanism]."
+            kicker="Identical 256² world, seed 2026, 28,000 founders: removing neural heredity causes total extinction (0 alive); removing neural control, Weber-Fechner sensing or clonal fidelity visibly collapses structure and biomass."
+          >
+            <Reveal>
+              <V3ControlStrip />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v3-hardware"
+            index={index("v3", "v3-hardware")}
+            layout="wide"
+            eyebrow="Apple Metal & RTX 4090 CUDA · Honest residuals"
+            title="Measured speed, and what is [not] done."
+            kicker="Gate G4 cross-backend parity holds across Reference CPU, Apple M5 Ultra Metal and NVIDIA RTX 4090 CUDA — alongside a plain list of the morphological and scale gaps still remaining."
+          >
+            <Reveal>
+              <V3HardwareAndResiduals />
+            </Reveal>
+          </Section>
+        </ChapterBlock>
+
+        {/* ─── 06 · What it can show ──────────────────────────────────── */}
         <ChapterBlock chapter={chapter("evidence")}>
           <Section
             id="replay"
@@ -804,15 +869,15 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 06 · Use it ────────────────────────────────────────────── */}
+        {/* ─── 07 · Use it ────────────────────────────────────────────── */}
         <ChapterBlock chapter={chapter("lab")}>
           <Section
             id="worlds"
             index={index("lab", "worlds")}
             layout="wide"
             eyebrow="Presets"
-            title="Ten [worlds] to open."
-            kicker="Three operating profiles, five showcase worlds and the two v2 presets, each a file in presets/."
+            title="Fifteen [worlds] to open."
+            kicker="Three operating profiles, five showcase worlds, two v2 presets and five V3.1 pure-field presets, each a file in presets/."
           >
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {presets.map((preset, at) => (
@@ -826,7 +891,9 @@ export default function Home() {
                           ? "border-green-500/30 bg-green-500/10 text-green-300"
                           : preset.kind === "v2"
                             ? "border-cyan-400/30 bg-cyan-400/10 text-cyan-200"
-                            : "border-amber-400/30 bg-amber-400/10 text-amber-200",
+                            : preset.kind === "v3"
+                              ? "border-fuchsia-400/30 bg-fuchsia-400/10 text-fuchsia-200"
+                              : "border-amber-400/30 bg-amber-400/10 text-amber-200",
                       )}
                     >
                       {preset.chosen}
@@ -927,7 +994,7 @@ export default function Home() {
             <details className="group mt-3 rounded-2xl border border-white/[0.08] bg-black/20">
               <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-5 text-sm font-semibold text-slate-300 hover:text-white [&::-webkit-details-marker]:hidden">
                 <Terminal className="h-4 w-4 text-green-400" aria-hidden="true" />
-                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, 4K films
+                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1 pure-field runs, 4K films
                 <span aria-hidden="true" className="ml-auto font-mono text-xs text-slate-500 group-open:rotate-45">
                   +
                 </span>

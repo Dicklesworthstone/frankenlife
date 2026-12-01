@@ -20,7 +20,7 @@
 import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { collectStaticMedia, controls, films, stills } from "../lib/media";
+import { collectStaticMedia, controls, films, stills, v3Stills } from "../lib/media";
 import { ASSET_LIMIT } from "./media-options";
 import { UPLOAD_LIMIT, verifyFilmVideos, verifyMediaDirectory } from "./media-verify";
 
@@ -35,9 +35,9 @@ const WASM32_ADDRESS_SPACE_BYTES = 4 * 1024 * 1024 * 1024;
 describe("FL-056 browser capability and artifact-size qualification", () => {
   test("every static media artifact satisfies byte-for-byte SHA-256 and Cloudflare 25 MiB asset caps", () => {
     expect(films.length).toBeGreaterThanOrEqual(3);
-    expect(verifyMediaDirectory(films, [controls, stills], PUBLIC_DIR, ASSET_LIMIT)).toEqual([]);
+    expect(verifyMediaDirectory(films, [controls, stills, v3Stills], PUBLIC_DIR, ASSET_LIMIT)).toEqual([]);
 
-    const staticFiles = collectStaticMedia(films, [controls, stills]);
+    const staticFiles = collectStaticMedia(films, [controls, stills, v3Stills]);
     expect(staticFiles.length).toBeGreaterThan(0);
 
     let totalStaticBytes = 0;

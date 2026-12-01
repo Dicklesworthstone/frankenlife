@@ -1,6 +1,6 @@
 "use client";
 
-import { Cog, Dna, ExternalLink, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Terminal } from "lucide-react";
+import { Cog, Dna, ExternalLink, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Terminal, Waves } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { chapters, siteConfig } from "@/lib/content";
@@ -12,6 +12,7 @@ const ICONS: Record<string, LucideIcon> = {
   different: ShieldCheck,
   machinery: Cog,
   v2: Dna,
+  v3: Waves,
   evidence: FlaskConical,
   lab: Terminal,
 };
@@ -107,7 +108,7 @@ export function SiteHeader() {
                 (measured in Chrome: from 768 to 960 px they ran under both; at 1,024, 14 px to spare each side),
                 so narrower screens, tablets and phones held sideways included, get the dock. */}
             <nav aria-label="Chapters" className="hidden min-w-0 flex-1 justify-center lg:flex">
-              <ul className="flex items-center gap-0.5 lg:gap-1">
+              <ul className="flex items-center gap-0.5">
                 {chapters.map((chapter, index) => {
                   const on = active === chapter.id;
                   return (
@@ -117,7 +118,7 @@ export function SiteHeader() {
                         aria-current={on ? "location" : undefined}
                         style={{ "--sphere": chapterColour(chapter.colour) } as CSSProperties}
                         className={cn(
-                          "group flex items-center gap-2 rounded-xl px-2.5 py-2 text-[13px] font-semibold whitespace-nowrap transition-colors lg:px-3",
+                          "group flex items-center gap-1.5 rounded-xl px-2 py-2 text-[12.5px] font-semibold whitespace-nowrap transition-colors xl:gap-2 xl:px-2.5 xl:text-[13px]",
                           on ? "bg-white/[0.06] text-white" : "text-slate-400 hover:bg-white/[0.04] hover:text-white",
                         )}
                       >

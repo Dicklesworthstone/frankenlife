@@ -295,8 +295,8 @@ generation of a dead genome's slot is uploaded in its place. A parameter shard s
 at the power-of-two tier needed by the batch creating it — and grows by powers of two up to `geometry.slots_per_shard()`
 (`SHARD_BYTES`) as higher arena slots arrive, preserving every `0..old_cap` resident slot bit-for-bit without
 re-uploading existing genomes; it is reclaimed once every occupant retires (`release_slots`) or `forget` drops it. Each
-shard has its own job words (row, offset,
-hidden width, layer widths), and a tick submits one kernel per touched shard in one command buffer. Each tick
+shard has three 32-bit words per job. They hold the row, parameter offset and hidden widths (low and high
+16-bit halves, with a zero high half for one hidden layer). A tick submits one kernel per touched shard in one command buffer. Each tick
 writes only the inputs and job words in place (`SharedBuffer::write_f32/write_u32`, FrankenTorch `1c4febfb`). The
 buffers are `Owned` by its `DeviceOwner`: two per shard, plus the inputs, outputs and fault flags. A job buffer, or
 the per-organism buffers, grow to the next power of two when a batch outgrows them, and a rebuilt buffer retires

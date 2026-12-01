@@ -263,9 +263,9 @@ fn pack_f16_for_metal(
     Ok(())
 }
 
-/// The jobs words per organism: its row, parameter offset, hidden-layer
-/// count and two hidden widths.
-const JOB_WORDS: usize = 5;
+/// Row, parameter offset, and the two hidden widths in low/high 16-bit halves.
+const JOB_WORDS: usize = 3;
+const _: () = assert!(WIDEST_HIDDEN <= u16::MAX as usize);
 
 /// Words per row of [`MetalControllers::binary64_ops`]'s results.
 pub const BINARY64_RESULT_WORDS: usize = 12;
@@ -474,9 +474,7 @@ fn job_words(
     Ok([
         word(row, "row")?,
         word(offset, "parameter offset")?,
-        word(widths.len(), "hidden layers")?,
-        widths.first().copied().unwrap_or(0),
-        widths.get(1).copied().unwrap_or(0),
+        widths[0] | (widths.get(1).copied().unwrap_or(0) << 16),
     ])
 }
 
@@ -1280,9 +1278,9 @@ struct DeviceBucket {
     /// Widest hidden layer of `topology`, selecting adaptive threadgroup size
     /// (`32` for `<= 64`, `64` for `> 64`).
     widest_hidden: usize,
-    /// Validated `[hidden_layers, w0, w1]` words for the kernel's `jobs`
+    /// Validated packed hidden widths for the kernel's `jobs`
     /// buffer, cached once per topology; `None` for a shape the kernel refuses.
-    shape_words: Option<[u32; 3]>,
+    shape_word: Option<u32>,
     /// `None` when not one slot fits a device shard: its jobs are deferred.
     geometry: Option<ShardGeometry>,
     shards: ShardTable,
@@ -1622,18 +1620,18 @@ impl MetalBackend {
                 .min(SHARD_BYTES)
                 .min(budget_share)
                 / dtype.bytes();
-            let shape_words = usize::try_from(length)
+            let shape_word = usize::try_from(length)
                 .ok()
                 .and_then(|len| job_words(topology, len, 0, 0).ok())
-                .map(|words| [words[2], words[3], words[4]]);
+                .map(|words| words[2]);
             let widest_hidden =
                 topology.hidden_widths().iter().copied().max().unwrap_or(0) as usize;
             DeviceBucket {
                 topology: topology.clone(),
                 dtype,
                 widest_hidden,
-                shape_words,
-                geometry: shape_words.and_then(|_| {
+                shape_word,
+                geometry: shape_word.and_then(|_| {
                     ShardGeometry::fitting_for_dtype(
                         length,
                         dtype,
@@ -1645,7 +1643,7 @@ impl MetalBackend {
                 shards: ShardTable::default(),
             }
         });
-        let serves = bucket.shape_words.is_some()
+        let serves = bucket.shape_word.is_some()
             && bucket.topology == *topology
             && bucket.dtype == dtype
             && bucket
@@ -2041,7 +2039,7 @@ impl MetalBackend {
                 all_dispatched = false;
                 continue;
             };
-            let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words) else {
+            let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word) else {
                 all_dispatched = false;
                 continue;
             };
@@ -2489,13 +2487,9 @@ impl MetalBackend {
                 if shard.staged.capacity() - shard.staged.len() < JOB_WORDS {
                     reserve(&mut shard.staged, JOB_WORDS, "metal jobs")?;
                 }
-                shard.staged.extend_from_slice(&[
-                    row_word,
-                    offset_word,
-                    shape_words[0],
-                    shape_words[1],
-                    shape_words[2],
-                ]);
+                shard
+                    .staged
+                    .extend_from_slice(&[row_word, offset_word, shape_word]);
             }
         }
         flush_f16_wave(
@@ -2538,7 +2532,7 @@ impl MetalBackend {
                     all_dispatched = false;
                     continue;
                 };
-                let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words)
+                let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word)
                 else {
                     all_dispatched = false;
                     continue;
@@ -2574,13 +2568,9 @@ impl MetalBackend {
                 if shard.staged.capacity() - shard.staged.len() < JOB_WORDS {
                     reserve(&mut shard.staged, JOB_WORDS, "metal jobs")?;
                 }
-                shard.staged.extend_from_slice(&[
-                    row_word,
-                    offset_word,
-                    shape_words[0],
-                    shape_words[1],
-                    shape_words[2],
-                ]);
+                shard
+                    .staged
+                    .extend_from_slice(&[row_word, offset_word, shape_word]);
             }
             dispatched_count = dispatched.len();
         }
@@ -2617,7 +2607,7 @@ impl MetalBackend {
         #[derive(Clone, Copy)]
         struct FastTopoInfo {
             dtype: WeightDtype,
-            shape_words: [u32; 3],
+            shape_word: u32,
             params: u64,
             slots_div: FastDivU64,
             stride: u64,
@@ -2655,7 +2645,7 @@ impl MetalBackend {
             if !bucket.shards.sparse.is_empty() {
                 return Ok(None);
             }
-            let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words) else {
+            let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word) else {
                 if bucket.shards.dense.iter().any(Option::is_some) {
                     return Ok(None);
                 }
@@ -2666,7 +2656,7 @@ impl MetalBackend {
             };
             topo_info[topology] = Some(FastTopoInfo {
                 dtype: bucket.dtype,
-                shape_words,
+                shape_word,
                 params: geometry.parameters(),
                 slots_div,
                 stride: geometry.slot_stride_elements(),
@@ -3062,9 +3052,7 @@ impl MetalBackend {
                     out[0] = (task.base + local_i) as u32;
                     out[1] = offset_u64 as u32;
                 }
-                out[2] = info.shape_words[0];
-                out[3] = info.shape_words[1];
-                out[4] = info.shape_words[2];
+                out[2] = info.shape_word;
             }
         })?;
 
@@ -3340,7 +3328,7 @@ impl MetalBackend {
     /// thread.
     ///
     /// Keeping this sequential avoids waking the CPU worker pool (and
-    /// contending on `DeviceOwner`'s buffer table lock) for a ~8 MB copy; on
+    /// contending on `DeviceOwner`'s buffer table lock) for a ~4.8 MB copy at 400k; on
     /// the overlapped flat-F32 path it runs on the off-CPU thread behind
     /// concurrent CPU Phases 5–6.
     fn upload_touched_shard_jobs(&mut self) -> Result<(), CoreError> {
@@ -3727,7 +3715,7 @@ impl MetalBackend {
         if count > 0 {
             // Keep `stage_flat_f32` minimal: only pre-size device global and
             // shard-job buffers (no-op in steady state, surfaces budget errors
-            // during staging). All host->device copies (compact ~8 MB shard
+            // during staging). All host->device copies (compact ~4.8 MB shard
             // job words + contiguous ~166 MB inputs), GPU dispatch, and ~57 MB
             // output readback then run sequentially on the off-CPU overlap
             // thread inside `finish_staged_flat_f32` — completely hidden behind
@@ -4380,6 +4368,23 @@ mod staging_tests {
     use flife_neural::{ArenaSlot, ControllerJob, DenseTopology, RawOutputs, ReferenceController};
 
     use super::{narrow_inputs, unpack_outputs};
+
+    #[test]
+    fn compact_jobs_keep_the_row_offset_and_every_supported_hidden_shape() {
+        let widest = u16::try_from(super::WIDEST_HIDDEN).expect("Metal hidden width");
+        for first in 1..=widest {
+            for second in 0..=widest {
+                let widths = [u32::from(first), u32::from(second)];
+                let depth = if second == 0 { 1 } else { 2 };
+                let topology = DenseTopology::new(&widths[..depth]).expect("valid topology");
+                let words = super::job_words(&topology, topology.parameter_count(), 12_345, 678)
+                    .expect("metal job");
+                let [a, b] = first.to_le_bytes();
+                let [c, d] = second.to_le_bytes();
+                assert_eq!(words, [678, 12_345, u32::from_le_bytes([a, b, c, d])]);
+            }
+        }
+    }
 
     #[test]
     fn pool_narrow_inputs_and_in_place_unpack_outputs_match_serial_across_shapes() {

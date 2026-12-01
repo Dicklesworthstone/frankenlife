@@ -242,22 +242,29 @@ constant uint TINY_BITS = 0x0C800000u;
 constant uint HALF_TINY_INPUT_BITS = 0x18800000u;
 
 // One threadgroup per organism, one thread per output neuron in turn. `jobs`
-// holds five words per organism: its row (`slot`) in `inputs`, `outputs` and
+// holds three words per organism: its row (`slot`) in `inputs`, `outputs` and
 // `faults`, the offset of its parameters in `params` (in elements of `W`),
-// its hidden-layer count (1 or 2) and its hidden widths. `dims` holds two
+// and its hidden widths in low/high halves (zero high half for one layer). `dims` holds two
 // words: `[input_width, raw_output_width]` (`<= 128`, `<= 80`). One dispatch
 // serves one parameter shard, so the rows of a command's dispatches
 // interleave. A nonzero word in `faults` defers the organism to the host,
 // which evaluates it on the reference controller: for its error, or for its
 // exact value.
 //
+struct ControllerJob {
+    uint row;
+    uint parameter_offset;
+    uint shape;
+};
+static_assert(sizeof(ControllerJob) == 12, "controller job stride");
+
 // F32 forward pass using coalesced float4 weight/activation loads when
 // 4-element aligned, vectorized uint4 min_z tracking off the FP addition chain,
 // and register-accumulated local_fault flushed once via simd_or at exit.
 static void forward_pass_f32(
     device const float *params,
     device const float *inputs,
-    device const uint *jobs,
+    device const ControllerJob *jobs,
     device float *outputs,
     device uint *faults,
     device const uint *dims,
@@ -279,7 +286,7 @@ static void forward_pass_f32(
     }
     uint input_width = dims[0];
     uint output_width = dims[1];
-    uint slot = jobs[organism * 5u];
+    uint slot = jobs[organism].row;
     if (input_width == 0u || input_width > MAX_INPUTS || output_width == 0u || output_width > MAX_OUTPUTS) {
         if (lane == 0u) {
             faults[slot] = FAULT_NONFINITE;
@@ -296,9 +303,10 @@ static void forward_pass_f32(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    uint offset = jobs[organism * 5u + 1u];
-    uint hidden = jobs[organism * 5u + 2u];
-    uint widths[2] = {jobs[organism * 5u + 3u], jobs[organism * 5u + 4u]};
+    uint offset = jobs[organism].parameter_offset;
+    uint shape = jobs[organism].shape;
+    uint widths[2] = {shape & 0xffffu, shape >> 16};
+    uint hidden = widths[1] == 0u ? 1u : 2u;
     threadgroup const float4 *source4 = sensed4;
     uint fan_in = input_width;
     for (uint layer = 0u; layer <= hidden; ++layer) {
@@ -403,7 +411,7 @@ static void forward_pass_f32(
 static void forward_pass_half(
     device const half *params,
     device const float *inputs,
-    device const uint *jobs,
+    device const ControllerJob *jobs,
     device float *outputs,
     device uint *faults,
     device const uint *dims,
@@ -425,7 +433,7 @@ static void forward_pass_half(
     }
     uint input_width = dims[0];
     uint output_width = dims[1];
-    uint slot = jobs[organism * 5u];
+    uint slot = jobs[organism].row;
     if (input_width == 0u || input_width > MAX_INPUTS || output_width == 0u || output_width > MAX_OUTPUTS) {
         if (lane == 0u) {
             faults[slot] = FAULT_NONFINITE;
@@ -449,9 +457,10 @@ static void forward_pass_half(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    uint offset = jobs[organism * 5u + 1u];
-    uint hidden = jobs[organism * 5u + 2u];
-    uint widths[2] = {jobs[organism * 5u + 3u], jobs[organism * 5u + 4u]};
+    uint offset = jobs[organism].parameter_offset;
+    uint shape = jobs[organism].shape;
+    uint widths[2] = {shape & 0xffffu, shape >> 16};
+    uint hidden = widths[1] == 0u ? 1u : 2u;
     threadgroup const float4 *source4 = sensed4;
     uint fan_in = input_width;
     for (uint layer = 0u; layer <= hidden; ++layer) {
@@ -562,7 +571,7 @@ static void forward_pass_half(
 kernel void controller_forward(
     device const float *params [[buffer(0)]],
     device const float *inputs [[buffer(1)]],
-    device const uint *jobs [[buffer(2)]],
+    device const ControllerJob *jobs [[buffer(2)]],
     device float *outputs [[buffer(3)]],
     device uint *faults [[buffer(4)]],
     device const uint *dims [[buffer(5)]],
@@ -585,7 +594,7 @@ kernel void controller_forward(
 kernel void controller_forward_half(
     device const half *params [[buffer(0)]],
     device const float *inputs [[buffer(1)]],
-    device const uint *jobs [[buffer(2)]],
+    device const ControllerJob *jobs [[buffer(2)]],
     device float *outputs [[buffer(3)]],
     device uint *faults [[buffer(4)]],
     device const uint *dims [[buffer(5)]],

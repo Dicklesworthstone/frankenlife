@@ -220,6 +220,21 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
         cfg.chemistry.maximum_efficiency = e;
         return Ok(());
     }
+    if key == "decay" {
+        let d: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+        cfg.world.decay_per_second = d;
+        return Ok(());
+    }
+    if key == "diffusion" {
+        let d: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+        cfg.world.diffusion = d;
+        return Ok(());
+    }
+    if key == "basal" {
+        let b: f64 = val.parse().map_err(|_| bad("expected positive float"))?;
+        cfg.costs.basal_energy_per_second = b;
+        return Ok(());
+    }
     let v3 = cfg.v3.get_or_insert_with(flife_core::v3::V3Config::default);
     match key {
         "fluid" => match val {
@@ -417,9 +432,21 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
             let g: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
             v3.control.morphogen_chemotaxis_gain = g;
         }
+        "morph-cost" => {
+            let c: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+            v3.morphogens.secretion_cost_per_unit = c;
+        }
         "power" => {
             let p: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
             v3.ambient.power_per_area = p;
+        }
+        "purity" => {
+            let p: f64 = val.parse().map_err(|_| bad("expected float in [0, 1]"))?;
+            v3.ambient.chemical_purity = p;
+        }
+        "gravity" => {
+            let g: f64 = val.parse().map_err(|_| bad("expected finite float"))?;
+            v3.environment.gravity_y = g;
         }
         "cell-radius" => {
             let r: f64 = val.parse().map_err(|_| bad("expected positive float"))?;

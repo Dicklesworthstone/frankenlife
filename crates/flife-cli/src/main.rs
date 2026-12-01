@@ -696,6 +696,10 @@ enum V3Action {
         center: Option<String>,
         #[arg(long, default_value = "cellular")]
         style: String,
+        #[arg(long, default_value_t = 0.08)]
+        aura: f32,
+        #[arg(long)]
+        radius: Option<f32>,
     },
     /// Batch-render a directory of `.v3epoch`/`.v4` files to PNGs and optional MP4.
     BatchRender {
@@ -1421,6 +1425,8 @@ fn run_v3_action(action: V3Action) -> ExitCode {
             zoom,
             center,
             style,
+            aura,
+            radius,
         } => {
             let render_style = match parse_v3_style(&style) {
                 Ok(s) => s,
@@ -1440,6 +1446,8 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                cell_radius_override: radius,
+                morphogen_overlay_gain: aura.clamp(0.0, 1.0),
                 ..V3CameraStyle::default()
             };
             match write_epoch_png(&epoch, &camera, &out) {

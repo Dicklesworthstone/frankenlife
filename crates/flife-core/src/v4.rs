@@ -493,6 +493,15 @@ pub struct V4AmbientConfig {
     pub chemical_purity: f64,
     /// Beer-Lambert optical canopy self-shading coefficient `alpha_shade >= 0`.
     pub canopy_shading: f64,
+    /// Optional count of drifting patchy Gaussian solar blooms (`0` = uniform sheet; `1..=16`).
+    pub bloom_count: u32,
+    /// Gaussian spatial radius `sigma` (world units) of each drifting solar bloom.
+    pub bloom_radius: f64,
+    /// Steady toroidal drift speed of each solar bloom (world units / simulation second).
+    pub bloom_speed: f64,
+    /// Uniform oligotrophic background fraction in `[0, 1]` outside solar blooms
+    /// (total mean solar power remains strictly equal to `power_per_area`, `INV-03`).
+    pub bloom_background_fraction: f64,
 }
 
 impl Default for V4AmbientConfig {
@@ -506,6 +515,10 @@ impl Default for V4AmbientConfig {
             chemical_mode: "biome-mosaic".to_owned(),
             chemical_purity: 0.50,
             canopy_shading: 0.12,
+            bloom_count: 0,
+            bloom_radius: 28.0,
+            bloom_speed: 0.45,
+            bloom_background_fraction: 0.08,
         }
     }
 }
@@ -954,6 +967,12 @@ pub(crate) fn validate_v4(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
                 "|spatial_gradient_y| + wave_amplitude must be <= 0.98 so ambient inflow stays nonnegative everywhere, got {:.4}",
                 v4.ambient.spatial_gradient_y.abs() + v4.ambient.wave_amplitude
             ),
+        });
+    }
+    if v4.ambient.bloom_count > 16 {
+        issues.push(ConfigIssue {
+            path: "v4.ambient.bloom_count".to_owned(),
+            problem: format!("must be in 0..=16, got {}", v4.ambient.bloom_count),
         });
     }
     if v4.environment.chamber_count_x == 0 || v4.environment.chamber_count_x > 16 {

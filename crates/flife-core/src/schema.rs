@@ -1881,6 +1881,18 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.text("v4.ambient", "chemical_mode", &a.chemical_mode);
         r.float("v4.ambient", "chemical_purity", a.chemical_purity, U::Dimensionless, UnitClosed);
         r.float("v4.ambient", "canopy_shading", a.canopy_shading, U::Dimensionless, NonNegative);
+        if a.bloom_count > 0 {
+            r.int("v4.ambient", "bloom_count", a.bloom_count, U::Count, AtLeastOne);
+            r.float("v4.ambient", "bloom_radius", a.bloom_radius, U::WorldLength, Positive);
+            r.float("v4.ambient", "bloom_speed", a.bloom_speed, U::WorldLengthPerSecond, NonNegative);
+            r.float(
+                "v4.ambient",
+                "bloom_background_fraction",
+                a.bloom_background_fraction,
+                U::Dimensionless,
+                UnitClosed,
+            );
+        }
 
         let e = &v4.environment;
         r.boolean("v4.environment", "enabled", e.enabled);

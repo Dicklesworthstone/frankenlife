@@ -1576,6 +1576,7 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   `--run`'s (FL-024).
 - FL-023 / FL-050 timeline and export:
   - `export` provides live-capture export (the frames the Studio drew at its wall times); `export_cinema` (`--export-size <1080p|4k|WxH>`, `--export-every-ticks <N>`, `--export-camera <FILE>`) adds FL-050 Cinema export at 1080p (`1920×1080 @ 1x`) and 4K (`3840×2160 @ 2x`) with exact integer-tick `ExportMode::SimulationTime` sampling and torus-aware smoothstep `CameraPath` evaluation. `flife render` remains the headless CLI renderer for configurations and run directories without a Studio timeline.
+  - To export a clip, use `--export-tick-range 121..=150 --export-every-ticks 5`. This produces six frames at ticks 121, 126, 131, 136, 141 and 146. Video time starts at zero. Camera keys and interventions keep their absolute ticks, and replay verifies the original recording’s closing digest.
   - The video is y4m, FrankenManim's raw 4:2:0 path; `--export-mp4` also encodes it as H.264 MP4. That runs
     the ffmpeg first on the `PATH`, as `flife render --video` does, not FrankenManim's negotiated ffmpeg boundary
     (`fmn-output`, which hashes and runs a private copy of the executable). The manifest names that ffmpeg's

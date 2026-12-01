@@ -329,6 +329,11 @@ fn fl050_simulation_time_sampling_and_camera_timeline_stability() {
 
     // Invalid ranges / timesteps refused cleanly.
     assert!(plan_simulation_samples(10, 5, every, dt, fps).is_err());
+    assert!(plan_simulation_samples(0, u64::MAX, NonZeroU64::MIN, dt, fps).is_err());
+    let final_tick =
+        plan_simulation_samples(u64::MAX, u64::MAX, every, dt, fps).expect("last tick");
+    assert_eq!(final_tick.len(), 1);
+    assert_eq!(final_tick[0].tick, u64::MAX);
     assert!(plan_simulation_samples(0, 10, every, 0.0, fps).is_err());
     assert!(plan_simulation_samples(0, 10, every, f64::NAN, fps).is_err());
 
@@ -1000,6 +1005,32 @@ fn g10_cinema_1080p_and_4k_simulation_time_export_with_v2_mappings_and_camera() 
     }
     assert!(out_1080.join(MANIFEST_FILE).exists());
 
+    // Replay the earlier brush and view changes without rendering a prefix.
+    // The requested end lies between samples; the source closes even later.
+    let clip_options = CinemaOptions {
+        mode: ExportMode::SimulationInterval {
+            start_tick: 2,
+            end_tick: 3,
+            every_ticks: NonZeroU64::new(2).expect("every 2"),
+        },
+        ..opts_1080.clone()
+    };
+    let clip = export_cinema(&config, &text, &clip_options, &fresh("cinema-clip")).expect("clip");
+    assert_eq!(clip.sample_tick_range, Some([2, 3]));
+    assert_eq!(clip.ticks, [2, 2]);
+    assert_eq!(clip.frames.len(), 1);
+    assert_eq!(clip.frames[0].frame, 0);
+    assert_eq!(clip.frames[0].wall_seconds, 0.0);
+    assert_eq!(clip.frames[0].sha256, manifest_1080.frames[1].sha256);
+    assert_eq!(
+        clip.frames[0].sim_seconds,
+        manifest_1080.frames[1].sim_seconds
+    );
+    assert_eq!(clip.video.as_ref().expect("clip video").slots, 1);
+    assert_eq!(clip.commands, manifest_1080.commands);
+    assert_eq!(clip.end_tick, 4);
+    assert_eq!(clip.digest, manifest_1080.digest);
+
     // 2. Cinema 4K simulation-time export every 4 ticks -> ticks 0, 4 (2 frames).
     let out_4k = fresh("cinema-4k");
     let mut opts_4k = CinemaOptions::cinema_4k(
@@ -1395,6 +1426,35 @@ fn g10_cinema_60fps_square_4k_and_live_v2_overlay_cycling() {
         live_density.frames[0].sha256, sim_density.frames[0].sha256,
         "LiveCapture frame 0 must bin density at the target Cinema resolution, matching SimulationTime"
     );
+}
+
+/// Clip bounds are validated before renderer selection or output creation.
+#[test]
+fn cinema_refuses_a_clip_outside_the_recorded_ticks() {
+    let config = ValidatedConfig::from_toml(PRESET).expect("reference config");
+    let timeline = timeline_text(&[
+        TimelineRecord::header(&config, [16, 16], Style::default()),
+        TimelineRecord::End {
+            tick: 4,
+            digest: "0".repeat(64),
+            applied: Vec::new(),
+        },
+    ]);
+    for [start_tick, end_tick] in [[3, 5], [3, 2]] {
+        let options = CinemaOptions {
+            mode: ExportMode::SimulationInterval {
+                start_tick,
+                end_tick,
+                every_ticks: NonZeroU64::MIN,
+            },
+            ..CinemaOptions::cinema_1080p(NonZeroU32::MIN, NonZeroU64::MIN)
+        };
+        let out = fresh("cinema-invalid-clip");
+        let error = export_cinema(&config, &timeline, &options, &out).expect_err("invalid clip");
+        assert!(matches!(error, CoreError::StateConflict { .. }));
+        assert!(error.to_string().contains("tick range"), "{error}");
+        assert!(!out.exists());
+    }
 }
 
 /// Regression: in `SimulationTime` Cinema export, `TimelineRecord::Select` for

@@ -28,7 +28,7 @@
 //! window composited it.
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use flife_cli::CameraPath;
@@ -1206,7 +1206,7 @@ pub(crate) struct ReplayConfig<'a> {
     pub target_resolution: Option<([u32; 2], f64)>,
     pub extra_render_bytes: u64,
     pub camera: Option<&'a CameraPath>,
-    pub sample_every_ticks: Option<(NonZeroU64, std::num::NonZeroU32)>,
+    pub simulation_frames: Option<&'a [crate::export::Planned]>,
 }
 
 /// What a replay reached.
@@ -1260,7 +1260,7 @@ pub fn replay(
         target_resolution: None,
         extra_render_bytes: 0,
         camera: None,
-        sample_every_ticks: None,
+        simulation_frames: None,
     };
     let (replayed, _admitted, ()) =
         replay_with(config, records, &cfg, |_| Ok(()), |(), frame| drawn(frame))?;
@@ -1387,18 +1387,9 @@ pub(crate) fn replay_with<S>(
     let font = HudFont::bundled()?;
 
     let mut frames = 0_u64;
-    if let Some((every_ticks, fps)) = options.sample_every_ticks {
-        // Simulation-time export (plan §13.8, FL-050): sample exact integer
-        // ticks `opened + k * every_ticks <= end`, applying recorded
-        // presentation changes (style, camera, overlay, selection, region) in
-        // committed-tick order up to each sample tick.
-        let samples = crate::export::plan_simulation_samples(
-            opened,
-            *end,
-            every_ticks,
-            config.report().timestep.seconds_per_tick(),
-            fps,
-        )?;
+    if let Some(samples) = options.simulation_frames {
+        // Replay consumes the export's planned absolute ticks. Include all
+        // earlier presentation events so a clip opens with the recorded view.
         // Group recorded presentation events by the committed tick active when
         // they occurred.
         let mut events_by_tick: Vec<(u64, &TimelineRecord)> = Vec::new();
@@ -1508,7 +1499,7 @@ pub(crate) fn replay_with<S>(
                 ReplayFrame {
                     frame: sample.frame,
                     tick: Tick::new(sample.tick),
-                    wall_seconds: sample.video_seconds,
+                    wall_seconds: sample.wall_seconds,
                     pixels: &pixels,
                     style: view.style(),
                     camera_center: vp.center(),

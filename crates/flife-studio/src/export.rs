@@ -96,6 +96,17 @@ pub enum ExportMode {
         /// Committed simulation ticks between consecutive exported frames.
         every_ticks: NonZeroU64,
     },
+    /// Sample a closed interval of the recording. The first frame is at
+    /// `start_tick` and video time zero. Replay still verifies the final
+    /// world digest of the complete timeline.
+    SimulationInterval {
+        /// First sampled absolute tick.
+        start_tick: u64,
+        /// Inclusive upper bound (sampled only if it falls on the cadence).
+        end_tick: u64,
+        /// Committed ticks between consecutive exported frames.
+        every_ticks: NonZeroU64,
+    },
 }
 
 /// Cinema export options (FL-050, G10): supports both `LiveCapture` and
@@ -297,13 +308,14 @@ pub fn plan_simulation_samples(
         )));
     }
     let step = every_ticks.get();
-    let count = (end_tick - start_tick) / step + 1;
-    if count > u64::from(u32::MAX) {
+    let intervals = (end_tick - start_tick) / step;
+    if intervals >= u64::from(u32::MAX) {
         return Err(conflict(format!(
-            "simulation-time export would emit {count} frames, exceeding {}",
+            "simulation-time export would exceed {} frames",
             u32::MAX
         )));
     }
+    let count = intervals + 1;
     let count_usize = usize::try_from(count).map_err(|_| CoreError::Overflow {
         quantity: "cinema simulation-time sample count",
     })?;
@@ -449,6 +461,10 @@ pub struct ExportManifest {
     /// `simulation-time` mode; `None` in `live-capture` mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_every_ticks: Option<u64>,
+    /// Requested inclusive absolute tick range when exporting a clip. The
+    /// last displayed tick in `ticks` can precede this upper bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_tick_range: Option<[u64; 2]>,
     /// Keyframe count of the Cinema [`CameraPath`] used, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_keys: Option<usize>,
@@ -495,10 +511,10 @@ pub struct ExportManifest {
 }
 
 /// One frame the export plans to emit.
-struct Planned {
-    frame: u64,
-    tick: u64,
-    wall_seconds: f64,
+pub(crate) struct Planned {
+    pub(crate) frame: u64,
+    pub(crate) tick: u64,
+    pub(crate) wall_seconds: f64,
     drawable: [u32; 2],
 }
 
@@ -553,6 +569,26 @@ pub fn export_cinema(
     let validated = validate_timeline(config, &records)?;
     let seconds_per_tick = config.report().timestep.seconds_per_tick();
 
+    let sample_tick_range = match options.mode {
+        ExportMode::SimulationInterval {
+            start_tick,
+            end_tick,
+            ..
+        } => {
+            if start_tick < validated.opened
+                || end_tick > validated.end_tick
+                || start_tick > end_tick
+            {
+                return Err(conflict(format!(
+                    "tick range {start_tick}..={end_tick} must lie in the recording {}..={}",
+                    validated.opened, validated.end_tick
+                )));
+            }
+            Some([start_tick, end_tick])
+        }
+        _ => None,
+    };
+
     let (planned, counts, mode_name, sample_every_ticks) = match options.mode {
         ExportMode::LiveCapture => {
             let planned: Vec<Planned> = validated
@@ -569,10 +605,12 @@ pub fn export_cinema(
             let counts = slot_counts(&walls, options.frames_per_second)?;
             (planned, counts, "live-capture", None)
         }
-        ExportMode::SimulationTime { every_ticks } => {
+        ExportMode::SimulationTime { every_ticks }
+        | ExportMode::SimulationInterval { every_ticks, .. } => {
+            let [start, end] = sample_tick_range.unwrap_or([validated.opened, validated.end_tick]);
             let samples = plan_simulation_samples(
-                validated.opened,
-                validated.end_tick,
+                start,
+                end,
                 every_ticks,
                 seconds_per_tick,
                 options.frames_per_second,
@@ -663,12 +701,7 @@ pub fn export_cinema(
         target_resolution,
         extra_render_bytes,
         camera: options.camera.as_ref(),
-        sample_every_ticks: match options.mode {
-            ExportMode::LiveCapture => None,
-            ExportMode::SimulationTime { every_ticks } => {
-                Some((every_ticks, options.frames_per_second))
-            }
-        },
+        simulation_frames: sample_every_ticks.map(|_| planned.as_slice()),
     };
     let (replayed, admitted, video) = replay_with(
         config,
@@ -811,6 +844,7 @@ pub fn export_cinema(
         ticks,
         end_tick: replayed.tick.get(),
         sample_every_ticks,
+        sample_tick_range,
         camera_keys: options.camera.as_ref().map(|path| path.keys.len()),
         seconds_per_tick,
         digest: replayed.digest,

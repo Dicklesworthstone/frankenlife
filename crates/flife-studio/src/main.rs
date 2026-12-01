@@ -230,6 +230,10 @@ struct Cli {
     /// frame every N committed ticks (0 dropped, 0 repeated video slots).
     #[arg(long, value_name = "TICKS", requires = "export")]
     export_every_ticks: Option<NonZeroU64>,
+    /// Sample only this inclusive absolute tick range. Frame zero shows START.
+    /// END is sampled when it falls on the requested cadence.
+    #[arg(long, value_name = "START..=END", requires = "export_every_ticks", value_parser = parse_export_tick_range)]
+    export_tick_range: Option<[u64; 2]>,
     /// JSON camera keyframe path (`flife render --camera` format) evaluated
     /// smoothly across integer ticks during Cinema export (FL-050, G10).
     #[arg(long, value_name = "FILE", requires = "export")]
@@ -361,6 +365,22 @@ fn storage(operation: &'static str, path: &Path, error: &std::io::Error) -> Core
     }
 }
 
+fn parse_export_tick_range(text: &str) -> Result<[u64; 2], String> {
+    let (start, end) = text
+        .split_once("..=")
+        .ok_or_else(|| format!("expected START..=END, got `{text}`"))?;
+    let start = start
+        .parse::<u64>()
+        .map_err(|_| format!("invalid starting tick `{start}`"))?;
+    let end = end
+        .parse::<u64>()
+        .map_err(|_| format!("invalid ending tick `{end}`"))?;
+    if start > end {
+        return Err(format!("starting tick {start} exceeds ending tick {end}"));
+    }
+    Ok([start, end])
+}
+
 /// `--export`: replay `timeline` and export it to `out`.
 fn export_timeline(config: &ValidatedConfig, cli: &Cli, timeline: &Path, out: &Path) -> ExitCode {
     let text = match std::fs::read_to_string(timeline) {
@@ -396,7 +416,14 @@ fn export_timeline(config: &ValidatedConfig, cli: &Cli, timeline: &Path, out: &P
         mode: cli
             .export_every_ticks
             .map_or(ExportMode::LiveCapture, |every_ticks| {
-                ExportMode::SimulationTime { every_ticks }
+                match cli.export_tick_range {
+                    Some([start_tick, end_tick]) => ExportMode::SimulationInterval {
+                        start_tick,
+                        end_tick,
+                        every_ticks,
+                    },
+                    None => ExportMode::SimulationTime { every_ticks },
+                }
             }),
         resolution: cli.export_size,
         pixels_per_point: None,
@@ -3460,6 +3487,8 @@ mod tests {
             "1080p",
             "--export-every-ticks",
             "4",
+            "--export-tick-range",
+            "17..=29",
             "--export-camera",
             "cam.json",
         ])
@@ -3472,6 +3501,7 @@ mod tests {
                 .map(std::num::NonZeroU64::get),
             Some(4)
         );
+        assert_eq!(cinema_1080.0.export_tick_range, Some([17, 29]));
         assert!(cinema_1080.0.export_camera.is_some());
         let cinema_4k = parse_raw(&[
             "v2.toml",
@@ -3530,6 +3560,26 @@ mod tests {
                 "d",
                 "--export-every-ticks",
                 "0",
+            ][..],
+            &[
+                "v2.toml",
+                "--export",
+                "t",
+                "--out",
+                "d",
+                "--export-tick-range",
+                "4..=8",
+            ][..],
+            &[
+                "v2.toml",
+                "--export",
+                "t",
+                "--out",
+                "d",
+                "--export-every-ticks",
+                "2",
+                "--export-tick-range",
+                "8..=4",
             ][..],
             &["v2.toml", "--export-size", "1080p"][..],
         ] {

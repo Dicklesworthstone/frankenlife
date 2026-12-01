@@ -1,0 +1,130 @@
+//! Headless Metal offscreen integration tests for the live V4 & V3 cellular Studio
+//! viewport (`flife_studio::cellular_live`).
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+use flife_backend_metal::ControllerChoice;
+use flife_core::CoreError;
+use flife_manim::Look;
+use flife_studio::Surface;
+use flife_studio::cellular_live::{
+    CellularKind, CellularStudioOptions, detect_cellular_input, run_cellular_studio,
+};
+
+fn repo_preset(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../presets")
+        .join(name)
+}
+
+#[test]
+fn detect_cellular_input_distinguishes_v4_v3_and_v1() {
+    assert_eq!(
+        detect_cellular_input(&repo_preset("genesis-v4.toml")).expect("detect v4"),
+        Some(CellularKind::V4Config)
+    );
+    assert_eq!(
+        detect_cellular_input(&repo_preset("biosphere-v3.toml")).expect("detect v3"),
+        Some(CellularKind::V3Config)
+    );
+    assert_eq!(
+        detect_cellular_input(&repo_preset("reference-small-world.toml")).expect("detect v1"),
+        None
+    );
+}
+
+#[test]
+fn cellular_studio_offscreen_runs_live_metal_v4_and_renders_non_empty_frames() {
+    let preset = repo_preset("genesis-v4.toml");
+    let opts = CellularStudioOptions {
+        size: Some([512, 512]),
+        resizable: false,
+        run_on_open: true,
+        controllers: ControllerChoice::Auto,
+        look: Look::Sphere,
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.45),
+        ab_switches: vec!["brain=16x12".to_owned()],
+        preparation_threads: None,
+        quiet: true,
+    };
+
+    let report = match run_cellular_studio(&preset, CellularKind::V4Config, &opts) {
+        Ok(r) => r,
+        Err(CoreError::MissingCapability { .. }) => return, // Skip cleanly on non-Metal CI hosts
+        Err(err) => panic!("V4 cellular studio offscreen failed: {err}"),
+    };
+
+    eprintln!(
+        "[Studio V4 offscreen] backend={} device={} ticks={} pop={} frames={} non_black={:?} elapsed={:.2}s",
+        report.backend,
+        report.device,
+        report.ticks_committed,
+        report.final_population,
+        report.frames_drawn,
+        report.non_black_pixels,
+        report.elapsed_seconds
+    );
+    assert_eq!(report.model, "field-ecology-v4");
+    assert!(
+        report.ticks_committed > 0,
+        "V4 cellular studio must advance committed ticks on background worker"
+    );
+    assert!(
+        report.frames_drawn > 0,
+        "V4 cellular studio must render live Metal 3D frames"
+    );
+    assert!(
+        report.final_population > 0,
+        "V4 ecology must remain populated"
+    );
+    assert!(
+        report.non_black_pixels.unwrap_or(0) > 1000,
+        "Rendered Metal frame must contain visible colored organisms and HUD (got {:?})",
+        report.non_black_pixels
+    );
+}
+
+#[test]
+fn cellular_studio_offscreen_runs_live_metal_v3_and_renders_non_empty_frames() {
+    let preset = repo_preset("biosphere-v3.toml");
+    let opts = CellularStudioOptions {
+        size: Some([512, 512]),
+        resizable: false,
+        run_on_open: true,
+        controllers: ControllerChoice::Auto,
+        look: Look::Glow,
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.45),
+        ab_switches: Vec::new(),
+        preparation_threads: None,
+        quiet: true,
+    };
+
+    let report = match run_cellular_studio(&preset, CellularKind::V3Config, &opts) {
+        Ok(r) => r,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(err) => panic!("V3 cellular studio offscreen failed: {err}"),
+    };
+
+    eprintln!(
+        "[Studio V3 offscreen] backend={} device={} ticks={} pop={} frames={} non_black={:?} elapsed={:.2}s",
+        report.backend,
+        report.device,
+        report.ticks_committed,
+        report.final_population,
+        report.frames_drawn,
+        report.non_black_pixels,
+        report.elapsed_seconds
+    );
+    assert_eq!(report.model, "field-ecology-v3");
+    assert!(report.ticks_committed > 0);
+    assert!(report.frames_drawn > 0);
+    assert!(report.final_population > 0);
+    assert!(report.non_black_pixels.unwrap_or(0) > 1000);
+}

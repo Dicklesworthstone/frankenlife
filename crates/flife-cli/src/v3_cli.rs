@@ -1107,12 +1107,20 @@ pub fn batch_render_v3_epochs_with_camera(
                 &fps.max(1).to_string(),
                 "-i",
                 &pattern.to_string_lossy(),
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                 "-c:v",
                 "libx264",
-                "-pix_fmt",
-                "yuv420p",
                 "-crf",
                 "16",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "iec61966-2-1",
+                "-movflags",
+                "+faststart",
                 &mp4.to_string_lossy(),
             ])
             .status()
@@ -1140,6 +1148,21 @@ pub fn compare_v3_checkpoints(path_a: &Path, path_b: &Path) -> Result<V3ParityRe
     let raw_b = std::fs::read(path_b).map_err(|e| io_err("read checkpoint B", path_b, &e))?;
     let a = V3World::decode_checkpoint_v4(&raw_a)?;
     let b = V3World::decode_checkpoint_v4(&raw_b)?;
+
+    let ga = a.field().grid();
+    let gb = b.field().grid();
+    if ga.cells_x() != gb.cells_x() || ga.cells_y() != gb.cells_y() {
+        return Err(CoreError::LayoutMismatch {
+            buffer: "v3 checkpoint parity grids",
+            detail: format!(
+                "grid A is {}x{} but grid B is {}x{}",
+                ga.cells_x(),
+                ga.cells_y(),
+                gb.cells_x(),
+                gb.cells_y()
+            ),
+        });
+    }
 
     let fe_a = a.field().conserved_energy_total();
     let fe_b = b.field().conserved_energy_total();
@@ -1285,7 +1308,7 @@ pub fn parse_v3_style(s: &str) -> Result<V3RenderStyle, CoreError> {
         CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
             path: "--style".to_owned(),
             problem: format!(
-                "expected cellular, spheres, points, raw-energy, morphogen-0..3, pressure, or vorticity; got `{s}`"
+                "expected cellular, spheres, points, raw-energy, morphogen-0..3, pressure, vorticity, or protease; got `{s}`"
             ),
         }])
     })

@@ -585,7 +585,7 @@ fn render_rgba8_inner(
                 let u = wx / epoch.world_width;
                 let ix =
                     ((u.rem_euclid(1.0) * (gw as f64)).floor() as usize).min(gw.saturating_sub(1));
-                if epoch.barrier[iy * gw + ix] > 0.5 {
+                if epoch.barrier.get(iy * gw + ix).copied().unwrap_or(0.0) > 0.5 {
                     hdr[row + px] = [0.055, 0.060, 0.072];
                 }
             }

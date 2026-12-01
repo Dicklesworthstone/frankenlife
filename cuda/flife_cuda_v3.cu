@@ -271,6 +271,7 @@ struct GpuReplica {
         CUDA_CHECK(cudaMemcpy(d_free_top, &free_top, sizeof(int32_t), cudaMemcpyHostToDevice));
         unsigned long long nid = (unsigned long long)(start_next_org_id);
         CUDA_CHECK(cudaMemcpy(d_next_org_id, &nid, sizeof(unsigned long long), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemset(d_stats, 0, sizeof(TickStatsDev)));
         CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 
@@ -304,7 +305,6 @@ struct GpuReplica {
     // (before P2P density sum, tight-junction diffusion, and Beer-Lambert shaded ambient!)
     void launch_phase1a(const V3SimConfig& cfg, uint64_t /*cur_tick*/) {
         CUDA_CHECK(cudaSetDevice(dev_id));
-        CUDA_CHECK(cudaMemsetAsync(d_stats, 0, sizeof(TickStatsDev), stream));
         CUDA_CHECK(cudaMemsetAsync(d_counts, 0, 4 * sizeof(int32_t), stream));
 
         // 0. Build compact active_slots list (1 launch across cap; ~0.03 ms!)
@@ -533,6 +533,7 @@ struct GpuReplica {
         CUDA_CHECK(cudaSetDevice(dev_id));
         TickStatsDev out{};
         CUDA_CHECK(cudaMemcpyAsync(&out, d_stats, sizeof(TickStatsDev), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaMemsetAsync(d_stats, 0, sizeof(TickStatsDev), stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
         return out;
     }
@@ -824,19 +825,20 @@ int main(int argc, char** argv) {
                 auto now = std::chrono::steady_clock::now();
                 double secs = std::max(1e-9, std::chrono::duration<double>(now - win_t0).count());
                 double tps = double(win_ticks) / secs;
+                double inv_wt = 1.0 / double(std::max<uint64_t>(1ull, win_ticks));
 
                 std::cout << std::setprecision(10)
                           << "{\"schema\":\"frankenlife.v3.cuda.v1\""
                           << ",\"gpus\":" << n_gpus
                           << ",\"tick\":" << cur_tick
                           << ",\"population\":" << live
-                          << ",\"births_tick\":" << b_t
-                          << ",\"deaths_tick\":" << d_t
+                          << ",\"births_window\":" << b_t
+                          << ",\"deaths_window\":" << d_t
                           << ",\"refused_births\":" << win_refused
                           << ",\"ticks_per_second\":" << tps
                           << ",\"field_energy\":" << st0.field_energy
                           << ",\"organism_energy\":" << org_e
-                          << ",\"signaling_flow\":" << sig
+                          << ",\"signaling_flow\":" << (sig * inv_wt)
                           << ",\"rms_vorticity\":" << rms_vort
                           << ",\"total_morphogen_mass\":" << st0.morph_mass_sum
                           << ",\"epigenetic_variance\":" << epi_var

@@ -22,7 +22,7 @@ tick_numerator = 1
 tick_denominator = 32
 transport_scheme = "positive-five-point-v1"
 diffusion = 0.40
-decay_per_second = 0.04
+decay_per_second = 0.06
 stability_policy = "subcycle"
 exchange_kernel = "grid-cic-v1"
 tiny_energy_policy = "dissipate-and-record"
@@ -57,7 +57,7 @@ path_direction_interval_seconds = 30.0
 [chemistry]
 family = "bounded-affinity-v1"
 heritable_traits = ["affinity_direction", "motion_response", "sensing_scale"]
-maximum_efficiency = 0.90
+maximum_efficiency = 0.62
 affinity_norm_limit = 1.0
 affinity_gain = 4.0
 discrimination_threshold = 0.05
@@ -209,19 +209,21 @@ octave2_diffusion = 30.0
 octave2_decay_per_second = 0.20
 octave3_diffusion = 110.0
 octave3_decay_per_second = 0.08
-secretion_cost_per_unit = 0.004
+secretion_cost_per_unit = 0.010
 max_secretion_rate_per_second = 3.0
 sensing_scale = 0.85
 gradient_length_scale = 5.0
+sensing_mode = "weber-fechner"
 
 [v3.ambient]
 enabled = true
-power_per_area = 0.50
+power_per_area = 1.05
 spatial_gradient_y = 0.0
 wave_amplitude = 0.20
 wave_period_seconds = 140.0
 chemical_mode = "biome-mosaic"
-chemical_purity = 0.75
+chemical_purity = 0.55
+canopy_shading = 0.25
 
 [v3.environment]
 enabled = true
@@ -237,11 +239,13 @@ gravity_y = 0.0
 
 [v3.pressure]
 enabled = true
-stiffness_kappa = 0.95
+stiffness_kappa = 2.5
 rest_density = 1.00
 max_pressure = 16.0
-force_gain = 3.2
+force_gain = 3.0
 density_sensing_scale = 4.0
+eos_mode = "cubic"
+tight_junction_kappa = 2.5
 
 [v3.fluid]
 enabled = true
@@ -257,7 +261,7 @@ vorticity_turn_coupling = 0.75
 [v3.control]
 skip_enabled = true
 nutrient_chemotaxis_gain = 2.4
-morphogen_chemotaxis_gain = 4.8
+morphogen_chemotaxis_gain = 12.0
 thrust_gain = 2.4
 turn_rate_limit = 5.0
 epigenetic_gate_bias = 2.2
@@ -272,18 +276,23 @@ skip_reflex_probability = 0.32
 correlated_std = 0.25
 chemistry_mutation_std = 0.14
 epigenetic_bias_mutation_std = 0.20
+genome_mutation_probability = 0.05
+chemistry_mutation_probability = 0.01
 
 [v3.trophics]
 lysis_enabled = true
 lysis_rate_per_second = 1.25
 lysis_efficiency = 0.90
-symplectic_waste_fraction = 0.78
+symplectic_waste_fraction = 0.85
 senescence_scale_seconds = 95.0
 senescence_max_multiplier = 6.0
+strict_trophics = true
+lysis_mode = "symplectic"
 
 [v3.visual]
 style = "cellular"
-cell_radius_world_units = 0.55
+color_mode = "species"
+cell_radius_world_units = 0.45
 voronoi_sharpness = 7.0
 show_barriers = true
 morphogen_overlay_gain = 0.24

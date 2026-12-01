@@ -262,7 +262,7 @@ pub fn observe_v3(
             let mut gy = scale_g * dsy_raw;
             // SO(2)-equivariant radial clamp so sharp spikes never dominate motor saturation
             let g_mag = gx.hypot(gy);
-            if g_mag > 4.0 && g_mag > 0.0 {
+            if g_mag > 4.0 {
                 let c = 4.0 / g_mag;
                 gx *= c;
                 gy *= c;

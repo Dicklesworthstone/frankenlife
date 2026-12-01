@@ -20,8 +20,8 @@ field_dtype = "f32"
 tick_numerator = 1
 tick_denominator = 32
 transport_scheme = "positive-five-point-v1"
-diffusion = 0.45
-decay_per_second = 0.04
+diffusion = 0.40
+decay_per_second = 0.06
 stability_policy = "subcycle"
 exchange_kernel = "grid-cic-v1"
 tiny_energy_policy = "dissipate-and-record"
@@ -56,7 +56,7 @@ path_direction_interval_seconds = 30.0
 [chemistry]
 family = "bounded-affinity-v1"
 heritable_traits = ["affinity_direction", "motion_response", "sensing_scale"]
-maximum_efficiency = 0.90
+maximum_efficiency = 0.62
 affinity_norm_limit = 1.0
 affinity_gain = 4.0
 discrimination_threshold = 0.05
@@ -208,19 +208,21 @@ octave2_diffusion = 32.0
 octave2_decay_per_second = 0.22
 octave3_diffusion = 100.0
 octave3_decay_per_second = 0.09
-secretion_cost_per_unit = 0.004
+secretion_cost_per_unit = 0.010
 max_secretion_rate_per_second = 2.5
 sensing_scale = 1.0
 gradient_length_scale = 4.0
+sensing_mode = "weber-fechner"
 
 [v3.ambient]
 enabled = true
-power_per_area = 0.58
+power_per_area = 0.95
 spatial_gradient_y = 0.55
 wave_amplitude = 0.16
 wave_period_seconds = 160.0
 chemical_mode = "bands"
-chemical_purity = 0.78
+chemical_purity = 0.60
+canopy_shading = 0.0
 
 [v3.environment]
 enabled = true
@@ -232,15 +234,17 @@ slit_width_cells = 6
 maze_braid_fraction = 0.25
 wall_restitution = 0.45
 gravity_x = 0.0
-gravity_y = -0.30
+gravity_y = -0.18
 
 [v3.pressure]
 enabled = true
-stiffness_kappa = 0.85
-rest_density = 1.15
+stiffness_kappa = 2.5
+rest_density = 1.0
 max_pressure = 14.0
-force_gain = 2.8
+force_gain = 3.0
 density_sensing_scale = 4.0
+eos_mode = "cubic"
+tight_junction_kappa = 2.5
 
 [v3.fluid]
 enabled = true
@@ -256,7 +260,7 @@ vorticity_turn_coupling = 0.65
 [v3.control]
 skip_enabled = true
 nutrient_chemotaxis_gain = 2.4
-morphogen_chemotaxis_gain = 4.0
+morphogen_chemotaxis_gain = 12.0
 thrust_gain = 2.4
 turn_rate_limit = 4.5
 epigenetic_gate_bias = 2.0
@@ -271,18 +275,23 @@ skip_reflex_probability = 0.30
 correlated_std = 0.25
 chemistry_mutation_std = 0.14
 epigenetic_bias_mutation_std = 0.18
+genome_mutation_probability = 0.05
+chemistry_mutation_probability = 0.01
 
 [v3.trophics]
 lysis_enabled = true
 lysis_rate_per_second = 1.15
 lysis_efficiency = 0.90
-symplectic_waste_fraction = 0.75
+symplectic_waste_fraction = 0.85
 senescence_scale_seconds = 100.0
 senescence_max_multiplier = 6.0
+strict_trophics = true
+lysis_mode = "symplectic"
 
 [v3.visual]
 style = "cellular"
-cell_radius_world_units = 0.55
+color_mode = "species"
+cell_radius_world_units = 0.45
 voronoi_sharpness = 6.0
 show_barriers = true
 morphogen_overlay_gain = 0.20

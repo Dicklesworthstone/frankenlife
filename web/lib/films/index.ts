@@ -12,9 +12,15 @@ import confluentPolarity from "./confluent-polarity.json";
 import confluentVeins from "./confluent-veins.json";
 import v3Chambers from "./v3-chambers.json";
 import v3Membranes from "./v3-membranes.json";
+import v4Chambers from "./v4-chambers.json";
+import v4Genesis from "./v4-genesis.json";
+import v4Predation from "./v4-predation.json";
 
-// A JSON import types each array as a list, not a pair; scripts/media.ts & scripts/media-v3.ts write the FilmManifest shape.
+// A JSON import types each array as a list, not a pair; scripts/media.ts, media-v3.ts & media-v4.ts write the FilmManifest shape.
 export const FILM_MANIFESTS = [
+  v4Genesis,
+  v4Predation,
+  v4Chambers,
   v3Membranes,
   v3Chambers,
   confluent,

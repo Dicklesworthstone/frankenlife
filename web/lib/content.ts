@@ -25,6 +25,7 @@ export const siteConfig = {
   showcase: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/showcase/README.md",
   v2Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v2-emergence/README.md",
   v3Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v3_emergence/README.md",
+  v4Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v4_emergence/README.md",
   websiteFilms: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/website-films/README.md",
   license: "https://github.com/Dicklesworthstone/frankenlife/blob/main/LICENSE",
   agents: "https://github.com/Dicklesworthstone/frankenlife/blob/main/AGENTS.md",
@@ -37,24 +38,24 @@ export const filmFacts = {
   ceiling: 262_144,
   tiles: [
     {
-      value: "122k – 262k",
+      value: "20k – 262k",
       label: "independent brains live",
-      body: "The V3.1 films self-regulate at ~122k–128k organisms on a 512² pure field (0 refused births); the v1/v2 confluent trilogy runs at its 262,144 ceiling on an 80-unit torus.",
+      body: "The three V4 films self-regulate at ~20k–33k deep 2-layer brains on 256² (and scale to 200k on 512²); the V3.1 films hold ~122k–128k on 512²; the v1/v2 confluent trilogy runs at its 262,144 ceiling on an 80-unit torus.",
     },
     {
-      value: "Species · energy",
+      value: "Expressed · genome",
       label: "Voronoi cells or spheres",
-      body: "V3.1 colours chemical species on S⁷ as 3D Voronoi-clipped cells over pitch-black ocean; the v1/v2 trilogy colours founder lineage lit by each organism's own energy.",
+      body: "V4 colours expressed epigenetic chemistry a_eff(h) on S⁷ as plump 2× subgrid Voronoi cells over pitch-black ocean; V3.1 colours static chemistry; the v1/v2 trilogy colours founder lineage lit by energy.",
     },
     {
       value: "Real rules",
-      label: "between the five films",
-      body: "The two V3.1 films test damped fluid vs MAC-projected 4×4 vortex chambers with zero contact forces; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
+      label: "across eight films",
+      body: "The three V4 films showcase spatial vision, overdamped anchoring, bidirectional morphogens, protease hunting and clonal differentiation; the V3.1 films test damped vs MAC-projected fluid; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
       label: "long 1× dwell, then zoom",
-      body: "Each film opens on the zoomed-out 1× whole world for 9–11 seconds before easing smoothly into the most active regions chosen by a preview of the same frames.",
+      body: "Each film opens on the zoomed-out 1× whole world for 9.3–11.25 seconds before easing smoothly into 3.5×–6× macro close-ups chosen from the same frames.",
     },
   ],
 };
@@ -70,6 +71,24 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v4-genesis": {
+    tab: "V4 · Genesis",
+    chip: "v4 · 128-retina 256²",
+    title: "V4 overdamped genesis & coral rings",
+    line: "field-ecology-v4 with all seven Option A mechanisms (128-input SO(2) geometric retina, overdamped focal-adhesion anchoring, 2× C¹ TSC subgrid pure-field sterics, bidirectional enzymatic morphogens, extracellular protease digestion and clonal GRN): ~31,000 independent 2-layer brains (6,184 F16 params each) forming hollow rings and branching hydra. Dwells 11.25 s on the whole world before easing into 3.6× and 6× cellular close-ups.",
+  },
+  "v4-predation": {
+    tab: "V4 · Predation",
+    chip: "v4 · 48×32 deep brain",
+    title: "V4 protease wavefronts & clonal GRN",
+    line: "field-ecology-v4 with deep 128→48→32→48 + E_reg brains (9,408 F16 params/org) under scarcity-driven protease warfare and paid immunity armor: ~21,000 organisms carving sweeping emerald-gold-magenta predatory wavefronts and porcelain bridges across pitch-black ocean. Dwells 11.25 s at 1× before zooming to 3.6× and 6×.",
+  },
+  "v4-chambers": {
+    tab: "V4 · Chambers",
+    chip: "v4 · 4×4 doorways",
+    title: "V4 allopatric chambers & doorway arches",
+    line: "field-ecology-v4 inside 16 Neumann chambers joined by 6-cell doorway slits: ~28,000 organisms evolving independent room ecologies, rotating hollow rings and cellular doorway invasions. Dwells 11.25 s on all 16 chambers before 3.6× and 6× macro zooms.",
+  },
   "v3-membranes": {
     tab: "V3 · Core-Shell",
     chip: "v3.1 · damped 512²",
@@ -208,8 +227,24 @@ export const chapters: Chapter[] = [
     ],
   },
   {
-    id: "evidence",
+    id: "v4",
     number: "06",
+    short: "V4",
+    label: "Version 4",
+    title: "Spatial vision, [tissues] and predation.",
+    thesis:
+      "128-input SO(2) retinas, overdamped focal-adhesion anchoring, 2× C¹ TSC subgrid sterics (INV-08), bidirectional morphogens, extracellular protease digestion and paid clonal gene regulation across Reference CPU, Apple Metal and Dual RTX 4090 CUDA.",
+    colour: 10,
+    sections: [
+      { id: "v4-worlds", label: "250k–300k flagships" },
+      { id: "v4-physics", label: "Seven Option A/B switches" },
+      { id: "v4-controls", label: "13-run A/B & 3-seed G9" },
+      { id: "v4-hardware", label: "Parity, speed & residuals" },
+    ],
+  },
+  {
+    id: "evidence",
+    number: "07",
     short: "Proof",
     label: "Evidence",
     title: "Claims, [kept apart].",
@@ -225,15 +260,15 @@ export const chapters: Chapter[] = [
   },
   {
     id: "lab",
-    number: "07",
+    number: "08",
     short: "Lab",
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Fifteen worlds to open across v1, v2 and v3, a native Studio to watch and touch them, and a command line that records everything.",
+      "Nineteen worlds to open across v1, v2, v3 and v4, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 7,
     sections: [
-      { id: "worlds", label: "Fifteen worlds" },
+      { id: "worlds", label: "Nineteen worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -942,7 +977,7 @@ export const presets: {
   grid: number;
   torus: number;
   dt: string;
-  kind: "profile" | "search" | "v2" | "v3";
+  kind: "profile" | "search" | "v2" | "v3" | "v4";
   chosen: string;
   body: string;
   /** A separately named preset that is this one with one change (lib/presets.test.ts checks which). */
@@ -1131,6 +1166,54 @@ export const presets: {
     kind: "v3",
     chosen: "V3.1 · 512² flagship",
     body: "Compact H=16 independent skip-recurrent brains (2,692 F16 weights) on a 512² field: 122,000+ core-shell organisms at 305–350 ticks/s on RTX 4090.",
+  },
+  {
+    file: "genesis-v4",
+    model: "field-ecology-v4 · 128-retina overdamped (INV-08)",
+    founders: 16384,
+    ceiling: 131072,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v4",
+    chosen: "V4 · Option A baseline",
+    body: "All seven V4 Option A modules with 32×24 2-layer brains (6,184 F16 params/org), 2× C¹ TSC subgrid sterics and overdamped anchoring: hollow rings and branching coral hydra.",
+  },
+  {
+    file: "predation-rings-v4",
+    model: "field-ecology-v4 · 48×32 deep brain (INV-08)",
+    founders: 16384,
+    ceiling: 131072,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v4",
+    chosen: "V4 · 300k clonal GRN",
+    body: "Deep 128→48→32→48 + E_reg brains (9,408 F16 params/org) under scarcity-driven protease lysis, paid immunity armor and clonal epigenetic differentiation (‖a_eff − a_base‖ = 0.487 @ 300k).",
+  },
+  {
+    file: "chambers-v4",
+    model: "field-ecology-v4 · 4×4 porous chambers (INV-08)",
+    founders: 16384,
+    ceiling: 131072,
+    grid: 256,
+    torus: 256,
+    dt: "1/32",
+    kind: "v4",
+    chosen: "V4 · 250k allopatric rooms",
+    body: "Sixteen impermeable Neumann rooms linked by 6-cell doorway slits: independent biomes evolve rotating hollow orange rings, spirals and cellular doorway invasions.",
+  },
+  {
+    file: "matchboard-giant-v4",
+    model: "field-ecology-v4 · 512² flagship (INV-08)",
+    founders: 65536,
+    ceiling: 400000,
+    grid: 512,
+    torus: 512,
+    dt: "1/32",
+    kind: "v4",
+    chosen: "V4 · 250k giant ocean",
+    body: "512² 24-plane open ocean with 1024² subgrid sterics and 6,184-param brains: reaches 199,967 live independent brains (1.24 billion active F16 params) at 104 tps on 1× RTX 4090.",
   },
 ];
 
@@ -1389,6 +1472,389 @@ export const v3Residuals = [
   },
 ];
 
+// Version 4 (`field-ecology-v4`) empirical data (experiments/v4_emergence/README.md).
+export type V4Mechanism = {
+  id: string;
+  name: string;
+  key: string;
+  optionA: { value: string; label: string; effect: string };
+  optionB: { value: string; label: string; effect: string };
+  rule: string;
+};
+
+export const v4Mechanisms: V4Mechanism[] = [
+  {
+    id: "retina",
+    name: "SO(2) spatial retina",
+    key: "retina",
+    optionA: {
+      value: "geometric",
+      label: "128-in geometric rings",
+      effect: "Center + 4 inner (r = 1.8) + 4 outer (r = 5.5) probes rotated into body frame: 3.7× stronger protease hunting (89.0 vs 24.0) and cohesive spirals.",
+    },
+    optionB: {
+      value: "pinhole",
+      label: "Local pinhole only",
+      effect: "Collapsing ring probes to center gradients shatters long-range spirals into confetti and weakens tight-junction border sealing (0.485 vs 0.547).",
+    },
+    rule: "Sensing reads the immutable observation field and 2× subgrid density/pressure with zero direct particle-particle queries.",
+  },
+  {
+    id: "mechanics",
+    name: "Stokes drag & anchoring",
+    key: "mechanics",
+    optionA: {
+      value: "overdamped",
+      label: "Overdamped + anchor",
+      effect: "Stokesian viscous drag (γ = 22/s) plus controller-modulated focal adhesion (γ_anchor = 18/s): cohesive ribbons and 5.5× stronger protease hunting.",
+    },
+    optionB: {
+      value: "inertial",
+      label: "Inertial gliding (V3)",
+      effect: "Ballistic momentum overshoot dissolves multicellular tissues into V3-like diffuse dust clouds and cuts protease mass 5.5× (89.0 → 16.2).",
+    },
+    rule: "Motion pays quadratic mechanical energy and scales the entire proposed velocity when unaffordable; drag is integrated analytically via expm1.",
+  },
+  {
+    id: "sterics",
+    name: "Cellular volume exclusion",
+    key: "sterics",
+    optionA: {
+      value: "subgrid-field",
+      label: "2× C¹ TSC field (INV-08)",
+      effect: "Self-subtracted 2× subgrid continuum pressure keeps every Voronoi cell plump without pairwise forces — 17% faster and 1.9× higher protease than hard-core.",
+    },
+    optionB: {
+      value: "hard-core",
+      label: "Pairwise hard-core",
+      effect: "Exact O(N) spatial-hashed soft-sphere repulsion for direct A/B comparison (breaks strict INV-08; refused under --dual-gpu).",
+    },
+    rule: "Option A computes -∇P(ρ_self-sub) purely on the 2× subgrid via C¹ quadratic TSC weights, preserving strict INV-08 field-only interaction.",
+  },
+  {
+    id: "morph-mode",
+    name: "Bidirectional morphogens",
+    key: "morph-mode",
+    optionA: {
+      value: "bidirectional",
+      label: "Secrete + enzymatic clear",
+      effect: "Cells pay to both deposit and enzymatically degrade 4-octave morphogens, cutting fog 2.85× (172k vs 491k) to carve crisp tissue borders.",
+    },
+    optionB: {
+      value: "secrete-only",
+      label: "Secrete-only (V3)",
+      effect: "Removing active clearing bloats morphogen fog 2.85× (490,771 vs 172,247), blurring spatial gradients across crowded dishes.",
+    },
+    rule: "Both secretion and clearing charge Flow::Signaling against organism energy without ever creating or destroying conserved nutrient energy.",
+  },
+  {
+    id: "protease",
+    name: "Protease & lytic digestion",
+    key: "protease",
+    optionA: {
+      value: "on",
+      label: "Protease + immunity armor",
+      effect: "Short-range protease (Plane 17) lyses unarmored prey into conserved Transfer::LyticRelease nutrients, driving active arms-race wavefronts.",
+    },
+    optionB: {
+      value: "off",
+      label: "No protease warfare",
+      effect: "Disabling extracellular digestion removes trophic hunting (protease = 0, lytic = 0) and lowers epigenetic differentiation (0.211 vs 0.250).",
+    },
+    rule: "Every unit of lytic damage transferred out of a victim enters the field via Transfer::LyticRelease under exact INV-03 conservation; immunity costs continuous ATP.",
+  },
+  {
+    id: "epigenetics",
+    name: "Clonal gene regulation",
+    key: "epigenetics",
+    optionA: {
+      value: "on",
+      label: "Dynamic a_eff(h) + E_reg",
+      effect: "Each organism evolves E_reg[8×8] so a_eff = norm(a_base + α·E_reg·h) differentiates solid-violet clones into sapphire cores (‖Δa‖ = 0.487 @ 300k).",
+    },
+    optionB: {
+      value: "static",
+      label: "Static genome a_base",
+      effect: "Locking chemistry to the inherited genome forces Δa = 0, cutting vorticity 25% (0.340 vs 0.456) and protease hunting 3.8× (23.4 vs 89.0).",
+    },
+    rule: "Remodeling expressed chemistry pays Flow::Remodeling ∝ ‖a_eff(t) − a_eff(t−1)‖₂, preventing free phenotypic switching.",
+  },
+  {
+    id: "brain",
+    name: "2-layer F16 controller",
+    key: "brain",
+    optionA: {
+      value: "48x32",
+      label: "Deep 48×32 (9,408 F16)",
+      effect: "128 → 48 → 32 → 48 + E_reg[8×8] independent per-organism networks: +7% biomass in Round 1 and 0.487 clonal differentiation at tick 300,000.",
+    },
+    optionB: {
+      value: "32x24",
+      label: "Standard 32×24 (6,184 F16)",
+      effect: "Compact 2-layer architecture enabling 200,000 independent brains on 512² (1.24 billion live F16 parameters) at 104 tps on 1× RTX 4090.",
+    },
+    rule: "Strict INV-13: no two organisms ever share weights, nothing is trained by gradient, and mutations fire via correlated neuron/channel/E_reg proposals.",
+  },
+];
+
+export type V4ControlRow = {
+  id: string;
+  label: string;
+  switchSpec: string;
+  kind: "treatment" | "control" | "ablation";
+  live: number;
+  orgEnergy: number;
+  proteaseMass: number;
+  rmsVort: number;
+  epiDiv: number;
+  stillId?: string;
+  note: string;
+};
+
+export const v4Controls: V4ControlRow[] = [
+  {
+    id: "m01",
+    label: "Full V4 Option A (32×24)",
+    switchSpec: "all 7 V4 Option A switches",
+    kind: "treatment",
+    live: 34991,
+    orgEnergy: 123540,
+    proteaseMass: 89.0,
+    rmsVort: 0.456,
+    epiDiv: 0.250,
+    stillId: "v4-ab-overdamped",
+    note: "Cohesive spiraling ribbons, hollow loops, tight-junction borders (0.547), 645 tps on 1× 4090",
+  },
+  {
+    id: "m02",
+    label: "Full V4 Deep Brain (48×32)",
+    switchSpec: "--ab brain=48x32",
+    kind: "treatment",
+    live: 36842,
+    orgEnergy: 132164,
+    proteaseMass: 48.2,
+    rmsVort: 0.450,
+    epiDiv: 0.238,
+    note: "+7.0% organism biomass over 32×24; clonal plate shows solid-violet clones differentiating into cyan cores",
+  },
+  {
+    id: "m07",
+    label: "Morphogen secrete-only",
+    switchSpec: "--ab morph-mode=secrete-only",
+    kind: "ablation",
+    live: 48567,
+    orgEnergy: 167220,
+    proteaseMass: 66.7,
+    rmsVort: 0.482,
+    epiDiv: 0.239,
+    note: "2.85× morphogen fog bloat (490,771 vs 172,247) without paid enzymatic clearing",
+  },
+  {
+    id: "m05",
+    label: "Pairwise hard-core sterics",
+    switchSpec: "--ab sterics=hard-core",
+    kind: "ablation",
+    live: 39654,
+    orgEnergy: 138027,
+    proteaseMass: 47.7,
+    rmsVort: 0.387,
+    epiDiv: 0.240,
+    note: "17% slower than 2× subgrid pure-field Option A (550 vs 645 tps) and -46% protease mass",
+  },
+  {
+    id: "m06",
+    label: "Coarse 1× field sterics",
+    switchSpec: "--ab sterics=coarse-field",
+    kind: "ablation",
+    live: 35744,
+    orgEnergy: 130939,
+    proteaseMass: 37.9,
+    rmsVort: 0.383,
+    epiDiv: 0.221,
+    note: "Loses sub-cell Voronoi spacing — blurs into a uniform carpet with -57% protease",
+  },
+  {
+    id: "m12",
+    label: "Fixed controller (G9)",
+    switchSpec: "--ab model=field-ecology-v4-fixed-controller",
+    kind: "control",
+    live: 31229,
+    orgEnergy: 108594,
+    proteaseMass: 32.1,
+    rmsVort: 0.397,
+    epiDiv: 0.241,
+    note: "-11% pop, -12% biomass, -64% protease without evolving neural weights",
+  },
+  {
+    id: "m10",
+    label: "Quadratic subgrid EOS",
+    switchSpec: "--ab eos=quadratic",
+    kind: "ablation",
+    live: 36685,
+    orgEnergy: 129851,
+    proteaseMass: 28.8,
+    rmsVort: 0.419,
+    epiDiv: 0.274,
+    note: "Softer steric repulsion yields slightly higher Δa (0.274) but weaker predation (-68% protease)",
+  },
+  {
+    id: "m03",
+    label: "Pinhole retina (no rings)",
+    switchSpec: "--ab retina=pinhole",
+    kind: "ablation",
+    live: 43015,
+    orgEnergy: 152350,
+    proteaseMass: 24.0,
+    rmsVort: 0.403,
+    epiDiv: 0.229,
+    stillId: "v4-ab-pinhole",
+    note: "-3.7× protease hunting, weaker tight junctions (0.485 vs 0.547), spirals shatter into confetti",
+  },
+  {
+    id: "m09",
+    label: "Static epigenetics",
+    switchSpec: "--ab epigenetics=static",
+    kind: "ablation",
+    live: 34716,
+    orgEnergy: 124964,
+    proteaseMass: 23.4,
+    rmsVort: 0.340,
+    epiDiv: 0.0,
+    note: "Locking a_eff = a_base zeros clonal differentiation (Δa = 0), cuts vorticity 25% and protease 3.8×",
+  },
+  {
+    id: "m04",
+    label: "Inertial gliding, anchor = 0",
+    switchSpec: "--ab mechanics=inertial --ab anchor=0",
+    kind: "ablation",
+    live: 37294,
+    orgEnergy: 137181,
+    proteaseMass: 16.2,
+    rmsVort: 0.380,
+    epiDiv: 0.287,
+    stillId: "v4-ab-inertial",
+    note: "-5.5× protease hunting — cohesive multicellular ribbons dissolve into V3-like diffuse dust clouds",
+  },
+  {
+    id: "m08",
+    label: "No protease / symplectic only",
+    switchSpec: "--ab protease=off --ab lysis-mode=symplectic",
+    kind: "ablation",
+    live: 37724,
+    orgEnergy: 135240,
+    proteaseMass: 0.0,
+    rmsVort: 0.404,
+    epiDiv: 0.211,
+    note: "Zero extracellular lysis; noisy fragmented worms with lower clonal divergence (0.211)",
+  },
+  {
+    id: "m11",
+    label: "Chemistry-only (G9)",
+    switchSpec: "--ab model=field-ecology-v4-chemistry-only",
+    kind: "control",
+    live: 27223,
+    orgEnergy: 97511,
+    proteaseMass: 0.0,
+    rmsVort: 0.0,
+    epiDiv: 0.0002,
+    stillId: "v4-g9-chemonly",
+    note: "-22% pop vs m01 (-26% vs m02), 0 vorticity, 0 morphogens, 0 protease — lifeless Voronoi moss",
+  },
+  {
+    id: "m13",
+    label: "Fresh offspring (G9)",
+    switchSpec: "--ab model=field-ecology-v4-fresh-offspring",
+    kind: "control",
+    live: 0,
+    orgEnergy: 0,
+    proteaseMass: 0.0,
+    rmsVort: 0.0,
+    epiDiv: 0.0,
+    note: "Total extinction (0 alive) — inherited 2-layer neural controllers are strictly necessary for survival",
+  },
+];
+
+export const v4G9Ensemble = [
+  {
+    model: "Full V4 (field-ecology-v4)",
+    meanPop: "22,757",
+    meanOrgE: "81,766",
+    meanEpiDiv: "0.2422",
+    note: "Seeds 40902/03/04: 22,775 · 23,687 · 21,809 alive; beats chem-only 3/3, beats fresh 3/3, highest Δa 3/3",
+  },
+  {
+    model: "Chemistry-only (brains zeroed)",
+    meanPop: "19,171 (-15.8%)",
+    meanOrgE: "68,493 (-16.2%)",
+    meanEpiDiv: "0.0002",
+    note: "Loses to full V4 on 3/3 seeds (19,491 · 18,557 · 19,464); 0.000 vorticity, 0.00 protease, passive moss",
+  },
+  {
+    model: "Fixed controller (frozen founder brains)",
+    meanPop: "23,184 (+1.9%)",
+    meanOrgE: "83,524 (+2.2%)",
+    meanEpiDiv: "0.2258",
+    note: "Honestly mixed on headcount at 30k (18,686 · 23,818 · 27,048 — 1/3 for full); loses to full on Δa on 3/3 seeds",
+  },
+  {
+    model: "Fresh offspring (no neural heredity)",
+    meanPop: "0 (-100%)",
+    meanOrgE: "0 (-100%)",
+    meanEpiDiv: "0.0000",
+    note: "Total extinction on 3/3 held-out seeds (0 · 0 · 0 alive) — neural heredity is strictly required to survive",
+  },
+];
+
+export const v4Hardware = [
+  {
+    scale: "256² · 32×24 brain (6,184 F16, ~13k–35k orgs)",
+    metal: "160.6 tps",
+    cuda1: "615 – 1,056 tps",
+    cuda2: "1,230+ tps (2 runs)",
+    note: "1× RTX 4090 is ~4–6× M5 Ultra Metal; 2 parallel GPUs double campaign throughput",
+  },
+  {
+    scale: "256² · 48×32 deep brain (9,408 F16, ~11k–37k orgs)",
+    metal: "158.5 tps",
+    cuda1: "352 – 897 tps",
+    cuda2: "700+ tps (2 runs)",
+    note: "300,000-tick deep-brain flagship finished in ~11 min on 1× RTX 4090 (396 tps at 37k orgs)",
+  },
+  {
+    scale: "512² · 32×24 giant (6,184 F16, ~42k–64k orgs)",
+    metal: "38.0 tps",
+    cuda1: "357 – 443 tps",
+    cuda2: "154 – 161 tps (P2P)",
+    note: "PCIe Gen4 P2P sync (29.4 MB/tick) makes 2-GPU P2P slower below ~200k orgs; best for >24 GiB worlds",
+  },
+  {
+    scale: "512² · 200k live orgs (1.24B active F16 params)",
+    metal: "—",
+    cuda1: "104.3 tps",
+    cuda2: "1.24B live params",
+    note: "250,000-tick flagship reached 199,967 live independent brains with 0 capacity-refused births",
+  },
+];
+
+export const v4Residuals = [
+  {
+    title: "Long-horizon frugal-grazer convergence under uniform sunlight",
+    body: "Between tick 100k and 250k–300k under steady ambient sunlight, evolution discovers frugal sessile grazing: density climbs to 200k while interior protease falls from 206 → 52.6 (giant) and 50.3 → 20.2 (predation). Sustaining perpetual open-ocean predatory chases likely needs sparse intermittent blooms rather than continuous sheet lighting.",
+  },
+  {
+    title: "Scale and multi-hour horizon gap to Neural-Kimchi-4B remains",
+    body: "V4 reaches 200,000 live independent 2-layer brains (1.24 billion active F16 parameters) on 512² over 250,000 ticks, still roughly 5×–15× smaller in organism count and 10×–20× shorter in evolutionary horizon than Fraser Price's multi-hour 1M–3M-organism videos.",
+  },
+  {
+    title: "Dual-GPU PCIe P2P only pays off above single-GPU VRAM",
+    body: "Our dual-RTX-4090 P2P kernel passes Gate G4 parity (1.515e-6 vs Reference CPU), but synchronizing 29.4 MB of 512² field planes across PCIe Gen4 every tick runs at 154–161 tps vs 357–443 tps on 1 GPU at 50k orgs. For <= 250k orgs, running two independent worlds across the two GPUs is strictly faster.",
+  },
+  {
+    title: "Live Studio viewport for V4 is not wired yet",
+    body: "Reference CPU, Apple Metal and RTX 4090 CUDA all execute V4 end-to-end with Gate G4 parity, Checkpoint v5 resume and offline 4K60 rendering, while flife-studio's interactive window currently binds v1/v2; V4 live interactive inspection in Studio remains follow-on work.",
+  },
+];
+
 // Plan §22.1 / README "Milestones and gates": evidence gates, not calendar promises.
 export const milestones = [
   { id: "M0", name: "Compatible foundation", deliverable: "Runtime, typed arrays, an independent-network batch and a FrankenManim frame in one program", gates: ["G0"] },
@@ -1397,7 +1863,7 @@ export const milestones = [
   { id: "M3", name: "Qualified acceleration", deliverable: "CPU/Metal parity, persistent buffers, fused population inference, variable topology", gates: ["G4"] },
   { id: "M4", name: "Screenshot-scale world", deliverable: "400k independent networks near 10k parameters on a 1024² field, interactive, honest clocks", gates: ["G7", "G8"] },
   { id: "M5", name: "Scientific and visual release", deliverable: "A seed gallery, ablations, experiment reports, reliable Cinema export", gates: ["G9", "G10"] },
-  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches, 104 Stage-2 runs) and field-ecology-v3 / V3.1 (pure-field 21-plane morphogens + fluid on CPU, Metal and RTX 4090 CUDA, Gate G4 parity + 512² 100k flagships + G9 controls, honest residuals kept in experiments/v3_emergence/README.md)", gates: [] },
+  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches, 104 Stage-2 runs), field-ecology-v3 / V3.1 (pure-field 21-plane morphogens + fluid), and field-ecology-v4 (128-input SO(2) retina, overdamped anchoring, 2× subgrid sterics, bidirectional morphogens, extracellular protease lysis & clonal GRN across CPU, Metal and Dual RTX 4090 CUDA, Gate G4 parity + 250k–300k flagships + 13-run A/B + 3-seed G9 in experiments/v4_emergence/README.md)", gates: [] },
 ];
 
 export const stack = [
@@ -1504,6 +1970,21 @@ export const commands = [
     ].join("\n"),
   },
   {
+    comment: "Run Version 4 (spatial retina, overdamped anchoring, bidirectional morphogens, protease lysis & clonal GRN) on Apple Metal or CPU, flipping any Option A / B switch",
+    command: [
+      "cargo run --release -p flife-cli -- v4 run presets/predation-rings-v4.toml --backend metal --ticks 40000 --epoch-dir v4-out --render-every 5000",
+      "cargo run --release -p flife-cli -- v4 render-epoch v4-out/epoch_0040000.v4epoch --out v4-expressed.png --size 2048 --style cellular",
+      "cargo run --release -p flife-cli -- v4 render-epoch v4-out/epoch_0040000.v4epoch --out v4-protease.png --size 1024 --style protease",
+    ].join("\n"),
+  },
+  {
+    comment: "Verify Gate G4 cross-backend parity on Version 4 (Reference CPU vs Apple Metal or Checkpoint v5 handoff to NVIDIA RTX 4090 CUDA)",
+    command: [
+      "cargo run --release -p flife-cli -- v4 init-ckpt presets/genesis-v4.toml --out genesis_t0.ckpt --seed 40902",
+      "cargo run --release -p flife-cli -- v4 parity cpu_end.ckpt metal_end.ckpt",
+    ].join("\n"),
+  },
+  {
     comment: "Render 4K at 60 fps (2160 × 2160 square or 3840 × 2160 widescreen) from a kept run, or export a Studio timeline in 4K Cinema mode",
     command: [
       "cargo run --release -p flife-cli -- render --run-dir my-run --ticks 2400 --every 4 --width 2160 --height 2160 --fps 60 --out frames --video world-4k60.mp4",
@@ -1528,6 +2009,7 @@ export const cliSurface = [
   { name: "transplant", body: "Graft a discovered package into a host world, as a new run that resumes" },
   { name: "render", body: "Frames and MP4 through FrankenManim (including 4K60 and V2 overlays), from a config or kept run" },
   { name: "v3", body: "Run, initialize Checkpoint v4, mix --ab Option A/B switches and render Voronoi cellular stills for field-ecology-v3 on CPU, Metal and CUDA" },
+  { name: "v4", body: "Run, initialize Checkpoint v5, check Gate G4 parity, mix 7 Option A/B switches and render cellular/genome/protease stills for field-ecology-v4 on CPU, Metal and Dual RTX 4090 CUDA" },
 ];
 
 export const inspiration =

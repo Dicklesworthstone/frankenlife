@@ -40,6 +40,7 @@ import { SiteHeader } from "@/components/site-header";
 import { SkipOffscreen } from "@/components/skip-offscreen";
 import { BundlePanels, Residuals, TakeOneAway } from "@/components/v2-sections";
 import { V3ControlStrip, V3FlagshipPanels, V3HardwareAndResiduals, V3Switchboard } from "@/components/v3-sections";
+import { V4CausalStrip, V4FlagshipPanels, V4HardwareAndResiduals, V4Switchboard } from "@/components/v4-sections";
 import {
   branchObservation,
   type Chapter,
@@ -108,6 +109,7 @@ const heroChips = [
   { label: "Replay and branch", href: "#replay" },
   { label: "21 v2 switches", href: "#ch-v2" },
   { label: "V3 pure-field morphogenesis", href: "#ch-v3" },
+  { label: "V4 spatial vision & clonal GRN", href: "#ch-v4" },
   { label: "Controls that remove a cause", href: "#controls" },
 ];
 
@@ -353,7 +355,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Provenance"
             title="What you are [watching]."
-            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1 passes Gate G4 parity across CPU, Metal and CUDA."
+            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1 & V4 pass Gate G4 parity across Reference CPU, Apple Metal and RTX 4090 CUDA."
           >
             <Reveal>
               <FilmFacts />
@@ -617,7 +619,71 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 06 · What it can show ──────────────────────────────────── */}
+        {/* ─── 06 · Version 4 ─────────────────────────────────────────── */}
+        <ChapterBlock chapter={chapter("v4")}>
+          <Section
+            id="v4-worlds"
+            index={index("v4", "v4-worlds")}
+            layout="wide"
+            eyebrow="field-ecology-v4 · 250k–300k ticks · 512² & 48×32 deep brains"
+            title="Spatial vision, [clonal] differentiation and predation."
+            kicker={
+              <>
+                Zero aesthetic hacks and strict INV-01–INV-15 conservation: 128-input SO(2) geometric retinas,
+                overdamped focal-adhesion mechanics, 2× C¹ TSC subgrid pure-field sterics (INV-08), bidirectional
+                enzymatic morphogens, extracellular protease digestion and paid clonal gene regulation (
+                <code>a_eff = norm(a_base + α·E_reg·h)</code>).{" "}
+                <a className={link} href={siteConfig.v4Report}>
+                  Full Version 4 report
+                </a>
+                .
+              </>
+            }
+          >
+            <V4FlagshipPanels />
+          </Section>
+
+          <Section
+            id="v4-physics"
+            index={index("v4", "v4-physics")}
+            layout="wide"
+            eyebrow="Modular Option A vs Option B · --ab KEY=VALUE"
+            title="Seven first-principles [switches]."
+            kicker="Every V4 mechanism is built cleanly on an Option A vs Option B switchboard so every morphological and ecological claim can be causally ablated from the exact same tick-0 world digest."
+          >
+            <Reveal>
+              <V4Switchboard />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v4-controls"
+            index={index("v4", "v4-controls")}
+            layout="wide"
+            eyebrow="13-run Option A/B matrix (40k) & 3-seed Gate G9 ensemble (30k)"
+            title="Prove every [mechanism] by removing it."
+            kicker="Exact same seed and tick-0 SHA-256: removing overdamped anchoring drops protease hunting 5.5× and melts ribbons into dust; removing the 8-probe retina drops hunting 3.7×; removing neural heredity causes 100% extinction across every held-out seed."
+          >
+            <Reveal>
+              <V4CausalStrip />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v4-hardware"
+            index={index("v4", "v4-hardware")}
+            layout="wide"
+            eyebrow="Gate G4 parity · M5 Ultra Metal vs RTX 4090 CUDA · Honest residuals"
+            title="Measured V4 throughput, and what [still] remains."
+            kicker="Reference CPU, Apple Metal and 1× / 2× RTX 4090 CUDA agree to 1.5e-6 relative energy with zero memcheck errors and 5.1e-10 CPU-resume ledger closure — alongside an unvarnished account of the long-horizon frugal-grazer transition and the remaining gap to Fraser Price's multi-million-organism runs."
+          >
+            <Reveal>
+              <V4HardwareAndResiduals />
+            </Reveal>
+          </Section>
+        </ChapterBlock>
+
+        {/* ─── 07 · What it can show ──────────────────────────────────── */}
         <ChapterBlock chapter={chapter("evidence")}>
           <Section
             id="replay"
@@ -869,15 +935,15 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 07 · Use it ────────────────────────────────────────────── */}
+        {/* ─── 08 · Use it ────────────────────────────────────────────── */}
         <ChapterBlock chapter={chapter("lab")}>
           <Section
             id="worlds"
             index={index("lab", "worlds")}
             layout="wide"
             eyebrow="Presets"
-            title="Fifteen [worlds] to open."
-            kicker="Three operating profiles, five showcase worlds, two v2 presets and five V3.1 pure-field presets, each a file in presets/."
+            title="Nineteen [worlds] to open."
+            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets and four Version 4 presets, each a file in presets/."
           >
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {presets.map((preset, at) => (
@@ -893,7 +959,9 @@ export default function Home() {
                             ? "border-cyan-400/30 bg-cyan-400/10 text-cyan-200"
                             : preset.kind === "v3"
                               ? "border-fuchsia-400/30 bg-fuchsia-400/10 text-fuchsia-200"
-                              : "border-amber-400/30 bg-amber-400/10 text-amber-200",
+                              : preset.kind === "v4"
+                                ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-200"
+                                : "border-amber-400/30 bg-amber-400/10 text-amber-200",
                       )}
                     >
                       {preset.chosen}
@@ -994,7 +1062,7 @@ export default function Home() {
             <details className="group mt-3 rounded-2xl border border-white/[0.08] bg-black/20">
               <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-5 text-sm font-semibold text-slate-300 hover:text-white [&::-webkit-details-marker]:hidden">
                 <Terminal className="h-4 w-4 text-green-400" aria-hidden="true" />
-                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1 pure-field runs, 4K films
+                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1 &amp; V4 runs, 4K films
                 <span aria-hidden="true" className="ml-auto font-mono text-xs text-slate-500 group-open:rotate-45">
                   +
                 </span>

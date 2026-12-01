@@ -35,7 +35,7 @@ history and its animation are three views of the same committed state.
 > Neural-Kimchi-4B and its description: about 400,000 particles, each with a distinct untrained, randomly mutated
 > network of roughly 10,000 parameters, interacting only through a 1,000 × 1,000 × 32 field. The screenshots do
 > not give the equations. FrankenLife is therefore an original, explicit rule set (**FieldEcologyV1**, extended
-> modularly by **FieldEcologyV2** and **FieldEcologyV3**) built from the described primitives. It is not affiliated with that project
+> modularly by **FieldEcologyV2**, **FieldEcologyV3** and **FieldEcologyV4**) built from the described primitives. It is not affiliated with that project
 > and claims no numerical parity with it.
 
 ---
@@ -319,6 +319,24 @@ Stage-1 (`V2-10`), Stage-2 (`V2-17`, `104 / 104` multi-seed `320×320` runs), an
   - `presets/giant-3m-v3.toml` (`512×512`, `H=16` GPU-scale core-shell biosphere, cap `2M` organisms)
 - **Measured V3.1 campaign & honest visual assessment:** Full Gate G4 parity, 512×512 100k-tick flagship runs (`122k–128k` live organisms at `305–350 tps` on 1× RTX 4090; `22.3–166 tps` on M5 Ultra Metal), 6-run Gate G9 & Option A/B controls (`fresh-offspring` goes extinct `0` alive; `chemistry-only` loses `-50%` pop and drops vorticity to `0.000`; `michaelis` loses `-53%` biomass vs `weber-fechner`; `drift` loses `-26%` biomass and reintroduces rainbow confetti), and honest visual residuals against Fraser's 1M–3M runs live in [`experiments/v3_emergence/README.md`](experiments/v3_emergence/README.md).
 
+### Modular extension: FieldEcologyV4
+
+`field-ecology-v4` attacks the structural and dynamical gap between V3.1 and true multicellular tissue/predation ecologies using **seven first-principles physics, chemistry, and developmental mechanisms** — zero hardcoded shapes, zero aesthetic rewards, strict `INV-01`–`INV-15` energy conservation, and modular Option A vs Option B switches (`--ab KEY=VALUE`) across **Reference CPU** (`crates/flife-engine/src/v4_world.rs`), **Apple Silicon Metal** (`crates/flife-backend-metal/src/v4.rs`, `#![forbid(unsafe_code)]`), and **NVIDIA RTX 4090 CUDA** (`cuda/flife_cuda_v4.cu`, single-GPU and dual-GPU P2P). Every `field-ecology-v1*`, `v2*`, and `v3*` configuration stays untouched and byte-identical.
+
+- **128-input SO(2)-equivariant geometric spatial retina:** Center probe + 4 inner-ring (`r = 1.8`) + 4 outer-ring (`r = 5.5`) probes rotated into each organism's body frame, sensing nutrients, steric density/pressure, protease concentration, fluid velocity, 8D morphogens, and self-state (`--ab retina=geometric|pinhole`).
+- **Overdamped Stokes mechanics + focal-adhesion anchoring:** Eliminates ballistic overshoot and lets each brain modulate viscous attachment `γ_eff = γ_0 + γ_anchor · anchor` (`--ab mechanics=overdamped|inertial`).
+- **2× subgrid self-subtracted C¹ TSC pure-field sterics (`INV-08`):** 2× finer steric density/pressure grid with self-subtraction gives plump, non-overlapping Voronoi cellular tissues without pairwise forces, alongside Option B pairwise `hard-core` for direct A/B comparison (`--ab sterics=subgrid-field|hard-core|coarse-field|off`, `--ab eos=linear|quadratic|cubic`) and controller-modulated selective tight junctions (`--ab tj=selective|passive|off`).
+- **8-channel 4-octave bidirectional morphogens:** Organisms pay `Flow::Signaling` to both secrete and enzymatically clear morphogens (`--ab morph-mode=bidirectional|secrete-only`), preventing diffusive fog and carving sharp tissue boundaries.
+- **Conserved extracellular lytic digestion + protease & immunity armor:** Organisms pay to secrete short-range diffusible protease (`Plane 17`), pay continuous `Flow::Maintenance` for immunity armor, and convert victim lysis strictly through `Transfer::LyticRelease` with exact `INV-03` conservation (`--ab protease=on|off`, `--ab lysis-mode=neural-directed|symplectic|forward-kin|off`).
+- **Clonal epigenetic gene regulation (GRN):** Each organism evolves an independent `E_reg[8×8]` regulatory matrix mapping its 8D recurrent hidden state `h` into expressed chemical affinity `a_eff = norm(a_base + α·E_reg·h)`, paying `Flow::Remodeling` whenever chemistry shifts (`--ab epigenetics=on|static|off`).
+- **Independent 2-hidden-layer F16 brains (`INV-13`):** `128 → 32 → 24 → 48 + E_reg` (`6,184` F16 params/org) or deep `128 → 48 → 32 → 48 + E_reg` (`9,408` F16 params/org) with correlated neuron/channel/`E_reg` mutations (`--ab brain=32x24|48x32`).
+- **Four V4 presets under `presets/`:**
+  - `presets/genesis-v4.toml` (`256×256`, `32×24` brains, open-dish hollow rings & branching coral hydra)
+  - `presets/predation-rings-v4.toml` (`256×256`, `48×32` deep brains, scarcity-driven protease wavefronts & clonal GRN)
+  - `presets/chambers-v4.toml` (`256×256`, `4×4` porous Neumann chambers with 6-cell doorways)
+  - `presets/matchboard-giant-v4.toml` (`512×512`, `1024×1024` 2× subgrid sterics, `400k` cap — reaches `199,967` live independent brains = `1.24B` active F16 parameters over `250,000` ticks at `104.3 tps` on 1× RTX 4090)
+- **Measured V4 Gate G4 parity, Option A/B matrix, 3-seed Gate G9 ensemble, 250k–300k flagships & honest residuals:** Full results (including Gate G4 `1.51e-6` relative energy parity across CPU / Metal / 1× & 2× CUDA, `0` `compute-sanitizer memcheck` errors, `5.1e-10` CPU-resume `INV-03` closure, negative results such as `strict_trophics=false` collapse and long-horizon frugal-grazer convergence, and an unvarnished comparison vs V3.1 and Neural-Kimchi-4B) live in [`experiments/v4_emergence/README.md`](experiments/v4_emergence/README.md).
+
 ---
 
 ## Why the scale is hard
@@ -453,7 +471,7 @@ FFI sit in reviewed upstream boundary crates), and the project does not claim it
 | **M3** Qualified acceleration | CPU/Metal parity, persistent buffers, fused population inference, variable topology and births | G4 |
 | **M4** Screenshot-scale world | 400k independent networks near 10k parameters on a 1024² field, rendered interactively with honest clocks | G7, G8 |
 | **M5** Scientific and visual release | A seed gallery, ablations, experiment reports, reliable Cinema export, extension examples | G9, G10 |
-| **M6** Additional model families | Modular `field-ecology-v2` (21 toggleable mechanisms, Bundles A & B): `V2-01`–`V2-17` implemented and verified end-to-end (`104/104` Stage-2 runs in `experiments/v2-emergence/README.md`; `flife-cli::v2_presets` passing across CPU/Torch/Metal) | Per extension |
+| **M6** Additional model families | Modular `field-ecology-v2` (21 switches, `104/104` Stage-2 runs in `experiments/v2-emergence/README.md`), `field-ecology-v3` / V3.1 (`experiments/v3_emergence/README.md`), and `field-ecology-v4` (7 first-principles Option A/B modules, Gate G4 CPU/Metal/CUDA parity, 14-run A/B matrix, 3-seed G9 ensemble, and 250k–300k flagships in `experiments/v4_emergence/README.md`) | Per extension |
 
 The gates: **G0** stack compiles at one lockset and its probes pass · **G1** hand fixtures and arithmetic ·
 **G2** a first world that lives, renders and pauses · **G3** checkpoint replay and crash/retry recovery ·

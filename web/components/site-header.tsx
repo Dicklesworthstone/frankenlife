@@ -1,6 +1,6 @@
 "use client";
 
-import { Cog, Dna, ExternalLink, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Terminal, Waves } from "lucide-react";
+import { Cog, Dna, ExternalLink, Eye, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Terminal, Waves } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { chapters, siteConfig } from "@/lib/content";
@@ -13,6 +13,7 @@ const ICONS: Record<string, LucideIcon> = {
   machinery: Cog,
   v2: Dna,
   v3: Waves,
+  v4: Eye,
   evidence: FlaskConical,
   lab: Terminal,
 };
@@ -117,7 +118,7 @@ export function SiteHeader() {
                         aria-current={on ? "location" : undefined}
                         style={{ "--sphere": chapterColour(chapter.colour) } as CSSProperties}
                         className={cn(
-                          "group flex items-center gap-1.5 rounded-xl px-2 py-2 text-[12.5px] font-semibold whitespace-nowrap transition-colors xl:gap-2 xl:px-2.5 xl:text-[13px]",
+                          "group flex items-center gap-1 rounded-xl px-1.5 py-2 text-[12px] font-semibold whitespace-nowrap transition-colors xl:gap-2 xl:px-2.5 xl:text-[13px]",
                           on ? "bg-white/[0.06] text-white" : "text-slate-400 hover:bg-white/[0.04] hover:text-white",
                         )}
                       >

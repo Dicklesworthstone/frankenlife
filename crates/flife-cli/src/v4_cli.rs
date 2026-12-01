@@ -483,7 +483,7 @@ pub fn run_v4_cpu(
         std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
         let ep = V4RenderEpoch::from_world(&world);
         std::fs::write(
-            dir.join(format!("epoch_{:06}.v4epoch", world.tick().get())),
+            dir.join(format!("epoch_{:07}.v4epoch", world.tick().get())),
             ep.encode_bytes(),
         )
         .map_err(|e| io_err("write v4epoch", dir, &e))?;
@@ -550,7 +550,7 @@ pub fn run_v4_cpu(
                 && want_epoch
             {
                 std::fs::write(
-                    dir.join(format!("epoch_{:06}.v4epoch", ep.base.tick)),
+                    dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
                     ep.encode_bytes(),
                 )
                 .map_err(|e| io_err("write v4epoch", dir, &e))?;
@@ -714,7 +714,7 @@ pub fn run_v4_metal(
         std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
         let ep = V4RenderEpoch::from_world(&world);
         std::fs::write(
-            dir.join(format!("epoch_{:06}.v4epoch", ep.base.tick)),
+            dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
             ep.encode_bytes(),
         )
         .map_err(|e| io_err("write v4epoch", dir, &e))?;
@@ -740,6 +740,7 @@ pub fn run_v4_metal(
         if step_idx % every == 0 || step_idx == ticks {
             let secs = win_start.elapsed().as_secs_f64().max(1e-9);
             let s = engine.read_summary()?;
+            let inv_wt = 1.0 / (win_ticks.max(1) as f64);
             let rec = V4RunRecord {
                 schema: "frankenlife.v4.run.v1",
                 tick: s.tick,
@@ -750,9 +751,9 @@ pub fn run_v4_metal(
                 field_energy: s.field_energy,
                 organism_energy: s.organism_energy,
                 ledger_residual: None,
-                signaling_flow: s.signaling_window,
-                remodeling_flow: s.remodeling_window,
-                lytic_released: s.lytic_released_window,
+                signaling_flow: s.signaling_window * inv_wt,
+                remodeling_flow: s.remodeling_window * inv_wt,
+                lytic_released: s.lytic_released_window * inv_wt,
                 rms_vorticity: s.rms_vorticity,
                 total_morphogen_mass: s.total_morphogen_mass,
                 total_protease_mass: s.total_protease_mass,
@@ -777,7 +778,7 @@ pub fn run_v4_metal(
                 && want_epoch
             {
                 std::fs::write(
-                    dir.join(format!("epoch_{:06}.v4epoch", ep.base.tick)),
+                    dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
                     ep.encode_bytes(),
                 )
                 .map_err(|e| io_err("write v4epoch", dir, &e))?;

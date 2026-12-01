@@ -2,7 +2,7 @@
 #
 # Independent physics/chemistry only (zero hardcoded rings, body plans, or aesthetic forces):
 # 1. 128-input SO(2)-equivariant geometric spatial retina (center + inner r=1.8 + outer r=5.5 rings)
-# 2. Overdamped Stokesian drag (gamma=18/s) + controller-modulated focal-adhesion anchoring (gain=14)
+# 2. Overdamped Stokesian drag (gamma=22/s) + controller-modulated focal-adhesion anchoring (gain=18)
 # 3. 2x subgrid self-subtracted C^1 TSC pure-field sterics (INV-08) + selective tight junctions
 # 4. 8-channel 4-octave bidirectional morphogens (paid secretion + paid enzymatic clearing)
 # 5. Thermodynamically conserved extracellular lytic digestion (Transfer::LyticRelease) + protease + immunity armor
@@ -214,17 +214,17 @@ protease_scale = 1.0
 
 [v4.mechanics]
 mode = "overdamped"
-overdamped_drag_per_second = 18.0
-anchor_drag_gain = 14.0
+overdamped_drag_per_second = 22.0
+anchor_drag_gain = 18.0
 lateral_thrust_ratio = 0.65
 
 [v4.sterics]
 mode = "subgrid-field"
 eos_mode = "linear"
-stiffness_kappa = 8.0
+stiffness_kappa = 20.0
 rest_density = 0.0
-max_pressure = 24.0
-force_gain = 4.5
+max_pressure = 60.0
+force_gain = 8.0
 body_radius = 0.45
 hard_core_stiffness = 24.0
 tight_junction_kappa = 2.5
@@ -250,13 +250,13 @@ gradient_length_scale = 4.0
 
 [v4.ambient]
 enabled = true
-power_per_area = 1.20
+power_per_area = 0.95
 spatial_gradient_y = 0.0
 wave_amplitude = 0.20
 wave_period_seconds = 140.0
 chemical_mode = "biome-mosaic"
 chemical_purity = 0.50
-canopy_shading = 0.12
+canopy_shading = 0.18
 
 [v4.environment]
 enabled = true
@@ -290,10 +290,10 @@ lytic_release_fraction = 0.80
 lytic_release_purity = 0.25
 protease_enabled = true
 protease_diffusion = 1.6
-protease_decay_per_second = 2.5
+protease_decay_per_second = 1.9
 protease_max_rate_per_second = 2.0
 protease_secretion_cost = 0.035
-protease_damage_rate = 3.5
+protease_damage_rate = 5.2
 immunity_maintenance_cost = 0.75
 symplectic_waste_fraction = 0.85
 strict_trophics = true
@@ -303,7 +303,7 @@ senescence_max_multiplier = 6.0
 [v4.epigenetics]
 recurrent_enabled = true
 metabolic_differentiation = true
-modulation_strength = 0.85
+modulation_strength = 1.05
 remodeling_cost = 0.08
 gate_bias = 2.2
 oriented_budding = true

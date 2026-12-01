@@ -2,7 +2,7 @@
 #
 # Scarcity-driven extracellular lytic digestion (lytic_release_fraction = 0.88), protease
 # offense vs paid immunity armor, bidirectional morphogen sculpting, overdamped anchoring,
-# and clonal epigenetic differentiation (alpha_epi = 1.0) under strict INV-01..INV-15.
+# and clonal epigenetic differentiation (alpha_epi = 1.10) under strict INV-01..INV-15.
 
 schema = "frankenlife.config.v1"
 name = "predation-rings-v4"
@@ -209,17 +209,17 @@ protease_scale = 1.0
 
 [v4.mechanics]
 mode = "overdamped"
-overdamped_drag_per_second = 18.0
-anchor_drag_gain = 16.0
+overdamped_drag_per_second = 22.0
+anchor_drag_gain = 18.0
 lateral_thrust_ratio = 0.70
 
 [v4.sterics]
 mode = "subgrid-field"
 eos_mode = "linear"
-stiffness_kappa = 9.0
+stiffness_kappa = 22.0
 rest_density = 0.0
-max_pressure = 26.0
-force_gain = 5.0
+max_pressure = 64.0
+force_gain = 8.5
 body_radius = 0.45
 hard_core_stiffness = 24.0
 tight_junction_kappa = 3.0
@@ -245,13 +245,13 @@ gradient_length_scale = 4.0
 
 [v4.ambient]
 enabled = true
-power_per_area = 1.05
+power_per_area = 0.82
 spatial_gradient_y = 0.0
 wave_amplitude = 0.22
 wave_period_seconds = 160.0
 chemical_mode = "biome-mosaic"
 chemical_purity = 0.55
-canopy_shading = 0.16
+canopy_shading = 0.20
 
 [v4.environment]
 enabled = true
@@ -279,16 +279,16 @@ vorticity_turn_coupling = 0.50
 [v4.trophics]
 lysis_enabled = true
 lysis_mode = "neural-directed"
-lysis_rate_per_second = 1.35
+lysis_rate_per_second = 1.65
 lysis_efficiency = 0.90
 lytic_release_fraction = 0.88
 lytic_release_purity = 0.20
 protease_enabled = true
 protease_diffusion = 1.5
-protease_decay_per_second = 2.4
+protease_decay_per_second = 1.7
 protease_max_rate_per_second = 2.4
 protease_secretion_cost = 0.030
-protease_damage_rate = 4.2
+protease_damage_rate = 6.0
 immunity_maintenance_cost = 0.70
 symplectic_waste_fraction = 0.85
 strict_trophics = true
@@ -298,7 +298,7 @@ senescence_max_multiplier = 6.0
 [v4.epigenetics]
 recurrent_enabled = true
 metabolic_differentiation = true
-modulation_strength = 1.0
+modulation_strength = 1.10
 remodeling_cost = 0.07
 gate_bias = 2.2
 oriented_budding = true

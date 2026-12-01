@@ -208,7 +208,7 @@ fn v4_cli_init_run_render_protease_batch_numeric_sort_and_parity_end_to_end() {
     assert!(std::fs::read(&png_prot).expect("read prot png").starts_with(b"\x89PNG"));
 
     // Verify numeric tick ordering across 6-digit vs 7-digit boundary (999990 < 1000000).
-    let raw_ep = std::fs::read(epoch_dir.join("epoch_000003.v4epoch")).expect("read epoch 3");
+    let raw_ep = std::fs::read(epoch_dir.join("epoch_0000003.v4epoch")).expect("read epoch 3");
     let mut ep_hi = flife_render::v4_projection::V4RenderEpoch::decode_bytes(&raw_ep).expect("dec");
     let sort_dir = tmp.join("sort_epochs");
     std::fs::create_dir_all(&sort_dir).expect("mkdir");

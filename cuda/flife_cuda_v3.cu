@@ -278,13 +278,14 @@ struct GpuReplica {
     void diffuse_batch(
         const float* src_base, float* dst_base, int n_planes,
         double diff, double decay, double hx, double hy, double dt,
-        int clamp_first_only, int clamp_all
+        int clamp_first_only, int clamp_all,
+        const float* density = nullptr, float tj_kappa = 0.0f
     ) {
         const float* barrier = d_field_cur + PLANE_BARRIER * cells;
         float dec = (decay > 0.0 && dt > 0.0) ? float(std::exp(-decay * dt)) : 1.0f;
         dim3 b3(16, 16, 1), g3((gx + 15) / 16, (gy + 15) / 16, n_planes);
         if (diff <= 0.0) {
-            k_diffuse_batch<<<g3, b3, 0, stream>>>(src_base, barrier, dst_base, gx, gy, n_planes, 0.0f, 0.0f, dec, clamp_first_only, clamp_all);
+            k_diffuse_batch<<<g3, b3, 0, stream>>>(src_base, barrier, density, dst_base, gx, gy, n_planes, 0.0f, 0.0f, dec, clamp_first_only, clamp_all, tj_kappa);
             return;
         }
         int subs = diffusion_substeps_host(hx, hy, diff, dt);
@@ -295,12 +296,13 @@ struct GpuReplica {
             const float* in_p = (st == 0) ? src_base : (((subs - st) & 1) ? d_tmp_planes : dst_base);
             float* out_p = ((subs - 1 - st) & 1) ? d_tmp_planes : dst_base;
             float f_dec = (st == subs - 1) ? dec : 1.0f;
-            k_diffuse_batch<<<g3, b3, 0, stream>>>(in_p, barrier, out_p, gx, gy, n_planes, ax, ay, f_dec, clamp_first_only, clamp_all);
+            k_diffuse_batch<<<g3, b3, 0, stream>>>(in_p, barrier, density, out_p, gx, gy, n_planes, ax, ay, f_dec, clamp_first_only, clamp_all, tj_kappa);
         }
     }
 
-    // Phase 0 + 1a: Build compact active_slots, diffuse all planes (batched!), ambient, scatter density
-    void launch_phase1a(const V3SimConfig& cfg, uint64_t cur_tick) {
+    // Phase 0 + 1a: Build compact active_slots & scatter committed tick-n density FIRST
+    // (before P2P density sum, tight-junction diffusion, and Beer-Lambert shaded ambient!)
+    void launch_phase1a(const V3SimConfig& cfg, uint64_t /*cur_tick*/) {
         CUDA_CHECK(cudaSetDevice(dev_id));
         CUDA_CHECK(cudaMemsetAsync(d_stats, 0, sizeof(TickStatsDev), stream));
         CUDA_CHECK(cudaMemsetAsync(d_counts, 0, 4 * sizeof(int32_t), stream));
@@ -310,16 +312,41 @@ struct GpuReplica {
         k_build_active_list<<<g_cap, b1, 0, stream>>>(d_alive, d_active_slots, &d_counts[0], cap);
         CUDA_CHECK(cudaMemcpyAsync(&h_counts[0], &d_counts[0], sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
 
-        // Copy static barrier plane into next
+        // Copy static barrier plane and fluid velocity into next while active count syncs
         CUDA_CHECK(cudaMemcpyAsync(d_field_next + PLANE_BARRIER * cells,
                                    d_field_cur + PLANE_BARRIER * cells,
                                    size_t(cells) * sizeof(float), cudaMemcpyDeviceToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_field_next + PLANE_UX * cells, d_field_cur + PLANE_UX * cells,
+                                   size_t(2 * cells) * sizeof(float), cudaMemcpyDeviceToDevice, stream));
+        CUDA_CHECK(cudaMemsetAsync(d_field_next + PLANE_DENSITY * cells, 0, size_t(cells) * sizeof(float), stream));
 
-        // Batched diffusion: all 9 conserved planes (e + m_0..m_7) in ONE 3D launch per substep!
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        n_active_cur = h_counts[0];
+
+        if (n_active_cur > 0) {
+            int g_act = (n_active_cur + b1 - 1) / b1;
+            k_scatter_density_active<<<g_act, b1, 0, stream>>>(
+                d_active_slots, n_active_cur, d_px, d_py,
+                d_field_next + PLANE_BARRIER * cells,
+                d_field_next + PLANE_DENSITY * cells,
+                gx, gy, float(1.0 / cfg.hx), float(1.0 / cfg.hy));
+        }
+    }
+
+    // Phase 1b + Phase 2: Tight-junction diffusion, shaded ambient, pressure, MAC fluid, upwind advection, sensing + due MLP + demand
+    void launch_phase1b_and_2(const V3SimConfig& cfg, uint64_t cur_tick, uint64_t next_tick) {
+        CUDA_CHECK(cudaSetDevice(dev_id));
+        dim3 b2(16, 16), g2((gx + 15) / 16, (gy + 15) / 16);
+        int b1 = 256, g_cell = (cells + b1 - 1) / b1;
+        const float* barrier = d_field_next + PLANE_BARRIER * cells;
+        float* density = d_field_next + PLANE_DENSITY * cells;
+
+        // Batched diffusion: all 9 conserved planes (e + m_0..m_7) with optional tight-junction permeability!
         diffuse_batch(d_field_cur + PLANE_ENERGY * cells, d_field_next + PLANE_ENERGY * cells, 9,
-                      cfg.field_diffusion, cfg.field_decay, cfg.hx, cfg.hy, cfg.dt, 1, 0);
+                      cfg.field_diffusion, cfg.field_decay, cfg.hx, cfg.hy, cfg.dt, 1, 0,
+                      density, float(cfg.tight_junction_kappa));
 
-        // Batched diffusion: each of the 4 morphogen octaves (2 planes each) in 1 3D launch per substep!
+        // Batched diffusion: 4 morphogen octaves (2 planes each; free diffusing across membranes)
         if (cfg.morph_enabled) {
             for (int oct = 0; oct < 4; ++oct) {
                 int ch0 = oct * 2;
@@ -332,39 +359,12 @@ struct GpuReplica {
                                        size_t(V3_MORPHOGENS) * cells * sizeof(float), stream));
         }
 
-        // Preserve fluid velocity into next before viscous step
-        CUDA_CHECK(cudaMemcpyAsync(d_field_next + PLANE_UX * cells, d_field_cur + PLANE_UX * cells,
-                                   size_t(2 * cells) * sizeof(float), cudaMemcpyDeviceToDevice, stream));
-
-        dim3 b2(16, 16), g2((gx + 15) / 16, (gy + 15) / 16);
         if (cfg.ambient_enabled && cfg.ambient_power > 0.0) {
             k_ambient_sunlight<<<g2, b2, 0, stream>>>(d_field_next, gx, gy, cfg, cur_tick, &d_stats->ambient_injected);
         }
 
-        // Sync pinned active count (overlapped with field diffusion above -> zero extra stall!)
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        n_active_cur = h_counts[0];
-
-        CUDA_CHECK(cudaMemsetAsync(d_field_next + PLANE_DENSITY * cells, 0, size_t(cells) * sizeof(float), stream));
-        if (n_active_cur > 0) {
-            int g_act = (n_active_cur + b1 - 1) / b1;
-            k_scatter_density_active<<<g_act, b1, 0, stream>>>(
-                d_active_slots, n_active_cur, d_px, d_py,
-                d_field_next + PLANE_BARRIER * cells,
-                d_field_next + PLANE_DENSITY * cells,
-                gx, gy, float(1.0 / cfg.hx), float(1.0 / cfg.hy));
-        }
-    }
-
-    // Phase 1b + Phase 2: Pressure, MAC fluid projection, batched upwind advection, sensing + due MLP + demand
-    void launch_phase1b_and_2(const V3SimConfig& cfg, uint64_t next_tick) {
-        CUDA_CHECK(cudaSetDevice(dev_id));
-        dim3 b2(16, 16), g2((gx + 15) / 16, (gy + 15) / 16);
-        int b1 = 256, g_cell = (cells + b1 - 1) / b1;
-        const float* barrier = d_field_next + PLANE_BARRIER * cells;
-
         k_compute_pressure<<<g_cell, b1, 0, stream>>>(
-            d_field_next + PLANE_DENSITY * cells, barrier, d_pressure, cells, cfg);
+            density, barrier, d_pressure, cells, cfg);
 
         if (cfg.fluid_enabled) {
             float* ux = d_field_next + PLANE_UX * cells;
@@ -562,8 +562,8 @@ struct GpuReplica {
             r.x = float(h_px[s]); r.y = float(h_py[s]); r.heading = float(h_th[s]);
             r.e_norm = float(std::max(0.0, std::min(1.0, h_e[s] / (h_e[s] + e_scale))));
             r.h0 = h_rc[size_t(s) * 8];
-            v3_affinity_epi_rgb(&h_af[size_t(s) * 8], r.h0, h_rc[size_t(s) * 8 + 1], r.e_norm, r.rgb);
             r.lineage_slot = uint16_t(h_lin[s] % 65535ull);
+            v3_organism_rgb_host(&h_af[size_t(s) * 8], r.h0, h_rc[size_t(s) * 8 + 1], r.e_norm, r.lineage_slot, cfg.color_mode, r.rgb);
             out_cells.push_back(r);
         }
     }
@@ -776,7 +776,7 @@ int main(int argc, char** argv) {
             }
 
             if (trace && step <= 3) std::fprintf(stderr, "[trace] step %llu p1b+2 (active=%d)\n", (unsigned long long)step, gpus[0].n_active_cur);
-            for (int g = 0; g < n_gpus; ++g) gpus[g].launch_phase1b_and_2(cfg, next_tick);
+            for (int g = 0; g < n_gpus; ++g) gpus[g].launch_phase1b_and_2(cfg, cur_tick, next_tick);
             if (dual_gpu) {
                 p2p_sum_pair(gpus[0], gpus[1], gpus[0].d_demand, gpus[1].d_demand, gpus[0].cells);
             }

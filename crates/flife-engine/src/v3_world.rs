@@ -48,7 +48,7 @@ use flife_field::footprint::BufferLimits;
 use flife_field::invariants::{ConeTolerance, FieldSummary};
 use flife_field::v3::{
     V3_MOMENT_COUNT, V3_MORPHOGEN_COUNT, V3_PLANES, V3FieldPair, V3FieldState, V3GrantPacket,
-    V3TransportReport, resolve_and_debit_v3_uptake, transport_v3_diffusion_and_decay,
+    V3TransportReport, resolve_and_debit_v3_uptake, transport_v3_diffusion_and_decay_with_tj,
 };
 use flife_field::v3_env::{
     apply_ambient_sunlight, build_environment_barriers, snap_to_fluid_position,
@@ -494,14 +494,32 @@ impl V3World {
         let mut tick_ledger = TickLedger::open(self.tick, opening, self.residual_budget);
 
         // -----------------------------------------------------------------
-        // Phase 1: Field diffusion/decay, ambient sunlight, fluid & pressure
+        // Phase 1: Steric density/pressure, tight-junction diffusion/decay,
+        //          Beer-Lambert shaded ambient sunlight, fluid & advection
         // -----------------------------------------------------------------
+        // Collect committed tick-n positions & compute O(N) CIC density + pressure
+        // FIRST so tight-junction permeability and canopy self-shading both observe
+        // exact committed tick-n organism density (INV-11, INV-14).
+        self.obs_field
+            .copy_static_environment_from(self.field_pair.current());
+        self.positions_scratch.clear();
+        self.positions_scratch.reserve(self.organisms.len());
+        for org in &self.organisms {
+            self.positions_scratch.push(org.position);
+        }
+        update_steric_density_and_pressure(
+            &mut self.obs_field,
+            &self.positions_scratch,
+            &self.v3.pressure,
+        );
+
         let morph_params = self.v3.morphogen_channel_params();
-        let transport_report = transport_v3_diffusion_and_decay(
+        let transport_report = transport_v3_diffusion_and_decay_with_tj(
             self.field_pair.current(),
             &mut self.obs_field,
             cfg.world.diffusion,
             cfg.world.decay_per_second,
+            self.v3.pressure.tight_junction_kappa,
             self.v3.morphogens.enabled,
             &morph_params,
             self.step_dt,
@@ -534,18 +552,6 @@ impl V3World {
             &mut self.fluid_scratch,
         );
         fluid_report.advection_substeps = adv_substeps;
-
-        // Collect live positions & compute O(N) CIC steric density + pressure
-        self.positions_scratch.clear();
-        self.positions_scratch.reserve(self.organisms.len());
-        for org in &self.organisms {
-            self.positions_scratch.push(org.position);
-        }
-        update_steric_density_and_pressure(
-            &mut self.obs_field,
-            &self.positions_scratch,
-            &self.v3.pressure,
-        );
         self.obs_field.rebuild_energy_far();
 
         // Prepare spare next_field as exact copy of observation field before uptake debits
@@ -696,8 +702,17 @@ impl V3World {
                 } else {
                     0.0
                 };
-                let polarized_eff = eff_min + (eff_max - eff_min) * (0.5 * (1.0 + cos_a));
-                let eff = ((1.0 - z_norm) * eff_neutral + z_norm * polarized_eff).clamp(0.0, 1.0);
+                let (eff_neut_cur, polarized_eff) = if self.v3.trophics.strict_trophics {
+                    // Option A: Strict trophic specialization: dilute neutral sunlight yields
+                    // 0.35 * eff_max while aligned living/symbiotic/corpse chemistry yields
+                    // eff_max * max(0, cos_a)^2 (up to 2.86x richer than raw light!).
+                    let pos = cos_a.max(0.0);
+                    (0.35 * eff_max, eff_max * pos * pos)
+                } else {
+                    // Option B (legacy): Broad linear affinity conversion
+                    (eff_neutral, eff_min + (eff_max - eff_min) * (0.5 * (1.0 + cos_a)))
+                };
+                let eff = ((1.0 - z_norm) * eff_neut_cur + z_norm * polarized_eff).clamp(0.0, 1.0);
                 let gain = (u * eff).min(u);
                 let unconverted = (u - gain).max(0.0);
 
@@ -914,13 +929,35 @@ impl V3World {
                 let pay = budget.pay(spend_req)?;
                 let paid = pay.paid;
                 if paid > 0.0 {
-                    let mut anti_dir = [0.0_f64; V3_MOMENT_COUNT];
-                    for k in 0..V3_MOMENT_COUNT {
-                        anti_dir[k] = -org.genome.affinity[k];
-                    }
+                    let (lysis_pos, lysis_dir) = match self.v3.trophics.lysis_mode.as_str() {
+                        "symplectic" => {
+                            // Option A: Zero self-toxicity (`a . J a == 0`), toxic to `-J a` rivals,
+                            // nutritious to `+J a` obligate symbionts!
+                            (new_pos, symplectic_partner_8(&org.genome.affinity))
+                        }
+                        "forward-kin" => {
+                            // Option B: Forward-projected kin-safe chemical jet (`+a` ahead of nose):
+                            // edible to kin (+1.0), lethal toxin (-1.0) to antipodal prey in front!
+                            let jet_raw = [
+                                new_pos[0] + 1.4 * new_heading.cos(),
+                                new_pos[1] + 1.4 * new_heading.sin(),
+                            ];
+                            let jet_pos =
+                                snap_to_fluid_position(&self.obs_field, jet_raw).unwrap_or(new_pos);
+                            (jet_pos, org.genome.affinity)
+                        }
+                        _ => {
+                            // Legacy `"self-anti"`: antipodal `-a` at `new_pos`
+                            let mut anti_dir = [0.0_f64; V3_MOMENT_COUNT];
+                            for k in 0..V3_MOMENT_COUNT {
+                                anti_dir[k] = -org.genome.affinity[k];
+                            }
+                            (new_pos, anti_dir)
+                        }
+                    };
                     let deposit_want = paid * self.v3.trophics.lysis_efficiency;
                     let credited =
-                        next_field.deposit_conserved_cic(new_pos, deposit_want, &anti_dir);
+                        next_field.deposit_conserved_cic(lysis_pos, deposit_want, &lysis_dir);
                     tick_ledger.transfer(Transfer::Emission, paid, credited)?;
                 }
             }

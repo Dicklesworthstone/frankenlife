@@ -300,9 +300,11 @@ __global__ void k_build_active_list(
 __global__ void k_diffuse_batch(
     const float* __restrict__ src_base,
     const float* __restrict__ barrier,
+    const float* __restrict__ density,
     float* __restrict__ dst_base,
     int gx, int gy, int n_planes,
-    float ax, float ay, float decay_factor, int clamp_mask_first_only, int clamp_all
+    float ax, float ay, float decay_factor, int clamp_mask_first_only, int clamp_all,
+    float tj_kappa
 ) {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -321,10 +323,23 @@ __global__ void k_diffuse_batch(
     int yn = (y + 1 < gy) ? (y + 1) : 0;
     int iw = y * gx + xw, ie = y * gx + xe, is = ys * gx + x, in_ = yn * gx + x;
 
-    float ww = (barrier[iw] <= 0.5f) ? ax : 0.0f;
-    float we = (barrier[ie] <= 0.5f) ? ax : 0.0f;
-    float ws = (barrier[is] <= 0.5f) ? ay : 0.0f;
-    float wn = (barrier[in_] <= 0.5f) ? ay : 0.0f;
+    float ww, we, ws, wn;
+    if (tj_kappa > 0.0f && density != nullptr) {
+        float pc = 0.04f + 0.96f / (1.0f + tj_kappa * fmaxf(0.0f, density[idx]));
+        float pw = 0.04f + 0.96f / (1.0f + tj_kappa * fmaxf(0.0f, density[iw]));
+        float pe = 0.04f + 0.96f / (1.0f + tj_kappa * fmaxf(0.0f, density[ie]));
+        float ps = 0.04f + 0.96f / (1.0f + tj_kappa * fmaxf(0.0f, density[is]));
+        float pn = 0.04f + 0.96f / (1.0f + tj_kappa * fmaxf(0.0f, density[in_]));
+        ww = (barrier[iw] <= 0.5f) ? (ax * (2.0f * pc * pw) / (pc + pw)) : 0.0f;
+        we = (barrier[ie] <= 0.5f) ? (ax * (2.0f * pc * pe) / (pc + pe)) : 0.0f;
+        ws = (barrier[is] <= 0.5f) ? (ay * (2.0f * pc * ps) / (pc + ps)) : 0.0f;
+        wn = (barrier[in_] <= 0.5f) ? (ay * (2.0f * pc * pn) / (pc + pn)) : 0.0f;
+    } else {
+        ww = (barrier[iw] <= 0.5f) ? ax : 0.0f;
+        we = (barrier[ie] <= 0.5f) ? ax : 0.0f;
+        ws = (barrier[is] <= 0.5f) ? ay : 0.0f;
+        wn = (barrier[in_] <= 0.5f) ? ay : 0.0f;
+    }
     float wself = 1.0f - (ww + we + ws + wn);
     const float* s = src_base + off;
     float val = wself * s[idx] + ww * s[iw] + we * s[ie] + ws * s[is] + wn * s[in_];
@@ -356,7 +371,10 @@ __global__ void k_ambient_sunlight(
     float yn = (float(y) + 0.5f) / float(gy);
     float grad_f = 1.0f + float(cfg.ambient_grad_y) * (2.0f * yn - 1.0f);
     float wave = (cfg.ambient_wave_amp > 0.0) ? (float(cfg.ambient_wave_amp) * sinf(wave_phase + V3_TAUF * xn)) : 0.0f;
-    float local_f = fmaxf(0.0f, grad_f + wave);
+    float shade = (cfg.canopy_shading > 0.0)
+        ? expf(-float(cfg.canopy_shading) * fmaxf(0.0f, field[PLANE_DENSITY * cells + idx]))
+        : 1.0f;
+    float local_f = fmaxf(0.0f, grad_f + wave) * shade;
     float add_e = base_e * local_f;
     if (add_e <= 0.0f) return;
 
@@ -368,29 +386,33 @@ __global__ void k_ambient_sunlight(
 
     float purity = float(fmax(0.0, fmin(0.999, cfg.ambient_chem_purity)));
     if (purity > 0.0f && cfg.ambient_chem_mode != 0) {
-        float v[8];
-        if (cfg.ambient_chem_mode == 1) {
-            float a = V3_TAUF * yn;
-            v[0] = cosf(a); v[1] = sinf(a);
-            v[2] = cosf(2.0f * a); v[3] = sinf(2.0f * a);
-            v[4] = cosf(3.0f * a); v[5] = sinf(3.0f * a);
-            v[6] = cosf(4.0f * a); v[7] = sinf(4.0f * a);
+        if (cfg.ambient_chem_mode == 3) {
+            field[PLANE_MOMENT0 * cells + idx] += actual * purity;
         } else {
-            float ax = V3_TAUF * xn, ay = V3_TAUF * yn;
-            float cx = cosf(ax), sx = sinf(ax), cy = cosf(ay), sy = sinf(ay);
-            v[0] = cx * cy; v[1] = sx * cy;
-            v[2] = cx * sy; v[3] = sx * sy;
-            v[4] = cosf(2.0f * ax + ay); v[5] = sinf(2.0f * ax - ay);
-            v[6] = cosf(ax + 2.0f * ay); v[7] = sinf(ax - 2.0f * ay);
-        }
-        float nsq = 0.0f;
-        #pragma unroll
-        for (int k = 0; k < 8; ++k) nsq += v[k] * v[k];
-        if (nsq > 1e-12f) {
-            float inv = rsqrtf(nsq) * actual * purity;
+            float v[8];
+            if (cfg.ambient_chem_mode == 1) {
+                float a = V3_TAUF * yn;
+                v[0] = cosf(a); v[1] = sinf(a);
+                v[2] = cosf(2.0f * a); v[3] = sinf(2.0f * a);
+                v[4] = cosf(3.0f * a); v[5] = sinf(3.0f * a);
+                v[6] = cosf(4.0f * a); v[7] = sinf(4.0f * a);
+            } else {
+                float ax = V3_TAUF * xn, ay = V3_TAUF * yn;
+                float cx = cosf(ax), sx = sinf(ax), cy = cosf(ay), sy = sinf(ay);
+                v[0] = cx * cy; v[1] = sx * cy;
+                v[2] = cx * sy; v[3] = sx * sy;
+                v[4] = cosf(2.0f * ax + ay); v[5] = sinf(2.0f * ax - ay);
+                v[6] = cosf(ax + 2.0f * ay); v[7] = sinf(ax - 2.0f * ay);
+            }
+            float nsq = 0.0f;
             #pragma unroll
-            for (int k = 0; k < 8; ++k) {
-                field[(PLANE_MOMENT0 + k) * cells + idx] += v[k] * inv;
+            for (int k = 0; k < 8; ++k) nsq += v[k] * v[k];
+            if (nsq > 1e-12f) {
+                float inv = rsqrtf(nsq) * actual * purity;
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    field[(PLANE_MOMENT0 + k) * cells + idx] += v[k] * inv;
+                }
             }
         }
     }
@@ -782,12 +804,28 @@ __global__ void k_sense_active(
                 sample_stencil_grad(obs_field + (PLANE_MORPH0 + k) * cells, st, sk_r, dsx, dsy);
                 float sk = fmaxf(0.0f, sk_r);
                 float inv_ds = 1.0f / (sk + ms_scale);
-                float dsn = ms_scale * inv_ds * inv_ds;
-                float gx_m = dsn * dsx, gy_m = dsn * dsy;
+                float sn, gx_m, gy_m;
+                if (cfg.weber_fechner_morphogens) {
+                    float lv = log1pf(sk / ms_scale);
+                    sn = lv / (1.0f + lv);
+                    float sc = cfg.morph_lengths[k] * inv_ds;
+                    gx_m = sc * dsx;
+                    gy_m = sc * dsy;
+                    float gmag = hypotf(gx_m, gy_m);
+                    if (gmag > 4.0f && gmag > 0.0f) {
+                        float c = 4.0f / gmag;
+                        gx_m *= c; gy_m *= c;
+                    }
+                } else {
+                    sn = sk * inv_ds;
+                    float dsn = ms_scale * inv_ds * inv_ds;
+                    gx_m = dsn * dsx;
+                    gy_m = dsn * dsy;
+                }
                 g[2 + 2 * k]     = gx_m;
                 g[2 + 2 * k + 1] = gy_m;
                 proj(gx_m, gy_m, p0, p1);
-                x[18 + 3 * k]     = sk * inv_ds;
+                x[18 + 3 * k]     = sn;
                 x[18 + 3 * k + 1] = tanhf(mg_scale * p0);
                 x[18 + 3 * k + 2] = tanhf(mg_scale * p1);
             }
@@ -1158,9 +1196,16 @@ __global__ void k_settle_active(
         float z_norm = fminf(1.0f, sqrtf(z_nsq));
         float cos_a = (z_norm > 1e-6f) ? fmaxf(-1.0f, fminf(1.0f, align / z_norm)) : 0.0f;
         float eff_max = fmaxf(0.0f, fminf(1.0f, float(cfg.max_efficiency)));
-        float eff_min = fmaxf(0.0f, fminf(eff_max, eff_max * 0.15f));
-        float eff_neu = 0.5f * (eff_min + eff_max);
-        float pol_eff = eff_min + (eff_max - eff_min) * (0.5f * (1.0f + cos_a));
+        float eff_neu, pol_eff;
+        if (cfg.strict_trophics) {
+            float pos_c = fmaxf(0.0f, cos_a);
+            eff_neu = 0.35f * eff_max;
+            pol_eff = eff_max * pos_c * pos_c;
+        } else {
+            float eff_min = fmaxf(0.0f, fminf(eff_max, eff_max * 0.15f));
+            eff_neu = 0.5f * (eff_min + eff_max);
+            pol_eff = eff_min + (eff_max - eff_min) * (0.5f * (1.0f + cos_a));
+        }
         float eff = fmaxf(0.0f, fminf(1.0f, (1.0f - z_norm) * eff_neu + z_norm * pol_eff));
         double gain = fmin(double(grant_e), double(grant_e) * double(eff));
         double unconv = fmax(0.0, double(grant_e) - gain);
@@ -1341,10 +1386,25 @@ __global__ void k_settle_active(
             float frac = fmaxf(0.0f, fminf(1.0f, dev_expm1_neg_f(float(cfg.lysis_rate) * str * dtf)));
             double paid = pay_budget(budget * double(frac));
             if (paid > 0.0) {
-                float adir[8];
-                #pragma unroll
-                for (int k = 0; k < 8; ++k) adir[k] = -aff[k];
-                atomic_dep_conserved_f(dep_all, barrier, gx, gy, inv_hx, inv_hy, cells, nx, ny, float(paid * cfg.lysis_eff), adir);
+                float ldir[8];
+                float lx = nx, ly_pos = ny;
+                if (cfg.lysis_mode == 1) {
+                    ldir[0] = -aff[1]; ldir[1] = aff[0]; ldir[2] = -aff[3]; ldir[3] = aff[2];
+                    ldir[4] = -aff[5]; ldir[5] = aff[4]; ldir[6] = -aff[7]; ldir[7] = aff[6];
+                } else if (cfg.lysis_mode == 2) {
+                    #pragma unroll
+                    for (int k = 0; k < 8; ++k) ldir[k] = aff[k];
+                    float sj, cj; sincosf(nth, &sj, &cj);
+                    float jx = dev_rem_euclid_f(nx + 1.4f * cj, ww);
+                    float jy = dev_rem_euclid_f(ny + 1.4f * sj, wh);
+                    if (barrier[cell_of_pos_f(jx, jy, gx, gy, inv_hx, inv_hy)] <= 0.5f) {
+                        lx = jx; ly_pos = jy;
+                    }
+                } else {
+                    #pragma unroll
+                    for (int k = 0; k < 8; ++k) ldir[k] = -aff[k];
+                }
+                atomic_dep_conserved_f(dep_all, barrier, gx, gy, inv_hx, inv_hy, cells, lx, ly_pos, float(paid * cfg.lysis_eff), ldir);
             }
         }
     }
@@ -1578,6 +1638,17 @@ __global__ void k_apply_births_warp(
     __half* dst_w = weights + size_t(cs) * P;
     const __half* src_w = weights + size_t(ps) * P;
 
+    // Clonal somatic fidelity gating on isolated Attempt lane (zero draw shift when p == 1.0)
+    float p_gen = fmaxf(0.0f, fminf(1.0f, float(cfg.genome_mut_prob)));
+    float p_chem = fmaxf(0.0f, fminf(1.0f, float(cfg.chem_mut_prob)));
+    bool do_gen_mut = true, do_chem_mut = true, do_epi_mut = true;
+    if (cfg.variant != 3 && (p_gen < 1.0f || p_chem < 1.0f)) {
+        PhiloxBlock cg = philox4x64_10(cfg.seed, STREAM_MUTATION, br.parent_id, cur_tick, make_lane(10ull, 0ull), 0ull);
+        do_gen_mut = (p_gen >= 1.0f) || (half_open_unit_f(cg.w[0]) < p_gen);
+        do_chem_mut = (p_chem >= 1.0f) || (half_open_unit_f(cg.w[1]) < p_chem);
+        do_epi_mut = (p_gen >= 1.0f) || (half_open_unit_f(cg.w[2]) < p_gen);
+    }
+
     if (cfg.variant == 3) {
         float s_w0 = sqrtf(1.0f / float(V3_INPUT_LEN));
         float s_w1 = sqrtf(1.0f / float(cfg.hidden_width));
@@ -1599,7 +1670,7 @@ __global__ void k_apply_births_warp(
             }
         }
     } else {
-        bool fixed_ctrl = (cfg.variant == 2);
+        bool fixed_ctrl = (cfg.variant == 2) || !do_gen_mut;
         float mwp = float(cfg.mut_weight_prob), mws = float(cfg.mut_weight_std);
         for (uint32_t idx = lane; idx < P; idx += 32u) {
             float val = __half2float(src_w[idx]);
@@ -1679,35 +1750,43 @@ __global__ void k_apply_births_warp(
         for (int k = 0; k < V3_RAW_OUT_LEN; ++k) held_raw[size_t(cs) * V3_RAW_OUT_LEN + k] = 0.0f;
         for (int k = 0; k < 8; ++k) rec[size_t(cs) * 8 + k] = br.rec[k];
 
-        float na[8]; float nsq = 0.0f;
-        float cstd_a = float(cfg.chem_mut_std);
-        for (int p = 0; p < 4; ++p) {
-            PhiloxBlock b = philox4x64_10(cfg.seed, cfg.variant == 3 ? STREAM_FOUNDERS : STREAM_MUTATION,
-                                          cfg.variant == 3 ? br.child_id : br.parent_id,
-                                          cfg.variant == 3 ? 0ull : cur_tick,
-                                          make_lane(5ull, uint64_t(p)), 0ull);
-            float z0, z1; box_muller_pair_f(b.w[0], b.w[1], z0, z1);
-            if (cfg.variant == 3) { na[2*p] = z0; na[2*p+1] = z1; }
-            else { na[2*p] = affinity[size_t(ps)*8 + 2*p] + z0*cstd_a; na[2*p+1] = affinity[size_t(ps)*8 + 2*p+1] + z1*cstd_a; }
-            nsq += na[2*p]*na[2*p] + na[2*p+1]*na[2*p+1];
+        if (cfg.variant != 3 && !do_chem_mut) {
+            for (int k = 0; k < 8; ++k) affinity[size_t(cs)*8 + k] = affinity[size_t(ps)*8 + k];
+        } else {
+            float na[8]; float nsq = 0.0f;
+            float cstd_a = float(cfg.chem_mut_std);
+            for (int p = 0; p < 4; ++p) {
+                PhiloxBlock b = philox4x64_10(cfg.seed, cfg.variant == 3 ? STREAM_FOUNDERS : STREAM_MUTATION,
+                                              cfg.variant == 3 ? br.child_id : br.parent_id,
+                                              cfg.variant == 3 ? 0ull : cur_tick,
+                                              make_lane(5ull, uint64_t(p)), 0ull);
+                float z0, z1; box_muller_pair_f(b.w[0], b.w[1], z0, z1);
+                if (cfg.variant == 3) { na[2*p] = z0; na[2*p+1] = z1; }
+                else { na[2*p] = affinity[size_t(ps)*8 + 2*p] + z0*cstd_a; na[2*p+1] = affinity[size_t(ps)*8 + 2*p+1] + z1*cstd_a; }
+                nsq += na[2*p]*na[2*p] + na[2*p+1]*na[2*p+1];
+            }
+            float inv = (nsq > 1e-12f) ? rsqrtf(nsq) : 0.0f;
+            for (int k = 0; k < 8; ++k) affinity[size_t(cs)*8 + k] = (inv > 0.0f) ? (na[k] * inv) : (k == 0 ? 1.0f : 0.0f);
         }
-        float inv = (nsq > 1e-12f) ? rsqrtf(nsq) : 0.0f;
-        for (int k = 0; k < 8; ++k) affinity[size_t(cs)*8 + k] = (inv > 0.0f) ? (na[k] * inv) : (k == 0 ? 1.0f : 0.0f);
 
-        float ne[8]; float esq = 0.0f;
-        float estd = float(cfg.epi_bias_mut_std);
-        for (int p = 0; p < 4; ++p) {
-            PhiloxBlock b = philox4x64_10(cfg.seed, cfg.variant == 3 ? STREAM_FOUNDERS : STREAM_MUTATION,
-                                          cfg.variant == 3 ? br.child_id : br.parent_id,
-                                          cfg.variant == 3 ? 0ull : cur_tick,
-                                          make_lane(8ull, uint64_t(p)), 0ull);
-            float z0, z1; box_muller_pair_f(b.w[0], b.w[1], z0, z1);
-            if (cfg.variant == 3) { ne[2*p] = z0; ne[2*p+1] = z1; }
-            else { ne[2*p] = epi_kick[size_t(ps)*8 + 2*p] + z0*estd; ne[2*p+1] = epi_kick[size_t(ps)*8 + 2*p+1] + z1*estd; }
-            esq += ne[2*p]*ne[2*p] + ne[2*p+1]*ne[2*p+1];
+        if (cfg.variant != 3 && !do_epi_mut) {
+            for (int k = 0; k < 8; ++k) epi_kick[size_t(cs)*8 + k] = epi_kick[size_t(ps)*8 + k];
+        } else {
+            float ne[8]; float esq = 0.0f;
+            float estd = float(cfg.epi_bias_mut_std);
+            for (int p = 0; p < 4; ++p) {
+                PhiloxBlock b = philox4x64_10(cfg.seed, cfg.variant == 3 ? STREAM_FOUNDERS : STREAM_MUTATION,
+                                              cfg.variant == 3 ? br.child_id : br.parent_id,
+                                              cfg.variant == 3 ? 0ull : cur_tick,
+                                              make_lane(8ull, uint64_t(p)), 0ull);
+                float z0, z1; box_muller_pair_f(b.w[0], b.w[1], z0, z1);
+                if (cfg.variant == 3) { ne[2*p] = z0; ne[2*p+1] = z1; }
+                else { ne[2*p] = epi_kick[size_t(ps)*8 + 2*p] + z0*estd; ne[2*p+1] = epi_kick[size_t(ps)*8 + 2*p+1] + z1*estd; }
+                esq += ne[2*p]*ne[2*p] + ne[2*p+1]*ne[2*p+1];
+            }
+            float einv = (esq > 1e-12f) ? rsqrtf(esq) : 0.0f;
+            for (int k = 0; k < 8; ++k) epi_kick[size_t(cs)*8 + k] = (einv > 0.0f) ? (ne[k] * einv) : (k == 0 ? 1.0f : 0.0f);
         }
-        float einv = (esq > 1e-12f) ? rsqrtf(esq) : 0.0f;
-        for (int k = 0; k < 8; ++k) epi_kick[size_t(cs)*8 + k] = (einv > 0.0f) ? (ne[k] * einv) : (k == 0 ? 1.0f : 0.0f);
 
         alive[cs] = 1;
     }

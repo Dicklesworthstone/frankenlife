@@ -26,6 +26,7 @@ const RAW_OUT_LEN: usize = V3_RAW_OUTPUT_WIDTH as usize;
 
 const PLANE_ENERGY: usize = 0;
 const PLANE_MORPH0: usize = 9;
+const PLANE_DENSITY: usize = 17;
 const PLANE_UX: usize = 18;
 const PLANE_BARRIER: usize = 20;
 
@@ -386,16 +387,24 @@ impl MetalV3Engine {
         if v3.control.recurrent_enabled { flags |= 1 << 7; }
         if v3.control.oriented_budding { flags |= 1 << 8; }
         if v3.trophics.lysis_enabled { flags |= 1 << 9; }
+        if v3.morphogens.sensing_mode == "weber-fechner" { flags |= 1 << 10; }
+        if v3.trophics.strict_trophics { flags |= 1 << 11; }
 
         let amb_mode: u32 = match v3.ambient.chemical_mode.as_str() {
             "neutral" => 0,
             "bands" => 1,
+            "uniform-axis" => 3,
             _ => 2,
         };
         let pres_eos: u32 = match v3.pressure.eos_mode.as_str() {
             "linear" => 1,
             "cubic" => 3,
             _ => 2,
+        };
+        let lysis_mode: u32 = match v3.trophics.lysis_mode.as_str() {
+            "symplectic" => 1,
+            "forward-kin" => 2,
+            _ => 0,
         };
 
         let mut base_params = [0_u32; PARAMS_WORDS];
@@ -496,6 +505,22 @@ impl MetalV3Engine {
         set_f32(&mut base_params, 97, v3.trophics.symplectic_waste_fraction);
         set_f32(&mut base_params, 98, v3.trophics.senescence_scale_seconds);
         set_f32(&mut base_params, 99, v3.trophics.senescence_max_multiplier);
+        // Slots 100..108 are transient per-dispatch P_ARG0..P_ARG7; V3.1 persistent params live at 108..117.
+        base_params[108] = lysis_mode;
+        set_f32(&mut base_params, 109, v3.ambient.canopy_shading);
+        set_f32(&mut base_params, 110, v3.pressure.tight_junction_kappa);
+        set_f32(&mut base_params, 111, v3.mutation.genome_mutation_probability);
+        set_f32(&mut base_params, 112, v3.mutation.chemistry_mutation_probability);
+        let mp = v3.morphogen_channel_params();
+        for oct in 0..4 {
+            let (d_k, l_k) = mp[oct * 2];
+            let len_k = if d_k > 0.0 && l_k > 0.0 {
+                (d_k / l_k).sqrt().clamp(0.5, 128.0)
+            } else {
+                1.0
+            };
+            set_f32(&mut base_params, 113 + oct, len_k);
+        }
 
         // Allocate GPU buffers
         let field_cur = owner.upload(initial_field)?;
@@ -698,9 +723,10 @@ impl MetalV3Engine {
         let p_cp_bar = self.write_params(2, &[(PLANE_BARRIER * cells) as u32, (PLANE_BARRIER * cells) as u32, cells as u32])?;
         let p_cp_uv = self.write_params(3, &[(PLANE_UX * cells) as u32, (PLANE_UX * cells) as u32, (2 * cells) as u32])?;
         let p_zero_dem = self.write_params(4, &[(ACC_DEMAND * cells) as u32, cells as u32])?;
+        let p_cp_den = self.write_params(5, &[(PLANE_DENSITY * cells) as u32, (PLANE_DENSITY * cells) as u32, cells as u32])?;
 
-        // Build diffusion dispatch descriptors dynamically into param_pool slots >= 5
-        let mut pslot = 5_usize;
+        // Build diffusion dispatch descriptors dynamically into param_pool slots >= 6
+        let mut pslot = 6_usize;
         struct DiffPass {
             src_is_cur: bool,
             src_is_fw: bool,
@@ -838,6 +864,7 @@ impl MetalV3Engine {
         let b_zero_dem = [self.accum.writes(), p_zero_dem.reads()];
         let b_scat_den = [self.queues.reads(), self.org_state.reads(), self.field_next.reads(), self.accum.writes(), p_base.reads()];
         let b_pres = [self.accum.reads(), self.field_next.writes(), self.derived.writes(), p_base.reads()];
+        let b_cp_den = [self.field_next.reads(), self.field_cur.writes(), p_cp_den.reads()];
 
         let diff_bindings: Vec<[Binding; 4]> = diff_passes
             .iter()
@@ -947,13 +974,17 @@ impl MetalV3Engine {
             k_all.push(Kernel { pipeline: &self.pipes.build_active, bindings: &b_build_act, grid: grid_1d(cap) });
             k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_bar, grid: grid_1d(cells) });
             k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_uv, grid: grid_1d(2 * cells) });
+            // Compute exact committed tick-n density & pressure FIRST so both tight-junction
+            // diffusion (reading field_cur[PLANE_DENSITY]) and Beer-Lambert canopy self-shading
+            // (reading field_next[PLANE_DENSITY]) observe committed tick-n organism density!
+            k_all.push(Kernel { pipeline: &self.pipes.zero_u32, bindings: &b_zero_dem, grid: grid_1d(cells) });
+            k_all.push(Kernel { pipeline: &self.pipes.scatter_density, bindings: &b_scat_den, grid: grid_1d(cap) });
+            k_all.push(Kernel { pipeline: &self.pipes.density_and_pressure, bindings: &b_pres, grid: grid_1d(cells) });
+            k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_den, grid: grid_1d(cells) });
             for (dp, b) in diff_passes.iter().zip(diff_bindings.iter()) {
                 k_all.push(Kernel { pipeline: &self.pipes.diffuse_planes, bindings: b, grid: grid_1d(dp.count) });
             }
             k_all.push(Kernel { pipeline: &self.pipes.ambient, bindings: &b_amb, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.zero_u32, bindings: &b_zero_dem, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.scatter_density, bindings: &b_scat_den, grid: grid_1d(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.density_and_pressure, bindings: &b_pres, grid: grid_1d(cells) });
 
             if fluid_enabled {
                 for b in &f_diff_b {

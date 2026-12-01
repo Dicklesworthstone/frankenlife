@@ -70,26 +70,69 @@ pub struct V3RenderEpoch {
 }
 
 /// Fixed pure color mapping from an organism's 8D chemical affinity vector,
-/// 8D epigenetic state `h`, and normalized energy into vivid linear RGB.
+/// 8D epigenetic state `h`, and normalized energy into vivid linear RGB
+/// (legacy `"epigenetic"` mode with `±0.65 rad` hue modulation).
 #[must_use]
 pub fn v3_chemistry_epigenetic_rgb(
     affinity: &[f64; V3_MOMENT_COUNT],
     h: &[f32],
     energy_norm: f32,
 ) -> [f32; 3] {
-    // Fixed orthogonal 2D projection of 8D affinity -> base ecological guild hue
-    let cx = affinity[0] + 0.707 * affinity[2] - 0.707 * affinity[4] + 0.5 * affinity[6];
-    let cy = affinity[1] + 0.707 * affinity[3] + 0.707 * affinity[5] - 0.5 * affinity[7];
-    let base_hue = cy.atan2(cx); // [-pi, pi]
-    // Epigenetic differentiation h[0] shifts hue slightly so bilayer clones
-    // visibly distinguish inner/outer differentiated cell types!
+    v3_organism_rgb(affinity, h, energy_norm, 0, "epigenetic")
+}
+
+/// Pure `INV-09` organism color projection supporting three visual modes:
+/// - `"species"` (Option A): clean monochrome hue from 8D heritable affinity with
+///   natural chroma axis spanning porcelain ivory/white/silver to vivid neon, plus
+///   subtle tonal relief from energy and `h_0` (zero hue confetti across clonal tissues!).
+/// - `"epigenetic"` (Option B legacy): 8D affinity hue shifted `±0.65 rad` by `h_0`.
+/// - `"lineage"` (Option C): golden-angle flat species tint keyed by `lineage_slot`.
+#[must_use]
+pub fn v3_organism_rgb(
+    affinity: &[f64; V3_MOMENT_COUNT],
+    h: &[f32],
+    energy_norm: f32,
+    lineage_slot: u16,
+    color_mode: &str,
+) -> [f32; 3] {
+    let e_clamped = f64::from(energy_norm.clamp(0.0, 1.0));
     let h0 = f64::from(h.first().copied().unwrap_or(0.0));
     let h1 = f64::from(h.get(1).copied().unwrap_or(0.0));
-    let hue = (base_hue + 0.65 * h0).rem_euclid(TAU);
-    let chroma = (0.55 + 0.35 * (cx.hypot(cy)).min(1.0) + 0.10 * h1.abs()).clamp(0.35, 0.96);
-    let lightness = (0.38 + 0.42 * f64::from(energy_norm.clamp(0.0, 1.0)) + 0.08 * h1)
-        .clamp(0.24, 0.92);
-    hsl_to_rgb(hue / TAU, chroma, lightness)
+
+    match color_mode {
+        "species" => {
+            let cx = affinity[0] + 0.707 * affinity[2] - 0.707 * affinity[4] + 0.5 * affinity[6];
+            let cy = affinity[1] + 0.707 * affinity[3] + 0.707 * affinity[5] - 0.5 * affinity[7];
+            // 3rd orthogonal projection on S^7: ~85% of species express vivid jewel hues
+            // (emerald, electric magenta, crimson, gold, cobalt, cyan) while high-pole
+            // species (|cz| > 0.55) naturally express crisp porcelain white/ivory/silver!
+            let cz = 0.5
+                * (affinity[0] - affinity[2] + affinity[4] - affinity[6]
+                    + affinity[1] - affinity[3] + affinity[5] - affinity[7]);
+            let hue = cy.atan2(cx).rem_euclid(TAU);
+            let pole = ((cz.abs() - 0.55) / 0.35).clamp(0.0, 1.0);
+            let chroma = (0.94 * (1.0 - 0.90 * pole * pole)).clamp(0.06, 0.96);
+            let white_lift = pole * pole * 0.28;
+            let lightness = (0.30 + 0.36 * e_clamped + 0.05 * h0 + white_lift).clamp(0.20, 0.94);
+            hsl_to_rgb(hue / TAU, chroma, lightness)
+        }
+        "lineage" => {
+            let frac = (f64::from(lineage_slot) * 0.618_033_988_749_894_9).rem_euclid(1.0);
+            let chroma = (0.72 + 0.16 * h1.abs()).clamp(0.45, 0.94);
+            let lightness = (0.36 + 0.40 * e_clamped + 0.05 * h0).clamp(0.24, 0.90);
+            hsl_to_rgb(frac, chroma, lightness)
+        }
+        _ => {
+            let cx = affinity[0] + 0.707 * affinity[2] - 0.707 * affinity[4] + 0.5 * affinity[6];
+            let cy = affinity[1] + 0.707 * affinity[3] + 0.707 * affinity[5] - 0.5 * affinity[7];
+            let base_hue = cy.atan2(cx); // [-pi, pi]
+            let hue = (base_hue + 0.65 * h0).rem_euclid(TAU);
+            let chroma =
+                (0.55 + 0.35 * (cx.hypot(cy)).min(1.0) + 0.10 * h1.abs()).clamp(0.35, 0.96);
+            let lightness = (0.38 + 0.42 * e_clamped + 0.08 * h1).clamp(0.24, 0.92);
+            hsl_to_rgb(hue / TAU, chroma, lightness)
+        }
+    }
 }
 
 #[inline]
@@ -126,11 +169,19 @@ impl V3RenderEpoch {
         let grid = field.grid();
         let e_scale = world.config().config().sensors.internal_energy_scale.max(1e-6);
         let cell_radius = world.v3_config().visual.cell_radius_world_units as f32;
+        let color_mode = world.v3_config().visual.color_mode.as_str();
 
         let mut cells = Vec::with_capacity(world.organisms().len());
         for org in world.organisms() {
             let energy_norm = (org.energy / (org.energy + e_scale)).clamp(0.0, 1.0) as f32;
-            let rgb = v3_chemistry_epigenetic_rgb(&org.genome.affinity, &org.recurrent_state, energy_norm);
+            let lineage_slot = (org.lineage.get() % 65_535) as u16;
+            let rgb = v3_organism_rgb(
+                &org.genome.affinity,
+                &org.recurrent_state,
+                energy_norm,
+                lineage_slot,
+                color_mode,
+            );
             cells.push(V3RenderCell {
                 x: org.position[0] as f32,
                 y: org.position[1] as f32,
@@ -138,7 +189,7 @@ impl V3RenderEpoch {
                 energy_norm,
                 rgb,
                 h0: org.recurrent_state[0],
-                lineage_slot: (org.lineage.get() % 65_535) as u16,
+                lineage_slot,
             });
         }
 

@@ -174,10 +174,17 @@ constant int P_LYSIS_EFF = 96;
 constant int P_SYMP_WASTE = 97;
 constant int P_SEN_SCALE = 98;
 constant int P_SEN_MAX_MULT = 99;
-// Per-dispatch transient args (100..112)
+// Per-dispatch transient args (100..108)
 constant int P_ARG0 = 100;
 constant int P_ARG1 = 101;
 constant int P_ARG2 = 102;
+// V3.1 persistent feature params (108..117)
+constant int P_LYSIS_MODE = 108;   // 0=self-anti, 1=symplectic, 2=forward-kin
+constant int P_CANOPY_SHADE = 109;
+constant int P_TJ_KAPPA = 110;
+constant int P_GENOME_MUT_P = 111;
+constant int P_CHEM_MUT_P = 112;
+constant int P_MORPH_L0 = 113;     // 113..=116: 4 octave diffusion lengths L_oct
 constant int P_ARG3 = 103;
 constant int P_ARG4 = 104;
 constant int P_ARG5 = 105;
@@ -399,11 +406,26 @@ kernel void v3_diffuse_planes(device const float* src_buf [[buffer(0)]],
     int iw = y * gx + xw, ie = y * gx + xe, is = ys * gx + x, in_ = yn * gx + x;
 
     float ax = pf(p, P_ARG3), ay = pf(p, P_ARG4), dec = pf(p, P_ARG5);
-    uint clamp_mode = pu(p, P_ARG6); // 0=none, 1=first plane only, 2=all planes
-    float ww = (barrier[iw] <= 0.5f) ? ax : 0.0f;
-    float we = (barrier[ie] <= 0.5f) ? ax : 0.0f;
-    float ws = (barrier[is] <= 0.5f) ? ay : 0.0f;
-    float wn = (barrier[in_] <= 0.5f) ? ay : 0.0f;
+    uint clamp_mode = pu(p, P_ARG6); // 0=none, 1=conserved (e+m, with optional TJ), 2=morphogens
+    float tj_k = (clamp_mode == 1u) ? pf(p, P_TJ_KAPPA) : 0.0f;
+    float ww, we, ws, wn;
+    if (tj_k > 0.0f) {
+        device const float* rho = barrier_buf + PLANE_DENSITY * cells;
+        float pc = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rho[idx]));
+        float pw = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rho[iw]));
+        float pe = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rho[ie]));
+        float ps = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rho[is]));
+        float pn = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rho[in_]));
+        ww = (barrier[iw] <= 0.5f) ? (ax * (2.0f * pc * pw) / (pc + pw)) : 0.0f;
+        we = (barrier[ie] <= 0.5f) ? (ax * (2.0f * pc * pe) / (pc + pe)) : 0.0f;
+        ws = (barrier[is] <= 0.5f) ? (ay * (2.0f * pc * ps) / (pc + ps)) : 0.0f;
+        wn = (barrier[in_] <= 0.5f) ? (ay * (2.0f * pc * pn) / (pc + pn)) : 0.0f;
+    } else {
+        ww = (barrier[iw] <= 0.5f) ? ax : 0.0f;
+        we = (barrier[ie] <= 0.5f) ? ax : 0.0f;
+        ws = (barrier[is] <= 0.5f) ? ay : 0.0f;
+        wn = (barrier[in_] <= 0.5f) ? ay : 0.0f;
+    }
     float wself = 1.0f - (ww + we + ws + wn);
     device const float* s = src_buf + src_off;
     float val = wself * s[idx] + ww * s[iw] + we * s[ie] + ws * s[is] + wn * s[in_];
@@ -433,7 +455,9 @@ kernel void v3_ambient(device float* field [[buffer(0)]],
     float yn = (float(y) + 0.5f) / float(gy);
     float grad_f = 1.0f + pf(p, P_AMB_GRAD_Y) * (2.0f * yn - 1.0f);
     float wave = (pf(p, P_AMB_WAVE_AMP) > 0.0f) ? (pf(p, P_AMB_WAVE_AMP) * sin(wp + V3_TAUF * xn)) : 0.0f;
-    float add_e = base_e * max(0.0f, grad_f + wave);
+    float shade_a = max(0.0f, pf(p, P_CANOPY_SHADE));
+    float shade = (shade_a > 0.0f) ? exp(-shade_a * max(0.0f, field[PLANE_DENSITY * cells + gid])) : 1.0f;
+    float add_e = base_e * max(0.0f, grad_f + wave) * shade;
     if (add_e <= 0.0f) return;
 
     float before = field[gid];
@@ -444,23 +468,27 @@ kernel void v3_ambient(device float* field [[buffer(0)]],
     float purity = clamp(pf(p, P_AMB_PURITY), 0.0f, 0.999f);
     uint mode = pu(p, P_AMB_MODE);
     if (purity > 0.0f && mode != 0u) {
-        float v[8];
-        if (mode == 1u) {
-            float a = V3_TAUF * yn;
-            v[0] = cos(a); v[1] = sin(a); v[2] = cos(2.0f*a); v[3] = sin(2.0f*a);
-            v[4] = cos(3.0f*a); v[5] = sin(3.0f*a); v[6] = cos(4.0f*a); v[7] = sin(4.0f*a);
+        if (mode == 3u) {
+            field[PLANE_MOMENT0 * cells + gid] += actual * purity;
         } else {
-            float ax = V3_TAUF * xn, ay = V3_TAUF * yn;
-            float cx = cos(ax), sx = sin(ax), cy = cos(ay), sy = sin(ay);
-            v[0] = cx*cy; v[1] = sx*cy; v[2] = cx*sy; v[3] = sx*sy;
-            v[4] = cos(2.0f*ax + ay); v[5] = sin(2.0f*ax - ay);
-            v[6] = cos(ax + 2.0f*ay); v[7] = sin(ax - 2.0f*ay);
-        }
-        float nsq = 0.0f;
-        for (int k = 0; k < 8; ++k) nsq += v[k] * v[k];
-        if (nsq > 1e-12f) {
-            float inv = rsqrt(nsq) * actual * purity;
-            for (int k = 0; k < 8; ++k) field[(PLANE_MOMENT0 + k) * cells + gid] += v[k] * inv;
+            float v[8];
+            if (mode == 1u) {
+                float a = V3_TAUF * yn;
+                v[0] = cos(a); v[1] = sin(a); v[2] = cos(2.0f*a); v[3] = sin(2.0f*a);
+                v[4] = cos(3.0f*a); v[5] = sin(3.0f*a); v[6] = cos(4.0f*a); v[7] = sin(4.0f*a);
+            } else {
+                float ax = V3_TAUF * xn, ay = V3_TAUF * yn;
+                float cx = cos(ax), sx = sin(ax), cy = cos(ay), sy = sin(ay);
+                v[0] = cx*cy; v[1] = sx*cy; v[2] = cx*sy; v[3] = sx*sy;
+                v[4] = cos(2.0f*ax + ay); v[5] = sin(2.0f*ax - ay);
+                v[6] = cos(ax + 2.0f*ay); v[7] = sin(ax - 2.0f*ay);
+            }
+            float nsq = 0.0f;
+            for (int k = 0; k < 8; ++k) nsq += v[k] * v[k];
+            if (nsq > 1e-12f) {
+                float inv = rsqrt(nsq) * actual * purity;
+                for (int k = 0; k < 8; ++k) field[(PLANE_MOMENT0 + k) * cells + gid] += v[k] * inv;
+            }
         }
     }
 }
@@ -796,15 +824,33 @@ kernel void v3_sense_active(device atomic_uint* queues [[buffer(0)]],
 
     // [18..42] 8 Multi-scale morphogens
     bool morph_on = flag_on(p, 0u);
+    bool weber_m = flag_on(p, 10u);
     for (int k = 0; k < 8; ++k) {
         if (morph_on) {
             float3 sg = sample_grad(obs_field + (PLANE_MORPH0 + k) * cells, st);
             float sk = max(0.0f, sg.x);
             float ids = 1.0f / (sk + mss);
-            float dsn = mss * ids * ids;
-            float gmx = dsn * sg.y, gmy = dsn * sg.z;
+            float sn, gmx, gmy;
+            if (weber_m) {
+                float lv = log(1.0f + sk / mss);
+                sn = lv / (1.0f + lv);
+                float lk = pf(p, P_MORPH_L0 + (k >> 1));
+                float sc = lk * ids;
+                gmx = sc * sg.y;
+                gmy = sc * sg.z;
+                float gmag = length(float2(gmx, gmy));
+                if (gmag > 4.0f && gmag > 0.0f) {
+                    float c = 4.0f / gmag;
+                    gmx *= c; gmy *= c;
+                }
+            } else {
+                sn = sk * ids;
+                float dsn = mss * ids * ids;
+                gmx = dsn * sg.y;
+                gmy = dsn * sg.z;
+            }
             g[2 + 2*k] = gmx; g[2 + 2*k + 1] = gmy;
-            x[18 + 3*k] = sk * ids;
+            x[18 + 3*k] = sn;
             x[18 + 3*k + 1] = tanh(mgs * (gmx * cos_t + gmy * sin_t));
             x[18 + 3*k + 2] = tanh(mgs * (-gmx * sin_t + gmy * cos_t));
         } else {
@@ -1085,9 +1131,17 @@ kernel void v3_settle_active(device atomic_uint* queues [[buffer(0)]],
         float z_norm = min(1.0f, sqrt(z_nsq));
         float cos_a = (z_norm > 1e-6f) ? clamp(align / z_norm, -1.0f, 1.0f) : 0.0f;
         float emax = clamp(pf(p, P_MAX_EFF), 0.0f, 1.0f);
-        float emin = clamp(emax * 0.15f, 0.0f, emax);
-        float eff = clamp((1.0f - z_norm) * 0.5f * (emin + emax)
-                        + z_norm * (emin + (emax - emin) * 0.5f * (1.0f + cos_a)), 0.0f, 1.0f);
+        float eff_neut, pol_eff;
+        if (flag_on(p, 11u)) {
+            float pos_c = max(0.0f, cos_a);
+            eff_neut = 0.35f * emax;
+            pol_eff = emax * pos_c * pos_c;
+        } else {
+            float emin = clamp(emax * 0.15f, 0.0f, emax);
+            eff_neut = 0.5f * (emin + emax);
+            pol_eff = emin + (emax - emin) * 0.5f * (1.0f + cos_a);
+        }
+        float eff = clamp((1.0f - z_norm) * eff_neut + z_norm * pol_eff, 0.0f, 1.0f);
         float gain = min(grant_e, grant_e * eff);
         float unconv = max(0.0f, grant_e - gain);
         if (pf(p, P_SYMP_WASTE) > 0.0f && unconv > 0.0f) {
@@ -1243,9 +1297,23 @@ kernel void v3_settle_active(device atomic_uint* queues [[buffer(0)]],
             float paid = min(budget, budget * frac);
             budget = max(0.0f, budget - paid);
             if (paid > 0.0f) {
-                float adir[8];
-                for (int k = 0; k < 8; ++k) adir[k] = -aff[k];
-                dep_conserved_m(accum, barrier, gx, gy, inv_hx, inv_hy, cells, nx, ny, paid * pf(p, P_LYSIS_EFF), adir);
+                uint lmode = pu(p, P_LYSIS_MODE);
+                float ldir[8];
+                float lx = nx, ly_pos = ny;
+                if (lmode == 1u) {
+                    ldir[0] = -aff[1]; ldir[1] = aff[0]; ldir[2] = -aff[3]; ldir[3] = aff[2];
+                    ldir[4] = -aff[5]; ldir[5] = aff[4]; ldir[6] = -aff[7]; ldir[7] = aff[6];
+                } else if (lmode == 2u) {
+                    for (int k = 0; k < 8; ++k) ldir[k] = aff[k];
+                    float jx = rem_euclid_f(nx + 1.4f * cos(nth), ww);
+                    float jy = rem_euclid_f(ny + 1.4f * sin(nth), wh);
+                    if (barrier[cell_of_pos(jx, jy, gx, gy, inv_hx, inv_hy)] <= 0.5f) {
+                        lx = jx; ly_pos = jy;
+                    }
+                } else {
+                    for (int k = 0; k < 8; ++k) ldir[k] = -aff[k];
+                }
+                dep_conserved_m(accum, barrier, gx, gy, inv_hx, inv_hy, cells, lx, ly_pos, paid * pf(p, P_LYSIS_EFF), ldir);
             }
         }
     }
@@ -1429,6 +1497,17 @@ kernel void v3_apply_births(device const uint* queues [[buffer(0)]],
     device half* dst_w = reinterpret_cast<device half*>(weights_u32 + ulong(cs) * ulong(P >> 1));
     device const half* src_w = reinterpret_cast<device const half*>(weights_u32 + ulong(ps) * ulong(P >> 1));
 
+    // Clonal somatic fidelity gating on isolated Attempt lane (zero draw shift when p == 1.0)
+    float p_gen = clamp(pf(p, P_GENOME_MUT_P), 0.0f, 1.0f);
+    float p_chem = clamp(pf(p, P_CHEM_MUT_P), 0.0f, 1.0f);
+    bool do_gen_mut = true, do_chem_mut = true, do_epi_mut = true;
+    if (variant != 3u && (p_gen < 1.0f || p_chem < 1.0f)) {
+        Philox4 cg = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, make_lane(10ul, 0ul), 0ul);
+        do_gen_mut = (p_gen >= 1.0f) || (half_open_f(cg.w0) < p_gen);
+        do_chem_mut = (p_chem >= 1.0f) || (half_open_f(cg.w1) < p_chem);
+        do_epi_mut = (p_gen >= 1.0f) || (half_open_f(cg.w2) < p_gen);
+    }
+
     if (variant == 3u) {
         float sw0 = sqrt(1.0f / 64.0f), sw1 = sqrt(1.0f / float(pu(p, P_HIDDEN))), ssk = 0.35f * sw0;
         for (uint base = simd_lane * 4u; base < P; base += 128u) {
@@ -1445,7 +1524,7 @@ kernel void v3_apply_births(device const uint* queues [[buffer(0)]],
             }
         }
     } else {
-        bool fixed_c = (variant == 2u);
+        bool fixed_c = (variant == 2u) || !do_gen_mut;
         float mwp = pf(p, P_MUT_W_PROB), mws = pf(p, P_MUT_W_STD);
         for (uint idx = simd_lane; idx < P; idx += 32u) {
             float v = float(src_w[idx]);
@@ -1527,32 +1606,40 @@ kernel void v3_apply_births(device const uint* queues [[buffer(0)]],
         for (int k = 0; k < V3_RAW_OUT_LEN; ++k) org_held_raw[cs * V3_RAW_OUT_LEN + k] = 0.0f;
         for (int k = 0; k < 8; ++k) cos_s[16 + k] = as_type<float>(br[16 + k]);
 
-        // Mutate 8D affinity & epigenetic kick direction
-        float na[8]; float nsq = 0.0f;
-        for (int pp = 0; pp < 4; ++pp) {
-            Philox4 b = philox4x64_10(seed, variant == 3u ? STREAM_FOUNDERS : STREAM_MUTATION,
-                                      variant == 3u ? child_id : parent_id, variant == 3u ? 0ul : cur_tick,
-                                      make_lane(5ul, ulong(pp)), 0ul);
-            float2 z = box_muller_f(b.w0, b.w1);
-            if (variant == 3u) { na[2*pp] = z.x; na[2*pp + 1] = z.y; }
-            else { na[2*pp] = pos_s[8 + 2*pp] + z.x * pf(p, P_CHEM_MUT_STD); na[2*pp + 1] = pos_s[8 + 2*pp + 1] + z.y * pf(p, P_CHEM_MUT_STD); }
-            nsq += na[2*pp]*na[2*pp] + na[2*pp+1]*na[2*pp+1];
+        // Mutate 8D affinity & epigenetic kick direction (respecting clonal fidelity!)
+        if (variant != 3u && !do_chem_mut) {
+            for (int k = 0; k < 8; ++k) cos_s[8 + k] = pos_s[8 + k];
+        } else {
+            float na[8]; float nsq = 0.0f;
+            for (int pp = 0; pp < 4; ++pp) {
+                Philox4 b = philox4x64_10(seed, variant == 3u ? STREAM_FOUNDERS : STREAM_MUTATION,
+                                          variant == 3u ? child_id : parent_id, variant == 3u ? 0ul : cur_tick,
+                                          make_lane(5ul, ulong(pp)), 0ul);
+                float2 z = box_muller_f(b.w0, b.w1);
+                if (variant == 3u) { na[2*pp] = z.x; na[2*pp + 1] = z.y; }
+                else { na[2*pp] = pos_s[8 + 2*pp] + z.x * pf(p, P_CHEM_MUT_STD); na[2*pp + 1] = pos_s[8 + 2*pp + 1] + z.y * pf(p, P_CHEM_MUT_STD); }
+                nsq += na[2*pp]*na[2*pp] + na[2*pp+1]*na[2*pp+1];
+            }
+            float inv = (nsq > 1e-12f) ? rsqrt(nsq) : 0.0f;
+            for (int k = 0; k < 8; ++k) cos_s[8 + k] = (inv > 0.0f) ? (na[k] * inv) : (k == 0 ? 1.0f : 0.0f);
         }
-        float inv = (nsq > 1e-12f) ? rsqrt(nsq) : 0.0f;
-        for (int k = 0; k < 8; ++k) cos_s[8 + k] = (inv > 0.0f) ? (na[k] * inv) : (k == 0 ? 1.0f : 0.0f);
 
-        float ne[8]; float esq = 0.0f;
-        for (int pp = 0; pp < 4; ++pp) {
-            Philox4 b = philox4x64_10(seed, variant == 3u ? STREAM_FOUNDERS : STREAM_MUTATION,
-                                      variant == 3u ? child_id : parent_id, variant == 3u ? 0ul : cur_tick,
-                                      make_lane(8ul, ulong(pp)), 0ul);
-            float2 z = box_muller_f(b.w0, b.w1);
-            if (variant == 3u) { ne[2*pp] = z.x; ne[2*pp + 1] = z.y; }
-            else { ne[2*pp] = pos_s[24 + 2*pp] + z.x * pf(p, P_EPI_MUT_STD); ne[2*pp + 1] = pos_s[24 + 2*pp + 1] + z.y * pf(p, P_EPI_MUT_STD); }
-            esq += ne[2*pp]*ne[2*pp] + ne[2*pp+1]*ne[2*pp+1];
+        if (variant != 3u && !do_epi_mut) {
+            for (int k = 0; k < 8; ++k) cos_s[24 + k] = pos_s[24 + k];
+        } else {
+            float ne[8]; float esq = 0.0f;
+            for (int pp = 0; pp < 4; ++pp) {
+                Philox4 b = philox4x64_10(seed, variant == 3u ? STREAM_FOUNDERS : STREAM_MUTATION,
+                                          variant == 3u ? child_id : parent_id, variant == 3u ? 0ul : cur_tick,
+                                          make_lane(8ul, ulong(pp)), 0ul);
+                float2 z = box_muller_f(b.w0, b.w1);
+                if (variant == 3u) { ne[2*pp] = z.x; ne[2*pp + 1] = z.y; }
+                else { ne[2*pp] = pos_s[24 + 2*pp] + z.x * pf(p, P_EPI_MUT_STD); ne[2*pp + 1] = pos_s[24 + 2*pp + 1] + z.y * pf(p, P_EPI_MUT_STD); }
+                esq += ne[2*pp]*ne[2*pp] + ne[2*pp+1]*ne[2*pp+1];
+            }
+            float einv = (esq > 1e-12f) ? rsqrt(esq) : 0.0f;
+            for (int k = 0; k < 8; ++k) cos_s[24 + k] = (einv > 0.0f) ? (ne[k] * einv) : (k == 0 ? 1.0f : 0.0f);
         }
-        float einv = (esq > 1e-12f) ? rsqrt(esq) : 0.0f;
-        for (int k = 0; k < 8; ++k) cos_s[24 + k] = (einv > 0.0f) ? (ne[k] * einv) : (k == 0 ? 1.0f : 0.0f);
 
         cm[0] = 1u; // alive!
     }

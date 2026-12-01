@@ -353,8 +353,10 @@ pub fn apply_ambient_sunlight(
     };
     let purity = ambient.chemical_purity.clamp(0.0, 0.999);
     let mode = ambient.chemical_mode.as_str();
+    let shade_alpha = ambient.canopy_shading.max(0.0);
 
     let barrier_start = V3_BARRIER_PLANE * cells;
+    let density_start = crate::v3::V3_DENSITY_PLANE * cells;
     let mut injected = CompensatedSum::ZERO;
 
     for y in 0..gy {
@@ -372,7 +374,13 @@ pub fn apply_ambient_sunlight(
             } else {
                 0.0
             };
-            let local_factor = (grad_factor + wave).max(0.0);
+            let shade = if shade_alpha > 0.0 {
+                let rho = f64::from(field.as_slice()[density_start + idx]).max(0.0);
+                (-shade_alpha * rho).exp()
+            } else {
+                1.0
+            };
+            let local_factor = (grad_factor + wave).max(0.0) * shade;
             let add_e = (base_cell_energy * local_factor) as f32;
             if add_e <= 0.0 {
                 continue;
@@ -401,6 +409,12 @@ pub fn apply_ambient_sunlight(
 fn ambient_chemical_direction(mode: &str, xn: f64, yn: f64) -> [f64; V3_MOMENT_COUNT] {
     let mut v = [0.0_f64; V3_MOMENT_COUNT];
     match mode {
+        "uniform-axis" => {
+            // Single primary-producer sunlight axis +e_0: drives obligate trophic cascades
+            // (+e_0 producer -> +e_1 symbiont -> -e_0 outer guard/scavenger)!
+            v[0] = 1.0;
+            return v;
+        }
         "bands" => {
             // Smooth 4-harmonic vertical stratification across 8 channels
             let a = TAU * yn;

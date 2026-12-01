@@ -1739,6 +1739,7 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v3.morphogens", "max_secretion_rate_per_second", m.max_secretion_rate_per_second, U::PerSimulationSecond, NonNegative);
         r.float("v3.morphogens", "sensing_scale", m.sensing_scale, U::Dimensionless, Positive);
         r.float("v3.morphogens", "gradient_length_scale", m.gradient_length_scale, U::WorldLength, Positive);
+        r.text("v3.morphogens", "sensing_mode", &m.sensing_mode);
 
         let a = &v3.ambient;
         r.boolean("v3.ambient", "enabled", a.enabled);
@@ -1748,6 +1749,7 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v3.ambient", "wave_period_seconds", a.wave_period_seconds, U::SimulationSeconds, Positive);
         r.text("v3.ambient", "chemical_mode", &a.chemical_mode);
         r.float("v3.ambient", "chemical_purity", a.chemical_purity, U::Dimensionless, UnitClosed);
+        r.float("v3.ambient", "canopy_shading", a.canopy_shading, U::Dimensionless, NonNegative);
 
         let e = &v3.environment;
         r.boolean("v3.environment", "enabled", e.enabled);
@@ -1769,6 +1771,7 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v3.pressure", "max_pressure", p.max_pressure, U::Dimensionless, Positive);
         r.float("v3.pressure", "force_gain", p.force_gain, U::Dimensionless, NonNegative);
         r.float("v3.pressure", "density_sensing_scale", p.density_sensing_scale, U::Dimensionless, Positive);
+        r.float("v3.pressure", "tight_junction_kappa", p.tight_junction_kappa, U::Dimensionless, NonNegative);
 
         let f = &v3.fluid;
         r.boolean("v3.fluid", "enabled", f.enabled);
@@ -1801,6 +1804,8 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v3.mutation", "correlated_std", mu.correlated_std, U::Dimensionless, NonNegative);
         r.float("v3.mutation", "chemistry_mutation_std", mu.chemistry_mutation_std, U::Dimensionless, NonNegative);
         r.float("v3.mutation", "epigenetic_bias_mutation_std", mu.epigenetic_bias_mutation_std, U::Dimensionless, NonNegative);
+        r.float("v3.mutation", "genome_mutation_probability", mu.genome_mutation_probability, U::Probability, UnitClosed);
+        r.float("v3.mutation", "chemistry_mutation_probability", mu.chemistry_mutation_probability, U::Probability, UnitClosed);
 
         let t = &v3.trophics;
         r.boolean("v3.trophics", "lysis_enabled", t.lysis_enabled);
@@ -1809,6 +1814,8 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v3.trophics", "symplectic_waste_fraction", t.symplectic_waste_fraction, U::Dimensionless, UnitClosed);
         r.float("v3.trophics", "senescence_scale_seconds", t.senescence_scale_seconds, U::SimulationSeconds, NonNegative);
         r.float("v3.trophics", "senescence_max_multiplier", t.senescence_max_multiplier, U::Dimensionless, Positive);
+        r.boolean("v3.trophics", "strict_trophics", t.strict_trophics);
+        r.text("v3.trophics", "lysis_mode", &t.lysis_mode);
 
         let vis = &v3.visual;
         r.text("v3.visual", "style", &vis.style);
@@ -1816,6 +1823,7 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v3.visual", "voronoi_sharpness", vis.voronoi_sharpness, U::Dimensionless, Positive);
         r.boolean("v3.visual", "show_barriers", vis.show_barriers);
         r.float("v3.visual", "morphogen_overlay_gain", vis.morphogen_overlay_gain, U::Dimensionless, UnitClosed);
+        r.text("v3.visual", "color_mode", &vis.color_mode);
     }
 
     r.0

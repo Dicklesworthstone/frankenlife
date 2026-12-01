@@ -161,3 +161,71 @@ fn v3_09_metal_active_births_deaths_mutations_and_option_b_switches() {
     assert!(tot_rel < 5e-3, "total energy diverged under active births: {tot_rel}");
     assert!(pop_rel < 0.05, "population diverged under active births: {pop_rel}");
 }
+
+#[test]
+fn v3_1_metal_matches_cpu_with_weber_fechner_shading_tight_junctions_clonal_fidelity_and_strict_trophics() {
+    let toml_str = include_str!("../../../presets/biosphere-v3.toml");
+    let mut raw = RunConfig::from_toml(toml_str).expect("parse biosphere-v3");
+    raw.seed = 2027;
+    raw.world.grid_width = 64;
+    raw.world.grid_height = 64;
+    raw.world.width = 64.0;
+    raw.world.height = 64.0;
+    raw.population.initial_count = 256;
+    raw.population.maximum_count = 2048;
+    raw.population.initial_energy = 8.0;
+    raw.reproduction.minimum_parent_energy_before_attempt = 6.5;
+    raw.reproduction.cooldown_seconds = 0.25;
+    raw.costs.basal_energy_per_second = 0.20;
+    if let Some(v3) = raw.v3.as_mut() {
+        v3.morphogens.sensing_mode = "weber-fechner".to_owned();
+        v3.morphogens.secretion_cost_per_unit = 0.004;
+        v3.ambient.power_per_area = 1.6;
+        v3.ambient.chemical_mode = "uniform-axis".to_owned();
+        v3.ambient.chemical_purity = 0.85;
+        v3.ambient.canopy_shading = 0.75;
+        v3.pressure.tight_junction_kappa = 1.5;
+        v3.mutation.genome_mutation_probability = 0.12;
+        v3.mutation.chemistry_mutation_probability = 0.04;
+        v3.trophics.strict_trophics = true;
+        v3.trophics.lysis_enabled = true;
+        v3.trophics.lysis_mode = "symplectic".to_owned();
+        v3.visual.color_mode = "species".to_owned();
+    }
+    let config = validate(raw).expect("validate v3.1 config");
+
+    let mut cpu = V3World::new(config.clone()).expect("init CPU");
+    let init_orgs = to_metal_orgs(&cpu);
+    let init_field = cpu.field().as_slice().to_vec();
+    let next_id = (init_orgs.len() as u64) + 1;
+
+    let mut metal = match MetalV3Engine::new(config, 0, next_id, &init_field, &init_orgs) {
+        Ok(m) => m,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(e) => panic!("MetalV3Engine init failed: {e}"),
+    };
+
+    let mut cpu_births = 0_u64;
+    let mut cpu_last = None;
+    for _ in 0..40 {
+        let rep = cpu.step().expect("cpu step");
+        cpu_births += u64::from(rep.births);
+        cpu_last = Some(rep);
+        metal.step_one().expect("metal step");
+    }
+    let cpu_rep = cpu_last.expect("40 steps ran");
+    let m_sum = metal.read_summary().expect("metal summary");
+
+    let tot_cpu = cpu_rep.field.energy_total + cpu_rep.closure.closing().organisms();
+    let tot_m = m_sum.field_energy + m_sum.organism_energy;
+    let tot_rel = (tot_cpu - tot_m).abs() / tot_cpu.max(1e-12);
+    let pop_rel = (f64::from(cpu_rep.population) - f64::from(m_sum.population)).abs()
+        / f64::from(cpu_rep.population.max(1));
+
+    eprintln!(
+        "[V3.1 Gate G4] All V3.1 features active (40t): cpu_pop={} (births={}) metal_pop={} (births={}) tot_rel={tot_rel:.3e} pop_rel={pop_rel:.3e}",
+        cpu_rep.population, cpu_births, m_sum.population, m_sum.births_window
+    );
+    assert!(tot_rel < 5e-3, "V3.1 total energy diverged: {tot_rel}");
+    assert!(pop_rel < 0.05, "V3.1 population diverged: {pop_rel}");
+}

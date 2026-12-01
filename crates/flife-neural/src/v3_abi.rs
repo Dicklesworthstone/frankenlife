@@ -74,6 +74,10 @@ pub struct V3SensorScales {
     pub velocity_scale: f64,
     /// Recent energy delta scale `dE_scale` (energy / s).
     pub energy_change_scale: f64,
+    /// Use scale-invariant Weber-Fechner `log1p` morphogen intensity & `L_k grad ln(s_k + s_0)`.
+    pub weber_fechner_morphogens: bool,
+    /// Characteristic diffusion lengths `L_k = sqrt(D_k / lambda_k)` per morphogen channel (`0..8`).
+    pub morphogen_lengths: [f64; V3_MORPHOGENS],
 }
 
 impl V3SensorScales {
@@ -82,6 +86,17 @@ impl V3SensorScales {
     pub fn from_config(config: &ValidatedConfig) -> Self {
         let s = &config.config().sensors;
         let v3 = config.config().v3.as_ref();
+        let mut morphogen_lengths = [1.0_f64; V3_MORPHOGENS];
+        if let Some(v) = v3 {
+            let params = v.morphogen_channel_params();
+            for (k, &(d_k, l_k)) in params.iter().enumerate() {
+                morphogen_lengths[k] = if d_k > 0.0 && l_k > 0.0 {
+                    (d_k / l_k).sqrt().clamp(0.5, 128.0)
+                } else {
+                    1.0
+                };
+            }
+        }
         Self {
             energy_density_scale: s.energy_density_scale,
             composition_floor: s.composition_energy_floor_density,
@@ -93,6 +108,8 @@ impl V3SensorScales {
             age_scale_seconds: s.age_scale_seconds,
             velocity_scale: s.velocity_scale,
             energy_change_scale: s.energy_change_scale_per_second,
+            weber_fechner_morphogens: v3.is_some_and(|v| v.morphogens.sensing_mode == "weber-fechner"),
+            morphogen_lengths,
         }
     }
 }
@@ -234,10 +251,29 @@ pub fn observe_v3(
             field.sample_plane_with_grad(V3_FIRST_MORPHOGEN_PLANE + k, pos);
         let sk = sk_raw.max(0.0);
         let denom_s = sk + scales.morphogen_scale;
-        let sn = sk / denom_s;
-        let dsn_ds = scales.morphogen_scale / (denom_s * denom_s);
-        let gx = dsn_ds * dsx_raw;
-        let gy = dsn_ds * dsy_raw;
+        let (sn, gx, gy) = if scales.weber_fechner_morphogens {
+            // Option A: Scale-invariant Weber-Fechner fold-change sensing!
+            // Intensity spans 5 decades without saturation, and L_k * grad(ln(s_k + s_0))
+            // yields O(1) chemotactic force across all 4 spatial octaves & colony sizes.
+            let lv = (sk / scales.morphogen_scale).ln_1p();
+            let sn = lv / (1.0 + lv);
+            let scale_g = scales.morphogen_lengths[k] / denom_s;
+            let mut gx = scale_g * dsx_raw;
+            let mut gy = scale_g * dsy_raw;
+            // SO(2)-equivariant radial clamp so sharp spikes never dominate motor saturation
+            let g_mag = gx.hypot(gy);
+            if g_mag > 4.0 && g_mag > 0.0 {
+                let c = 4.0 / g_mag;
+                gx *= c;
+                gy *= c;
+            }
+            (sn, gx, gy)
+        } else {
+            // Option B (legacy): Michaelis-Menten s / (s + s_0) & exact derivative
+            let sn = sk / denom_s;
+            let dsn_ds = scales.morphogen_scale / (denom_s * denom_s);
+            (sn, dsn_ds * dsx_raw, dsn_ds * dsy_raw)
+        };
         *gm_out = [gx, gy];
         let (ds_par, ds_perp) = project_body(gx, gy, cos_t, sin_t);
         let base = 18 + 3 * k;

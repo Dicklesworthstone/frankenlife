@@ -42,6 +42,8 @@ fn v3_06_correlated_mutations_produce_coherent_behavioral_diversity_and_respect_
         correlated_std: 0.25,
         chemistry_mutation_std: 0.15,
         epigenetic_bias_mutation_std: 0.15,
+        genome_mutation_probability: 1.0,
+        chemistry_mutation_probability: 1.0,
     };
 
     let (child_a, sum_a) =
@@ -84,4 +86,15 @@ fn v3_06_correlated_mutations_produce_coherent_behavioral_diversity_and_respect_
     assert_eq!(fixed_sum.skip_reflex_rows, 0);
     assert!(fixed_sum.affinity_mutated);
     assert!(fixed_sum.epigenetic_mutated);
+
+    // Clonal somatic fidelity: p_genome = 0, p_chem = 0 produces exact somatic clones!
+    let clonal_cfg = V3MutationConfig {
+        genome_mutation_probability: 0.0,
+        chemistry_mutation_probability: 0.0,
+        ..mut_cfg
+    };
+    let (clone_child, clone_sum) =
+        mutate_v3_genome(99, parent_id, 42, &parent, 0.05, 0.2, &clonal_cfg, false).expect("clone");
+    assert_eq!(clone_child, parent, "p=0 somatic division must be an exact clone");
+    assert!(!clone_sum.any_changed());
 }

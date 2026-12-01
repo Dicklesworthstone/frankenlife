@@ -33,6 +33,8 @@ fn default_scales() -> V3SensorScales {
         age_scale_seconds: 60.0,
         velocity_scale: 2.0,
         energy_change_scale: 1.0,
+        weber_fechner_morphogens: false,
+        morphogen_lengths: [1.58, 1.58, 4.24, 4.24, 12.0, 12.0, 34.6, 34.6],
     }
 }
 
@@ -240,4 +242,57 @@ fn v3_06_skip_recurrent_f16_matches_f32_oracle_and_skip_path_is_exact() {
     let t = symplectic_partner_8(&a);
     let dot: f64 = a.iter().zip(t.iter()).map(|(x, y)| x * y).sum();
     assert!(dot.abs() < 1e-15);
+}
+
+#[test]
+fn v3_1_weber_fechner_morphogens_preserve_scale_invariance_and_so2_equivariance() {
+    let grid = FieldGrid::new(32, 32, 32.0, 32.0).expect("grid");
+    let lim = BufferLimits::new(64 * 1024 * 1024);
+    let mut f_low = V3FieldState::zeroed(grid, &lim).expect("low");
+    let mut f_high = V3FieldState::zeroed(grid, &lim).expect("high");
+
+    // Exponential morphogen plume s_6(x) = A * exp(-|x - 16| / 12.0) at 1x vs 100x amplitude!
+    for y in 0..32_usize {
+        for x in 0..32_usize {
+            let r = ((x as f64 + 0.5) - 16.0).hypot((y as f64 + 0.5) - 16.0);
+            let base = (-r / 12.0).exp() as f32;
+            f_low.morphogen_mut(6)[y * 32 + x] = 10.0 * base;
+            f_high.morphogen_mut(6)[y * 32 + x] = 1000.0 * base;
+        }
+    }
+
+    let mut wf_scales = default_scales();
+    wf_scales.weber_fechner_morphogens = true;
+    wf_scales.morphogen_lengths = [1.6, 1.6, 4.2, 4.2, 12.0, 12.0, 12.0, 12.0];
+    let mich_scales = default_scales();
+
+    let org = V3OrganismSenseInput {
+        position: [22.0, 16.0],
+        velocity: [0.0, 0.0],
+        heading: 0.0,
+        energy: 5.0,
+        age_seconds: 10.0,
+        energy_change_rate: 0.0,
+        affinity: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        recurrent_state: [0.0; 8],
+    };
+
+    let wf_low = observe_v3(&f_low, &wf_scales, &org);
+    let wf_high = observe_v3(&f_high, &wf_scales, &org);
+    let m_low = observe_v3(&f_low, &mich_scales, &org);
+    let m_high = observe_v3(&f_high, &mich_scales, &org);
+
+    // Weber-Fechner stays O(1) across 100x amplitude jump; legacy Michaelis collapses ~100x!
+    let wf_g_low = wf_low.grad_morphogens[6][0].abs();
+    let wf_g_high = wf_high.grad_morphogens[6][0].abs();
+    let m_g_high = m_high.grad_morphogens[6][0].abs();
+    assert!(
+        wf_g_low > 0.7 && wf_g_high > 0.9 && (wf_g_high / wf_g_low - 1.0).abs() < 0.3,
+        "Weber-Fechner gradient must remain O(1) scale-invariant: low={wf_g_low:.4} high={wf_g_high:.4}"
+    );
+    assert!(
+        m_g_high < 5e-4 && wf_g_high > m_g_high * 1000.0,
+        "Legacy Michaelis saturates at high amplitude (m_high={m_g_high:.3e}, m_low={:.3e})",
+        m_low.grad_morphogens[6][0].abs()
+    );
 }

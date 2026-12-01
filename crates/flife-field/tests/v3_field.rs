@@ -199,6 +199,7 @@ fn v3_03_barriers_neumann_conservation_ambient_sunlight_and_wall_reflection() {
             wave_period_seconds: 60.0,
             chemical_mode: "biome-mosaic".to_owned(),
             chemical_purity: 0.6,
+            canopy_shading: 0.0,
         };
         let injected = apply_ambient_sunlight(pair.current_mut(), &ambient, Tick::ZERO, step);
         let e0 = pair.current().conserved_energy_total();
@@ -345,5 +346,83 @@ fn v3_04_steric_pressure_dipole_vortex_and_flux_conservative_upwind_advection() 
     assert!(
         com_x > 25.0,
         "energy packet should advect eastward with jet: com_x={com_x:.3}"
+    );
+}
+
+#[test]
+fn v3_1_tight_junctions_seal_compartment_and_beer_lambert_shading_conserves_source_power() {
+    let grid = FieldGrid::new(32, 32, 32.0, 32.0).expect("grid");
+    let step = TimeStep::new(1, 16).expect("step");
+    let tol = ConeTolerance::new(1e-5, 1e-5).expect("tol");
+    let params = [(1.0, 0.0); flife_field::v3::V3_MORPHOGEN_COUNT];
+
+    let mut sealed = V3FieldPair::zeroed(grid, &limits()).expect("sealed");
+    let mut open = V3FieldPair::zeroed(grid, &limits()).expect("open");
+
+    // Seed a 1-cell-thick dense ring of organisms (rho = 12) around center (16, 16), radius 5
+    for y in 0..32_usize {
+        for x in 0..32_usize {
+            let r = ((x as f64 - 16.0).hypot(y as f64 - 16.0) - 5.0).abs();
+            if r < 0.75 {
+                sealed.current_mut().density_mut()[y * 32 + x] = 12.0;
+            }
+        }
+    }
+    let dir = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let e0 = sealed.current_mut().deposit_conserved_cic([16.5, 16.5], 50.0, &dir);
+    let _ = open.current_mut().deposit_conserved_cic([16.5, 16.5], 50.0, &dir);
+
+    for _ in 0..40 {
+        let rho_ring = sealed.current().density().to_vec();
+        {
+            let (cur, next) = sealed.split_mut();
+            next.density_mut().copy_from_slice(&rho_ring);
+            flife_field::v3::transport_v3_diffusion_and_decay_with_tj(
+                cur, next, 4.0, 0.0, 2.0, false, &params, step,
+            )
+            .expect("tj diffuse");
+        }
+        sealed.publish();
+        {
+            let (cur, next) = open.split_mut();
+            transport_v3_diffusion_and_decay(cur, next, 4.0, 0.0, false, &params, step)
+                .expect("open diffuse");
+        }
+        open.publish();
+    }
+
+    let s_sum = sealed.current().check_invariants(tol).expect("sealed INV-01/02");
+    let rel_err = (s_sum.energy_total - e0).abs() / e0;
+    assert!(rel_err < 1e-4, "tight-junction diffusion must conserve global energy: rel={rel_err:.3e}");
+
+    let e_in_sealed = sealed.current().energy()[16 * 32 + 16];
+    let e_in_open = open.current().energy()[16 * 32 + 16];
+    assert!(
+        e_in_sealed > e_in_open * 1.4,
+        "dense ring with tight junctions must seal interior nutrient: sealed={e_in_sealed} vs open={e_in_open}"
+    );
+
+    // Beer-Lambert canopy self-shading: dense cell receives exp(-1.0 * 4.0) of empty cell's light!
+    let mut shaded = V3FieldState::zeroed(grid, &limits()).expect("shaded");
+    shaded.density_mut()[0] = 0.0;
+    shaded.density_mut()[1] = 4.0;
+    let amb = V3AmbientConfig {
+        enabled: true,
+        power_per_area: 1.0,
+        spatial_gradient_y: 0.0,
+        wave_amplitude: 0.0,
+        wave_period_seconds: 60.0,
+        chemical_mode: "uniform-axis".to_owned(),
+        chemical_purity: 0.9,
+        canopy_shading: 1.0,
+    };
+    let inj = apply_ambient_sunlight(&mut shaded, &amb, Tick::ZERO, step);
+    let tot = shaded.conserved_energy_total();
+    assert!((inj - tot).abs() < 1e-6, "shaded ambient ledger must remain exact");
+    let ratio = shaded.energy()[1] / shaded.energy()[0];
+    let expected = (-4.0_f32).exp();
+    assert!(
+        (ratio - expected).abs() < 1e-4,
+        "Beer-Lambert canopy shading ratio={ratio:.5} expected={expected:.5}"
     );
 }

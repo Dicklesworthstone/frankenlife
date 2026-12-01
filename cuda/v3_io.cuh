@@ -215,6 +215,8 @@ struct V3SimConfig {
     double morph_max_rate = 2.5;
     double morph_sense_scale = 1.0;
     double morph_grad_scale = 4.0;
+    bool weber_fechner_morphogens = false;
+    float morph_lengths[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 
     // [v3.ambient]
     bool ambient_enabled = true;
@@ -222,8 +224,9 @@ struct V3SimConfig {
     double ambient_grad_y = 0.0;
     double ambient_wave_amp = 0.15;
     double ambient_wave_period = 120.0;
-    int ambient_chem_mode = 2; // 0=neutral, 1=bands, 2=biome-mosaic
+    int ambient_chem_mode = 2; // 0=neutral, 1=bands, 2=biome-mosaic, 3=uniform-axis
     double ambient_chem_purity = 0.35;
+    double canopy_shading = 0.0;
 
     // [v3.environment]
     bool env_enabled = true;
@@ -239,6 +242,7 @@ struct V3SimConfig {
     double pressure_max = 8.0;
     double pressure_force_gain = 1.5;
     double density_sense_scale = 4.0;
+    double tight_junction_kappa = 0.0;
 
     // [v3.fluid]
     bool fluid_enabled = true;
@@ -271,6 +275,8 @@ struct V3SimConfig {
     double corr_std = 0.18;
     double chem_mut_std = 0.10;
     double epi_bias_mut_std = 0.12;
+    double genome_mut_prob = 1.0;
+    double chem_mut_prob = 1.0;
 
     // [v3.trophics]
     bool lysis_enabled = true;
@@ -279,9 +285,12 @@ struct V3SimConfig {
     double symp_waste_frac = 0.50;
     double sen_scale_sec = 240.0;
     double sen_max_mult = 6.0;
+    bool strict_trophics = false;
+    int lysis_mode = 0; // 0=self-anti, 1=symplectic, 2=forward-kin
 
     // [v3.visual]
     float cell_radius = 0.55f;
+    int color_mode = 0; // 0=epigenetic, 1=species, 2=lineage
 
     void finalize_derived() {
         hx = world_w / double(gx);
@@ -294,6 +303,15 @@ struct V3SimConfig {
         b1_offset = w1_offset + V3_RAW_OUT_LEN * hidden_width;
         w_skip_offset = b1_offset + V3_RAW_OUT_LEN;
         total_params = w_skip_offset + skip_out * V3_INPUT_LEN;
+
+        for (int k = 0; k < 8; ++k) {
+            if (morph_diff[k] > 0.0 && morph_decay[k] > 0.0) {
+                double lk = std::sqrt(morph_diff[k] / morph_decay[k]);
+                morph_lengths[k] = float(std::max(0.5, std::min(128.0, lk)));
+            } else {
+                morph_lengths[k] = 1.0f;
+            }
+        }
 
         if (drag_per_sec > 0.0) {
             double gd = drag_per_sec * dt;
@@ -422,6 +440,10 @@ static inline V3SimConfig parse_canonical_v3_toml(const std::string& toml) {
         else if (full == "v3.morphogens.max_secretion_rate_per_second") c.morph_max_rate = as_d(val);
         else if (full == "v3.morphogens.sensing_scale") c.morph_sense_scale = as_d(val);
         else if (full == "v3.morphogens.gradient_length_scale") c.morph_grad_scale = as_d(val);
+        else if (full == "v3.morphogens.sensing_mode") {
+            std::string m = unquote_toml(val);
+            c.weber_fechner_morphogens = (m == "weber-fechner");
+        }
         // [v3.ambient]
         else if (full == "v3.ambient.enabled") c.ambient_enabled = as_bool(val);
         else if (full == "v3.ambient.power_per_area") c.ambient_power = as_d(val);
@@ -430,8 +452,9 @@ static inline V3SimConfig parse_canonical_v3_toml(const std::string& toml) {
         else if (full == "v3.ambient.wave_period_seconds") c.ambient_wave_period = as_d(val);
         else if (full == "v3.ambient.chemical_mode") {
             std::string m = unquote_toml(val);
-            c.ambient_chem_mode = (m == "neutral") ? 0 : (m == "bands" ? 1 : 2);
+            c.ambient_chem_mode = (m == "neutral") ? 0 : (m == "bands" ? 1 : (m == "uniform-axis" ? 3 : 2));
         } else if (full == "v3.ambient.chemical_purity") c.ambient_chem_purity = as_d(val);
+        else if (full == "v3.ambient.canopy_shading") c.canopy_shading = as_d(val);
         // [v3.environment]
         else if (full == "v3.environment.enabled") c.env_enabled = as_bool(val);
         else if (full == "v3.environment.wall_restitution") c.wall_restitution = as_d(val);
@@ -447,6 +470,7 @@ static inline V3SimConfig parse_canonical_v3_toml(const std::string& toml) {
         else if (full == "v3.pressure.max_pressure") c.pressure_max = as_d(val);
         else if (full == "v3.pressure.force_gain") c.pressure_force_gain = as_d(val);
         else if (full == "v3.pressure.density_sensing_scale") c.density_sense_scale = as_d(val);
+        else if (full == "v3.pressure.tight_junction_kappa") c.tight_junction_kappa = as_d(val);
         // [v3.fluid]
         else if (full == "v3.fluid.enabled") c.fluid_enabled = as_bool(val);
         else if (full == "v3.fluid.viscosity") c.fluid_viscosity = as_d(val);
@@ -476,6 +500,8 @@ static inline V3SimConfig parse_canonical_v3_toml(const std::string& toml) {
         else if (full == "v3.mutation.correlated_std") c.corr_std = as_d(val);
         else if (full == "v3.mutation.chemistry_mutation_std") c.chem_mut_std = as_d(val);
         else if (full == "v3.mutation.epigenetic_bias_mutation_std") c.epi_bias_mut_std = as_d(val);
+        else if (full == "v3.mutation.genome_mutation_probability") c.genome_mut_prob = as_d(val);
+        else if (full == "v3.mutation.chemistry_mutation_probability") c.chem_mut_prob = as_d(val);
         // [v3.trophics]
         else if (full == "v3.trophics.lysis_enabled") c.lysis_enabled = as_bool(val);
         else if (full == "v3.trophics.lysis_rate_per_second") c.lysis_rate = as_d(val);
@@ -483,8 +509,17 @@ static inline V3SimConfig parse_canonical_v3_toml(const std::string& toml) {
         else if (full == "v3.trophics.symplectic_waste_fraction") c.symp_waste_frac = as_d(val);
         else if (full == "v3.trophics.senescence_scale_seconds") c.sen_scale_sec = as_d(val);
         else if (full == "v3.trophics.senescence_max_multiplier") c.sen_max_mult = as_d(val);
+        else if (full == "v3.trophics.strict_trophics") c.strict_trophics = as_bool(val);
+        else if (full == "v3.trophics.lysis_mode") {
+            std::string m = unquote_toml(val);
+            c.lysis_mode = (m == "symplectic") ? 1 : (m == "forward-kin" ? 2 : 0);
+        }
         // [v3.visual]
         else if (full == "v3.visual.cell_radius_world_units") c.cell_radius = float(as_d(val));
+        else if (full == "v3.visual.color_mode") {
+            std::string m = unquote_toml(val);
+            c.color_mode = (m == "species") ? 1 : (m == "lineage" ? 2 : 0);
+        }
     }
     c.finalize_derived();
     return c;
@@ -724,15 +759,39 @@ static inline void v3_hsl_to_rgb(double h, double s, double l, float rgb[3]) {
     rgb[2] = float(std::max(0.0, std::min(1.0, b1 + m)));
 }
 
-static inline void v3_affinity_epi_rgb(const float aff[8], float h0, float h1, float e_norm, float rgb[3]) {
-    double cx = aff[0] + 0.707 * aff[2] - 0.707 * aff[4] + 0.5 * aff[6];
-    double cy = aff[1] + 0.707 * aff[3] + 0.707 * aff[5] - 0.5 * aff[7];
-    double base_hue = std::atan2(cy, cx);
-    double hue = std::fmod(base_hue + 0.65 * double(h0), V3_TAU);
-    if (hue < 0.0) hue += V3_TAU;
-    double chroma = std::max(0.35, std::min(0.96, 0.55 + 0.35 * std::min(1.0, std::hypot(cx, cy)) + 0.10 * std::abs(double(h1))));
-    double light = std::max(0.24, std::min(0.92, 0.38 + 0.42 * double(std::max(0.0f, std::min(1.0f, e_norm))) + 0.08 * double(h1)));
-    v3_hsl_to_rgb(hue / V3_TAU, chroma, light, rgb);
+static inline void v3_organism_rgb_host(
+    const float aff[8], float h0, float h1, float e_norm, uint16_t lineage_slot, int color_mode, float rgb[3]
+) {
+    double e_c = std::max(0.0, std::min(1.0, double(e_norm)));
+    if (color_mode == 1) {
+        // "species": vivid jewel hues (~85%) + crisp porcelain white/silver at |cz| > 0.55 poles
+        double cx = aff[0] + 0.707 * aff[2] - 0.707 * aff[4] + 0.5 * aff[6];
+        double cy = aff[1] + 0.707 * aff[3] + 0.707 * aff[5] - 0.5 * aff[7];
+        double cz = 0.5 * (aff[0] - aff[2] + aff[4] - aff[6] + aff[1] - aff[3] + aff[5] - aff[7]);
+        double hue = std::fmod(std::atan2(cy, cx), V3_TAU);
+        if (hue < 0.0) hue += V3_TAU;
+        double pole = std::max(0.0, std::min(1.0, (std::abs(cz) - 0.55) / 0.35));
+        double chroma = std::max(0.06, std::min(0.96, 0.94 * (1.0 - 0.90 * pole * pole)));
+        double white_lift = pole * pole * 0.28;
+        double light = std::max(0.20, std::min(0.94, 0.30 + 0.36 * e_c + 0.05 * double(h0) + white_lift));
+        v3_hsl_to_rgb(hue / V3_TAU, chroma, light, rgb);
+    } else if (color_mode == 2) {
+        // "lineage": golden-angle lineage hue
+        double frac = std::fmod(double(lineage_slot) * 0.6180339887498949, 1.0);
+        if (frac < 0.0) frac += 1.0;
+        double chroma = std::max(0.45, std::min(0.94, 0.72 + 0.16 * std::abs(double(h1))));
+        double light = std::max(0.24, std::min(0.90, 0.36 + 0.40 * e_c + 0.05 * double(h0)));
+        v3_hsl_to_rgb(frac, chroma, light, rgb);
+    } else {
+        double cx = aff[0] + 0.707 * aff[2] - 0.707 * aff[4] + 0.5 * aff[6];
+        double cy = aff[1] + 0.707 * aff[3] + 0.707 * aff[5] - 0.5 * aff[7];
+        double base_hue = std::atan2(cy, cx);
+        double hue = std::fmod(base_hue + 0.65 * double(h0), V3_TAU);
+        if (hue < 0.0) hue += V3_TAU;
+        double chroma = std::max(0.35, std::min(0.96, 0.55 + 0.35 * std::min(1.0, std::hypot(cx, cy)) + 0.10 * std::abs(double(h1))));
+        double light = std::max(0.24, std::min(0.92, 0.38 + 0.42 * e_c + 0.08 * double(h1)));
+        v3_hsl_to_rgb(hue / V3_TAU, chroma, light, rgb);
+    }
 }
 
 struct EpochCellRow {

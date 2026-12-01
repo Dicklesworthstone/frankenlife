@@ -346,10 +346,13 @@ pub struct V3MorphogenConfig {
     pub secretion_cost_per_unit: f64,
     /// Maximum morphogen mass secreted per channel per simulation second.
     pub max_secretion_rate_per_second: f64,
-    /// Fixed local saturation scale `s_scale` for neural morphogen sensing `s / (s + s_scale)`.
+    /// Fixed local saturation scale `s_scale` for neural morphogen sensing.
     pub sensing_scale: f64,
     /// Fixed gradient length scale `L_grad` for `tanh(L_grad * d_s)`.
     pub gradient_length_scale: f64,
+    /// Morphogen sensing & chemotaxis scaling mode: `"michaelis"` (Option B legacy)
+    /// or `"weber-fechner"` (Option A: scale-invariant `log1p` value + `L_k grad ln(s_k + s_0)`).
+    pub sensing_mode: String,
 }
 
 impl Default for V3MorphogenConfig {
@@ -368,6 +371,7 @@ impl Default for V3MorphogenConfig {
             max_secretion_rate_per_second: 2.5,
             sensing_scale: 1.0,
             gradient_length_scale: 4.0,
+            sensing_mode: "michaelis".to_owned(),
         }
     }
 }
@@ -386,10 +390,13 @@ pub struct V3AmbientConfig {
     pub wave_amplitude: f64,
     /// Period of the slow modulation wave in simulation seconds.
     pub wave_period_seconds: f64,
-    /// Chemical signature mode of ambient sunlight: `"neutral"`, `"bands"`, or `"biome-mosaic"`.
+    /// Chemical signature mode of ambient sunlight: `"neutral"`, `"bands"`, `"biome-mosaic"`, or `"uniform-axis"`.
     pub chemical_mode: String,
     /// Moment purity in `[0, 1]` when `chemical_mode != "neutral"` (`0` = pure neutral energy).
     pub chemical_purity: f64,
+    /// Beer-Lambert optical canopy self-shading coefficient `alpha_shade >= 0`
+    /// (`P_eff(c) = P_raw(c) * exp(-alpha_shade * rho_c)`; `0` = unshaded legacy).
+    pub canopy_shading: f64,
 }
 
 impl Default for V3AmbientConfig {
@@ -402,6 +409,7 @@ impl Default for V3AmbientConfig {
             wave_period_seconds: 120.0,
             chemical_mode: "biome-mosaic".to_owned(),
             chemical_purity: 0.35,
+            canopy_shading: 0.0,
         }
     }
 }
@@ -467,6 +475,9 @@ pub struct V3PressureConfig {
     pub force_gain: f64,
     /// Fixed sensing saturation scale for `rho / (rho + rho_scale)`.
     pub density_sensing_scale: f64,
+    /// Passive symmetric flux-form tight-junction permeability resistance `kappa_tj >= 0`
+    /// (`phi_c = 0.04 + 0.96 / (1 + kappa_tj * rho_c)`; `0` = transparent diffusion).
+    pub tight_junction_kappa: f64,
 }
 
 impl Default for V3PressureConfig {
@@ -479,6 +490,7 @@ impl Default for V3PressureConfig {
             max_pressure: 8.0,
             force_gain: 1.5,
             density_sensing_scale: 4.0,
+            tight_junction_kappa: 0.0,
         }
     }
 }
@@ -585,6 +597,10 @@ pub struct V3MutationConfig {
     pub chemistry_mutation_std: f64,
     /// Standard deviation of asymmetric epigenetic inheritance bias mutation.
     pub epigenetic_bias_mutation_std: f64,
+    /// Per-birth probability that a daughter receives neural/epigenetic genome mutations (`1.0` = every birth, `< 1.0` = clonal somatic fidelity).
+    pub genome_mutation_probability: f64,
+    /// Per-birth probability that a daughter's 8D chemical affinity mutates (`1.0` = every birth, `< 1.0` = coherent species identity).
+    pub chemistry_mutation_probability: f64,
 }
 
 impl Default for V3MutationConfig {
@@ -596,6 +612,8 @@ impl Default for V3MutationConfig {
             correlated_std: 0.18,
             chemistry_mutation_std: 0.10,
             epigenetic_bias_mutation_std: 0.12,
+            genome_mutation_probability: 1.0,
+            chemistry_mutation_probability: 1.0,
         }
     }
 }
@@ -616,6 +634,10 @@ pub struct V3TrophicsConfig {
     pub senescence_scale_seconds: f64,
     /// Maximum metabolic maintenance multiplier at advanced age (`>= 1`).
     pub senescence_max_multiplier: f64,
+    /// Enable strict trophic specialization (`polarized_eff = eff_max * max(0, cos_a)^2`, neutral `0.35 * eff_max`).
+    pub strict_trophics: bool,
+    /// Conserved lytic secretion mode: `"self-anti"` (legacy `-a`), `"symplectic"` (0-self-toxicity `J a`), or `"forward-kin"` (`+a` projected ahead of heading).
+    pub lysis_mode: String,
 }
 
 impl Default for V3TrophicsConfig {
@@ -627,6 +649,8 @@ impl Default for V3TrophicsConfig {
             symplectic_waste_fraction: 0.50,
             senescence_scale_seconds: 240.0,
             senescence_max_multiplier: 6.0,
+            strict_trophics: false,
+            lysis_mode: "self-anti".to_owned(),
         }
     }
 }
@@ -635,7 +659,7 @@ impl Default for V3TrophicsConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct V3VisualConfig {
-    /// Render style: `"cellular"`, `"points"`, `"raw-energy"`, `"morphogen"`, `"pressure"`, `"vorticity"`.
+    /// Render style: `"cellular"`, `"spheres"`, `"points"`, `"raw-energy"`, `"morphogen"`, `"pressure"`, `"vorticity"`.
     pub style: String,
     /// Visual cell body radius in world units (pure presentation; zero physics effect).
     pub cell_radius_world_units: f64,
@@ -645,6 +669,8 @@ pub struct V3VisualConfig {
     pub show_barriers: bool,
     /// Subtle morphogen/field glow intensity in wide-field view (`[0, 1]`).
     pub morphogen_overlay_gain: f64,
+    /// Organism color mapping (`INV-09` presentation only): `"epigenetic"` (legacy), `"species"` (clean monochrome 8D affinity + white/ivory spectrum), or `"lineage"`.
+    pub color_mode: String,
 }
 
 impl Default for V3VisualConfig {
@@ -655,6 +681,7 @@ impl Default for V3VisualConfig {
             voronoi_sharpness: 6.0,
             show_barriers: true,
             morphogen_overlay_gain: 0.25,
+            color_mode: "epigenetic".to_owned(),
         }
     }
 }
@@ -682,10 +709,16 @@ pub(crate) fn prepare_v3(config: &mut RunConfig, issues: &mut Vec<ConfigIssue>) 
 /// Validate free-text keys inside `[v3.*]`.
 pub(crate) fn validate_v3_text(path: &str, text: &str) -> Option<String> {
     match path {
-        "v3.ambient.chemical_mode" => match text {
-            "neutral" | "bands" | "biome-mosaic" => None,
+        "v3.morphogens.sensing_mode" => match text {
+            "michaelis" | "weber-fechner" => None,
             other => Some(format!(
-                "expected `neutral`, `bands`, or `biome-mosaic`, got `{other}`"
+                "expected `michaelis` or `weber-fechner`, got `{other}`"
+            )),
+        },
+        "v3.ambient.chemical_mode" => match text {
+            "neutral" | "bands" | "biome-mosaic" | "uniform-axis" => None,
+            other => Some(format!(
+                "expected `neutral`, `bands`, `biome-mosaic`, or `uniform-axis`, got `{other}`"
             )),
         },
         "v3.environment.layout" => match text {
@@ -700,10 +733,22 @@ pub(crate) fn validate_v3_text(path: &str, text: &str) -> Option<String> {
                 "expected `linear`, `quadratic`, or `cubic`, got `{other}`"
             )),
         },
+        "v3.trophics.lysis_mode" => match text {
+            "self-anti" | "symplectic" | "forward-kin" => None,
+            other => Some(format!(
+                "expected `self-anti`, `symplectic`, or `forward-kin`, got `{other}`"
+            )),
+        },
         "v3.visual.style" => match text {
             "cellular" | "spheres" | "points" | "raw-energy" | "morphogen" | "pressure" | "vorticity" => None,
             other => Some(format!(
                 "expected `cellular`, `spheres`, `points`, `raw-energy`, `morphogen`, `pressure`, or `vorticity`, got `{other}`"
+            )),
+        },
+        "v3.visual.color_mode" => match text {
+            "epigenetic" | "species" | "lineage" => None,
+            other => Some(format!(
+                "expected `epigenetic`, `species`, or `lineage`, got `{other}`"
             )),
         },
         _ => Some(format!("unrecognized v3 text key `{path}`")),

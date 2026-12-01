@@ -14,9 +14,7 @@ use flife_core::{CoreError, RunConfig, ValidatedConfig, validate};
 use flife_engine::v3_world::{V3Organism, V3World};
 use flife_genome::v3_mutation::V3Genome;
 use flife_manim::cellular::{V3CameraStyle, V3RenderStyle, render_v3_rgba8};
-use flife_render::v3_projection::{
-    V3_EPOCH_MAGIC, V3RenderCell, V3RenderEpoch, v3_chemistry_epigenetic_rgb,
-};
+use flife_render::v3_projection::{V3_EPOCH_MAGIC, V3RenderCell, V3RenderEpoch};
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
 
@@ -217,6 +215,11 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
         cfg.model = val.to_owned();
         return Ok(());
     }
+    if key == "max-eff" {
+        let e: f64 = val.parse().map_err(|_| bad("expected float in (0, 1]"))?;
+        cfg.chemistry.maximum_efficiency = e;
+        return Ok(());
+    }
     let v3 = cfg.v3.get_or_insert_with(flife_core::v3::V3Config::default);
     match key {
         "fluid" => match val {
@@ -315,14 +318,14 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
             _ => return Err(bad("expected `asymmetric`, `symmetric`, or `isotropic-bud`")),
         },
         "ambient" => match val {
-            "biome-mosaic" | "bands" | "neutral" => {
+            "biome-mosaic" | "bands" | "neutral" | "uniform-axis" => {
                 v3.ambient.enabled = true;
                 v3.ambient.chemical_mode = val.to_owned();
             }
             "off" => {
                 v3.ambient.enabled = false;
             }
-            _ => return Err(bad("expected `biome-mosaic`, `bands`, `neutral`, or `off`")),
+            _ => return Err(bad("expected `biome-mosaic`, `bands`, `neutral`, `uniform-axis`, or `off`")),
         },
         "layout" => match val {
             "open" | "border" | "grid" | "maze" => {
@@ -334,19 +337,120 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
             "lytic" => {
                 v3.trophics.lysis_enabled = true;
             }
+            "strict" => {
+                v3.trophics.strict_trophics = true;
+                v3.trophics.lysis_enabled = true;
+                v3.trophics.lysis_mode = "symplectic".to_owned();
+            }
+            "symplectic" => {
+                v3.trophics.lysis_enabled = true;
+                v3.trophics.lysis_mode = "symplectic".to_owned();
+            }
+            "forward-kin" => {
+                v3.trophics.lysis_enabled = true;
+                v3.trophics.lysis_mode = "forward-kin".to_owned();
+            }
+            "legacy" => {
+                v3.trophics.strict_trophics = false;
+                v3.trophics.lysis_mode = "self-anti".to_owned();
+            }
             "peaceful" => {
                 v3.trophics.lysis_enabled = false;
             }
             "no-senescence" => {
                 v3.trophics.senescence_scale_seconds = 0.0;
             }
-            _ => return Err(bad("expected `lytic`, `peaceful`, or `no-senescence`")),
+            _ => {
+                return Err(bad(
+                    "expected `strict`, `symplectic`, `forward-kin`, `legacy`, `lytic`, `peaceful`, or `no-senescence`",
+                ));
+            }
         },
+        "morph-sense" => match val {
+            "weber-fechner" | "michaelis" => {
+                v3.morphogens.sensing_mode = val.to_owned();
+            }
+            _ => return Err(bad("expected `weber-fechner` or `michaelis`")),
+        },
+        "shading" => match val {
+            "on" => v3.ambient.canopy_shading = 0.75,
+            "off" => v3.ambient.canopy_shading = 0.0,
+            other => {
+                let alpha: f64 = other
+                    .parse()
+                    .map_err(|_| bad("expected `on`, `off`, or a nonnegative float"))?;
+                v3.ambient.canopy_shading = alpha;
+            }
+        },
+        "junctions" => match val {
+            "on" => v3.pressure.tight_junction_kappa = 1.25,
+            "off" => v3.pressure.tight_junction_kappa = 0.0,
+            other => {
+                let k: f64 = other
+                    .parse()
+                    .map_err(|_| bad("expected `on`, `off`, or a nonnegative float"))?;
+                v3.pressure.tight_junction_kappa = k;
+            }
+        },
+        "fidelity" => match val {
+            "clonal" => {
+                v3.mutation.genome_mutation_probability = 0.10;
+                v3.mutation.chemistry_mutation_probability = 0.025;
+            }
+            "tight" => {
+                v3.mutation.genome_mutation_probability = 0.05;
+                v3.mutation.chemistry_mutation_probability = 0.01;
+            }
+            "drift" => {
+                v3.mutation.genome_mutation_probability = 1.0;
+                v3.mutation.chemistry_mutation_probability = 1.0;
+            }
+            _ => return Err(bad("expected `clonal`, `tight`, or `drift`")),
+        },
+        "color" => match val {
+            "species" | "epigenetic" | "lineage" => {
+                v3.visual.color_mode = val.to_owned();
+            }
+            _ => return Err(bad("expected `species`, `epigenetic`, or `lineage`")),
+        },
+        "morph-gain" => {
+            let g: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+            v3.control.morphogen_chemotaxis_gain = g;
+        }
+        "power" => {
+            let p: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+            v3.ambient.power_per_area = p;
+        }
+        "cell-radius" => {
+            let r: f64 = val.parse().map_err(|_| bad("expected positive float"))?;
+            v3.visual.cell_radius_world_units = r;
+        }
+        "pressure-kappa" => {
+            let k: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+            v3.pressure.stiffness_kappa = k;
+        }
+        "pressure-rest" => {
+            let r: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+            v3.pressure.rest_density = r;
+        }
+        "pressure-gain" => {
+            let g: f64 = val.parse().map_err(|_| bad("expected nonnegative float"))?;
+            v3.pressure.force_gain = g;
+        }
+        "symp-waste" => {
+            let w: f64 = val.parse().map_err(|_| bad("expected float in [0, 1]"))?;
+            v3.trophics.symplectic_waste_fraction = w;
+        }
+        "world-scale" => {
+            let s: f64 = val.parse().map_err(|_| bad("expected positive world side length"))?;
+            cfg.world.width = s;
+            cfg.world.height = s;
+        }
         _ => {
             return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
                 path: "--ab".to_owned(),
                 problem: format!(
-                    "unrecognized A/B module key `{key}` (supported: fluid, morphogens, chemotaxis, controller, pressure, mutations, division, ambient, layout, trophics, hidden, model)"
+                    "unrecognized A/B module key `{key}` (supported: fluid, morphogens, morph-sense, morph-gain, chemotaxis, controller, pressure, junctions, mutations, fidelity, division, ambient, shading, power, layout, trophics, color, cell-radius, hidden, model)"
                 ),
             }]));
         }
@@ -508,7 +612,14 @@ fn metal_render_to_epoch(
         ];
         let e = f64::from(org.energy).max(0.0);
         let e_norm = (e / (e + e_scale)).clamp(0.0, 1.0) as f32;
-        let rgb = v3_chemistry_epigenetic_rgb(&aff, &org.recurrent_state, e_norm);
+        let lineage_slot = (org.lineage % 65_535) as u16;
+        let rgb = flife_render::v3_projection::v3_organism_rgb(
+            &aff,
+            &org.recurrent_state,
+            e_norm,
+            lineage_slot,
+            world.v3_config().visual.color_mode.as_str(),
+        );
         cells.push(V3RenderCell {
             x: org.position[0],
             y: org.position[1],
@@ -516,7 +627,7 @@ fn metal_render_to_epoch(
             energy_norm: e_norm,
             rgb,
             h0: org.recurrent_state[0],
-            lineage_slot: (org.lineage % 65_535) as u16,
+            lineage_slot,
         });
     }
     let plane = |p: usize| snap.field[p * cell_n..(p + 1) * cell_n].to_vec();

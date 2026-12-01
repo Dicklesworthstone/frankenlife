@@ -272,7 +272,29 @@ pub fn mutate_v3_genome(
         b
     };
 
-    if !fixed_controller {
+    // Clonal somatic fidelity gating on an isolated Attempt lane so legacy
+    // p == 1.0 configs draw zero extra Weight blocks and remain bit-identical!
+    let p_gen = v3_mut.genome_mutation_probability.clamp(0.0, 1.0);
+    let p_chem = v3_mut.chemistry_mutation_probability.clamp(0.0, 1.0);
+    let (do_genome_mut, do_chem_mut, do_epi_mut) = if p_gen >= 1.0 && p_chem >= 1.0 {
+        (true, true, true)
+    } else {
+        let lane_gate = Lane::new(0, LaneKind::Attempt, 0)?;
+        let gate = rng.block(Address {
+            stream: Stream::Mutation,
+            entity,
+            ordinal: birth_tick,
+            lane: lane_gate,
+            draw: 0,
+        });
+        (
+            p_gen >= 1.0 || half_open_unit(gate[0]) < p_gen,
+            p_chem >= 1.0 || half_open_unit(gate[1]) < p_chem,
+            p_gen >= 1.0 || half_open_unit(gate[2]) < p_gen,
+        )
+    };
+
+    if !fixed_controller && do_genome_mut {
         // 1. Sparse point weight mutations (draw expected count via fast Bernoulli/stride)
         let n_params = shape.total_params;
         if point_weight_prob > 0.0 && point_weight_std > 0.0 {
@@ -411,7 +433,7 @@ pub fn mutate_v3_genome(
     }
 
     // 5. Mutate 8D chemical affinity direction on the unit sphere S^7
-    if v3_mut.chemistry_mutation_std > 0.0 {
+    if do_chem_mut && v3_mut.chemistry_mutation_std > 0.0 {
         for pair_idx in 0..(V3_AFFINITY_LEN / 2) {
             let b = next_block();
             let (n0, n1) = normal_pair(b[0], b[1]);
@@ -425,7 +447,7 @@ pub fn mutate_v3_genome(
     }
 
     // 6. Mutate 8D asymmetric epigenetic differentiation direction
-    if v3_mut.epigenetic_bias_mutation_std > 0.0 {
+    if do_epi_mut && v3_mut.epigenetic_bias_mutation_std > 0.0 {
         for pair_idx in 0..(V3_REC_LEN / 2) {
             let b = next_block();
             let (n0, n1) = normal_pair(b[0], b[1]);

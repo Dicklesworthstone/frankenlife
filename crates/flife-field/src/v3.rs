@@ -774,6 +774,9 @@ pub fn diffusion_substeps(grid: FieldGrid, diffusion: f64, dt: f64) -> u32 {
     }
 }
 
+/// Passive tight-junction permeability resistance floor (`phi_min = 0.04`).
+const TIGHT_JUNCTION_PHI_MIN: f32 = 0.04;
+
 /// Zero-flux Neumann barrier-masked 5-point diffusion of a single scalar plane
 /// from `src` into `dst` (using `scratch` for multi-substep ping-pong), followed
 /// by exact `exp(-decay_per_second * dt)` decay.
@@ -797,6 +800,45 @@ pub fn diffuse_and_decay_plane_neumann(
     dt: f64,
     clamp_nonneg: bool,
 ) -> Result<(u32, f64, f64), CoreError> {
+    diffuse_and_decay_plane_neumann_tj(
+        grid,
+        src,
+        barrier,
+        None,
+        0.0,
+        dst,
+        scratch,
+        diffusion,
+        decay_per_second,
+        dt,
+        clamp_nonneg,
+    )
+}
+
+/// Zero-flux Neumann barrier-masked 5-point diffusion with optional passive
+/// symmetric flux-form tight-junction permeability `phi_c = 0.04 + 0.96 / (1 + kappa * rho_c)`.
+///
+/// Because `face_cond(a, b) = 2*a*b/(a+b) == face_cond(b, a)` in `(0, 1]`, the
+/// stencil matrix remains strictly symmetric and doubly stochastic across all
+/// conserved planes, preserving `INV-01`, `INV-02` (Theorem D.1), and exact
+/// `INV-03` global conservation with zero additional CFL substeps!
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single-plane tight-junction diffusion operator keeps all physical inputs explicit"
+)]
+pub fn diffuse_and_decay_plane_neumann_tj(
+    grid: FieldGrid,
+    src: &[f32],
+    barrier: &[f32],
+    density: Option<&[f32]>,
+    tight_junction_kappa: f64,
+    dst: &mut [f32],
+    scratch: &mut [f32],
+    diffusion: f64,
+    decay_per_second: f64,
+    dt: f64,
+    clamp_nonneg: bool,
+) -> Result<(u32, f64, f64), CoreError> {
     let gx = grid.cells_x() as usize;
     let gy = grid.cells_y() as usize;
     let cells = gx * gy;
@@ -804,6 +846,11 @@ pub fn diffuse_and_decay_plane_neumann(
     let dt_sub = dt / f64::from(substeps);
     let ax = (diffusion * dt_sub / (grid.cell_width() * grid.cell_width())) as f32;
     let ay = (diffusion * dt_sub / (grid.cell_height() * grid.cell_height())) as f32;
+    let tj_k = if tight_junction_kappa > 0.0 && density.is_some() {
+        tight_junction_kappa as f32
+    } else {
+        0.0_f32
+    };
 
     let decay_factor = if decay_per_second > 0.0 && dt > 0.0 {
         exp_neg(decay_per_second * dt).ok_or_else(|| CoreError::NumericalInvalid {
@@ -813,6 +860,12 @@ pub fn diffuse_and_decay_plane_neumann(
     } else {
         1.0_f32
     };
+
+    let cell_phi = |rho_slice: &[f32], idx: usize| -> f32 {
+        let r = rho_slice[idx].max(0.0);
+        TIGHT_JUNCTION_PHI_MIN + (1.0 - TIGHT_JUNCTION_PHI_MIN) / (1.0 + tj_k * r)
+    };
+    let harmonic_face = |pa: f32, pb: f32| -> f32 { (2.0 * pa * pb) / (pa + pb) };
 
     if diffusion <= 0.0 {
         dst.copy_from_slice(src);
@@ -850,10 +903,36 @@ pub fn diffuse_and_decay_plane_neumann(
                     let is = row_s + x;
                     let in_ = row_n + x;
 
-                    let ww = if barrier[iw] <= 0.5 { ax } else { 0.0 };
-                    let we = if barrier[ie] <= 0.5 { ax } else { 0.0 };
-                    let ws = if barrier[is] <= 0.5 { ay } else { 0.0 };
-                    let wn = if barrier[in_] <= 0.5 { ay } else { 0.0 };
+                    let (ww, we, ws, wn) = if let Some(rho_s) = density.filter(|_| tj_k > 0.0) {
+                        let pc = cell_phi(rho_s, idx);
+                        let ww = if barrier[iw] <= 0.5 {
+                            ax * harmonic_face(pc, cell_phi(rho_s, iw))
+                        } else {
+                            0.0
+                        };
+                        let we = if barrier[ie] <= 0.5 {
+                            ax * harmonic_face(pc, cell_phi(rho_s, ie))
+                        } else {
+                            0.0
+                        };
+                        let ws = if barrier[is] <= 0.5 {
+                            ay * harmonic_face(pc, cell_phi(rho_s, is))
+                        } else {
+                            0.0
+                        };
+                        let wn = if barrier[in_] <= 0.5 {
+                            ay * harmonic_face(pc, cell_phi(rho_s, in_))
+                        } else {
+                            0.0
+                        };
+                        (ww, we, ws, wn)
+                    } else {
+                        let ww = if barrier[iw] <= 0.5 { ax } else { 0.0 };
+                        let we = if barrier[ie] <= 0.5 { ax } else { 0.0 };
+                        let ws = if barrier[is] <= 0.5 { ay } else { 0.0 };
+                        let wn = if barrier[in_] <= 0.5 { ay } else { 0.0 };
+                        (ww, we, ws, wn)
+                    };
                     let wself = 1.0_f32 - (ww + we + ws + wn);
                     let mut val = wself * in_buf[idx]
                         + ww * in_buf[iw]
@@ -903,10 +982,48 @@ pub fn transport_v3_diffusion_and_decay(
     morphogen_params: &[(f64, f64); V3_MORPHOGEN_COUNT],
     step: TimeStep,
 ) -> Result<V3TransportReport, CoreError> {
+    transport_v3_diffusion_and_decay_with_tj(
+        current,
+        next,
+        conserved_diffusion,
+        conserved_decay,
+        0.0,
+        morphogen_enabled,
+        morphogen_params,
+        step,
+    )
+}
+
+/// Advance conserved `(e, m_0..m_7)` with optional passive tight-junction
+/// flux permeability (`density` already populated in `next.density()` from
+/// committed tick-`n` positions) and 8 free-diffusing dissipative 4-octave
+/// morphogens `(s_0..s_7)`.
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] if any decay exponent overflows.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transport entry point keeps conserved, tight-junction, and morphogen parameters explicit"
+)]
+pub fn transport_v3_diffusion_and_decay_with_tj(
+    current: &V3FieldState,
+    next: &mut V3FieldState,
+    conserved_diffusion: f64,
+    conserved_decay: f64,
+    tight_junction_kappa: f64,
+    morphogen_enabled: bool,
+    morphogen_params: &[(f64, f64); V3_MORPHOGEN_COUNT],
+    step: TimeStep,
+) -> Result<V3TransportReport, CoreError> {
     let dt = step.seconds_per_tick();
     let grid = current.grid();
     let cells = current.cell_count();
     let barrier = current.barrier();
+    let tj_density: Option<Vec<f32>> = if tight_junction_kappa > 0.0 {
+        Some(next.density().to_vec())
+    } else {
+        None
+    };
 
     // Copy static barrier mask & wall proximity into next
     next.copy_static_environment_from(current);
@@ -915,10 +1032,12 @@ pub fn transport_v3_diffusion_and_decay(
 
     // 1. Conserved energy plane 0
     {
-        let (substeps, before, after) = diffuse_and_decay_plane_neumann(
+        let (substeps, before, after) = diffuse_and_decay_plane_neumann_tj(
             grid,
             current.plane(V3_ENERGY_PLANE),
             barrier,
+            tj_density.as_deref(),
+            tight_junction_kappa,
             &mut next.data[..cells],
             &mut next.scratch_plane,
             conserved_diffusion,
@@ -936,10 +1055,12 @@ pub fn transport_v3_diffusion_and_decay(
     for k in 0..V3_MOMENT_COUNT {
         let p = V3_FIRST_MOMENT_PLANE + k;
         let start = p * cells;
-        diffuse_and_decay_plane_neumann(
+        diffuse_and_decay_plane_neumann_tj(
             grid,
             current.plane(p),
             barrier,
+            tj_density.as_deref(),
+            tight_junction_kappa,
             &mut next.data[start..start + cells],
             &mut next.scratch_plane,
             conserved_diffusion,

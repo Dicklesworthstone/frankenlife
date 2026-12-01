@@ -195,14 +195,13 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
 
             hdr[row + px] = match cam.style {
                 V3RenderStyle::Cellular | V3RenderStyle::Spheres | V3RenderStyle::Points => {
-                    // Deep obsidian dark base + subtle squared ambient/morphogen aura so carved moats pop black
-                    let mut r = 0.0012_f32;
-                    let mut g = 0.0015_f32;
-                    let mut b = 0.0024_f32;
+                    // Pure pitch-black obsidian void so dark hollow lumens & carved moats pop cleanly,
+                    // with optional subtle translucent morphogen plumes when morphogen_overlay_gain > 0.
+                    let mut r = 0.0_f32;
+                    let mut g = 0.0_f32;
+                    let mut b = 0.0_f32;
                     let gain = cam.morphogen_overlay_gain;
                     if gain > 0.0 {
-                        let e_norm =
-                            (sample_grid_bilinear(&epoch.energy, gw, gh, u, v) / max_e).clamp(0.0, 1.0);
                         let m0 = (sample_grid_bilinear(&epoch.morphogen_octaves[0], gw, gh, u, v)
                             / max_m[0])
                             .clamp(0.0, 1.0);
@@ -212,10 +211,9 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                         let m2 = (sample_grid_bilinear(&epoch.morphogen_octaves[2], gw, gh, u, v)
                             / max_m[2])
                             .clamp(0.0, 1.0);
-                        let e2 = e_norm * e_norm;
-                        r += gain * (0.04 * e2 + 0.14 * m0 * m0 + 0.07 * m2 * m2);
-                        g += gain * (0.05 * e2 + 0.12 * m1 * m1 + 0.05 * m0 * m0);
-                        b += gain * (0.07 * e2 + 0.16 * m2 * m2 + 0.06 * m1 * m1);
+                        r += gain * (0.16 * m0 * m0 + 0.08 * m2 * m2);
+                        g += gain * (0.12 * m1 * m1 + 0.05 * m0 * m0);
+                        b += gain * (0.18 * m2 * m2 + 0.07 * m1 * m1);
                     }
                     [r, g, b]
                 }
@@ -461,21 +459,21 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                     }
                     let alpha = ((aa_width - sdf) / (2.0 * aa_width)).clamp(0.0, 1.0);
 
-                    // 3D hemispherical normal shading + soft rim + glowing nucleus
+                    // 3D hemispherical normal shading + crisp dark Voronoi intercellular membrane crease
                     let nx = (rel_x / cell_r_px).clamp(-1.0, 1.0);
                     let ny = (-rel_y / cell_r_px).clamp(-1.0, 1.0);
                     let nz = (1.0 - (nx * nx + ny * ny).min(1.0)).sqrt();
-                    let light = (0.38 * nx + 0.52 * ny + 0.76 * nz).max(0.0);
-                    // Subtle darkening right next to Voronoi seam for tactile 3D relief
+                    let light = (0.36 * nx + 0.48 * ny + 0.80 * nz).max(0.0);
+                    // Tactile dark membrane crease along Voronoi polygon boundaries ("matchboard" & "stone")
                     let seam_ao = if min_bisector.is_finite() {
-                        ((min_bisector - seam_gap) / (cell_r_px * 0.35)).clamp(0.35, 1.0)
+                        ((min_bisector - seam_gap) / (cell_r_px * 0.30)).clamp(0.14, 1.0)
                     } else {
                         1.0
                     };
-                    let shade = (0.30 + 0.78 * light) * seam_ao;
-                    let spec = light.powf(10.0) * 0.25 * seam_ao;
+                    let shade = (0.24 + 0.84 * light) * seam_ao;
+                    let spec = light.powf(12.0) * 0.28 * seam_ao;
                     let core = (1.0 - (d1 / (cell_r_px * 0.55)).min(1.0)).powf(2.0)
-                        * (0.18 + 0.25 * owner.energy);
+                        * (0.14 + 0.22 * owner.energy);
 
                     let cr = owner.rgb[0] * shade + spec + core * (0.4 + 0.6 * owner.rgb[0]);
                     let cg = owner.rgb[1] * shade + spec + core * (0.4 + 0.6 * owner.rgb[1]);

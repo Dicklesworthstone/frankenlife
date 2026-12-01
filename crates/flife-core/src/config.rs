@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::error::{ConfigIssue, CoreError};
 use crate::v2::{V2Abi, V2Config, V2Feature};
 use crate::v3::{V3Abi, V3Config, V3Feature};
+use crate::v4::{V4Abi, V4Config, V4Feature};
 
 /// The configuration schema this build reads.
 pub const CONFIG_SCHEMA: &str = "frankenlife.config.v1";
@@ -79,6 +80,12 @@ pub struct RunConfig {
     /// remain 100% byte-identical.
     #[serde(default)]
     pub v3: Option<V3Config>,
+    /// `[v4]`: modular feature configuration for `field-ecology-v4*` models
+    /// (`V4-01`). Refused on all `v1*`, `v2*`, and `v3*` models; omitted from
+    /// `schema::fields` when `None` so v1/v2/v3 canonical TOML and hashes
+    /// remain 100% byte-identical.
+    #[serde(default)]
+    pub v4: Option<V4Config>,
 }
 
 /// `[contact]` (plan §5.4): the contact models' body and its adhesion.
@@ -149,6 +156,9 @@ impl RunConfig {
     /// Whether this configuration satisfies `INV-08` (purely field-mediated interaction).
     #[must_use]
     pub fn inv08_pure_field(&self) -> bool {
+        if let Some(v4) = &self.v4 {
+            return v4.inv08_pure_field() && self.contact.is_none();
+        }
         match &self.v2 {
             Some(v2) => v2.inv08_pure_field(self.contact.is_some()),
             None => self.contact.is_none(),
@@ -184,6 +194,25 @@ impl RunConfig {
     #[must_use]
     pub fn v3_feature_bitmask(&self) -> u64 {
         self.v3.as_ref().map_or(0, V3Config::feature_bitmask)
+    }
+
+    /// Effective 16-aligned pure-scientific ABI for `field-ecology-v4*` models,
+    /// or `None` on `v1*`/`v2*`/`v3*` models.
+    #[must_use]
+    pub fn v4_abi(&self) -> Option<V4Abi> {
+        self.v4.as_ref().map(V4Config::abi)
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v4*` configuration.
+    #[must_use]
+    pub fn is_v4_feature_enabled(&self, feature: V4Feature) -> bool {
+        self.v4.as_ref().is_some_and(|v4| v4.is_enabled(feature))
+    }
+
+    /// Bitmask of active v4 features (`0` for all `v1`/`v2`/`v3` configs).
+    #[must_use]
+    pub fn v4_feature_bitmask(&self) -> u64 {
+        self.v4.as_ref().map_or(0, V4Config::feature_bitmask)
     }
 }
 

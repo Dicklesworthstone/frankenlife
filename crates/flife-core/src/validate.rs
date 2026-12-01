@@ -23,15 +23,17 @@ use crate::model::{
     FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V3_FIXED_CONTROLLER, INTRINSIC_INPUTS, MAXIMUM_CONTACT_SWEEPS,
-    MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH, MOMENT_CHANNELS, SENSOR_WIDTH,
-    V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, dense_parameter_count,
-    genome_bank_bytes, is_v2_model, is_v3_model, skip_recurrent_parameter_count,
+    FIELD_ECOLOGY_V3_FIXED_CONTROLLER, FIELD_ECOLOGY_V4_FIXED_CONTROLLER, INTRINSIC_INPUTS,
+    MAXIMUM_CONTACT_SWEEPS, MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH, MOMENT_CHANNELS,
+    SENSOR_WIDTH, V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, V4_ACTION_WIDTH,
+    V4_MOMENT_CHANNELS, V4_SENSOR_WIDTH, dense_parameter_count, genome_bank_bytes, is_v2_model,
+    is_v3_model, is_v4_model, skip_recurrent_parameter_count, v4_brain_parameter_count,
 };
 use crate::registry::{self, REGISTRY};
 use crate::schema::{self, FloatBound, IntBound, Kind, Value};
 use crate::v2::{self, FeatureOverride, V2Abi, V2Feature};
 use crate::v3::{self, V3Abi, V3Feature};
+use crate::v4::{self, V4Abi, V4Feature};
 
 /// Quantities derived while validating (plan A.2).
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +187,24 @@ impl ValidatedConfig {
     pub fn v3_feature_bitmask(&self) -> u64 {
         self.config.v3_feature_bitmask()
     }
+
+    /// Effective 16-aligned pure-scientific ABI for `field-ecology-v4*` models.
+    #[must_use]
+    pub fn v4_abi(&self) -> Option<V4Abi> {
+        self.config.v4_abi()
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v4*` configuration.
+    #[must_use]
+    pub fn is_v4_feature_enabled(&self, feature: V4Feature) -> bool {
+        self.config.is_v4_feature_enabled(feature)
+    }
+
+    /// Bitmask of active v4 features (`0` on all `v1`/`v2`/`v3` models).
+    #[must_use]
+    pub fn v4_feature_bitmask(&self) -> u64 {
+        self.config.v4_feature_bitmask()
+    }
 }
 
 #[derive(Default)]
@@ -310,6 +330,11 @@ fn check_text(path: &str, text: &str, issues: &mut Issues) {
                 issues.add(path, problem);
             }
         }
+        p if p.starts_with("v4.") => {
+            if let Some(problem) = v4::validate_v4_text(p, text) {
+                issues.add(path, problem);
+            }
+        }
         _ => issues.add(path, "has no text format rule"),
     }
 }
@@ -322,12 +347,14 @@ pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
     let mut issues = Issues::default();
     v2::prepare_v2(&mut config, &mut issues.0);
     v3::prepare_v3(&mut config, &mut issues.0);
+    v4::prepare_v4(&mut config, &mut issues.0);
     check_generic(&config, &mut issues);
     check_contact(&config, &mut issues);
     check_exchange(&config, &mut issues);
     check_controller(&config, &mut issues);
     v2::validate_v2(&config, &mut issues.0);
     v3::validate_v3(&config, &mut issues.0);
+    v4::validate_v4(&config, &mut issues.0);
     let report = check_model(&config, &mut issues);
     match report {
         Some(report) if issues.0.is_empty() => Ok(ValidatedConfig { config, report }),
@@ -348,8 +375,8 @@ pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
 /// its presence in `v2::validate_v2`).
 fn check_contact(config: &RunConfig, issues: &mut Issues) {
     let model = config.model.as_str();
-    if is_v3_model(model) {
-        // `v3::validate_v3` refuses `[contact]` explicitly to preserve INV-08.
+    if is_v3_model(model) || is_v4_model(model) {
+        // `v3::validate_v3` and `v4::validate_v4` refuse legacy `[contact]` explicitly.
         return;
     }
     if is_v2_model(model) {
@@ -577,7 +604,12 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
         _ => {}
     }
     match (family, catalog) {
-        ("independent-dense-mlp-v1", "recurrent-104-36-catalog-v1" | "skip-recurrent-64-36-catalog-v1") => {
+        (
+            "independent-dense-mlp-v1",
+            "recurrent-104-36-catalog-v1"
+            | "skip-recurrent-64-36-catalog-v1"
+            | "two-layer-128-48-catalog-v4",
+        ) => {
             issues.add(
                 "architecture_mutation.catalog",
                 format!(
@@ -585,7 +617,12 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
                 ),
             );
         }
-        ("independent-recurrent-mlp-v1", "dense-104-36-catalog-v1" | "skip-recurrent-64-36-catalog-v1") => {
+        (
+            "independent-recurrent-mlp-v1",
+            "dense-104-36-catalog-v1"
+            | "skip-recurrent-64-36-catalog-v1"
+            | "two-layer-128-48-catalog-v4",
+        ) => {
             issues.add(
                 "architecture_mutation.catalog",
                 "independent-recurrent-mlp-v1 needs architecture_mutation.catalog = \
@@ -599,12 +636,27 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
                  \"skip-recurrent-64-36-catalog-v1\"",
             );
         }
+        ("independent-two-layer-recurrent-mlp-v4", other)
+            if other != "two-layer-128-48-catalog-v4" =>
+        {
+            issues.add(
+                "architecture_mutation.catalog",
+                "independent-two-layer-recurrent-mlp-v4 needs architecture_mutation.catalog = \
+                 \"two-layer-128-48-catalog-v4\"",
+            );
+        }
         _ => {}
     }
     if family == "independent-skip-recurrent-mlp-v1" && !is_v3_model(&config.model) {
         issues.add(
             "controller.family",
             "independent-skip-recurrent-mlp-v1 belongs only to field-ecology-v3* models",
+        );
+    }
+    if family == "independent-two-layer-recurrent-mlp-v4" && !is_v4_model(&config.model) {
+        issues.add(
+            "controller.family",
+            "independent-two-layer-recurrent-mlp-v4 belongs only to field-ecology-v4* models",
         );
     }
 }
@@ -622,9 +674,50 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     let reproduction = &config.reproduction;
     let execution = &config.execution;
 
-    // Channel counts and the fixed sensor/action ABI (§6.1, §6.3, V3-01).
+    // Channel counts and the fixed sensor/action ABI (§6.1, §6.3, V3-01, V4-01).
     let v3_model = is_v3_model(&config.model);
-    let default_parameter_count = if v3_model {
+    let v4_model = is_v4_model(&config.model);
+    let default_parameter_count = if v4_model {
+        if world.moment_channels != V4_MOMENT_CHANNELS {
+            issues.add(
+                "world.moment_channels",
+                format!(
+                    "field-ecology-v4 has {V4_MOMENT_CHANNELS} conserved moment channels, got {}",
+                    world.moment_channels
+                ),
+            );
+        }
+        if sensors.schema != "geometric-retina-128-v4" {
+            issues.add(
+                "sensors.schema",
+                format!(
+                    "field-ecology-v4 requires sensors.schema = \"geometric-retina-128-v4\", got `{}`",
+                    sensors.schema
+                ),
+            );
+        }
+        if controller.input_width != V4_SENSOR_WIDTH {
+            issues.add(
+                "controller.input_width",
+                format!(
+                    "geometric-retina-128-v4 produces {V4_SENSOR_WIDTH} total retina+recurrent inputs, got {}",
+                    controller.input_width
+                ),
+            );
+        }
+        if controller.output_width != V4_ACTION_WIDTH {
+            issues.add(
+                "controller.output_width",
+                format!(
+                    "field-ecology-v4 decodes {V4_ACTION_WIDTH} linear outputs, got {}",
+                    controller.output_width
+                ),
+            );
+        }
+        let h1 = controller.hidden_widths.first().copied().unwrap_or(0);
+        let h2 = controller.hidden_widths.get(1).copied().unwrap_or(0);
+        v4_brain_parameter_count(h1, h2)
+    } else if v3_model {
         if world.moment_channels != V3_MOMENT_CHANNELS {
             issues.add(
                 "world.moment_channels",
@@ -678,6 +771,12 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
             issues.add(
                 "sensors.schema",
                 "body-frame-multiscale-64-v3 belongs only to field-ecology-v3* models",
+            );
+        }
+        if sensors.schema == "geometric-retina-128-v4" {
+            issues.add(
+                "sensors.schema",
+                "geometric-retina-128-v4 belongs only to field-ecology-v4* models",
             );
         }
         let expected_inputs = u64::from(world.moment_channels)
@@ -838,7 +937,8 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     let mutation = &config.mutation;
     let architecture = &config.architecture_mutation;
     let fixed_controller = config.model == FIELD_ECOLOGY_V2_FIXED_CONTROLLER
-        || config.model == FIELD_ECOLOGY_V3_FIXED_CONTROLLER;
+        || config.model == FIELD_ECOLOGY_V3_FIXED_CONTROLLER
+        || config.model == FIELD_ECOLOGY_V4_FIXED_CONTROLLER;
     let any_v3_controller_mutation = !fixed_controller
         && config.v3.as_ref().is_some_and(|v3| {
             v3.mutation.correlated_std > 0.0
@@ -846,11 +946,20 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                     || v3.mutation.correlated_channel_probability > 0.0
                     || v3.mutation.skip_reflex_probability > 0.0)
         });
+    let any_v4_controller_mutation = !fixed_controller
+        && config.v4.as_ref().is_some_and(|v4| {
+            v4.mutation.genome_mutation_probability > 0.0
+                && v4.mutation.correlated_std > 0.0
+                && (v4.mutation.correlated_neuron_probability > 0.0
+                    || v4.mutation.correlated_channel_probability > 0.0
+                    || v4.mutation.ereg_mutation_probability > 0.0)
+        });
     let any_controller_mutation = (!fixed_controller
         && ((mutation.weight_probability > 0.0 && mutation.weight_standard_deviation > 0.0)
             || mutation.replacement_probability > 0.0
             || (architecture.enabled && architecture.probability_per_birth > 0.0)))
-        || any_v3_controller_mutation;
+        || any_v3_controller_mutation
+        || any_v4_controller_mutation;
     let any_v2_trait_mutation = config.v2.as_ref().is_some_and(|v2| {
         (v2.is_enabled(V2Feature::PcpPolarity) && v2.polarity.polarity_mutation_std > 0.0)
             || (v2.is_enabled(V2Feature::Cadherin4d) && v2.contact.cadherin.mutation_std > 0.0)
@@ -859,11 +968,17 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
         v3.mutation.chemistry_mutation_std > 0.0
             || v3.mutation.epigenetic_bias_mutation_std > 0.0
     });
+    let any_v4_trait_mutation = config.v4.as_ref().is_some_and(|v4| {
+        (v4.mutation.chemistry_mutation_probability > 0.0 && v4.mutation.chemistry_mutation_std > 0.0)
+            || (v4.mutation.genome_mutation_probability > 0.0
+                && v4.mutation.epigenetic_bias_mutation_std > 0.0)
+    });
     let any_mutation = any_controller_mutation
         || mutation.chemistry_standard_deviation > 0.0
         || mutation.sensing_log_scale_standard_deviation > 0.0
         || any_v2_trait_mutation
-        || any_v3_trait_mutation;
+        || any_v3_trait_mutation
+        || any_v4_trait_mutation;
     if mutation.reject_effective_noop && !any_mutation {
         issues.add(
             "mutation.reject_effective_noop",

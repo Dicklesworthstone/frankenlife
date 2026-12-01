@@ -607,6 +607,15 @@ enum Command {
         #[command(subcommand)]
         action: V3Action,
     },
+    /// First-principles `field-ecology-v4` engine: 128-input geometric retina,
+    /// overdamped mechanics + anchoring, 2x subgrid / hard-core sterics,
+    /// bidirectional morphogens, extracellular lytic digestion + protease,
+    /// clonal epigenetic differentiation, 2-layer F16 brains, Checkpoint v5,
+    /// cross-backend Gate G4 parity, and CUDA runner.
+    V4 {
+        #[command(subcommand)]
+        action: V4Action,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -737,6 +746,146 @@ enum V3Action {
     /// Supervise the native CUDA `field-ecology-v3` worker (`cuda/flife_cuda_v3`).
     CudaRun {
         #[arg(long, default_value = "cuda/flife_cuda_v3")]
+        cuda_bin: PathBuf,
+        #[arg(long)]
+        in_ckpt: PathBuf,
+        #[arg(long)]
+        out_ckpt: Option<PathBuf>,
+        #[arg(long)]
+        render_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 1000)]
+        ticks: u64,
+        #[arg(long, default_value_t = 100)]
+        report_every: u64,
+        #[arg(long, default_value_t = 100)]
+        render_every: u64,
+        #[arg(long, default_value_t = 0)]
+        device: u32,
+        #[arg(long)]
+        dual_gpu: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum V4Action {
+    /// Initialize a sealed Checkpoint v5 (`FLV4CKPT`) from a `v4` preset with optional overrides.
+    InitCkpt {
+        preset: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        layout: Option<String>,
+        /// Repeatable modular A/B experiment switches (`KEY=VALUE`), e.g. `--ab retina=pinhole --ab sterics=hard-core`.
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Run `field-ecology-v4` on the Reference CPU or Apple Silicon Metal engine.
+    Run {
+        input: PathBuf,
+        /// Execution backend: `cpu` (reference) or `metal` (Apple Silicon GPU-resident).
+        #[arg(long, default_value = "cpu")]
+        backend: String,
+        #[arg(long, default_value_t = 200)]
+        ticks: u64,
+        #[arg(long, default_value_t = 20)]
+        every: u64,
+        #[arg(long)]
+        out_ckpt: Option<PathBuf>,
+        /// Optional directory to stream compact `.v4epoch` files every `--render-every` ticks.
+        #[arg(long)]
+        epoch_dir: Option<PathBuf>,
+        #[arg(long)]
+        render_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 20)]
+        render_every: u64,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "cellular")]
+        style: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        layout: Option<String>,
+        /// Repeatable modular A/B experiment switches (`KEY=VALUE`).
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Render one `.v4epoch` or Checkpoint v5 to a Voronoi cellular, protease, or diagnostic PNG.
+    RenderEpoch {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "cellular")]
+        style: String,
+        #[arg(long, default_value_t = 0.06)]
+        aura: f32,
+        #[arg(long)]
+        radius: Option<f32>,
+    },
+    /// Batch-render a directory of `.v4epoch`/`.v5` files to PNGs and optional MP4.
+    BatchRender {
+        in_dir: PathBuf,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long)]
+        video: Option<PathBuf>,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "cellular")]
+        style: String,
+        #[arg(long, default_value_t = 0.06)]
+        aura: f32,
+        #[arg(long)]
+        radius: Option<f32>,
+        #[arg(long)]
+        camera: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+        #[arg(long)]
+        frames_json: Option<PathBuf>,
+    },
+    /// Verify Gate G4 cross-backend parity between two Checkpoint v5 files.
+    Parity {
+        ckpt_a: PathBuf,
+        ckpt_b: PathBuf,
+    },
+    /// Supervise the native CUDA `field-ecology-v4` worker (`cuda/flife_cuda_v4`).
+    CudaRun {
+        #[arg(long, default_value = "cuda/flife_cuda_v4")]
         cuda_bin: PathBuf,
         #[arg(long)]
         in_ckpt: PathBuf,
@@ -938,6 +1087,7 @@ fn main() -> ExitCode {
             )
         }
         Command::V3 { action } => run_v3_action(action),
+        Command::V4 { action } => run_v4_action(action),
         Command::Run {
             config,
             ticks,
@@ -1575,6 +1725,315 @@ fn run_v3_action(action: V3Action) -> ExitCode {
             device,
             dual_gpu,
         } => match run_v3_cuda_worker(
+            &cuda_bin,
+            &in_ckpt,
+            out_ckpt.as_deref(),
+            render_dir.as_deref(),
+            ticks,
+            report_every,
+            render_every,
+            device,
+            dual_gpu,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+    }
+}
+
+fn run_v4_action(action: V4Action) -> ExitCode {
+    use flife_cli::v3_cli::parse_center_xy;
+    use flife_cli::v4_cli::{
+        V4InitOverrides, batch_render_v4_epochs_with_camera, compare_v4_checkpoints,
+        init_v4_checkpoint, load_v4_epoch_or_ckpt, parse_v4_style, run_v4_cpu, run_v4_cuda_worker,
+        run_v4_metal, write_v4_epoch_png,
+    };
+    use flife_manim::cellular::V3CameraStyle;
+
+    match action {
+        V4Action::InitCkpt {
+            preset,
+            out,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            layout,
+            ab,
+        } => {
+            let overrides = V4InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                layout,
+                ab_switches: ab,
+            };
+            match init_v4_checkpoint(&preset, &out, &overrides) {
+                Ok((digest, bytes, population)) => {
+                    #[derive(Serialize)]
+                    struct InitRecord<'a> {
+                        schema: &'static str,
+                        out: &'a str,
+                        population: u32,
+                        bytes: usize,
+                        digest: String,
+                    }
+                    print(&InitRecord {
+                        schema: "frankenlife.v4.init_ckpt.v1",
+                        out: &out.to_string_lossy(),
+                        population,
+                        bytes,
+                        digest,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V4Action::Run {
+            input,
+            backend,
+            ticks,
+            every,
+            out_ckpt,
+            epoch_dir,
+            render_dir,
+            render_every,
+            size,
+            zoom,
+            center,
+            style,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            layout,
+            ab,
+        } => {
+            let render_style = match parse_v4_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V3CameraStyle {
+                width: size,
+                height: size,
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                morphogen_overlay_gain: 0.06,
+                ..V3CameraStyle::default()
+            };
+            let overrides = V4InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                layout,
+                ab_switches: ab,
+            };
+            let run_result = match backend.as_str() {
+                "cpu" => run_v4_cpu(
+                    &input,
+                    &overrides,
+                    ticks,
+                    every,
+                    out_ckpt.as_deref(),
+                    epoch_dir.as_deref(),
+                    render_dir.as_deref(),
+                    render_every,
+                    &camera,
+                    print,
+                ),
+                "metal" => run_v4_metal(
+                    &input,
+                    &overrides,
+                    ticks,
+                    every,
+                    out_ckpt.as_deref(),
+                    epoch_dir.as_deref(),
+                    render_dir.as_deref(),
+                    render_every,
+                    &camera,
+                    print,
+                ),
+                other => {
+                    return fail(
+                        "usage",
+                        format!("unrecognized `--backend {other}`; expected `cpu` or `metal`"),
+                    );
+                }
+            };
+            match run_result {
+                Ok(digest) => {
+                    #[derive(Serialize)]
+                    struct DoneRecord {
+                        schema: &'static str,
+                        digest: String,
+                    }
+                    print(&DoneRecord {
+                        schema: "frankenlife.v4.done.v1",
+                        digest,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V4Action::RenderEpoch {
+            input,
+            out,
+            size,
+            zoom,
+            center,
+            style,
+            aura,
+            radius,
+        } => {
+            let render_style = match parse_v4_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let epoch = match load_v4_epoch_or_ckpt(&input) {
+                Ok(e) => e,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V3CameraStyle {
+                width: size,
+                height: size,
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                cell_radius_override: radius,
+                morphogen_overlay_gain: aura.clamp(0.0, 1.0),
+                ..V3CameraStyle::default()
+            };
+            match write_v4_epoch_png(&epoch, &camera, &out) {
+                Ok(()) => {
+                    #[derive(Serialize)]
+                    struct RenderRecord<'a> {
+                        schema: &'static str,
+                        tick: u64,
+                        population: usize,
+                        out: &'a str,
+                    }
+                    print(&RenderRecord {
+                        schema: "frankenlife.v4.render_epoch.v1",
+                        tick: epoch.base.tick,
+                        population: epoch.base.cells.len(),
+                        out: &out.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V4Action::BatchRender {
+            in_dir,
+            out_dir,
+            video,
+            fps,
+            size,
+            zoom,
+            center,
+            style,
+            aura,
+            radius,
+            camera: camera_path_file,
+            threads,
+            frames_json,
+        } => {
+            let render_style = match parse_v4_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let loaded_path = match camera_path_file
+                .as_deref()
+                .map(|p| {
+                    let raw = std::fs::read_to_string(p).map_err(|e| {
+                        flife_core::CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                            path: p.display().to_string(),
+                            problem: format!("failed to read camera path: {e}"),
+                        }])
+                    })?;
+                    flife_cli::camera::CameraPath::from_json(&raw)
+                })
+                .transpose()
+            {
+                Ok(cp) => cp,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V3CameraStyle {
+                width: size,
+                height: size,
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                cell_radius_override: radius,
+                morphogen_overlay_gain: aura.clamp(0.0, 1.0),
+                ..V3CameraStyle::default()
+            };
+            match batch_render_v4_epochs_with_camera(
+                &in_dir,
+                &out_dir,
+                &camera,
+                loaded_path.as_ref(),
+                video.as_deref(),
+                fps,
+                threads,
+                frames_json.as_deref(),
+            ) {
+                Ok(records) => {
+                    #[derive(Serialize)]
+                    struct BatchRecord<'a> {
+                        schema: &'static str,
+                        frames: usize,
+                        out_dir: &'a str,
+                    }
+                    print(&BatchRecord {
+                        schema: "frankenlife.v4.batch_render.v1",
+                        frames: records.len(),
+                        out_dir: &out_dir.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V4Action::Parity { ckpt_a, ckpt_b } => match compare_v4_checkpoints(&ckpt_a, &ckpt_b) {
+            Ok(report) => {
+                print(&report);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+        V4Action::CudaRun {
+            cuda_bin,
+            in_ckpt,
+            out_ckpt,
+            render_dir,
+            ticks,
+            report_every,
+            render_every,
+            device,
+            dual_gpu,
+        } => match run_v4_cuda_worker(
             &cuda_bin,
             &in_ckpt,
             out_ckpt.as_deref(),

@@ -50,6 +50,7 @@ pub mod schema;
 pub mod units;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 pub mod validate;
 
 pub use canonical::{Sha256Digest, Sha256Stream};
@@ -63,4 +64,5 @@ pub use ledger::{
 };
 pub use v2::{FeatureOverride, V2Abi, V2Config, V2Feature, V2Profile, apply_feature_overrides};
 pub use v3::{V3Abi, V3Config, V3Feature, WORLD_V3_CHUNK_VERSION};
+pub use v4::{V4Abi, V4Config, V4Feature, WORLD_V4_CHUNK_VERSION};
 pub use validate::{ValidatedConfig, ValidationReport, validate};

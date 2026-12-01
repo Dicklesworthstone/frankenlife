@@ -62,6 +62,7 @@ pub mod uptake;
 pub mod v3;
 pub mod v3_env;
 pub mod v3_fluid;
+pub mod v4;
 
 pub use bins::Bins;
 pub use deposit::{

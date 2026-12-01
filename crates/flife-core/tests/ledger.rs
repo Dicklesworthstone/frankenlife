@@ -68,8 +68,8 @@ fn exact(value: f64) -> i128 {
 
 #[test]
 fn flows_have_one_class_and_transfers_charge_named_losses() {
-    assert_eq!(FLOW_KINDS, 17);
-    assert_eq!(TRANSFER_KINDS, 6);
+    assert_eq!(FLOW_KINDS, 18);
+    assert_eq!(TRANSFER_KINDS, 7);
     let mut names: Vec<&str> = Flow::ALL.iter().map(|flow| flow.name()).collect();
     names.extend(Transfer::ALL.iter().map(|transfer| transfer.name()));
     let count = names.len();
@@ -101,6 +101,8 @@ fn flows_have_one_class_and_transfers_charge_named_losses() {
         Flow::UptakeInefficiency
     );
     assert_eq!(Transfer::Trophallaxis.loss(), Flow::TrophallaxisLoss);
+    assert_eq!(Transfer::LyticRelease.loss(), Flow::Toxicity);
+    assert_eq!(Flow::Remodeling.class(), FlowClass::Dissipation);
 }
 
 /// Appendix C.1's accounting: grants 4 and 6 with efficiencies 0.5 and
@@ -528,8 +530,11 @@ fn a_replayed_log_sums_the_same_bits_as_recording_directly() {
         } else {
             Entry::Flow(Flow::ALL[pick % FLOW_KINDS], amount)
         };
-        // Toxicity is kept for the near tie below.
-        if !matches!(entry, Entry::Flow(Flow::Toxicity, _)) {
+        // Toxicity is kept for the near tie below (including LyticRelease whose loss charges Toxicity).
+        if !matches!(
+            entry,
+            Entry::Flow(Flow::Toxicity, _) | Entry::Transfer(Transfer::LyticRelease, _, _)
+        ) {
             entries.push(entry);
         }
     }

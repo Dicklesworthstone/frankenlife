@@ -18,6 +18,7 @@
 //! `Morphogen(octave)`, `Pressure`, `Vorticity`) per Gate G5 honesty rules.
 
 use flife_render::v3_projection::{V3RenderCell, V3RenderEpoch};
+use flife_render::v4_projection::V4RenderEpoch;
 
 /// Maximum smooth zoom magnification (`150x` single-cell microscope view).
 pub const V3_MAX_ZOOM: f64 = 150.0;
@@ -39,6 +40,8 @@ pub enum V3RenderStyle {
     Pressure,
     /// Diverging blue/black/red fluid vorticity `omega = d_x u_y - d_y u_x`.
     Vorticity,
+    /// Raw false-color short-range extracellular protease enzyme `L` (`field-ecology-v4`).
+    Protease,
 }
 
 impl V3RenderStyle {
@@ -56,6 +59,7 @@ impl V3RenderStyle {
             "morphogen-3" => Some(Self::Morphogen(3)),
             "pressure" => Some(Self::Pressure),
             "vorticity" => Some(Self::Vorticity),
+            "protease" => Some(Self::Protease),
             _ => None,
         }
     }
@@ -135,6 +139,21 @@ fn sample_grid_bilinear(plane: &[f32], gw: usize, gh: usize, u: f64, v: f64) -> 
 /// (`width * height * 4` bytes, top-to-bottom row order).
 #[must_use]
 pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
+    render_rgba8_inner(epoch, None, cam)
+}
+
+/// Render an immutable [`V4RenderEpoch`] (including optional `Protease` diagnostic
+/// view) into a tightly packed `RGBA8` buffer (`INV-09`).
+#[must_use]
+pub fn render_v4_rgba8(epoch: &V4RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
+    render_rgba8_inner(&epoch.base, Some(&epoch.protease), cam)
+}
+
+fn render_rgba8_inner(
+    epoch: &V3RenderEpoch,
+    protease_plane: Option<&[f32]>,
+    cam: &V3CameraStyle,
+) -> Vec<u8> {
     let w = cam.width.max(1) as usize;
     let h = cam.height.max(1) as usize;
     let zoom = cam.zoom.clamp(1.0, V3_MAX_ZOOM);
@@ -173,6 +192,9 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
             .copied()
             .fold(1e-4_f32, f32::max)
     });
+    let max_prot = protease_plane
+        .map(|s| s.iter().copied().fold(1e-4_f32, f32::max))
+        .unwrap_or(1e-4_f32);
 
     for py in 0..h {
         // Flip y so world y=0 is at the bottom and y=L_y is at the top.
@@ -247,6 +269,13 @@ pub fn render_v3_rgba8(epoch: &V3RenderEpoch, cam: &V3CameraStyle) -> Vec<u8> {
                         let a = (-val).sqrt();
                         [0.008, 0.006 + 0.45 * a, 0.005 + 0.96 * a]
                     }
+                }
+                V3RenderStyle::Protease => {
+                    let raw = protease_plane
+                        .map(|s| sample_grid_bilinear(s, gw, gh, u, v))
+                        .unwrap_or(0.0);
+                    let val = (raw / max_prot).clamp(0.0, 1.0).sqrt();
+                    [0.01 + 0.98 * val, 0.01 + 0.35 * val * val, 0.02 + 0.78 * val.powf(0.8)]
                 }
             };
         }

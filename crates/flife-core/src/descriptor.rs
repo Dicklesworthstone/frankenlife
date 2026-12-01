@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use crate::canonical::Sha256Digest;
 use crate::config::CONFIG_SCHEMA;
-use crate::model::{is_v2_model, is_v3_model};
+use crate::model::{is_v2_model, is_v3_model, is_v4_model};
 use crate::registry::{self, AlgorithmEntry};
 use crate::schema::{self, Kind, Scope, Value};
 use crate::validate::ValidatedConfig;
@@ -38,6 +38,7 @@ impl ModelDescriptor {
         let mut components = Vec::new();
         let v2_model = is_v2_model(&config.config().model);
         let v3_model = is_v3_model(&config.config().model);
+        let v4_model = is_v4_model(&config.config().model);
         let _ = writeln!(canonical, "{DESCRIPTOR_SCHEMA}");
         let _ = writeln!(canonical, "model\t{}", config.config().model);
         let _ = writeln!(canonical, "config-schema\t{CONFIG_SCHEMA}");
@@ -69,7 +70,7 @@ impl ModelDescriptor {
                     let _ = writeln!(canonical, "parameter\t{path}\tinteger-list\t{unit}");
                 }
                 (Kind::Bool, Value::Bool(value)) => {
-                    if v2_model || v3_model {
+                    if v2_model || v3_model || v4_model {
                         let _ = writeln!(canonical, "parameter\t{path}\tbool\t{value}");
                     } else {
                         let _ = writeln!(canonical, "parameter\t{path}\tbool\tswitch");
@@ -82,6 +83,9 @@ impl ModelDescriptor {
                 }
                 (Kind::Text, Value::Str(text)) if v3_model && path.starts_with("v3.") => {
                     let _ = writeln!(canonical, "v3_mode\t{path}\t{text}");
+                }
+                (Kind::Text, Value::Str(text)) if v4_model && path.starts_with("v4.") => {
+                    let _ = writeln!(canonical, "v4_mode\t{path}\t{text}");
                 }
                 _ => {}
             }
@@ -105,6 +109,17 @@ impl ModelDescriptor {
             }
             let _ = writeln!(canonical, "v3_inv08_pure_field\ttrue");
             let _ = writeln!(canonical, "v3_abi\t{}", v3.abi().descriptor_tag());
+        }
+        if v4_model && let Some(v4) = config.config().v4.as_ref() {
+            for slug in v4.enabled_scientific_slugs_sorted() {
+                let _ = writeln!(canonical, "v4_feature\t{slug}");
+            }
+            let _ = writeln!(
+                canonical,
+                "v4_inv08_pure_field\t{}",
+                v4.inv08_pure_field()
+            );
+            let _ = writeln!(canonical, "v4_abi\t{}", v4.abi().descriptor_tag());
         }
         let digest = Sha256Digest::of(canonical.as_bytes());
         Self {

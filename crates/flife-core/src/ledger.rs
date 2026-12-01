@@ -83,6 +83,8 @@ pub enum Flow {
     TrophallaxisLoss,
     /// Energy dissipated to secrete non-harvestable morphogen signals (`V3-01`, `V3-02`).
     Signaling,
+    /// Energy dissipated during active epigenetic metabolic remodeling (`V4-01`, `V4-04`).
+    Remodeling,
 }
 
 /// The number of [`Flow`] kinds.
@@ -90,7 +92,7 @@ pub const FLOW_KINDS: usize = Flow::ALL.len();
 
 impl Flow {
     /// Every flow, in the fixed reporting and summation order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::SourcePower,
         Self::InitialEndowment,
         Self::CommandInjection,
@@ -108,6 +110,7 @@ impl Flow {
         Self::TinyReservoir,
         Self::TrophallaxisLoss,
         Self::Signaling,
+        Self::Remodeling,
     ];
 
     /// The class this flow belongs to.
@@ -130,7 +133,8 @@ impl Flow {
             | Self::UnrecycledDeath
             | Self::TinyReservoir
             | Self::TrophallaxisLoss
-            | Self::Signaling => FlowClass::Dissipation,
+            | Self::Signaling
+            | Self::Remodeling => FlowClass::Dissipation,
         }
     }
 
@@ -155,6 +159,7 @@ impl Flow {
             Self::TinyReservoir => "tiny-reservoir",
             Self::TrophallaxisLoss => "trophallaxis-loss",
             Self::Signaling => "signaling",
+            Self::Remodeling => "remodeling",
         }
     }
 
@@ -179,6 +184,10 @@ pub enum Transfer {
     MetabolicByproduct,
     /// Passive exact-quantum energy transfer between kin organisms (`V2-13`).
     Trophallaxis,
+    /// Organism to field: damaged victim cytoplasm ruptured by toxicity or protease
+    /// into edible extracellular conserved energy (`V4-01`, `V4-04`), with the
+    /// unrecovered remainder charged to [`Flow::Toxicity`].
+    LyticRelease,
 }
 
 /// The number of [`Transfer`] kinds.
@@ -186,13 +195,14 @@ pub const TRANSFER_KINDS: usize = Transfer::ALL.len();
 
 impl Transfer {
     /// Every transfer, in the fixed reporting and summation order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Uptake,
         Self::Emission,
         Self::ChildEndowment,
         Self::Recycling,
         Self::MetabolicByproduct,
         Self::Trophallaxis,
+        Self::LyticRelease,
     ];
 
     /// The dissipation flow this transfer's loss is charged to.
@@ -204,6 +214,7 @@ impl Transfer {
             Self::ChildEndowment => Flow::ReproductionLoss,
             Self::Recycling => Flow::UnrecycledDeath,
             Self::Trophallaxis => Flow::TrophallaxisLoss,
+            Self::LyticRelease => Flow::Toxicity,
         }
     }
 
@@ -217,6 +228,7 @@ impl Transfer {
             Self::Recycling => "recycling",
             Self::MetabolicByproduct => "metabolic-byproduct",
             Self::Trophallaxis => "trophallaxis",
+            Self::LyticRelease => "lytic-release",
         }
     }
 
@@ -618,6 +630,7 @@ impl TickLedger {
             self.flows[Flow::Toxicity.index()],
             self.flows[Flow::TinyReservoir.index()],
             self.flows[Flow::Signaling.index()],
+            self.flows[Flow::Remodeling.index()],
         ];
 
         let debited_uptake_ref = &mut debited_uptake;
@@ -708,7 +721,9 @@ impl TickLedger {
                                 let loss = d - c;
                                 if loss != 0.0 {
                                     let slot = match transfer {
-                                        Transfer::Uptake | Transfer::MetabolicByproduct => continue,
+                                        Transfer::Uptake
+                                        | Transfer::MetabolicByproduct
+                                        | Transfer::LyticRelease => continue,
                                         Transfer::Emission => 0,
                                         Transfer::ChildEndowment => 1,
                                         Transfer::Recycling => 2,
@@ -735,7 +750,8 @@ impl TickLedger {
                                     | Flow::Decay
                                     | Flow::Toxicity
                                     | Flow::TinyReservoir
-                                    | Flow::Signaling => continue,
+                                    | Flow::Signaling
+                                    | Flow::Remodeling => continue,
                                 };
                                 loss_other_ref[slot].add(amount);
                             }
@@ -775,29 +791,39 @@ impl TickLedger {
             scope.spawn(move || {
                 for view in views_ref {
                     for &entry in view.other {
-                        if let Logged::Flow(flow, amount) = entry
-                            && amount != 0.0
-                        {
-                            let slot = match flow {
-                                Flow::SourcePower => 0,
-                                Flow::InitialEndowment => 1,
-                                Flow::CommandInjection => 2,
-                                Flow::CommandRemoval => 3,
-                                Flow::Decay => 4,
-                                Flow::Toxicity => 5,
-                                Flow::TinyReservoir => 6,
-                                Flow::Signaling => 7,
-                                Flow::UptakeInefficiency
-                                | Flow::EmissionLoss
-                                | Flow::ReproductionLoss
-                                | Flow::UnrecycledDeath
-                                | Flow::TrophallaxisLoss
-                                | Flow::Maintenance
-                                | Flow::SensorCost
-                                | Flow::ControllerCost
-                                | Flow::MotionCost => continue,
-                            };
-                            other_ref[slot].add(amount);
+                        match entry {
+                            Logged::Flow(flow, amount) if amount != 0.0 => {
+                                let slot = match flow {
+                                    Flow::SourcePower => 0,
+                                    Flow::InitialEndowment => 1,
+                                    Flow::CommandInjection => 2,
+                                    Flow::CommandRemoval => 3,
+                                    Flow::Decay => 4,
+                                    Flow::Toxicity => 5,
+                                    Flow::TinyReservoir => 6,
+                                    Flow::Signaling => 7,
+                                    Flow::Remodeling => 8,
+                                    Flow::UptakeInefficiency
+                                    | Flow::EmissionLoss
+                                    | Flow::ReproductionLoss
+                                    | Flow::UnrecycledDeath
+                                    | Flow::TrophallaxisLoss
+                                    | Flow::Maintenance
+                                    | Flow::SensorCost
+                                    | Flow::ControllerCost
+                                    | Flow::MotionCost => continue,
+                                };
+                                other_ref[slot].add(amount);
+                            }
+                            Logged::Transfer(Transfer::LyticRelease, d, c)
+                                if d != 0.0 || c != 0.0 =>
+                            {
+                                let loss = d - c;
+                                if loss != 0.0 {
+                                    other_ref[5].add(loss);
+                                }
+                            }
+                            Logged::Flow(_, _) | Logged::Transfer(_, _, _) => {}
                         }
                     }
                 }
@@ -844,6 +870,7 @@ impl TickLedger {
         self.flows[Flow::Toxicity.index()] = other_sums[5];
         self.flows[Flow::TinyReservoir.index()] = other_sums[6];
         self.flows[Flow::Signaling.index()] = other_sums[7];
+        self.flows[Flow::Remodeling.index()] = other_sums[8];
 
         for log in logs.iter_mut() {
             log.clear();

@@ -91,6 +91,7 @@ pub mod run;
 pub mod transplant;
 pub mod v2_diagnostics;
 pub mod v3_cli;
+pub mod v4_cli;
 pub mod validate;
 
 pub use analyze::{

@@ -34,6 +34,7 @@ pub mod controller;
 pub mod sensors;
 pub mod v3_abi;
 pub mod v3_controller;
+pub mod v4_abi;
 pub mod weights;
 
 pub use actions::{

@@ -254,6 +254,7 @@ impl World {
                 uptake: Uptake::default(),
                 settle: Settle::default(),
                 watch: Watch::default(),
+                rows_cache: None,
                 ancestry: None,
                 restored: 0,
             },

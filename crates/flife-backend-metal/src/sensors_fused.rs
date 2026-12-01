@@ -4,9 +4,9 @@
 //!
 //! Five-stage coalesced AoS-32 pipeline executed inside ONE Metal command buffer:
 //! 1. `field_transpose_moments_aos`: 32×32 tiled transpose of planes `1..=32`.
-//! 2. `pyramid_first_aos` / `pyramid_next_aos`: coalesced 1-SIMD-group/cell pyramid.
+//! 2. `pyramid_first_aos` / `pyramid_next_aos`: coalesced 4-warp/TG (`128` threads) pyramid.
 //! 3. `sensor_prep_energy` (per shard): 1 thread/organism energy sample, corners, intrinsics.
-//! 4. `sensor_moments` (per shard): 1 SIMD-group/organism coalesced 32-plane moments,
+//! 4. `sensor_moments` (per shard): 1 SIMD-group/organism (`32` threads/TG) coalesced 32-plane moments,
 //!    F32 controller-input writes, and per-lane `motion_response · grad` products.
 //! 5. `sensor_reduce_accel` (once globally): 2 threads/organism exact left-to-right
 //!    F64 `motion_response · grad` reduction.
@@ -42,10 +42,12 @@ pub const TRAIT_WORDS: usize = 134;
 pub const SENSE_JOBS_HEADER: usize = 2;
 /// Words per fused sensor job (`[row_idx, trait_slot_idx]`).
 pub const SENSE_JOB_WORDS: usize = 2;
-/// Threadgroup size for 1-thread/org and 2-thread/org fused sensor stages.
+/// Threadgroup size for 1-thread/org fused sensor stages.
 pub const BLOCK_THREADS: usize = 256;
-/// SIMD-group size for 32-lane AoS-32 pyramid and moment stages.
-pub const SIMD_THREADS: usize = 32;
+/// Number of 32-lane SIMD groups packed into one threadgroup for AoS-32 stages.
+pub const SIMD_WARPS_PER_TG: usize = 4;
+/// Threadgroup size for packed 4-warp AoS-32 pyramid and chemistry stages (`128`).
+pub const SIMD_THREADS: usize = 32 * SIMD_WARPS_PER_TG;
 
 const PREP_WORDS: usize = 36;
 const PROD_XY_WORDS: usize = 128;
@@ -336,9 +338,9 @@ pub struct FusedDispatchHandles<'a> {
     pub pyramid_next: &'a Pipeline,
     /// Stage 3: 1-thread/org energy + corners + intrinsics prep pipeline.
     pub prep_energy: &'a Pipeline,
-    /// Stage 4: 32-lane/org coalesced moments + inputs + per-lane products pipeline.
+    /// Stage 4: 1-SIMD-group/org (`32` threads/TG) coalesced moments + inputs + `prod_xy` pipeline.
     pub moments: &'a Pipeline,
-    /// Stage 5: 2-thread/org exact left-to-right F64 accel reduction pipeline.
+    /// Stage 5: 2-thread/org exact left-to-right F64 acceleration reduction pipeline.
     pub reduce_accel: &'a Pipeline,
     /// Plane-major F32 field buffer.
     pub field: Buffer<f32>,
@@ -360,7 +362,7 @@ pub struct FusedDispatchHandles<'a> {
     pub dynamic: Buffer<u32>,
     /// Intermediate per-job prep buffer (`jobs * 36` words).
     pub prep: Buffer<u32>,
-    /// Intermediate per-job 32-plane products (`jobs * 128` words).
+    /// Intermediate per-job motion-response products (`jobs * 128` words).
     pub prod_xy: Buffer<u32>,
     /// Output F64 motion acceleration sums (`rows * 4` words).
     pub accel: Buffer<u32>,
@@ -377,10 +379,10 @@ pub struct FusedSensors {
     prep_energy: Pipeline,
     moments: Pipeline,
     reduce_accel: Pipeline,
-    chem_terms0: Pipeline,
-    chem_terms1: Pipeline,
-    chem_reduce0: Pipeline,
-    chem_reduce1: Pipeline,
+    chem_terms_pair0: Pipeline,
+    chem_terms_pair1: Pipeline,
+    chem_reduce_pair0: Pipeline,
+    chem_reduce_pair1: Pipeline,
     buffers: Option<FusedBuffers>,
     host_params: Vec<u32>,
 }
@@ -441,10 +443,10 @@ impl FusedSensors {
             prep_energy: pipeline("sensor_prep_energy")?,
             moments: pipeline("sensor_moments")?,
             reduce_accel: pipeline("sensor_reduce_accel")?,
-            chem_terms0: pipeline("chemistry_terms_pair0_v1")?,
-            chem_terms1: pipeline("chemistry_terms_pair1_v1")?,
-            chem_reduce0: pipeline("chemistry_reduce_pair0_v1")?,
-            chem_reduce1: pipeline("chemistry_reduce_pair1_v1")?,
+            chem_terms_pair0: pipeline("chemistry_terms_pair0_v1")?,
+            chem_terms_pair1: pipeline("chemistry_terms_pair1_v1")?,
+            chem_reduce_pair0: pipeline("chemistry_reduce_pair0_v1")?,
+            chem_reduce_pair1: pipeline("chemistry_reduce_pair1_v1")?,
             owner,
             buffers: None,
             host_params: Vec::new(),
@@ -860,7 +862,10 @@ impl FusedSensors {
             ]);
             grids.push((
                 &self.pyramid_first,
-                Grid::linear(buf.levels_layout[1].cells, SIMD_THREADS),
+                Grid::linear(
+                    buf.levels_layout[1].cells.div_ceil(SIMD_WARPS_PER_TG),
+                    SIMD_THREADS,
+                ),
             ));
         }
         for (idx, next_p) in buf.next_params.iter().enumerate() {
@@ -872,7 +877,10 @@ impl FusedSensors {
             ]);
             grids.push((
                 &self.pyramid_next,
-                Grid::linear(buf.levels_layout[level].cells, SIMD_THREADS),
+                Grid::linear(
+                    buf.levels_layout[level].cells.div_ceil(SIMD_WARPS_PER_TG),
+                    SIMD_THREADS,
+                ),
             ));
         }
 
@@ -903,8 +911,12 @@ impl FusedSensors {
                 buf.sensor_faults.buffer().writes(),
                 jobs_buf.buffer().reads(),
             ]);
-            grids.push((&self.moments, Grid::linear(job_count, SIMD_THREADS)));
+            grids.push((
+                &self.moments,
+                Grid::linear(job_count, FUSED_MOMENTS),
+            ));
 
+            let reduce_threads = job_count.checked_mul(2).ok_or_else(overflow)?;
             bindings_storage.push(vec![
                 buf.sense_params.buffer().reads(),
                 buf.prep.buffer().reads(),
@@ -914,7 +926,7 @@ impl FusedSensors {
             ]);
             grids.push((
                 &self.reduce_accel,
-                Grid::linear((job_count * 2).div_ceil(BLOCK_THREADS), BLOCK_THREADS),
+                Grid::linear(reduce_threads.div_ceil(BLOCK_THREADS), BLOCK_THREADS),
             ));
         }
 
@@ -1015,7 +1027,10 @@ impl FusedSensors {
             ]);
             p_grids.push((
                 &self.pyramid_first,
-                Grid::linear(buf.levels_layout[1].cells, SIMD_THREADS),
+                Grid::linear(
+                    buf.levels_layout[1].cells.div_ceil(SIMD_WARPS_PER_TG),
+                    SIMD_THREADS,
+                ),
             ));
         }
         for (idx, next_p) in buf.next_params.iter().enumerate() {
@@ -1027,7 +1042,10 @@ impl FusedSensors {
             ]);
             p_grids.push((
                 &self.pyramid_next,
-                Grid::linear(buf.levels_layout[level].cells, SIMD_THREADS),
+                Grid::linear(
+                    buf.levels_layout[level].cells.div_ceil(SIMD_WARPS_PER_TG),
+                    SIMD_THREADS,
+                ),
             ));
         }
         let p_kernels: Vec<Kernel<'_>> = p_grids
@@ -1071,9 +1089,10 @@ impl FusedSensors {
         let m_rec = owner.submit_batch(&[Kernel {
             pipeline: &self.moments,
             bindings: &m_bindings,
-            grid: Grid::linear(job_count, SIMD_THREADS),
+            grid: Grid::linear(job_count, FUSED_MOMENTS),
         }])?;
 
+        let reduce_threads = job_count.checked_mul(2).ok_or_else(overflow)?;
         let r_bindings = [
             buf.sense_params.buffer().reads(),
             buf.prep.buffer().reads(),
@@ -1084,7 +1103,7 @@ impl FusedSensors {
         let r_rec = owner.submit_batch(&[Kernel {
             pipeline: &self.reduce_accel,
             bindings: &r_bindings,
-            grid: Grid::linear((job_count * 2).div_ceil(BLOCK_THREADS), BLOCK_THREADS),
+            grid: Grid::linear(reduce_threads.div_ceil(BLOCK_THREADS), BLOCK_THREADS),
         }])?;
 
         Ok([
@@ -1168,11 +1187,9 @@ impl FusedSensors {
             return Ok(());
         }
         self.owner
-            .read(buf.accel.buffer(), Purpose::Readback)?
-            .read(&mut accel_words[..need_words])?;
+            .read_back(buf.accel.buffer(), &mut accel_words[..need_words])?;
         self.owner
-            .read(buf.sensor_faults.buffer(), Purpose::Readback)?
-            .read(&mut faults_out[..row_count])?;
+            .read_back(buf.sensor_faults.buffer(), &mut faults_out[..row_count])?;
         Ok(())
     }
 
@@ -1277,12 +1294,13 @@ impl FusedSensors {
         owner.write_slice(buf.chem_params.buffer(), 0, &cp)?;
         owner.write_slice(buf.prep.buffer(), expected_dot_words, cells_words)?;
 
+        let reduce_threads = row_count.checked_mul(2).ok_or_else(overflow)?;
+        let reduce_grid = Grid::linear(reduce_threads.div_ceil(BLOCK_THREADS), BLOCK_THREADS);
         let mut bindings_storage: Vec<Vec<crate::owner::Binding>> =
             Vec::with_capacity(2 * shards.len() + 2);
         let mut grids: Vec<(&Pipeline, Grid)> = Vec::with_capacity(2 * shards.len() + 2);
-        let reduce_grid = Grid::linear((row_count * 2).div_ceil(BLOCK_THREADS), BLOCK_THREADS);
 
-        // Pair 0 (packets 0, 1): 32-lane terms + 2-thread/org exact 0..32 reduce.
+        // Pair 0 (packets 0 and 1): 4-warp/TG terms across all shards, then 2-thread/org reduce.
         for &(shard_count, traits_buf, sense_jobs_buf) in shards {
             if shard_count == 0 {
                 continue;
@@ -1296,7 +1314,10 @@ impl FusedSensors {
                 buf.prep.buffer().reads(),
                 buf.prod_xy.buffer().writes(),
             ]);
-            grids.push((&self.chem_terms0, Grid::linear(shard_count, SIMD_THREADS)));
+            grids.push((
+                &self.chem_terms_pair0,
+                Grid::linear(shard_count.div_ceil(SIMD_WARPS_PER_TG), SIMD_THREADS),
+            ));
         }
         if grids.is_empty() {
             return Ok((0, 0.0));
@@ -1306,9 +1327,9 @@ impl FusedSensors {
             buf.prod_xy.buffer().reads(),
             buf.prep.buffer().writes(),
         ]);
-        grids.push((&self.chem_reduce0, reduce_grid));
+        grids.push((&self.chem_reduce_pair0, reduce_grid));
 
-        // Pair 1 (packets 2, 3): 32-lane terms + 2-thread/org exact 0..32 reduce.
+        // Pair 1 (packets 2 and 3): 4-warp/TG terms across all shards, then 2-thread/org reduce.
         for &(shard_count, traits_buf, sense_jobs_buf) in shards {
             if shard_count == 0 {
                 continue;
@@ -1322,14 +1343,17 @@ impl FusedSensors {
                 buf.prep.buffer().reads(),
                 buf.prod_xy.buffer().writes(),
             ]);
-            grids.push((&self.chem_terms1, Grid::linear(shard_count, SIMD_THREADS)));
+            grids.push((
+                &self.chem_terms_pair1,
+                Grid::linear(shard_count.div_ceil(SIMD_WARPS_PER_TG), SIMD_THREADS),
+            ));
         }
         bindings_storage.push(vec![
             buf.chem_params.buffer().reads(),
             buf.prod_xy.buffer().reads(),
             buf.prep.buffer().writes(),
         ]);
-        grids.push((&self.chem_reduce1, reduce_grid));
+        grids.push((&self.chem_reduce_pair1, reduce_grid));
 
         let kernels: Vec<Kernel<'_>> = grids
             .into_iter()
@@ -1341,9 +1365,7 @@ impl FusedSensors {
             })
             .collect();
         let receipt = owner.submit_batch(&kernels)?;
-        owner
-            .read(buf.prep.buffer(), Purpose::Readback)?
-            .read(dots_out_words)?;
+        owner.read_back(buf.prep.buffer(), dots_out_words)?;
         Ok((receipt.kernels, receipt.device_seconds))
     }
 

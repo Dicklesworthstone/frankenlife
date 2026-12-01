@@ -497,8 +497,8 @@ impl Candidate<'_> {
                 std::mem::swap(&mut world.scratch.rows, &mut world.scratch.survivors);
                 Some(RowsCache {
                     epoch: staged.epoch,
-                    field_energy: staged.closing.field,
-                    organisms_energy: staged.closing.organisms,
+                    field_energy: staged.closing.field(),
+                    organisms_energy: staged.closing.organisms(),
                 })
             } else {
                 None

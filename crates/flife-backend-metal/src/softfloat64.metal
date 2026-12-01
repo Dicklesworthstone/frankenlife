@@ -215,18 +215,8 @@ static d64 d_mul(d64 a, d64 b) {
     int ez = ea + eb - 0x3FF;
     sa = (sa | D_HIDDEN) << 10;
     sb = (sb | D_HIDDEN) << 11;
-    ulong a32 = sa >> 32;
-    ulong a0 = sa & 0xFFFFFFFFul;
-    ulong b32 = sb >> 32;
-    ulong b0 = sb & 0xFFFFFFFFul;
-    ulong low = a0 * b0;
-    ulong mid1 = a32 * b0;
-    ulong mid = mid1 + a0 * b32;
-    ulong high = a32 * b32;
-    high += (ulong(mid < mid1) << 32) | (mid >> 32);
-    mid <<= 32;
-    low += mid;
-    high += ulong(low < mid);
+    ulong high = mulhi(sa, sb);
+    ulong low = sa * sb;
     ulong sig = high | ulong(low != 0ul);
     if (sig < 0x4000000000000000ul) {
         ez -= 1;

@@ -39,9 +39,10 @@ use flife_neural::{
 };
 use ft_kernel_metal::compute::{Grid, MathMode, Pipeline};
 use sensors_fused::{
-    BLOCK_THREADS as FUSED_BLOCK_THREADS, DYNAMIC_WORDS as FUSED_DYNAMIC_WORDS, FUSED_PLANES,
-    FusedFieldGeometry, FusedSensors, SENSE_JOB_WORDS, SENSE_JOBS_HEADER,
-    SIMD_THREADS as FUSED_SIMD_THREADS, TRAIT_WORDS as FUSED_TRAIT_WORDS, blend_for_scale,
+    BLOCK_THREADS as FUSED_BLOCK_THREADS, DYNAMIC_WORDS as FUSED_DYNAMIC_WORDS, FUSED_MOMENTS,
+    FUSED_PLANES, FusedFieldGeometry, FusedSensors, SENSE_JOB_WORDS, SENSE_JOBS_HEADER,
+    SIMD_THREADS as FUSED_SIMD_THREADS, SIMD_WARPS_PER_TG as FUSED_SIMD_WARPS,
+    TRAIT_WORDS as FUSED_TRAIT_WORDS, blend_for_scale,
     pack_dynamic_into, pack_traits_into, required_device_bytes as fused_required_device_bytes,
 };
 
@@ -1467,6 +1468,7 @@ struct StagedFusedBatch {
     count: usize,
     output_width: usize,
     all_dispatched: bool,
+    dynamic_and_jobs_uploaded: bool,
 }
 
 /// [`MetalControllers`] behind the engine's controller port, with every
@@ -4138,6 +4140,7 @@ impl MetalBackend {
                 count: 0,
                 output_width: 0,
                 all_dispatched: true,
+                dynamic_and_jobs_uploaded: false,
             });
             return Ok(true);
         };
@@ -4155,6 +4158,7 @@ impl MetalBackend {
                 count: 0,
                 output_width: fallback_width,
                 all_dispatched: false,
+                dynamic_and_jobs_uploaded: false,
             });
             return Ok(true);
         };
@@ -4200,6 +4204,7 @@ impl MetalBackend {
                 count: 0,
                 output_width,
                 all_dispatched: false,
+                dynamic_and_jobs_uploaded: false,
             });
             return Ok(true);
         }
@@ -4716,6 +4721,7 @@ impl MetalBackend {
             count,
             output_width,
             all_dispatched,
+            dynamic_and_jobs_uploaded: false,
         });
         Ok(true)
     }
@@ -5310,22 +5316,33 @@ impl MetalBackend {
             })?;
         }
 
-        // Pass B (parallel across all workers): emit BOTH `shard.staged`
-        // (`JOB_WORDS`) AND `shard.sense_jobs_staged[SENSE_JOBS_HEADER..]`
-        // (`SENSE_JOB_WORDS`) in one pass, completely eliminating `DenseSenseTask`.
+        // Pass B (parallel across all workers): emit `shard.staged` (`JOB_WORDS`),
+        // `shard.sense_jobs_staged[SENSE_JOBS_HEADER..]` (`SENSE_JOB_WORDS`), AND
+        // `self.fused_dynamic_words` (`FUSED_DYNAMIC_WORDS`) in one single pass so
+        // `finish_staged_fused_sensed_v1_inner` has zero pre-submit packing work.
+        self.fused_dynamic_words.resize(need_dyn_words, 0);
         let actual_chunks = chunk_counts.len();
         struct EmitFusedChunk<'a> {
             base: usize,
             keys: &'a [SensedControllerKey],
+            dynamic: &'a [SensedOrganismDynamic],
+            dyn_words_out: &'a mut [u32],
             job_outs: [&'a mut [u32]; MAX_FAST_SHARDS],
             sense_outs: [&'a mut [u32]; MAX_FAST_SHARDS],
         }
         let mut emit_tasks: Vec<EmitFusedChunk<'_>> = keys
             .chunks(chunk_len)
+            .zip(dynamic.chunks(chunk_len))
+            .zip(
+                self.fused_dynamic_words[..need_dyn_words]
+                    .chunks_mut(chunk_len * FUSED_DYNAMIC_WORDS),
+            )
             .enumerate()
-            .map(|(idx, k_chunk)| EmitFusedChunk {
+            .map(|(idx, ((k_chunk, d_chunk), dw_out))| EmitFusedChunk {
                 base: idx * chunk_len,
                 keys: k_chunk,
+                dynamic: d_chunk,
+                dyn_words_out: dw_out,
                 job_outs: std::array::from_fn(|_| <&mut [u32]>::default()),
                 sense_outs: std::array::from_fn(|_| <&mut [u32]>::default()),
             })
@@ -5385,7 +5402,21 @@ impl MetalBackend {
             |_, task| {
                 let mut job_cursors = [0_usize; MAX_FAST_SHARDS];
                 let mut sense_cursors = [0_usize; MAX_FAST_SHARDS];
-                for (local_i, key) in task.keys.iter().enumerate() {
+                for (local_i, ((key, org), dyn_out)) in task
+                    .keys
+                    .iter()
+                    .zip(task.dynamic.iter())
+                    .zip(task.dyn_words_out.as_chunks_mut::<FUSED_DYNAMIC_WORDS>().0)
+                    .enumerate()
+                {
+                    pack_dynamic_into(
+                        org.position,
+                        org.velocity,
+                        org.energy,
+                        org.age_seconds,
+                        org.energy_change_per_second,
+                        dyn_out,
+                    );
                     let slot = key.slot;
                     let topology = slot.topology() as usize;
                     let Some(info) = topo_info[topology] else {
@@ -5427,7 +5458,59 @@ impl MetalBackend {
             },
         )?;
 
-        self.fused_dynamic_words.resize(need_dyn_words, 0);
+        // Upload `sense_params`, `dims` (if changed), and all disjoint dynamic +
+        // per-shard job buffers concurrently across workers so GPU CB submission
+        // begins immediately on the overlap thread.
+        let dims_words = [
+            u32::try_from(SENSOR_WIDTH).map_err(|_| CoreError::Overflow {
+                quantity: "metal controller input width",
+            })?,
+            u32::try_from(output_width).map_err(|_| CoreError::Overflow {
+                quantity: "metal controller output width",
+            })?,
+        ];
+        if self.cached_dims != Some(dims_words)
+            && let Some(dims) = self.dims.as_ref().map(Owned::buffer)
+        {
+            self.controllers.owner.write_slice(dims, 0, &dims_words)?;
+            self.cached_dims = Some(dims_words);
+        }
+        let dyn_buf = {
+            let Some(fused) = self.fused_sensors.as_mut() else {
+                return Ok(None);
+            };
+            fused.write_sense_params(geom, &field.scales, keys.len())?;
+            let Some(h) = fused.dispatch_handles() else {
+                return Ok(None);
+            };
+            h.dynamic
+        };
+        let owner = self.controllers.owner.clone();
+        let mut uploads: Vec<(owner::Buffer<u32>, &[u32])> =
+            Vec::with_capacity(1 + self.touched.len() * 2);
+        uploads.push((dyn_buf, &self.fused_dynamic_words[..need_dyn_words]));
+        for &(topology, key) in &self.touched {
+            if let Some(shard) = self
+                .buckets
+                .get(topology)
+                .and_then(Option::as_ref)
+                .and_then(|bucket| bucket.shards.get(key))
+            {
+                if let Some(words) = shard.jobs.as_ref() {
+                    uploads.push((words.buffer(), &shard.staged));
+                }
+                if let Some(swords) = shard.sense_jobs.as_ref() {
+                    uploads.push((swords.buffer(), &shard.sense_jobs_staged));
+                }
+            }
+        }
+        pool::try_parallel_tasks(
+            workers.min(uploads.len()).max(1),
+            "metal fused upload dynamic and jobs",
+            &mut uploads,
+            |_, (buf, src)| owner.write_slice(*buf, 0, src),
+        )?;
+
         outputs.prepare(keys.len(), output_width)?;
         self.staged_fused = Some(StagedFusedBatch {
             geom,
@@ -5435,6 +5518,7 @@ impl MetalBackend {
             count: keys.len(),
             output_width,
             all_dispatched: true,
+            dynamic_and_jobs_uploaded: true,
         });
         Ok(Some(true))
     }
@@ -5553,82 +5637,117 @@ impl MetalBackend {
 
         let count = staged.count;
         let owner = self.controllers.owner.clone();
+        let preuploaded = self.preuploaded_field_geom.take() == Some(staged.geom);
 
-        // 0. Pack per-tick dynamic organism fields sequentially on the off-CPU
-        //    overlap thread (concurrent with CPU Phases 5-6, zero worker-pool
-        //    barrier).
-        let need_dyn_words = count * FUSED_DYNAMIC_WORDS;
-        let dyn_out = &mut self.fused_dynamic_words[..need_dyn_words];
-        if staged.all_dispatched && count == jobs_len {
-            for (org, out) in dynamic
-                .iter()
-                .zip(dyn_out.as_chunks_mut::<FUSED_DYNAMIC_WORDS>().0)
-            {
-                pack_dynamic_into(
-                    org.position,
-                    org.velocity,
-                    org.energy,
-                    org.age_seconds,
-                    org.energy_change_per_second,
-                    out,
-                );
+        if staged.dynamic_and_jobs_uploaded {
+            if !preuploaded {
+                let Some(fused) = self.fused_sensors.as_ref() else {
+                    return Err(CoreError::StateConflict {
+                        operation: "finish staged fused sensed controller batch",
+                        detail: "fused sensor pipeline missing".to_owned(),
+                    });
+                };
+                if !fused.preupload_field(staged.geom, field.field_f32)? {
+                    return Err(CoreError::StateConflict {
+                        operation: "finish staged fused sensed controller batch",
+                        detail: "fused sensor field buffers not prepared".to_owned(),
+                    });
+                }
             }
         } else {
-            for (row, &orig_idx) in self.dispatched.iter().enumerate() {
-                let org = &dynamic[orig_idx];
-                let base = row * FUSED_DYNAMIC_WORDS;
-                pack_dynamic_into(
-                    org.position,
-                    org.velocity,
-                    org.energy,
-                    org.age_seconds,
-                    org.energy_change_per_second,
-                    &mut dyn_out[base..base + FUSED_DYNAMIC_WORDS],
-                );
+            // 0. Pack per-tick dynamic organism fields sequentially on the off-CPU
+            //    overlap thread (concurrent with CPU Phases 5-6, zero worker-pool
+            //    barrier).
+            let need_dyn_words = count * FUSED_DYNAMIC_WORDS;
+            let dyn_out = &mut self.fused_dynamic_words[..need_dyn_words];
+            if staged.all_dispatched && count == jobs_len {
+                for (org, out) in dynamic
+                    .iter()
+                    .zip(dyn_out.as_chunks_mut::<FUSED_DYNAMIC_WORDS>().0)
+                {
+                    pack_dynamic_into(
+                        org.position,
+                        org.velocity,
+                        org.energy,
+                        org.age_seconds,
+                        org.energy_change_per_second,
+                        out,
+                    );
+                }
+            } else {
+                for (row, &orig_idx) in self.dispatched.iter().enumerate() {
+                    let org = &dynamic[orig_idx];
+                    let base = row * FUSED_DYNAMIC_WORDS;
+                    pack_dynamic_into(
+                        org.position,
+                        org.velocity,
+                        org.energy,
+                        org.age_seconds,
+                        org.energy_change_per_second,
+                        &mut dyn_out[base..base + FUSED_DYNAMIC_WORDS],
+                    );
+                }
             }
-        }
 
-        // 1. Upload field (unless already copied by `preupload_fused_field_v1`),
-        //    dynamic words, sense_params, per-shard sense_jobs + controller
-        //    jobs, and dims uniform (sequential on off-CPU thread).
-        let preuploaded = self.preuploaded_field_geom.take() == Some(staged.geom);
-        {
-            let Some(fused) = self.fused_sensors.as_mut() else {
+            // 1. Upload field (unless already copied by `preupload_fused_field_v1`),
+            //    dynamic words, sense_params, per-shard sense_jobs + controller
+            //    jobs, and dims uniform (sequential on off-CPU thread).
+            {
+                let Some(fused) = self.fused_sensors.as_mut() else {
+                    return Err(CoreError::StateConflict {
+                        operation: "finish staged fused sensed controller batch",
+                        detail: "fused sensor pipeline missing".to_owned(),
+                    });
+                };
+                if preuploaded {
+                    fused.upload_dynamic_and_params(
+                        staged.geom,
+                        &field.scales,
+                        &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
+                        count,
+                    )?;
+                } else {
+                    fused.upload_inputs(
+                        staged.geom,
+                        &field.scales,
+                        field.field_f32,
+                        &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
+                        count,
+                    )?;
+                }
+            }
+            for &(topology, key) in &self.touched {
+                if let Some(shard) = self
+                    .buckets
+                    .get(topology)
+                    .and_then(Option::as_ref)
+                    .and_then(|bucket| bucket.shards.get(key))
+                {
+                    if let Some(words) = shard.jobs.as_ref() {
+                        owner.write_slice(words.buffer(), 0, &shard.staged)?;
+                    }
+                    if let Some(swords) = shard.sense_jobs.as_ref() {
+                        owner.write_slice(swords.buffer(), 0, &shard.sense_jobs_staged)?;
+                    }
+                }
+            }
+            let Some(dims) = self.dims.as_ref().map(Owned::buffer) else {
                 return Err(CoreError::StateConflict {
                     operation: "finish staged fused sensed controller batch",
-                    detail: "fused sensor pipeline missing".to_owned(),
+                    detail: "controller IO buffers missing".to_owned(),
                 });
             };
-            if preuploaded {
-                fused.upload_dynamic_and_params(
-                    staged.geom,
-                    &field.scales,
-                    &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
-                    count,
-                )?;
-            } else {
-                fused.upload_inputs(
-                    staged.geom,
-                    &field.scales,
-                    field.field_f32,
-                    &self.fused_dynamic_words[..count * FUSED_DYNAMIC_WORDS],
-                    count,
-                )?;
-            }
-        }
-        for &(topology, key) in &self.touched {
-            if let Some(shard) = self
-                .buckets
-                .get(topology)
-                .and_then(Option::as_ref)
-                .and_then(|bucket| bucket.shards.get(key))
-            {
-                if let Some(words) = shard.jobs.as_ref() {
-                    owner.write_slice(words.buffer(), 0, &shard.staged)?;
-                }
-                if let Some(swords) = shard.sense_jobs.as_ref() {
-                    owner.write_slice(swords.buffer(), 0, &shard.sense_jobs_staged)?;
-                }
+            let dims_words = [
+                u32::try_from(SENSOR_WIDTH).map_err(|_| CoreError::Overflow {
+                    quantity: "metal controller input width",
+                })?,
+                u32::try_from(staged.output_width).map_err(|_| CoreError::Overflow {
+                    quantity: "metal controller output width",
+                })?,
+            ];
+            if self.cached_dims != Some(dims_words) {
+                owner.write_slice(dims, 0, &dims_words)?;
+                self.cached_dims = Some(dims_words);
             }
         }
         let (Some(inputs), Some(raw), Some(faults), Some(dims)) = (
@@ -5642,18 +5761,6 @@ impl MetalBackend {
                 detail: "controller IO buffers missing".to_owned(),
             });
         };
-        let dims_words = [
-            u32::try_from(SENSOR_WIDTH).map_err(|_| CoreError::Overflow {
-                quantity: "metal controller input width",
-            })?,
-            u32::try_from(staged.output_width).map_err(|_| CoreError::Overflow {
-                quantity: "metal controller output width",
-            })?,
-        ];
-        if self.cached_dims != Some(dims_words) {
-            owner.write_slice(dims, 0, &dims_words)?;
-            self.cached_dims = Some(dims_words);
-        }
 
         // 2. Chain ALL Phase-3 sensor stages + ALL Phase-4 controller shards
         //    into ONE Metal command buffer!
@@ -5671,7 +5778,7 @@ impl MetalBackend {
                 });
             };
             let touched_len = self.touched.len();
-            let total_dispatches = 2 + h.next_params.len() + 3 * touched_len + 1;
+            let total_dispatches = 3 + h.next_params.len() + 3 * touched_len;
             let mut bindings_storage: Vec<Vec<Binding>> = Vec::with_capacity(total_dispatches);
             let mut grids: Vec<(&Pipeline, Grid)> = Vec::with_capacity(total_dispatches);
 
@@ -5697,7 +5804,10 @@ impl MetalBackend {
                 ]);
                 grids.push((
                     h.pyramid_first,
-                    Grid::linear(first_cells, FUSED_SIMD_THREADS),
+                    Grid::linear(
+                        first_cells.div_ceil(FUSED_SIMD_WARPS),
+                        FUSED_SIMD_THREADS,
+                    ),
                 ));
             }
             for &(next_p, next_cells) in &h.next_params {
@@ -5706,7 +5816,10 @@ impl MetalBackend {
                     h.pyr_energy.writes(),
                     h.pyr_moments.writes(),
                 ]);
-                grids.push((h.pyramid_next, Grid::linear(next_cells, FUSED_SIMD_THREADS)));
+                grids.push((
+                    h.pyramid_next,
+                    Grid::linear(next_cells.div_ceil(FUSED_SIMD_WARPS), FUSED_SIMD_THREADS),
+                ));
             }
 
             // Collect touched shard metadata once for Stages 3, 4, and Phase 4.
@@ -5777,7 +5890,7 @@ impl MetalBackend {
                 ));
             }
 
-            // Stage 4: `sensor_moments` per touched shard (writes `inputs` on GPU).
+            // Stage 4: `sensor_moments` per touched shard (writes `inputs` + `prod_xy`).
             for sh in &shard_handles {
                 bindings_storage.push(vec![
                     h.moments_aos.reads(),
@@ -5790,10 +5903,16 @@ impl MetalBackend {
                     h.sensor_faults.writes(),
                     sh.sense_jobs.reads(),
                 ]);
-                grids.push((h.moments, Grid::linear(sh.shard_count, FUSED_SIMD_THREADS)));
+                grids.push((
+                    h.moments,
+                    Grid::linear(sh.shard_count, FUSED_MOMENTS),
+                ));
             }
 
-            // Stage 5: `sensor_reduce_accel` once globally across all `count` jobs.
+            // Stage 5: `sensor_reduce_accel` (2 threads/org exact left-to-right F64 reduction).
+            let reduce_threads = count.checked_mul(2).ok_or(CoreError::Overflow {
+                quantity: "metal fused sensor reduction threads",
+            })?;
             bindings_storage.push(vec![
                 h.sense_params.reads(),
                 h.prep.reads(),
@@ -5804,7 +5923,7 @@ impl MetalBackend {
             grids.push((
                 h.reduce_accel,
                 Grid::linear(
-                    (count * 2).div_ceil(FUSED_BLOCK_THREADS),
+                    reduce_threads.div_ceil(FUSED_BLOCK_THREADS),
                     FUSED_BLOCK_THREADS,
                 ),
             ));

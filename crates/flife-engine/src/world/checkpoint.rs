@@ -1212,6 +1212,7 @@ impl World {
             settle: Settle::default(),
             // A checkpoint holds no watch: a restored world watches nothing.
             watch: Watch::default(),
+            rows_cache: None,
             // Nor any ancestry: a restored world traces none until told to.
             ancestry: None,
             restored: reader.held_bytes().saturating_add(window),

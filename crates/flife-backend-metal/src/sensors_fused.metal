@@ -17,7 +17,7 @@
 
 constant d64 SF_QUARTER = 0x3FD0000000000000ul;
 constant d64 SF_HALF = 0x3FE0000000000000ul;
-constant d64 SF_TANH_SAT = 0x4034000000000000ul;   // 20.0
+constant d64 SF_TANH_SAT = 0x40220A3D70A3D70Aul;   // 9.02: 1 - tanh(9.02) < 0.49 ULP(1.0f) -> exact +/-1.0f
 constant d64 SF_TANH_TINY = 0x3EF0000000000000ul;  // 2^-16
 constant d64 SF_TANH_SUBN = 0x3810000000000000ul;  // 2^-126
 constant d64 SF_TANH_RAT = 0x4002000000000000ul;   // 2.25
@@ -378,9 +378,11 @@ kernel void pyramid_first_aos(
     device const uint *params [[buffer(2)]],
     device uint *pyr_energy [[buffer(3)]],
     device uint *pyr_moments [[buffer(4)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint lane [[thread_position_in_threadgroup]])
+    uint tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]])
 {
+    uint group = tg * 4u + (tid >> 5u);
+    uint lane = tid & 31u;
     uint fine_x = params[0], coarse_x = params[1], coarse_y = params[2];
     uint coarse_cells = coarse_x * coarse_y;
     if (group >= coarse_cells) {
@@ -437,9 +439,11 @@ kernel void pyramid_next_aos(
     device const uint *params [[buffer(0)]],
     device uint *pyr_energy [[buffer(1)]],
     device uint *pyr_moments [[buffer(2)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint lane [[thread_position_in_threadgroup]])
+    uint tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]])
 {
+    uint group = tg * 4u + (tid >> 5u);
+    uint lane = tid & 31u;
     uint fine_x = params[0], coarse_x = params[1], coarse_y = params[2];
     uint from_cell = params[3], to_cell = params[4];
     uint coarse_cells = coarse_x * coarse_y;
@@ -758,9 +762,11 @@ kernel void sensor_prep_energy(
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 4: `sensor_moments` (32 active lanes per organism, ZERO serial loop!)
+// Kernel 4: `sensor_moments` (1 SIMD-group = 32 active lanes per organism,
+// ZERO serial loop, fast `+0.0` moment shortcut, and 100%-SIMD-utilized
+// `prod_xy` handoff to `sensor_reduce_accel`).
 // Writes coalesced `inputs_out[1..33, 34..66, 67..99]` and per-lane
-// `prod_x/prod_y` for `sensor_reduce_accel`.
+// `prod_x/prod_y`; rare unsettled midpoint lanes defer via `sensor_faults[row] = 1u`.
 // ---------------------------------------------------------------------------
 
 kernel void sensor_moments(
@@ -802,81 +808,107 @@ kernel void sensor_moments(
     uint lx1 = prep_in[prep_base + 5u];
     uint ly0 = prep_in[prep_base + 6u];
     uint ly1 = prep_in[prep_base + 7u];
-    d64 lfx = sf_word(prep_in, prep_base + 12u);
-    d64 lfy = sf_word(prep_in, prep_base + 14u);
-
-    uint lane_fault = 0u;
-    d64 m, mx, my;
-    {
-        device const uint *low_lvl = params + SF_HEADER + level * SF_LEVEL;
-        uint lw = low_lvl[0];
-        uint r0 = ly0 * lw, r1 = ly1 * lw;
-        d64 v00, v10, v01, v11;
-        if (level == 0u) {
-            v00 = sf_scale_l0_pow2(moments_aos[(r0 + lx0) * 32u + lane], params, lane_fault);
-            v10 = sf_scale_l0_pow2(moments_aos[(r0 + lx1) * 32u + lane], params, lane_fault);
-            v01 = sf_scale_l0_pow2(moments_aos[(r1 + lx0) * 32u + lane], params, lane_fault);
-            v11 = sf_scale_l0_pow2(moments_aos[(r1 + lx1) * 32u + lane], params, lane_fault);
-        } else {
-            uint off = low_lvl[3];
-            v00 = sf_word(pyr_moments, 2u * ((off + r0 + lx0) * 32u + lane));
-            v10 = sf_word(pyr_moments, 2u * ((off + r0 + lx1) * 32u + lane));
-            v01 = sf_word(pyr_moments, 2u * ((off + r1 + lx0) * 32u + lane));
-            v11 = sf_word(pyr_moments, 2u * ((off + r1 + lx1) * 32u + lane));
-        }
-        sf_bilinear_pow2(v00, v10, v01, v11, lfx, lfy, low_lvl, m, mx, my, lane_fault);
-    }
-    if (blends != 0u) {
-        uint hx0 = prep_in[prep_base + 8u];
-        uint hx1 = prep_in[prep_base + 9u];
-        uint hy0 = prep_in[prep_base + 10u];
-        uint hy1 = prep_in[prep_base + 11u];
-        d64 hfx = sf_word(prep_in, prep_base + 16u);
-        d64 hfy = sf_word(prep_in, prep_base + 18u);
-        d64 blend_t = sf_word(prep_in, prep_base + 20u);
-        device const uint *hi_lvl = params + SF_HEADER + (level + 1u) * SF_LEVEL;
-        uint hw = hi_lvl[0];
-        uint r0 = hy0 * hw, r1 = hy1 * hw;
-        uint off = hi_lvl[3];
-        d64 hm, hmx, hmy;
-        sf_bilinear_pow2(
-            sf_word(pyr_moments, 2u * ((off + r0 + hx0) * 32u + lane)),
-            sf_word(pyr_moments, 2u * ((off + r0 + hx1) * 32u + lane)),
-            sf_word(pyr_moments, 2u * ((off + r1 + hx0) * 32u + lane)),
-            sf_word(pyr_moments, 2u * ((off + r1 + hx1) * 32u + lane)),
-            hfx, hfy, hi_lvl, hm, hmx, hmy, lane_fault);
-        m = d_add(m, d_mul(blend_t, d_sub(hm, m)));
-        mx = d_add(mx, d_mul(blend_t, d_sub(hmx, mx)));
-        my = d_add(my, d_mul(blend_t, d_sub(hmy, my)));
-    }
-
-    if (!d_finite(m) || !d_finite(mx) || !d_finite(my)) {
-        lane_fault = 1u;
-    }
-    sf_div_prep reg_prep;
-    reg_prep.eb = int(prep_in[prep_base + 3u]);
-    reg_prep.sb = sf_word(prep_in, prep_base + 26u);
-    reg_prep.r1 = sf_word(prep_in, prep_base + 28u);
-    d64 density_x = sf_word(prep_in, prep_base + 22u);
-    d64 density_y = sf_word(prep_in, prep_base + 24u);
-
-    d64 z = sf_div_precomp(m, reg_prep);
-    d64 gx = sf_div_precomp(d_sub(mx, d_mul(z, density_x)), reg_prep);
-    d64 gy = sf_div_precomp(d_sub(my, d_mul(z, density_y)), reg_prep);
-    uint z_bits = d_to_f32_bits(z);
-    if ((z_bits & 0x7FFFFFFFu) >= 0x7F800000u || !d_finite(gx) || !d_finite(gy)) {
-        lane_fault = 1u;
-    }
-    uint unit_l = params[3];
-    d64 scale_l = sf_word(params, 14u);
-    float sx = sf_tanh_fast_or_defer(unit_l != 0u ? gx : d_mul(scale_l, gx), lane_fault);
-    float sy = sf_tanh_fast_or_defer(unit_l != 0u ? gy : d_mul(scale_l, gy), lane_fault);
-
     uint trait_slot = prep_in[prep_base + 34u];
     uint plane = lane + 1u;
     d64 c = sf_word(traits, trait_slot * SF_TRAIT_WORDS + 2u * plane);
-    d64 prod_x = d_mul(c, gx);
-    d64 prod_y = d_mul(c, gy);
+
+    uint lane_fault = 0u;
+    uint z_bits = 0u;
+    float sx = 0.0f;
+    float sy = 0.0f;
+    d64 prod_x = 0ul;
+    d64 prod_y = 0ul;
+
+    device const uint *low_lvl = params + SF_HEADER + level * SF_LEVEL;
+    uint lw = low_lvl[0];
+    uint r0 = ly0 * lw, r1 = ly1 * lw;
+    bool all_pos_zero = false;
+    d64 v00 = 0ul, v10 = 0ul, v01 = 0ul, v11 = 0ul;
+    if (level == 0u) {
+        uint b00 = moments_aos[(r0 + lx0) * 32u + lane];
+        uint b10 = moments_aos[(r0 + lx1) * 32u + lane];
+        uint b01 = moments_aos[(r1 + lx0) * 32u + lane];
+        uint b11 = moments_aos[(r1 + lx1) * 32u + lane];
+        if (blends == 0u && (b00 | b10 | b01 | b11) == 0u) {
+            all_pos_zero = true;
+        } else {
+            v00 = sf_scale_l0_pow2(b00, params, lane_fault);
+            v10 = sf_scale_l0_pow2(b10, params, lane_fault);
+            v01 = sf_scale_l0_pow2(b01, params, lane_fault);
+            v11 = sf_scale_l0_pow2(b11, params, lane_fault);
+        }
+    } else {
+        uint off = low_lvl[3];
+        v00 = sf_word(pyr_moments, 2u * ((off + r0 + lx0) * 32u + lane));
+        v10 = sf_word(pyr_moments, 2u * ((off + r0 + lx1) * 32u + lane));
+        v01 = sf_word(pyr_moments, 2u * ((off + r1 + lx0) * 32u + lane));
+        v11 = sf_word(pyr_moments, 2u * ((off + r1 + lx1) * 32u + lane));
+        if (blends == 0u && (v00 | v10 | v01 | v11) == 0ul) {
+            all_pos_zero = true;
+        }
+    }
+
+    if (all_pos_zero) {
+        if (params[2] > 1u || low_lvl[4] > 1u || low_lvl[5] > 1u) {
+            lane_fault = 1u;
+        } else {
+            d64 zero_prod = d_finite(c) ? (c & D_SIGN) : D_QNAN;
+            prod_x = zero_prod;
+            prod_y = zero_prod;
+        }
+    } else {
+        d64 lfx = sf_word(prep_in, prep_base + 12u);
+        d64 lfy = sf_word(prep_in, prep_base + 14u);
+        d64 m, mx, my;
+        sf_bilinear_pow2(v00, v10, v01, v11, lfx, lfy, low_lvl, m, mx, my, lane_fault);
+        if (blends != 0u) {
+            uint hx0 = prep_in[prep_base + 8u];
+            uint hx1 = prep_in[prep_base + 9u];
+            uint hy0 = prep_in[prep_base + 10u];
+            uint hy1 = prep_in[prep_base + 11u];
+            d64 hfx = sf_word(prep_in, prep_base + 16u);
+            d64 hfy = sf_word(prep_in, prep_base + 18u);
+            d64 blend_t = sf_word(prep_in, prep_base + 20u);
+            device const uint *hi_lvl = params + SF_HEADER + (level + 1u) * SF_LEVEL;
+            uint hw = hi_lvl[0];
+            uint hr0 = hy0 * hw, hr1 = hy1 * hw;
+            uint hoff = hi_lvl[3];
+            d64 hm, hmx, hmy;
+            sf_bilinear_pow2(
+                sf_word(pyr_moments, 2u * ((hoff + hr0 + hx0) * 32u + lane)),
+                sf_word(pyr_moments, 2u * ((hoff + hr0 + hx1) * 32u + lane)),
+                sf_word(pyr_moments, 2u * ((hoff + hr1 + hx0) * 32u + lane)),
+                sf_word(pyr_moments, 2u * ((hoff + hr1 + hx1) * 32u + lane)),
+                hfx, hfy, hi_lvl, hm, hmx, hmy, lane_fault);
+            m = d_add(m, d_mul(blend_t, d_sub(hm, m)));
+            mx = d_add(mx, d_mul(blend_t, d_sub(hmx, mx)));
+            my = d_add(my, d_mul(blend_t, d_sub(hmy, my)));
+        }
+
+        if (!d_finite(m) || !d_finite(mx) || !d_finite(my)) {
+            lane_fault = 1u;
+        }
+        sf_div_prep reg_prep;
+        reg_prep.eb = int(prep_in[prep_base + 3u]);
+        reg_prep.sb = sf_word(prep_in, prep_base + 26u);
+        reg_prep.r1 = sf_word(prep_in, prep_base + 28u);
+        d64 density_x = sf_word(prep_in, prep_base + 22u);
+        d64 density_y = sf_word(prep_in, prep_base + 24u);
+
+        d64 z = sf_div_precomp(m, reg_prep);
+        d64 gx = sf_div_precomp(d_sub(mx, d_mul(z, density_x)), reg_prep);
+        d64 gy = sf_div_precomp(d_sub(my, d_mul(z, density_y)), reg_prep);
+        z_bits = d_to_f32_bits(z);
+        if ((z_bits & 0x7FFFFFFFu) >= 0x7F800000u || !d_finite(gx) || !d_finite(gy)) {
+            lane_fault = 1u;
+        }
+        uint unit_l = params[3];
+        d64 scale_l = sf_word(params, 14u);
+        sx = sf_tanh_fast_or_defer(unit_l != 0u ? gx : d_mul(scale_l, gx), lane_fault);
+        sy = sf_tanh_fast_or_defer(unit_l != 0u ? gy : d_mul(scale_l, gy), lane_fault);
+        prod_x = d_mul(c, gx);
+        prod_y = d_mul(c, gy);
+    }
 
     uint any_fault = simd_or(lane_fault);
     if (any_fault != 0u) {
@@ -936,22 +968,49 @@ kernel void sensor_reduce_accel(
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 6a + 6b: Zero-SRAM 100%-SIMD-occupancy two-pair chemistry dot-product
-// pipeline reusing existing `field`, transposed `moments_aos`, per-shard
-// resident `traits` (affinity at words 70..134), `sense_jobs`, `prep` (dots
-// output at `0..count*8`, 4 cell indices per row at `cells_off..cells_off+count*4`),
-// and `prod_xy` (temporary 2x32 terms per organism).
-//
-// `chem_params` (4 u32):
-//   [0] cells
-//   [1] row_count
-//   [2] cells_offset_words (= row_count * 8 inside `prep`)
-//   [3] reserved
+// Kernel 6a + 6b: 100%-SIMD-occupancy two-pair chemistry dot-product pipeline
+// with 4 SIMD-groups/TG (128 threads), lane-0 `sf_prep_pos_div` broadcast via
+// `simd_shuffle`, and exact `+0.0` moment shortcut.
 // ---------------------------------------------------------------------------
 
 constant uint SF_CHEM_CELL_WORDS = 4u;
 constant uint SF_CHEM_DOT_WORDS = 8u;
 constant uint SF_CHEM_SKIP_CELL = 0xFFFFFFFFu;
+
+static inline d64 chem_cell_term(
+    device const uint *field,
+    device const uint *moments_aos,
+    uint cell,
+    d64 aff,
+    uint lane)
+{
+    d64 e = d_from_f32_bits(field[cell]);
+    if (d_finite(e) && d_lt(0ul, e)) {
+        uint eb_u = 0u;
+        ulong sb = 0ul;
+        ulong r1 = 0ul;
+        if (lane == 0u) {
+            sf_div_prep p = sf_prep_pos_div(e);
+            eb_u = uint(p.eb);
+            sb = p.sb;
+            r1 = p.r1;
+        }
+        sf_div_prep p;
+        p.eb = int(simd_shuffle(eb_u, 0));
+        p.sb = sf_shfl_d64(sb, 0);
+        p.r1 = sf_shfl_d64(r1, 0);
+        uint m_bits = moments_aos[cell * 32u + lane];
+        if (m_bits == 0u) {
+            return d_finite(aff) ? (aff & D_SIGN) : D_QNAN;
+        }
+        d64 m = d_from_f32_bits(m_bits);
+        return d_mul(aff, sf_div_precomp(m, p));
+    }
+    if (!d_finite(e)) {
+        return D_QNAN;
+    }
+    return d_mul(aff, 0ul);
+}
 
 static inline void chemistry_terms_pair_impl(
     device const uint *field,
@@ -988,33 +1047,10 @@ static inline void chemistry_terms_pair_impl(
     uint tbase = row * 128u;
 
     if (a0) {
-        d64 e = d_from_f32_bits(field[c0]);
-        d64 term;
-        if (d_finite(e) && d_lt(0ul, e)) {
-            sf_div_prep p = sf_prep_pos_div(e);
-            d64 m = d_from_f32_bits(moments_aos[c0 * 32u + lane]);
-            term = d_mul(aff, sf_div_precomp(m, p));
-        } else if (!d_finite(e)) {
-            term = D_QNAN;
-        } else {
-            term = d_mul(aff, 0ul);
-        }
-        sf_store(terms_out, tbase + 2u * lane, term);
+        sf_store(terms_out, tbase + 2u * lane, chem_cell_term(field, moments_aos, c0, aff, lane));
     }
-
     if (a1) {
-        d64 e = d_from_f32_bits(field[c1]);
-        d64 term;
-        if (d_finite(e) && d_lt(0ul, e)) {
-            sf_div_prep p = sf_prep_pos_div(e);
-            d64 m = d_from_f32_bits(moments_aos[c1 * 32u + lane]);
-            term = d_mul(aff, sf_div_precomp(m, p));
-        } else if (!d_finite(e)) {
-            term = D_QNAN;
-        } else {
-            term = d_mul(aff, 0ul);
-        }
-        sf_store(terms_out, tbase + 64u + 2u * lane, term);
+        sf_store(terms_out, tbase + 64u + 2u * lane, chem_cell_term(field, moments_aos, c1, aff, lane));
     }
 }
 
@@ -1026,12 +1062,12 @@ kernel void chemistry_terms_pair0_v1(
     device const uint *sense_jobs [[buffer(4)]],
     device const uint *prep_buf [[buffer(5)]],
     device uint *terms_out [[buffer(6)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint lane [[thread_position_in_threadgroup]])
+    uint tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]])
 {
     chemistry_terms_pair_impl(
         field, moments_aos, chem_params, traits, sense_jobs,
-        prep_buf, terms_out, group, lane, 0u);
+        prep_buf, terms_out, tg * 4u + (tid >> 5u), tid & 31u, 0u);
 }
 
 kernel void chemistry_terms_pair1_v1(
@@ -1042,17 +1078,14 @@ kernel void chemistry_terms_pair1_v1(
     device const uint *sense_jobs [[buffer(4)]],
     device const uint *prep_buf [[buffer(5)]],
     device uint *terms_out [[buffer(6)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint lane [[thread_position_in_threadgroup]])
+    uint tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]])
 {
     chemistry_terms_pair_impl(
         field, moments_aos, chem_params, traits, sense_jobs,
-        prep_buf, terms_out, group, lane, 1u);
+        prep_buf, terms_out, tg * 4u + (tid >> 5u), tid & 31u, 1u);
 }
 
-// 2 active threads per organism (100% SIMD occupancy, exact 0..32 `d_add` order):
-// reduces `terms_in[row * 128 + half * 64 ..]` and writes `dot_{2*pair+half}`
-// into `prep_buf[row * 8 + 2 * (2*pair + half)]` (starting at offset 0 for direct readback).
 static inline void chemistry_reduce_pair_impl(
     device const uint *chem_params,
     device const uint *terms_in,

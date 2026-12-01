@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import viewer from "../public/recording.js";
+
+const { openRecording, verifiedPng } = viewer;
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=", "base64");
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const frame = { frame: 7, tick: 100, wall_seconds: 1, file: "frame-000000.png", sha256: hash(png), slots: 0 };
+const next = { ...frame, frame: 10, file: "frame-000001.png", wall_seconds: 2, slots: 3 };
+const manifest = { schema: "frankenlife.export.v1", mode: "live-capture", name: "Cinema",
+  config_hash: "b".repeat(64), digest: "a".repeat(64), end_tick: 110, frames: [frame, next] };
+
+function selection(record, ...files) {
+  return [new File([JSON.stringify(record)], "manifest.json"), ...files];
+}
+
+test("opens both native modes without video, keeping repeated ticks and the independent replay end", async () => {
+  for (const mode of ["simulation-time", "live-capture"]) {
+    const record = { ...manifest, mode, frames: [frame, { ...next, tick: mode === "simulation-time" ? 102 : 100 }] };
+    const { manifest: opened, files } = await openRecording(selection(record,
+      new File([png], frame.file), new File([png], next.file)));
+    assert.deepEqual(opened, record);
+    assert.deepEqual(Buffer.from(await (await verifiedPng(frame, files.get(frame.file))).arrayBuffer()), png);
+  }
+});
+
+test("rejects missing, nested or redirected frames and unsupported manifests", async () => {
+  const first = new File([png], frame.file);
+  const nested = Object.assign(new File([png], next.file), { webkitRelativePath: "export/other/" + next.file });
+  await assert.rejects(openRecording(selection(manifest, first, nested)), /Missing frame-000001/);
+  for (const change of [{ file: "../" + frame.file }, { tick: 111 }, { tick: 2 ** 53 }, { sha256: "?" }]) {
+    await assert.rejects(openRecording(selection({ ...manifest, frames: [{ ...frame, ...change }] }, first)), /Invalid frame/);
+  }
+  await assert.rejects(openRecording(selection({ ...manifest, schema: "frankenlife.timeline.v1" })), /Cinema export/);
+  await assert.rejects(openRecording(selection({ ...manifest, frames: [] })), /no frames/);
+});
+
+test("refuses bytes changed since export and non-PNG data even under a matching digest", async () => {
+  const damaged = new File(["other bytes"], frame.file);
+  await assert.rejects(verifiedPng(frame, damaged), /SHA-256/);
+  await assert.rejects(verifiedPng({ ...frame, sha256: hash("other bytes") }, damaged), /not a PNG/);
+});

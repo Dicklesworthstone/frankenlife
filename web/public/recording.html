@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cinema recording · FrankenLife</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #eff9f4; background: #090f0d; }
+    * { box-sizing: border-box; }
+    body { max-width: 60rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    h1, h2 { margin: 0; line-height: 1.15; } h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
+    p, dt, label { color: #bacdc2; } h2 { overflow-wrap: anywhere; }
+    input, button { font: inherit; max-width: 100%; }
+    button, input::file-selector-button { padding: .45rem .9rem; border: 1px solid #496051; border-radius: .5rem; color: inherit; background: #183224; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; } input[type=range] { width: 100%; accent-color: #76e39b; }
+    .frame { background: #040705; margin: 1rem 0; min-height: 7rem; display: grid; place-items: center; }
+    .frame img { display: block; max-width: 100%; max-height: 65vh; }
+    .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+    output { display: block; margin: .8rem 0; } dt { font-size: .85rem; } dd { margin: 0; overflow-wrap: anywhere; }
+    dl { display: flex; flex-wrap: wrap; gap: .6rem 2rem; font-variant-numeric: tabular-nums; }
+    section { border-top: 1px solid #314239; margin-top: 1rem; padding-top: 1.25rem; }
+  </style>
+  <script defer src="./recording.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Cinema recording</h1>
+    <p>Choose a FrankenLife Studio export folder containing <code>manifest.json</code> and its PNG frames.
+      Your browser reads the recording locally and checks each displayed image against its recorded SHA-256.</p>
+    <label>Export folder <input id="folder" type="file" webkitdirectory multiple></label>
+    <noscript><p>Enable JavaScript to open a recording.</p></noscript>
+    <output id="status" role="status"></output>
+    <section hidden id="recording">
+      <h2 id="name"></h2>
+      <p id="summary"></p>
+      <div class="frame" id="picture"></div>
+      <label>Recorded frame <input id="seek" type="range" min="0" value="0" step="1"></label>
+      <div class="controls">
+        <button type="button" id="previous">Previous frame</button>
+        <button type="button" id="play">Play</button>
+        <button type="button" id="next">Next frame</button>
+      </div>
+      <dl id="readout"></dl>
+      <details><summary>Recording provenance</summary><dl id="provenance"></dl></details>
+    </section>
+  </main>
+</body>
+</html>

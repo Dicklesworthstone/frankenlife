@@ -358,6 +358,9 @@ export default function Home() {
             </Reveal>
             <Reveal className="mt-5">
               <FilmRecords />
+              <a href="/recording.html" className="mt-5 inline-block text-green-300 underline underline-offset-4">
+                Open a local Cinema recording
+              </a>
             </Reveal>
           </Section>
         </ChapterBlock>

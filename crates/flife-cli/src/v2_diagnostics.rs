@@ -391,15 +391,30 @@ pub fn geometry_of_world_with_diameter(
     )
 }
 
+fn require_complete_population(inspection: &Inspection) -> Result<(), CoreError> {
+    if inspection.organisms.len() != inspection.inspected.live {
+        return Err(CoreError::StateConflict {
+            operation: "compute whole-world diagnostics",
+            detail: format!(
+                "inspection contains {} of {} live organisms; request diagnostics while inspecting the world or include every organism row",
+                inspection.organisms.len(),
+                inspection.inspected.live
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Compute periodic geometry diagnostics from a checkpoint [`Inspection`]
 /// using body diameter `diameter`.
 ///
 /// # Errors
-/// As [`geometry`].
+/// As [`geometry`], or [`CoreError::StateConflict`] for a partial population.
 pub fn geometry_of_inspection(
     inspection: &Inspection,
     diameter: f64,
 ) -> Result<GeometryDiagnostics, CoreError> {
+    require_complete_population(inspection)?;
     let positions: Vec<[f64; 2]> = inspection
         .organisms
         .iter()
@@ -606,6 +621,7 @@ pub fn motor_agency_of_snapshots(
 pub fn motor_agency_of_inspection(
     inspection: &Inspection,
 ) -> Result<MotorAgencyDiagnostics, CoreError> {
+    require_complete_population(inspection)?;
     let total_count = inspection.organisms.len();
     let so2_motor_enabled = inspection
         .inspected

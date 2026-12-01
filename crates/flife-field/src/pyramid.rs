@@ -592,6 +592,22 @@ pub struct DualRawSample {
     pub dy: [f64; MAX_PLANES],
 }
 
+impl RawSample {
+    /// Whether every density and both derivatives on every plane are finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        finite_components(&self.values, &self.dx, &self.dy)
+    }
+}
+
+impl DualRawSample {
+    /// Whether every density and both derivatives on both carriers are finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        finite_components(&self.values, &self.dx, &self.dy)
+    }
+}
+
 impl PyramidView<'_> {
     /// The pyramid.
     #[must_use]
@@ -3141,14 +3157,18 @@ fn bilinear_raw_4_same_f(
     (value, dx_num, dy_num)
 }
 
-fn finite_dual(sample: DualRawSample) -> Result<DualRawSample, CoreError> {
+// Keep the plane loop branch-free so it can be vectorized.
+#[inline]
+fn finite_components<const N: usize>(values: &[f64; N], dx: &[f64; N], dy: &[f64; N]) -> bool {
     let mut all = true;
-    for plane in 0..MAX_PLANES {
-        all &= sample.values[plane].is_finite()
-            & sample.dx[plane].is_finite()
-            & sample.dy[plane].is_finite();
+    for plane in 0..N {
+        all &= values[plane].is_finite() & dx[plane].is_finite() & dy[plane].is_finite();
     }
-    if all {
+    all
+}
+
+fn finite_dual(sample: DualRawSample) -> Result<DualRawSample, CoreError> {
+    if sample.is_finite() {
         Ok(sample)
     } else {
         Err(CoreError::NumericalInvalid {
@@ -3159,13 +3179,7 @@ fn finite_dual(sample: DualRawSample) -> Result<DualRawSample, CoreError> {
 }
 
 fn finite(sample: RawSample) -> Result<RawSample, CoreError> {
-    let mut all = true;
-    for plane in 0..PLANES {
-        all &= sample.values[plane].is_finite()
-            & sample.dx[plane].is_finite()
-            & sample.dy[plane].is_finite();
-    }
-    if all {
+    if sample.is_finite() {
         Ok(sample)
     } else {
         Err(CoreError::NumericalInvalid {

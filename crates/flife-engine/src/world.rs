@@ -5721,22 +5721,10 @@ fn sample_on(
     queries: &mut Vec<SensorQuery>,
     samples: &mut Vec<RawSample>,
 ) -> Result<(), CoreError> {
-    queries.clear();
-    reserve_for(queries, rows.len(), "sensor queries")?;
-    for organism in rows {
-        queries.push(SensorQuery {
-            position: organism.position,
-            scale: genome_of(population, organism.id)?.traits().sensing_scale(),
-        });
-    }
+    sensor_queries(population, rows, queries)?;
+    samples.clear();
     device.sample(view.pyramid(), field, queries, samples)?;
-    if samples.len() != rows.len() {
-        return Err(CoreError::StateConflict {
-            operation: "sensor samples",
-            detail: format!("{} samples for {} organisms", samples.len(), rows.len()),
-        });
-    }
-    Ok(())
+    check_sensor_batch(samples, rows.len(), |s| s.is_finite() && s.values[0] >= 0.0)
 }
 
 /// Every row's query, then the device's 34-plane dual-carrier samples, one per row.
@@ -5749,6 +5737,21 @@ fn sample_dual_on(
     queries: &mut Vec<SensorQuery>,
     samples: &mut Vec<DualRawSample>,
 ) -> Result<(), CoreError> {
+    sensor_queries(population, rows, queries)?;
+    samples.clear();
+    device.sample_dual(view.pyramid(), field, queries, samples)?;
+    check_sensor_batch(samples, rows.len(), |s| {
+        s.is_finite()
+            && s.values[0] >= 0.0
+            && s.values[flife_field::CARRIER1_ENERGY_PLANE as usize] >= 0.0
+    })
+}
+
+fn sensor_queries(
+    population: &Population,
+    rows: &[Organism],
+    queries: &mut Vec<SensorQuery>,
+) -> Result<(), CoreError> {
     queries.clear();
     reserve_for(queries, rows.len(), "sensor queries")?;
     for organism in rows {
@@ -5757,11 +5760,24 @@ fn sample_dual_on(
             scale: genome_of(population, organism.id)?.traits().sensing_scale(),
         });
     }
-    device.sample_dual(view.pyramid(), field, queries, samples)?;
-    if samples.len() != rows.len() {
+    Ok(())
+}
+
+fn check_sensor_batch<T>(
+    samples: &[T],
+    expected: usize,
+    valid: impl Fn(&T) -> bool,
+) -> Result<(), CoreError> {
+    if samples.len() != expected {
         return Err(CoreError::StateConflict {
-            operation: "dual-carrier sensor samples",
-            detail: format!("{} samples for {} organisms", samples.len(), rows.len()),
+            operation: "sensor samples",
+            detail: format!("{} samples for {expected} organisms", samples.len()),
+        });
+    }
+    if let Some(row) = samples.iter().position(|sample| !valid(sample)) {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "sensor sample",
+            detail: format!("nonfinite component or negative energy density in backend row {row}"),
         });
     }
     Ok(())

@@ -469,13 +469,7 @@ impl SensorBackend for MetalSensors {
                 dx: std::array::from_fn(|plane| value(1, plane)),
                 dy: std::array::from_fn(|plane| value(2, plane)),
             };
-            let finite = raw
-                .values
-                .iter()
-                .chain(&raw.dx)
-                .chain(&raw.dy)
-                .all(|value| value.is_finite());
-            if !finite {
+            if !raw.is_finite() {
                 samples.clear();
                 return Err(CoreError::NumericalInvalid {
                     quantity: "sensor sample",
@@ -516,13 +510,7 @@ impl SensorBackend for MetalSensors {
                 dx: std::array::from_fn(|plane| value(1, plane)),
                 dy: std::array::from_fn(|plane| value(2, plane)),
             };
-            let finite = raw
-                .values
-                .iter()
-                .chain(&raw.dx)
-                .chain(&raw.dy)
-                .all(|value| value.is_finite());
-            if !finite {
+            if !raw.is_finite() {
                 samples.clear();
                 return Err(CoreError::NumericalInvalid {
                     quantity: "sensor sample",

@@ -274,9 +274,14 @@ struct Cli {
             "disable",
             "enable",
             "v1_compat",
+            "ab",
         ]
     )]
     list_features: bool,
+    /// Repeatable modular A/B switches (`KEY=VALUE`) when opening a
+    /// `field-ecology-v4` or `field-ecology-v3` preset (refused on sealed checkpoints, `INV-14`).
+    #[arg(long = "ab", value_name = "KEY=VALUE", conflicts_with = "resume")]
+    ab: Vec<String>,
 }
 
 /// Extract `--disable`, `--enable`, and `--v1-compat` overrides in exact
@@ -1168,6 +1173,51 @@ fn main() -> ExitCode {
             print(&feature_record(feature));
         }
         return ExitCode::SUCCESS;
+    }
+    if cli.resume.is_none()
+        && let Some(path) = cli.config.as_deref()
+    {
+        match flife_studio::cellular_live::detect_cellular_input(path) {
+            Ok(Some(kind)) => {
+                let look = if matches.value_source("look") == Some(clap::parser::ValueSource::CommandLine) {
+                    cli.look
+                } else {
+                    Look::Sphere
+                };
+                let cellular_opts = flife_studio::cellular_live::CellularStudioOptions {
+                    size: cli.width.zip(cli.height).map(|(w, h)| [w, h]),
+                    resizable: !cli.fixed,
+                    run_on_open: !cli.paused,
+                    controllers: cli.controllers,
+                    look,
+                    surface: cli
+                        .offscreen
+                        .map_or(Surface::Window, |_| Surface::Offscreen { scale: cli.scale }),
+                    offscreen_seconds: cli.offscreen,
+                    ab_switches: cli.ab.clone(),
+                    preparation_threads: cli.preparation_threads,
+                    quiet: false,
+                };
+                return match flife_studio::cellular_live::run_cellular_studio(
+                    path,
+                    kind,
+                    &cellular_opts,
+                ) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(error) => fail(error.kind(), error.to_string(), 2),
+                };
+            }
+            Ok(None) => {}
+            Err(error) => return fail(error.kind(), error.to_string(), 2),
+        }
+    }
+    if !cli.ab.is_empty() {
+        return fail(
+            "usage",
+            "`--ab KEY=VALUE` is only supported on `field-ecology-v4` and `field-ecology-v3` presets"
+                .to_owned(),
+            2,
+        );
     }
     let overrides = extract_feature_overrides(&cli, &matches);
     let loaded = match (&cli.resume, &cli.config) {

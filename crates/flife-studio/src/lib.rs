@@ -53,6 +53,7 @@
 #![forbid(unsafe_code)]
 
 pub mod brush;
+pub mod cellular_live;
 mod clock;
 mod controls;
 mod export;

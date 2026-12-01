@@ -908,7 +908,7 @@ mod density_cic_tests {
     #[test]
     fn density_cic_matches_stencil_density_bit_for_bit_across_grid_regions() {
         let grid = FieldGrid::new(8, 8, 8.0, 8.0).expect("grid");
-        let mut field = FieldState::zeroed(grid);
+        let mut field = FieldState::zeroed(grid, &crate::BufferLimits::host()).expect("field");
         for (i, slot) in field.energy_mut().iter_mut().enumerate() {
             *slot = ((i * 37 + 11) % 251) as f32 * 0.125;
         }

@@ -189,7 +189,7 @@ impl SensorPyramid {
         self.planes
     }
 
-    /// The number of coarse levels `L`; levels run from 0 to `L`.
+    /// The available coarse levels `L`; a scale-bounded build exposes only 0 through `L`.
     #[must_use]
     pub const fn levels(&self) -> u32 {
         self.levels
@@ -287,6 +287,46 @@ impl SensorPyramid {
         field: &'a FieldState,
         workers: usize,
     ) -> Result<PyramidView<'a>, CoreError> {
+        let levels = u32::try_from(self.coarse.len()).map_err(|_| overflow())?;
+        self.build_through_on(field, workers, levels)
+    }
+
+    /// Build only the levels a population with sensing scales up to
+    /// `maximum_scale` can read. Zero requests only the base field. Keep the
+    /// full reservation so a later birth or a full [`Self::build_on`] can
+    /// reach any configured level without reallocating the pyramid.
+    ///
+    /// # Errors
+    /// [`CoreError::NumericalInvalid`] for a negative or nonfinite bound;
+    /// otherwise as [`Self::build_on`].
+    pub fn build_for_scale_on<'a>(
+        &'a mut self,
+        field: &'a FieldState,
+        workers: usize,
+        maximum_scale: f64,
+    ) -> Result<PyramidView<'a>, CoreError> {
+        if !maximum_scale.is_finite() || maximum_scale < 0.0 {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "maximum sensing scale",
+                detail: format!("{maximum_scale} is not finite and nonnegative"),
+            });
+        }
+        let configured = u32::try_from(self.coarse.len()).map_err(|_| overflow())?;
+        // Use the same ratio as blend(). At an exact power of two its weight
+        // is zero; between powers of two the upper level must also be built.
+        let ratio = maximum_scale / self.finest_scale();
+        let levels = (0..configured)
+            .find(|&level| ratio <= f64::from(1_u32 << level))
+            .unwrap_or(configured);
+        self.build_through_on(field, workers, levels)
+    }
+
+    fn build_through_on<'a>(
+        &'a mut self,
+        field: &'a FieldState,
+        workers: usize,
+        levels: u32,
+    ) -> Result<PyramidView<'a>, CoreError> {
         if field.grid() != &self.grid {
             return Err(CoreError::LayoutMismatch {
                 buffer: "sensor pyramid",
@@ -313,13 +353,14 @@ impl SensorPyramid {
         let cells_y = usize::try_from(self.grid.cells_y()).map_err(|_| overflow())?;
         let base_cells = cells_x.checked_mul(cells_y).ok_or_else(overflow)?;
         let field_slice = field.as_slice();
-        if self.levels > 0 && field_slice.len() < planes.saturating_mul(base_cells) {
+        if levels > 0 && field_slice.len() < planes.saturating_mul(base_cells) {
             return Err(CoreError::LayoutMismatch {
                 buffer: "sensor pyramid",
                 detail: "the field does not hold every plane".to_owned(),
             });
         }
-        let used = if self.levels == 0 || base_cells < 16_384 {
+        self.levels = levels;
+        let used = if levels == 0 || base_cells < 16_384 {
             1
         } else {
             workers.clamp(1, planes)
@@ -353,9 +394,9 @@ impl SensorPyramid {
             // all levels `1..=L` of each plane run dynamically via work
             // stealing while staying hot in L2 cache.
             let mut per_plane: Vec<Vec<&mut [f64]>> = (0..planes)
-                .map(|_| Vec::with_capacity(self.coarse.len()))
+                .map(|_| Vec::with_capacity(levels as usize))
                 .collect();
-            for (level_idx, level_buf) in self.coarse.iter_mut().enumerate() {
+            for (level_idx, level_buf) in self.coarse[..levels as usize].iter_mut().enumerate() {
                 let level = level_idx + 1;
                 let coarse_cells = (cells_x >> level) * (cells_y >> level);
                 let mut rest = level_buf.as_mut_slice();
@@ -416,6 +457,9 @@ impl SensorPyramid {
                 quantity: "sensing scale",
                 detail: format!("{scale} is outside the pyramid's [{finest}, {coarsest}]"),
             });
+        }
+        if ratio == 1.0 {
+            return Ok((0, 0.0));
         }
         let log = log2(ratio).ok_or_else(|| CoreError::NumericalInvalid {
             quantity: "sensing scale",

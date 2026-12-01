@@ -3290,12 +3290,18 @@ impl World {
         // (when nothing further reads the pre-debit field) Phase 9
         // `apply_grants_on` behind the GPU controller dispatch inside the
         // single worker budget.
-        let _ = pyramid.build_on(&*next, field_work.workers())?;
         let has_sensor_backend = sensors.backend.is_some();
         let (sampled, sensor_failure) = if has_sensor_backend {
-            let view = pyramid.view(&*next)?;
+            // The device port is offered the entire configured pyramid.
+            let view = pyramid.build_on(&*next, field_work.workers())?;
             sample_with(population, rows, &view, &*next, sensors)
         } else {
+            let scale = if rows.is_empty() {
+                0.0
+            } else {
+                population.maximum_admitted_sensing_scale()
+            };
+            pyramid.build_for_scale_on(&*next, field_work.workers(), scale)?;
             (None, None)
         };
         let can_apply_grants = watch.organism.is_none()

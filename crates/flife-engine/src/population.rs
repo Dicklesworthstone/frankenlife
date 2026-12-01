@@ -1031,6 +1031,10 @@ pub struct Population {
     /// [`Genome`] `Traits` (`0 B` extra SoA column allocation).
     tracks_cadherin: bool,
     genomes: Vec<Option<Genome>>,
+    /// Conservative upper bound for CPU sensor pyramid construction. Genomes
+    /// do not change after insertion; a departed lineage may leave extra
+    /// levels to build, but no query can outgrow this bound.
+    maximum_admitted_sensing_scale: f64,
     /// Each slot's genome's arena slot, beside `genomes`.
     arena_slots: Vec<Option<ArenaSlot>>,
     arena: GenomeArena,
@@ -1307,6 +1311,7 @@ impl Population {
             last_neighbor_h0,
             tracks_cadherin,
             genomes: reserve(capacity)?,
+            maximum_admitted_sensing_scale: 0.0,
             arena_slots: reserve(capacity)?,
             arena: GenomeArena::new(),
             index: BTreeMap::new(),
@@ -1497,6 +1502,10 @@ impl Population {
         self.ordered_slots
             .iter()
             .map(|&slot| self.read(slot as usize))
+    }
+
+    pub(crate) const fn maximum_admitted_sensing_scale(&self) -> f64 {
+        self.maximum_admitted_sensing_scale
     }
 
     /// Every live organism with its genome, in identity order: what
@@ -2519,6 +2528,9 @@ impl Population {
     /// Admit a checked entrant.
     fn insert(&mut self, entrant: Entrant) {
         let Entrant { organism, genome } = entrant;
+        self.maximum_admitted_sensing_scale = self
+            .maximum_admitted_sensing_scale
+            .max(genome.traits().sensing_scale());
         let arena_slot = Some(self.arena.insert(genome.topology()));
         let slot = match self.arrangement {
             Arrangement::FreeList => self.free.pop_first(),

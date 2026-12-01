@@ -1426,3 +1426,85 @@ fn plan_11_5_cone_contraction_stops_phase_locked_decay_stencil_source_drift() {
         "pre-contraction residual ({max_pre_rel:e}) and contraction ({worst_contraction:?}) stay bounded well below 1e-5"
     );
 }
+
+// The base is sampled straight from the current field. A birth that moves
+// the largest scale across a power of two needs the upper blend level.
+#[test]
+fn bounded_pyramids_rebuild_every_accessible_level_and_hide_stale_ones() {
+    use flife_field::SensorPyramid;
+    let grid = grid(128, 128, 192.0, 128.0);
+    let limits = BufferLimits::host();
+    for planes in [FIELD_PLANES, DUAL_CARRIER_PLANES] {
+        let mut field = FieldState::zeroed_with_planes(grid, planes, &limits).expect("field");
+        let pyramid =
+            || SensorPyramid::new_with_planes(grid, 4, planes as usize, &limits).expect("pyramid");
+        let mut full = pyramid();
+        let mut bounded = pyramid();
+        let bytes = bounded.allocated_bytes();
+        for (step, (scale, levels, workers)) in [
+            (12.0, 3, 1),
+            (1.5, 0, 4),
+            (1.51, 1, 4),
+            (3.0, 1, 1),
+            (f64::from_bits(3.0_f64.to_bits() + 1), 2, 4),
+            (0.0, 0, 4),
+            (24.0, 4, 4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for plane in 0..planes {
+                for (cell, value) in field
+                    .plane_mut(plane)
+                    .expect("plane")
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *value = ((cell * 31 + plane as usize * 7 + step * 13) % 253) as f32;
+                }
+            }
+            let reference = full.build(&field).expect("full");
+            let actual = bounded
+                .build_for_scale_on(&field, workers, scale)
+                .expect("bounded");
+            assert_eq!(actual.pyramid().levels(), levels);
+            assert!(actual.density(levels + 1, 0, 0, 0).is_none());
+            for level in 0..=levels {
+                for plane in 0..planes as usize {
+                    assert_eq!(
+                        actual.density(level, plane, 1, 1),
+                        reference.density(level, plane, 1, 1)
+                    );
+                }
+            }
+            for at in [[-0.1, 127.9], [33.3, 54.7]] {
+                let query_scale = scale.max(1.5);
+                if planes == FIELD_PLANES {
+                    assert_eq!(
+                        actual.sample(at, query_scale).expect("bounded sample"),
+                        reference.sample(at, query_scale).expect("full sample")
+                    );
+                } else {
+                    assert_eq!(
+                        actual.sample_dual(at, query_scale).expect("bounded sample"),
+                        reference.sample_dual(at, query_scale).expect("full sample")
+                    );
+                }
+            }
+        }
+        bounded
+            .build_for_scale_on(&field, 4, 1.5)
+            .expect("base only");
+        for invalid in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(bounded.build_for_scale_on(&field, 4, invalid).is_err());
+            assert_eq!(bounded.levels(), 0);
+        }
+        let restored = bounded.build_on(&field, 4).expect("full public build");
+        assert_eq!(restored.pyramid().levels(), 4);
+        assert_eq!(
+            restored.density(4, 1, 2, 1),
+            full.view(&field).expect("full").density(4, 1, 2, 1)
+        );
+        assert_eq!(bounded.allocated_bytes(), bytes);
+    }
+}

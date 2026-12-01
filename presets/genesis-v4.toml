@@ -1,13 +1,15 @@
-# genesis-v4: Canonical field-ecology-v4 open-dish biosphere with all 7 V4 Option A mechanisms.
+# genesis-v4: Canonical field-ecology-v4 Multicellular Biophysics biosphere.
 #
-# Independent physics/chemistry only (zero hardcoded rings, body plans, or aesthetic forces):
-# 1. 128-input SO(2)-equivariant geometric spatial retina (center + inner r=1.8 + outer r=5.5 rings)
-# 2. Overdamped Stokesian drag (gamma=22/s) + controller-modulated focal-adhesion anchoring (gain=18)
-# 3. 2x subgrid self-subtracted C^1 TSC pure-field sterics (INV-08) + selective tight junctions
-# 4. 8-channel 4-octave bidirectional morphogens (paid secretion + paid enzymatic clearing)
-# 5. Thermodynamically conserved extracellular lytic digestion (Transfer::LyticRelease) + protease + immunity armor
-# 6. Clonal epigenetic gene regulation of expressed 8D chemistry a_eff(h) + honest Flow::Remodeling cost
-# 7. Independent 2-hidden-layer F16 brains (128 -> 32 -> 24 -> 48 + E_reg[8x8] = 6,184 params/org)
+# 100% independent first-principles biophysics & thermodynamics (zero scripted
+# body plans, zero hardcoded rings/organs, exact INV-03 energy conservation and
+# exact Newton's 3rd law momentum conservation):
+# 1. Selective homotypic + symmetric heterotypic cadherin adhesion & Nissen PCP wedge polarity
+# 2. Kelvin-Voigt internal tissue viscosity + active actomyosin contraction & tangential crawling shear
+# 3. Exact two-pass conservative gap-junction ATP & bioelectric h conduction (Transfer::Trophallaxis)
+# 4. Direct contact phagocytosis + costly physical armor shielding (Transfer::LyticRelease)
+# 5. Clonal epigenetic c_eff(h) differentiation & Hippo-YAP contact-inhibited oriented mitosis
+# 6. Lean 28 -> 16 -> 16 + E_reg[4x4] (752 F16 params/cell) body-frame recurrent brains
+# 7. Uniform lean neutral ocean with osmotic perimeter sealing (Tilman R* selection)
 
 schema = "frankenlife.config.v1"
 name = "genesis-v4"
@@ -15,26 +17,26 @@ model = "field-ecology-v4"
 seed = 401
 
 [world]
-width = 256.0
-height = 256.0
+width = 512.0
+height = 512.0
 grid_width = 256
 grid_height = 256
 boundary = "periodic"
-moment_channels = 8
+moment_channels = 4
 field_dtype = "f32"
 tick_numerator = 1
 tick_denominator = 32
 transport_scheme = "positive-five-point-v1"
-diffusion = 0.40
-decay_per_second = 0.06
+diffusion = 5.5
+decay_per_second = 0.72
 stability_policy = "subcycle"
 exchange_kernel = "grid-cic-v1"
 tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 16384
-maximum_count = 131072
+initial_count = 1024
+maximum_count = 524288
 initial_energy = 5.5
 initial_velocity = "zero"
 initial_positions = "uniform"
@@ -42,7 +44,7 @@ capacity_policy = "pause-before-commit"
 automatic_reseed = false
 
 [field_initialization]
-energy_per_cell = 1.2
+energy_per_cell = 3.0
 composition = "zero"
 
 [sources]
@@ -61,41 +63,41 @@ path_direction_interval_seconds = 30.0
 [chemistry]
 family = "bounded-affinity-v1"
 heritable_traits = ["affinity_direction", "motion_response", "sensing_scale"]
-maximum_efficiency = 0.62
+maximum_efficiency = 0.72
 affinity_norm_limit = 1.0
 affinity_gain = 4.0
 discrimination_threshold = 0.05
-uptake_capacity_per_second = 5.5
-uptake_half_saturation_density = 0.25
+uptake_capacity_per_second = 2.35
+uptake_half_saturation_density = 1.20
 toxicity_sensitivity = 0.95
 chemistry_evaluation = "per-granted-cell-packet"
 motion_response_norm_limit = 16.0
-maximum_acceleration = 28.0
-drag_per_second = 2.0
-maximum_speed = 6.0
+maximum_acceleration = 42.0
+drag_per_second = 4.2
+maximum_speed = 10.0
 
 [sensors]
-schema = "geometric-retina-128-v4"
+schema = "contact-quadrant-28-v4"
 normalization = "fixed-local-scales-v1"
 energy_density_scale = 1.0
 gradient_length_scale_world_units = 4.0
 composition_energy_floor_density = 0.02
 internal_energy_scale = 8.0
-age_scale_seconds = 120.0
-velocity_scale = 4.0
-energy_change_scale_per_second = 1.5
-initial_scale_world_units = 1.0
-minimum_scale_world_units = 1.0
-maximum_scale_world_units = 8.0
+age_scale_seconds = 160.0
+velocity_scale = 6.0
+energy_change_scale_per_second = 2.0
+initial_scale_world_units = 2.0
+minimum_scale_world_units = 2.0
+maximum_scale_world_units = 16.0
 pyramid_filter = "positive-box-v1"
 pyramid_scale_blend = "log-linear-v1"
 
 [controller]
-family = "independent-two-layer-recurrent-mlp-v4"
-input_width = 128
-hidden_widths = [32, 24]
-output_width = 48
-recurrent_state_width = 8
+family = "independent-cellular-recurrent-mlp-v4"
+input_width = 28
+hidden_widths = [16]
+output_width = 16
+recurrent_state_width = 4
 hidden_activation = "tanh"
 output_activation = "linear"
 canonical_weight_dtype = "f16"
@@ -108,8 +110,8 @@ maximum_absolute_parameter = 16.0
 
 [architecture_mutation]
 enabled = false
-catalog = "two-layer-128-48-catalog-v4"
-maximum_parameters = 16384
+catalog = "cellular-28-16-catalog-v4"
+maximum_parameters = 2048
 probability_per_birth = 0.0
 inheritance_map = "overlap-plus-zero-output-v1"
 depth_change_map = "prefix-and-identity-bridge-v1"
@@ -117,10 +119,10 @@ target_selection = "uniform-other-catalog-member"
 
 [mutation]
 rng = "fnp-philox-semantic-v1"
-weight_probability = 0.008
-weight_standard_deviation = 0.12
-replacement_probability = 0.0004
-chemistry_standard_deviation = 0.12
+weight_probability = 0.015
+weight_standard_deviation = 0.14
+replacement_probability = 0.0002
+chemistry_standard_deviation = 0.10
 sensing_log_scale_standard_deviation = 0.0
 reject_effective_noop = true
 maximum_candidate_proposals_per_birth = 8
@@ -128,17 +130,17 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.28
-sensor_energy_per_second_at_unit_scale = 0.015
+basal_energy_per_second = 0.88
+sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
 neural_energy_per_parameter_evaluation = 1.5e-7
-motion_energy_per_speed_squared_second = 0.012
+motion_energy_per_speed_squared_second = 0.01
 birth_energy = 0.25
 
 [emission]
 gate_threshold = 0.55
-maximum_fractional_rate_per_second = 0.40
+maximum_fractional_rate_per_second = 0.35
 transfer_efficiency = 0.90
 direction_zero_threshold = 1.0e-6
 zero_direction_policy = "no-emission-no-charge"
@@ -146,18 +148,18 @@ position = "post-motion"
 visibility = "next-tick"
 
 [reproduction]
-maximum_attempt_rate_per_second = 3.0
-minimum_parent_energy_before_attempt = 6.2
-minimum_child_energy = 2.2
-minimum_parent_energy_after_split = 2.2
+maximum_attempt_rate_per_second = 3.2
+minimum_parent_energy_before_attempt = 4.4
+minimum_child_energy = 1.4
+minimum_parent_energy_after_split = 1.4
 minimum_child_fraction = 0.25
 maximum_child_fraction = 0.65
 cooldown_seconds = 0.45
-child_position_offset_radius = 0.85
+child_position_offset_radius = 0.95
 newborn_activation = "next-tick"
 
 [death]
-residual_energy_recycle_fraction = 0.82
+residual_energy_recycle_fraction = 0.80
 corpse_direction = "genetic-affinity"
 numerical_fault_policy = "stop-and-preserve"
 
@@ -182,7 +184,7 @@ width = 1024
 height = 1024
 frames_per_second = 60
 color_mapping = "expressed-v4"
-background = "#05060a"
+background = "#000000"
 point_radius_pixels = 1.0
 bloom_enabled = false
 bloom_strength = 0.0
@@ -203,134 +205,98 @@ retain_recent_checkpoints = 4
 preserve_pinned_discoveries = true
 metrics_interval_ticks = 100
 
-[v4.retina]
-mode = "geometric"
-inner_radius = 1.8
-outer_radius = 5.5
-energy_scale = 1.0
-density_scale = 2.5
-pressure_scale = 4.0
-protease_scale = 1.0
-
 [v4.mechanics]
-mode = "overdamped"
-overdamped_drag_per_second = 22.0
-anchor_drag_gain = 18.0
+cell_radius = 0.50
+drag_per_second = 4.2
+max_acceleration = 15.0
+max_speed = 7.5
 lateral_thrust_ratio = 0.65
+turn_rate_limit = 5.2
+hard_core_stiffness = 145.0
+viscous_coupling = 4.0
+contractile_gain = 12.0
+shear_crawl_gain = 12.0
+active_work_cost = 0.045
 
-[v4.sterics]
-mode = "subgrid-field"
-eos_mode = "linear"
-stiffness_kappa = 20.0
-rest_density = 0.0
-max_pressure = 60.0
-force_gain = 8.0
-body_radius = 0.45
-hard_core_stiffness = 24.0
-tight_junction_kappa = 2.5
-selective_tight_junctions = true
-
-[v4.morphogens]
+[v4.adhesion]
 enabled = true
-sculpt_mode = "bidirectional"
-octave0_diffusion = 1.8
-octave0_decay_per_second = 1.2
-octave1_diffusion = 8.0
-octave1_decay_per_second = 0.55
-octave2_diffusion = 32.0
-octave2_decay_per_second = 0.22
-octave3_diffusion = 100.0
-octave3_decay_per_second = 0.09
-secretion_cost_per_unit = 0.008
-max_secretion_rate_per_second = 2.5
-max_clear_rate_per_second = 4.0
-clear_cost_per_unit = 0.006
-sensing_scale = 1.0
-gradient_length_scale = 4.0
+range_diameters = 1.52
+stiffness = 36.0
+cadherin_threshold = 0.18
+pcp_enabled = false
+pcp_torque_rate = 6.5
+max_wedge = 0.40
+base_adhesion_init = 0.82
+
+[v4.gap_junctions]
+enabled = true
+conductance_per_second = 8.0
+max_transfer_fraction = 0.40
+conduction_loss_fraction = 0.002
+signal_coupling = 1.3
+
+[v4.trophics]
+predation_enabled = true
+bite_range_diameters = 1.38
+bite_rate_per_second = 24.0
+kin_mismatch_threshold = 0.24
+predation_efficiency = 0.82
+detritus_fraction = 0.12
+armor_damage_reduction = 0.93
+armor_maintenance_per_second = 0.115
+bite_maintenance_per_second = 0.10
+armor_uptake_penalty = 0.45
+bite_uptake_penalty = 0.58
+senescence_scale_seconds = 900.0
+senescence_max_multiplier = 3.0
+
+[v4.epigenetics]
+enabled = true
+state_update_rate = 0.25
+modulation_strength = 0.72
+hippo_crowding_limit = 2.8
+oriented_budding = true
+budding_offset_diameters = 0.90
+asymmetric_division_kick = 0.28
 
 [v4.ambient]
 enabled = true
-power_per_area = 0.95
-spatial_gradient_y = 0.0
-wave_amplitude = 0.20
-wave_period_seconds = 140.0
-chemical_mode = "biome-mosaic"
-chemical_purity = 0.50
-canopy_shading = 0.18
+power_per_area = 0.36
+bloom_count = 0
+bloom_radius = 18.0
+bloom_speed = 0.0
+bloom_background_fraction = 1.0
+chemical_purity = 0.0
+canopy_shading = 0.02
+
+[v4.morphogens]
+enabled = true
+diffusion_fast = 2.5
+decay_fast = 1.2
+diffusion_slow = 18.0
+decay_slow = 0.25
+secretion_rate = 2.0
+secretion_cost = 0.008
 
 [v4.environment]
-enabled = true
-layout = "border"
+enabled = false
+layout = "open"
 chamber_count_x = 4
 chamber_count_y = 4
 wall_thickness_cells = 2
 slit_width_cells = 6
-maze_braid_fraction = 0.25
 wall_restitution = 0.35
-gravity_x = 0.0
-gravity_y = 0.0
-
-[v4.fluid]
-enabled = true
-viscosity = 0.85
-friction_per_second = 0.12
-reaction_coupling = 0.45
-max_speed = 5.0
-projection_sweeps = 0
-advect_conserved = true
-advect_morphogens = true
-vorticity_turn_coupling = 0.55
-
-[v4.trophics]
-lysis_enabled = true
-lysis_mode = "neural-directed"
-lysis_rate_per_second = 1.20
-lysis_efficiency = 0.90
-lytic_release_fraction = 0.80
-lytic_release_purity = 0.25
-protease_enabled = true
-protease_diffusion = 1.6
-protease_decay_per_second = 1.9
-protease_max_rate_per_second = 2.0
-protease_secretion_cost = 0.035
-protease_damage_rate = 5.2
-immunity_maintenance_cost = 0.75
-symplectic_waste_fraction = 0.85
-strict_trophics = true
-senescence_scale_seconds = 120.0
-senescence_max_multiplier = 6.0
-
-[v4.epigenetics]
-recurrent_enabled = true
-metabolic_differentiation = true
-modulation_strength = 1.05
-remodeling_cost = 0.08
-gate_bias = 2.2
-oriented_budding = true
-asymmetric_division_kick = 0.45
-budding_offset_radius = 0.85
-
-[v4.control]
-thrust_gain = 10.0
-nutrient_chemotaxis_gain = 1.5
-morphogen_chemotaxis_gain = 4.0
-turn_rate_limit = 5.0
-uptake_valve_floor = 0.05
 
 [v4.mutation]
-genome_mutation_probability = 0.08
-chemistry_mutation_probability = 0.015
-correlated_neuron_probability = 0.35
-correlated_channel_probability = 0.35
-ereg_mutation_probability = 0.30
-correlated_std = 0.22
-chemistry_mutation_std = 0.14
-epigenetic_bias_mutation_std = 0.18
+weight_probability = 0.038
+weight_std = 0.16
+trait_std = 0.09
+ereg_probability = 0.20
 
 [v4.visual]
-style = "cellular"
+style = "multiscale"
 color_mode = "expressed"
-cell_radius_world_units = 0.45
-voronoi_sharpness = 7.0
+cell_radius_world_units = 0.50
+voronoi_min_radius_px = 4.5
+voronoi_sharpness = 4.0
 show_barriers = true
-morphogen_overlay_gain = 0.06

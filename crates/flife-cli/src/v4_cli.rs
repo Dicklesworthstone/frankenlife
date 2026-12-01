@@ -1,16 +1,16 @@
-//! Headless `field-ecology-v4` CLI orchestration, modular `--ab KEY=VALUE`
-//! switchboard, Checkpoint v5 (`FLV4CKPT`) initialization/parity verification,
-//! Voronoi cellular + protease frame/video export, and safe CUDA V4 supervision
-//! (`V4-05`, `#![forbid(unsafe_code)]`).
+//! Headless `field-ecology-v4` multicellular biophysics CLI orchestration,
+//! modular `--ab KEY=VALUE` switchboard, Checkpoint v6 (`FLV4CK06`)
+//! initialization/parity verification, multi-scale cellular frame/video export,
+//! and native CUDA V4 supervision (`#![forbid(unsafe_code)]`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::Instant;
 
 use flife_backend_metal::v4::{MetalV4Engine, V4MetalOrganism, V4MetalRenderSnapshot};
 use flife_core::clock::Tick;
-use flife_core::ids::{Generation, LineageId, OrganismId};
-use flife_core::ledger::Flow;
+use flife_core::ids::{LineageId, OrganismId};
 use flife_core::{CoreError, RunConfig, V4Config, ValidatedConfig, validate};
 use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4Organism, V4World};
 use flife_genome::v4_mutation::V4Genome;
@@ -31,8 +31,10 @@ pub struct V4InitOverrides {
     pub initial_count: Option<u32>,
     /// Override maximum organism count.
     pub maximum_count: Option<u32>,
-    /// Override square grid & world side (`G_x = G_y = width = height`).
+    /// Override square grid resolution (`G_x = G_y`).
     pub grid_size: Option<u32>,
+    /// Override square continuous world side (`W = H`); defaults to `grid_size` when omitted with `--grid`.
+    pub world_size: Option<f64>,
     /// Override static barrier layout (`open`, `border`, `grid`, `maze`).
     pub layout: Option<String>,
     /// Repeatable modular A/B experiment switches (`KEY=VALUE`).
@@ -40,7 +42,7 @@ pub struct V4InitOverrides {
 }
 
 impl V4InitOverrides {
-    /// Whether no founding overrides were supplied (required when resuming a Checkpoint v5, `INV-14`).
+    /// Whether no founding overrides were supplied (required when resuming a Checkpoint v6, `INV-14`).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.model.is_none()
@@ -48,6 +50,7 @@ impl V4InitOverrides {
             && self.initial_count.is_none()
             && self.maximum_count.is_none()
             && self.grid_size.is_none()
+            && self.world_size.is_none()
             && self.layout.is_none()
             && self.ab_switches.is_empty()
     }
@@ -60,12 +63,14 @@ pub struct V4RunRecord {
     pub schema: &'static str,
     /// Committed simulation tick.
     pub tick: u64,
-    /// Live organism count.
+    /// Live cell count.
     pub population: u32,
     /// Births committed since last report.
     pub births_window: u64,
     /// Deaths committed since last report.
     pub deaths_window: u64,
+    /// Capacity-refused births since last report (`INV-12`).
+    pub refused_window: u64,
     /// Measured throughput over window (ticks / second).
     pub ticks_per_second: f64,
     /// Conserved field energy.
@@ -75,33 +80,31 @@ pub struct V4RunRecord {
     /// Single-tick `INV-03` ledger residual (`Some` on Reference CPU; `None` on GPU fast-path).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger_residual: Option<f64>,
-    /// Paid `Flow::Signaling` dissipation on this tick.
+    /// Mean gap-junction ATP flow per tick over window.
+    pub gap_energy_flow: f64,
+    /// Mean contact-predation ATP flow per tick over window.
+    pub predation_energy_flow: f64,
+    /// Mean paid scent signaling dissipation per tick over window.
     pub signaling_flow: f64,
-    /// Active epigenetic remodeling dissipation (`Flow::Remodeling`).
-    pub remodeling_flow: f64,
-    /// Conserved energy released via extracellular lytic digestion (`Transfer::LyticRelease`).
-    pub lytic_released: f64,
-    /// RMS fluid vorticity.
-    pub rms_vorticity: f64,
-    /// Total morphogen signal mass across all 8 channels.
-    pub total_morphogen_mass: f64,
-    /// Total extracellular protease mass (`Plane 17`).
-    pub total_protease_mass: f64,
+    /// Mean weighted neighbor contact count per cell.
+    pub mean_contacts: f64,
+    /// Fraction of cells in adhesive contact (`contact_count >= 0.5`).
+    pub cluster_fraction: f64,
+    /// Mean expressed cadherin adhesion `[0, 1]`.
+    pub mean_adhesion: f64,
+    /// Mean expressed membrane armor `[0, 1]`.
+    pub mean_armor: f64,
+    /// Mean expressed contact predation bite `[0, 1]`.
+    pub mean_bite: f64,
+    /// Mean cell speed (`world_units / s`).
+    pub mean_speed: f64,
+    /// Mean Euclidean clonal divergence `||c_eff - c_base||_2`.
+    pub epigenetic_divergence: f64,
     /// Distinct surviving founding lineages.
     pub distinct_lineages: u32,
-    /// Mean epigenetic recurrent state variance across live population.
-    pub epigenetic_variance: f64,
-    /// Mean Euclidean divergence `||a_eff - a_base||_2` (clonal tissue differentiation).
-    pub epigenetic_chemistry_divergence: f64,
-    /// Mean focal-adhesion anchor activation `[0, 1]`.
-    pub mean_anchor: f64,
-    /// Mean immunity armor expression `[0, 1]`.
-    pub mean_immunity: f64,
-    /// Mean tight-junction expression `[0, 1]`.
-    pub mean_tight_junction: f64,
 }
 
-/// Cross-backend Gate G4 parity report comparing two Checkpoint v5 files.
+/// Cross-backend Gate G4 parity report comparing two Checkpoint v6 (`FLV4CK06`) files.
 #[derive(Debug, Clone, Serialize)]
 pub struct V4ParityReport {
     /// Record schema tag.
@@ -128,12 +131,14 @@ pub struct V4ParityReport {
     pub total_energy_rel_diff: f64,
     /// Maximum absolute cell-wise conserved energy difference.
     pub max_cell_energy_diff: f64,
-    /// RMS fluid velocity difference.
-    pub rms_fluid_diff: f64,
-    /// Max absolute protease cell difference.
-    pub max_protease_diff: f64,
-    /// Max absolute expressed-chemistry difference across matching organisms.
-    pub max_expressed_aff_diff: f64,
+    /// Maximum absolute cell-wise morphogen difference.
+    pub max_morphogen_diff: f64,
+    /// Number of live organisms sharing stable `OrganismId` in both checkpoints.
+    pub matched_organisms: usize,
+    /// Max absolute expressed-chemistry difference across matching `OrganismId`s.
+    pub max_expressed_chem_diff: f64,
+    /// Mean position difference (world units) across matching `OrganismId`s.
+    pub mean_position_diff: f64,
     /// Canonical SHA-256 digest of A.
     pub digest_a: String,
     /// Canonical SHA-256 digest of B.
@@ -192,8 +197,18 @@ pub fn load_v4_config(
     if let Some(g) = overrides.grid_size {
         cfg.world.grid_width = g;
         cfg.world.grid_height = g;
-        cfg.world.width = f64::from(g);
-        cfg.world.height = f64::from(g);
+        if overrides.world_size.is_none() {
+            cfg.world.width = f64::from(g);
+            cfg.world.height = f64::from(g);
+        }
+    }
+    if let Some(w) = overrides.world_size {
+        cfg.world.width = w;
+        cfg.world.height = w;
+    }
+    if overrides.grid_size.is_some() || overrides.world_size.is_some() {
+        let cell_w = cfg.world.width / f64::from(cfg.world.grid_width.max(1));
+        cfg.sensors.minimum_scale_world_units = cell_w;
     }
     if let Some(layout) = &overrides.layout {
         let v4 = cfg.v4.get_or_insert_with(V4Config::default);
@@ -221,23 +236,22 @@ fn apply_v4_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> 
         }])
     };
     let parse_f64 = |msg: &str| val.parse::<f64>().map_err(|_| bad(msg));
+    let parse_bool = || match val {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        _ => Err(bad("expected `on` or `off`")),
+    };
 
     match key {
         "model" => {
             cfg.model = val.to_owned();
             return Ok(());
         }
-        "brain" => {
-            let Some((a, b)) = val.split_once('x') else {
-                return Err(bad("expected H1xH2 (e.g. `48x32`, `32x24`, `16x16`)"));
-            };
-            let h1: u32 = a.parse().map_err(|_| bad("expected H1 integer"))?;
-            let h2: u32 = b.parse().map_err(|_| bad("expected H2 integer"))?;
-            cfg.controller.hidden_widths = vec![h1, h2];
-            return Ok(());
-        }
-        "max-eff" => {
-            cfg.chemistry.maximum_efficiency = parse_f64("expected float in (0, 1]")?;
+        "hidden" | "brain" => {
+            let h: u32 = val
+                .parse()
+                .map_err(|_| bad("expected 4-aligned hidden width in 8..=32 (e.g. `16`)"))?;
+            cfg.controller.hidden_widths = vec![h];
             return Ok(());
         }
         "diffusion" => {
@@ -252,162 +266,70 @@ fn apply_v4_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> 
             cfg.costs.basal_energy_per_second = parse_f64("expected nonnegative float")?;
             return Ok(());
         }
-        "max-speed" => {
-            cfg.chemistry.maximum_speed = parse_f64("expected positive float")?;
-            return Ok(());
-        }
-        "max-accel" => {
-            cfg.chemistry.maximum_acceleration = parse_f64("expected positive float")?;
-            return Ok(());
-        }
-        "toxicity" => {
-            cfg.chemistry.toxicity_sensitivity = parse_f64("expected positive float")?;
-            return Ok(());
-        }
         _ => {}
     }
 
     let v4 = cfg.v4.get_or_insert_with(V4Config::default);
     match key {
-        "retina" => match val {
-            "geometric" | "pinhole" => v4.retina.mode = val.to_owned(),
-            _ => return Err(bad("expected `geometric` or `pinhole`")),
-        },
-        "mechanics" => match val {
-            "overdamped" | "inertial" => v4.mechanics.mode = val.to_owned(),
-            _ => return Err(bad("expected `overdamped` or `inertial`")),
-        },
-        "drag" => v4.mechanics.overdamped_drag_per_second = parse_f64("expected float >= 0")?,
-        "anchor" => v4.mechanics.anchor_drag_gain = parse_f64("expected float >= 0")?,
-        "sterics" => match val {
-            "subgrid-field" | "hard-core" | "coarse-field" | "off" => {
-                v4.sterics.mode = val.to_owned();
-            }
-            _ => return Err(bad("expected `subgrid-field`, `hard-core`, `coarse-field`, or `off`")),
-        },
-        "eos" => match val {
-            "linear" | "quadratic" | "cubic" => v4.sterics.eos_mode = val.to_owned(),
-            _ => return Err(bad("expected `linear`, `quadratic`, or `cubic`")),
-        },
-        "tj" => match val {
-            "selective" => {
-                v4.sterics.selective_tight_junctions = true;
-                if v4.sterics.tight_junction_kappa <= 0.0 {
-                    v4.sterics.tight_junction_kappa = 2.5;
-                }
-            }
-            "passive" => {
-                v4.sterics.selective_tight_junctions = false;
-                if v4.sterics.tight_junction_kappa <= 0.0 {
-                    v4.sterics.tight_junction_kappa = 2.5;
-                }
-            }
-            "off" => {
-                v4.sterics.tight_junction_kappa = 0.0;
-            }
-            _ => return Err(bad("expected `selective`, `passive`, or `off`")),
-        },
-        "morph-mode" => match val {
-            "bidirectional" | "secrete-only" => v4.morphogens.sculpt_mode = val.to_owned(),
-            _ => return Err(bad("expected `bidirectional` or `secrete-only`")),
-        },
-        "morphogens" => match val {
-            "on" => v4.morphogens.enabled = true,
-            "off" => v4.morphogens.enabled = false,
-            _ => return Err(bad("expected `on` or `off`")),
-        },
-        "lytic-release" => {
-            v4.trophics.lytic_release_fraction = parse_f64("expected float in [0, 1]")?;
-        }
-        "protease" => match val {
-            "on" => v4.trophics.protease_enabled = true,
-            "off" => v4.trophics.protease_enabled = false,
-            _ => return Err(bad("expected `on` or `off`")),
-        },
-        "lysis-mode" => match val {
-            "neural-directed" | "symplectic" | "forward-kin" => {
-                v4.trophics.lysis_enabled = true;
-                v4.trophics.lysis_mode = val.to_owned();
-            }
-            "off" => {
-                v4.trophics.lysis_enabled = false;
-            }
-            _ => return Err(bad("expected `neural-directed`, `symplectic`, `forward-kin`, or `off`")),
-        },
-        "epigenetics" => match val {
-            "on" => {
-                v4.epigenetics.recurrent_enabled = true;
-                v4.epigenetics.metabolic_differentiation = true;
-            }
-            "static" => {
-                v4.epigenetics.recurrent_enabled = true;
-                v4.epigenetics.metabolic_differentiation = false;
-            }
-            "off" => {
-                v4.epigenetics.recurrent_enabled = false;
-                v4.epigenetics.metabolic_differentiation = false;
-            }
-            _ => return Err(bad("expected `on`, `static`, or `off`")),
-        },
-        "remodel-cost" => v4.epigenetics.remodeling_cost = parse_f64("expected float >= 0")?,
-        "fluid" => match val {
-            "project" => {
-                v4.fluid.enabled = true;
-                if v4.fluid.projection_sweeps == 0 {
-                    v4.fluid.projection_sweeps = 6;
-                }
-            }
-            "damped" => {
-                v4.fluid.enabled = true;
-                v4.fluid.projection_sweeps = 0;
-            }
-            "off" => v4.fluid.enabled = false,
-            _ => return Err(bad("expected `project`, `damped`, or `off`")),
-        },
-        "chemotaxis" => match val {
-            "retina-only" => {
-                v4.control.nutrient_chemotaxis_gain = 0.0;
-                v4.control.morphogen_chemotaxis_gain = 0.0;
-            }
-            "assisted" => {
-                if v4.control.nutrient_chemotaxis_gain <= 0.0 {
-                    v4.control.nutrient_chemotaxis_gain = 1.5;
-                }
-                if v4.control.morphogen_chemotaxis_gain <= 0.0 {
-                    v4.control.morphogen_chemotaxis_gain = 4.0;
-                }
-            }
-            _ => return Err(bad("expected `retina-only` or `assisted`")),
-        },
-        "ambient" => match val {
-            "biome-mosaic" | "bands" | "uniform-axis" | "neutral" => {
-                v4.ambient.enabled = true;
-                v4.ambient.chemical_mode = val.to_owned();
-            }
-            "off" => v4.ambient.enabled = false,
-            _ => return Err(bad("expected `biome-mosaic`, `bands`, `uniform-axis`, `neutral`, or `off`")),
-        },
+        "adhesion" => v4.adhesion.enabled = parse_bool()?,
+        "adhesion-stiffness" => v4.adhesion.stiffness = parse_f64("expected float >= 0")?,
+        "adhesion-range" => v4.adhesion.range_diameters = parse_f64("expected float > 1.0")?,
+        "cad-thresh" => v4.adhesion.cadherin_threshold = parse_f64("expected float in [-1, 1)")?,
+        "pcp" => v4.adhesion.pcp_enabled = parse_bool()?,
+        "pcp-torque" => v4.adhesion.pcp_torque_rate = parse_f64("expected float >= 0")?,
+        "gap" => v4.gap_junctions.enabled = parse_bool()?,
+        "gap-cond" => v4.gap_junctions.conductance_per_second = parse_f64("expected float >= 0")?,
+        "predation" => v4.trophics.predation_enabled = parse_bool()?,
+        "bite-rate" => v4.trophics.bite_rate_per_second = parse_f64("expected float >= 0")?,
+        "epi" | "epigenetics" => v4.epigenetics.enabled = parse_bool()?,
+        "epi-mod" => v4.epigenetics.modulation_strength = parse_f64("expected float >= 0")?,
+        "hippo" => v4.epigenetics.hippo_crowding_limit = parse_f64("expected float >= 1.0")?,
+        "oriented-bud" => v4.epigenetics.oriented_budding = parse_bool()?,
+        "drag" => v4.mechanics.drag_per_second = parse_f64("expected float >= 0")?,
+        "visc" => v4.mechanics.viscous_coupling = parse_f64("expected float >= 0")?,
+        "contractile" => v4.mechanics.contractile_gain = parse_f64("expected float >= 0")?,
+        "shear" => v4.mechanics.shear_crawl_gain = parse_f64("expected float >= 0")?,
+        "max-speed" => v4.mechanics.max_speed = parse_f64("expected positive float")?,
+        "max-accel" => v4.mechanics.max_acceleration = parse_f64("expected positive float")?,
+        "morphogens" => v4.morphogens.enabled = parse_bool()?,
+        "ambient" => v4.ambient.enabled = parse_bool()?,
         "power" => v4.ambient.power_per_area = parse_f64("expected float >= 0")?,
         "shade" => v4.ambient.canopy_shading = parse_f64("expected float >= 0")?,
+        "blooms" => {
+            let n: u32 = val.parse().map_err(|_| bad("expected integer in 0..=64"))?;
+            if n > 64 {
+                return Err(bad("expected integer in 0..=64"));
+            }
+            v4.ambient.bloom_count = n;
+        }
+        "bloom-radius" => v4.ambient.bloom_radius = parse_f64("expected float > 0")?,
+        "bloom-speed" => v4.ambient.bloom_speed = parse_f64("expected float >= 0")?,
+        "bloom-bg" => {
+            v4.ambient.bloom_background_fraction = parse_f64("expected float in [0, 1]")?;
+        }
         "layout" => match val {
             "open" | "border" | "grid" | "maze" => v4.environment.layout = val.to_owned(),
             _ => return Err(bad("expected `open`, `border`, `grid`, or `maze`")),
         },
-        "p-genome" => v4.mutation.genome_mutation_probability = parse_f64("expected float in [0, 1]")?,
-        "p-chem" => v4.mutation.chemistry_mutation_probability = parse_f64("expected float in [0, 1]")?,
+        "mut-w" => v4.mutation.weight_probability = parse_f64("expected float in [0, 1]")?,
+        "mut-std" => v4.mutation.weight_std = parse_f64("expected float >= 0")?,
+        "trait-std" => v4.mutation.trait_std = parse_f64("expected float >= 0")?,
         "color" => match val {
-            "expressed" | "genome" | "lineage" => v4.visual.color_mode = val.to_owned(),
-            _ => return Err(bad("expected `expressed`, `genome`, or `lineage`")),
+            "expressed" | "genome" | "lineage" | "trophic" => {
+                v4.visual.color_mode = val.to_owned();
+            }
+            _ => return Err(bad("expected `expressed`, `genome`, `lineage`, or `trophic`")),
         },
         _ => {
             return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
                 path: "--ab".to_owned(),
                 problem: format!(
-                    "unknown V4 A/B switch `{key}`; supported keys: model, brain, retina, mechanics, \
-                     drag, anchor, sterics, eos, tj, morph-mode, morphogens, lytic-release, protease, \
-                     lysis-mode, epigenetics, remodel-cost, fluid, chemotaxis, ambient, power, shade, \
-                     layout, p-genome, p-chem, color, max-eff, diffusion, decay, basal, max-speed, \
-                     max-accel, toxicity"
+                    "unknown V4 A/B switch `{key}`; supported keys: model, hidden, adhesion, \
+                     adhesion-stiffness, adhesion-range, cad-thresh, pcp, pcp-torque, gap, \
+                     gap-cond, predation, bite-rate, epi, epi-mod, hippo, oriented-bud, drag, \
+                     visc, contractile, shear, max-speed, max-accel, morphogens, ambient, power, \
+                     shade, blooms, bloom-radius, bloom-speed, bloom-bg, layout, mut-w, mut-std, \
+                     trait-std, color, diffusion, decay, basal"
                 ),
             }]));
         }
@@ -415,7 +337,7 @@ fn apply_v4_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> 
     Ok(())
 }
 
-/// Initialize a deterministic `field-ecology-v4` world and write Checkpoint v5 (`FLV4CKPT`).
+/// Initialize a deterministic `field-ecology-v4` world and write Checkpoint v6 (`FLV4CK06`).
 ///
 /// # Errors
 /// [`CoreError`] on invalid preset/overrides or IO failure.
@@ -426,13 +348,13 @@ pub fn init_v4_checkpoint(
 ) -> Result<(String, usize, u32), CoreError> {
     let cfg = load_v4_config(preset_path, overrides)?;
     let world = V4World::new(cfg)?;
-    let bytes = world.encode_checkpoint_v5();
+    let bytes = world.encode_checkpoint_v6();
     if let Some(parent) = out_ckpt.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|e| io_err("create checkpoint dir", parent, &e))?;
     }
-    std::fs::write(out_ckpt, &bytes).map_err(|e| io_err("write checkpoint v5", out_ckpt, &e))?;
+    std::fs::write(out_ckpt, &bytes).map_err(|e| io_err("write checkpoint v6", out_ckpt, &e))?;
     Ok((
         world.state_digest().to_string(),
         bytes.len(),
@@ -445,12 +367,12 @@ fn load_v4_world_or_ckpt(path: &Path, overrides: &V4InitOverrides) -> Result<V4W
     if raw.len() >= 8 && raw[..8] == V4_CHECKPOINT_MAGIC {
         if !overrides.is_empty() {
             return Err(CoreError::IncompatibleCheckpoint {
-                reason: "founding overrides (--ab/--seed/--pop/--max-pop/--grid/--layout/--model) \
-                         are refused when resuming a sealed Checkpoint v5 (INV-14)"
+                reason: "founding overrides (--ab/--seed/--pop/--max-pop/--grid/--world/--layout/--model) \
+                         are refused when resuming a sealed Checkpoint v6 (INV-14)"
                     .to_owned(),
             });
         }
-        V4World::decode_checkpoint_v5(&raw)
+        V4World::decode_checkpoint_v6(&raw)
     } else {
         let cfg = load_v4_config(path, overrides)?;
         V4World::new(cfg)
@@ -501,43 +423,56 @@ pub fn run_v4_cpu(
     let r_every = render_every.max(1);
     let mut win_births = 0_u64;
     let mut win_deaths = 0_u64;
+    let mut win_refused = 0_u64;
+    let mut win_gap = 0.0_f64;
+    let mut win_pred = 0.0_f64;
+    let mut win_sig = 0.0_f64;
     let mut win_start = Instant::now();
     let mut win_ticks = 0_u64;
 
     for step_idx in 1..=ticks {
         let rep = world.step()?;
-        win_births += u64::from(rep.births);
-        win_deaths += u64::from(rep.deaths);
+        win_births += rep.births;
+        win_deaths += rep.deaths;
+        win_refused += rep.refused_births;
+        win_gap += rep.gap_energy_flow;
+        win_pred += rep.predation_energy_flow;
+        win_sig += rep.signaling_flow;
         win_ticks += 1;
 
         if step_idx % every == 0 || step_idx == ticks {
             let secs = win_start.elapsed().as_secs_f64().max(1e-9);
+            let inv_wt = 1.0 / (win_ticks.max(1) as f64);
             let rec = V4RunRecord {
-                schema: "frankenlife.v4.run.v1",
-                tick: rep.tick.get(),
-                population: rep.population,
+                schema: "frankenlife.v4.run.v2",
+                tick: rep.tick,
+                population: rep.population as u32,
                 births_window: win_births,
                 deaths_window: win_deaths,
+                refused_window: win_refused,
                 ticks_per_second: (win_ticks as f64) / secs,
-                field_energy: rep.closure.closing().field(),
-                organism_energy: rep.closure.closing().organisms(),
-                ledger_residual: Some(rep.closure.residual()),
-                signaling_flow: rep.closure.flow(Flow::Signaling),
-                remodeling_flow: rep.remodeling_dissipated,
-                lytic_released: rep.lytic_released_energy,
-                rms_vorticity: rep.fluid_rms_vorticity,
-                total_morphogen_mass: rep.total_morphogen_mass,
-                total_protease_mass: rep.total_protease_mass,
-                distinct_lineages: rep.distinct_lineages,
-                epigenetic_variance: rep.epigenetic_variance,
-                epigenetic_chemistry_divergence: rep.epigenetic_chemistry_divergence,
-                mean_anchor: rep.mean_anchor,
-                mean_immunity: rep.mean_immunity,
-                mean_tight_junction: rep.mean_tight_junction,
+                field_energy: rep.field_energy,
+                organism_energy: rep.organism_energy,
+                ledger_residual: Some(rep.ledger_residual),
+                gap_energy_flow: win_gap * inv_wt,
+                predation_energy_flow: win_pred * inv_wt,
+                signaling_flow: win_sig * inv_wt,
+                mean_contacts: rep.mean_contacts,
+                cluster_fraction: rep.cluster_fraction,
+                mean_adhesion: rep.mean_adhesion,
+                mean_armor: rep.mean_armor,
+                mean_bite: rep.mean_bite,
+                mean_speed: rep.mean_speed,
+                epigenetic_divergence: rep.epigenetic_divergence,
+                distinct_lineages: rep.distinct_lineages as u32,
             };
             emit(&rec);
             win_births = 0;
             win_deaths = 0;
+            win_refused = 0;
+            win_gap = 0.0;
+            win_pred = 0.0;
+            win_sig = 0.0;
             win_start = Instant::now();
             win_ticks = 0;
         }
@@ -573,46 +508,50 @@ pub fn run_v4_cpu(
         {
             std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
         }
-        std::fs::write(out, world.encode_checkpoint_v5())
-            .map_err(|e| io_err("write checkpoint v5", out, &e))?;
+        std::fs::write(out, world.encode_checkpoint_v6())
+            .map_err(|e| io_err("write checkpoint v6", out, &e))?;
     }
     Ok(world.state_digest().to_string())
 }
 
-fn v4_world_to_metal_orgs(world: &V4World) -> Vec<V4MetalOrganism> {
+/// Convert a [`V4World`]'s live organisms into flat Metal upload rows.
+#[must_use]
+pub fn v4_world_to_metal_orgs(world: &V4World) -> Vec<V4MetalOrganism> {
     world
         .organisms()
         .iter()
         .map(|o| V4MetalOrganism {
             id: o.id.get(),
             lineage: o.lineage.get(),
-            generation: o.generation.get(),
-            birth_tick: o.birth_tick.get(),
+            age_ticks: o.age_ticks,
             cooldown_until: o.cooldown_until.get(),
-            phase: o.phase,
-            held_valid: o.held_valid,
             position: o.position,
             velocity: o.velocity,
             heading: o.heading,
             energy: o.energy,
-            recent_energy_delta: o.recent_energy_delta,
-            held_raw: o.held_raw,
-            recurrent_state: o.recurrent_state,
-            affinity_base: o.genome.affinity_base,
-            expressed_affinity: o.expressed_affinity,
-            epigenetic_kick_dir: o.genome.epigenetic_kick_dir,
-            prev_anchor: o.prev_anchor,
-            prev_immunity: o.prev_immunity,
-            prev_tj: o.prev_tj,
+            prev_energy: o.prev_energy,
+            recurrent: o.recurrent,
+            expressed_chem: o.expressed_chem,
+            base_chem: o.genome.base_chem,
+            epigenetic_kick: o.genome.epigenetic_kick,
+            hetero_affinity: o.genome.hetero_affinity,
+            base_polarity: o.genome.base_polarity,
+            base_wedge: o.genome.base_wedge,
+            base_adhesion: o.genome.base_adhesion,
+            adhesion: o.adhesion,
+            contractile: o.contractile,
+            shear_crawl: o.shear_crawl,
+            armor: o.armor,
+            bite: o.bite,
+            polarity_strength: o.polarity_strength,
+            wedge: o.wedge,
+            contact_count: o.contact_count,
             weights_f16: o.genome.weights_f16.clone(),
         })
         .collect()
 }
 
-fn v4_epoch_from_metal_render(
-    world: &V4World,
-    snap: &V4MetalRenderSnapshot,
-) -> V4RenderEpoch {
+fn v4_epoch_from_metal_render(world: &V4World, snap: &V4MetalRenderSnapshot) -> V4RenderEpoch {
     let cfg = world.config().config();
     let v4 = world.v4_config();
     let gx = cfg.world.grid_width;
@@ -624,18 +563,14 @@ fn v4_epoch_from_metal_render(
 
     let mut render_cells = Vec::with_capacity(snap.organisms.len());
     for o in &snap.organisms {
-        let mut a_base = [0.0_f64; 8];
-        let mut a_eff = [0.0_f64; 8];
-        for k in 0..8 {
-            a_base[k] = f64::from(o.affinity_base[k]);
-            a_eff[k] = f64::from(o.expressed_affinity[k]);
-        }
-        let energy_norm = (f64::from(o.energy) / (f64::from(o.energy) + e_scale)).clamp(0.0, 1.0) as f32;
+        let energy_norm =
+            (f64::from(o.energy) / (f64::from(o.energy) + e_scale)).clamp(0.0, 1.0) as f32;
         let lineage_slot = (o.lineage % 65_535) as u16;
         let rgb = v4_organism_rgb(
-            &a_eff,
-            &a_base,
-            &o.recurrent_state,
+            &o.expressed_chem,
+            &o.base_chem,
+            o.armor,
+            o.bite,
             energy_norm,
             lineage_slot,
             color_mode,
@@ -646,16 +581,17 @@ fn v4_epoch_from_metal_render(
             heading: o.heading,
             energy_norm,
             rgb,
-            h0: o.recurrent_state[0],
+            h0: o.recurrent[0],
             lineage_slot,
         });
     }
 
+    let zeros = vec![0.0_f32; cells];
     let morphogen_octaves = [
-        snap.field[9 * cells..10 * cells].to_vec(),
-        snap.field[11 * cells..12 * cells].to_vec(),
-        snap.field[13 * cells..14 * cells].to_vec(),
-        snap.field[15 * cells..16 * cells].to_vec(),
+        snap.field[5 * cells..6 * cells].to_vec(),
+        snap.field[6 * cells..7 * cells].to_vec(),
+        zeros.clone(),
+        zeros.clone(),
     ];
 
     V4RenderEpoch {
@@ -668,18 +604,18 @@ fn v4_epoch_from_metal_render(
             cell_radius,
             cells: render_cells,
             energy: snap.field[0..cells].to_vec(),
-            barrier: snap.field[22 * cells..23 * cells].to_vec(),
-            pressure: snap.pressure.clone(),
-            vorticity: snap.vorticity.clone(),
-            fluid_ux: snap.field[20 * cells..21 * cells].to_vec(),
-            fluid_uy: snap.field[21 * cells..22 * cells].to_vec(),
+            barrier: snap.field[7 * cells..8 * cells].to_vec(),
+            pressure: zeros.clone(),
+            vorticity: zeros.clone(),
+            fluid_ux: zeros.clone(),
+            fluid_uy: zeros.clone(),
             morphogen_octaves,
         },
-        protease: snap.field[17 * cells..18 * cells].to_vec(),
+        protease: zeros,
     }
 }
 
-/// Run `field-ecology-v4` on the 100% GPU-resident Apple Silicon Metal engine (`V4-06`).
+/// Run `field-ecology-v4` on the 100% GPU-resident Apple Silicon Metal engine.
 ///
 /// # Errors
 /// [`CoreError::MissingCapability`] on non-Metal hosts, or [`CoreError`] on config/IO/GPU failure.
@@ -701,11 +637,11 @@ pub fn run_v4_metal(
 ) -> Result<String, CoreError> {
     let mut world = load_v4_world_or_ckpt(preset_or_ckpt, overrides)?;
     let init_orgs = v4_world_to_metal_orgs(&world);
-    let init_field = world.field().as_slice().to_vec();
+    let init_field = world.field().raw_planes().to_vec();
     let mut engine = MetalV4Engine::new(
         world.config().clone(),
         world.tick().get(),
-        world.next_organism_id_value(),
+        world.next_org_id_raw(),
         &init_field,
         &init_orgs,
     )?;
@@ -740,29 +676,30 @@ pub fn run_v4_metal(
         if step_idx % every == 0 || step_idx == ticks {
             let secs = win_start.elapsed().as_secs_f64().max(1e-9);
             let s = engine.read_summary()?;
+            engine.reset_window_counters()?;
             let inv_wt = 1.0 / (win_ticks.max(1) as f64);
             let rec = V4RunRecord {
-                schema: "frankenlife.v4.run.v1",
+                schema: "frankenlife.v4.run.v2",
                 tick: s.tick,
                 population: s.population,
                 births_window: s.births_window,
                 deaths_window: s.deaths_window,
+                refused_window: s.refused_births_window,
                 ticks_per_second: (win_ticks as f64) / secs,
                 field_energy: s.field_energy,
                 organism_energy: s.organism_energy,
                 ledger_residual: None,
-                signaling_flow: s.signaling_window * inv_wt,
-                remodeling_flow: s.remodeling_window * inv_wt,
-                lytic_released: s.lytic_released_window * inv_wt,
-                rms_vorticity: s.rms_vorticity,
-                total_morphogen_mass: s.total_morphogen_mass,
-                total_protease_mass: s.total_protease_mass,
+                gap_energy_flow: s.gap_energy_flow_window * inv_wt,
+                predation_energy_flow: s.predation_energy_flow_window * inv_wt,
+                signaling_flow: s.signaling_flow_window * inv_wt,
+                mean_contacts: s.mean_contacts,
+                cluster_fraction: s.cluster_fraction,
+                mean_adhesion: s.mean_adhesion,
+                mean_armor: s.mean_armor,
+                mean_bite: s.mean_bite,
+                mean_speed: s.mean_speed,
+                epigenetic_divergence: s.epigenetic_divergence,
                 distinct_lineages: s.distinct_lineages,
-                epigenetic_variance: s.epigenetic_variance,
-                epigenetic_chemistry_divergence: s.epigenetic_chemistry_divergence,
-                mean_anchor: s.mean_anchor,
-                mean_immunity: s.mean_immunity,
-                mean_tight_junction: s.mean_tight_junction,
             };
             emit(&rec);
             win_start = Instant::now();
@@ -796,38 +733,42 @@ pub fn run_v4_metal(
     }
 
     let snap = engine.download_snapshot()?;
-    let shape = world.brain_shape();
     let organisms: Vec<V4Organism> = snap
         .organisms
         .into_iter()
         .map(|o| V4Organism {
             id: OrganismId::new(o.id),
             lineage: LineageId::new(o.lineage),
-            generation: Generation::new(o.generation),
-            birth_tick: Tick::new(o.birth_tick),
-            cooldown_until: Tick::new(o.cooldown_until),
-            phase: o.phase,
             position: o.position,
             velocity: o.velocity,
             heading: o.heading,
             energy: o.energy,
-            recent_energy_delta: o.recent_energy_delta,
-            held_raw: o.held_raw,
-            held_valid: o.held_valid,
-            recurrent_state: o.recurrent_state,
-            expressed_affinity: o.expressed_affinity,
-            prev_anchor: o.prev_anchor,
-            prev_immunity: o.prev_immunity,
-            prev_tj: o.prev_tj,
+            prev_energy: o.prev_energy,
+            age_ticks: o.age_ticks,
+            cooldown_until: Tick::new(o.cooldown_until),
+            recurrent: o.recurrent,
+            expressed_chem: o.expressed_chem,
+            adhesion: o.adhesion,
+            contractile: o.contractile,
+            shear_crawl: o.shear_crawl,
+            armor: o.armor,
+            bite: o.bite,
+            polarity_strength: o.polarity_strength,
+            wedge: o.wedge,
+            contact_count: o.contact_count,
             genome: V4Genome {
-                shape,
+                base_chem: o.base_chem,
+                hetero_affinity: o.hetero_affinity,
+                base_polarity: o.base_polarity,
+                base_wedge: o.base_wedge,
+                base_adhesion: o.base_adhesion,
+                epigenetic_kick: o.epigenetic_kick,
                 weights_f16: o.weights_f16,
-                affinity_base: o.affinity_base,
-                epigenetic_kick_dir: o.epigenetic_kick_dir,
             },
         })
         .collect();
-    world.restore_from_backend_snapshot(snap.tick, snap.next_organism_id, &snap.field, organisms)?;
+    world.field_mut().raw_planes_mut().copy_from_slice(&snap.field);
+    world.replace_state(Tick::new(snap.tick), snap.next_organism_id, organisms)?;
 
     if let Some(out) = out_ckpt {
         if let Some(parent) = out.parent()
@@ -835,23 +776,52 @@ pub fn run_v4_metal(
         {
             std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
         }
-        std::fs::write(out, world.encode_checkpoint_v5())
-            .map_err(|e| io_err("write checkpoint v5", out, &e))?;
+        std::fs::write(out, world.encode_checkpoint_v6())
+            .map_err(|e| io_err("write checkpoint v6", out, &e))?;
     }
     Ok(world.state_digest().to_string())
 }
 
-/// Load a [`V4RenderEpoch`] from either a `.v4epoch` packet OR a sealed Checkpoint v5.
+/// Load a [`V4RenderEpoch`] from either a `.v4epoch` (`FLV4EP06`) packet OR a sealed Checkpoint v6 (`FLV4CK06`).
 ///
 /// # Errors
 /// [`CoreError`] if file cannot be read or decoded.
 pub fn load_v4_epoch_or_ckpt(path: &Path) -> Result<V4RenderEpoch, CoreError> {
+    load_v4_epoch_or_ckpt_with_color(path, None)
+}
+
+/// Load a [`V4RenderEpoch`] with an optional pure presentation-only `--color` override
+/// (`expressed`, `genome`, `lineage`, `trophic`; applies to sealed Checkpoint v6 inputs, `INV-09`).
+///
+/// # Errors
+/// [`CoreError`] if file cannot be read, decoded, or `color_override` is invalid.
+pub fn load_v4_epoch_or_ckpt_with_color(
+    path: &Path,
+    color_override: Option<&str>,
+) -> Result<V4RenderEpoch, CoreError> {
+    if let Some(mode) = color_override
+        && !matches!(mode, "expressed" | "genome" | "lineage" | "trophic")
+    {
+        return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+            path: "--color".to_owned(),
+            problem: format!("expected expressed|genome|lineage|trophic, got `{mode}`"),
+        }]));
+    }
     let raw = std::fs::read(path).map_err(|e| io_err("read v4 epoch/checkpoint", path, &e))?;
     if raw.len() >= 8 && raw[..8] == V4_EPOCH_MAGIC {
+        if color_override.is_some() {
+            return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                path: "--color".to_owned(),
+                problem: "--color re-projection requires a Checkpoint v6 input (not a pre-colored .v4epoch)".to_owned(),
+            }]));
+        }
         V4RenderEpoch::decode_bytes(&raw)
     } else {
-        let world = V4World::decode_checkpoint_v5(&raw)?;
-        Ok(V4RenderEpoch::from_world(&world))
+        let world = V4World::decode_checkpoint_v6(&raw)?;
+        match color_override {
+            Some(mode) => Ok(V4RenderEpoch::from_world_with_color(&world, mode)),
+            None => Ok(V4RenderEpoch::from_world(&world)),
+        }
     }
 }
 
@@ -874,7 +844,7 @@ pub fn write_v4_epoch_png(
     std::fs::write(out_png, png).map_err(|e| io_err("write png", out_png, &e))
 }
 
-/// Parallel camera-keyframed batch renderer for `.v4epoch` / Checkpoint v5 sequences
+/// Parallel camera-keyframed batch renderer for `.v4epoch` / Checkpoint v6 sequences
 /// (sorted strictly by trailing numeric tick, then filename).
 ///
 /// # Errors
@@ -897,7 +867,7 @@ pub fn batch_render_v4_epochs_with_camera(
         .filter(|p| {
             p.extension()
                 .and_then(|s| s.to_str())
-                .is_some_and(|ext| ext == "v4epoch" || ext == "v5")
+                .is_some_and(|ext| ext == "v4epoch" || ext == "v6")
         })
         .collect();
 
@@ -1036,12 +1006,18 @@ pub fn batch_render_v4_epochs_with_camera(
                 &fps.max(1).to_string(),
                 "-i",
                 &pattern.to_string_lossy(),
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
                 "-c:v",
                 "libx264",
                 "-crf",
                 "16",
-                "-pix_fmt",
-                "yuv420p",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "iec61966-2-1",
                 "-movflags",
                 "+faststart",
             ])
@@ -1059,20 +1035,35 @@ pub fn batch_render_v4_epochs_with_camera(
     Ok(records)
 }
 
-/// Compare two Checkpoint v5 files for Gate G4 cross-backend parity.
+/// Compare two Checkpoint v6 (`FLV4CK06`) files for Gate G4 cross-backend parity.
 ///
 /// # Errors
-/// [`CoreError`] if either checkpoint fails SHA-256 verification or grid dimensions differ.
+/// [`CoreError`] if either checkpoint fails validation or grid dimensions differ.
 pub fn compare_v4_checkpoints(path_a: &Path, path_b: &Path) -> Result<V4ParityReport, CoreError> {
     let raw_a = std::fs::read(path_a).map_err(|e| io_err("read ckpt A", path_a, &e))?;
     let raw_b = std::fs::read(path_b).map_err(|e| io_err("read ckpt B", path_b, &e))?;
-    let wa = V4World::decode_checkpoint_v5(&raw_a)?;
-    let wb = V4World::decode_checkpoint_v5(&raw_b)?;
+    let wa = V4World::decode_checkpoint_v6(&raw_a)?;
+    let wb = V4World::decode_checkpoint_v6(&raw_b)?;
+
+    let ga = wa.field().grid();
+    let gb = wb.field().grid();
+    if ga.cells_x() != gb.cells_x() || ga.cells_y() != gb.cells_y() {
+        return Err(CoreError::LayoutMismatch {
+            buffer: "v4 checkpoint parity grids",
+            detail: format!(
+                "grid A is {}x{} but grid B is {}x{}",
+                ga.cells_x(),
+                ga.cells_y(),
+                gb.cells_x(),
+                gb.cells_y()
+            ),
+        });
+    }
 
     let fe_a = wa.field().conserved_energy_total();
     let fe_b = wb.field().conserved_energy_total();
-    let oe_a: f64 = wa.organisms().iter().map(|o| o.energy).sum();
-    let oe_b: f64 = wb.organisms().iter().map(|o| o.energy).sum();
+    let oe_a = wa.organism_energy_total();
+    let oe_b = wb.organism_energy_total();
     let tot_a = fe_a + oe_a;
     let tot_b = fe_b + oe_b;
 
@@ -1084,47 +1075,56 @@ pub fn compare_v4_checkpoints(path_a: &Path, path_b: &Path) -> Result<V4ParityRe
         .zip(wb.field().energy().iter())
         .map(|(&a, &b)| f64::from((a - b).abs()))
         .fold(0.0_f64, f64::max);
-    let max_protease_diff = wa
-        .field()
-        .protease()
-        .iter()
-        .zip(wb.field().protease().iter())
-        .map(|(&a, &b)| f64::from((a - b).abs()))
-        .fold(0.0_f64, f64::max);
+    let mut max_morphogen_diff = 0.0_f64;
+    for ch in 0..2 {
+        for (&a, &b) in wa
+            .field()
+            .morphogen(ch)
+            .iter()
+            .zip(wb.field().morphogen(ch).iter())
+        {
+            max_morphogen_diff = max_morphogen_diff.max(f64::from((a - b).abs()));
+        }
+    }
 
-    let cells = wa.field().cell_count().max(1);
-    let fluid_sq_sum: f64 = wa
-        .field()
-        .fluid_ux()
-        .iter()
-        .zip(wb.field().fluid_ux().iter())
-        .zip(wa.field().fluid_uy().iter().zip(wb.field().fluid_uy().iter()))
-        .map(|((&ax, &bx), (&ay, &by))| {
-            let dx = f64::from(ax - bx);
-            let dy = f64::from(ay - by);
-            dx * dx + dy * dy
-        })
-        .sum();
-    let rms_fluid_diff = (fluid_sq_sum / (cells as f64)).sqrt();
-
-    let max_expressed_aff_diff = wa
+    let ww = ga.world_width();
+    let wh = ga.world_height();
+    let by_id_b: HashMap<u64, &V4Organism> = wb
         .organisms()
         .iter()
-        .zip(wb.organisms().iter())
-        .filter(|(a, b)| a.id == b.id)
-        .map(|(a, b)| {
-            a.expressed_affinity
-                .iter()
-                .zip(b.expressed_affinity.iter())
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0_f64, f64::max)
-        })
-        .fold(0.0_f64, f64::max);
+        .map(|o| (o.id.get(), o))
+        .collect();
+    let mut matched_organisms = 0_usize;
+    let mut max_expressed_chem_diff = 0.0_f64;
+    let mut pos_diff_sum = 0.0_f64;
+    for a in wa.organisms() {
+        if let Some(b) = by_id_b.get(&a.id.get()) {
+            matched_organisms += 1;
+            for k in 0..4 {
+                max_expressed_chem_diff = max_expressed_chem_diff
+                    .max(f64::from((a.expressed_chem[k] - b.expressed_chem[k]).abs()));
+            }
+            let mut dx = (a.position[0] - b.position[0]).abs();
+            if dx > 0.5 * ww {
+                dx = ww - dx;
+            }
+            let mut dy = (a.position[1] - b.position[1]).abs();
+            if dy > 0.5 * wh {
+                dy = wh - dy;
+            }
+            pos_diff_sum += dx.hypot(dy);
+        }
+    }
+    let mean_position_diff = if matched_organisms == 0 {
+        0.0
+    } else {
+        pos_diff_sum / (matched_organisms as f64)
+    };
 
     let dig_a = wa.state_digest().to_string();
     let dig_b = wb.state_digest().to_string();
     Ok(V4ParityReport {
-        schema: "frankenlife.v4.parity.v1",
+        schema: "frankenlife.v4.parity.v2",
         tick_a: wa.tick().get(),
         tick_b: wb.tick().get(),
         pop_a: wa.organisms().len(),
@@ -1136,16 +1136,17 @@ pub fn compare_v4_checkpoints(path_a: &Path, path_b: &Path) -> Result<V4ParityRe
         org_energy_b: oe_b,
         total_energy_rel_diff: rel(tot_a, tot_b),
         max_cell_energy_diff,
-        rms_fluid_diff,
-        max_protease_diff,
-        max_expressed_aff_diff,
+        max_morphogen_diff,
+        matched_organisms,
+        max_expressed_chem_diff,
+        mean_position_diff,
         bit_exact: dig_a == dig_b,
         digest_a: dig_a,
         digest_b: dig_b,
     })
 }
 
-/// Supervise the native Dual-4090 CUDA `field-ecology-v4` worker (`cuda/flife_cuda_v4`).
+/// Supervise the native NVIDIA RTX 4090 CUDA `field-ecology-v4` worker (`cuda/flife_cuda_v4`).
 ///
 /// # Errors
 /// [`CoreError::MissingCapability`] if `cuda_bin` is absent, or [`CoreError::StateConflict`] if non-zero exit.
@@ -1154,13 +1155,18 @@ pub fn run_v4_cuda_worker(
     cuda_bin: &Path,
     in_ckpt: &Path,
     out_ckpt: Option<&Path>,
-    render_dir: Option<&Path>,
+    epoch_dir: Option<&Path>,
     ticks: u64,
     report_every: u64,
-    render_every: u64,
+    epoch_every: u64,
     device: u32,
     dual_gpu: bool,
 ) -> Result<(), CoreError> {
+    if dual_gpu {
+        return Err(CoreError::MissingCapability {
+            capability: "dual-GPU single-world P2P is unavailable for field-ecology-v4 multicellular spatial-hash contacts (run parallel single-GPU worlds via --device 0 and --device 1)".to_owned(),
+        });
+    }
     if !cuda_bin.exists() {
         return Err(CoreError::MissingCapability {
             capability: format!(
@@ -1174,21 +1180,18 @@ pub fn run_v4_cuda_worker(
         .arg(in_ckpt)
         .arg("--ticks")
         .arg(ticks.to_string())
-        .arg("--report-every")
+        .arg("--every")
         .arg(report_every.max(1).to_string())
         .arg("--device")
         .arg(device.to_string());
     if let Some(out) = out_ckpt {
         cmd.arg("--out-ckpt").arg(out);
     }
-    if let Some(rdir) = render_dir {
-        cmd.arg("--render-dir")
-            .arg(rdir)
-            .arg("--render-every")
-            .arg(render_every.max(1).to_string());
-    }
-    if dual_gpu {
-        cmd.arg("--dual-gpu");
+    if let Some(edir) = epoch_dir {
+        cmd.arg("--epoch-dir")
+            .arg(edir)
+            .arg("--epoch-every")
+            .arg(epoch_every.max(1).to_string());
     }
     let status = cmd
         .status()
@@ -1202,8 +1205,8 @@ pub fn run_v4_cuda_worker(
     Ok(())
 }
 
-/// Parse a V4 render style string (`cellular`, `spheres`, `points`, `raw-energy`,
-/// `morphogen`, `morphogen-0..3`, `pressure`, `vorticity`, `protease`).
+/// Parse a V4 render style string (`multiscale`, `cellular`, `spheres`, `points`,
+/// `raw-energy`, `morphogen`, `morphogen-0..3`, `pressure`, `vorticity`, `protease`).
 ///
 /// # Errors
 /// [`CoreError::InvalidConfig`] on unknown style name.
@@ -1212,8 +1215,8 @@ pub fn parse_v4_style(name: &str) -> Result<V3RenderStyle, CoreError> {
         CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
             path: "--style".to_owned(),
             problem: format!(
-                "unknown style `{name}` (expected cellular, spheres, points, raw-energy, \
-                 morphogen, morphogen-0..3, pressure, vorticity, or protease)"
+                "unknown style `{name}` (expected multiscale, cellular, spheres, points, \
+                 raw-energy, morphogen, morphogen-0..3, pressure, vorticity, or protease)"
             ),
         }])
     })

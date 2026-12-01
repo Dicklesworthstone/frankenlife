@@ -1,48 +1,45 @@
-//! Modular `field-ecology-v4` feature registry, configuration, materialization,
-//! and 16-aligned pure-scientific ABI contracts (`V4-01`).
+//! Modular `field-ecology-v4` multicellular biophysics feature registry,
+//! configuration, validation, and 4-aligned pure-scientific ABI contracts.
 //!
-//! `field-ecology-v4` addresses the seven structural bottlenecks separating V3.1
-//! from Fraser-class emergent multicellularity, strictly through independent
-//! first-principles physical, chemical, and evolutionary rules (`INV-01`..`INV-15`):
+//! `field-ecology-v4` is an explicit post-baseline multicellular-biophysics model
+//! variant (lifting the baseline pure-field-only `INV-08` restriction per plan §5.4
+//! while preserving exact energy conservation `INV-01`..`INV-07`, `INV-09`..`INV-15`
+//! and exact Newton's 3rd law momentum conservation on every pairwise force):
 //!
-//! 1. **Geometric Spatial Retina (`[v4.retina]`, Option A `geometric` vs Option B `pinhole`):**
-//!    128-input SO(2)-equivariant body-frame multi-ring receptive field (center + 4 inner
-//!    probes at `r_1` + 4 outer probes at `r_2`), full 8D chemical species sensing
-//!    (`z_center`, `z_front`), radial morphogen Laplacians (`lap_k`), and far-ring octave probes.
-//! 2. **Overdamped Cellular Mechanics & Focal-Adhesion Anchoring (`[v4.mechanics]`):**
-//!    Exact exponential Stokesian drag integrator with controller-modulated dissipative
-//!    anchoring friction `gamma_eff = gamma_base * (1 + anchor_gain * anchor^2)`
-//!    (Option A `overdamped` vs Option B `inertial`).
-//! 3. **Sub-Cell Steric Resolution (`[v4.sterics]`):**
-//!    - Option A (`subgrid-field`, strictly `INV-08` pure-field): `2x` finer continuum
-//!      density & pressure grid (`2*gx x 2*gy`) resolving cell-diameter spacing with zero
-//!      pairwise loops.
-//!    - Option B (`hard-core`): purely repulsive short-range excluded volume (impenetrable
-//!      matter only; zero adhesion, zero attraction, zero pairwise signaling).
-//!    - Option C (`coarse-field`): legacy `1x` grid continuum pressure.
-//! 4. **Bidirectional Morphogen Sculpting (`[v4.morphogens]`):**
-//!    Option A (`bidirectional`): paid secretion (`+`) AND paid order-independent two-pass
-//!    enzymatic clearing (`-`, `s_k *= exp(-k_clear * dt)`, strictly `s_k >= 0`) vs
-//!    Option B (`secrete-only`).
-//! 5. **Thermodynamically Conserved Extracellular Digestion (`[v4.trophics]`):**
-//!    Option A (`lytic-release`): chemical toxicity & optional short-range protease damage
-//!    release `lytic_release_fraction` of victim energy directly into the local conserved
-//!    field `e` (`Transfer::LyticRelease`, exact `INV-03`), paired with neural-directed
-//!    8D lytic emission (`neural-directed` vs `symplectic` vs `protease`) and an honest
-//!    armor-vs-maintenance immunity tradeoff.
-//! 6. **True Epigenetic Gene Regulation (`[v4.epigenetics]`):**
-//!    Option A (`metabolic_differentiation = true`): a single clonal genome's recurrent
-//!    state `h` modulates its expressed chemical affinity
-//!    `a_eff = normalize(a_base + alpha_epi * E_reg * h)` on `S^7` (with honest
-//!    `Flow::Remodeling` cost on rapid shifts), tight-junction expression, immunity, and
-//!    substrate anchoring — enabling genuine multi-tissue organisms from one cell.
-//! 7. **2-Hidden-Layer Independent F16 Brains (`128 -> H1 -> H2 -> 48` + `E_reg[8x8]`):**
-//!    Default `H1=48, H2=32` (`9,408` F16 params/org) or compact `H1=32, H2=24` (`6,184`
-//!    F16 params/org), strictly independent per organism (`INV-13`), with correlated
-//!    layer/retina/channel/`E_reg` mutations and clonal somatic fidelity.
-//!
-//! Every `field-ecology-v1*`, `v2*`, and `v3*` configuration leaves `RunConfig::v4` as
-//! `None`, preserving 100% byte-identical canonical TOML, hashes, and checkpoints.
+//! 1. **Selective Cell-Cell Adhesion & Apical-Basal PCP Polarity (`[v4.adhesion]`):**
+//!    Short-range Hertzian hard-core repulsion (`d < d_0`) plus selective tensile
+//!    cadherin adhesion (`d_0 <= d < R_adh`) supporting both homotypic and symmetric
+//!    heterotypic receptor-ligand tissue interfaces, modulated by Nissen-style
+//!    apical-basal wedge polarity `S_wedge` so 1-cell sheets, hollow cavities,
+//!    armored shells, and solid parenchyma emerge purely from local forces.
+//! 2. **Viscoelastic Tissue Mechanics & Active Contractile/Shear Muscles (`[v4.mechanics]`):**
+//!    Kelvin-Voigt internal tissue viscosity `gamma_visc * A_ij * (v_j - v_i)`
+//!    (Newton's 3rd law, strictly dissipative), active actomyosin radial contraction,
+//!    and tangential cell-over-cell crawling shear (exact Newton's 3rd law), paired
+//!    with brisk Stokesian swimming drag and ATP-paid active work.
+//! 3. **Exact Two-Pass Conservative Gap-Junction Conduction (`[v4.gap_junctions]`):**
+//!    Donor-capped passive Fickian ATP transfer down `E_i - E_j > 0` across adhered
+//!    contacts (`Transfer::Trophallaxis`, exact `INV-03`) plus direct neighbor
+//!    bioelectric state coupling `h_nbr` enabling multi-layer somatic organs and
+//!    body-wide reflexes.
+//! 4. **Direct Contact Phagocytosis & Physical Armor Shielding (`[v4.trophics]`):**
+//!    Two-pass victim-capped contact energy transfer between non-kin cells
+//!    (`Transfer::LyticRelease`, exact `INV-03`: predator gain, local field detritus,
+//!    and trophic heat) attenuated by costly membrane armor, with physical
+//!    autotroph-vs-armor-vs-predator uptake tradeoffs and Gompertz senescence.
+//! 5. **Clonal Epigenetic Differentiation & Hippo-YAP Oriented Mitosis (`[v4.epigenetics]`):**
+//!    Recurrent bioelectric state `h in [-1, 1]^4` modulates expressed 4D
+//!    cadherin/metabolic chemistry `c_eff = normalize(c_base + alpha * E_reg * h)`,
+//!    while local contact-inhibition crowding arrest (`g_hippo`) prevents solid
+//!    jamming and oriented close-contact budding spawns daughters adhered to parents.
+//! 6. **Lean Evolvable `28 -> H -> 16` + `E_reg[4x4]` F16 Cellular Brains:**
+//!    At `H = 16`, only `752` F16 parameters (`1,504` bytes/cell) — fast-evolving
+//!    under mutation-only natural selection and scaling cleanly to `500K-2M` live
+//!    cells at high tick rates on dual RTX 4090 GPUs.
+//! 7. **Sparse Drifting Nutrient Blooms & True Multi-Scale Rendering (`[v4.ambient]`, `[v4.visual]`):**
+//!    Localized drifting blooms across dark ocean voids, rendered as crisp 1-2 px
+//!    organic micro-grains at ecosystem zoom and 3D Voronoi tessellated cells only
+//!    at deep microscopic magnification.
 
 use serde::Deserialize;
 
@@ -54,52 +51,43 @@ use crate::model::{
 };
 use crate::schema::Scope;
 
-/// Checkpoint schema version for `field-ecology-v4` (`FLV4CKPT`).
-pub const WORLD_V4_CHUNK_VERSION: u32 = 5;
+/// Checkpoint schema version for `field-ecology-v4` multicellular biophysics (`FLV4CK06`).
+pub const WORLD_V4_CHUNK_VERSION: u32 = 6;
 
-/// Every modular `field-ecology-v4` feature toggle (12 stable kebab-case slugs).
+/// Every modular `field-ecology-v4` feature toggle (9 stable kebab-case slugs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum V4Feature {
-    /// 128-input SO(2)-equivariant geometric multi-ring spatial retina.
-    GeometricRetina = 0,
-    /// Overdamped low-Reynolds-number Stokesian mechanics + focal-adhesion anchoring.
-    OverdampedMechanics = 1,
-    /// 2x subgrid pure-field (`INV-08`) cell-resolved steric pressure.
-    SubgridSterics = 2,
-    /// Pure repulsive hard-core excluded volume (Option B non-INV-08 steric mode).
-    HardCoreSterics = 3,
-    /// Bidirectional paid morphogen secretion + enzymatic clearing.
-    BidirectionalMorphogens = 4,
-    /// Conserved extracellular lytic cytoplasm release (`Transfer::LyticRelease`).
-    ExtracellularDigestion = 5,
-    /// Short-range extracellular protease field + metabolic immunity armor tradeoff.
-    ProteaseEnzyme = 6,
-    /// Clonal epigenetic gene regulation of expressed 8D chemistry (`a_eff(h)`).
-    EpigeneticDifferentiation = 7,
-    /// Cell-expressed selective tight-junction conserved diffusion sealing.
-    SelectiveTightJunctions = 8,
-    /// 2D viscous fluid velocity field + Newton's 3rd-law recoil + upwind advection.
-    ViscousFluid = 9,
-    /// Static impermeable Neumann barriers & gravity.
-    EnvironmentGeometry = 10,
-    /// Pure read-only (`INV-09`) cellular presentation (`expressed`/`genome`/`lineage`).
-    CellularVisuals = 11,
+    /// Short-range selective homotypic/heterotypic cadherin cell-cell adhesion.
+    CellAdhesion = 0,
+    /// Apical-basal planar cell polarity (PCP) lateral+wedge sheet/lumen coupling.
+    PlanarPolarity = 1,
+    /// Kelvin-Voigt viscoelastic tissue coupling + active contractile/shear muscles.
+    ContractileTissue = 2,
+    /// Two-pass conservative gap-junction ATP & bioelectric `h` conduction.
+    GapJunctions = 3,
+    /// Two-pass conservative direct contact phagocytosis + costly physical armor.
+    ContactPredation = 4,
+    /// Clonal epigenetic `c_eff(h)` differentiation + Hippo-YAP oriented mitosis.
+    EpigeneticDifferentiation = 5,
+    /// Two-channel diffusible pheromone/scent morphogens.
+    ScentMorphogens = 6,
+    /// Static impermeable Neumann barriers.
+    EnvironmentGeometry = 7,
+    /// Pure read-only (`INV-09`) multi-scale cellular presentation.
+    CellularVisuals = 8,
 }
 
 impl V4Feature {
-    /// All 12 `field-ecology-v4` features in canonical bit order.
-    pub const ALL: [Self; 12] = [
-        Self::GeometricRetina,
-        Self::OverdampedMechanics,
-        Self::SubgridSterics,
-        Self::HardCoreSterics,
-        Self::BidirectionalMorphogens,
-        Self::ExtracellularDigestion,
-        Self::ProteaseEnzyme,
+    /// All 9 `field-ecology-v4` features in canonical bit order.
+    pub const ALL: [Self; 9] = [
+        Self::CellAdhesion,
+        Self::PlanarPolarity,
+        Self::ContractileTissue,
+        Self::GapJunctions,
+        Self::ContactPredation,
         Self::EpigeneticDifferentiation,
-        Self::SelectiveTightJunctions,
-        Self::ViscousFluid,
+        Self::ScentMorphogens,
         Self::EnvironmentGeometry,
         Self::CellularVisuals,
     ];
@@ -108,22 +96,19 @@ impl V4Feature {
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::GeometricRetina => "geometric-retina",
-            Self::OverdampedMechanics => "overdamped-mechanics",
-            Self::SubgridSterics => "subgrid-sterics",
-            Self::HardCoreSterics => "hard-core-sterics",
-            Self::BidirectionalMorphogens => "bidirectional-morphogens",
-            Self::ExtracellularDigestion => "extracellular-digestion",
-            Self::ProteaseEnzyme => "protease-enzyme",
+            Self::CellAdhesion => "cell-adhesion",
+            Self::PlanarPolarity => "planar-polarity",
+            Self::ContractileTissue => "contractile-tissue",
+            Self::GapJunctions => "gap-junctions",
+            Self::ContactPredation => "contact-predation",
             Self::EpigeneticDifferentiation => "epigenetic-differentiation",
-            Self::SelectiveTightJunctions => "selective-tight-junctions",
-            Self::ViscousFluid => "viscous-fluid",
+            Self::ScentMorphogens => "scent-morphogens",
             Self::EnvironmentGeometry => "environment-geometry",
             Self::CellularVisuals => "cellular-visuals",
         }
     }
 
-    /// Stable bit position in Checkpoint v5 feature bitmask.
+    /// Stable bit position in Checkpoint v6 feature bitmask.
     #[must_use]
     pub const fn bit(self) -> u64 {
         1_u64 << (self as u32)
@@ -139,28 +124,28 @@ impl V4Feature {
     }
 }
 
-/// Pure scientific `field-ecology-v4` 16-aligned ABI dimensions (identical across
+/// Pure scientific `field-ecology-v4` 4-aligned ABI dimensions (identical across
 /// Reference CPU, Apple Silicon Metal, and NVIDIA RTX 4090 CUDA).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct V4Abi {
-    /// Conserved chemical moment channels (`8`).
+    /// Conserved chemical moment channels (`4`).
     pub conserved_moment_channels: u32,
-    /// Bidirectional 4-octave morphogen channels (`8`).
+    /// Diffusible scent morphogen channels (`2`).
     pub morphogen_channels: u32,
-    /// Total planar F32 planes in `V4FieldState` (`24`).
+    /// Total planar F32 planes in `V4FieldState` (`8`).
     pub field_planes: u32,
-    /// Total SO(2)-equivariant geometric retina inputs (`128`, includes `h[0..8]`).
+    /// Total SO(2)-equivariant contact-quadrant + field inputs (`28`).
     pub input_width: u32,
-    /// Per-organism recurrent epigenetic state width (`8`).
+    /// Per-organism recurrent bioelectric/epigenetic state width (`4`).
     pub recurrent_state_width: u32,
-    /// Total linear controller output width (`48`, includes `h` target & gate logits).
+    /// Total linear controller output width (`16`).
     pub raw_output_width: u32,
-    /// Epigenetic regulatory matrix `E_reg` weights (`8 * 8 = 64`).
+    /// Epigenetic regulatory matrix `E_reg` weights (`4 * 4 = 16`).
     pub ereg_params: u32,
 }
 
 impl V4Abi {
-    /// Canonical `field-ecology-v4` 16-aligned ABI.
+    /// Canonical `field-ecology-v4` ABI.
     #[must_use]
     pub const fn canonical() -> Self {
         Self {
@@ -174,14 +159,14 @@ impl V4Abi {
         }
     }
 
-    /// Stable descriptor tag included in `ModelDescriptor`.
+    /// Compact canonical tag included in `ModelDescriptor`.
     #[must_use]
     pub fn descriptor_tag(self) -> String {
         format!(
-            "v4:planes={}:mom={}:morph={}:in={}:rec={}:out={}:ereg={}",
-            self.field_planes,
+            "c{}-m{}-p{}-in{}-h{}-out{}-ereg{}",
             self.conserved_moment_channels,
             self.morphogen_channels,
+            self.field_planes,
             self.input_width,
             self.recurrent_state_width,
             self.raw_output_width,
@@ -190,847 +175,938 @@ impl V4Abi {
     }
 }
 
-/// Top-level `[v4]` configuration table for `field-ecology-v4*` models.
-#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
-#[serde(deny_unknown_fields, default)]
+/// `[v4]` top-level multicellular biophysics configuration block.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V4Config {
-    /// `[v4.retina]`: 128-input geometric spatial vision vs pinhole ablation.
-    pub retina: V4RetinaConfig,
-    /// `[v4.mechanics]`: Overdamped Stokesian drag & controller focal-adhesion anchoring.
+    /// `[v4.mechanics]`: cell excluded volume, Stokesian drag, tissue viscosity,
+    /// actomyosin contraction, and tangential crawling shear.
+    #[serde(default)]
     pub mechanics: V4MechanicsConfig,
-    /// `[v4.sterics]`: Subgrid pure-field (`INV-08`), hard-core excluded volume, or coarse pressure.
-    pub sterics: V4StericsConfig,
-    /// `[v4.morphogens]`: 8-channel 4-octave bidirectional secretion & enzymatic clearing.
-    pub morphogens: V4MorphogenConfig,
-    /// `[v4.ambient]`: Continuous ambient sunlight & optional Beer-Lambert canopy shading.
-    pub ambient: V4AmbientConfig,
-    /// `[v4.environment]`: Static impermeable Neumann barriers (`open`/`border`/`grid`/`maze`) & gravity.
-    pub environment: V4EnvironmentConfig,
-    /// `[v4.fluid]`: 2D viscous fluid momentum field & flux-conservative upwind advection.
-    pub fluid: V4FluidConfig,
-    /// `[v4.trophics]`: Conserved extracellular lytic digestion, protease enzyme, immunity armor & senescence.
+    /// `[v4.adhesion]`: selective homotypic/heterotypic cadherin adhesion & PCP polarity.
+    #[serde(default)]
+    pub adhesion: V4AdhesionConfig,
+    /// `[v4.gap_junctions]`: conservative two-pass gap-junction ATP & bioelectric coupling.
+    #[serde(default)]
+    pub gap_junctions: V4GapJunctionConfig,
+    /// `[v4.trophics]`: direct contact phagocytosis, armor shielding, metabolic tradeoffs & aging.
+    #[serde(default)]
     pub trophics: V4TrophicsConfig,
-    /// `[v4.epigenetics]`: Clonal gene regulation of expressed 8D chemistry, remodeling cost & asymmetric budding.
+    /// `[v4.epigenetics]`: recurrent state dynamics, `c_eff(h)` regulation & Hippo-YAP mitosis.
+    #[serde(default)]
     pub epigenetics: V4EpigeneticsConfig,
-    /// `[v4.control]`: Motor gains, turn limit, reflex assist, and uptake valve settings.
-    pub control: V4ControlConfig,
-    /// `[v4.mutation]`: Correlated 2-layer structural, retina, channel & `E_reg` mutations + clonal fidelity.
+    /// `[v4.ambient]`: localized drifting nutrient blooms & background ocean energetics.
+    #[serde(default)]
+    pub ambient: V4AmbientConfig,
+    /// `[v4.morphogens]`: two-channel diffusible pheromone/scent morphogens.
+    #[serde(default)]
+    pub morphogens: V4MorphogenConfig,
+    /// `[v4.environment]`: optional impermeable Neumann chamber/maze barriers.
+    #[serde(default)]
+    pub environment: V4EnvironmentConfig,
+    /// `[v4.mutation]`: fast-evolving neural weight, `E_reg`, and biophysical trait mutation.
+    #[serde(default)]
     pub mutation: V4MutationConfig,
-    /// `[v4.visual]`: Pure presentation (`INV-09`, excluded from model identity).
+    /// `[v4.visual]`: pure read-only (`INV-09`) multi-scale organic cellular presentation.
+    #[serde(default)]
     pub visual: V4VisualConfig,
 }
 
 impl V4Config {
-    /// Canonical ABI for this `field-ecology-v4` configuration.
+    /// Canonical `V4Abi` for this configuration.
     #[must_use]
     pub const fn abi(&self) -> V4Abi {
         V4Abi::canonical()
     }
 
-    /// Whether this V4 configuration is strictly `INV-08` pure-field
-    /// (`true` for `subgrid-field`, `coarse-field`, and `off`; `false` for `hard-core`).
+    /// Whether this configuration satisfies strict pure-field `INV-08` (only true
+    /// when all direct pairwise mechanical/trophic/gap interactions are disabled).
     #[must_use]
     pub fn inv08_pure_field(&self) -> bool {
-        self.sterics.mode != "hard-core"
+        !self.adhesion.enabled
+            && !self.gap_junctions.enabled
+            && !self.trophics.predation_enabled
+            && self.mechanics.hard_core_stiffness == 0.0
+            && self.mechanics.viscous_coupling == 0.0
+            && self.mechanics.contractile_gain == 0.0
+            && self.mechanics.shear_crawl_gain == 0.0
     }
 
-    /// Whether `feature` is active in this configuration.
+    /// Whether a specific `V4Feature` is active.
     #[must_use]
     pub fn is_enabled(&self, feature: V4Feature) -> bool {
         match feature {
-            V4Feature::GeometricRetina => self.retina.mode == "geometric",
-            V4Feature::OverdampedMechanics => self.mechanics.mode == "overdamped",
-            V4Feature::SubgridSterics => self.sterics.mode == "subgrid-field",
-            V4Feature::HardCoreSterics => self.sterics.mode == "hard-core",
-            V4Feature::BidirectionalMorphogens => {
-                self.morphogens.enabled && self.morphogens.sculpt_mode == "bidirectional"
+            V4Feature::CellAdhesion => self.adhesion.enabled && self.adhesion.stiffness > 0.0,
+            V4Feature::PlanarPolarity => self.adhesion.enabled && self.adhesion.pcp_enabled,
+            V4Feature::ContractileTissue => {
+                self.mechanics.viscous_coupling > 0.0
+                    || self.mechanics.contractile_gain > 0.0
+                    || self.mechanics.shear_crawl_gain > 0.0
             }
-            V4Feature::ExtracellularDigestion => self.trophics.lytic_release_fraction > 0.0,
-            V4Feature::ProteaseEnzyme => self.trophics.protease_enabled,
-            V4Feature::EpigeneticDifferentiation => self.epigenetics.metabolic_differentiation,
-            V4Feature::SelectiveTightJunctions => self.sterics.tight_junction_kappa > 0.0,
-            V4Feature::ViscousFluid => self.fluid.enabled,
+            V4Feature::GapJunctions => {
+                self.gap_junctions.enabled && self.gap_junctions.conductance_per_second > 0.0
+            }
+            V4Feature::ContactPredation => {
+                self.trophics.predation_enabled && self.trophics.bite_rate_per_second > 0.0
+            }
+            V4Feature::EpigeneticDifferentiation => self.epigenetics.enabled,
+            V4Feature::ScentMorphogens => self.morphogens.enabled,
             V4Feature::EnvironmentGeometry => {
-                self.environment.enabled
-                    && (self.environment.layout != "open"
-                        || self.environment.gravity_x != 0.0
-                        || self.environment.gravity_y != 0.0)
+                self.environment.enabled && self.environment.layout != "open"
             }
             V4Feature::CellularVisuals => true,
         }
     }
 
-    /// Stable 64-bit bitmask of enabled scientific features (excludes presentation).
+    /// Bitmask of enabled `V4Feature`s for Checkpoint v6 headers.
     #[must_use]
     pub fn feature_bitmask(&self) -> u64 {
         let mut mask = 0_u64;
         for f in V4Feature::ALL {
-            if f.scope() == Scope::Model && self.is_enabled(f) {
+            if self.is_enabled(f) {
                 mask |= f.bit();
             }
         }
         mask
     }
 
-    /// Sorted list of enabled scientific feature slugs for `ModelDescriptor`.
+    /// Sorted list of enabled scientific (non-presentation) feature slugs.
     #[must_use]
     pub fn enabled_scientific_slugs_sorted(&self) -> Vec<&'static str> {
         let mut slugs: Vec<&'static str> = V4Feature::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|f| f.scope() == Scope::Model && self.is_enabled(*f))
             .map(V4Feature::slug)
             .collect();
         slugs.sort_unstable();
         slugs
     }
-
-    /// Per-channel `(diffusion, decay_per_second)` pairs for all 8 morphogen channels (4 octaves).
-    #[must_use]
-    pub fn morphogen_channel_params(&self) -> [(f64, f64); V4_MORPHOGEN_CHANNELS as usize] {
-        let m = &self.morphogens;
-        [
-            (m.octave0_diffusion, m.octave0_decay_per_second),
-            (m.octave0_diffusion, m.octave0_decay_per_second),
-            (m.octave1_diffusion, m.octave1_decay_per_second),
-            (m.octave1_diffusion, m.octave1_decay_per_second),
-            (m.octave2_diffusion, m.octave2_decay_per_second),
-            (m.octave2_diffusion, m.octave2_decay_per_second),
-            (m.octave3_diffusion, m.octave3_decay_per_second),
-            (m.octave3_diffusion, m.octave3_decay_per_second),
-        ]
-    }
 }
 
-/// `[v4.retina]`: 128-input SO(2)-equivariant geometric spatial retina.
+/// `[v4.mechanics]`: cell excluded volume, Stokesian drag, internal tissue viscosity,
+/// and active Newton's-3rd-law contractile/shear tissue forces.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4RetinaConfig {
-    /// Retina mode: `"geometric"` (Option A: full 8-probe multi-ring + `z_front` + Laplacians)
-    /// or `"pinhole"` (Option B ablation: zeroes ring probes, `z_front`, and Laplacians).
-    pub mode: String,
-    /// Inner probe ring radius `r_1` in world units (immediate neighbors & curvature).
-    pub inner_radius: f64,
-    /// Outer probe ring radius `r_2` in world units (distant shells, predators, and prey).
-    pub outer_radius: f64,
-    /// Energy saturation scale for Weber-Fechner `log1p` retina energy lanes.
-    pub energy_scale: f64,
-    /// Density saturation scale for retina organism-density lanes.
-    pub density_scale: f64,
-    /// Pressure saturation scale for pressure lanes.
-    pub pressure_scale: f64,
-    /// Protease concentration saturation scale for protease sensing lanes.
-    pub protease_scale: f64,
-}
-
-impl Default for V4RetinaConfig {
-    fn default() -> Self {
-        Self {
-            mode: "geometric".to_owned(),
-            inner_radius: 1.8,
-            outer_radius: 5.5,
-            energy_scale: 1.0,
-            density_scale: 2.5,
-            pressure_scale: 4.0,
-            protease_scale: 1.0,
-        }
-    }
-}
-
-/// `[v4.mechanics]`: Low-Reynolds-number overdamped cellular mechanics & active anchoring.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct V4MechanicsConfig {
-    /// Motion regime: `"overdamped"` (Option A: high Stokesian drag + anchoring)
-    /// or `"inertial"` (Option B: low-drag V3.1-style momentum).
-    pub mode: String,
-    /// Baseline viscous drag rate `gamma_base` (1 / s) in overdamped mode.
-    pub overdamped_drag_per_second: f64,
-    /// Controller focal-adhesion anchoring multiplier (`gamma_eff = gamma * (1 + anchor_gain * anchor^2)`).
-    /// Set `0.0` to disable active anchoring (pure constant drag).
-    pub anchor_drag_gain: f64,
-    /// Lateral strafe thrust multiplier relative to forward thrust (`0.0` = forward only).
+    /// Physical cell radius `r_cell` in world units (`diameter d_0 = 2 * cell_radius`).
+    #[serde(default = "default_cell_radius")]
+    pub cell_radius: f64,
+    /// Viscous Stokesian fluid drag `gamma` (`1/s`).
+    #[serde(default = "default_drag")]
+    pub drag_per_second: f64,
+    /// Maximum active swimming acceleration along polarity (`world_units / s^2`).
+    #[serde(default = "default_max_accel")]
+    pub max_acceleration: f64,
+    /// Hard speed cap (`world_units / s`).
+    #[serde(default = "default_max_speed")]
+    pub max_speed: f64,
+    /// Lateral-to-forward propulsion ratio.
+    #[serde(default = "default_lateral_ratio")]
     pub lateral_thrust_ratio: f64,
+    /// Maximum neural turning rate (`rad / s`).
+    #[serde(default = "default_turn_limit")]
+    pub turn_rate_limit: f64,
+    /// Hertzian hard-core repulsion stiffness for `d < d_0`.
+    #[serde(default = "default_hard_core")]
+    pub hard_core_stiffness: f64,
+    /// Kelvin-Voigt dissipative velocity coupling `gamma_visc * A_ij * (v_j - v_i)`.
+    #[serde(default = "default_viscous_coupling")]
+    pub viscous_coupling: f64,
+    /// Active Newton's-3rd-law actomyosin contractile force gain along adhered bonds.
+    #[serde(default = "default_contractile_gain")]
+    pub contractile_gain: f64,
+    /// Active Newton's-3rd-law tangential crawl/shear force gain against adhered neighbors.
+    #[serde(default = "default_shear_gain")]
+    pub shear_crawl_gain: f64,
+    /// Metabolic energy cost per unit squared active propulsion/muscle effort per second.
+    #[serde(default = "default_work_cost")]
+    pub active_work_cost: f64,
+}
+
+const fn default_cell_radius() -> f64 {
+    0.50
+}
+const fn default_drag() -> f64 {
+    5.0
+}
+const fn default_max_accel() -> f64 {
+    42.0
+}
+const fn default_max_speed() -> f64 {
+    10.0
+}
+const fn default_lateral_ratio() -> f64 {
+    0.65
+}
+const fn default_turn_limit() -> f64 {
+    5.0
+}
+const fn default_hard_core() -> f64 {
+    55.0
+}
+const fn default_viscous_coupling() -> f64 {
+    4.5
+}
+const fn default_contractile_gain() -> f64 {
+    14.0
+}
+const fn default_shear_gain() -> f64 {
+    10.0
+}
+const fn default_work_cost() -> f64 {
+    0.06
 }
 
 impl Default for V4MechanicsConfig {
     fn default() -> Self {
         Self {
-            mode: "overdamped".to_owned(),
-            overdamped_drag_per_second: 18.0,
-            anchor_drag_gain: 14.0,
-            lateral_thrust_ratio: 0.65,
+            cell_radius: default_cell_radius(),
+            drag_per_second: default_drag(),
+            max_acceleration: default_max_accel(),
+            max_speed: default_max_speed(),
+            lateral_thrust_ratio: default_lateral_ratio(),
+            turn_rate_limit: default_turn_limit(),
+            hard_core_stiffness: default_hard_core(),
+            viscous_coupling: default_viscous_coupling(),
+            contractile_gain: default_contractile_gain(),
+            shear_crawl_gain: default_shear_gain(),
+            active_work_cost: default_work_cost(),
         }
     }
 }
 
-/// `[v4.sterics]`: Cell-resolved steric exclusion & selective tight-junction permeability.
+/// `[v4.adhesion]`: selective cadherin adhesion & apical-basal PCP wedge polarity.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4StericsConfig {
-    /// Steric mode:
-    /// - `"subgrid-field"` (Option A, strictly `INV-08` pure-field): `2x` finer continuum density/pressure grid.
-    /// - `"hard-core"` (Option B): purely repulsive short-range excluded volume (`d < 2 * cell_radius`, zero adhesion).
-    /// - `"coarse-field"` (Option C): `1x` grid continuum pressure (V3.1 baseline).
-    /// - `"off"`: zero steric repulsion.
-    pub mode: String,
-    /// Equation of state for continuum pressure (`"linear"`, `"quadratic"`, `"cubic"`).
-    pub eos_mode: String,
-    /// Stiffness coefficient `kappa_P` for continuum pressure.
-    pub stiffness_kappa: f64,
-    /// Rest density threshold `rho_0` above which continuum steric pressure activates.
-    pub rest_density: f64,
-    /// Upper clamp on pressure magnitude.
-    pub max_pressure: f64,
-    /// Steric pressure acceleration gain `-force_gain * grad P`.
-    pub force_gain: f64,
-    /// Physical hard-core radius in world units (used by `"hard-core"` and `"subgrid-field"` kernel).
-    pub body_radius: f64,
-    /// Hard-core excluded-volume stiffness acceleration gain (when `mode = "hard-core"`).
-    pub hard_core_stiffness: f64,
-    /// Symmetric flux-form tight-junction permeability resistance `kappa_tj >= 0`.
-    pub tight_junction_kappa: f64,
-    /// Whether tight-junction density is weighted by each organism's neural expression (`true`)
-    /// or unweighted total density (`false`).
-    pub selective_tight_junctions: bool,
-}
-
-impl Default for V4StericsConfig {
-    fn default() -> Self {
-        Self {
-            mode: "subgrid-field".to_owned(),
-            eos_mode: "linear".to_owned(),
-            stiffness_kappa: 8.0,
-            rest_density: 0.0,
-            max_pressure: 24.0,
-            force_gain: 4.5,
-            body_radius: 0.45,
-            hard_core_stiffness: 24.0,
-            tight_junction_kappa: 2.5,
-            selective_tight_junctions: true,
-        }
-    }
-}
-
-/// `[v4.morphogens]`: 8-channel 4-octave bidirectional signaling & enzymatic clearing.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4MorphogenConfig {
-    /// Master toggle for morphogen transport, secretion, and clearing.
+#[serde(deny_unknown_fields)]
+pub struct V4AdhesionConfig {
+    /// Master toggle for selective cell-cell tensile adhesion (for clean ablations).
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Sculpting mode: `"bidirectional"` (Option A: paid secretion + paid enzymatic clearing)
-    /// or `"secrete-only"` (Option B: V3.1 positive secretion only).
-    pub sculpt_mode: String,
-    /// Octave 0 (channels 0..2) diffusion (`L ~ 1.2` cells).
-    pub octave0_diffusion: f64,
-    /// Octave 0 exponential decay rate (1 / s).
-    pub octave0_decay_per_second: f64,
-    /// Octave 1 (channels 2..4) diffusion (`L ~ 3.8` cells).
-    pub octave1_diffusion: f64,
-    /// Octave 1 exponential decay rate (1 / s).
-    pub octave1_decay_per_second: f64,
-    /// Octave 2 (channels 4..6) diffusion (`L ~ 12` cells).
-    pub octave2_diffusion: f64,
-    /// Octave 2 exponential decay rate (1 / s).
-    pub octave2_decay_per_second: f64,
-    /// Octave 3 (channels 6..8) diffusion (`L ~ 33` cells).
-    pub octave3_diffusion: f64,
-    /// Octave 3 exponential decay rate (1 / s).
-    pub octave3_decay_per_second: f64,
-    /// Energy dissipated (`Flow::Signaling`) per unit morphogen mass secreted.
-    pub secretion_cost_per_unit: f64,
-    /// Maximum morphogen mass secreted per channel per simulation second.
-    pub max_secretion_rate_per_second: f64,
-    /// Maximum enzymatic clearing rate `k_clear` (1 / s) when `u_k < 0`.
-    pub max_clear_rate_per_second: f64,
-    /// Energy dissipated (`Flow::Signaling`) per unit clearing effort `|u_k| * k_clear * dt`.
-    pub clear_cost_per_unit: f64,
-    /// Weber-Fechner sensing saturation scale `s_0`.
-    pub sensing_scale: f64,
-    /// Gradient scale `L_grad` for `tanh(L_grad * g)`.
-    pub gradient_length_scale: f64,
+    /// Interaction cutoff radius in cell diameters (`R_adh = range_diameters * 2 * cell_radius`).
+    #[serde(default = "default_adh_range")]
+    pub range_diameters: f64,
+    /// Peak tensile cadherin adhesion stiffness (`world_units / s^2`).
+    #[serde(default = "default_adh_stiffness")]
+    pub stiffness: f64,
+    /// Minimum cadherin match `tau_cad in [0, 0.95]` required for positive binding.
+    #[serde(default = "default_cad_thresh")]
+    pub cadherin_threshold: f64,
+    /// Enable apical-basal PCP lateral+wedge modulation `S_wedge`.
+    #[serde(default = "default_true")]
+    pub pcp_enabled: bool,
+    /// Deterministic clamped polarity alignment & wedge curvature torque rate (`rad/s`).
+    #[serde(default = "default_pcp_torque")]
+    pub pcp_torque_rate: f64,
+    /// Maximum magnitude of spontaneous wedge curvature `|beta| <= max_wedge`.
+    #[serde(default = "default_max_wedge")]
+    pub max_wedge: f64,
+    /// Initial founder baseline adhesion propensity in `[0.05, 0.95]`.
+    #[serde(default = "default_base_adh_init")]
+    pub base_adhesion_init: f64,
 }
 
-impl Default for V4MorphogenConfig {
+const fn default_true() -> bool {
+    true
+}
+const fn default_adh_range() -> f64 {
+    2.2
+}
+const fn default_adh_stiffness() -> f64 {
+    18.0
+}
+const fn default_cad_thresh() -> f64 {
+    0.15
+}
+const fn default_pcp_torque() -> f64 {
+    4.0
+}
+const fn default_max_wedge() -> f64 {
+    0.35
+}
+const fn default_base_adh_init() -> f64 {
+    0.65
+}
+
+impl Default for V4AdhesionConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            sculpt_mode: "bidirectional".to_owned(),
-            octave0_diffusion: 1.8,
-            octave0_decay_per_second: 1.2,
-            octave1_diffusion: 8.0,
-            octave1_decay_per_second: 0.55,
-            octave2_diffusion: 32.0,
-            octave2_decay_per_second: 0.22,
-            octave3_diffusion: 100.0,
-            octave3_decay_per_second: 0.09,
-            secretion_cost_per_unit: 0.008,
-            max_secretion_rate_per_second: 2.5,
-            max_clear_rate_per_second: 4.0,
-            clear_cost_per_unit: 0.006,
-            sensing_scale: 1.0,
-            gradient_length_scale: 4.0,
+            range_diameters: default_adh_range(),
+            stiffness: default_adh_stiffness(),
+            cadherin_threshold: default_cad_thresh(),
+            pcp_enabled: true,
+            pcp_torque_rate: default_pcp_torque(),
+            max_wedge: default_max_wedge(),
+            base_adhesion_init: default_base_adh_init(),
         }
     }
 }
 
-/// `[v4.ambient]`: Continuous ambient energy substrate & optical canopy shading.
+/// `[v4.gap_junctions]`: exact two-pass conservative ATP & bioelectric conduction.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4AmbientConfig {
-    /// Enable continuous ambient energy inflow across fluid (`B == 0`) cells.
+#[serde(deny_unknown_fields)]
+pub struct V4GapJunctionConfig {
+    /// Master toggle for gap-junction energy/signal conduction.
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Mean ambient energy inflow per unit world area per simulation second.
+    /// Fickian ATP conductance `kappa_gap` (`1/s`) across adhered contacts (`E_i > E_j`).
+    #[serde(default = "default_gap_cond")]
+    pub conductance_per_second: f64,
+    /// Maximum fraction of a donor's energy transferable per tick (`<= 0.45`).
+    #[serde(default = "default_gap_max_frac")]
+    pub max_transfer_fraction: f64,
+    /// Resistive conduction heat loss fraction logged to `Flow::TrophallaxisLoss`.
+    #[serde(default = "default_gap_loss")]
+    pub conduction_loss_fraction: f64,
+    /// Weight of bonded-neighbor bioelectric state `h_nbr` sensing.
+    #[serde(default = "default_one")]
+    pub signal_coupling: f64,
+}
+
+const fn default_gap_cond() -> f64 {
+    3.5
+}
+const fn default_gap_max_frac() -> f64 {
+    0.35
+}
+const fn default_gap_loss() -> f64 {
+    0.05
+}
+const fn default_one() -> f64 {
+    1.0
+}
+
+impl Default for V4GapJunctionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            conductance_per_second: default_gap_cond(),
+            max_transfer_fraction: default_gap_max_frac(),
+            conduction_loss_fraction: default_gap_loss(),
+            signal_coupling: default_one(),
+        }
+    }
+}
+
+/// `[v4.trophics]`: direct contact phagocytosis, physical armor, tradeoffs & senescence.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct V4TrophicsConfig {
+    /// Master toggle for direct contact phagocytosis/predation.
+    #[serde(default = "default_true")]
+    pub predation_enabled: bool,
+    /// Contact predation range in cell diameters (`<= adhesion.range_diameters`).
+    #[serde(default = "default_bite_range")]
+    pub bite_range_diameters: f64,
+    /// Peak energy extraction rate (`energy / s`) on naked non-kin contact.
+    #[serde(default = "default_bite_rate")]
+    pub bite_rate_per_second: f64,
+    /// Minimum chemical/cadherin mismatch `delta_min` required for predation (protects kin!).
+    #[serde(default = "default_kin_mismatch")]
+    pub kin_mismatch_threshold: f64,
+    /// Fraction of bitten energy directly assimilated by predator.
+    #[serde(default = "default_pred_eff")]
+    pub predation_efficiency: f64,
+    /// Fraction of bitten cytoplasm spilled into the local conserved nutrient field.
+    /// Must satisfy `predation_efficiency + detritus_fraction <= 1.0`.
+    #[serde(default = "default_detritus_frac")]
+    pub detritus_fraction: f64,
+    /// Maximum predation reduction at full armor (`armor = 1.0`).
+    #[serde(default = "default_armor_red")]
+    pub armor_damage_reduction: f64,
+    /// Quadratic armor maintenance cost (`E/s` at `armor = 1.0`).
+    #[serde(default = "default_armor_maint")]
+    pub armor_maintenance_per_second: f64,
+    /// Quadratic bite enzyme maintenance cost (`E/s` at `bite = 1.0`).
+    #[serde(default = "default_bite_maint")]
+    pub bite_maintenance_per_second: f64,
+    /// Autotrophic field-uptake penalty at full armor (`1 - penalty * armor`).
+    #[serde(default = "default_armor_pen")]
+    pub armor_uptake_penalty: f64,
+    /// Autotrophic field-uptake penalty at full bite (`1 - penalty * bite`).
+    #[serde(default = "default_bite_pen")]
+    pub bite_uptake_penalty: f64,
+    /// Gompertz metabolic senescence timescale (`s`; `0.0` disables aging).
+    #[serde(default = "default_sen_scale")]
+    pub senescence_scale_seconds: f64,
+    /// Cap on Gompertz basal maintenance multiplier.
+    #[serde(default = "default_sen_max")]
+    pub senescence_max_multiplier: f64,
+}
+
+const fn default_bite_range() -> f64 {
+    1.45
+}
+const fn default_bite_rate() -> f64 {
+    6.5
+}
+const fn default_kin_mismatch() -> f64 {
+    0.18
+}
+const fn default_pred_eff() -> f64 {
+    0.72
+}
+const fn default_detritus_frac() -> f64 {
+    0.18
+}
+const fn default_armor_red() -> f64 {
+    0.88
+}
+const fn default_armor_maint() -> f64 {
+    0.22
+}
+const fn default_bite_maint() -> f64 {
+    0.18
+}
+const fn default_armor_pen() -> f64 {
+    0.55
+}
+const fn default_bite_pen() -> f64 {
+    0.68
+}
+const fn default_sen_scale() -> f64 {
+    160.0
+}
+const fn default_sen_max() -> f64 {
+    8.0
+}
+
+impl Default for V4TrophicsConfig {
+    fn default() -> Self {
+        Self {
+            predation_enabled: true,
+            bite_range_diameters: default_bite_range(),
+            bite_rate_per_second: default_bite_rate(),
+            kin_mismatch_threshold: default_kin_mismatch(),
+            predation_efficiency: default_pred_eff(),
+            detritus_fraction: default_detritus_frac(),
+            armor_damage_reduction: default_armor_red(),
+            armor_maintenance_per_second: default_armor_maint(),
+            bite_maintenance_per_second: default_bite_maint(),
+            armor_uptake_penalty: default_armor_pen(),
+            bite_uptake_penalty: default_bite_pen(),
+            senescence_scale_seconds: default_sen_scale(),
+            senescence_max_multiplier: default_sen_max(),
+        }
+    }
+}
+
+/// `[v4.epigenetics]`: clonal bioelectric differentiation & Hippo-YAP oriented mitosis.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct V4EpigeneticsConfig {
+    /// Master toggle for `c_eff = normalize(c_base + modulation_strength * E_reg * h)`.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Exponential mixing rate per tick for recurrent state `h` (`(0, 1]`).
+    #[serde(default = "default_h_rate")]
+    pub state_update_rate: f64,
+    /// Gain of `E_reg * h` perturbing expressed 4D cadherin/chemistry `c_eff`.
+    #[serde(default = "default_epi_mod")]
+    pub modulation_strength: f64,
+    /// Hippo-YAP contact-inhibition crowding limit (`contact_count >= limit` arrests mitosis).
+    #[serde(default = "default_hippo_limit")]
+    pub hippo_crowding_limit: f64,
+    /// Use neural `bud_angle` relative to polarity `theta` for mitosis placement.
+    #[serde(default = "default_true")]
+    pub oriented_budding: bool,
+    /// Daughter spawn offset in cell diameters (`0.95` spawns daughter adhered to parent!).
+    #[serde(default = "default_bud_offset")]
+    pub budding_offset_diameters: f64,
+    /// Magnitude of heritable asymmetric epigenetic kick applied to daughter `h` at mitosis.
+    #[serde(default = "default_asym_kick")]
+    pub asymmetric_division_kick: f64,
+}
+
+const fn default_h_rate() -> f64 {
+    0.25
+}
+const fn default_epi_mod() -> f64 {
+    1.10
+}
+const fn default_hippo_limit() -> f64 {
+    6.5
+}
+const fn default_bud_offset() -> f64 {
+    0.95
+}
+const fn default_asym_kick() -> f64 {
+    0.25
+}
+
+impl Default for V4EpigeneticsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            state_update_rate: default_h_rate(),
+            modulation_strength: default_epi_mod(),
+            hippo_crowding_limit: default_hippo_limit(),
+            oriented_budding: true,
+            budding_offset_diameters: default_bud_offset(),
+            asymmetric_division_kick: default_asym_kick(),
+        }
+    }
+}
+
+/// `[v4.ambient]`: localized drifting nutrient blooms & background ocean energetics.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct V4AmbientConfig {
+    /// Enable ambient conserved energy injection.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Mean injected energy per world unit area per second (`C.17` normalized total power).
+    #[serde(default = "default_power_area")]
     pub power_per_area: f64,
-    /// Linear vertical photic gradient in `[-0.95, 0.95]`.
-    pub spatial_gradient_y: f64,
-    /// Slow spatiotemporal modulation wave amplitude in `[0, 0.95]`.
-    pub wave_amplitude: f64,
-    /// Modulation wave period in simulation seconds.
-    pub wave_period_seconds: f64,
-    /// Chemical signature mode: `"neutral"`, `"bands"`, `"biome-mosaic"`, or `"uniform-axis"`.
-    pub chemical_mode: String,
-    /// Moment purity in `[0, 1]`.
-    pub chemical_purity: f64,
-    /// Beer-Lambert optical canopy self-shading coefficient `alpha_shade >= 0`.
-    pub canopy_shading: f64,
-    /// Optional count of drifting patchy Gaussian solar blooms (`0` = uniform sheet; `1..=16`).
+    /// Number of drifting localized Gaussian nutrient blooms (`0` = uniform ambient sheet).
+    #[serde(default = "default_bloom_count")]
     pub bloom_count: u32,
-    /// Gaussian spatial radius `sigma` (world units) of each drifting solar bloom.
+    /// Gaussian radius `sigma` of each nutrient bloom in world units.
+    #[serde(default = "default_bloom_radius")]
     pub bloom_radius: f64,
-    /// Steady toroidal drift speed of each solar bloom (world units / simulation second).
+    /// Drift speed of nutrient blooms across the periodic torus (`world_units / s`).
+    #[serde(default = "default_bloom_speed")]
     pub bloom_speed: f64,
-    /// Uniform oligotrophic background fraction in `[0, 1]` outside solar blooms
-    /// (total mean solar power remains strictly equal to `power_per_area`, `INV-03`).
+    /// Fraction of total ambient power spread as faint uniform background (`0.04` = dark ocean!).
+    #[serde(default = "default_bloom_bg")]
     pub bloom_background_fraction: f64,
+    /// Chemical moment purity `||m|| / e` of injected nutrients (`[0, 1]`).
+    #[serde(default = "default_chem_purity")]
+    pub chemical_purity: f64,
+    /// Mild Beer-Lambert shading factor (`0` = unshaded, `0.08` = mild shading).
+    #[serde(default = "default_canopy")]
+    pub canopy_shading: f64,
+}
+
+const fn default_power_area() -> f64 {
+    0.42
+}
+const fn default_bloom_count() -> u32 {
+    24
+}
+const fn default_bloom_radius() -> f64 {
+    18.0
+}
+const fn default_bloom_speed() -> f64 {
+    1.8
+}
+const fn default_bloom_bg() -> f64 {
+    0.04
+}
+const fn default_chem_purity() -> f64 {
+    0.45
+}
+const fn default_canopy() -> f64 {
+    0.08
 }
 
 impl Default for V4AmbientConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            power_per_area: 1.35,
-            spatial_gradient_y: 0.0,
-            wave_amplitude: 0.20,
-            wave_period_seconds: 140.0,
-            chemical_mode: "biome-mosaic".to_owned(),
-            chemical_purity: 0.50,
-            canopy_shading: 0.12,
-            bloom_count: 0,
-            bloom_radius: 28.0,
-            bloom_speed: 0.45,
-            bloom_background_fraction: 0.08,
+            power_per_area: default_power_area(),
+            bloom_count: default_bloom_count(),
+            bloom_radius: default_bloom_radius(),
+            bloom_speed: default_bloom_speed(),
+            bloom_background_fraction: default_bloom_bg(),
+            chemical_purity: default_chem_purity(),
+            canopy_shading: default_canopy(),
         }
     }
 }
 
-/// `[v4.environment]`: Static impermeable Neumann barriers & conservative gravity.
+/// `[v4.morphogens]`: two-channel diffusible pheromone/scent morphogens.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4EnvironmentConfig {
-    /// Enable barrier masking and gravity.
+#[serde(deny_unknown_fields)]
+pub struct V4MorphogenConfig {
+    /// Enable paid scent morphogen secretion & transport.
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Barrier layout: `"open"`, `"border"`, `"grid"`, or `"maze"`.
+    /// Diffusion coefficient for fast local trail/alarm channel `0`.
+    #[serde(default = "default_diff_fast")]
+    pub diffusion_fast: f64,
+    /// Exponential decay rate (`1/s`) for channel `0`.
+    #[serde(default = "default_decay_fast")]
+    pub decay_fast: f64,
+    /// Diffusion coefficient for slow long-range beacon channel `1`.
+    #[serde(default = "default_diff_slow")]
+    pub diffusion_slow: f64,
+    /// Exponential decay rate (`1/s`) for channel `1`.
+    #[serde(default = "default_decay_slow")]
+    pub decay_slow: f64,
+    /// Maximum morphogen secretion rate per second per channel.
+    #[serde(default = "default_sec_rate")]
+    pub secretion_rate: f64,
+    /// Metabolic energy cost per unit secreted morphogen (`Flow::Signaling`).
+    #[serde(default = "default_sec_cost")]
+    pub secretion_cost: f64,
+}
+
+const fn default_diff_fast() -> f64 {
+    2.5
+}
+const fn default_decay_fast() -> f64 {
+    1.2
+}
+const fn default_diff_slow() -> f64 {
+    18.0
+}
+const fn default_decay_slow() -> f64 {
+    0.25
+}
+const fn default_sec_rate() -> f64 {
+    2.0
+}
+const fn default_sec_cost() -> f64 {
+    0.008
+}
+
+impl Default for V4MorphogenConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            diffusion_fast: default_diff_fast(),
+            decay_fast: default_decay_fast(),
+            diffusion_slow: default_diff_slow(),
+            decay_slow: default_decay_slow(),
+            secretion_rate: default_sec_rate(),
+            secretion_cost: default_sec_cost(),
+        }
+    }
+}
+
+/// `[v4.environment]`: optional static impermeable mineral walls/chambers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct V4EnvironmentConfig {
+    /// Enable barrier walls (`false` for open periodic ocean).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Layout: `"open"` | `"border"` | `"chambers"` | `"maze"`.
+    #[serde(default = "default_env_layout")]
     pub layout: String,
-    /// Number of chambers along x/y when `layout == "grid"` or `"maze"`.
+    /// Horizontal chamber count for `"chambers"` / `"maze"`.
+    #[serde(default = "default_four")]
     pub chamber_count_x: u32,
-    /// Number of chambers along y.
+    /// Vertical chamber count for `"chambers"` / `"maze"`.
+    #[serde(default = "default_four")]
     pub chamber_count_y: u32,
-    /// Wall thickness in grid cells.
+    /// Wall thickness in field grid cells.
+    #[serde(default = "default_two")]
     pub wall_thickness_cells: u32,
-    /// Doorway slit width in grid cells.
+    /// Doorway opening width in field grid cells.
+    #[serde(default = "default_six")]
     pub slit_width_cells: u32,
-    /// Braid loop fraction in `[0, 1]` when `layout == "maze"`.
-    pub maze_braid_fraction: f64,
-    /// Specular elastic restitution off solid walls in `[0, 1]`.
+    /// Elastic wall bounce restitution in `[0, 1]`.
+    #[serde(default = "default_restitution")]
     pub wall_restitution: f64,
-    /// Uniform horizontal gravity acceleration.
-    pub gravity_x: f64,
-    /// Uniform vertical gravity acceleration.
-    pub gravity_y: f64,
+}
+
+fn default_env_layout() -> String {
+    "open".to_owned()
+}
+const fn default_four() -> u32 {
+    4
+}
+const fn default_two() -> u32 {
+    2
+}
+const fn default_six() -> u32 {
+    6
+}
+const fn default_restitution() -> f64 {
+    0.35
 }
 
 impl Default for V4EnvironmentConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            layout: "open".to_owned(),
-            chamber_count_x: 4,
-            chamber_count_y: 4,
-            wall_thickness_cells: 2,
-            slit_width_cells: 6,
-            maze_braid_fraction: 0.25,
-            wall_restitution: 0.35,
-            gravity_x: 0.0,
-            gravity_y: 0.0,
+            enabled: false,
+            layout: default_env_layout(),
+            chamber_count_x: default_four(),
+            chamber_count_y: default_four(),
+            wall_thickness_cells: default_two(),
+            slit_width_cells: default_six(),
+            wall_restitution: default_restitution(),
         }
     }
 }
 
-/// `[v4.fluid]`: 2D viscous fluid momentum field & upwind scalar advection.
+/// `[v4.mutation]`: fast-evolving neural weight, `E_reg`, and biophysical trait mutation.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4FluidConfig {
-    /// Enable 2D fluid momentum transport.
-    pub enabled: bool,
-    /// Kinematic shear viscosity `nu`.
-    pub viscosity: f64,
-    /// Linear substrate friction rate (1 / s).
-    pub friction_per_second: f64,
-    /// Newton's 3rd-law reaction coupling from organism thrusts into fluid velocity.
-    pub reaction_coupling: f64,
-    /// Maximum fluid velocity magnitude clamp.
-    pub max_speed: f64,
-    /// Red-Black Gauss-Seidel divergence-cleaning sweeps (`0` = damped compressible film, `> 0` = incompressible).
-    pub projection_sweeps: u32,
-    /// Advect conserved `(e, m_0..m_7)` by fluid velocity.
-    pub advect_conserved: bool,
-    /// Advect morphogens `(s_0..s_7)` and protease `L` by fluid velocity.
-    pub advect_morphogens: bool,
-    /// Fluid vorticity torque coupling onto organism heading.
-    pub vorticity_turn_coupling: f64,
-}
-
-impl Default for V4FluidConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            viscosity: 0.85,
-            friction_per_second: 0.12,
-            reaction_coupling: 0.45,
-            max_speed: 5.0,
-            projection_sweeps: 0,
-            advect_conserved: true,
-            advect_morphogens: true,
-            vorticity_turn_coupling: 0.55,
-        }
-    }
-}
-
-/// `[v4.trophics]`: Conserved extracellular lytic digestion, protease enzyme & armor tradeoff.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4TrophicsConfig {
-    /// Enable active lytic secretion.
-    pub lysis_enabled: bool,
-    /// Active lysis mode:
-    /// - `"neural-directed"` (Option A): neural controller chooses 8D lytic chemical vector `d_lyse` projected ahead of nose.
-    /// - `"symplectic"` (Option B): fixed 90°-orthogonal `J * a_eff` at body position.
-    /// - `"forward-kin"` (Option C): `+a_eff` projected ahead of nose.
-    pub lysis_mode: String,
-    /// Maximum fractional internal energy rate for active conserved chemical lysis (1 / s).
-    pub lysis_rate_per_second: f64,
-    /// Conserved transfer efficiency for active lysis emission (`[0, 1]`).
-    pub lysis_efficiency: f64,
-    /// **Extracellular Digestion (`Transfer::LyticRelease`):** Fraction in `[0, 1]` of
-    /// chemical-toxicity and protease damage that ruptures into edible extracellular
-    /// conserved field energy `e` (remainder `(1 - f)` dissipates as `Flow::Toxicity`).
-    /// Setting `0.0` reproduces V3.1's 100%-dissipated toxicity (Option B ablation).
-    pub lytic_release_fraction: f64,
-    /// Purity of released lysed cytoplasmic chemistry (`0.0` = universally edible neutral
-    /// nutrient; `> 0` = retains victim's expressed affinity direction).
-    pub lytic_release_purity: f64,
-    /// Enable the short-range extracellular protease/lysin enzyme plane (`Plane 17`).
-    pub protease_enabled: bool,
-    /// Protease diffusion coefficient (short-range: `~1.0–2.5`).
-    pub protease_diffusion: f64,
-    /// Protease exponential decay rate (1 / s, fast clearance: `~2.0–4.0`).
-    pub protease_decay_per_second: f64,
-    /// Maximum protease mass secreted per second when lysis gate activates.
-    pub protease_max_rate_per_second: f64,
-    /// Metabolic energy cost (`Flow::Signaling`) per unit protease mass secreted.
-    pub protease_secretion_cost: f64,
-    /// Damage rate (energy / s per unit protease concentration) inflicted on unarmored cells.
-    pub protease_damage_rate: f64,
-    /// Additional basal maintenance multiplier at full immunity (`immunity = 1.0`):
-    /// `maint_eff = basal * (1 + immunity_maintenance_cost * immunity^2)` (real armor tradeoff!).
-    pub immunity_maintenance_cost: f64,
-    /// Symplectic metabolic waste recycling fraction in `[0, 1]`.
-    pub symplectic_waste_fraction: f64,
-    /// Strict quadratic trophic specialization (`eff_max * max(0, cos_a)^2` vs neutral `0.35 * eff_max`).
-    pub strict_trophics: bool,
-    /// Senescence age scale in simulation seconds (`0` = disabled).
-    pub senescence_scale_seconds: f64,
-    /// Maximum senescence maintenance multiplier (`>= 1`).
-    pub senescence_max_multiplier: f64,
-}
-
-impl Default for V4TrophicsConfig {
-    fn default() -> Self {
-        Self {
-            lysis_enabled: true,
-            lysis_mode: "neural-directed".to_owned(),
-            lysis_rate_per_second: 1.20,
-            lysis_efficiency: 0.90,
-            lytic_release_fraction: 0.80,
-            lytic_release_purity: 0.25,
-            protease_enabled: true,
-            protease_diffusion: 1.6,
-            protease_decay_per_second: 2.5,
-            protease_max_rate_per_second: 2.0,
-            protease_secretion_cost: 0.035,
-            protease_damage_rate: 3.5,
-            immunity_maintenance_cost: 0.75,
-            symplectic_waste_fraction: 0.85,
-            strict_trophics: true,
-            senescence_scale_seconds: 120.0,
-            senescence_max_multiplier: 6.0,
-        }
-    }
-}
-
-/// `[v4.epigenetics]`: Clonal Gene Regulatory Network differentiation & asymmetric budding.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4EpigeneticsConfig {
-    /// Enable recurrent epigenetic state `h[0..8]`.
-    pub recurrent_enabled: bool,
-    /// **Option A (`true`) vs Option B (`false`):** Let recurrent state `h` modulate
-    /// expressed 8D chemical affinity `a_eff = normalize(a_base + alpha_epi * E_reg * h)`
-    /// so a single clonal genome can differentiate into metabolically distinct cell types!
-    pub metabolic_differentiation: bool,
-    /// Epigenetic modulation strength `alpha_epi >= 0` (`0.0` = static genetic affinity).
-    pub modulation_strength: f64,
-    /// Honest metabolic remodeling cost (`Flow::Remodeling`) per squared shift `||a_eff' - a_eff||^2` per tick.
-    pub remodeling_cost: f64,
-    /// Bias added to the GRU-like epigenetic gate (`larger = slower, stickier cell fates`).
-    pub gate_bias: f64,
-    /// Enable neural-chosen oriented budding angles (`true`) vs isotropic random angles (`false`).
-    pub oriented_budding: bool,
-    /// Amplitude of asymmetric epigenetic kick imparted to daughters at division.
-    pub asymmetric_division_kick: f64,
-    /// Spatial budding offset radius in world units.
-    pub budding_offset_radius: f64,
-}
-
-impl Default for V4EpigeneticsConfig {
-    fn default() -> Self {
-        Self {
-            recurrent_enabled: true,
-            metabolic_differentiation: true,
-            modulation_strength: 0.85,
-            remodeling_cost: 0.08,
-            gate_bias: 2.2,
-            oriented_budding: true,
-            asymmetric_division_kick: 0.45,
-            budding_offset_radius: 0.85,
-        }
-    }
-}
-
-/// `[v4.control]`: Motor gains, turn rate, and uptake valve floor.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct V4ControlConfig {
-    /// Forward/lateral motor thrust acceleration gain.
-    pub thrust_gain: f64,
-    /// Optional gated nutrient chemotaxis reflex gain (`0.0` = pure retina-driven steering).
-    pub nutrient_chemotaxis_gain: f64,
-    /// Optional gated morphogen chemotaxis reflex gain (`0.0` = pure retina-driven steering).
-    pub morphogen_chemotaxis_gain: f64,
-    /// Maximum heading angular turn rate (rad / s).
-    pub turn_rate_limit: f64,
-    /// Minimum uptake fraction (`0.0` lets a cell shut its intake valve completely in toxins!).
-    pub uptake_valve_floor: f64,
-}
-
-impl Default for V4ControlConfig {
-    fn default() -> Self {
-        Self {
-            thrust_gain: 10.0,
-            nutrient_chemotaxis_gain: 1.5,
-            morphogen_chemotaxis_gain: 4.0,
-            turn_rate_limit: 5.0,
-            uptake_valve_floor: 0.05,
-        }
-    }
-}
-
-/// `[v4.mutation]`: Correlated 2-layer structural, retina, channel & `E_reg` mutations + clonal fidelity.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct V4MutationConfig {
-    /// Per-birth probability of mutating neural weights & epigenetic regulation (`< 1.0` = clonal somatic fidelity).
-    pub genome_mutation_probability: f64,
-    /// Per-birth probability of mutating baseline 8D chemical affinity (`< 1.0` = coherent species identity).
-    pub chemistry_mutation_probability: f64,
-    /// Probability of mutating a whole hidden neuron (L1 or L2) on a mutating birth.
-    pub correlated_neuron_probability: f64,
-    /// Probability of mutating a retina probe group or morphogen channel column on a mutating birth.
-    pub correlated_channel_probability: f64,
-    /// Probability of mutating an epigenetic regulatory matrix `E_reg` row on a mutating birth.
-    pub ereg_mutation_probability: f64,
-    /// Standard deviation of correlated structural perturbations.
-    pub correlated_std: f64,
-    /// Standard deviation of baseline 8D chemical affinity perturbations.
-    pub chemistry_mutation_std: f64,
-    /// Standard deviation of 8D epigenetic division kick perturbations.
-    pub epigenetic_bias_mutation_std: f64,
+    /// Per-weight mutation probability at birth.
+    #[serde(default = "default_mut_w_prob")]
+    pub weight_probability: f64,
+    /// Gaussian standard deviation of weight perturbations.
+    #[serde(default = "default_mut_w_std")]
+    pub weight_std: f64,
+    /// Gaussian standard deviation of heritable cadherin/polarity/wedge/adhesion/kick traits.
+    #[serde(default = "default_mut_trait_std")]
+    pub trait_std: f64,
+    /// Probability of perturbing an `E_reg` entry at birth.
+    #[serde(default = "default_mut_ereg_prob")]
+    pub ereg_probability: f64,
+}
+
+const fn default_mut_w_prob() -> f64 {
+    0.015
+}
+const fn default_mut_w_std() -> f64 {
+    0.14
+}
+const fn default_mut_trait_std() -> f64 {
+    0.10
+}
+const fn default_mut_ereg_prob() -> f64 {
+    0.12
 }
 
 impl Default for V4MutationConfig {
     fn default() -> Self {
         Self {
-            genome_mutation_probability: 0.08,
-            chemistry_mutation_probability: 0.015,
-            correlated_neuron_probability: 0.35,
-            correlated_channel_probability: 0.35,
-            ereg_mutation_probability: 0.30,
-            correlated_std: 0.22,
-            chemistry_mutation_std: 0.14,
-            epigenetic_bias_mutation_std: 0.18,
+            weight_probability: default_mut_w_prob(),
+            weight_std: default_mut_w_std(),
+            trait_std: default_mut_trait_std(),
+            ereg_probability: default_mut_ereg_prob(),
         }
     }
 }
 
-/// `[v4.visual]`: Pure presentation (`INV-09`, excluded from model identity).
+/// `[v4.visual]`: pure read-only (`INV-09`) multi-scale organic cellular presentation.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct V4VisualConfig {
-    /// Render style: `"cellular"`, `"spheres"`, `"points"`, `"raw-energy"`, `"morphogen"`, `"pressure"`, `"vorticity"`, `"protease"`.
+    /// Render style: `"multiscale"` | `"cellular"` | `"points"` | `"armor"` | `"predation"` | `"raw-energy"`.
+    #[serde(default = "default_vis_style")]
     pub style: String,
-    /// Color mapping (`INV-09` only): `"expressed"` (expressed epigenetic chemistry `a_eff`), `"genome"` (baseline `a_base`), or `"lineage"`.
+    /// Color mapping: `"expressed"` | `"genome"` | `"lineage"` | `"trophic"`.
+    #[serde(default = "default_vis_color")]
     pub color_mode: String,
-    /// Visual cell radius in world units.
+    /// Rendered cell radius in world units (matches physical `cell_radius`).
+    #[serde(default = "default_cell_radius")]
     pub cell_radius_world_units: f64,
-    /// Smooth Voronoi bisector sharpness.
+    /// Minimum screen-space pixel radius required before switching from crisp
+    /// micro-grain tissue splats to 3D Voronoi cell tessellation (`4.5` px = deep microscopic zoom!).
+    #[serde(default = "default_voronoi_min_px")]
+    pub voronoi_min_radius_px: f64,
+    /// Voronoi corner sharpness at microscopic zoom.
+    #[serde(default = "default_vor_sharp")]
     pub voronoi_sharpness: f64,
-    /// Draw static impermeable barrier walls cleanly.
+    /// Render static barrier walls.
+    #[serde(default = "default_true")]
     pub show_barriers: bool,
-    /// Subtle morphogen aura intensity behind cells (`[0, 1]`).
-    pub morphogen_overlay_gain: f64,
+}
+
+fn default_vis_style() -> String {
+    "multiscale".to_owned()
+}
+fn default_vis_color() -> String {
+    "expressed".to_owned()
+}
+const fn default_voronoi_min_px() -> f64 {
+    4.5
+}
+const fn default_vor_sharp() -> f64 {
+    4.0
 }
 
 impl Default for V4VisualConfig {
     fn default() -> Self {
         Self {
-            style: "cellular".to_owned(),
-            color_mode: "expressed".to_owned(),
-            cell_radius_world_units: 0.45,
-            voronoi_sharpness: 7.0,
+            style: default_vis_style(),
+            color_mode: default_vis_color(),
+            cell_radius_world_units: default_cell_radius(),
+            voronoi_min_radius_px: default_voronoi_min_px(),
+            voronoi_sharpness: default_vor_sharp(),
             show_barriers: true,
-            morphogen_overlay_gain: 0.06,
         }
     }
 }
 
-/// Materialize `[v4]` defaults on `field-ecology-v4*` models and reject `[v4]` on others.
-pub(crate) fn prepare_v4(config: &mut RunConfig, issues: &mut Vec<ConfigIssue>) {
-    if !is_v4_model(&config.model) {
+/// Text validation for `[v4.*]` string keys.
+#[must_use]
+pub fn validate_v4_text(path: &str, text: &str) -> Option<String> {
+    match path {
+        "v4.environment.layout" => {
+            if matches!(text, "open" | "border" | "chambers" | "maze") {
+                None
+            } else {
+                Some(format!(
+                    "must be one of `open`, `border`, `chambers`, `maze`, got `{text}`"
+                ))
+            }
+        }
+        "v4.visual.style" => {
+            if matches!(
+                text,
+                "multiscale" | "cellular" | "points" | "armor" | "predation" | "raw-energy"
+            ) {
+                None
+            } else {
+                Some(format!(
+                    "must be one of `multiscale`, `cellular`, `points`, `armor`, `predation`, `raw-energy`, got `{text}`"
+                ))
+            }
+        }
+        "v4.visual.color_mode" => {
+            if matches!(text, "expressed" | "genome" | "lineage" | "trophic") {
+                None
+            } else {
+                Some(format!(
+                    "must be one of `expressed`, `genome`, `lineage`, `trophic`, got `{text}`"
+                ))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Materialize `[v4]` defaults for `field-ecology-v4*` models before validation.
+pub fn prepare_v4(config: &mut RunConfig, _issues: &mut Vec<ConfigIssue>) {
+    if is_v4_model(&config.model) && config.v4.is_none() {
+        config.v4 = Some(V4Config::default());
+    }
+}
+
+/// Validate `field-ecology-v4*` invariants and reject `[v4]` on older models.
+pub fn validate_v4(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
+    let v4_model = is_v4_model(&config.model);
+    if !v4_model {
         if config.v4.is_some() {
             issues.push(ConfigIssue {
                 path: "v4".to_owned(),
                 problem: format!(
-                    "[v4] belongs only to field-ecology-v4* models, not `{}`",
+                    "[v4] is only valid on field-ecology-v4* models, not `{}`",
                     config.model
                 ),
             });
         }
         return;
     }
-    if config.v4.is_none() {
-        config.v4 = Some(V4Config::default());
-    }
-}
 
-/// Validate free-text enum keys inside `[v4.*]`.
-pub(crate) fn validate_v4_text(path: &str, text: &str) -> Option<String> {
-    match path {
-        "v4.retina.mode" => match text {
-            "geometric" | "pinhole" => None,
-            other => Some(format!("expected `geometric` or `pinhole`, got `{other}`")),
-        },
-        "v4.mechanics.mode" => match text {
-            "overdamped" | "inertial" => None,
-            other => Some(format!("expected `overdamped` or `inertial`, got `{other}`")),
-        },
-        "v4.sterics.mode" => match text {
-            "subgrid-field" | "hard-core" | "coarse-field" | "off" => None,
-            other => Some(format!(
-                "expected `subgrid-field`, `hard-core`, `coarse-field`, or `off`, got `{other}`"
-            )),
-        },
-        "v4.sterics.eos_mode" => match text {
-            "linear" | "quadratic" | "cubic" => None,
-            other => Some(format!(
-                "expected `linear`, `quadratic`, or `cubic`, got `{other}`"
-            )),
-        },
-        "v4.morphogens.sculpt_mode" => match text {
-            "bidirectional" | "secrete-only" => None,
-            other => Some(format!(
-                "expected `bidirectional` or `secrete-only`, got `{other}`"
-            )),
-        },
-        "v4.ambient.chemical_mode" => match text {
-            "neutral" | "bands" | "biome-mosaic" | "uniform-axis" => None,
-            other => Some(format!(
-                "expected `neutral`, `bands`, `biome-mosaic`, or `uniform-axis`, got `{other}`"
-            )),
-        },
-        "v4.environment.layout" => match text {
-            "open" | "border" | "grid" | "maze" => None,
-            other => Some(format!(
-                "expected `open`, `border`, `grid`, or `maze`, got `{other}`"
-            )),
-        },
-        "v4.trophics.lysis_mode" => match text {
-            "neural-directed" | "symplectic" | "forward-kin" => None,
-            other => Some(format!(
-                "expected `neural-directed`, `symplectic`, or `forward-kin`, got `{other}`"
-            )),
-        },
-        "v4.visual.style" => match text {
-            "cellular" | "spheres" | "points" | "raw-energy" | "morphogen" | "pressure"
-            | "vorticity" | "protease" => None,
-            other => Some(format!(
-                "expected `cellular`, `spheres`, `points`, `raw-energy`, `morphogen`, `pressure`, `vorticity`, or `protease`, got `{other}`"
-            )),
-        },
-        "v4.visual.color_mode" => match text {
-            "expressed" | "genome" | "lineage" => None,
-            other => Some(format!(
-                "expected `expressed`, `genome`, or `lineage`, got `{other}`"
-            )),
-        },
-        _ => Some(format!("unrecognized v4 text key `{path}`")),
-    }
-}
-
-/// Cross-key semantic validation for `field-ecology-v4*` configurations.
-pub(crate) fn validate_v4(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
-    if !is_v4_model(&config.model) {
-        return;
+    if config.contact.is_some() {
+        issues.push(ConfigIssue {
+            path: "contact".to_owned(),
+            problem: "field-ecology-v4 uses [v4.adhesion] and [v4.mechanics], not legacy [contact]"
+                .to_owned(),
+        });
     }
     if config.v2.is_some() {
         issues.push(ConfigIssue {
             path: "v2".to_owned(),
-            problem: format!(
-                "[v2] cannot be combined with `{}`; use [v4] exclusively",
-                config.model
-            ),
+            problem: "field-ecology-v4 does not combine with [v2]".to_owned(),
         });
     }
     if config.v3.is_some() {
         issues.push(ConfigIssue {
             path: "v3".to_owned(),
-            problem: format!(
-                "[v3] cannot be combined with `{}`; use [v4] exclusively",
-                config.model
-            ),
+            problem: "field-ecology-v4 does not combine with [v3]".to_owned(),
         });
     }
-    if config.contact.is_some() {
-        issues.push(ConfigIssue {
-            path: "contact".to_owned(),
-            problem: format!(
-                "{} configures sterics through [v4.sterics], not legacy [contact]",
-                config.model
-            ),
-        });
-    }
-    let Some(v4) = config.v4.as_ref() else {
+
+    validate_v4_controller(&config.controller, issues);
+
+    let Some(v4) = &config.v4 else {
         issues.push(ConfigIssue {
             path: "v4".to_owned(),
-            problem: "missing [v4] table after materialization".to_owned(),
+            problem: "missing [v4] block".to_owned(),
         });
         return;
     };
 
-    if v4.retina.outer_radius <= v4.retina.inner_radius {
+    if v4.adhesion.range_diameters < 1.1 {
         issues.push(ConfigIssue {
-            path: "v4.retina.outer_radius".to_owned(),
+            path: "v4.adhesion.range_diameters".to_owned(),
             problem: format!(
-                "must exceed inner_radius ({}), got {}",
-                v4.retina.inner_radius, v4.retina.outer_radius
+                "must be >= 1.1 so tensile adhesion extends past hard-core diameter, got {}",
+                v4.adhesion.range_diameters
             ),
         });
     }
-    if !(-0.95..=0.95).contains(&v4.ambient.spatial_gradient_y) {
+    if v4.adhesion.cadherin_threshold >= 0.99 {
         issues.push(ConfigIssue {
-            path: "v4.ambient.spatial_gradient_y".to_owned(),
+            path: "v4.adhesion.cadherin_threshold".to_owned(),
             problem: format!(
-                "must be in [-0.95, 0.95], got {}",
-                v4.ambient.spatial_gradient_y
+                "must be < 0.99, got {}",
+                v4.adhesion.cadherin_threshold
             ),
         });
     }
-    if !(0.0..=0.95).contains(&v4.ambient.wave_amplitude) {
+    if v4.adhesion.max_wedge > 0.45 {
         issues.push(ConfigIssue {
-            path: "v4.ambient.wave_amplitude".to_owned(),
-            problem: format!("must be in [0, 0.95], got {}", v4.ambient.wave_amplitude),
-        });
-    }
-    if v4.ambient.spatial_gradient_y.abs() + v4.ambient.wave_amplitude > 0.98 {
-        issues.push(ConfigIssue {
-            path: "v4.ambient.wave_amplitude".to_owned(),
+            path: "v4.adhesion.max_wedge".to_owned(),
             problem: format!(
-                "|spatial_gradient_y| + wave_amplitude must be <= 0.98 so ambient inflow stays nonnegative everywhere, got {:.4}",
-                v4.ambient.spatial_gradient_y.abs() + v4.ambient.wave_amplitude
+                "must be <= 0.45 for apical-apical anti-collapse stability, got {}",
+                v4.adhesion.max_wedge
             ),
         });
     }
-    if v4.ambient.bloom_count > 16 {
+    if v4.gap_junctions.max_transfer_fraction > 0.49 {
         issues.push(ConfigIssue {
-            path: "v4.ambient.bloom_count".to_owned(),
-            problem: format!("must be in 0..=16, got {}", v4.ambient.bloom_count),
-        });
-    }
-    if v4.environment.chamber_count_x == 0 || v4.environment.chamber_count_x > 16 {
-        issues.push(ConfigIssue {
-            path: "v4.environment.chamber_count_x".to_owned(),
+            path: "v4.gap_junctions.max_transfer_fraction".to_owned(),
             problem: format!(
-                "must be in 1..=16, got {}",
-                v4.environment.chamber_count_x
+                "must be <= 0.49 to prevent donor oscillation/overdraft, got {}",
+                v4.gap_junctions.max_transfer_fraction
             ),
         });
     }
-    if v4.environment.chamber_count_y == 0 || v4.environment.chamber_count_y > 16 {
+    if v4.trophics.bite_range_diameters > v4.adhesion.range_diameters {
         issues.push(ConfigIssue {
-            path: "v4.environment.chamber_count_y".to_owned(),
+            path: "v4.trophics.bite_range_diameters".to_owned(),
             problem: format!(
-                "must be in 1..=16, got {}",
-                v4.environment.chamber_count_y
+                "must be <= v4.adhesion.range_diameters ({}) so one spatial hash covers both, got {}",
+                v4.adhesion.range_diameters, v4.trophics.bite_range_diameters
             ),
         });
     }
-    if v4.trophics.senescence_max_multiplier < 1.0 {
+    if v4.trophics.predation_efficiency + v4.trophics.detritus_fraction > 1.0 + 1e-12 {
         issues.push(ConfigIssue {
-            path: "v4.trophics.senescence_max_multiplier".to_owned(),
+            path: "v4.trophics.predation_efficiency".to_owned(),
             problem: format!(
-                "must be >= 1.0, got {}",
-                v4.trophics.senescence_max_multiplier
+                "predation_efficiency ({}) + detritus_fraction ({}) must be <= 1.0 for INV-03",
+                v4.trophics.predation_efficiency, v4.trophics.detritus_fraction
             ),
         });
     }
-    validate_v4_controller(&config.controller, issues);
+    if v4.epigenetics.hippo_crowding_limit < 1.0 {
+        issues.push(ConfigIssue {
+            path: "v4.epigenetics.hippo_crowding_limit".to_owned(),
+            problem: format!(
+                "must be >= 1.0 so cells can divide, got {}",
+                v4.epigenetics.hippo_crowding_limit
+            ),
+        });
+    }
 }
 
 fn validate_v4_controller(controller: &ControllerConfig, issues: &mut Vec<ConfigIssue>) {
-    if controller.family != "independent-two-layer-recurrent-mlp-v4" {
+    if controller.family != "independent-cellular-recurrent-mlp-v4" {
         issues.push(ConfigIssue {
             path: "controller.family".to_owned(),
             problem: format!(
-                "field-ecology-v4 requires controller.family = \"independent-two-layer-recurrent-mlp-v4\", got `{}`",
+                "field-ecology-v4 requires controller.family = \"independent-cellular-recurrent-mlp-v4\", got `{}`",
                 controller.family
             ),
         });
     }
-    if controller.hidden_widths.len() != 2 {
+    if controller.hidden_widths.len() != 1 {
         issues.push(ConfigIssue {
             path: "controller.hidden_widths".to_owned(),
             problem: format!(
-                "field-ecology-v4 requires two hidden layers [H1, H2] (multiples of 4 in 8..=64), got {:?}",
+                "field-ecology-v4 requires exactly 1 hidden layer [H] (4-aligned in 8..=32), got {:?}",
                 controller.hidden_widths
             ),
         });
-        return;
-    }
-    for (idx, &h) in controller.hidden_widths.iter().enumerate() {
-        if !(8..=64).contains(&h) || !h.is_multiple_of(4) {
+    } else {
+        let h = controller.hidden_widths[0];
+        if !(8..=32).contains(&h) || !h.is_multiple_of(4) {
             issues.push(ConfigIssue {
                 path: "controller.hidden_widths".to_owned(),
                 problem: format!(
-                    "hidden layer {idx} must be a multiple of 4 in 8..=64 for aligned GPU GEMV, got {h}"
+                    "field-ecology-v4 hidden width H must be a multiple of 4 in 8..=32 for F16 coalescing, got {h}"
                 ),
             });
         }

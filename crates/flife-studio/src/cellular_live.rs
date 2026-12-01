@@ -18,11 +18,12 @@
 //!   - Scroll wheel: zoom about pointer (`1x..=150x`)
 //!   - Primary drag: pan seamlessly across the torus
 //!   - `0`: reset camera to full world (`1x`)
-//!   - `1` / `2` / `3`: organism coloring — Expressed `a_eff` (V4 clonal tissue
-//!     differentiation) / Genome `a_base` / Founding lineage
+//!   - `1` / `2` / `3` / `4`: organism coloring — Expressed `c_eff` (V4 clonal
+//!     tissue differentiation) / Genome `c_base` / Founding lineage / Trophic
+//!     armor-vs-bite (V4)
 //!   - `R`: cycle particle look (`sphere` / `glow` / `raw`)
-//!   - `C`: cycle scientific field underlay (`barriers` / `protease` / `energy`
-//!     / `vorticity` / `pressure` / `morphogens`)
+//!   - `C`: cycle scientific field underlay (`barriers` / `energy` / `morphogens`
+//!     on V4; adds `vorticity` and `pressure` on V3)
 //!   - `F`: toggle field underlay on/off (barriers remain visible)
 //!   - `Esc` / `⌘W`: close cleanly and emit `frankenlife.studio.cellular.v1` `end`.
 
@@ -38,9 +39,9 @@ use std::time::{Duration, Instant};
 
 use flife_backend_metal::ControllerChoice;
 use flife_backend_metal::v3::{MetalV3Engine, V3MetalOrganism};
-use flife_backend_metal::v4::{MetalV4Engine, V4MetalOrganism};
+use flife_backend_metal::v4::MetalV4Engine;
 use flife_cli::v3_cli::{V3InitOverrides, load_v3_config};
-use flife_cli::v4_cli::{V4InitOverrides, load_v4_config};
+use flife_cli::v4_cli::{V4InitOverrides, load_v4_config, v4_world_to_metal_orgs};
 use flife_core::{CoreError, RunConfig};
 use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
 use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
@@ -75,7 +76,7 @@ pub const CELLULAR_STUDIO_SCHEMA: &str = "frankenlife.studio.cellular.v1";
 pub enum CellularKind {
     /// `field-ecology-v4*` preset TOML.
     V4Config,
-    /// Sealed `FLV4CKPT` Checkpoint v5.
+    /// Sealed `FLV4CK06` Checkpoint v6.
     V4Checkpoint,
     /// `field-ecology-v3*` preset TOML.
     V3Config,
@@ -98,7 +99,7 @@ impl CellularKind {
 }
 
 /// Inspect `path` and report whether it is a `field-ecology-v4*` / `field-ecology-v3*`
-/// preset or Checkpoint v5 / v4. Returns `Ok(None)` for `v1` / `v2` configs.
+/// preset or Checkpoint v6 / v4. Returns `Ok(None)` for `v1` / `v2` configs.
 ///
 /// # Errors
 /// [`CoreError::StorageFailed`] if `path` cannot be read.
@@ -134,12 +135,14 @@ pub fn detect_cellular_input(path: &Path) -> Result<Option<CellularKind>, CoreEr
 /// Organism coloring mode (pure `INV-09`; instant toggle while paused!).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellularColorMode {
-    /// V4 expressed epigenetic chemistry `a_eff(h)` (or V3 genetic species affinity).
+    /// V4 expressed epigenetic chemistry `c_eff(h)` (or V3 genetic species affinity).
     Expressed,
-    /// V4 inherited genetic baseline `a_base` (proves clonal differentiation vs `Expressed`).
+    /// V4 inherited genetic baseline `c_base` (proves clonal differentiation vs `Expressed`).
     Genome,
     /// Golden-angle categorical founding lineage palette.
     Lineage,
+    /// V4 physiological trophic guild map (emerald autotroph / cyan armored wall / crimson predator).
+    Trophic,
 }
 
 impl CellularColorMode {
@@ -150,6 +153,7 @@ impl CellularColorMode {
             Self::Expressed => "expressed",
             Self::Genome => "genome",
             Self::Lineage => "lineage",
+            Self::Trophic => "trophic",
         }
     }
 }
@@ -185,22 +189,26 @@ impl CellularFieldLayer {
         }
     }
 
-    /// Cycle to the next diagnostic field layer (`Protease` skipped on V3).
+    /// Cycle to the next diagnostic field layer available on the active model
+    /// (`barriers -> energy -> morphogens` on V4; full fluid/pressure stack on V3).
     #[must_use]
     pub const fn next(self, is_v4: bool) -> Self {
-        match self {
-            Self::BarriersOnly => {
-                if is_v4 {
-                    Self::Protease
-                } else {
-                    Self::Energy
+        if is_v4 {
+            match self {
+                Self::BarriersOnly => Self::Energy,
+                Self::Energy => Self::Morphogens,
+                Self::Morphogens | Self::Protease | Self::Vorticity | Self::Pressure => {
+                    Self::BarriersOnly
                 }
             }
-            Self::Protease => Self::Energy,
-            Self::Energy => Self::Vorticity,
-            Self::Vorticity => Self::Pressure,
-            Self::Pressure => Self::Morphogens,
-            Self::Morphogens => Self::BarriersOnly,
+        } else {
+            match self {
+                Self::BarriersOnly | Self::Protease => Self::Energy,
+                Self::Energy => Self::Vorticity,
+                Self::Vorticity => Self::Pressure,
+                Self::Pressure => Self::Morphogens,
+                Self::Morphogens => Self::BarriersOnly,
+            }
         }
     }
 }
@@ -303,7 +311,7 @@ enum CellularRecord<'a> {
         field: &'static str,
         look: &'static str,
         epigenetic_divergence: f64,
-        protease_mass: f64,
+        mean_contacts: f64,
         rms_vorticity: f64,
     },
     End {
@@ -328,9 +336,12 @@ struct LiveOrgRow {
     x: f32,
     y: f32,
     energy_norm: f32,
-    a_eff: [f64; 8],
-    a_base: [f64; 8],
-    h: [f32; 8],
+    c_eff4: [f32; 4],
+    c_base4: [f32; 4],
+    armor: f32,
+    bite: f32,
+    a_v3: [f64; 8],
+    h_v3: [f32; 8],
     lineage_slot: u16,
 }
 
@@ -349,7 +360,7 @@ struct CellularSnapshot {
     morph2: Vec<f32>,
     protease: Vec<f32>,
     epi_div: f64,
-    protease_mass: f64,
+    mean_contacts: f64,
     rms_vorticity: f64,
 }
 
@@ -409,38 +420,36 @@ impl CellularEngine {
                 let cells = (*gx as usize) * (*gy as usize);
                 let mut orgs = Vec::with_capacity(s.organisms.len());
                 let mut epi_sum = 0.0_f64;
+                let mut contact_sum = 0.0_f64;
                 for o in &s.organisms {
-                    let mut a_eff = [0.0_f64; 8];
-                    let mut a_base = [0.0_f64; 8];
                     let mut d2 = 0.0_f64;
-                    for k in 0..8 {
-                        a_eff[k] = f64::from(o.expressed_affinity[k]);
-                        a_base[k] = f64::from(o.affinity_base[k]);
-                        let d = a_eff[k] - a_base[k];
+                    for k in 0..4 {
+                        let d = f64::from(o.expressed_chem[k]) - f64::from(o.base_chem[k]);
                         d2 += d * d;
                     }
                     epi_sum += d2.sqrt();
+                    contact_sum += f64::from(o.contact_count);
                     let en = (f64::from(o.energy) / (f64::from(o.energy) + *e_scale))
                         .clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
                         x: o.position[0],
                         y: o.position[1],
                         energy_norm: en,
-                        a_eff,
-                        a_base,
-                        h: o.recurrent_state,
+                        c_eff4: o.expressed_chem,
+                        c_base4: o.base_chem,
+                        armor: o.armor,
+                        bite: o.bite,
+                        a_v3: [0.0; 8],
+                        h_v3: [0.0; 8],
                         lineage_slot: (o.lineage % 65_535) as u16,
                     });
                 }
-                let epi_div = if orgs.is_empty() {
+                let inv_n = if orgs.is_empty() {
                     0.0
                 } else {
-                    epi_sum / (orgs.len() as f64)
+                    1.0 / (orgs.len() as f64)
                 };
-                let barrier = s.field[22 * cells..23 * cells].to_vec();
-                let protease = s.field[17 * cells..18 * cells].to_vec();
-                let (rms_vorticity, protease_mass) =
-                    field_diagnostics(&barrier, &s.vorticity, Some(&protease));
+                let barrier = s.field[7 * cells..8 * cells].to_vec();
                 Ok(CellularSnapshot {
                     tick: s.tick,
                     gx: *gx,
@@ -449,15 +458,15 @@ impl CellularEngine {
                     orgs,
                     energy: s.field[0..cells].to_vec(),
                     barrier,
-                    pressure: s.pressure,
-                    vorticity: s.vorticity,
-                    morph0: s.field[9 * cells..10 * cells].to_vec(),
-                    morph1: s.field[11 * cells..12 * cells].to_vec(),
-                    morph2: s.field[13 * cells..14 * cells].to_vec(),
-                    protease,
-                    epi_div,
-                    protease_mass,
-                    rms_vorticity,
+                    pressure: Vec::new(),
+                    vorticity: Vec::new(),
+                    morph0: s.field[5 * cells..6 * cells].to_vec(),
+                    morph1: s.field[6 * cells..7 * cells].to_vec(),
+                    morph2: Vec::new(),
+                    protease: Vec::new(),
+                    epi_div: epi_sum * inv_n,
+                    mean_contacts: contact_sum * inv_n,
+                    rms_vorticity: 0.0,
                 })
             }
             Self::V4Cpu { world } => {
@@ -466,31 +475,34 @@ impl CellularEngine {
                 let e_scale = world.config().config().sensors.internal_energy_scale.max(1e-6);
                 let mut orgs = Vec::with_capacity(world.organisms().len());
                 let mut epi_sum = 0.0_f64;
+                let mut contact_sum = 0.0_f64;
                 for o in world.organisms() {
                     let mut d2 = 0.0_f64;
-                    for k in 0..8 {
-                        let d = o.expressed_affinity[k] - o.genome.affinity_base[k];
+                    for k in 0..4 {
+                        let d = f64::from(o.expressed_chem[k]) - f64::from(o.genome.base_chem[k]);
                         d2 += d * d;
                     }
                     epi_sum += d2.sqrt();
+                    contact_sum += f64::from(o.contact_count);
                     let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
                         x: o.position[0] as f32,
                         y: o.position[1] as f32,
                         energy_norm: en,
-                        a_eff: o.expressed_affinity,
-                        a_base: o.genome.affinity_base,
-                        h: o.recurrent_state,
+                        c_eff4: o.expressed_chem,
+                        c_base4: o.genome.base_chem,
+                        armor: o.armor,
+                        bite: o.bite,
+                        a_v3: [0.0; 8],
+                        h_v3: [0.0; 8],
                         lineage_slot: (o.lineage.get() % 65_535) as u16,
                     });
                 }
-                let epi_div = if orgs.is_empty() {
+                let inv_n = if orgs.is_empty() {
                     0.0
                 } else {
-                    epi_sum / (orgs.len() as f64)
+                    1.0 / (orgs.len() as f64)
                 };
-                let (rms_vorticity, protease_mass) =
-                    field_diagnostics(f.barrier(), f.vorticity(), Some(f.protease()));
                 Ok(CellularSnapshot {
                     tick: world.tick().get(),
                     gx: g.cells_x(),
@@ -499,15 +511,15 @@ impl CellularEngine {
                     orgs,
                     energy: f.energy().to_vec(),
                     barrier: f.barrier().to_vec(),
-                    pressure: f.pressure().to_vec(),
-                    vorticity: f.vorticity().to_vec(),
+                    pressure: Vec::new(),
+                    vorticity: Vec::new(),
                     morph0: f.morphogen(0).to_vec(),
-                    morph1: f.morphogen(2).to_vec(),
-                    morph2: f.morphogen(4).to_vec(),
-                    protease: f.protease().to_vec(),
-                    epi_div,
-                    protease_mass,
-                    rms_vorticity,
+                    morph1: f.morphogen(1).to_vec(),
+                    morph2: Vec::new(),
+                    protease: Vec::new(),
+                    epi_div: epi_sum * inv_n,
+                    mean_contacts: contact_sum * inv_n,
+                    rms_vorticity: 0.0,
                 })
             }
             Self::V3Metal {
@@ -531,9 +543,12 @@ impl CellularEngine {
                         x: o.position[0],
                         y: o.position[1],
                         energy_norm: en,
-                        a_eff: aff,
-                        a_base: aff,
-                        h: o.recurrent_state,
+                        c_eff4: [0.0; 4],
+                        c_base4: [0.0; 4],
+                        armor: 0.0,
+                        bite: 0.0,
+                        a_v3: aff,
+                        h_v3: o.recurrent_state,
                         lineage_slot: (o.lineage % 65_535) as u16,
                     });
                 }
@@ -554,7 +569,7 @@ impl CellularEngine {
                     morph2: s.field[13 * cells..14 * cells].to_vec(),
                     protease: Vec::new(),
                     epi_div: 0.0,
-                    protease_mass: 0.0,
+                    mean_contacts: 0.0,
                     rms_vorticity,
                 })
             }
@@ -569,9 +584,12 @@ impl CellularEngine {
                         x: o.position[0] as f32,
                         y: o.position[1] as f32,
                         energy_norm: en,
-                        a_eff: o.genome.affinity,
-                        a_base: o.genome.affinity,
-                        h: o.recurrent_state,
+                        c_eff4: [0.0; 4],
+                        c_base4: [0.0; 4],
+                        armor: 0.0,
+                        bite: 0.0,
+                        a_v3: o.genome.affinity,
+                        h_v3: o.recurrent_state,
                         lineage_slot: (o.lineage.get() % 65_535) as u16,
                     });
                 }
@@ -591,7 +609,7 @@ impl CellularEngine {
                     morph2: f.morphogen(4).to_vec(),
                     protease: Vec::new(),
                     epi_div: 0.0,
-                    protease_mass: 0.0,
+                    mean_contacts: 0.0,
                     rms_vorticity,
                 })
             }
@@ -655,11 +673,11 @@ fn build_engine(
         CellularKind::V4Config | CellularKind::V4Checkpoint => {
             let world = if kind == CellularKind::V4Checkpoint {
                 let raw = std::fs::read(path).map_err(|e| CoreError::StorageFailed {
-                    operation: "read Checkpoint v5",
+                    operation: "read Checkpoint v6",
                     path: path.display().to_string(),
                     reason: e.to_string(),
                 })?;
-                V4World::decode_checkpoint_v5(&raw)?
+                V4World::decode_checkpoint_v6(&raw)?
             } else {
                 let cfg = load_v4_config(
                     path,
@@ -675,6 +693,7 @@ fn build_engine(
             let initial_color = match v4.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
                 "lineage" => CellularColorMode::Lineage,
+                "trophic" => CellularColorMode::Trophic,
                 _ => CellularColorMode::Expressed,
             };
             let world_extent = [cfg.world.width, cfg.world.height];
@@ -689,38 +708,12 @@ fn build_engine(
             let title = format!("FrankenLife Studio V4 — {}", cfg.name);
 
             if want_metal {
-                let init_orgs: Vec<V4MetalOrganism> = world
-                    .organisms()
-                    .iter()
-                    .map(|o| V4MetalOrganism {
-                        id: o.id.get(),
-                        lineage: o.lineage.get(),
-                        generation: o.generation.get(),
-                        birth_tick: o.birth_tick.get(),
-                        cooldown_until: o.cooldown_until.get(),
-                        phase: o.phase,
-                        held_valid: o.held_valid,
-                        position: o.position,
-                        velocity: o.velocity,
-                        heading: o.heading,
-                        energy: o.energy,
-                        recent_energy_delta: o.recent_energy_delta,
-                        held_raw: o.held_raw,
-                        recurrent_state: o.recurrent_state,
-                        affinity_base: o.genome.affinity_base,
-                        expressed_affinity: o.expressed_affinity,
-                        epigenetic_kick_dir: o.genome.epigenetic_kick_dir,
-                        prev_anchor: o.prev_anchor,
-                        prev_immunity: o.prev_immunity,
-                        prev_tj: o.prev_tj,
-                        weights_f16: o.genome.weights_f16.clone(),
-                    })
-                    .collect();
-                let init_field = world.field().as_slice().to_vec();
+                let init_orgs = v4_world_to_metal_orgs(&world);
+                let init_field = world.field().raw_planes().to_vec();
                 match MetalV4Engine::new(
                     world.config().clone(),
                     world.tick().get(),
-                    world.next_organism_id_value(),
+                    world.next_org_id_raw(),
                     &init_field,
                     &init_orgs,
                 ) {
@@ -1186,11 +1179,7 @@ pub fn run_cellular_studio(
 
     let mut color_mode = meta.initial_color;
     let mut field_layer = CellularFieldLayer::BarriersOnly;
-    let mut last_active_field = if meta.is_v4 {
-        CellularFieldLayer::Protease
-    } else {
-        CellularFieldLayer::Energy
-    };
+    let mut last_active_field = CellularFieldLayer::Energy;
     let mut look = options.look;
 
     let mut cached_tex: Option<(u64, CellularFieldLayer, Texture)> = None;
@@ -1357,6 +1346,9 @@ pub fn run_cellular_studio(
                     c if !*repeat && !modifiers.command && c == KEY_DIGITS[2] => {
                         color_mode = CellularColorMode::Lineage;
                     }
+                    c if !*repeat && !modifiers.command && c == KEY_DIGITS[3] && meta.is_v4 => {
+                        color_mode = CellularColorMode::Trophic;
+                    }
                     KEY_R if !*repeat && !modifiers.command => {
                         look = match look {
                             Look::Sphere => Look::Glow,
@@ -1423,17 +1415,18 @@ pub fn run_cellular_studio(
             for o in &snap.orgs {
                 let srgb = if meta.is_v4 {
                     v4_organism_rgb(
-                        &o.a_eff,
-                        &o.a_base,
-                        &o.h,
+                        &o.c_eff4,
+                        &o.c_base4,
+                        o.armor,
+                        o.bite,
                         o.energy_norm,
                         o.lineage_slot,
                         color_str,
                     )
                 } else {
                     v3_organism_rgb(
-                        &o.a_base,
-                        &o.h,
+                        &o.a_v3,
+                        &o.h_v3,
                         o.energy_norm,
                         o.lineage_slot,
                         if color_mode == CellularColorMode::Lineage {
@@ -1476,8 +1469,8 @@ pub fn run_cellular_studio(
             let hud_str = if meta.is_v4 {
                 format!(
                     "{} | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
-                     {} [{}] | color:{} (1/2/3) | field:{} (C/F) | look:{} (R)\n\
-                     epi_div {:.3} | protease {:.1} | vort {:.3} | Space . scroll drag 0 Esc",
+                     {} [{}] | color:{} (1/2/3/4) | field:{} (C/F) | look:{} (R)\n\
+                     contacts {:.2} | epi_div {:.3} | Space . scroll drag 0 Esc",
                     run_label,
                     snap.tick,
                     snap.orgs.len(),
@@ -1490,9 +1483,8 @@ pub fn run_cellular_studio(
                     color_mode.name(),
                     field_layer.name(),
                     look.name(),
+                    snap.mean_contacts,
                     snap.epi_div,
-                    snap.protease_mass,
-                    snap.rms_vorticity,
                 )
             } else {
                 format!(
@@ -1661,7 +1653,7 @@ pub fn run_cellular_studio(
                         field: field_layer.name(),
                         look: look.name(),
                         epigenetic_divergence: snap.epi_div,
-                        protease_mass: snap.protease_mass,
+                        mean_contacts: snap.mean_contacts,
                         rms_vorticity: snap.rms_vorticity,
                     },
                 );

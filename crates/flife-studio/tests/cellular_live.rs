@@ -9,7 +9,8 @@ use flife_core::CoreError;
 use flife_manim::Look;
 use flife_studio::Surface;
 use flife_studio::cellular_live::{
-    CellularKind, CellularStudioOptions, detect_cellular_input, run_cellular_studio,
+    CellularFieldLayer, CellularKind, CellularStudioOptions, detect_cellular_input,
+    run_cellular_studio,
 };
 
 fn repo_preset(name: &str) -> PathBuf {
@@ -32,6 +33,20 @@ fn detect_cellular_input_distinguishes_v4_v3_and_v1() {
         detect_cellular_input(&repo_preset("reference-small-world.toml")).expect("detect v1"),
         None
     );
+
+    // V4 field-layer cycle must only visit populated V4 planes (barriers -> energy -> morphogens).
+    assert_eq!(
+        CellularFieldLayer::BarriersOnly.next(true),
+        CellularFieldLayer::Energy
+    );
+    assert_eq!(
+        CellularFieldLayer::Energy.next(true),
+        CellularFieldLayer::Morphogens
+    );
+    assert_eq!(
+        CellularFieldLayer::Morphogens.next(true),
+        CellularFieldLayer::BarriersOnly
+    );
 }
 
 #[test]
@@ -47,7 +62,7 @@ fn cellular_studio_offscreen_runs_live_metal_v4_and_renders_non_empty_frames() {
             scale: NonZeroU32::new(1).expect("1"),
         },
         offscreen_seconds: Some(0.45),
-        ab_switches: vec!["brain=16x12".to_owned()],
+        ab_switches: vec!["hidden=12".to_owned()],
         preparation_threads: None,
         quiet: true,
     };

@@ -1,12 +1,13 @@
 // Produce a cinema-grade 4K60 + 1080p60 website film from an evolved Version 4
-// Checkpoint v5 (`FLV4CKPT`) + `.v4epoch` sequence:
+// Checkpoint v6 (`FLV4CK06`) + `.v4epoch` sequence:
 // - Either steps N ticks locally on Apple Metal (`flife v4 run --backend metal`) OR
 //   ingests a pre-captured Dual-4090 CUDA `.v4epoch` directory + start/end checkpoints
 //   (`--epochs-dir` + `--out-ckpt` + `--skip-sim true`).
 // - Verifies authoritative opening & closing SHA-256 digests via `flife v4 parity`.
 // - Runs `director.ts` on a 256x256 whole-world preview with a LONG zoomed-out 1x
-//   opening dwell (45% of the film!) before smoothstep-eased macro zooms.
-// - Renders all frames in parallel at 2160x2160 via `flife v4 batch-render --camera`.
+//   opening dwell (45% of the film!) before smoothstep-eased macro zooms down to
+//   microscopic Voronoi polygonal tissue resolution.
+// - Renders all frames in parallel at 2160x2160 via `flife v4 batch-render --style multiscale --camera`.
 // - Encodes BT.709 H.264 4K60 desktop + 1080p60 mobile MP4s into `web/media-r2/`,
 //   writes AVIF/JPEG posters + 1200x630 social card into `web/public/media/`, and
 //   emits `web/lib/films/<id>.json`.
@@ -80,8 +81,9 @@ const smallSize = Number(args.small ?? "1080");
 const fps = Number(args.fps ?? "60");
 const crf = Number(args.crf ?? "29");
 const smallCrf = Number(args["small-crf"] ?? "25");
-const aura = args.aura ?? "0.04";
-const zooms = (args.zooms ?? "3.8,6.5").split(",").map(Number);
+const aura = args.aura ?? "0.0";
+const style = args.style ?? "multiscale";
+const zooms = (args.zooms ?? "4.5,14.0").split(",").map(Number);
 const openFrac = Number(args["open-frac"] ?? "0.45");
 const threads = args.threads ?? "28";
 const skipSim = args["skip-sim"] === "true";
@@ -160,7 +162,7 @@ run(flife, [
   "--zoom",
   "1.0",
   "--style",
-  "cellular",
+  style,
   "--aura",
   "0.0",
   "--threads",
@@ -209,7 +211,7 @@ run(flife, [
   "--size",
   String(size),
   "--style",
-  "cellular",
+  style,
   "--aura",
   aura,
   "--camera",
@@ -357,7 +359,7 @@ const manifest = {
     to: { tick: parity.tick_b, digest: toDigest },
   },
   render: {
-    command: `flife v4 batch-render EPOCHS --out-dir FRAMES --size ${size} --style cellular --aura ${aura} --camera CAMERA`,
+    command: `flife v4 batch-render EPOCHS --out-dir FRAMES --size ${size} --style ${style} --aura ${aura} --camera CAMERA`,
     camera: {
       rule: DIRECTOR_RULE,
       options: dirOptions,
@@ -365,9 +367,9 @@ const manifest = {
     },
     zoom: frameMeta.map((r) => Number(r.zoom.toFixed(4))),
     mapping: "expressed-v4",
-    meaning: "expressed chemistry: 8D clonal epigenetic affinity a_eff(h) on S⁷ (jewel tones + porcelain poles), Voronoi-shaded cells",
-    look: "cellular",
-    field_mapping: "morphogen-aura",
+    meaning: "expressed tissue: 4D clonal epigenetic chemistry c_eff(h) on S³, multiscale Voronoi cells",
+    look: style,
+    field_mapping: "pitch-black-void",
     controllers,
     revision,
     flife_sha256: flifeSha,

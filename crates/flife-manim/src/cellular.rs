@@ -26,6 +26,11 @@ pub const V3_MAX_ZOOM: f64 = 150.0;
 /// Presentation view style (pure `INV-09`; never affects physics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3RenderStyle {
+    /// Adaptive multi-scale organic biological rendering: crisp luminous micro-grain
+    /// tissue splats at wide zoom (`cell_r_px < 2.2`), transitioning smoothly across
+    /// `cell_r_px = 2.2..7.2 px` into matte Voronoi-clipped living polygonal cells at
+    /// deep microscopic magnification with zero visual pop.
+    Multiscale,
     /// Option A: Adaptive Voronoi-clipped shaded cells at close zoom + crisp HDR splats at wide zoom.
     Cellular,
     /// Option B: Pure 3D shaded spheres without Voronoi bisector flattening at close zoom.
@@ -49,6 +54,7 @@ impl V3RenderStyle {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            "multiscale" => Some(Self::Multiscale),
             "cellular" => Some(Self::Cellular),
             "spheres" => Some(Self::Spheres),
             "points" => Some(Self::Points),
@@ -216,7 +222,10 @@ fn render_rgba8_inner(
             }
 
             hdr[row + px] = match cam.style {
-                V3RenderStyle::Cellular | V3RenderStyle::Spheres | V3RenderStyle::Points => {
+                V3RenderStyle::Multiscale
+                | V3RenderStyle::Cellular
+                | V3RenderStyle::Spheres
+                | V3RenderStyle::Points => {
                     // Pure pitch-black obsidian void so dark hollow lumens & carved moats pop cleanly,
                     // with optional subtle translucent morphogen plumes when morphogen_overlay_gain > 0.
                     let mut r = 0.0_f32;
@@ -284,7 +293,10 @@ fn render_rgba8_inner(
     // 2. Cellular / organism rendering layer (Cellular, Spheres, or Points modes)
     let draw_cells = matches!(
         cam.style,
-        V3RenderStyle::Cellular | V3RenderStyle::Spheres | V3RenderStyle::Points
+        V3RenderStyle::Multiscale
+            | V3RenderStyle::Cellular
+            | V3RenderStyle::Spheres
+            | V3RenderStyle::Points
     );
     if draw_cells && !epoch.cells.is_empty() {
         // Project visible organisms (with small margin for Voronoi neighbors) into screen pixels
@@ -356,11 +368,24 @@ fn render_rgba8_inner(
             }
         }
 
-        if cell_r_px >= 2.0 && cam.style != V3RenderStyle::Points {
-            // High-magnification 3D shaded cellular pass!
-            // Option A (`Cellular`): exact local Voronoi bisector clipping ("matchboard"/"stone").
-            // Option B (`Spheres`): smooth unclipped 3D spheres for A/B visual comparison.
-            let use_voronoi = cam.style == V3RenderStyle::Cellular;
+        let voronoi_threshold = if cam.style == V3RenderStyle::Multiscale {
+            2.2_f32
+        } else {
+            2.0_f32
+        };
+        if cell_r_px >= voronoi_threshold && cam.style != V3RenderStyle::Points {
+            // Deep microscopic 3D shaded cellular pass!
+            // `Multiscale`: continuously ramps Voronoi crease & subtle matte 3D relief from
+            // `cell_r_px = 2.2` to `7.2` px so 1x -> 25x cinema zooms have ZERO visual pop
+            // and ZERO glossy glass-bubble beads at medium magnification.
+            // `Cellular`: full Voronoi bisector clipping from `2.0 px`.
+            // `Spheres`: smooth unclipped 3D spheres for A/B visual comparison.
+            let use_voronoi = matches!(cam.style, V3RenderStyle::Cellular | V3RenderStyle::Multiscale);
+            let micro_t = if cam.style == V3RenderStyle::Multiscale {
+                ((cell_r_px - 2.2) / 5.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             // Build uniform screen-space spatial hash with bucket side = 2.2 * r_px.
             let bucket_px = (cell_r_px * 2.2).max(4.0);
             let inv_bucket = 1.0 / bucket_px;
@@ -391,7 +416,11 @@ fn render_rgba8_inner(
             }
 
             let r_sq_max = (cell_r_px + 1.5) * (cell_r_px + 1.5);
-            let seam_gap = (cell_r_px * 0.08).clamp(0.4, 2.2);
+            let seam_gap = if cam.style == V3RenderStyle::Multiscale {
+                (cell_r_px * 0.075 * micro_t).clamp(0.0, 2.0)
+            } else {
+                (cell_r_px * 0.08).clamp(0.4, 2.2)
+            };
             let aa_width = 1.1_f32;
             let sharp = cam.voronoi_sharpness.max(1.0);
 
@@ -495,14 +524,23 @@ fn render_rgba8_inner(
                     let light = (0.36 * nx + 0.48 * ny + 0.80 * nz).max(0.0);
                     // Tactile dark membrane crease along Voronoi polygon boundaries ("matchboard" & "stone")
                     let seam_ao = if min_bisector.is_finite() {
-                        ((min_bisector - seam_gap) / (cell_r_px * 0.30)).clamp(0.14, 1.0)
+                        let raw_ao = ((min_bisector - seam_gap) / (cell_r_px * 0.30)).clamp(0.14, 1.0);
+                        1.0 - micro_t * (1.0 - raw_ao)
                     } else {
                         1.0
                     };
-                    let shade = (0.24 + 0.84 * light) * seam_ao;
-                    let spec = light.powf(12.0) * 0.28 * seam_ao;
+                    let shade = if cam.style == V3RenderStyle::Multiscale {
+                        let flat_shade = 0.78 + 0.24 * owner.energy;
+                        let relief_shade = (0.34 + 0.72 * light) * seam_ao;
+                        flat_shade * (1.0 - micro_t) + relief_shade * micro_t
+                    } else {
+                        (0.28 + 0.78 * light) * seam_ao
+                    };
+                    let spec_gain = if cam.style == V3RenderStyle::Multiscale { 0.04 * micro_t } else { 0.28 };
+                    let spec = light.powf(14.0) * spec_gain * seam_ao;
                     let core = (1.0 - (d1 / (cell_r_px * 0.55)).min(1.0)).powf(2.0)
-                        * (0.14 + 0.22 * owner.energy);
+                        * (0.08 + 0.16 * owner.energy)
+                        * micro_t;
 
                     let cr = owner.rgb[0] * shade + spec + core * (0.4 + 0.6 * owner.rgb[0]);
                     let cg = owner.rgb[1] * shade + spec + core * (0.4 + 0.6 * owner.rgb[1]);
@@ -514,9 +552,15 @@ fn render_rgba8_inner(
                 }
             }
         } else {
-            // Wide ecosystem view (1x..5x): crisp HDR luminous chromatic splats so
-            // 100k-3M organisms reveal membranes, rivers, swirls, and dark carved moats!
-            let splat_r = cell_r_px.clamp(0.65, 2.0);
+            // Wide/medium ecosystem view: crisp organic micro-grain splats so
+            // 100k-2M cells read as coherent living tissues, membranes, and internal
+            // anatomy against pitch-black space (zero glossy soap-bubble artifacts!).
+            let max_splat = if cam.style == V3RenderStyle::Multiscale { 2.35 } else { 2.0 };
+            let splat_r = if cam.style == V3RenderStyle::Multiscale {
+                (cell_r_px * 1.02).clamp(0.80, max_splat)
+            } else {
+                (cell_r_px * 0.92).clamp(0.75, max_splat)
+            };
             let rad_i = splat_r.ceil() as isize;
             let mut accum_rgb = vec![[0.0_f32; 3]; w * h];
             let mut accum_w = vec![0.0_f32; w * h];

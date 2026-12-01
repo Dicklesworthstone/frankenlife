@@ -607,11 +607,11 @@ enum Command {
         #[command(subcommand)]
         action: V3Action,
     },
-    /// First-principles `field-ecology-v4` engine: 128-input geometric retina,
-    /// overdamped mechanics + anchoring, 2x subgrid / hard-core sterics,
-    /// bidirectional morphogens, extracellular lytic digestion + protease,
-    /// clonal epigenetic differentiation, 2-layer F16 brains, Checkpoint v5,
-    /// cross-backend Gate G4 parity, and CUDA runner.
+    /// Principled `field-ecology-v4` multicellular biophysics engine: selective cadherin
+    /// adhesion, Ruelle-stable incompressibility, Kelvin-Voigt viscoelasticity, gap-junction
+    /// ATP & bioelectric conduction, contact phagocytosis + armor, clonal epigenetic
+    /// differentiation, Hippo-YAP oriented mitosis, Checkpoint v6 (`FLV4CK06`), Gate G4
+    /// cross-backend parity, and native CUDA/Metal execution.
     V4 {
         #[command(subcommand)]
         action: V4Action,
@@ -768,7 +768,7 @@ enum V3Action {
 
 #[derive(Debug, Subcommand)]
 enum V4Action {
-    /// Initialize a sealed Checkpoint v5 (`FLV4CKPT`) from a `v4` preset with optional overrides.
+    /// Initialize a sealed Checkpoint v6 (`FLV4CK06`) from a `v4` preset with optional overrides.
     InitCkpt {
         preset: PathBuf,
         #[arg(long)]
@@ -784,8 +784,10 @@ enum V4Action {
         #[arg(long)]
         grid: Option<u32>,
         #[arg(long)]
+        world: Option<f64>,
+        #[arg(long)]
         layout: Option<String>,
-        /// Repeatable modular A/B experiment switches (`KEY=VALUE`), e.g. `--ab retina=pinhole --ab sterics=hard-core`.
+        /// Repeatable modular A/B experiment switches (`KEY=VALUE`), e.g. `--ab adhesion=off --ab gap=off`.
         #[arg(long = "ab", value_name = "KEY=VALUE")]
         ab: Vec<String>,
     },
@@ -814,7 +816,7 @@ enum V4Action {
         zoom: f64,
         #[arg(long)]
         center: Option<String>,
-        #[arg(long, default_value = "cellular")]
+        #[arg(long, default_value = "multiscale")]
         style: String,
         #[arg(long)]
         model: Option<String>,
@@ -827,12 +829,14 @@ enum V4Action {
         #[arg(long)]
         grid: Option<u32>,
         #[arg(long)]
+        world: Option<f64>,
+        #[arg(long)]
         layout: Option<String>,
         /// Repeatable modular A/B experiment switches (`KEY=VALUE`).
         #[arg(long = "ab", value_name = "KEY=VALUE")]
         ab: Vec<String>,
     },
-    /// Render one `.v4epoch` or Checkpoint v5 to a Voronoi cellular, protease, or diagnostic PNG.
+    /// Render one `.v4epoch` or Checkpoint v6 to a multiscale organic, cellular, or diagnostic PNG.
     RenderEpoch {
         input: PathBuf,
         #[arg(long)]
@@ -843,14 +847,17 @@ enum V4Action {
         zoom: f64,
         #[arg(long)]
         center: Option<String>,
-        #[arg(long, default_value = "cellular")]
+        #[arg(long, default_value = "multiscale")]
         style: String,
-        #[arg(long, default_value_t = 0.06)]
+        #[arg(long, default_value_t = 0.0)]
         aura: f32,
         #[arg(long)]
         radius: Option<f32>,
+        /// Presentation-only color mapping override (`expressed`, `genome`, `lineage`, `trophic`) for Checkpoint v6 inputs (`INV-09`).
+        #[arg(long)]
+        color: Option<String>,
     },
-    /// Batch-render a directory of `.v4epoch`/`.v5` files to PNGs and optional MP4.
+    /// Batch-render a directory of `.v4epoch`/`.v6` files to PNGs and optional MP4.
     BatchRender {
         in_dir: PathBuf,
         #[arg(long)]
@@ -865,9 +872,9 @@ enum V4Action {
         zoom: f64,
         #[arg(long)]
         center: Option<String>,
-        #[arg(long, default_value = "cellular")]
+        #[arg(long, default_value = "multiscale")]
         style: String,
-        #[arg(long, default_value_t = 0.06)]
+        #[arg(long, default_value_t = 0.0)]
         aura: f32,
         #[arg(long)]
         radius: Option<f32>,
@@ -878,7 +885,7 @@ enum V4Action {
         #[arg(long)]
         frames_json: Option<PathBuf>,
     },
-    /// Verify Gate G4 cross-backend parity between two Checkpoint v5 files.
+    /// Verify Gate G4 cross-backend parity between two Checkpoint v6 files.
     Parity {
         ckpt_a: PathBuf,
         ckpt_b: PathBuf,
@@ -1745,7 +1752,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
     use flife_cli::v3_cli::parse_center_xy;
     use flife_cli::v4_cli::{
         V4InitOverrides, batch_render_v4_epochs_with_camera, compare_v4_checkpoints,
-        init_v4_checkpoint, load_v4_epoch_or_ckpt, parse_v4_style, run_v4_cpu, run_v4_cuda_worker,
+        init_v4_checkpoint, load_v4_epoch_or_ckpt_with_color, parse_v4_style, run_v4_cpu, run_v4_cuda_worker,
         run_v4_metal, write_v4_epoch_png,
     };
     use flife_manim::cellular::V3CameraStyle;
@@ -1759,6 +1766,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
             pop,
             max_pop,
             grid,
+            world,
             layout,
             ab,
         } => {
@@ -1768,6 +1776,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 initial_count: pop,
                 maximum_count: max_pop,
                 grid_size: grid,
+                world_size: world,
                 layout,
                 ab_switches: ab,
             };
@@ -1811,6 +1820,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
             pop,
             max_pop,
             grid,
+            world,
             layout,
             ab,
         } => {
@@ -1828,7 +1838,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
-                morphogen_overlay_gain: 0.06,
+                morphogen_overlay_gain: 0.0,
                 ..V3CameraStyle::default()
             };
             let overrides = V4InitOverrides {
@@ -1837,6 +1847,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 initial_count: pop,
                 maximum_count: max_pop,
                 grid_size: grid,
+                world_size: world,
                 layout,
                 ab_switches: ab,
             };
@@ -1897,6 +1908,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
             style,
             aura,
             radius,
+            color,
         } => {
             let render_style = match parse_v4_style(&style) {
                 Ok(s) => s,
@@ -1906,7 +1918,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 Ok(c) => c,
                 Err(error) => return fail(error.kind(), error.to_string()),
             };
-            let epoch = match load_v4_epoch_or_ckpt(&input) {
+            let epoch = match load_v4_epoch_or_ckpt_with_color(&input, color.as_deref()) {
                 Ok(e) => e,
                 Err(error) => return fail(error.kind(), error.to_string()),
             };

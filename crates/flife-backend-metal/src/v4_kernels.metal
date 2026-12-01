@@ -1,2304 +1,1436 @@
-// FrankenLife Version 4 (`field-ecology-v4`) 100% GPU-Resident Apple Silicon
-// Metal Compute Kernels (`V4-06`).
-//
-// Implements the frozen 16-aligned V4 ABI matching Reference CPU (`V4World`)
-// and Dual RTX 4090 CUDA (`cuda/v4_kernels.cuh`) across every Option A & Option B
-// switch and invariant (INV-01..05, INV-07, INV-08, INV-11, INV-13):
-//   - 24-plane planar field (e, m_0..7, s_0..7, protease L, rho_tj, rho, ux, uy, B, e_far)
-//   - 2x subgrid self-subtracted C^1 TSC pure-field sterics (INV-08) AND O(N) GPU
-//     spatial-hash hard-core excluded volume (Option B)
-//   - Selective tight-junction conserved diffusion & Beer-Lambert canopy shading
-//   - 128-input SO(2)-equivariant geometric spatial retina (Option A vs Option B pinhole)
-//   - Simdgroup-fused half2 2-hidden-layer F16 brains (128 -> H1 -> H2 -> 48 + E_reg[8x8])
-//   - Clonal epigenetic gene regulation a_eff(h) + honest Flow::Remodeling cost
-//   - Overdamped Stokesian mechanics + controller focal-adhesion anchoring
-//   - Extracellular lytic digestion (Transfer::LyticRelease) + protease + immunity armor
-//   - Bidirectional two-pass order-independent enzymatic morphogen clearing
-//   - Clonal somatic fidelity & correlated L1/L2/sensory/E_reg mutations
-
 #include <metal_stdlib>
 using namespace metal;
 
-constant int V4_PLANES = 24;
-constant int V4_MOMENTS = 8;
-constant int V4_MORPHOGENS = 8;
-constant int V4_REC_LEN = 8;
-constant int V4_INPUT_LEN = 128;
-constant int V4_RAW_OUT_LEN = 48;
+// FrankenLife Version 4 (`field-ecology-v4` Multicellular Biophysics) Apple Metal Kernels.
+// 1:1 mirror of CPU `flife-engine::v4_world` and NVIDIA CUDA `cuda/v4_kernels.cuh`.
+
+constant int V4_PLANES = 8;
+constant int V4_MOMENTS = 4;
+constant int V4_INPUT_LEN = 28;
+constant int V4_RAW_OUT_LEN = 16;
+constant int V4_MAX_BIN_CELLS = 48;
 
 constant int PLANE_ENERGY = 0;
 constant int PLANE_MOMENT0 = 1;
-constant int PLANE_MORPH0 = 9;
-constant int PLANE_PROTEASE = 17;
-constant int PLANE_TJ_DENSITY = 18;
-constant int PLANE_DENSITY = 19;
-constant int PLANE_UX = 20;
-constant int PLANE_UY = 21;
-constant int PLANE_BARRIER = 22;
-constant int PLANE_EFAR = 23;
+constant int PLANE_MORPH0 = 5;
+constant int PLANE_BARRIER = 7;
 
-// Derived 1x buffer offsets (in multiples of `cells`)
-constant int DER_PRES = 0;
-constant int DER_VORT = 1;
-constant int DER_WPROX = 2;
+constant float V4_TAU = 6.283185307179586f;
+constant float V4_PI  = 3.141592653589793f;
 
-// Fluid scratch offsets (in multiples of `cells`)
-constant int FW_TMP0 = 0;   // 9 planes: 0..9
-constant int FW_FACEU = 9;
-constant int FW_FACEV = 10;
-constant int FW_DIV = 11;
-constant int FW_PHI = 12;
+// Frozen Stream codes matching Rust `flife_core::rng::Stream::code()`
+constant ulong STREAM_FOUNDERS  = 0x666f756e64657273UL;
+constant ulong STREAM_MUTATION  = 0x6d75746174696f6eUL;
+constant ulong STREAM_BIRTH     = 0x6269727468696e67UL;
 
-// Atomic accumulator offsets (in multiples of `cells`, total 30 * cells)
-constant int ACC_DEMAND = 0;   // reused for 1x total density `rho` in Phase 1a
-constant int ACC_RATIO = 1;    // reused for 1x `rho_tj` in Phase 1a
-constant int ACC_DEP_E = 2;
-constant int ACC_DEP_M0 = 3;   // 8 planes: 3..11
-constant int ACC_DEP_S0 = 11;  // 8 planes: 11..19
-constant int ACC_CLR_S0 = 19;  // 8 planes: 19..27 (bidirectional enzymatic clearing rates)
-constant int ACC_DEP_PROT = 27;
-constant int ACC_IMP_X = 28;
-constant int ACC_IMP_Y = 29;
+constant ulong LANE_TOPO_0   = (1UL << 48) | 0UL;
+constant ulong LANE_WEIGHT_0 = (2UL << 48) | 0UL;
+constant ulong LANE_WEIGHT_1 = (2UL << 48) | 1UL;
+constant ulong LANE_AFF_2    = (5UL << 48) | 2UL;
+constant ulong LANE_AFF_3    = (5UL << 48) | 3UL;
 
-constant int ORG_META_STRIDE = 16;
-constant int ORG_STATE_STRIDE = 64; // 0..8 kin, 8..16 a_base, 16..24 a_cur, 24..32 h_cur, 32..40 epi_kick, 40..44 prev_a/i/tj/pad, 44..48 hc_ax/ay, 48..56 next_rec, 56..64 next_aff
-constant int ORG_OBS_STRIDE = 160;  // 0..128 retina inputs, 128..160 physical world-frame vectors `g[0..32]`
-constant int BIRTH_REQ_STRIDE = 28;
-constant int QUEUE_HDR = 24;
+// cfg_u indices (32 uints)
+constant int CU_N_ORGS        = 0;
+constant int CU_MAX_POP       = 1;
+constant int CU_GX            = 2;
+constant int CU_GY            = 3;
+constant int CU_BX            = 4;
+constant int CU_BY            = 5;
+constant int CU_HIDDEN        = 6;
+constant int CU_PARAMS        = 7;
+constant int CU_VARIANT       = 8;
+constant int CU_ADH_EN        = 9;
+constant int CU_PCP_EN        = 10;
+constant int CU_GAP_EN        = 11;
+constant int CU_PRED_EN       = 12;
+constant int CU_EPI_EN        = 13;
+constant int CU_ORI_BUD       = 14;
+constant int CU_AMB_EN        = 15;
+constant int CU_MORPH_EN      = 16;
+constant int CU_N_BLOOMS      = 17;
+constant int CU_OPEN_CELLS    = 18;
+constant int CU_SEED_LO       = 19;
+constant int CU_SEED_HI       = 20;
+constant int CU_TICK_LO       = 21;
+constant int CU_TICK_HI       = 22;
+constant int CU_COOLDOWN_T    = 23;
+constant int CU_ARG0          = 24;
+constant int CU_ARG1          = 25;
 
-// Queue header indices (0..24)
-constant int Q_ACTIVE = 0;
-constant int Q_DUE = 1;
-constant int Q_BIRTH = 2;
-constant int Q_DEAD = 3;
-constant int Q_FREE_TOP = 4;
-constant int Q_NEXT_ID_LO = 5;
-constant int Q_NEXT_ID_HI = 6;
-constant int Q_REFUSED = 7;
-constant int Q_BIRTHS_TOTAL = 8;
-constant int Q_DEATHS_TOTAL = 9;
-constant int Q_SIG_TICK = 10;
-constant int Q_SIG_LO = 11;
-constant int Q_SIG_HI = 12;
-constant int Q_REM_TICK = 13;
-constant int Q_REM_LO = 14;
-constant int Q_REM_HI = 15;
-constant int Q_LYT_TICK = 16;
-constant int Q_LYT_LO = 17;
-constant int Q_LYT_HI = 18;
+// cfg_f indices (64 floats)
+constant int CF_WORLD_W       = 0;
+constant int CF_WORLD_H       = 1;
+constant int CF_DT            = 2;
+constant int CF_UPTAKE_CAP    = 3;
+constant int CF_UPTAKE_HALF   = 4;
+constant int CF_E_SCALE       = 5;
+constant int CF_BASAL         = 6;
+constant int CF_NEURAL_COST   = 7;
+constant int CF_BIRTH_E       = 8;
+constant int CF_REPRO_RATE    = 9;
+constant int CF_MIN_PAR_ATT   = 10;
+constant int CF_MIN_CHILD_E   = 11;
+constant int CF_MIN_PAR_AFTER = 12;
+constant int CF_CORPSE_REC    = 13;
+constant int CF_CELL_R        = 14;
+constant int CF_DRAG          = 15;
+constant int CF_MAX_ACC       = 16;
+constant int CF_MAX_SPD       = 17;
+constant int CF_LAT_RATIO     = 18;
+constant int CF_TURN_LIM      = 19;
+constant int CF_HARD_CORE     = 20;
+constant int CF_VISC_COUP     = 21;
+constant int CF_CON_GAIN      = 22;
+constant int CF_SHEAR_GAIN    = 23;
+constant int CF_WORK_COST     = 24;
+constant int CF_ADH_RANGE     = 25;
+constant int CF_ADH_STIFF     = 26;
+constant int CF_CAD_THRESH    = 27;
+constant int CF_PCP_TORQUE    = 28;
+constant int CF_MAX_WEDGE     = 29;
+constant int CF_BASE_ADH_INIT = 30;
+constant int CF_GAP_COND      = 31;
+constant int CF_GAP_MAX_FRAC  = 32;
+constant int CF_GAP_LOSS      = 33;
+constant int CF_SIG_COUP      = 34;
+constant int CF_BITE_RANGE    = 35;
+constant int CF_BITE_RATE     = 36;
+constant int CF_KIN_MISMATCH  = 37;
+constant int CF_PRED_EFF      = 38;
+constant int CF_DETRITUS_FRAC = 39;
+constant int CF_ARMOR_RED     = 40;
+constant int CF_ARMOR_MAINT   = 41;
+constant int CF_BITE_MAINT    = 42;
+constant int CF_ARMOR_PEN     = 43;
+constant int CF_BITE_PEN      = 44;
+constant int CF_SEN_SCALE     = 45;
+constant int CF_SEN_MAX       = 46;
+constant int CF_EPI_RATE      = 47;
+constant int CF_EPI_MOD       = 48;
+constant int CF_HIPPO_LIM     = 49;
+constant int CF_BUD_OFF       = 50;
+constant int CF_ASYM_KICK     = 51;
+constant int CF_AMB_POWER     = 52;
+constant int CF_BLOOM_RAD     = 53;
+constant int CF_BLOOM_BG      = 54;
+constant int CF_AMB_PURITY    = 55;
+constant int CF_CANOPY        = 56;
+constant int CF_MORPH_SEC     = 57;
+constant int CF_MORPH_COST    = 58;
+constant int CF_WALL_REST     = 59;
+constant int CF_MUT_W_PROB    = 60;
+constant int CF_MUT_W_STD     = 61;
+constant int CF_MUT_T_STD     = 62;
+constant int CF_MUT_EREG_PROB = 63;
 
-constant float V4_TAUF = 6.28318530717958647692f;
-constant float V4_PIF  = 3.14159265358979323846f;
-constant float V4_SQRT3_2 = 0.86602540378443864676f;
+// Queue / stats indices (16 atomic uints)
+constant int Q_FREE_TOP   = 0;
+constant int Q_DEAD_CNT   = 1;
+constant int Q_NEXT_CNT   = 2;
+constant int Q_NEXT_ID_LO = 3;
+constant int Q_NEXT_ID_HI = 4;
+constant int Q_BIRTHS     = 5;
+constant int Q_DEATHS     = 6;
+constant int Q_REFUSED    = 7;
+constant int Q_GAP_FLOW   = 8;  // f32 bits
+constant int Q_PRED_FLOW  = 9;  // f32 bits
+constant int Q_SIG_FLOW   = 10; // f32 bits
 
-// Parameter buffer layout (160 u32 words; floats passed as u32 bit patterns)
-inline float pf(device const uint* p, int idx) { return as_type<float>(p[idx]); }
-inline uint  pu(device const uint* p, int idx) { return p[idx]; }
-inline ulong pu64(device const uint* p, int lo_idx) {
-    return ulong(p[lo_idx]) | (ulong(p[lo_idx + 1]) << 32ul);
-}
+// Per-organism compact state packed into 10 float4s (160 bytes/org) + 1 uint4 meta (id_lo, id_hi, lin_lo, age) + 1 uint4 meta2 (cd_lo, gslot, lin_hi, cd_hi)
+// State slots per org `i` (base = i * 10):
+// 0: (px, py, vx, vy)
+// 1: (heading, energy, prev_energy, contact_count)
+// 2: rec (h0..h3)
+// 3: c_eff
+// 4: c_base
+// 5: epi_kick
+// 6: traits (hetero, base_pol, base_wedge, base_adh)
+// 7: eff0 (adh, con, shear, armor)
+// 8: eff1 (bite, pol, wedge, contacts)
+// 9: scratch / unused
 
-// Parameter indices (must match `v4.rs` 1:1!)
-constant int P_GX = 0;
-constant int P_GY = 1;
-constant int P_CAP = 2;
-constant int P_MAX_BIRTHS = 3;
-constant int P_VARIANT = 4;       // 0=Full, 1=ChemOnly, 2=FixedCtrl, 3=FreshOffspring
-constant int P_H1 = 5;
-constant int P_H2 = 6;
-constant int P_EVAL_INTERVAL = 7;
-constant int P_TOTAL_PARAMS = 8;
-constant int P_B0_OFF = 9;
-constant int P_W1_OFF = 10;
-constant int P_B1_OFF = 11;
-constant int P_W2_OFF = 12;
-constant int P_B2_OFF = 13;
-constant int P_EREG_OFF = 14;
-// Flags bitmask:
-//   bit 0: morphogens.enabled
-//   bit 1: morphogens.bidirectional
-//   bit 2: ambient.enabled
-//   bit 3: environment.enabled
-//   bit 4: fluid.enabled
-//   bit 5: fluid.advect_conserved
-//   bit 6: fluid.advect_morphogens
-//   bit 7: retina.geometric
-//   bit 8: mechanics.overdamped
-//   bit 9: sterics.selective_tight_junctions
-//   bit 10: trophics.lysis_enabled
-//   bit 11: trophics.protease_enabled
-//   bit 12: trophics.strict_trophics
-//   bit 13: epigenetics.recurrent_enabled
-//   bit 14: epigenetics.metabolic_differentiation
-//   bit 15: epigenetics.oriented_budding
-constant int P_FLAGS = 15;
-constant int P_STERIC_MODE = 16;   // 0=off, 1=subgrid-field, 2=hard-core, 3=coarse-field
-constant int P_STERIC_EOS = 17;    // 1=linear, 2=quadratic, 3=cubic
-constant int P_AMB_MODE = 18;      // 0=neutral, 1=bands, 2=biome-mosaic, 3=uniform-axis
-constant int P_LYSIS_MODE = 19;    // 0=neural-directed, 1=symplectic, 2=forward-kin
-constant int P_HC_NX = 20;
-constant int P_HC_NY = 21;
-constant int P_SEED_LO = 22;       // 22..23
-constant int P_TICK_LO = 24;       // 24..25 (cur_tick)
-constant int P_NTICK_LO = 26;      // 26..27 (next_tick)
-constant int P_CD_TICKS_LO = 28;   // 28..29
-// Floats start at 30
-constant int P_WORLD_W = 30;
-constant int P_WORLD_H = 31;
-constant int P_HX = 32;
-constant int P_HY = 33;
-constant int P_DT = 34;
-constant int P_TINY_E = 35;
-constant int P_UPTAKE_CAP = 36;
-constant int P_UPTAKE_HSAT = 37;
-constant int P_MAX_EFF = 38;
-constant int P_TOX_SENS = 39;
-constant int P_MAX_ACCEL = 40;
-constant int P_MAX_SPEED = 41;
-constant int P_BASE_DRAG = 42;     // overdamped_drag or chem.drag
-constant int P_ANCHOR_GAIN = 43;
-constant int P_LAT_THRUST = 44;
-constant int P_BASAL_COST = 45;
-constant int P_SENSOR_COST = 46;
-constant int P_NEURAL_COST = 47;
-constant int P_MOTION_COST = 48;
-constant int P_BIRTH_ENERGY = 49;
-constant int P_EMIT_MAX_RATE = 50;
-constant int P_EMIT_GATE = 51;
-constant int P_EMIT_ZERO_DIR = 52;
-constant int P_EMIT_EFF = 53;
-constant int P_REPRO_MAX_RATE = 54;
-constant int P_REPRO_MIN_P_BEF = 55;
-constant int P_REPRO_MIN_P_AFT = 56;
-constant int P_REPRO_MIN_C = 57;
-constant int P_REPRO_MIN_FRAC = 58;
-constant int P_REPRO_MAX_FRAC = 59;
-constant int P_DEATH_RECYCLE = 60;
-// Retina & sensor scales
-constant int P_RET_R1 = 61;
-constant int P_RET_R2 = 62;
-constant int P_RET_ESCALE = 63;
-constant int P_RET_DSCALE = 64;
-constant int P_RET_PSCALE = 65;
-constant int P_RET_LSCALE = 66;
-constant int P_COMP_FLOOR = 67;
-constant int P_GRAD_LEN = 68;
-constant int P_INT_E_SCALE = 69;
-constant int P_AGE_SCALE = 70;
-constant int P_VEL_SCALE = 71;
-constant int P_DE_SCALE = 72;
-// Sterics & TJ
-constant int P_ST_KAPPA = 73;
-constant int P_ST_REST = 74;
-constant int P_ST_MAXP = 75;
-constant int P_ST_GAIN = 76;
-constant int P_ST_RADIUS = 77;
-constant int P_ST_HC_STIFF = 78;
-constant int P_TJ_KAPPA = 79;
-// Morphogens
-constant int P_MORPH_SEC_COST = 80;
-constant int P_MORPH_MAX_RATE = 81;
-constant int P_MORPH_CLR_RATE = 82;
-constant int P_MORPH_CLR_COST = 83;
-constant int P_MORPH_SENSE_SCALE = 84;
-constant int P_MORPH_GRAD_SCALE = 85;
-constant int P_MORPH_L0 = 86;      // 86..89: 4 octave characteristic lengths
-// Ambient & Environment
-constant int P_AMB_POWER = 90;
-constant int P_AMB_GRAD_Y = 91;
-constant int P_AMB_WAVE_AMP = 92;
-constant int P_AMB_WAVE_PER = 93;
-constant int P_AMB_PURITY = 94;
-constant int P_CANOPY_SHADE = 95;
-constant int P_WALL_REST = 96;
-constant int P_GRAV_X = 97;
-constant int P_GRAV_Y = 98;
-// Fluid
-constant int P_FLUID_REACT = 99;
-constant int P_FLUID_MAX_SPD = 100;
-constant int P_FLUID_VORT_TURN = 101;
-// Trophics & Protease
-constant int P_LYSIS_RATE = 102;
-constant int P_LYSIS_EFF = 103;
-constant int P_LYTIC_REL_FRAC = 104;
-constant int P_LYTIC_REL_PUR = 105;
-constant int P_PROT_MAX_RATE = 106;
-constant int P_PROT_SEC_COST = 107;
-constant int P_PROT_DMG_RATE = 108;
-constant int P_IMM_MAINT_COST = 109;
-constant int P_SYMP_WASTE = 110;
-constant int P_SEN_SCALE = 111;
-constant int P_SEN_MAX_MULT = 112;
-// Epigenetics & Control
-constant int P_EPI_ALPHA = 113;
-constant int P_EPI_REM_COST = 114;
-constant int P_EPI_GATE_BIAS = 115;
-constant int P_ASYM_KICK = 116;
-constant int P_BUD_RADIUS = 117;
-constant int P_THRUST_GAIN = 118;
-constant int P_NUT_CHEMO = 119;
-constant int P_MORPH_CHEMO = 120;
-constant int P_TURN_LIMIT = 121;
-constant int P_VALVE_FLOOR = 122;
-// Mutations
-constant int P_MUT_W_PROB = 123;
-constant int P_MUT_W_STD = 124;
-constant int P_GENOME_MUT_P = 125;
-constant int P_CHEM_MUT_P = 126;
-constant int P_CORR_NEURON_P = 127;
-constant int P_CORR_CHAN_P = 128;
-constant int P_EREG_MUT_P = 129;
-constant int P_CORR_STD = 130;
-constant int P_CHEM_MUT_STD = 131;
-constant int P_EPI_MUT_STD = 132;
-// Per-dispatch transient args (140..148)
-constant int P_ARG0 = 140;
-constant int P_ARG1 = 141;
-constant int P_ARG2 = 142;
-constant int P_ARG3 = 143;
-constant int P_ARG4 = 144;
-constant int P_ARG5 = 145;
-constant int P_ARG6 = 146;
-constant int P_ARG7 = 147;
+// Pass1 per-org buffer (base = i * 7 float4s):
+// 0: (fx, fy, torque, contact_count)
+// 1: (gap_demand, gap_scale, prey_demand, prey_scale)
+// 2: dens_quad
+// 3: kin_quad
+// 4: (nonkin_front, nonkin_any, h_nbr_w, nbr_e_sum)
+// 5: h_nbr_sum
+// 6: (org_u_req, as_type<float>(org_cell), 0, 0)
 
-inline bool flag_on(device const uint* p, uint bit) { return (pu(p, P_FLAGS) & (1u << bit)) != 0u; }
-
-inline void atomic_add_f32(device atomic_uint* addr, float val) {
-    if (val == 0.0f || !isfinite(val)) return;
+static inline void atomic_add_f32(device atomic_uint* addr, float val) {
+    if (val == 0.0f) return;
     uint expected = atomic_load_explicit(addr, memory_order_relaxed);
-    for (int iter = 0; iter < 128; ++iter) {
-        float next = as_type<float>(expected) + val;
+    while (true) {
+        float next_f = as_type<float>(expected) + val;
+        uint desired = as_type<uint>(next_f);
         if (atomic_compare_exchange_weak_explicit(
-                addr, &expected, as_type<uint>(next),
-                memory_order_relaxed, memory_order_relaxed)) {
+                addr, &expected, desired, memory_order_relaxed, memory_order_relaxed)) {
             break;
         }
     }
 }
 
-inline float rem_euclid_f(float x, float m) {
+static inline int try_pop_slot(device atomic_uint* free_top) {
+    uint old = atomic_load_explicit(free_top, memory_order_relaxed);
+    while (old > 0u) {
+        if (atomic_compare_exchange_weak_explicit(
+                free_top, &old, old - 1u, memory_order_relaxed, memory_order_relaxed)) {
+            return int(old - 1u);
+        }
+    }
+    return -1;
+}
+
+static inline ulong alloc_next_id(device atomic_uint* id_lo, device atomic_uint* id_hi) {
+    uint lo = atomic_fetch_add_explicit(id_lo, 1u, memory_order_relaxed);
+    uint hi = atomic_load_explicit(id_hi, memory_order_relaxed);
+    if (lo == 0xffffffffu) {
+        atomic_fetch_add_explicit(id_hi, 1u, memory_order_relaxed);
+    }
+    return ulong(lo) | (ulong(hi) << 32);
+}
+
+struct PhiloxBlock {
+    ulong w[4];
+};
+
+static inline PhiloxBlock msl_philox4x64_10(
+    ulong key0, ulong key1, ulong c0, ulong c1, ulong c2, ulong c3
+) {
+    const ulong M0 = 0xD2E7470EE14C6C93UL;
+    const ulong M1 = 0xCA5A826395121157UL;
+    const ulong W0 = 0x9E3779B97F4A7C15UL;
+    const ulong W1 = 0xBB67AE8584CAA73BUL;
+
+    if (++c0 == 0UL && ++c1 == 0UL && ++c2 == 0UL) ++c3;
+    ulong k0 = key0, k1 = key1;
+    for (int r = 0; r < 10; ++r) {
+        ulong hi0 = mulhi(M0, c0);
+        ulong lo0 = M0 * c0;
+        ulong hi1 = mulhi(M1, c2);
+        ulong lo1 = M1 * c2;
+        c0 = hi1 ^ c1 ^ k0;
+        c1 = lo1;
+        c2 = hi0 ^ c3 ^ k1;
+        c3 = lo0;
+        k0 += W0;
+        k1 += W1;
+    }
+    PhiloxBlock b;
+    b.w[0] = c0; b.w[1] = c1; b.w[2] = c2; b.w[3] = c3;
+    return b;
+}
+
+static inline float msl_unit(ulong word) {
+    return float(word >> 40) * (1.0f / 16777216.0f);
+}
+
+static inline float msl_tri_noise(ulong word) {
+    float a = float(uint(word & 0xffffffffUL)) * (1.0f / 4294967296.0f);
+    float b = float(uint(word >> 32)) * (1.0f / 4294967296.0f);
+    return (a - b) * 2.4494897f;
+}
+
+static inline float wrap_delta(float d, float span) {
+    float half_s = 0.5f * span;
+    if (d > half_s) return d - span;
+    if (d < -half_s) return d + span;
+    return d;
+}
+
+static inline float rem_euclid(float x, float m) {
     float r = fmod(x, m);
     return (r < 0.0f) ? (r + m) : r;
 }
 
-inline int mod_i(int x, int m) {
-    int r = x % m;
-    return (r < 0) ? (r + m) : r;
+static inline float sigmoid_f(float x) {
+    return 1.0f / (1.0f + exp(-clamp(x, -20.0f, 20.0f)));
 }
 
-inline float sigmoid_f(float x) {
-    if (x >= 0.0f) { float e = exp(-x); return 1.0f / (1.0f + e); }
-    else           { float e = exp(x);  return e / (1.0f + e); }
+static inline float logit_f(float p) {
+    float q = clamp(p, 1e-4f, 1.0f - 1e-4f);
+    return log(q / (1.0f - q));
 }
 
-inline float expm1_neg_f(float x) {
-    if (x <= 0.0f) return 0.0f;
-    if (x < 1e-4f) return x - 0.5f * x * x + (1.0f / 6.0f) * x * x * x;
-    return 1.0f - exp(-x);
+static inline float4 normalize4_f(float4 v, float4 fb) {
+    float n2 = dot(v, v);
+    if (n2 > 1e-12f) return v * rsqrt(n2);
+    return fb;
 }
 
-inline float weber_fechner_f(float val, float scale) {
-    float lv = log(1.0f + max(0.0f, val) / scale);
-    return lv / (1.0f + lv);
+static inline int bin_of(float px, float py, int bx, int by, float inv_bw, float inv_bh) {
+    int ix = int(floor(px * inv_bw)) % bx; if (ix < 0) ix += bx;
+    int iy = int(floor(py * inv_bh)) % by; if (iy < 0) iy += by;
+    return iy * bx + ix;
 }
 
-// ---------------------------------------------------------------------------
-// Native 64-bit Philox4x64-10 Semantic RNG (INV-11, matches flife-core 1:1)
-// ---------------------------------------------------------------------------
-struct Philox4 { ulong w0, w1, w2, w3; };
-
-inline Philox4 philox4x64_10(ulong key0, ulong key1, ulong c0, ulong c1, ulong c2, ulong c3) {
-    c0 += 1ul;
-    if (c0 == 0ul) { c1 += 1ul; if (c1 == 0ul) { c2 += 1ul; if (c2 == 0ul) c3 += 1ul; } }
-    const ulong M0 = 0xD2E7470EE14C6C93ul;
-    const ulong M1 = 0xCA5A826395121157ul;
-    const ulong W0 = 0x9E3779B97F4A7C15ul;
-    const ulong W1 = 0xBB67AE8584CAA73Bul;
-    ulong k0 = key0, k1 = key1;
-    for (int r = 0; r < 10; ++r) {
-        ulong hi0 = mulhi(M0, c0); ulong lo0 = M0 * c0;
-        ulong hi1 = mulhi(M1, c2); ulong lo1 = M1 * c2;
-        ulong nc0 = hi1 ^ c1 ^ k0;
-        ulong nc1 = lo1;
-        ulong nc2 = hi0 ^ c3 ^ k1;
-        ulong nc3 = lo0;
-        c0 = nc0; c1 = nc1; c2 = nc2; c3 = nc3;
-        k0 += W0; k1 += W1;
-    }
-    return Philox4{c0, c1, c2, c3};
+static inline int cell_of(float px, float py, int gx, int gy, float inv_cw, float inv_ch) {
+    int ix = int(floor(px * inv_cw)) % gx; if (ix < 0) ix += gx;
+    int iy = int(floor(py * inv_ch)) % gy; if (iy < 0) iy += gy;
+    return iy * gx + ix;
 }
 
-constant ulong STREAM_FOUNDERS = 0x666f756e64657273ul;
-constant ulong STREAM_MUTATION = 0x6d75746174696f6eul;
-constant ulong STREAM_BIRTH    = 0x6269727468696e67ul;
-
-inline ulong make_lane(ulong kind, ulong idx) { return (kind << 48ul) | (idx & 0x0000fffffffffffful); }
-inline float half_open_f(ulong w) { return float(w >> 40ul) * (1.0f / 16777216.0f); }
-inline float open_unit_f(ulong w) { return (float(w >> 40ul) + 0.5f) * (1.0f / 16777216.0f); }
-
-inline float2 box_muller_f(ulong w0, ulong w1) {
-    float r = sqrt(-2.0f * log(open_unit_f(w0)));
-    float a = V4_TAUF * half_open_f(w1);
-    return float2(r * cos(a), r * sin(a));
-}
-
-inline uint stable_phase_u(ulong id, uint interval) {
-    if (interval <= 1u) return 0u;
-    ulong x = id * 0x9E3779B97F4A7C15ul;
-    x ^= (x >> 30ul);
-    x *= 0xBF58476D1CE4E5B9ul;
-    x ^= (x >> 27ul);
-    return uint(x % ulong(interval));
-}
-
-inline half clamp_h16(float v) { return isfinite(v) ? half(clamp(v, -16.0f, 16.0f)) : half(0.0f); }
-
-// ---------------------------------------------------------------------------
-// Bilinear Dual-Cell Stencil & 2x C^1 Quadratic B-Spline (TSC) Subgrid
-// ---------------------------------------------------------------------------
-struct BilinStencil {
-    int i00, i10, i01, i11;
-    float w00, w10, w01, w11;
-    float tx, ty;
-    float inv_hx, inv_hy;
-};
-
-inline BilinStencil make_stencil(float px, float py, int gx, int gy, float inv_hx, float inv_hy) {
-    float fx = px * inv_hx - 0.5f;
-    float fy = py * inv_hy - 0.5f;
-    float fxf = floor(fx);
-    float fyf = floor(fy);
-    int ix0 = mod_i(int(fxf), gx);
-    int iy0 = mod_i(int(fyf), gy);
-    int ix1 = (ix0 + 1 < gx) ? (ix0 + 1) : 0;
-    int iy1 = (iy0 + 1 < gy) ? (iy0 + 1) : 0;
-    float tx = fx - fxf;
-    float ty = fy - fyf;
-    BilinStencil st;
-    st.i00 = iy0 * gx + ix0; st.i10 = iy0 * gx + ix1;
-    st.i01 = iy1 * gx + ix0; st.i11 = iy1 * gx + ix1;
-    st.tx = tx; st.ty = ty;
-    st.w00 = (1.0f - tx) * (1.0f - ty); st.w10 = tx * (1.0f - ty);
-    st.w01 = (1.0f - tx) * ty;          st.w11 = tx * ty;
-    st.inv_hx = inv_hx; st.inv_hy = inv_hy;
-    return st;
-}
-
-inline float3 sample_grad(device const float* plane, thread const BilinStencil& st) {
-    float v00 = plane[st.i00], v10 = plane[st.i10], v01 = plane[st.i01], v11 = plane[st.i11];
-    float val = st.w00 * v00 + st.w10 * v10 + st.w01 * v01 + st.w11 * v11;
-    float gx = ((1.0f - st.ty) * (v10 - v00) + st.ty * (v11 - v01)) * st.inv_hx;
-    float gy = ((1.0f - st.tx) * (v01 - v00) + st.tx * (v11 - v10)) * st.inv_hy;
-    return float3(val, gx, gy);
-}
-
-inline float sample_val(device const float* plane, thread const BilinStencil& st) {
-    return st.w00 * plane[st.i00] + st.w10 * plane[st.i10]
-         + st.w01 * plane[st.i01] + st.w11 * plane[st.i11];
-}
-
-inline void cic_weights(thread const BilinStencil& st, device const float* barrier,
-                        thread int idx[4], thread float w[4]) {
-    idx[0] = st.i00; idx[1] = st.i10; idx[2] = st.i01; idx[3] = st.i11;
-    float raw[4] = {st.w00, st.w10, st.w01, st.w11};
-    float sum = 0.0f;
-    for (int i = 0; i < 4; ++i) {
-        if (barrier[idx[i]] <= 0.5f) { w[i] = raw[i]; sum += raw[i]; }
-        else w[i] = 0.0f;
-    }
-    if (sum > 0.0f) {
-        float inv = 1.0f / sum;
-        for (int i = 0; i < 4; ++i) w[i] *= inv;
-    }
-}
-
-inline int cell_of_pos(float px, float py, int gx, int gy, float inv_hx, float inv_hy) {
-    return mod_i(int(floor(py * inv_hy)), gy) * gx + mod_i(int(floor(px * inv_hx)), gx);
-}
-
-inline void tsc_weights_and_derivs(float d, thread float w[3], thread float dw[3]) {
-    float a = 0.5f - d;
-    float b = 0.5f + d;
-    w[0] = 0.5f * a * a;
-    w[1] = 0.75f - d * d;
-    w[2] = 0.5f * b * b;
-    dw[0] = -a;
-    dw[1] = -2.0f * d;
-    dw[2] = b;
-}
-
-inline float2 sample_subgrid_steric_grad(device const uint* subgrid_u32,
-                                         device const float* barrier,
-                                         float px, float py, int gx, int gy,
-                                         float hx, float hy, device const uint* p) {
-    float kappa = pf(p, P_ST_KAPPA);
-    if (kappa <= 0.0f) return float2(0.0f, 0.0f);
-    int sgx = gx * 2, sgy = gy * 2;
-    float shx = 0.5f * hx, shy = 0.5f * hy;
-    float fx = px / shx - 0.5f;
-    float fy = py / shy - 0.5f;
-    int cx = int(rint(fx));
-    int cy = int(rint(fy));
-    float dx = fx - float(cx);
-    float dy = fy - float(cy);
-    float wx[3], dwx[3], wy[3], dwy[3];
-    tsc_weights_and_derivs(dx, wx, dwx);
-    tsc_weights_and_derivs(dy, wy, dwy);
-
-    uint eos = pu(p, P_STERIC_EOS);
-    float rho0 = pf(p, P_ST_REST);
-    float pmax = pf(p, P_ST_MAXP);
-    float gpx = 0.0f, gpy = 0.0f;
-    for (int oy = -1; oy <= 1; ++oy) {
-        int sy = mod_i(cy + oy, sgy);
-        int row = sy * sgx;
-        int by = (sy >> 1) * gx;
-        float wy_j = wy[oy + 1], dwy_j = dwy[oy + 1];
-        for (int ox = -1; ox <= 1; ++ox) {
-            int sx = mod_i(cx + ox, sgx);
-            if (barrier[by + (sx >> 1)] > 0.5f) continue;
-            float wx_i = wx[ox + 1], dwx_i = dwx[ox + 1];
-            float self_w = wx_i * wy_j;
-            float rho_tot = as_type<float>(subgrid_u32[row + sx]);
-            float rho_ext = max(0.0f, rho_tot - self_w);
-            float ex = max(0.0f, rho_ext - rho0);
-            if (ex <= 1e-7f) continue;
-            float raw_p = (eos == 1u) ? (kappa * ex)
-                        : ((eos == 3u) ? (kappa * ex * ex * ex) : (kappa * ex * ex));
-            float pv = min(raw_p, pmax);
-            gpx += pv * dwx_i * wy_j;
-            gpy += pv * wx_i * dwy_j;
-        }
-    }
-    return float2(gpx / shx, gpy / shy);
-}
-
-inline void compute_expressed_affinity(thread const float a_base[8],
-                                       device const half* ereg,
-                                       thread const float h[8],
-                                       bool enabled, float alpha,
-                                       thread float out_aff[8]) {
-    if (!enabled || alpha <= 0.0f) {
-        for (int c = 0; c < 8; ++c) out_aff[c] = a_base[c];
-        return;
-    }
-    float nsq = 0.0f;
-    for (int c = 0; c < 8; ++c) {
-        float d = 0.0f;
-        int row = c * 8;
-        for (int j = 0; j < 8; ++j) d += float(ereg[row + j]) * h[j];
-        float vc = a_base[c] + alpha * d;
-        out_aff[c] = vc;
-        nsq += vc * vc;
-    }
-    if (nsq > 1e-12f && isfinite(nsq)) {
-        float inv = rsqrt(nsq);
-        for (int c = 0; c < 8; ++c) out_aff[c] *= inv;
-    } else {
-        for (int c = 0; c < 8; ++c) out_aff[c] = a_base[c];
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Utility & Active-List Kernels
-// ---------------------------------------------------------------------------
-kernel void v4_zero_u32(device uint* buf [[buffer(0)]],
-                        device const uint* p [[buffer(1)]],
-                        uint gid [[thread_position_in_grid]]) {
-    uint start = pu(p, P_ARG0);
-    uint len = pu(p, P_ARG1);
-    uint fill_val = pu(p, P_ARG2);
-    if (gid < len) buf[start + gid] = fill_val;
-}
-
-kernel void v4_copy_f32(device const float* src [[buffer(0)]],
-                        device float* dst [[buffer(1)]],
-                        device const uint* p [[buffer(2)]],
-                        uint gid [[thread_position_in_grid]]) {
-    uint src_off = pu(p, P_ARG0);
-    uint dst_off = pu(p, P_ARG1);
-    uint len = pu(p, P_ARG2);
-    if (gid < len) dst[dst_off + gid] = src[src_off + gid];
-}
-
-kernel void v4_build_active(device const uint* org_meta [[buffer(0)]],
-                            device atomic_uint* queues [[buffer(1)]],
-                            device const uint* p [[buffer(2)]],
-                            uint gid [[thread_position_in_grid]]) {
-    uint cap = pu(p, P_CAP);
-    if (gid >= cap) return;
-    if (org_meta[gid * ORG_META_STRIDE] != 0u) {
-        uint pos = atomic_fetch_add_explicit(&queues[Q_ACTIVE], 1u, memory_order_relaxed);
-        atomic_store_explicit(&queues[QUEUE_HDR + pos], gid, memory_order_relaxed);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Phase 1a: 1x rho + rho_tj + 2x Subgrid TSC Sterics + Option B Hard-Core Hash
-// ---------------------------------------------------------------------------
-kernel void v4_scatter_densities(device const uint* queues [[buffer(0)]],
-                                 device const float* org_state [[buffer(1)]],
-                                 device const float* field_next [[buffer(2)]],
-                                 device atomic_uint* accum [[buffer(3)]],
-                                 device atomic_uint* subgrid_u32 [[buffer(4)]],
-                                 device const uint* p [[buffer(5)]],
-                                 uint gid [[thread_position_in_grid]]) {
-    uint n_active = queues[Q_ACTIVE];
-    if (gid >= n_active) return;
-    uint s = queues[QUEUE_HDR + gid];
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    float hx = pf(p, P_HX), hy = pf(p, P_HY);
-    float inv_hx = 1.0f / hx, inv_hy = 1.0f / hy;
-    device const float* os = org_state + s * ORG_STATE_STRIDE;
-    float px = os[0], py = os[1];
-    device const float* barrier = field_next + PLANE_BARRIER * cells;
-
-    // 1x density + selective tight-junction density
-    float tj_w = flag_on(p, 9u) ? clamp(os[42], 0.0f, 1.0f) : 1.0f;
-    BilinStencil st = make_stencil(px, py, gx, gy, inv_hx, inv_hy);
-    int idx[4]; float w[4];
-    cic_weights(st, barrier, idx, w);
-    for (int j = 0; j < 4; ++j) {
-        if (w[j] > 0.0f) {
-            atomic_add_f32(&accum[ACC_DEMAND * cells + idx[j]], w[j]);
-            if (tj_w > 0.0f) atomic_add_f32(&accum[ACC_RATIO * cells + idx[j]], w[j] * tj_w);
-        }
-    }
-
-    // 2x subgrid C^1 quadratic B-spline (TSC) density (`INV-08` pure-field Option A)
-    if (pu(p, P_STERIC_MODE) == 1u) {
-        int sgx = gx * 2, sgy = gy * 2;
-        float shx = 0.5f * hx, shy = 0.5f * hy;
-        float fx = px / shx - 0.5f;
-        float fy = py / shy - 0.5f;
-        int cx = int(rint(fx));
-        int cy = int(rint(fy));
-        float dx = fx - float(cx);
-        float dy = fy - float(cy);
-        float wx[3], dwx[3], wy[3], dwy[3];
-        tsc_weights_and_derivs(dx, wx, dwx);
-        tsc_weights_and_derivs(dy, wy, dwy);
-        for (int oy = -1; oy <= 1; ++oy) {
-            int sy = mod_i(cy + oy, sgy);
-            int row = sy * sgx;
-            int by = (sy >> 1) * gx;
-            float wy_j = wy[oy + 1];
-            for (int ox = -1; ox <= 1; ++ox) {
-                int sx = mod_i(cx + ox, sgx);
-                if (barrier[by + (sx >> 1)] > 0.5f) continue;
-                float weight = wx[ox + 1] * wy_j;
-                if (weight > 0.0f) atomic_add_f32(&subgrid_u32[row + sx], weight);
-            }
-        }
-    }
-}
-
-kernel void v4_density_and_pressure(device const uint* accum [[buffer(0)]],
-                                    device const uint* subgrid_u32 [[buffer(1)]],
-                                    device float* field_next [[buffer(2)]],
-                                    device float* derived [[buffer(3)]],
-                                    device const uint* p [[buffer(4)]],
-                                    uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    if (field_next[PLANE_BARRIER * cells + gid] > 0.5f) {
-        field_next[PLANE_DENSITY * cells + gid] = 0.0f;
-        field_next[PLANE_TJ_DENSITY * cells + gid] = 0.0f;
-        derived[DER_PRES * cells + gid] = 0.0f;
-        return;
-    }
-    float rho = as_type<float>(accum[ACC_DEMAND * cells + gid]);
-    float rho_tj = as_type<float>(accum[ACC_RATIO * cells + gid]);
-    field_next[PLANE_DENSITY * cells + gid] = rho;
-    field_next[PLANE_TJ_DENSITY * cells + gid] = rho_tj;
-
-    uint smode = pu(p, P_STERIC_MODE);
-    float kap = pf(p, P_ST_KAPPA);
-    if (kap <= 0.0f || smode == 0u || smode == 2u) {
-        derived[DER_PRES * cells + gid] = 0.0f;
-        return;
-    }
-    uint eos = pu(p, P_STERIC_EOS);
-    float rho0 = pf(p, P_ST_REST);
-    float pmax = pf(p, P_ST_MAXP);
-    if (smode == 1u) {
-        int y = int(gid) / gx, x = int(gid) - y * gx;
-        int sgx = gx * 2;
-        float psum = 0.0f;
-        for (int dy = 0; dy < 2; ++dy) {
-            int row = (2 * y + dy) * sgx;
-            for (int dx = 0; dx < 2; ++dx) {
-                float sr = as_type<float>(subgrid_u32[row + 2 * x + dx]);
-                float ex = max(0.0f, sr - rho0);
-                float raw = (eos == 1u) ? (kap * ex) : ((eos == 3u) ? (kap * ex * ex * ex) : (kap * ex * ex));
-                psum += min(raw, pmax);
-            }
-        }
-        derived[DER_PRES * cells + gid] = 0.25f * psum;
-    } else {
-        float ex = max(0.0f, rho - rho0);
-        float raw = (eos == 1u) ? (kap * ex) : ((eos == 3u) ? (kap * ex * ex * ex) : (kap * ex * ex));
-        derived[DER_PRES * cells + gid] = min(raw, pmax);
-    }
-}
-
-// Option B (`sterics.mode == "hard-core"`): O(N) GPU uniform spatial linked-list hash
-kernel void v4_hc_insert(device const uint* queues [[buffer(0)]],
-                         device const float* org_state [[buffer(1)]],
-                         device atomic_uint* hc_head [[buffer(2)]],
-                         device uint* hc_next [[buffer(3)]],
-                         device const uint* p [[buffer(4)]],
-                         uint gid [[thread_position_in_grid]]) {
-    uint n_active = queues[Q_ACTIVE];
-    if (gid >= n_active) return;
-    uint s = queues[QUEUE_HDR + gid];
-    int nx = int(pu(p, P_HC_NX)), ny = int(pu(p, P_HC_NY));
-    float cw = pf(p, P_WORLD_W) / float(nx);
-    float ch = pf(p, P_WORLD_H) / float(ny);
-    float px = org_state[s * ORG_STATE_STRIDE + 0];
-    float py = org_state[s * ORG_STATE_STRIDE + 1];
-    int cx = mod_i(int(floor(px / cw)), nx);
-    int cy = mod_i(int(floor(py / ch)), ny);
-    uint prev = atomic_exchange_explicit(&hc_head[cy * nx + cx], s, memory_order_relaxed);
-    hc_next[s] = prev;
-}
-
-kernel void v4_hc_force(device const uint* queues [[buffer(0)]],
-                        device float* org_state [[buffer(1)]],
-                        device const uint* hc_head [[buffer(2)]],
-                        device const uint* hc_next [[buffer(3)]],
-                        device const uint* p [[buffer(4)]],
-                        uint gid [[thread_position_in_grid]]) {
-    uint n_active = queues[Q_ACTIVE];
-    if (gid >= n_active) return;
-    uint s = queues[QUEUE_HDR + gid];
-    float d_cut = 2.0f * pf(p, P_ST_RADIUS);
-    float stiff = pf(p, P_ST_HC_STIFF);
-    if (d_cut <= 0.0f || stiff <= 0.0f) {
-        org_state[s * ORG_STATE_STRIDE + 44] = 0.0f;
-        org_state[s * ORG_STATE_STRIDE + 45] = 0.0f;
-        return;
-    }
-    float d_cut_sq = d_cut * d_cut;
-    float ww = pf(p, P_WORLD_W), wh = pf(p, P_WORLD_H);
-    float hw = 0.5f * ww, hh = 0.5f * wh;
-    int nx = int(pu(p, P_HC_NX)), ny = int(pu(p, P_HC_NY));
-    float cw = ww / float(nx), ch = wh / float(ny);
-    float pix = org_state[s * ORG_STATE_STRIDE + 0];
-    float piy = org_state[s * ORG_STATE_STRIDE + 1];
-    int cx = mod_i(int(floor(pix / cw)), nx);
-    int cy = mod_i(int(floor(piy / ch)), ny);
-    float ax = 0.0f, ay = 0.0f;
-    for (int dy = -1; dy <= 1; ++dy) {
-        int nyc = mod_i(cy + dy, ny);
-        int row = nyc * nx;
-        for (int dx = -1; dx <= 1; ++dx) {
-            int nxc = mod_i(cx + dx, nx);
-            uint j = hc_head[row + nxc];
-            int guard = 0;
-            while (j != 0xffffffffu && guard < 128) {
-                ++guard;
-                if (j != s) {
-                    float rx = pix - org_state[j * ORG_STATE_STRIDE + 0];
-                    float ry = piy - org_state[j * ORG_STATE_STRIDE + 1];
-                    if (rx > hw) rx -= ww; else if (rx < -hw) rx += ww;
-                    if (ry > hh) ry -= wh; else if (ry < -hh) ry += wh;
-                    float d2 = rx * rx + ry * ry;
-                    if (d2 > 1e-12f && d2 < d_cut_sq) {
-                        float d = sqrt(d2);
-                        float mag = stiff * (1.0f - d / d_cut) / d;
-                        ax += rx * mag;
-                        ay += ry * mag;
-                    }
-                }
-                j = hc_next[j];
-            }
-        }
-    }
-    org_state[s * ORG_STATE_STRIDE + 44] = ax;
-    org_state[s * ORG_STATE_STRIDE + 45] = ay;
-}
-
-// ---------------------------------------------------------------------------
-// Phase 1b: Selective Tight-Junction Diffusion, Ambient Sunlight, Fluid, Advect
-// ---------------------------------------------------------------------------
-kernel void v4_diffuse_planes(device const float* src_buf [[buffer(0)]],
-                              device const float* barrier_buf [[buffer(1)]],
-                              device float* dst_buf [[buffer(2)]],
-                              device const uint* p [[buffer(3)]],
-                              uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY));
-    int cells = gx * gy;
-    int n_planes = int(pu(p, P_ARG2));
-    if (int(gid) >= cells * n_planes) return;
-
-    int pl = int(gid) / cells;
-    int idx = int(gid) - pl * cells;
-    int y = idx / gx, x = idx - y * gx;
-
-    int src_off = int(pu(p, P_ARG0)) + pl * cells;
-    int dst_off = int(pu(p, P_ARG1)) + pl * cells;
-    device const float* barrier = barrier_buf + PLANE_BARRIER * cells;
-
-    if (barrier[idx] > 0.5f) { dst_buf[dst_off + idx] = 0.0f; return; }
-    int xw = (x > 0) ? (x - 1) : (gx - 1);
-    int xe = (x + 1 < gx) ? (x + 1) : 0;
-    int ys = (y > 0) ? (y - 1) : (gy - 1);
-    int yn = (y + 1 < gy) ? (y + 1) : 0;
-    int iw = y * gx + xw, ie = y * gx + xe, is = ys * gx + x, in_ = yn * gx + x;
-
-    float ax = pf(p, P_ARG3), ay = pf(p, P_ARG4), dec = pf(p, P_ARG5);
-    uint clamp_mode = pu(p, P_ARG6); // 0=none (fluid), 1=conserved (with selective TJ), 2=nonneg (morph/protease)
-    float tj_k = (clamp_mode == 1u) ? pf(p, P_TJ_KAPPA) : 0.0f;
-    float ww, we, ws, wn;
-    if (tj_k > 0.0f) {
-        // Uses Plane 18 (cell-expressed selective `rho_tj`!)
-        device const float* rhotj = barrier_buf + PLANE_TJ_DENSITY * cells;
-        float pc = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rhotj[idx]));
-        float pw = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rhotj[iw]));
-        float pe = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rhotj[ie]));
-        float ps = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rhotj[is]));
-        float pn = 0.04f + 0.96f / (1.0f + tj_k * max(0.0f, rhotj[in_]));
-        ww = (barrier[iw] <= 0.5f) ? (ax * (2.0f * pc * pw) / (pc + pw)) : 0.0f;
-        we = (barrier[ie] <= 0.5f) ? (ax * (2.0f * pc * pe) / (pc + pe)) : 0.0f;
-        ws = (barrier[is] <= 0.5f) ? (ay * (2.0f * pc * ps) / (pc + ps)) : 0.0f;
-        wn = (barrier[in_] <= 0.5f) ? (ay * (2.0f * pc * pn) / (pc + pn)) : 0.0f;
-    } else {
-        ww = (barrier[iw] <= 0.5f) ? ax : 0.0f;
-        we = (barrier[ie] <= 0.5f) ? ax : 0.0f;
-        ws = (barrier[is] <= 0.5f) ? ay : 0.0f;
-        wn = (barrier[in_] <= 0.5f) ? ay : 0.0f;
-    }
-    float wself = 1.0f - (ww + we + ws + wn);
-    device const float* s = src_buf + src_off;
-    float val = wself * s[idx] + ww * s[iw] + we * s[ie] + ws * s[is] + wn * s[in_];
-    bool clamp_nn = (clamp_mode == 2u) || (clamp_mode == 1u && pl == 0);
-    if (clamp_nn && val < 0.0f) val = 0.0f;
-    val *= dec;
-    if (clamp_nn && val < 0.0f) val = 0.0f;
-    dst_buf[dst_off + idx] = val;
-}
-
-kernel void v4_ambient(device float* field [[buffer(0)]],
-                       device const uint* p [[buffer(1)]],
-                       uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    if (!flag_on(p, 2u) || pf(p, P_AMB_POWER) <= 0.0f) return;
-    if (field[PLANE_BARRIER * cells + gid] > 0.5f) return;
-
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    float dt = pf(p, P_DT);
-    float base_e = pf(p, P_AMB_POWER) * pf(p, P_HX) * pf(p, P_HY) * dt;
-    ulong tick = pu64(p, P_TICK_LO);
-    float t_sec = (float(tick) + 0.5f) * dt;
-    float wp = (pf(p, P_AMB_WAVE_PER) > 0.0f) ? (V4_TAUF * (t_sec / pf(p, P_AMB_WAVE_PER))) : 0.0f;
-    float xn = (float(x) + 0.5f) / float(gx);
-    float yn = (float(y) + 0.5f) / float(gy);
-    float grad_f = 1.0f + pf(p, P_AMB_GRAD_Y) * (2.0f * yn - 1.0f);
-    float wave = (pf(p, P_AMB_WAVE_AMP) > 0.0f) ? (pf(p, P_AMB_WAVE_AMP) * sin(wp + V4_TAUF * xn)) : 0.0f;
-    float shade_a = max(0.0f, pf(p, P_CANOPY_SHADE));
-    float shade = (shade_a > 0.0f) ? exp(-shade_a * max(0.0f, field[PLANE_DENSITY * cells + gid])) : 1.0f;
-    float add_e = base_e * max(0.0f, grad_f + wave) * shade;
-    if (add_e <= 0.0f) return;
-
-    float before = field[gid];
-    float after = before + add_e;
-    float actual = after - before;
-    field[gid] = after;
-
-    float purity = clamp(pf(p, P_AMB_PURITY), 0.0f, 0.999f);
-    uint mode = pu(p, P_AMB_MODE);
-    if (purity > 0.0f && mode != 0u) {
-        if (mode == 3u) {
-            field[PLANE_MOMENT0 * cells + gid] += actual * purity;
-        } else {
-            float v[8];
-            if (mode == 1u) {
-                float a = V4_TAUF * yn;
-                v[0] = cos(a); v[1] = sin(a); v[2] = cos(2.0f*a); v[3] = sin(2.0f*a);
-                v[4] = cos(3.0f*a); v[5] = sin(3.0f*a); v[6] = cos(4.0f*a); v[7] = sin(4.0f*a);
-            } else {
-                float ax = V4_TAUF * xn, ay = V4_TAUF * yn;
-                float cx = cos(ax), sx = sin(ax), cy = cos(ay), sy = sin(ay);
-                v[0] = cx*cy; v[1] = sx*cy; v[2] = cx*sy; v[3] = sx*sy;
-                v[4] = cos(2.0f*ax + ay); v[5] = sin(2.0f*ax - ay);
-                v[6] = cos(ax + 2.0f*ay); v[7] = sin(ax - 2.0f*ay);
-            }
-            float nsq = 0.0f;
-            for (int k = 0; k < 8; ++k) nsq += v[k] * v[k];
-            if (nsq > 1e-12f) {
-                float inv = rsqrt(nsq) * actual * purity;
-                for (int k = 0; k < 8; ++k) field[(PLANE_MOMENT0 + k) * cells + gid] += v[k] * inv;
-            }
-        }
-    }
-}
-
-kernel void v4_blur_efar(device const float* src [[buffer(0)]],
-                         device const float* barrier_buf [[buffer(1)]],
-                         device float* dst [[buffer(2)]],
-                         device const uint* p [[buffer(3)]],
-                         uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    int src_off = int(pu(p, P_ARG0)), dst_off = int(pu(p, P_ARG1));
-    device const float* barrier = barrier_buf + PLANE_BARRIER * cells;
-    if (barrier[gid] > 0.5f) { dst[dst_off + gid] = 0.0f; return; }
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xw = (x > 0) ? (x - 1) : (gx - 1), xe = (x + 1 < gx) ? (x + 1) : 0;
-    int ys = (y > 0) ? (y - 1) : (gy - 1), yn = (y + 1 < gy) ? (y + 1) : 0;
-    device const float* s = src + src_off;
-    float sum = s[gid] * 2.0f, w = 2.0f;
-    int nb[4] = {y*gx + xw, y*gx + xe, ys*gx + x, yn*gx + x};
-    for (int i = 0; i < 4; ++i) {
-        if (barrier[nb[i]] <= 0.5f) { sum += s[nb[i]]; w += 1.0f; }
-    }
-    dst[dst_off + gid] = sum / w;
-}
-
-kernel void v4_wall_prox(device const float* src [[buffer(0)]],
-                         device const float* barrier_buf [[buffer(1)]],
-                         device float* dst [[buffer(2)]],
-                         device const uint* p [[buffer(3)]],
-                         uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    int src_off = int(pu(p, P_ARG0)), dst_off = int(pu(p, P_ARG1));
-    device const float* barrier = barrier_buf + PLANE_BARRIER * cells;
-    if (barrier[gid] > 0.5f) { dst[dst_off + gid] = 1.0f; return; }
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xw = (x > 0) ? (x - 1) : (gx - 1), xe = (x + 1 < gx) ? (x + 1) : 0;
-    int ys = (y > 0) ? (y - 1) : (gy - 1), yn = (y + 1 < gy) ? (y + 1) : 0;
-    device const float* s = src + src_off;
-    dst[dst_off + gid] = 0.20f * s[gid] + 0.20f * (s[y*gx + xw] + s[y*gx + xe] + s[ys*gx + x] + s[yn*gx + x]);
-}
-
-kernel void v4_clamp_fluid(device float* field_next [[buffer(0)]],
-                           device const uint* p [[buffer(1)]],
-                           uint gid [[thread_position_in_grid]]) {
-    int cells = int(pu(p, P_GX)) * int(pu(p, P_GY));
-    if (int(gid) >= cells) return;
-    if (field_next[PLANE_BARRIER * cells + gid] > 0.5f || !flag_on(p, 4u)) {
-        field_next[PLANE_UX * cells + gid] = 0.0f;
-        field_next[PLANE_UY * cells + gid] = 0.0f;
-        return;
-    }
-    float vx = field_next[PLANE_UX * cells + gid];
-    float vy = field_next[PLANE_UY * cells + gid];
-    float umax = pf(p, P_FLUID_MAX_SPD);
-    float sq = vx * vx + vy * vy;
-    if (sq > umax * umax && sq > 0.0f) {
-        float sc = umax * rsqrt(sq);
-        field_next[PLANE_UX * cells + gid] = vx * sc;
-        field_next[PLANE_UY * cells + gid] = vy * sc;
-    }
-}
-
-kernel void v4_fluid_mac_faces(device const float* field_next [[buffer(0)]],
-                               device float* fw [[buffer(1)]],
-                               device const uint* p [[buffer(2)]],
-                               uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xe = (x + 1 < gx) ? (x + 1) : 0, yn = (y + 1 < gy) ? (y + 1) : 0;
-    device const float* bar = field_next + PLANE_BARRIER * cells;
-    device const float* ux = field_next + PLANE_UX * cells;
-    device const float* uy = field_next + PLANE_UY * cells;
-    bool fc = bar[gid] <= 0.5f;
-    fw[FW_FACEU * cells + gid] = (fc && bar[y*gx + xe] <= 0.5f) ? 0.5f * (ux[gid] + ux[y*gx + xe]) : 0.0f;
-    fw[FW_FACEV * cells + gid] = (fc && bar[yn*gx + x] <= 0.5f) ? 0.5f * (uy[gid] + uy[yn*gx + x]) : 0.0f;
-}
-
-kernel void v4_fluid_div(device const float* field_next [[buffer(0)]],
-                         device float* fw [[buffer(1)]],
-                         device const uint* p [[buffer(2)]],
-                         uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    fw[FW_PHI * cells + gid] = 0.0f;
-    if (field_next[PLANE_BARRIER * cells + gid] > 0.5f) { fw[FW_DIV * cells + gid] = 0.0f; return; }
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xw = (x > 0) ? (x - 1) : (gx - 1), ys = (y > 0) ? (y - 1) : (gy - 1);
-    float fu_e = fw[FW_FACEU * cells + gid], fu_w = fw[FW_FACEU * cells + y*gx + xw];
-    float fv_n = fw[FW_FACEV * cells + gid], fv_s = fw[FW_FACEV * cells + ys*gx + x];
-    fw[FW_DIV * cells + gid] = (fu_e - fu_w) / pf(p, P_HX) + (fv_n - fv_s) / pf(p, P_HY);
-}
-
-kernel void v4_fluid_rbgs(device const float* field_next [[buffer(0)]],
-                          device float* fw [[buffer(1)]],
-                          device const uint* p [[buffer(2)]],
-                          uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int color = int(pu(p, P_ARG0));
-    if (((x + y) & 1) != color) return;
-    device const float* bar = field_next + PLANE_BARRIER * cells;
-    device float* phi = fw + FW_PHI * cells;
-    if (bar[gid] > 0.5f) { phi[gid] = 0.0f; return; }
-    int xw = (x > 0) ? (x - 1) : (gx - 1), xe = (x + 1 < gx) ? (x + 1) : 0;
-    int ys = (y > 0) ? (y - 1) : (gy - 1), yn = (y + 1 < gy) ? (y + 1) : 0;
-    float ihx2 = 1.0f / (pf(p, P_HX) * pf(p, P_HX));
-    float ihy2 = 1.0f / (pf(p, P_HY) * pf(p, P_HY));
-    float sum = 0.0f, diag = 0.0f;
-    int iw = y*gx + xw, ie = y*gx + xe, is = ys*gx + x, in_ = yn*gx + x;
-    if (bar[iw] <= 0.5f) { sum += phi[iw] * ihx2; diag += ihx2; }
-    if (bar[ie] <= 0.5f) { sum += phi[ie] * ihx2; diag += ihx2; }
-    if (bar[is] <= 0.5f) { sum += phi[is] * ihy2; diag += ihy2; }
-    if (bar[in_] <= 0.5f) { sum += phi[in_] * ihy2; diag += ihy2; }
-    if (diag > 0.0f) phi[gid] = (sum - fw[FW_DIV * cells + gid]) / diag;
-}
-
-kernel void v4_fluid_project_faces(device const float* field_next [[buffer(0)]],
-                                   device float* fw [[buffer(1)]],
-                                   device const uint* p [[buffer(2)]],
-                                   uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xe = (x + 1 < gx) ? (x + 1) : 0, yn = (y + 1 < gy) ? (y + 1) : 0;
-    device const float* bar = field_next + PLANE_BARRIER * cells;
-    device const float* phi = fw + FW_PHI * cells;
-    bool fc = bar[gid] <= 0.5f;
-    if (fc && bar[y*gx + xe] <= 0.5f) fw[FW_FACEU * cells + gid] -= (phi[y*gx + xe] - phi[gid]) / pf(p, P_HX);
-    else fw[FW_FACEU * cells + gid] = 0.0f;
-    if (fc && bar[yn*gx + x] <= 0.5f) fw[FW_FACEV * cells + gid] -= (phi[yn*gx + x] - phi[gid]) / pf(p, P_HY);
-    else fw[FW_FACEV * cells + gid] = 0.0f;
-}
-
-kernel void v4_fluid_reconstruct(device const float* fw [[buffer(0)]],
-                                 device float* field_next [[buffer(1)]],
-                                 device const uint* p [[buffer(2)]],
-                                 uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    if (field_next[PLANE_BARRIER * cells + gid] > 0.5f) {
-        field_next[PLANE_UX * cells + gid] = 0.0f;
-        field_next[PLANE_UY * cells + gid] = 0.0f;
-        return;
-    }
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xw = (x > 0) ? (x - 1) : (gx - 1), ys = (y > 0) ? (y - 1) : (gy - 1);
-    float vx = 0.5f * (fw[FW_FACEU * cells + y*gx + xw] + fw[FW_FACEU * cells + gid]);
-    float vy = 0.5f * (fw[FW_FACEV * cells + ys*gx + x] + fw[FW_FACEV * cells + gid]);
-    float umax = pf(p, P_FLUID_MAX_SPD);
-    float sq = vx * vx + vy * vy;
-    if (sq > umax * umax && sq > 0.0f) { float sc = umax * rsqrt(sq); vx *= sc; vy *= sc; }
-    field_next[PLANE_UX * cells + gid] = vx;
-    field_next[PLANE_UY * cells + gid] = vy;
-}
-
-kernel void v4_vorticity(device const float* field_next [[buffer(0)]],
-                         device float* derived [[buffer(1)]],
-                         device const uint* p [[buffer(2)]],
-                         uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    if (int(gid) >= cells) return;
-    if (!flag_on(p, 4u) || field_next[PLANE_BARRIER * cells + gid] > 0.5f) {
-        derived[DER_VORT * cells + gid] = 0.0f;
-        return;
-    }
-    int y = int(gid) / gx, x = int(gid) - y * gx;
-    int xw = (x > 0) ? (x - 1) : (gx - 1), xe = (x + 1 < gx) ? (x + 1) : 0;
-    int ys = (y > 0) ? (y - 1) : (gy - 1), yn = (y + 1 < gy) ? (y + 1) : 0;
-    device const float* ux = field_next + PLANE_UX * cells;
-    device const float* uy = field_next + PLANE_UY * cells;
-    derived[DER_VORT * cells + gid] = (uy[y*gx + xe] - uy[y*gx + xw]) * (0.5f / pf(p, P_HX))
-                                    - (ux[yn*gx + x] - ux[ys*gx + x]) * (0.5f / pf(p, P_HY));
-}
-
-kernel void v4_upwind_advect(device const float* field_next [[buffer(0)]],
-                             device float* fw [[buffer(1)]],
-                             device const uint* p [[buffer(2)]],
-                             uint gid [[thread_position_in_grid]]) {
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    int n_planes = int(pu(p, P_ARG1));
-    if (int(gid) >= cells * n_planes) return;
-    int pl = int(gid) / cells;
-    int idx = int(gid) - pl * cells;
-    int base_plane = int(pu(p, P_ARG0));
-    device const float* bar = field_next + PLANE_BARRIER * cells;
-    if (bar[idx] > 0.5f) { fw[pl * cells + idx] = 0.0f; return; }
-    int y = idx / gx, x = idx - y * gx;
-    int xw = (x > 0) ? (x - 1) : (gx - 1), xe = (x + 1 < gx) ? (x + 1) : 0;
-    int ys = (y > 0) ? (y - 1) : (gy - 1), yn = (y + 1 < gy) ? (y + 1) : 0;
-    int iw = y*gx + xw, ie = y*gx + xe, is = ys*gx + x, in_ = yn*gx + x;
-    device const float* ux = field_next + PLANE_UX * cells;
-    device const float* uy = field_next + PLANE_UY * cells;
-    float ue = (bar[ie] <= 0.5f) ? 0.5f * (ux[idx] + ux[ie]) : 0.0f;
-    float uw = (bar[iw] <= 0.5f) ? 0.5f * (ux[iw] + ux[idx]) : 0.0f;
-    float vn = (bar[in_] <= 0.5f) ? 0.5f * (uy[idx] + uy[in_]) : 0.0f;
-    float vs = (bar[is] <= 0.5f) ? 0.5f * (uy[is] + uy[idx]) : 0.0f;
-    device const float* s = field_next + (base_plane + pl) * cells;
-    float fxe = (ue >= 0.0f) ? (ue * s[idx]) : (ue * s[ie]);
-    float fxw = (uw >= 0.0f) ? (uw * s[iw])  : (uw * s[idx]);
-    float fyn = (vn >= 0.0f) ? (vn * s[idx]) : (vn * s[in_]);
-    float fys = (vs >= 0.0f) ? (vs * s[is])  : (vs * s[idx]);
-    float dts = pf(p, P_ARG2);
-    float val = s[idx] - dts * ((fxe - fxw) / pf(p, P_HX) + (fyn - fys) / pf(p, P_HY));
-    uint cm = pu(p, P_ARG3);
-    if (((cm == 2u) || (cm == 1u && pl == 0)) && val < 0.0f) val = 0.0f;
-    fw[pl * cells + idx] = val;
-}
-
-// ---------------------------------------------------------------------------
-// Phase 2a: 128-Input SO(2)-Equivariant Geometric Spatial Retina (1 thread/org)
-// ---------------------------------------------------------------------------
-kernel void v4_sense_active(device atomic_uint* queues [[buffer(0)]],
-                            device uint* org_meta [[buffer(1)]],
-                            device float* org_state [[buffer(2)]],
-                            device float* org_obs [[buffer(3)]],
-                            device const float* obs_field [[buffer(4)]],
-                            device const float* derived [[buffer(5)]],
-                            device const uint* subgrid_u32 [[buffer(6)]],
-                            device const uint* p [[buffer(7)]],
-                            uint gid [[thread_position_in_grid]]) {
-    uint n_active = atomic_load_explicit(&queues[Q_ACTIVE], memory_order_relaxed);
-    if (gid >= n_active) return;
-    uint s = atomic_load_explicit(&queues[QUEUE_HDR + gid], memory_order_relaxed);
-
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    float hx = pf(p, P_HX), hy = pf(p, P_HY);
-    float inv_hx = 1.0f / hx, inv_hy = 1.0f / hy;
-    float inv_area = inv_hx * inv_hy;
-
-    device float* os = org_state + s * ORG_STATE_STRIDE;
-    float ox = os[0], oy = os[1], ovx = os[2], ovy = os[3], th = os[4], en = os[5], dE = os[6];
-    float cos_t = cos(th), sin_t = sin(th);
-    float fx_v = cos_t, fy_v = sin_t, lx_v = -sin_t, ly_v = cos_t;
-
-    BilinStencil st = make_stencil(ox, oy, gx, gy, inv_hx, inv_hy);
-    device float* x = org_obs + s * ORG_OBS_STRIDE;
-    device float* g = x + V4_INPUT_LEN;
-
-    // 8 body-frame probe ring positions
-    float r1 = pf(p, P_RET_R1), r2 = pf(p, P_RET_R2);
-    float pxs[8] = {
-        ox + r1 * fx_v,
-        ox - r1 * fx_v,
-        ox + r1 * lx_v,
-        ox - r1 * lx_v,
-        ox + r2 * fx_v,
-        ox + r2 * (0.5f * fx_v + V4_SQRT3_2 * lx_v),
-        ox + r2 * (0.5f * fx_v - V4_SQRT3_2 * lx_v),
-        ox - r2 * fx_v
-    };
-    float pys[8] = {
-        oy + r1 * fy_v,
-        oy - r1 * fy_v,
-        oy + r1 * ly_v,
-        oy - r1 * ly_v,
-        oy + r2 * fy_v,
-        oy + r2 * (0.5f * fy_v + V4_SQRT3_2 * ly_v),
-        oy + r2 * (0.5f * fy_v - V4_SQRT3_2 * ly_v),
-        oy - r2 * fy_v
-    };
-
-    float escale = pf(p, P_RET_ESCALE);
-    float dscale = pf(p, P_RET_DSCALE);
-    float pscale = pf(p, P_RET_PSCALE);
-    float lscale = pf(p, P_RET_LSCALE);
-    float cfloor = pf(p, P_COMP_FLOOR);
-    float gls = pf(p, P_GRAD_LEN);
-    float mss = pf(p, P_MORPH_SENSE_SCALE);
-    float mgs = pf(p, P_MORPH_GRAD_SCALE);
-    float ivs = 1.0f / pf(p, P_VEL_SCALE);
-
-    // Sample center fluid & vorticity
-    bool fluid_on = flag_on(p, 4u);
-    float uxl = fluid_on ? sample_val(obs_field + PLANE_UX * cells, st) : 0.0f;
-    float uyl = fluid_on ? sample_val(obs_field + PLANE_UY * cells, st) : 0.0f;
-    float vtl = fluid_on ? sample_val(derived + DER_VORT * cells, st) : 0.0f;
-    g[20] = uxl; g[21] = uyl; g[22] = vtl;
-
-    // [0..8]: Intrinsic + velocity + relative fluid + vorticity
-    ulong cur_tick = pu64(p, P_TICK_LO);
-    ulong nt = pu64(p, P_NTICK_LO);
-    ulong bt = ulong(org_meta[s * ORG_META_STRIDE + 6]) | (ulong(org_meta[s * ORG_META_STRIDE + 7]) << 32ul);
-    float age_s = float(cur_tick >= bt ? (cur_tick - bt) : 0ul) * pf(p, P_DT);
-    float ep = max(0.0f, en);
-    float rux = uxl - ovx, ruy = uyl - ovy;
-    x[0] = ep / (ep + pf(p, P_INT_E_SCALE));
-    x[1] = tanh(dE / pf(p, P_DE_SCALE));
-    x[2] = age_s / (age_s + pf(p, P_AGE_SCALE));
-    x[3] = tanh((ovx * cos_t + ovy * sin_t) * ivs);
-    x[4] = tanh((-ovx * sin_t + ovy * cos_t) * ivs);
-    x[5] = tanh((rux * cos_t + ruy * sin_t) * ivs);
-    x[6] = tanh((-rux * sin_t + ruy * cos_t) * ivs);
-    x[7] = tanh(0.5f * vtl);
-
-    // [8..16]: Recurrent epigenetic internal state h[0..8]
-    bool rec_on = flag_on(p, 13u);
-    for (int k = 0; k < 8; ++k) x[8 + k] = rec_on ? os[24 + k] : 0.0f;
-
-    // [16..24]: Own expressed 8D chemical affinity a_eff[0..8]
-    float aff[8];
-    for (int k = 0; k < 8; ++k) { aff[k] = os[16 + k]; x[16 + k] = aff[k]; }
-    float symp[8] = {-aff[1], aff[0], -aff[3], aff[2], -aff[5], aff[4], -aff[7], aff[6]};
-
-    // [24..32]: Center 8D chemical composition z_center + near energy gradient
-    float3 eg = sample_grad(obs_field + PLANE_ENERGY * cells, st);
-    g[24] = eg.x;
-    float r0 = max(0.0f, eg.x * inv_area);
-    float dq0 = escale / ((r0 + escale) * (r0 + escale));
-    float gqx = dq0 * eg.y * inv_area, gqy = dq0 * eg.z * inv_area;
-    g[0] = gqx; g[1] = gqy;
-    float inv_c0 = 1.0f / (r0 + cfloor);
-    float align_c = 0.0f, align_s = 0.0f;
-    for (int k = 0; k < 8; ++k) {
-        float mk = sample_val(obs_field + (PLANE_MOMENT0 + k) * cells, st) * inv_area;
-        float zk = clamp(mk * inv_c0, -1.0f, 1.0f);
-        x[24 + k] = zk;
-        align_c += zk * aff[k];
-        align_s += zk * symp[k];
-    }
-
-    // [32..40] & [48..72]: Geometric multi-ring probes (zeroed in Option B `pinhole`)
-    bool geom = flag_on(p, 7u);
-    BilinStencil pst[8];
-    if (geom) {
-        for (int pi = 0; pi < 8; ++pi) {
-            pst[pi] = make_stencil(pxs[pi], pys[pi], gx, gy, inv_hx, inv_hy);
-            float ep_p = max(0.0f, sample_val(obs_field + PLANE_ENERGY * cells, pst[pi]) * inv_area);
-            float rhop = max(0.0f, sample_val(obs_field + PLANE_DENSITY * cells, pst[pi]));
-            float inv_cp = 1.0f / (ep_p + cfloor);
-            float align_p = 0.0f;
-            for (int k = 0; k < 8; ++k) {
-                float mk = sample_val(obs_field + (PLANE_MOMENT0 + k) * cells, pst[pi]) * inv_area;
-                float zk = clamp(mk * inv_cp, -1.0f, 1.0f);
-                if (pi == 0) x[32 + k] = zk;
-                align_p += zk * aff[k];
-            }
-            int base = 48 + 3 * pi;
-            x[base]     = weber_fechner_f(ep_p, escale);
-            x[base + 1] = rhop / (rhop + dscale);
-            x[base + 2] = clamp(align_p, -1.0f, 1.0f);
-        }
-    } else {
-        for (int k = 0; k < 8; ++k) x[32 + k] = 0.0f;
-        for (int k = 0; k < 24; ++k) x[48 + k] = 0.0f;
-    }
-
-    // [40..48]: Center environment scalars
-    float rf = max(0.0f, sample_val(obs_field + PLANE_EFAR * cells, st) * inv_area);
-    float rho0 = max(0.0f, sample_val(obs_field + PLANE_DENSITY * cells, st));
-    float3 pg1x = sample_grad(derived + DER_PRES * cells, st);
-    float p_pos = max(0.0f, pg1x.x);
-    float3 lg = sample_grad(obs_field + PLANE_PROTEASE * cells, st);
-    float l_pos = max(0.0f, lg.x);
-    g[23] = l_pos;
-    float wprox = clamp(sample_val(derived + DER_WPROX * cells, st), 0.0f, 1.0f);
-
-    x[40] = weber_fechner_f(r0, escale);
-    x[41] = weber_fechner_f(rf, escale);
-    x[42] = clamp(align_c, -1.0f, 1.0f);
-    x[43] = clamp(align_s, -1.0f, 1.0f);
-    x[44] = rho0 / (rho0 + dscale);
-    x[45] = p_pos / (p_pos + pscale);
-    x[46] = weber_fechner_f(l_pos, lscale);
-    x[47] = wprox;
-
-    // [72..104]: 8 multi-scale morphogens x 4 (wf0, g_par, g_perp, inner-ring radial Laplacian)
-    bool morph_on = flag_on(p, 0u);
-    for (int k = 0; k < 8; ++k) {
-        int base = 72 + 4 * k;
-        if (morph_on) {
-            device const float* mp = obs_field + (PLANE_MORPH0 + k) * cells;
-            float3 sg = sample_grad(mp, st);
-            float sk = max(0.0f, sg.x);
-            float wf0 = weber_fechner_f(sk, mss);
-            float lk = pf(p, P_MORPH_L0 + (k >> 1));
-            float sc = lk / (sk + mss);
-            float gmx = sc * sg.y, gmy = sc * sg.z;
-            float gmag = length(float2(gmx, gmy));
-            if (gmag > 4.0f && gmag > 0.0f) { float c = 4.0f / gmag; gmx *= c; gmy *= c; }
-            g[2 + 2*k] = gmx; g[2 + 2*k + 1] = gmy;
-            float lap = 0.0f;
-            if (geom) {
-                float s1 = weber_fechner_f(sample_val(mp, pst[0]), mss);
-                float s2 = weber_fechner_f(sample_val(mp, pst[1]), mss);
-                float s3 = weber_fechner_f(sample_val(mp, pst[2]), mss);
-                float s4 = weber_fechner_f(sample_val(mp, pst[3]), mss);
-                lap = clamp(0.25f * (s1 + s2 + s3 + s4) - wf0, -1.0f, 1.0f);
-            }
-            x[base]     = wf0;
-            x[base + 1] = tanh(mgs * (gmx * cos_t + gmy * sin_t));
-            x[base + 2] = tanh(mgs * (-gmx * sin_t + gmy * cos_t));
-            x[base + 3] = lap;
-        } else {
-            g[2 + 2*k] = 0.0f; g[2 + 2*k + 1] = 0.0f;
-            x[base] = 0.0f; x[base + 1] = 0.0f; x[base + 2] = 0.0f; x[base + 3] = 0.0f;
-        }
-    }
-
-    // [104..120]: 4 octaves (s_0, s_2, s_4, s_6) x 4 outer probes P_5..P_8
-    if (geom && morph_on) {
-        for (int oct = 0; oct < 4; ++oct) {
-            device const float* mp = obs_field + (PLANE_MORPH0 + 2 * oct) * cells;
-            for (int op = 0; op < 4; ++op) {
-                x[104 + 4 * oct + op] = weber_fechner_f(sample_val(mp, pst[4 + op]), mss);
-            }
-        }
-    } else {
-        for (int k = 0; k < 16; ++k) x[104 + k] = 0.0f;
-    }
-
-    // [120..128]: Physical gradients (nutrient, steric pressure, protease) + proprioception
-    float2 gp = (pu(p, P_STERIC_MODE) == 1u)
-        ? sample_subgrid_steric_grad(subgrid_u32, obs_field + PLANE_BARRIER * cells, ox, oy, gx, gy, hx, hy, p)
-        : float2(pg1x.y, pg1x.z);
-    g[18] = gp.x; g[19] = gp.y;
-    float sl = 1.0f / (l_pos + lscale);
-    float glx = lg.y * sl, gly = lg.z * sl;
-    x[120] = tanh(gls * (gqx * cos_t + gqy * sin_t));
-    x[121] = tanh(gls * (-gqx * sin_t + gqy * cos_t));
-    x[122] = tanh(gls * (gp.x * cos_t + gp.y * sin_t));
-    x[123] = tanh(gls * (-gp.x * sin_t + gp.y * cos_t));
-    x[124] = tanh(gls * (glx * cos_t + gly * sin_t));
-    x[125] = tanh(gls * (-glx * sin_t + gly * cos_t));
-    x[126] = clamp(os[40], 0.0f, 1.0f);
-    x[127] = clamp(os[41], 0.0f, 1.0f);
-
-    // Default next_rec & next_aff to current state (overwritten by v4_mlp_simdgroup if due)
-    for (int k = 0; k < 8; ++k) {
-        os[48 + k] = rec_on ? os[24 + k] : 0.0f;
-        os[56 + k] = os[16 + k];
-    }
-
-    // Enqueue onto due_slots if due this tick
-    uint hv = org_meta[s * ORG_META_STRIDE + 11];
-    uint ph = org_meta[s * ORG_META_STRIDE + 10];
-    uint iv = pu(p, P_EVAL_INTERVAL);
-    bool due = (hv == 0u) || (uint(nt % ulong(iv)) == ph);
-    org_meta[s * ORG_META_STRIDE + 12] = due ? 1u : 0u;
-    if (due) {
-        uint cap = pu(p, P_CAP);
-        uint pos = atomic_fetch_add_explicit(&queues[Q_DUE], 1u, memory_order_relaxed);
-        atomic_store_explicit(&queues[QUEUE_HDR + cap + pos], s, memory_order_relaxed);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Phase 2b: Simdgroup-Fused half2 2-Hidden-Layer F16 Brain (128->H1->H2->48 + E_reg)
-// ---------------------------------------------------------------------------
-kernel void v4_mlp_simdgroup(device const uint* queues [[buffer(0)]],
-                             device uint* org_meta [[buffer(1)]],
-                             device float* org_state [[buffer(2)]],
-                             device const float* org_obs [[buffer(3)]],
-                             device float* org_held_raw [[buffer(4)]],
-                             device const uint* weights_u32 [[buffer(5)]],
-                             device const uint* p [[buffer(6)]],
-                             uint tgid [[threadgroup_position_in_grid]],
-                             uint simd_lane [[thread_index_in_simdgroup]],
-                             uint simd_id [[simdgroup_index_in_threadgroup]]) {
-    threadgroup float sh_x[4][128];
-    threadgroup float sh_h1[4][64];
-    threadgroup float sh_h2[4][64];
-
-    uint cap = pu(p, P_CAP);
-    uint n_due = queues[Q_DUE];
-    uint idx = tgid * 4u + simd_id;
-    if (idx >= n_due) return;
-
-    uint s = queues[QUEUE_HDR + cap + idx];
-    device float* out_row = org_held_raw + s * V4_RAW_OUT_LEN;
-    uint total_p = pu(p, P_TOTAL_PARAMS);
-    device const half* W = reinterpret_cast<device const half*>(weights_u32 + ulong(s) * ulong(total_p >> 1));
-
-    if (pu(p, P_VARIANT) == 1u) {
-        for (uint o = simd_lane; o < uint(V4_RAW_OUT_LEN); o += 32u) out_row[o] = 0.0f;
-    } else {
-        device const float* xg = org_obs + s * ORG_OBS_STRIDE;
-        sh_x[simd_id][simd_lane]        = xg[simd_lane];
-        sh_x[simd_id][simd_lane + 32u]  = xg[simd_lane + 32u];
-        sh_x[simd_id][simd_lane + 64u]  = xg[simd_lane + 64u];
-        sh_x[simd_id][simd_lane + 96u]  = xg[simd_lane + 96u];
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        uint H1 = pu(p, P_H1), H2 = pu(p, P_H2);
-        uint b0_off = pu(p, P_B0_OFF);
-        uint w1_off = pu(p, P_W1_OFF);
-        uint b1_off = pu(p, P_B1_OFF);
-        uint w2_off = pu(p, P_W2_OFF);
-        uint b2_off = pu(p, P_B2_OFF);
-
-        // Layer 1: 128 -> H1 (4 weights/lane via two half2 loads!)
-        for (uint j = 0; j < H1; ++j) {
-            device const half2* r2 = reinterpret_cast<device const half2*>(W + j * 128u);
-            float2 w_lo = float2(r2[2u * simd_lane]);
-            float2 w_hi = float2(r2[2u * simd_lane + 1u]);
-            uint xi = 4u * simd_lane;
-            float acc = w_lo.x * sh_x[simd_id][xi]      + w_lo.y * sh_x[simd_id][xi + 1u]
-                      + w_hi.x * sh_x[simd_id][xi + 2u] + w_hi.y * sh_x[simd_id][xi + 3u];
-            acc = simd_sum(acc);
-            if (simd_lane == 0u) sh_h1[simd_id][j] = tanh(acc + float(W[b0_off + j]));
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Layer 2: H1 -> H2
-        for (uint k = 0; k < H2; ++k) {
-            device const half* r1 = W + w1_off + k * H1;
-            float acc = 0.0f;
-            for (uint j = simd_lane; j < H1; j += 32u) acc += float(r1[j]) * sh_h1[simd_id][j];
-            acc = simd_sum(acc);
-            if (simd_lane == 0u) sh_h2[simd_id][k] = tanh(acc + float(W[b1_off + k]));
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Layer 3 (strictly linear): H2 -> 48
-        for (uint o = 0; o < uint(V4_RAW_OUT_LEN); ++o) {
-            device const half* r2 = W + w2_off + o * H2;
-            float acc = 0.0f;
-            for (uint k = simd_lane; k < H2; k += 32u) acc += float(r2[k]) * sh_h2[simd_id][k];
-            acc = simd_sum(acc);
-            if (simd_lane == 0u) out_row[o] = acc + float(W[b2_off + o]);
-        }
-    }
-    simdgroup_barrier(mem_flags::mem_none);
-
-    if (simd_lane == 0u) {
-        org_meta[s * ORG_META_STRIDE + 11] = 1u;
-        device float* os = org_state + s * ORG_STATE_STRIDE;
-        float h_next[8];
-        if (flag_on(p, 13u)) {
-            float g_h = sigmoid_f(out_row[45] - pf(p, P_EPI_GATE_BIAS));
-            float keep = 1.0f - g_h;
-            for (int k = 0; k < 8; ++k) {
-                h_next[k] = clamp(keep * os[24 + k] + g_h * tanh(out_row[37 + k]), -1.0f, 1.0f);
-            }
-        } else {
-            for (int k = 0; k < 8; ++k) h_next[k] = 0.0f;
-        }
-        float a_base[8], a_next[8];
-        for (int k = 0; k < 8; ++k) { os[48 + k] = h_next[k]; a_base[k] = os[8 + k]; }
-        compute_expressed_affinity(a_base, W + pu(p, P_EREG_OFF), h_next, flag_on(p, 14u), pf(p, P_EPI_ALPHA), a_next);
-        for (int k = 0; k < 8; ++k) os[56 + k] = a_next[k];
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Phase 2c + 3: Two-Pass Demand/Grant Uptake (INV-04)
-// ---------------------------------------------------------------------------
-kernel void v4_scatter_demand(device const uint* queues [[buffer(0)]],
-                              device float* org_state [[buffer(1)]],
-                              device const float* org_held_raw [[buffer(2)]],
-                              device const float* org_obs [[buffer(3)]],
-                              device const float* obs_field [[buffer(4)]],
-                              device atomic_uint* accum [[buffer(5)]],
-                              device const uint* p [[buffer(6)]],
-                              uint gid [[thread_position_in_grid]]) {
-    uint n_active = queues[Q_ACTIVE];
-    if (gid >= n_active) return;
-    uint s = queues[QUEUE_HDR + gid];
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    float inv_hx = 1.0f / pf(p, P_HX), inv_hy = 1.0f / pf(p, P_HY);
-
-    float fl = pf(p, P_VALVE_FLOOR);
-    float valve = fl + (1.0f - fl) * sigmoid_f(org_held_raw[s * V4_RAW_OUT_LEN + 34]);
-    float local_r = max(0.0f, org_obs[s * ORG_OBS_STRIDE + V4_INPUT_LEN + 24] * inv_hx * inv_hy);
-    float req = pf(p, P_UPTAKE_CAP) * pf(p, P_DT) * valve * (local_r / (local_r + pf(p, P_UPTAKE_HSAT)));
-    org_state[s * ORG_STATE_STRIDE + 7] = req;
-    if (req > 0.0f) {
-        float px = org_state[s * ORG_STATE_STRIDE + 0], py = org_state[s * ORG_STATE_STRIDE + 1];
-        BilinStencil st = make_stencil(px, py, gx, gy, inv_hx, inv_hy);
-        int idx[4]; float w[4];
-        cic_weights(st, obs_field + PLANE_BARRIER * cells, idx, w);
-        for (int j = 0; j < 4; ++j) {
-            if (w[j] > 0.0f) atomic_add_f32(&accum[ACC_DEMAND * cells + idx[j]], req * w[j]);
-        }
-    }
-}
-
-kernel void v4_uptake_debit(device const float* obs_field [[buffer(0)]],
-                            device float* next_field [[buffer(1)]],
-                            device uint* accum [[buffer(2)]],
-                            device const uint* p [[buffer(3)]],
-                            uint gid [[thread_position_in_grid]]) {
-    int cells = int(pu(p, P_GX)) * int(pu(p, P_GY));
-    if (int(gid) >= cells) return;
-    float dem = as_type<float>(accum[ACC_DEMAND * cells + gid]);
-    float e_obs = obs_field[gid];
-    if (dem <= 0.0f || e_obs <= 0.0f || obs_field[PLANE_BARRIER * cells + gid] > 0.5f) {
-        accum[ACC_RATIO * cells + gid] = 0u;
-        return;
-    }
-    float e_next = next_field[gid];
-    float avail = min(e_obs, e_next);
-    if (avail <= 0.0f) { accum[ACC_RATIO * cells + gid] = 0u; return; }
-    float debit = min(avail, dem);
-    float after = max(0.0f, e_next - debit);
-    float actual = max(0.0f, e_next - after);
-    accum[ACC_RATIO * cells + gid] = as_type<uint>((dem > 0.0f) ? (actual / dem) : 0.0f);
-    float keep = (e_next > 1e-30f) ? clamp(after / e_next, 0.0f, 1.0f) : 0.0f;
-    next_field[gid] = after;
-    for (int k = 0; k < 8; ++k) next_field[(PLANE_MOMENT0 + k) * cells + gid] *= keep;
-}
-
-// ---------------------------------------------------------------------------
-// Phase 4: Ordered Single-Spend V4 Per-Organism Settlement (INV-05)
-// ---------------------------------------------------------------------------
-inline void dep_conserved_v4(device atomic_uint* accum, device const float* barrier,
-                             int gx, int gy, float inv_hx, float inv_hy, int cells,
-                             float px, float py, float amount, thread const float dir[8]) {
+static inline void deposit_conserved_cic(
+    device atomic_uint* acc_field, const device float* barrier,
+    int gx, int gy, float inv_cw, float inv_ch,
+    float px, float py, float amount, float4 dir
+) {
     if (amount <= 0.0f || !isfinite(amount)) return;
-    BilinStencil st = make_stencil(px, py, gx, gy, inv_hx, inv_hy);
-    int idx[4]; float w[4];
-    cic_weights(st, barrier, idx, w);
-    for (int i = 0; i < 4; ++i) {
-        if (w[i] <= 0.0f) continue;
-        float ae = amount * w[i];
-        if (ae <= 0.0f) continue;
-        atomic_add_f32(&accum[ACC_DEP_E * cells + idx[i]], ae);
-        for (int k = 0; k < 8; ++k) {
-            atomic_add_f32(&accum[(ACC_DEP_M0 + k) * cells + idx[i]], ae * dir[k]);
+    int n_cells = gx * gy;
+    float fx = rem_euclid(px * inv_cw - 0.5f, float(gx));
+    float fy = rem_euclid(py * inv_ch - 0.5f, float(gy));
+    int ix0 = int(floor(fx)) % gx, iy0 = int(floor(fy)) % gy;
+    int ix1 = (ix0 + 1) % gx, iy1 = (iy0 + 1) % gy;
+    float tx = fx - floor(fx), ty = fy - floor(fy);
+    int cells[4] = { iy0*gx + ix0, iy0*gx + ix1, iy1*gx + ix0, iy1*gx + ix1 };
+    float rw[4] = { (1.0f-tx)*(1.0f-ty), tx*(1.0f-ty), (1.0f-tx)*ty, tx*ty };
+    float w[4] = {0,0,0,0};
+    float osum = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        if (barrier[cells[k]] < 0.5f) { w[k] = rw[k]; osum += rw[k]; }
+    }
+    if (osum <= 1e-12f) return;
+    float inv_o = 1.0f / osum;
+    for (int k = 0; k < 4; ++k) {
+        if (w[k] > 0.0f) {
+            float de = amount * w[k] * inv_o;
+            int c = cells[k];
+            atomic_add_f32(&acc_field[0 * n_cells + c], de);
+            atomic_add_f32(&acc_field[1 * n_cells + c], de * dir.x);
+            atomic_add_f32(&acc_field[2 * n_cells + c], de * dir.y);
+            atomic_add_f32(&acc_field[3 * n_cells + c], de * dir.z);
+            atomic_add_f32(&acc_field[4 * n_cells + c], de * dir.w);
         }
     }
 }
 
-kernel void v4_settle_active(device atomic_uint* queues [[buffer(0)]],
-                             device uint* org_meta [[buffer(1)]],
-                             device float* org_state [[buffer(2)]],
-                             device const float* org_held_raw [[buffer(3)]],
-                             device const float* org_obs [[buffer(4)]],
-                             device const float* obs_field [[buffer(5)]],
-                             device atomic_uint* accum [[buffer(6)]],
-                             device uint* birth_reqs [[buffer(7)]],
-                             device const uint* p [[buffer(8)]],
-                             uint gid [[thread_position_in_grid]]) {
-    uint n_active = atomic_load_explicit(&queues[Q_ACTIVE], memory_order_relaxed);
-    if (gid >= n_active) return;
-    uint s = atomic_load_explicit(&queues[QUEUE_HDR + gid], memory_order_relaxed);
-
-    int gx = int(pu(p, P_GX)), gy = int(pu(p, P_GY)), cells = gx * gy;
-    uint cap = pu(p, P_CAP);
-    float inv_hx = 1.0f / pf(p, P_HX), inv_hy = 1.0f / pf(p, P_HY);
-    float dt = pf(p, P_DT), ww = pf(p, P_WORLD_W), wh = pf(p, P_WORLD_H);
-    device const float* barrier = obs_field + PLANE_BARRIER * cells;
-
-    device float* os = org_state + s * ORG_STATE_STRIDE;
-    float ox = os[0], oy = os[1], ovx = os[2], ovy = os[3], oth = os[4], e0 = os[5];
-    float budget = e0;
-    float a_cur[8];
-    for (int k = 0; k < 8; ++k) a_cur[k] = os[16 + k];
-    device const float* raw = org_held_raw + s * V4_RAW_OUT_LEN;
-    device const float* g = org_obs + s * ORG_OBS_STRIDE + V4_INPUT_LEN;
-
-    float act_anchor = sigmoid_f(raw[3]);
-    float act_tj = sigmoid_f(raw[35]);
-    float act_imm = sigmoid_f(raw[36]);
-    float act_lysis_gate = sigmoid_f(raw[21]);
-
-    // 4a. Expressed 8D chemistry + symplectic waste + extracellular lytic digestion + protease
-    float req = os[7];
-    float grant_e = 0.0f;
-    float grant_m[8] = {0,0,0,0,0,0,0,0};
-    if (req > 0.0f) {
-        BilinStencil st = make_stencil(ox, oy, gx, gy, inv_hx, inv_hy);
-        int cidx[4]; float cw[4];
-        cic_weights(st, barrier, cidx, cw);
-        for (int i = 0; i < 4; ++i) {
-            if (cw[i] <= 0.0f) continue;
-            float r = as_type<float>(atomic_load_explicit(&accum[ACC_RATIO * cells + cidx[i]], memory_order_relaxed));
-            float ec = obs_field[cidx[i]];
-            if (r <= 0.0f || ec <= 0.0f) continue;
-            float ge = req * cw[i] * r;
-            grant_e += ge;
-            float ge_inv = ge / ec;
-            for (int k = 0; k < 8; ++k) grant_m[k] += ge_inv * obs_field[(PLANE_MOMENT0 + k) * cells + cidx[i]];
-        }
+static inline void deposit_morph_cic(
+    device atomic_uint* acc_field, const device float* barrier, int ch,
+    int gx, int gy, float inv_cw, float inv_ch,
+    float px, float py, float mass
+) {
+    if (mass <= 0.0f || !isfinite(mass)) return;
+    int n_cells = gx * gy;
+    float fx = rem_euclid(px * inv_cw - 0.5f, float(gx));
+    float fy = rem_euclid(py * inv_ch - 0.5f, float(gy));
+    int ix0 = int(floor(fx)) % gx, iy0 = int(floor(fy)) % gy;
+    int ix1 = (ix0 + 1) % gx, iy1 = (iy0 + 1) % gy;
+    float tx = fx - floor(fx), ty = fy - floor(fy);
+    int cells[4] = { iy0*gx + ix0, iy0*gx + ix1, iy1*gx + ix0, iy1*gx + ix1 };
+    float rw[4] = { (1.0f-tx)*(1.0f-ty), tx*(1.0f-ty), (1.0f-tx)*ty, tx*ty };
+    float w[4] = {0,0,0,0};
+    float osum = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        if (barrier[cells[k]] < 0.5f) { w[k] = rw[k]; osum += rw[k]; }
     }
-
-    float chem_tox_req = 0.0f;
-    if (grant_e > 0.0f) {
-        float inv_u = 1.0f / grant_e;
-        float z_nsq = 0.0f, align = 0.0f;
-        for (int k = 0; k < 8; ++k) {
-            float zk = clamp(grant_m[k] * inv_u, -1.0f, 1.0f);
-            z_nsq += zk * zk; align += a_cur[k] * zk;
-        }
-        float z_norm = min(1.0f, sqrt(z_nsq));
-        float cos_a = (z_norm > 1e-6f) ? clamp(align / z_norm, -1.0f, 1.0f) : 0.0f;
-        float emax = clamp(pf(p, P_MAX_EFF), 0.0f, 1.0f);
-        float eff_neut, pol_eff;
-        if (flag_on(p, 12u)) {
-            float pos_c = max(0.0f, cos_a);
-            eff_neut = 0.35f * emax;
-            pol_eff = emax * pos_c * pos_c;
-        } else {
-            float emin = clamp(emax * 0.15f, 0.0f, emax);
-            eff_neut = 0.5f * (emin + emax);
-            pol_eff = emin + (emax - emin) * 0.5f * (1.0f + cos_a);
-        }
-        float eff = clamp((1.0f - z_norm) * eff_neut + z_norm * pol_eff, 0.0f, 1.0f);
-        float gain = min(grant_e, grant_e * eff);
-        float unconv = max(0.0f, grant_e - gain);
-        if (pf(p, P_SYMP_WASTE) > 0.0f && unconv > 0.0f) {
-            float wdir[8] = {-a_cur[1], a_cur[0], -a_cur[3], a_cur[2], -a_cur[5], a_cur[4], -a_cur[7], a_cur[6]};
-            dep_conserved_v4(accum, barrier, gx, gy, inv_hx, inv_hy, cells, ox, oy, unconv * pf(p, P_SYMP_WASTE), wdir);
-        }
-        budget += gain;
-        float tox_m = max(0.0f, -align);
-        if (pf(p, P_TOX_SENS) > 0.0f && tox_m > 0.0f) {
-            chem_tox_req = pf(p, P_TOX_SENS) * grant_e * tox_m * (1.0f - 0.40f * act_imm);
-        }
+    if (osum <= 1e-12f) return;
+    float inv_o = 1.0f / osum;
+    int plane = 5 + ch;
+    for (int k = 0; k < 4; ++k) {
+        if (w[k] > 0.0f) atomic_add_f32(&acc_field[plane * n_cells + cells[k]], mass * w[k] * inv_o);
     }
+}
 
-    float prot_dmg_req = 0.0f;
-    if (flag_on(p, 11u) && pf(p, P_PROT_DMG_RATE) > 0.0f && g[23] > 0.0f) {
-        prot_dmg_req = pf(p, P_PROT_DMG_RATE) * g[23] * (1.0f - 0.90f * act_imm) * dt;
+// ---------------------------------------------------------------------------
+// Kernel 0 & 1: Tick Scratch Zero + Spatial Hash Binning (GPU 2-level scan)
+// ---------------------------------------------------------------------------
+kernel void v4_zero_tick_scratch(
+    constant uint* cfg_u [[buffer(0)]],
+    device uint* bin_counts [[buffer(1)]],
+    device uint* cell_demand [[buffer(2)]],
+    device uint* cell_density [[buffer(3)]],
+    device uint* acc_field [[buffer(4)]],
+    device uint* queues [[buffer(5)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint n_bins = cfg_u[CU_BX] * cfg_u[CU_BY];
+    uint n_cells = cfg_u[CU_GX] * cfg_u[CU_GY];
+    uint acc_n = 7u * n_cells;
+    if (tid < n_bins) bin_counts[tid] = 0u;
+    if (tid < n_cells) {
+        cell_demand[tid] = 0u;
+        cell_density[tid] = 0u;
     }
-    float total_lytic_req = chem_tox_req + prot_dmg_req;
-    if (total_lytic_req > 0.0f && budget > 0.0f) {
-        float paid = min(budget, total_lytic_req);
-        budget = max(0.0f, budget - paid);
-        float rel_f = pf(p, P_LYTIC_REL_FRAC);
-        if (paid > 0.0f && rel_f > 0.0f) {
-            float rel_e = paid * rel_f;
-            float pur = clamp(pf(p, P_LYTIC_REL_PUR), 0.0f, 1.0f);
-            float rdir[8];
-            for (int k = 0; k < 8; ++k) rdir[k] = a_cur[k] * pur;
-            dep_conserved_v4(accum, barrier, gx, gy, inv_hx, inv_hy, cells, ox, oy, rel_e, rdir);
-            atomic_add_f32(&queues[Q_LYT_TICK], rel_e);
-        }
+    if (tid < acc_n) acc_field[tid] = 0u;
+    if (tid == 0u) {
+        queues[Q_DEAD_CNT] = 0u;
+        queues[Q_NEXT_CNT] = 0u;
     }
+}
 
-    // 4b. Maintenance (basal * senescence * quadratic immunity armor, sensor, controller, remodeling)
-    ulong cur_tick = pu64(p, P_TICK_LO);
-    if (budget > 0.0f) {
-        ulong bt = ulong(org_meta[s * ORG_META_STRIDE + 6]) | (ulong(org_meta[s * ORG_META_STRIDE + 7]) << 32ul);
-        float age_s = float(cur_tick >= bt ? (cur_tick - bt) : 0ul) * dt;
-        float sen = 1.0f;
-        if (pf(p, P_SEN_SCALE) > 0.0f) {
-            float r = age_s / pf(p, P_SEN_SCALE);
-            sen = min(pf(p, P_SEN_MAX_MULT), 1.0f + r * r);
-        }
-        float imm_mult = 1.0f + pf(p, P_IMM_MAINT_COST) * act_imm * act_imm;
-        float maint = pf(p, P_BASAL_COST) * dt * sen * imm_mult + pf(p, P_SENSOR_COST) * dt;
-        if (org_meta[s * ORG_META_STRIDE + 12] != 0u) {
-            maint += float(pu(p, P_TOTAL_PARAMS)) * pf(p, P_NEURAL_COST);
-        }
-        budget = max(0.0f, budget - maint);
+kernel void v4_bin_count(
+    constant uint* cfg_u [[buffer(0)]],
+    constant float* cfg_f [[buffer(1)]],
+    const device float4* org_cur [[buffer(2)]],
+    device atomic_uint* bin_counts [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    uint n_orgs = cfg_u[CU_N_ORGS];
+    if (i >= n_orgs) return;
+    int bx = int(cfg_u[CU_BX]), by = int(cfg_u[CU_BY]);
+    float inv_bw = float(bx) / cfg_f[CF_WORLD_W];
+    float inv_bh = float(by) / cfg_f[CF_WORLD_H];
+    float4 kin = org_cur[i * 10u + 0u];
+    int b = bin_of(kin.x, kin.y, bx, by, inv_bw, inv_bh);
+    atomic_fetch_add_explicit(&bin_counts[b], 1u, memory_order_relaxed);
+}
+
+kernel void v4_bin_scan_blocks(
+    constant uint* cfg_u [[buffer(0)]],
+    const device uint* counts [[buffer(1)]],
+    device uint* offsets [[buffer(2)]],
+    device uint* block_sums [[buffer(3)]],
+    uint tid [[thread_position_in_grid]],
+    uint ltid [[thread_position_in_threadgroup]],
+    uint gid [[threadgroup_position_in_grid]]
+) {
+    uint n_bins = cfg_u[CU_BX] * cfg_u[CU_BY];
+    threadgroup uint sh[256];
+    uint v = (tid < n_bins) ? counts[tid] : 0u;
+    sh[ltid] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // Inclusive Hillis-Steele scan within 256-thread block
+    for (uint off = 1u; off < 256u; off <<= 1u) {
+        uint add = (ltid >= off) ? sh[ltid - off] : 0u;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        sh[ltid] += add;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+    if (tid < n_bins) offsets[tid] = sh[ltid] - v;
+    if (ltid == 255u) block_sums[gid] = sh[255u];
+}
 
-    // Epigenetic remodeling (Flow::Remodeling)
-    float committed_aff[8];
-    for (int k = 0; k < 8; ++k) committed_aff[k] = a_cur[k];
-    if (budget > 0.0f) {
-        float target_aff[8];
-        float da_sq = 0.0f;
-        for (int k = 0; k < 8; ++k) {
-            target_aff[k] = os[56 + k];
-            float d = target_aff[k] - a_cur[k];
-            da_sq += d * d;
-        }
-        float rcost = pf(p, P_EPI_REM_COST);
-        if (flag_on(p, 14u) && rcost > 0.0f && da_sq > 1e-12f) {
-            float rem_req = rcost * da_sq;
-            float paid = min(budget, rem_req);
-            budget = max(0.0f, budget - paid);
-            if (paid > 0.0f) atomic_add_f32(&queues[Q_REM_TICK], paid);
-            if (paid >= rem_req * 0.999999f) {
-                for (int k = 0; k < 8; ++k) committed_aff[k] = target_aff[k];
-            } else if (rem_req > 0.0f) {
-                float frac = clamp(paid / rem_req, 0.0f, 1.0f);
-                float nsq = 0.0f;
-                float bl[8];
-                for (int k = 0; k < 8; ++k) { bl[k] = a_cur[k] + frac * (target_aff[k] - a_cur[k]); nsq += bl[k]*bl[k]; }
-                if (nsq > 1e-12f) {
-                    float inv = rsqrt(nsq);
-                    for (int k = 0; k < 8; ++k) committed_aff[k] = bl[k] * inv;
-                }
-            }
-        } else {
-            for (int k = 0; k < 8; ++k) committed_aff[k] = target_aff[k];
-        }
+kernel void v4_bin_scan_top(
+    constant uint* cfg_u [[buffer(0)]],
+    const device uint* block_sums [[buffer(1)]],
+    device uint* block_offs [[buffer(2)]],
+    uint ltid [[thread_position_in_threadgroup]]
+) {
+    // Single-thread exclusive prefix over block_sums (works for arbitrary bin counts).
+    if (ltid != 0u) return;
+    uint n_bins = cfg_u[CU_BX] * cfg_u[CU_BY];
+    uint n_blocks = (n_bins + 255u) / 256u;
+    uint acc = 0u;
+    for (uint b = 0u; b < n_blocks; ++b) {
+        block_offs[b] = acc;
+        acc += block_sums[b];
     }
+}
 
-    // 4c. Overdamped Stokesian mechanics + focal-adhesion anchoring + sterics + fluid
-    float nx = ox, ny = oy, nvx = ovx, nvy = ovy, nth = oth;
-    float morph_cmd[8];
-    for (int k = 0; k < 8; ++k) morph_cmd[k] = tanh(raw[4 + k]);
-    if (budget > 0.0f) {
-        float cos_t = cos(oth), sin_t = sin(oth);
-        float tp = tanh(raw[0]);
-        float tl = tanh(raw[1]) * pf(p, P_LAT_THRUST);
-        float tr = tanh(raw[2]);
-        float tg = pf(p, P_THRUST_GAIN);
-        float ax = tg * (tp * cos_t - tl * sin_t);
-        float ay = tg * (tp * sin_t + tl * cos_t);
-        if (pf(p, P_NUT_CHEMO) > 0.0f) {
-            float qg = pf(p, P_NUT_CHEMO) * tanh(raw[46]);
-            ax += qg * g[0]; ay += qg * g[1];
-        }
-        if (flag_on(p, 0u) && pf(p, P_MORPH_CHEMO) > 0.0f) {
-            float mg = pf(p, P_MORPH_CHEMO) * tanh(raw[47]);
-            for (int k = 0; k < 4; ++k) {
-                float wk = mg * morph_cmd[k];
-                ax += wk * g[2 + 2*k]; ay += wk * g[2 + 2*k + 1];
-            }
-        }
-        float amag2 = ax * ax + ay * ay, ma = pf(p, P_MAX_ACCEL);
-        if (amag2 > ma * ma && amag2 > 0.0f) { float sc = ma * rsqrt(amag2); ax *= sc; ay *= sc; }
-
-        uint smode = pu(p, P_STERIC_MODE);
-        float apx = 0.0f, apy = 0.0f;
-        if (smode == 1u || smode == 3u) { apx = -pf(p, P_ST_GAIN) * g[18]; apy = -pf(p, P_ST_GAIN) * g[19]; }
-        else if (smode == 2u) { apx = os[44]; apy = os[45]; }
-        float agx = flag_on(p, 3u) ? pf(p, P_GRAV_X) : 0.0f;
-        float agy = flag_on(p, 3u) ? pf(p, P_GRAV_Y) : 0.0f;
-        float ufx = flag_on(p, 4u) ? g[20] : 0.0f;
-        float ufy = flag_on(p, 4u) ? g[21] : 0.0f;
-
-        float gamma_eff = pf(p, P_BASE_DRAG);
-        if (flag_on(p, 8u)) gamma_eff *= (1.0f + pf(p, P_ANCHOR_GAIN) * act_anchor * act_anchor);
-        float d_dec = (gamma_eff > 0.0f) ? exp(-gamma_eff * dt) : 1.0f;
-        float f_coef = (gamma_eff > 1e-6f) ? (expm1_neg_f(gamma_eff * dt) / gamma_eff) : dt;
-
-        float vrx = d_dec * (ovx - ufx) + f_coef * (ax + apx + agx);
-        float vry = d_dec * (ovy - ufy) + f_coef * (ay + apy + agy);
-        float vpx = ufx + vrx, vpy = ufy + vry;
-        float spd2 = vpx * vpx + vpy * vpy, ms = pf(p, P_MAX_SPEED);
-        if (spd2 > ms * ms && spd2 > 0.0f) {
-            float sc = ms * rsqrt(spd2); vpx *= sc; vpy *= sc;
-            vrx = vpx - ufx; vry = vpy - ufy;
-        }
-        float cost_m = pf(p, P_MOTION_COST) * dt * (vrx * vrx + vry * vry);
-        float afford = 1.0f;
-        if (cost_m > 0.0f) {
-            if (cost_m > budget) {
-                afford = sqrt(max(0.0f, budget / cost_m));
-                vrx *= afford; vry *= afford; vpx = ufx + vrx; vpy = ufy + vry;
-            }
-            budget = max(0.0f, budget - cost_m);
-        }
-        if (flag_on(p, 4u) && pf(p, P_FLUID_REACT) > 0.0f) {
-            float rc = -pf(p, P_FLUID_REACT) * afford * dt;
-            BilinStencil st = make_stencil(ox, oy, gx, gy, inv_hx, inv_hy);
-            int cidx[4]; float cw[4];
-            cic_weights(st, barrier, cidx, cw);
-            for (int i = 0; i < 4; ++i) {
-                if (cw[i] > 0.0f) {
-                    atomic_add_f32(&accum[ACC_IMP_X * cells + cidx[i]], rc * ax * cw[i]);
-                    atomic_add_f32(&accum[ACC_IMP_Y * cells + cidx[i]], rc * ay * cw[i]);
-                }
-            }
-        }
-        float vl = flag_on(p, 4u) ? (pf(p, P_FLUID_VORT_TURN) * 0.5f * g[22]) : 0.0f;
-        nth = rem_euclid_f(oth + dt * (tr * pf(p, P_TURN_LIMIT) + vl), V4_TAUF);
-
-        float max_step = 0.4f * min(pf(p, P_HX), pf(p, P_HY));
-        float dist = length(float2(vpx * dt, vpy * dt));
-        int subs = (dist > max_step && max_step > 0.0f) ? min(32, int(ceil(dist / max_step))) : 1;
-        float dts = dt / float(subs);
-        float rest = clamp(pf(p, P_WALL_REST), 0.0f, 1.0f);
-        float cx = rem_euclid_f(ox, ww), cy = rem_euclid_f(oy, wh);
-        float cvx = vpx, cvy = vpy;
-        for (int stp = 0; stp < subs; ++stp) {
-            float tx = rem_euclid_f(cx + cvx * dts, ww);
-            if (barrier[cell_of_pos(tx, cy, gx, gy, inv_hx, inv_hy)] > 0.5f) cvx *= -rest;
-            else cx = tx;
-            float ty = rem_euclid_f(cy + cvy * dts, wh);
-            if (barrier[cell_of_pos(cx, ty, gx, gy, inv_hx, inv_hy)] > 0.5f) cvy *= -rest;
-            else cy = ty;
-        }
-        nx = cx; ny = cy; nvx = cvx; nvy = cvy;
+kernel void v4_bin_scan_add(
+    constant uint* cfg_u [[buffer(0)]],
+    const device uint* block_offs [[buffer(1)]],
+    device uint* offsets [[buffer(2)]],
+    device uint* cursor [[buffer(3)]],
+    uint tid [[thread_position_in_grid]],
+    uint gid [[threadgroup_position_in_grid]]
+) {
+    uint n_bins = cfg_u[CU_BX] * cfg_u[CU_BY];
+    uint n_orgs = cfg_u[CU_N_ORGS];
+    if (tid < n_bins) {
+        uint val = offsets[tid] + block_offs[gid];
+        offsets[tid] = val;
+        cursor[tid] = val;
     }
+    if (tid == 0u) offsets[n_bins] = n_orgs;
+}
 
-    // 4d. Bidirectional paid morphogen secretion + enzymatic clearing + protease nozzle
-    float sig_paid = 0.0f;
-    if (budget > 0.0f && flag_on(p, 0u)) {
-        float max_m = pf(p, P_MORPH_MAX_RATE) * dt;
-        float max_c = pf(p, P_MORPH_CLR_RATE) * dt;
-        bool bidir = flag_on(p, 1u);
-        BilinStencil st = make_stencil(nx, ny, gx, gy, inv_hx, inv_hy);
-        int cidx[4]; float cw[4];
-        cic_weights(st, barrier, cidx, cw);
-        for (int k = 0; k < 8 && budget > 0.0f; ++k) {
-            float cmd = morph_cmd[k];
-            if (cmd > 0.02f && max_m > 0.0f) {
-                float m_req = cmd * max_m;
-                float c_req = m_req * pf(p, P_MORPH_SEC_COST);
-                float m_act = m_req;
-                if (c_req > 0.0f) {
-                    float paid = min(budget, c_req);
-                    budget = max(0.0f, budget - paid);
-                    if (paid <= 0.0f) continue;
-                    sig_paid += paid;
-                    m_act = m_req * (paid / c_req);
-                }
-                for (int i = 0; i < 4; ++i) {
-                    if (cw[i] > 0.0f) atomic_add_f32(&accum[(ACC_DEP_S0 + k) * cells + cidx[i]], m_act * cw[i]);
-                }
-            } else if (cmd < -0.02f && bidir && max_c > 0.0f) {
-                float e_req = (-cmd) * max_c;
-                float c_req = e_req * pf(p, P_MORPH_CLR_COST);
-                float e_act = e_req;
-                if (c_req > 0.0f) {
-                    float paid = min(budget, c_req);
-                    budget = max(0.0f, budget - paid);
-                    if (paid <= 0.0f) continue;
-                    sig_paid += paid;
-                    e_act = e_req * (paid / c_req);
-                }
-                for (int i = 0; i < 4; ++i) {
-                    if (cw[i] > 0.0f) atomic_add_f32(&accum[(ACC_CLR_S0 + k) * cells + cidx[i]], e_act * cw[i]);
-                }
-            }
-        }
-    }
+kernel void v4_bin_scatter(
+    constant uint* cfg_u [[buffer(0)]],
+    constant float* cfg_f [[buffer(1)]],
+    const device float4* org_cur [[buffer(2)]],
+    device atomic_uint* bin_cursor [[buffer(3)]],
+    device uint* bin_sorted [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    uint n_orgs = cfg_u[CU_N_ORGS];
+    if (i >= n_orgs) return;
+    int bx = int(cfg_u[CU_BX]), by = int(cfg_u[CU_BY]);
+    float inv_bw = float(bx) / cfg_f[CF_WORLD_W];
+    float inv_bh = float(by) / cfg_f[CF_WORLD_H];
+    float4 kin = org_cur[i * 10u + 0u];
+    int b = bin_of(kin.x, kin.y, bx, by, inv_bw, inv_bh);
+    uint pos = atomic_fetch_add_explicit(&bin_cursor[b], 1u, memory_order_relaxed);
+    bin_sorted[pos] = i;
+}
 
-    if (budget > 0.0f && flag_on(p, 11u) && act_lysis_gate > 0.5f && pf(p, P_PROT_MAX_RATE) > 0.0f) {
-        float strength = (act_lysis_gate - 0.5f) * 2.0f;
-        float m_req = strength * pf(p, P_PROT_MAX_RATE) * dt;
-        float c_req = m_req * pf(p, P_PROT_SEC_COST);
-        float m_act = m_req;
-        bool ok = true;
-        if (c_req > 0.0f) {
-            float paid = min(budget, c_req);
-            budget = max(0.0f, budget - paid);
-            if (paid <= 0.0f) ok = false;
-            else { sig_paid += paid; m_act = m_req * (paid / c_req); }
-        }
-        if (ok && m_act > 0.0f) {
-            float jx = rem_euclid_f(nx + 1.2f * cos(nth), ww);
-            float jy = rem_euclid_f(ny + 1.2f * sin(nth), wh);
-            float lx = nx, ly = ny;
-            if (barrier[cell_of_pos(jx, jy, gx, gy, inv_hx, inv_hy)] <= 0.5f) { lx = jx; ly = jy; }
-            BilinStencil st = make_stencil(lx, ly, gx, gy, inv_hx, inv_hy);
-            int cidx[4]; float cw[4];
-            cic_weights(st, barrier, cidx, cw);
-            for (int i = 0; i < 4; ++i) {
-                if (cw[i] > 0.0f) atomic_add_f32(&accum[ACC_DEP_PROT * cells + cidx[i]], m_act * cw[i]);
-            }
-        }
-    }
-    if (sig_paid > 0.0f) atomic_add_f32(&queues[Q_SIG_TICK], sig_paid);
+// ---------------------------------------------------------------------------
+// Kernel 2: Pass 1 Fused Pairwise Biophysics, Quadrant Retina & Uptake Demand
+// ---------------------------------------------------------------------------
+kernel void v4_pass1_biophysics(
+    constant uint* cfg_u [[buffer(0)]],
+    constant float* cfg_f [[buffer(1)]],
+    const device uint* bin_offsets [[buffer(2)]],
+    const device uint* bin_sorted [[buffer(3)]],
+    const device float4* org_cur [[buffer(4)]],
+    const device uint4* meta_cur [[buffer(5)]],
+    const device float* field_cur [[buffer(6)]],
+    device float4* p1_out [[buffer(7)]],
+    device atomic_uint* cell_demand [[buffer(8)]],
+    device atomic_uint* cell_density [[buffer(9)]],
+    uint i [[thread_position_in_grid]]
+) {
+    uint n_orgs = cfg_u[CU_N_ORGS];
+    if (i >= n_orgs) return;
 
-    // 4e. Conserved emission + neural-directed lytic chemical emission at post-motion pos
-    float emit_gate = sigmoid_f(raw[12]);
-    if (budget > 0.0f && emit_gate > pf(p, P_EMIT_GATE)) {
-        float edir[8]; float nsq = 0.0f;
-        for (int k = 0; k < 8; ++k) { edir[k] = raw[13 + k]; nsq += edir[k] * edir[k]; }
-        float norm = sqrt(nsq);
-        if (norm > pf(p, P_EMIT_ZERO_DIR)) {
-            float inv = 1.0f / norm;
-            for (int k = 0; k < 8; ++k) edir[k] *= inv;
-            float frac = clamp(expm1_neg_f(pf(p, P_EMIT_MAX_RATE) * emit_gate * dt), 0.0f, 1.0f);
-            float paid = min(budget, budget * frac);
-            budget = max(0.0f, budget - paid);
-            if (paid > 0.0f) dep_conserved_v4(accum, barrier, gx, gy, inv_hx, inv_hy, cells, nx, ny, paid * pf(p, P_EMIT_EFF), edir);
-        }
-    }
-    if (budget > 0.0f && flag_on(p, 10u) && act_lysis_gate > 0.5f && pf(p, P_LYSIS_RATE) > 0.0f) {
-        float strength = (act_lysis_gate - 0.5f) * 2.0f;
-        float frac = clamp(expm1_neg_f(pf(p, P_LYSIS_RATE) * strength * dt), 0.0f, 1.0f);
-        float paid = min(budget, budget * frac);
-        budget = max(0.0f, budget - paid);
-        if (paid > 0.0f) {
-            uint lmode = pu(p, P_LYSIS_MODE);
-            float ldir[8];
-            float lx = nx, ly = ny;
-            float jx = rem_euclid_f(nx + 1.4f * cos(nth), ww);
-            float jy = rem_euclid_f(ny + 1.4f * sin(nth), wh);
-            bool jet_ok = barrier[cell_of_pos(jx, jy, gx, gy, inv_hx, inv_hy)] <= 0.5f;
-            if (lmode == 0u) {
-                if (jet_ok) { lx = jx; ly = jy; }
-                float nsq = 0.0f;
-                for (int k = 0; k < 8; ++k) { ldir[k] = raw[22 + k]; nsq += ldir[k]*ldir[k]; }
-                float nm = sqrt(nsq);
-                if (nm > pf(p, P_EMIT_ZERO_DIR)) {
-                    float inv = 1.0f / nm;
-                    for (int k = 0; k < 8; ++k) ldir[k] *= inv;
+    float ww = cfg_f[CF_WORLD_W], wh = cfg_f[CF_WORLD_H];
+    float dt = cfg_f[CF_DT];
+    int bx = int(cfg_u[CU_BX]), by = int(cfg_u[CU_BY]);
+    float inv_bw = float(bx) / ww, inv_bh = float(by) / wh;
+    float d0 = 2.0f * cfg_f[CF_CELL_R];
+    float d_jkr = 0.80f * d0;
+    float inv_d0 = 1.0f / max(d0, 1e-6f);
+    float r_adh = cfg_f[CF_ADH_RANGE] * d0;
+    float r_adh2 = r_adh * r_adh;
+    float inv_r_adh = 1.0f / max(r_adh, 1e-6f);
+    float inv_r_adh2 = inv_r_adh * inv_r_adh;
+    float inv_adh_span = 1.0f / max(r_adh - d_jkr, 1e-6f);
+    float r_bite = cfg_f[CF_BITE_RANGE] * d0;
+    float inv_r_bite = 1.0f / max(r_bite, 1e-6f);
+    float tau_cad = cfg_f[CF_CAD_THRESH];
+    float inv_1m_tau = 1.0f / max(1.0f - tau_cad, 1e-6f);
+
+    uint base_i = i * 10u;
+    float4 k0 = org_cur[base_i + 0u];
+    float4 k1 = org_cur[base_i + 1u];
+    float4 ci = org_cur[base_i + 3u];
+    float4 cbi = org_cur[base_i + 4u];
+    float4 tri = org_cur[base_i + 6u];
+    float4 e0i = org_cur[base_i + 7u];
+    float4 e1i = org_cur[base_i + 8u];
+    uint4 m0i = meta_cur[i * 2u + 0u];
+    ulong idi = ulong(m0i.x) | (ulong(m0i.y) << 32);
+
+    float xi = k0.x, yi = k0.y, vxi = k0.z, vyi = k0.w;
+    float th_i = k1.x, ei = k1.y;
+    float px_i = cos(th_i), py_i = sin(th_i);
+    float perp_x = -py_i, perp_y = px_i;
+
+    int bix = int(floor(xi * inv_bw)) % bx; if (bix < 0) bix += bx;
+    int biy = int(floor(yi * inv_bh)) % by; if (biy < 0) biy += by;
+
+    float fx = 0.0f, fy = 0.0f, torque = 0.0f;
+    float gap_dem = 0.0f, prey_dem = 0.0f;
+    float4 dq = float4(0.0f), kq = float4(0.0f), hns = float4(0.0f);
+    float nk_f = 0.0f, nk_a = 0.0f, hnw = 0.0f, nes = 0.0f, cc = 0.0f;
+
+    for (int dy_b = -1; dy_b <= 1; ++dy_b) {
+        int nby = biy + dy_b; if (nby < 0) nby += by; else if (nby >= by) nby -= by;
+        for (int dx_b = -1; dx_b <= 1; ++dx_b) {
+            int nbx = bix + dx_b; if (nbx < 0) nbx += bx; else if (nbx >= bx) nbx -= bx;
+            int b = nby * bx + nbx;
+            uint start = bin_offsets[b];
+            uint end = min(bin_offsets[b + 1], start + uint(V4_MAX_BIN_CELLS));
+            for (uint p = start; p < end; ++p) {
+                uint j = bin_sorted[p];
+                if (j == i) continue;
+                uint bj = j * 10u;
+                float4 k0j = org_cur[bj + 0u];
+                float dx = wrap_delta(k0j.x - xi, ww);
+                float dy = wrap_delta(k0j.y - yi, wh);
+                float d2 = dx * dx + dy * dy;
+                if (d2 >= r_adh2) continue;
+                float d = sqrt(d2);
+                float rx, ry;
+                if (d > 1e-6f) {
+                    float inv_d = 1.0f / d;
+                    rx = dx * inv_d; ry = dy * inv_d;
                 } else {
-                    ldir[0] = -committed_aff[1]; ldir[1] = committed_aff[0]; ldir[2] = -committed_aff[3]; ldir[3] = committed_aff[2];
-                    ldir[4] = -committed_aff[5]; ldir[5] = committed_aff[4]; ldir[6] = -committed_aff[7]; ldir[7] = committed_aff[6];
+                    uint4 m0j = meta_cur[j * 2u + 0u];
+                    ulong idj = ulong(m0j.x) | (ulong(m0j.y) << 32);
+                    rx = (idi < idj) ? 1.0f : -1.0f;
+                    ry = 0.0f;
                 }
-            } else if (lmode == 2u) {
-                if (jet_ok) { lx = jx; ly = jy; }
-                for (int k = 0; k < 8; ++k) ldir[k] = committed_aff[k];
-            } else {
-                ldir[0] = -committed_aff[1]; ldir[1] = committed_aff[0]; ldir[2] = -committed_aff[3]; ldir[3] = committed_aff[2];
-                ldir[4] = -committed_aff[5]; ldir[5] = committed_aff[4]; ldir[6] = -committed_aff[7]; ldir[7] = committed_aff[6];
+                float w_d = 1.0f - d * inv_r_adh;
+                float s_act = max(0.0f, 1.0f - d2 * inv_r_adh2);
+
+                float4 k1j = org_cur[bj + 1u];
+                float4 cj = org_cur[bj + 3u];
+                float4 trj = org_cur[bj + 6u];
+                float4 e0j = org_cur[bj + 7u];
+                float4 e1j = org_cur[bj + 8u];
+
+                float q_homo = dot(ci, cj);
+                float q_het = ci.x*cj.y + ci.y*cj.x + ci.z*cj.w + ci.w*cj.z;
+                float eta_het = 0.5f * (tri.x + trj.x);
+                float q_cad = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                float cad_match = clamp((q_cad - tau_cad) * inv_1m_tau, 0.0f, 1.0f);
+                float a_ij = (cfg_u[CU_ADH_EN] != 0u) ? sqrt(max(0.0f, e0i.x * e0j.x)) * cad_match : 0.0f;
+
+                float px_j = cos(k1j.x), py_j = sin(k1j.x);
+                float alpha_ij = sqrt(max(0.0f, e1i.y * e1j.y));
+                float bar_beta = 0.5f * (e1i.z + e1j.z);
+                float p_dot = px_i * px_j + py_i * py_j;
+                float ri = px_i * rx + py_i * ry;
+                float rj = px_j * rx + py_j * ry;
+                float s_wedge = 1.0f;
+                if (cfg_u[CU_PCP_EN] != 0u) {
+                    float guard = clamp(2.0f * p_dot, 0.0f, 1.0f);
+                    float raw = (p_dot - ri * rj + bar_beta * (ri - rj)) / (1.0f + bar_beta * bar_beta);
+                    s_wedge = guard * clamp(raw, 0.0f, 1.0f);
+                }
+                float a_eff_ij = a_ij * ((1.0f - 0.65f * alpha_ij) + 0.65f * alpha_ij * s_wedge);
+
+                float f_rad = 0.0f;
+                if (d < d0 && cfg_f[CF_HARD_CORE] > 0.0f) {
+                    float x = d * inv_d0;
+                    f_rad -= cfg_f[CF_HARD_CORE] * (1.0f - x) / max(0.25f, x);
+                }
+                if (d > d_jkr && a_eff_ij > 0.0f && cfg_f[CF_ADH_STIFF] > 0.0f) {
+                    float u = clamp((d - d_jkr) * inv_adh_span, 0.0f, 1.0f);
+                    f_rad += cfg_f[CF_ADH_STIFF] * a_eff_ij * (4.0f * u * (1.0f - u));
+                }
+                if (a_ij > 0.0f && cfg_f[CF_CON_GAIN] > 0.0f) {
+                    f_rad += cfg_f[CF_CON_GAIN] * 0.5f * (e0i.y + e0j.y) * a_ij * s_act;
+                }
+                fx += f_rad * rx;
+                fy += f_rad * ry;
+
+                if (a_ij > 0.0f && cfg_f[CF_SHEAR_GAIN] > 0.0f) {
+                    float tx = -ry, ty = rx;
+                    float sh_i = e0i.z * (px_i * tx + py_i * ty);
+                    float sh_j = e0j.z * (px_j * tx + py_j * ty);
+                    float f_sh = cfg_f[CF_SHEAR_GAIN] * a_ij * s_act * (sh_i - sh_j);
+                    fx += f_sh * tx;
+                    fy += f_sh * ty;
+                }
+                if (a_ij > 0.0f && cfg_f[CF_VISC_COUP] > 0.0f) {
+                    float vc = cfg_f[CF_VISC_COUP] * a_ij * s_act;
+                    fx += vc * (k0j.z - vxi);
+                    fy += vc * (k0j.w - vyi);
+                }
+                if (cfg_u[CU_ADH_EN] != 0u && cfg_u[CU_PCP_EN] != 0u && a_ij > 0.0f && cfg_f[CF_PCP_TORQUE] > 0.0f) {
+                    float cross_p = px_i * py_j - py_i * px_j;
+                    float ri_perp = perp_x * rx + perp_y * ry;
+                    torque += alpha_ij * a_ij * s_act * (cross_p - ri * ri_perp + bar_beta * ri_perp);
+                }
+                float ej = k1j.y;
+                if (cfg_u[CU_GAP_EN] != 0u && a_ij > 0.0f && ei > ej) {
+                    gap_dem += cfg_f[CF_GAP_COND] * a_ij * s_act * (ei - ej) * dt;
+                }
+                float q_mhc = dot(cbi, org_cur[bj + 4u]);
+                float mismatch = clamp(0.5f * (1.0f - q_mhc), 0.0f, 1.0f);
+                float dmin = cfg_f[CF_KIN_MISMATCH];
+                if (cfg_u[CU_PRED_EN] != 0u && d < r_bite && mismatch > dmin) {
+                    float bw = cfg_f[CF_BITE_RATE] * e1j.x * (mismatch - dmin)
+                        * (1.0f - cfg_f[CF_ARMOR_RED] * e0i.w) * (1.0f - d * inv_r_bite) * dt;
+                    prey_dem += max(0.0f, bw);
+                }
+
+                float f_par = rx * px_i + ry * py_i;
+                float f_perp = rx * perp_x + ry * perp_y;
+                float qf = max(0.0f, f_par), qb = max(0.0f, -f_par);
+                float ql = max(0.0f, f_perp), qr = max(0.0f, -f_perp);
+                dq += float4(qf, qb, ql, qr) * w_d;
+                if (a_ij > 0.0f) {
+                    kq += float4(qf, qb, ql, qr) * (a_ij * w_d);
+                    hns += a_ij * org_cur[bj + 2u];
+                    nes += a_ij * ej;
+                    hnw += a_ij;
+                }
+                float nk = max(0.0f, mismatch - dmin) * w_d;
+                nk_f += qf * nk;
+                nk_a += nk;
+                cc += w_d;
             }
-            dep_conserved_v4(accum, barrier, gx, gy, inv_hx, inv_hy, cells, lx, ly, paid * pf(p, P_LYSIS_EFF), ldir);
         }
     }
 
-    // 4f. Reproduction transaction (oriented budding + asymmetric epigenetic kick + clonal fidelity)
-    ulong next_tick = cur_tick + 1ul;
-    ulong cd_until = ulong(org_meta[s * ORG_META_STRIDE + 8]) | (ulong(org_meta[s * ORG_META_STRIDE + 9]) << 32ul);
-    if (budget > 0.0f && cur_tick >= cd_until && budget >= pf(p, P_REPRO_MIN_P_BEF)) {
-        float bprob = clamp(expm1_neg_f(pf(p, P_REPRO_MAX_RATE) * sigmoid_f(raw[30]) * dt), 0.0f, 1.0f);
-        if (bprob > 0.0f) {
-            ulong oid = ulong(org_meta[s * ORG_META_STRIDE + 1]) | (ulong(org_meta[s * ORG_META_STRIDE + 2]) << 32ul);
-            Philox4 bb = philox4x64_10(pu64(p, P_SEED_LO), STREAM_BIRTH, oid, cur_tick, make_lane(10ul, 0ul), 0ul);
-            if (half_open_f(bb.w0) < bprob) {
-                float bmin = pf(p, P_REPRO_MIN_FRAC), bmax = pf(p, P_REPRO_MAX_FRAC);
-                float beta = clamp(bmin + (bmax - bmin) * sigmoid_f(raw[31]), bmin, bmax);
-                float avail_after = budget - pf(p, P_BIRTH_ENERGY);
-                float child_e = avail_after * beta;
-                float parent_after = avail_after - child_e;
-                if (avail_after > 0.0f && child_e >= pf(p, P_REPRO_MIN_C) && parent_after >= pf(p, P_REPRO_MIN_P_AFT)) {
-                    uint cur_top = atomic_load_explicit(&queues[Q_FREE_TOP], memory_order_relaxed);
-                    bool got_slot = false;
-                    uint popped_idx = 0u;
-                    while (cur_top > 0u) {
-                        if (atomic_compare_exchange_weak_explicit(
-                                &queues[Q_FREE_TOP], &cur_top, cur_top - 1u,
-                                memory_order_relaxed, memory_order_relaxed)) {
-                            popped_idx = cur_top - 1u;
-                            got_slot = true;
-                            break;
+    float g_scale = (gap_dem > 1e-12f) ? min(1.0f, (cfg_f[CF_GAP_MAX_FRAC] * ei) / gap_dem) : 0.0f;
+    float e_after_gap = max(0.0f, ei - g_scale * gap_dem);
+    float p_scale = (prey_dem > 1e-12f) ? min(1.0f, e_after_gap / prey_dem) : 0.0f;
+
+    int gx = int(cfg_u[CU_GX]), gy = int(cfg_u[CU_GY]);
+    int n_cells = gx * gy;
+    int cell = cell_of(xi, yi, gx, gy, float(gx) / ww, float(gy) / wh);
+    atomic_add_f32(&cell_density[cell], 1.0f);
+    float e_c = field_cur[PLANE_ENERGY * n_cells + cell];
+    float req = 0.0f;
+    if (e_c > 0.0f && field_cur[PLANE_BARRIER * n_cells + cell] < 0.5f) {
+        float arm_f = clamp(1.0f - cfg_f[CF_ARMOR_PEN] * e0i.w, 0.05f, 1.0f);
+        float bite_f = clamp(1.0f - cfg_f[CF_BITE_PEN] * e1i.x, 0.05f, 1.0f);
+        req = cfg_f[CF_UPTAKE_CAP] * arm_f * bite_f * (e_c / (e_c + max(1e-6f, cfg_f[CF_UPTAKE_HALF]))) * dt;
+        atomic_add_f32(&cell_demand[cell], req);
+    }
+
+    uint pb = i * 7u;
+    p1_out[pb + 0u] = float4(fx, fy, torque, cc);
+    p1_out[pb + 1u] = float4(gap_dem, g_scale, prey_dem, p_scale);
+    p1_out[pb + 2u] = dq;
+    p1_out[pb + 3u] = kq;
+    p1_out[pb + 4u] = float4(nk_f, nk_a, hnw, nes);
+    p1_out[pb + 5u] = hns;
+    p1_out[pb + 6u] = float4(req, as_type<float>(uint(cell)), 0.0f, 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Kernel 3: Exact Field Uptake Debit (`INV-04`)
+// ---------------------------------------------------------------------------
+kernel void v4_uptake_debit(
+    constant uint* cfg_u [[buffer(0)]],
+    const device float* field_cur [[buffer(1)]],
+    device float* field_next [[buffer(2)]],
+    const device uint* cell_demand_u [[buffer(3)]],
+    device float* cell_grant_ratio [[buffer(4)]],
+    device float4* cell_z_dir [[buffer(5)]],
+    uint c [[thread_position_in_grid]]
+) {
+    uint n_cells = cfg_u[CU_GX] * cfg_u[CU_GY];
+    if (c >= n_cells) return;
+    for (int p = 0; p < V4_PLANES; ++p) {
+        field_next[uint(p) * n_cells + c] = field_cur[uint(p) * n_cells + c];
+    }
+    float dem = as_type<float>(cell_demand_u[c]);
+    float e_old = field_cur[PLANE_ENERGY * n_cells + c];
+    if (dem <= 0.0f || e_old <= 0.0f) {
+        cell_grant_ratio[c] = 0.0f;
+        cell_z_dir[c] = float4(0.0f);
+        return;
+    }
+    float inv_e = 1.0f / e_old;
+    cell_z_dir[c] = float4(
+        field_cur[(PLANE_MOMENT0 + 0) * n_cells + c] * inv_e,
+        field_cur[(PLANE_MOMENT0 + 1) * n_cells + c] * inv_e,
+        field_cur[(PLANE_MOMENT0 + 2) * n_cells + c] * inv_e,
+        field_cur[(PLANE_MOMENT0 + 3) * n_cells + c] * inv_e
+    );
+    float want = min(dem, e_old);
+    float e_new = max(0.0f, e_old - want);
+    float actual = e_old - e_new;
+    if (actual <= 0.0f) {
+        cell_grant_ratio[c] = 0.0f;
+        return;
+    }
+    field_next[PLANE_ENERGY * n_cells + c] = e_new;
+    float keep = e_new / e_old;
+    for (int k = 0; k < V4_MOMENTS; ++k) {
+        field_next[uint(PLANE_MOMENT0 + k) * n_cells + c] *= keep;
+    }
+    cell_grant_ratio[c] = actual / dem;
+}
+
+// ---------------------------------------------------------------------------
+// Kernel 4: Pass 2 Gather + F16 Neural Brain + Motion + Mitosis + Recycling
+// ---------------------------------------------------------------------------
+kernel void v4_pass2_neural_settle(
+    constant uint* cfg_u [[buffer(0)]],
+    constant float* cfg_f [[buffer(1)]],
+    const device uint* bin_offsets [[buffer(2)]],
+    const device uint* bin_sorted [[buffer(3)]],
+    const device float4* org_cur [[buffer(4)]],
+    const device uint4* meta_cur [[buffer(5)]],
+    device float4* org_nxt [[buffer(6)]],
+    device uint4* meta_nxt [[buffer(7)]],
+    const device float4* p1_in [[buffer(8)]],
+    const device float* field_cur [[buffer(9)]],
+    device atomic_uint* acc_field [[buffer(10)]],
+    const device float* cell_grant_ratio [[buffer(11)]],
+    const device float4* cell_z_dir [[buffer(12)]],
+    device half* weights_slab [[buffer(13)]],
+    device uint* free_slots [[buffer(14)]],
+    device uint* dead_slots [[buffer(15)]],
+    device atomic_uint* queues [[buffer(16)]],
+    uint i [[thread_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]],
+    uint tg_size [[threads_per_threadgroup]]
+) {
+    threadgroup float tg_gap[256];
+    threadgroup float tg_pred[256];
+    threadgroup float tg_sig[256];
+    float local_gap_flow = 0.0f;
+    float local_pred_flow = 0.0f;
+    float local_sig_flow = 0.0f;
+
+    uint n_orgs = cfg_u[CU_N_ORGS];
+    if (i < n_orgs) {
+
+    float ww = cfg_f[CF_WORLD_W], wh = cfg_f[CF_WORLD_H];
+    float dt = cfg_f[CF_DT];
+    int gx = int(cfg_u[CU_GX]), gy = int(cfg_u[CU_GY]);
+    int n_cells = gx * gy;
+    float inv_cw = float(gx) / ww, inv_ch = float(gy) / wh;
+    int bx = int(cfg_u[CU_BX]), by = int(cfg_u[CU_BY]);
+    float inv_bw = float(bx) / ww, inv_bh = float(by) / wh;
+    float d0 = 2.0f * cfg_f[CF_CELL_R];
+    float r_adh = cfg_f[CF_ADH_RANGE] * d0;
+    float r_adh2 = r_adh * r_adh;
+    float inv_r_adh2 = 1.0f / max(r_adh2, 1e-6f);
+    float r_bite = cfg_f[CF_BITE_RANGE] * d0;
+    float inv_r_bite = 1.0f / max(r_bite, 1e-6f);
+    float tau_cad = cfg_f[CF_CAD_THRESH];
+    float inv_1m_tau = 1.0f / max(1.0f - tau_cad, 1e-6f);
+    const device float* barrier = field_cur + PLANE_BARRIER * n_cells;
+
+    uint bi_o = i * 10u;
+    float4 k0 = org_cur[bi_o + 0u];
+    float4 k1 = org_cur[bi_o + 1u];
+    float4 h_cur = org_cur[bi_o + 2u];
+    float4 ci = org_cur[bi_o + 3u];
+    float4 c_base = org_cur[bi_o + 4u];
+    float4 ekick = org_cur[bi_o + 5u];
+    float4 tri = org_cur[bi_o + 6u];
+    float4 e0i = org_cur[bi_o + 7u];
+    float4 e1i = org_cur[bi_o + 8u];
+    uint4 m0 = meta_cur[i * 2u + 0u];
+    uint4 m1 = meta_cur[i * 2u + 1u];
+    ulong idi = ulong(m0.x) | (ulong(m0.y) << 32);
+    uint gslot_i = m1.y;
+
+    float xi = k0.x, yi = k0.y;
+    float th_i = k1.x, ei = k1.y, prev_ei = k1.z;
+    float px_i = cos(th_i), py_i = sin(th_i);
+    float perp_x = -py_i, perp_y = px_i;
+
+    uint pb = i * 7u;
+    float4 p1_0 = p1_in[pb + 0u];
+    float4 p1_1 = p1_in[pb + 1u];
+    float4 dq = p1_in[pb + 2u];
+    float4 kq = p1_in[pb + 3u];
+    float4 nst = p1_in[pb + 4u];
+    float4 hns = p1_in[pb + 5u];
+    float4 upk = p1_in[pb + 6u];
+
+    // 1. Pass 2 gather: incoming gap-junction ATP & contact predation
+    float gap_in = 0.0f, pred_in = 0.0f;
+    if (cfg_u[CU_GAP_EN] != 0u || cfg_u[CU_PRED_EN] != 0u) {
+        int bix = int(floor(xi * inv_bw)) % bx; if (bix < 0) bix += bx;
+        int biy = int(floor(yi * inv_bh)) % by; if (biy < 0) biy += by;
+        float dmin = cfg_f[CF_KIN_MISMATCH];
+        for (int dy_b = -1; dy_b <= 1; ++dy_b) {
+            int nby = biy + dy_b; if (nby < 0) nby += by; else if (nby >= by) nby -= by;
+            for (int dx_b = -1; dx_b <= 1; ++dx_b) {
+                int nbx = bix + dx_b; if (nbx < 0) nbx += bx; else if (nbx >= bx) nbx -= bx;
+                int b = nby * bx + nbx;
+                uint start = bin_offsets[b];
+                uint end = min(bin_offsets[b + 1], start + uint(V4_MAX_BIN_CELLS));
+                for (uint p = start; p < end; ++p) {
+                    uint j = bin_sorted[p];
+                    if (j == i) continue;
+                    uint bj = j * 10u;
+                    float4 k0j = org_cur[bj + 0u];
+                    float dx = wrap_delta(k0j.x - xi, ww);
+                    float dy = wrap_delta(k0j.y - yi, wh);
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 >= r_adh2) continue;
+                    float d = sqrt(d2);
+                    float s_act = max(0.0f, 1.0f - d2 * inv_r_adh2);
+                    float4 cj = org_cur[bj + 3u];
+                    float q_homo = dot(ci, cj);
+                    float ej = org_cur[bj + 1u].y;
+                    float4 p1j_1 = p1_in[j * 7u + 1u];
+
+                    if (cfg_u[CU_GAP_EN] != 0u && ej > ei && p1j_1.y > 0.0f) {
+                        float q_het = ci.x*cj.y + ci.y*cj.x + ci.z*cj.w + ci.w*cj.z;
+                        float eta_het = 0.5f * (tri.x + org_cur[bj + 6u].x);
+                        float q_cad = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                        float cad_match = clamp((q_cad - tau_cad) * inv_1m_tau, 0.0f, 1.0f);
+                        float a_ij = (cfg_u[CU_ADH_EN] != 0u) ? sqrt(max(0.0f, e0i.x * org_cur[bj + 7u].x)) * cad_match : 0.0f;
+                        if (a_ij > 0.0f) {
+                            float jw = cfg_f[CF_GAP_COND] * a_ij * s_act * (ej - ei) * dt;
+                            gap_in += (1.0f - cfg_f[CF_GAP_LOSS]) * p1j_1.y * jw;
                         }
                     }
-                    if (!got_slot) {
+                    if (cfg_u[CU_PRED_EN] != 0u && d < r_bite && p1j_1.w > 0.0f) {
+                        float q_mhc = dot(c_base, org_cur[bj + 4u]);
+                        float mismatch = clamp(0.5f * (1.0f - q_mhc), 0.0f, 1.0f);
+                        if (mismatch > dmin) {
+                            float bw = cfg_f[CF_BITE_RATE] * e1i.x * (mismatch - dmin)
+                                * (1.0f - cfg_f[CF_ARMOR_RED] * org_cur[bj + 7u].w) * (1.0f - d * inv_r_bite) * dt;
+                            pred_in += cfg_f[CF_PRED_EFF] * p1j_1.w * max(0.0f, bw);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    float gap_out = p1_1.y * p1_1.x;
+    float pred_out = p1_1.w * p1_1.z;
+    if (gap_out > 0.0f) local_gap_flow += gap_out * (1.0f - cfg_f[CF_GAP_LOSS]);
+    if (pred_out > 0.0f) {
+        float det = cfg_f[CF_DETRITUS_FRAC] * pred_out;
+        if (det > 0.0f) deposit_conserved_cic(acc_field, barrier, gx, gy, inv_cw, inv_ch, xi, yi, det, ci);
+        local_pred_flow += cfg_f[CF_PRED_EFF] * pred_out;
+    }
+
+    // 2. Uptake assimilation
+    uint cell = as_type<uint>(upk.y);
+    float u_grant = upk.x * cell_grant_ratio[cell];
+    float u_gain = 0.0f, chem_match = 0.0f;
+    if (u_grant > 0.0f) {
+        chem_match = dot(ci, cell_z_dir[cell]);
+        float eff = clamp(0.55f + 0.35f * chem_match, 0.15f, 0.90f);
+        u_gain = min(u_grant, u_grant * eff);
+    }
+
+    // 3. Field bilinear sampling + gradients
+    float fxs = rem_euclid(xi * inv_cw - 0.5f, float(gx));
+    float fys = rem_euclid(yi * inv_ch - 0.5f, float(gy));
+    int ix0 = int(floor(fxs)) % gx, iy0 = int(floor(fys)) % gy;
+    int ix1 = (ix0 + 1) % gx, iy1 = (iy0 + 1) % gy;
+    float tx = fxs - floor(fxs), ty = fys - floor(fys);
+    int c00 = iy0*gx + ix0, c10 = iy0*gx + ix1, c01 = iy1*gx + ix0, c11 = iy1*gx + ix1;
+    float w00 = (1.0f-tx)*(1.0f-ty), w10 = tx*(1.0f-ty), w01 = (1.0f-tx)*ty, w11 = tx*ty;
+
+    float e00 = field_cur[c00], e10 = field_cur[c10], e01 = field_cur[c01], e11 = field_cur[c11];
+    float q_loc = w00*e00 + w10*e10 + w01*e01 + w11*e11;
+    float gq_x = ((e10 - e00)*(1.0f-ty) + (e11 - e01)*ty) * inv_cw;
+    float gq_y = ((e01 - e00)*(1.0f-tx) + (e11 - e10)*tx) * inv_ch;
+
+    const device float* m0p = field_cur + PLANE_MORPH0 * n_cells;
+    float m00 = m0p[c00], m10 = m0p[c10], m01 = m0p[c01], m11 = m0p[c11];
+    float m_loc = w00*m00 + w10*m10 + w01*m01 + w11*m11;
+    float gm_x = ((m10 - m00)*(1.0f-ty) + (m11 - m01)*ty) * inv_cw;
+    float gm_y = ((m01 - m00)*(1.0f-tx) + (m11 - m10)*tx) * inv_ch;
+
+    float e_scale = max(1e-6f, cfg_f[CF_E_SCALE]);
+    float sen_s = max(1.0f, cfg_f[CF_SEN_SCALE]);
+    float age_s = float(m0.w) * dt;
+    float inv_hn = 1.0f / (nst.z + 0.1f);
+    float nbr_e_mean = (nst.z > 1e-6f) ? (nst.w / nst.z) : ei;
+    float sc = cfg_f[CF_SIG_COUP];
+
+    float inp[V4_INPUT_LEN];
+    inp[0] = ei / (ei + e_scale);
+    inp[1] = tanh((ei - prev_ei) / (dt * 2.0f));
+    inp[2] = age_s / (age_s + sen_s);
+    inp[3] = tanh(p1_0.w * 0.25f);
+    inp[4] = h_cur.x; inp[5] = h_cur.y; inp[6] = h_cur.z; inp[7] = h_cur.w;
+    inp[8] = tanh(q_loc / 1.5f);
+    inp[9] = tanh((gq_x * px_i + gq_y * py_i) * 2.0f);
+    inp[10] = tanh((gq_x * perp_x + gq_y * perp_y) * 2.0f);
+    inp[11] = clamp(chem_match, -1.0f, 1.0f);
+    inp[12] = tanh(dq.x); inp[13] = tanh(dq.y); inp[14] = tanh(dq.z); inp[15] = tanh(dq.w);
+    inp[16] = tanh(kq.x - kq.y);
+    inp[17] = tanh(kq.z - kq.w);
+    inp[18] = tanh(nst.x * 2.0f);
+    inp[19] = tanh(nst.y);
+    inp[20] = tanh(sc * hns.x * inv_hn);
+    inp[21] = tanh(sc * hns.y * inv_hn);
+    inp[22] = tanh(sc * hns.z * inv_hn);
+    inp[23] = tanh(sc * hns.w * inv_hn);
+    inp[24] = tanh(m_loc);
+    inp[25] = tanh((gm_x * px_i + gm_y * py_i) * 2.0f);
+    inp[26] = tanh((gm_x * perp_x + gm_y * perp_y) * 2.0f);
+    inp[27] = tanh((nbr_e_mean - ei) / e_scale);
+
+    // 4. Native FP16 28 -> H -> 16 neural forward pass
+    uint H = cfg_u[CU_HIDDEN];
+    uint params_n = cfg_u[CU_PARAMS];
+    uint off_b1 = uint(V4_INPUT_LEN) * H;
+    uint off_w2 = off_b1 + H;
+    uint off_b2 = off_w2 + H * uint(V4_RAW_OUT_LEN);
+    uint off_ereg = off_b2 + uint(V4_RAW_OUT_LEN);
+    const device half* wptr = weights_slab + ulong(gslot_i) * ulong(params_n);
+
+    float raw_out[V4_RAW_OUT_LEN];
+    if (cfg_u[CU_VARIANT] == 1u) {
+        for (int o = 0; o < V4_RAW_OUT_LEN; ++o) raw_out[o] = 0.0f;
+    } else {
+        float hid[32];
+        for (uint h = 0u; h < H; ++h) {
+            float acc = float(wptr[off_b1 + h]);
+            uint row = h * uint(V4_INPUT_LEN);
+            for (int k = 0; k < V4_INPUT_LEN; ++k) acc += float(wptr[row + uint(k)]) * inp[k];
+            hid[h] = tanh(acc);
+        }
+        for (uint o = 0u; o < uint(V4_RAW_OUT_LEN); ++o) {
+            float acc = float(wptr[off_b2 + o]);
+            uint row = off_w2 + o * H;
+            for (uint h = 0u; h < H; ++h) acc += float(wptr[row + h]) * hid[h];
+            raw_out[o] = acc;
+        }
+    }
+
+    float thrust_fwd = tanh(raw_out[0]);
+    float thrust_lat = tanh(raw_out[1]);
+    float turn_cmd   = tanh(raw_out[2]);
+    float next_adh   = sigmoid_f(raw_out[3] + logit_f(tri.w));
+    float next_con   = tanh(raw_out[4]);
+    float next_shear = tanh(raw_out[5]);
+    float next_armor = sigmoid_f(raw_out[6] - 0.65f);
+    float next_bite  = sigmoid_f(raw_out[7] - 0.65f);
+    float next_pol   = sigmoid_f(raw_out[8] + logit_f(tri.y));
+    float mw = max(1e-6f, cfg_f[CF_MAX_WEDGE]);
+    float bw_n = clamp(tri.z / mw, -0.95f, 0.95f);
+    float next_wedge = mw * tanh(raw_out[9] + atanh(bw_n));
+    float repro_gate = sigmoid_f(raw_out[10] + 0.5f);
+    float bud_rel    = V4_PI * tanh(raw_out[11]);
+
+    float4 next_h = h_cur;
+    if (cfg_u[CU_EPI_EN] != 0u) {
+        float lr = cfg_f[CF_EPI_RATE];
+        next_h = clamp((1.0f - lr) * next_h + lr * tanh(float4(raw_out[12], raw_out[13], raw_out[14], raw_out[15])), -1.0f, 1.0f);
+    }
+    float4 next_ce = c_base;
+    if (cfg_u[CU_EPI_EN] != 0u) {
+        float ae = cfg_f[CF_EPI_MOD];
+        float4 dlt;
+        dlt.x = float(wptr[off_ereg + 0u])*next_h.x + float(wptr[off_ereg + 1u])*next_h.y + float(wptr[off_ereg + 2u])*next_h.z + float(wptr[off_ereg + 3u])*next_h.w;
+        dlt.y = float(wptr[off_ereg + 4u])*next_h.x + float(wptr[off_ereg + 5u])*next_h.y + float(wptr[off_ereg + 6u])*next_h.z + float(wptr[off_ereg + 7u])*next_h.w;
+        dlt.z = float(wptr[off_ereg + 8u])*next_h.x + float(wptr[off_ereg + 9u])*next_h.y + float(wptr[off_ereg + 10u])*next_h.z + float(wptr[off_ereg + 11u])*next_h.w;
+        dlt.w = float(wptr[off_ereg + 12u])*next_h.x + float(wptr[off_ereg + 13u])*next_h.y + float(wptr[off_ereg + 14u])*next_h.z + float(wptr[off_ereg + 15u])*next_h.w;
+        next_ce = normalize4_f(c_base + ae * dlt, c_base);
+    }
+
+    // 5. Energy settlement
+    float e_rem = max(0.0f, ei - gap_out - pred_out) + u_gain + gap_in + pred_in;
+    float sen_mult = 1.0f;
+    if (cfg_f[CF_SEN_SCALE] > 0.0f) {
+        float r = age_s / cfg_f[CF_SEN_SCALE];
+        sen_mult = 1.0f + min(cfg_f[CF_SEN_MAX], r * r);
+    }
+    float seal_mult = 0.12f + 0.88f * exp(-1.15f * nst.z);
+    float maint = dt * (cfg_f[CF_BASAL] * seal_mult * sen_mult + cfg_f[CF_ARMOR_MAINT]*next_armor*next_armor + cfg_f[CF_BITE_MAINT]*next_bite*next_bite)
+                + cfg_f[CF_NEURAL_COST] * float(params_n);
+    e_rem = max(0.0f, e_rem - maint);
+
+    float new_px = xi, new_py = yi, new_vx = k0.z, new_vy = k0.w, new_hd = th_i;
+    if (e_rem > 0.0f) {
+        float eff_sq = thrust_fwd*thrust_fwd + thrust_lat*thrust_lat + 0.35f*(next_con*next_con + next_shear*next_shear);
+        float wreq = cfg_f[CF_WORK_COST] * eff_sq * dt;
+        float afford = 1.0f;
+        if (wreq > 0.0f) {
+            if (wreq > e_rem) { afford = sqrt(max(0.0f, e_rem / wreq)); e_rem = 0.0f; }
+            else e_rem -= wreq;
+        }
+        float drag = max(0.0f, cfg_f[CF_DRAG]);
+        float dec = (drag > 0.0f) ? exp(-drag * dt) : 1.0f;
+        float fcoef = (drag > 1e-6f) ? ((1.0f - dec) / drag) : dt;
+        float ax = afford * cfg_f[CF_MAX_ACC] * (thrust_fwd * px_i + cfg_f[CF_LAT_RATIO] * thrust_lat * perp_x);
+        float ay = afford * cfg_f[CF_MAX_ACC] * (thrust_fwd * py_i + cfg_f[CF_LAT_RATIO] * thrust_lat * perp_y);
+        float vxp = dec * k0.z + fcoef * (ax + p1_0.x);
+        float vyp = dec * k0.w + fcoef * (ay + p1_0.y);
+        float spd = length(float2(vxp, vyp));
+        if (spd > cfg_f[CF_MAX_SPD] && spd > 0.0f) { float s = cfg_f[CF_MAX_SPD] / spd; vxp *= s; vyp *= s; }
+        float dth_p = clamp(cfg_f[CF_PCP_TORQUE] * p1_0.z * dt, -0.25f, 0.25f);
+        float dth_a = afford * cfg_f[CF_TURN_LIM] * turn_cmd * dt;
+        new_hd = rem_euclid(th_i + dth_p + dth_a, V4_TAU);
+
+        float cx = rem_euclid(xi + vxp * dt, ww);
+        float cy = rem_euclid(yi + vyp * dt, wh);
+        if (barrier[cell_of(cx, cy, gx, gy, inv_cw, inv_ch)] < 0.5f) {
+            new_px = cx; new_py = cy; new_vx = vxp; new_vy = vyp;
+        } else {
+            if (barrier[cell_of(cx, yi, gx, gy, inv_cw, inv_ch)] < 0.5f) { new_px = cx; new_vx = vxp; }
+            else new_vx = -vxp * cfg_f[CF_WALL_REST];
+            if (barrier[cell_of(new_px, cy, gx, gy, inv_cw, inv_ch)] < 0.5f) { new_py = cy; new_vy = vyp; }
+            else new_vy = -vyp * cfg_f[CF_WALL_REST];
+        }
+    }
+
+    if (e_rem > 0.0f && cfg_u[CU_MORPH_EN] != 0u && cfg_f[CF_MORPH_SEC] > 0.0f) {
+        float hs[2] = { next_h.x, next_h.y };
+        for (int ch = 0; ch < 2; ++ch) {
+            if (e_rem <= 0.0f) break;
+            if (hs[ch] > 0.25f) {
+                float mreq = ((hs[ch] - 0.25f) / 0.75f) * cfg_f[CF_MORPH_SEC] * dt;
+                float creq = mreq * cfg_f[CF_MORPH_COST];
+                if (creq > 0.0f) {
+                    float paid = min(e_rem, creq);
+                    e_rem -= paid;
+                    local_sig_flow += paid;
+                    deposit_morph_cic(acc_field, barrier, ch, gx, gy, inv_cw, inv_ch, new_px, new_py, mreq * (paid / creq));
+                } else {
+                    deposit_morph_cic(acc_field, barrier, ch, gx, gy, inv_cw, inv_ch, new_px, new_py, mreq);
+                }
+            }
+        }
+    }
+
+    // 5d. Hippo-YAP oriented mitosis
+    ulong cur_tick = ulong(cfg_u[CU_TICK_LO]) | (ulong(cfg_u[CU_TICK_HI]) << 32);
+    ulong seed = ulong(cfg_u[CU_SEED_LO]) | (ulong(cfg_u[CU_SEED_HI]) << 32);
+    ulong next_cd = ulong(m1.x) | (ulong(m1.w) << 32);
+    float hippo = clamp(1.0f - p1_0.w / cfg_f[CF_HIPPO_LIM], 0.0f, 1.0f);
+    if (e_rem > 0.0f && cur_tick >= next_cd && e_rem >= cfg_f[CF_MIN_PAR_ATT] && hippo > 0.0f && repro_gate > 0.0f) {
+        float rate = cfg_f[CF_REPRO_RATE] * repro_gate * hippo;
+        float p_birth = 1.0f - exp(-rate * dt);
+        PhiloxBlock bw = msl_philox4x64_10(seed, STREAM_BIRTH, idi, cur_tick, LANE_TOPO_0, 0UL);
+        if (msl_unit(bw.w[0]) < p_birth) {
+            float avail = e_rem - cfg_f[CF_BIRTH_E];
+            float child_e = avail * 0.48f;
+            float par_after = avail - child_e;
+            if (avail > 0.0f && child_e >= cfg_f[CF_MIN_CHILD_E] && par_after >= cfg_f[CF_MIN_PAR_AFTER]) {
+                int fidx = try_pop_slot(&queues[Q_FREE_TOP]);
+                if (fidx < 0) {
+                    atomic_fetch_add_explicit(&queues[Q_REFUSED], 1u, memory_order_relaxed);
+                } else {
+                    uint out_c = atomic_fetch_add_explicit(&queues[Q_NEXT_CNT], 1u, memory_order_relaxed);
+                    if (out_c >= cfg_u[CU_MAX_POP]) {
+                        atomic_fetch_sub_explicit(&queues[Q_NEXT_CNT], 1u, memory_order_relaxed);
+                        uint dpos = atomic_fetch_add_explicit(&queues[Q_DEAD_CNT], 1u, memory_order_relaxed);
+                        dead_slots[dpos] = free_slots[fidx];
                         atomic_fetch_add_explicit(&queues[Q_REFUSED], 1u, memory_order_relaxed);
                     } else {
-                        uint c_slot = atomic_load_explicit(&queues[QUEUE_HDR + 2u * cap + popped_idx], memory_order_relaxed);
-                        uint q_idx = atomic_fetch_add_explicit(&queues[Q_BIRTH], 1u, memory_order_relaxed);
-                        if (q_idx >= pu(p, P_MAX_BIRTHS)) {
-                            uint dq = atomic_fetch_add_explicit(&queues[Q_DEAD], 1u, memory_order_relaxed);
-                            if (dq < cap) atomic_store_explicit(&queues[QUEUE_HDR + 3u * cap + dq], c_slot, memory_order_relaxed);
-                            atomic_fetch_add_explicit(&queues[Q_REFUSED], 1u, memory_order_relaxed);
-                        } else {
-                            float paid_tot = min(budget, pf(p, P_BIRTH_ENERGY) + child_e);
-                            budget = max(0.0f, budget - paid_tot);
-                            float actual_ce = min(child_e, paid_tot);
+                        uint cgslot = free_slots[fidx];
+                        ulong child_id = alloc_next_id(&queues[Q_NEXT_ID_LO], &queues[Q_NEXT_ID_HI]);
+                        e_rem = par_after;
+                        next_cd = cur_tick + ulong(cfg_u[CU_COOLDOWN_T]);
 
-                            ulong base_id = ulong(atomic_load_explicit(&queues[Q_NEXT_ID_LO], memory_order_relaxed))
-                                          | (ulong(atomic_load_explicit(&queues[Q_NEXT_ID_HI], memory_order_relaxed)) << 32ul);
-                            ulong cid = base_id + ulong(q_idx);
-                            float bud_ang = flag_on(p, 15u)
-                                ? (nth + V4_PIF * tanh(raw[32]))
-                                : (half_open_f(bb.w1) * V4_TAUF);
-                            float cpx = rem_euclid_f(nx + pf(p, P_BUD_RADIUS) * cos(bud_ang), ww);
-                            float cpy = rem_euclid_f(ny + pf(p, P_BUD_RADIUS) * sin(bud_ang), wh);
-                            if (barrier[cell_of_pos(cpx, cpy, gx, gy, inv_hx, inv_hy)] > 0.5f) { cpx = nx; cpy = ny; }
+                        float4 ch_base = c_base, ch_tr = tri, ch_kick = ekick;
+                        device half* cwptr = weights_slab + ulong(cgslot) * ulong(params_n);
 
-                            device uint* br = birth_reqs + q_idx * BIRTH_REQ_STRIDE;
-                            br[0] = s;
-                            br[1] = c_slot;
-                            br[2] = uint(oid & 0xfffffffful); br[3] = uint(oid >> 32ul);
-                            br[4] = uint(cid & 0xfffffffful); br[5] = uint(cid >> 32ul);
-                            br[6] = org_meta[s * ORG_META_STRIDE + 3]; br[7] = org_meta[s * ORG_META_STRIDE + 4];
-                            br[8] = org_meta[s * ORG_META_STRIDE + 5] + 1u;
-                            br[9] = stable_phase_u(cid, pu(p, P_EVAL_INTERVAL));
-                            br[10] = as_type<uint>(cpx); br[11] = as_type<uint>(cpy);
-                            br[12] = as_type<uint>(nvx); br[13] = as_type<uint>(nvy);
-                            br[14] = as_type<uint>(rem_euclid_f(bud_ang, V4_TAUF));
-                            br[15] = as_type<uint>(actual_ce);
-
-                            float kick = flag_on(p, 13u) ? (sigmoid_f(raw[33]) * pf(p, P_ASYM_KICK)) : 0.0f;
-                            for (int k = 0; k < 8; ++k) {
-                                float hk = flag_on(p, 13u) ? os[48 + k] : 0.0f;
-                                if (kick > 0.0f) hk = clamp(hk + kick * os[32 + k], -1.0f, 1.0f);
-                                br[16 + k] = as_type<uint>(hk);
+                        if (cfg_u[CU_VARIANT] == 2u) {
+                            PhiloxBlock t0 = msl_philox4x64_10(seed, STREAM_FOUNDERS, child_id, 1UL, LANE_AFF_2, 0UL);
+                            PhiloxBlock t1 = msl_philox4x64_10(seed, STREAM_FOUNDERS, child_id, 2UL, LANE_AFF_2, 0UL);
+                            PhiloxBlock t2 = msl_philox4x64_10(seed, STREAM_FOUNDERS, child_id, 3UL, LANE_AFF_2, 0UL);
+                            ch_base = normalize4_f(float4(msl_unit(t0.w[0])*2.0f-1.0f, msl_unit(t0.w[1])*2.0f-1.0f, msl_unit(t0.w[2])*2.0f-1.0f, msl_unit(t0.w[3])*2.0f-1.0f), float4(1,0,0,0));
+                            ch_tr = float4(msl_unit(t1.w[0])*0.35f, 0.12f+msl_unit(t1.w[1])*0.43f, (msl_unit(t1.w[2])*2.0f-1.0f)*0.55f*mw, clamp(cfg_f[CF_BASE_ADH_INIT]+(msl_unit(t1.w[3])*2.0f-1.0f)*0.15f, 0.05f, 0.95f));
+                            ch_kick = float4((msl_unit(t2.w[0])*2.0f-1.0f)*0.25f, (msl_unit(t2.w[1])*2.0f-1.0f)*0.25f, (msl_unit(t2.w[2])*2.0f-1.0f)*0.25f, (msl_unit(t2.w[3])*2.0f-1.0f)*0.25f);
+                            float sw1 = 0.9f / sqrt(float(V4_INPUT_LEN));
+                            float sw2 = 0.9f / sqrt(float(H));
+                            uint p = 0u; ulong dr = 0UL;
+                            while (p < params_n) {
+                                PhiloxBlock bl = msl_philox4x64_10(seed, STREAM_FOUNDERS, child_id, 10UL, LANE_WEIGHT_0, dr++);
+                                for (int k = 0; k < 4 && p < params_n; ++k, ++p) {
+                                    float u = msl_unit(bl.w[k])*2.0f - 1.0f;
+                                    float val = (p < off_b1) ? u*sw1 : (p < off_w2) ? 0.0f : (p < off_b2) ? u*sw2 : (p < off_ereg) ? 0.0f : u*0.45f;
+                                    cwptr[p] = half(val);
+                                }
                             }
-                            br[24] = as_type<uint>(act_anchor);
-                            br[25] = as_type<uint>(act_imm);
-                            br[26] = as_type<uint>(act_tj);
-                            br[27] = 0u;
-
-                            ulong new_cd = next_tick + pu64(p, P_CD_TICKS_LO);
-                            org_meta[s * ORG_META_STRIDE + 8] = uint(new_cd & 0xfffffffful);
-                            org_meta[s * ORG_META_STRIDE + 9] = uint(new_cd >> 32ul);
-                            atomic_fetch_add_explicit(&queues[Q_BIRTHS_TOTAL], 1u, memory_order_relaxed);
+                        } else {
+                            if (cfg_f[CF_MUT_T_STD] > 0.0f) {
+                                PhiloxBlock t0 = msl_philox4x64_10(seed, STREAM_MUTATION, idi, cur_tick, LANE_AFF_3, 0UL);
+                                PhiloxBlock t1 = msl_philox4x64_10(seed, STREAM_MUTATION, idi, cur_tick, LANE_AFF_3, 1UL);
+                                PhiloxBlock t2 = msl_philox4x64_10(seed, STREAM_MUTATION, idi, cur_tick, LANE_AFF_3, 2UL);
+                                float ts = cfg_f[CF_MUT_T_STD];
+                                ch_base = normalize4_f(ch_base + float4(msl_tri_noise(t0.w[0]), msl_tri_noise(t0.w[1]), msl_tri_noise(t0.w[2]), msl_tri_noise(t0.w[3]))*(ts*0.45f), c_base);
+                                ch_tr.x = clamp(ch_tr.x + msl_tri_noise(t1.w[0])*ts*0.35f, 0.0f, 1.0f);
+                                ch_tr.y = clamp(ch_tr.y + msl_tri_noise(t1.w[1])*ts*0.45f, 0.05f, 0.95f);
+                                ch_tr.z = clamp(ch_tr.z + msl_tri_noise(t1.w[2])*ts*0.25f, -mw, mw);
+                                ch_tr.w = clamp(ch_tr.w + msl_tri_noise(t1.w[3])*ts*0.45f, 0.05f, 0.95f);
+                                ch_kick = clamp(ch_kick + float4(msl_tri_noise(t2.w[0]), msl_tri_noise(t2.w[1]), msl_tri_noise(t2.w[2]), msl_tri_noise(t2.w[3]))*(ts*0.5f), -1.0f, 1.0f);
+                            }
+                            if (cfg_u[CU_VARIANT] != 3u && cfg_f[CF_MUT_W_STD] > 0.0f && (cfg_f[CF_MUT_W_PROB] > 0.0f || cfg_f[CF_MUT_EREG_PROB] > 0.0f)) {
+                                uint p = 0u; ulong dr = 0UL;
+                                while (p < params_n) {
+                                    PhiloxBlock bl = msl_philox4x64_10(seed, STREAM_MUTATION, idi, cur_tick, LANE_WEIGHT_1, dr++);
+                                    for (int pair = 0; pair < 2 && p < params_n; ++pair, ++p) {
+                                        float prob = (p >= off_ereg) ? cfg_f[CF_MUT_EREG_PROB] : cfg_f[CF_MUT_W_PROB];
+                                        half hv = wptr[p];
+                                        if (msl_unit(bl.w[pair * 2]) < prob) {
+                                            hv = half(clamp(float(hv) + msl_tri_noise(bl.w[pair * 2 + 1]) * cfg_f[CF_MUT_W_STD], -16.0f, 16.0f));
+                                        }
+                                        cwptr[p] = hv;
+                                    }
+                                }
+                            } else {
+                                for (uint p = 0u; p < params_n; ++p) cwptr[p] = wptr[p];
+                            }
                         }
+
+                        float bud_ang = (cfg_u[CU_ORI_BUD] != 0u) ? (new_hd + bud_rel) : (msl_unit(bw.w[1]) * V4_TAU);
+                        float r_bud = cfg_f[CF_BUD_OFF] * d0;
+                        float cpx = rem_euclid(new_px + r_bud * cos(bud_ang), ww);
+                        float cpy = rem_euclid(new_py + r_bud * sin(bud_ang), wh);
+                        if (barrier[cell_of(cpx, cpy, gx, gy, inv_cw, inv_ch)] >= 0.5f) { cpx = new_px; cpy = new_py; }
+
+                        float4 ch_h = (cfg_u[CU_EPI_EN] != 0u) ? clamp(next_h + cfg_f[CF_ASYM_KICK] * ch_kick, -1.0f, 1.0f) : next_h;
+                        float4 ch_ce = ch_base;
+                        if (cfg_u[CU_EPI_EN] != 0u) {
+                            float ae = cfg_f[CF_EPI_MOD];
+                            float4 dlt;
+                            dlt.x = float(cwptr[off_ereg+0u])*ch_h.x + float(cwptr[off_ereg+1u])*ch_h.y + float(cwptr[off_ereg+2u])*ch_h.z + float(cwptr[off_ereg+3u])*ch_h.w;
+                            dlt.y = float(cwptr[off_ereg+4u])*ch_h.x + float(cwptr[off_ereg+5u])*ch_h.y + float(cwptr[off_ereg+6u])*ch_h.z + float(cwptr[off_ereg+7u])*ch_h.w;
+                            dlt.z = float(cwptr[off_ereg+8u])*ch_h.x + float(cwptr[off_ereg+9u])*ch_h.y + float(cwptr[off_ereg+10u])*ch_h.z + float(cwptr[off_ereg+11u])*ch_h.w;
+                            dlt.w = float(cwptr[off_ereg+12u])*ch_h.x + float(cwptr[off_ereg+13u])*ch_h.y + float(cwptr[off_ereg+14u])*ch_h.z + float(cwptr[off_ereg+15u])*ch_h.w;
+                            ch_ce = normalize4_f(ch_base + ae * dlt, ch_base);
+                        }
+
+                        uint bc = out_c * 10u;
+                        org_nxt[bc + 0u] = float4(cpx, cpy, new_vx, new_vy);
+                        org_nxt[bc + 1u] = float4(new_hd, child_e, child_e, p1_0.w);
+                        org_nxt[bc + 2u] = ch_h;
+                        org_nxt[bc + 3u] = ch_ce;
+                        org_nxt[bc + 4u] = ch_base;
+                        org_nxt[bc + 5u] = ch_kick;
+                        org_nxt[bc + 6u] = ch_tr;
+                        org_nxt[bc + 7u] = float4(ch_tr.w, 0.0f, 0.0f, next_armor);
+                        org_nxt[bc + 8u] = float4(next_bite, ch_tr.y, ch_tr.z, p1_0.w);
+                        meta_nxt[out_c * 2u + 0u] = uint4(uint(child_id & 0xffffffffUL), uint(child_id >> 32), m0.z, 0u);
+                        meta_nxt[out_c * 2u + 1u] = uint4(uint(next_cd & 0xffffffffUL), cgslot, m1.z, uint(next_cd >> 32));
+                        atomic_fetch_add_explicit(&queues[Q_BIRTHS], 1u, memory_order_relaxed);
                     }
                 }
             }
         }
     }
 
-    // 4g. Exhaustion / death settlement vs live commit
-    if (budget <= pf(p, P_TINY_E)) {
-        org_meta[s * ORG_META_STRIDE + 0] = 0u;
-        uint dq = atomic_fetch_add_explicit(&queues[Q_DEAD], 1u, memory_order_relaxed);
-        if (dq < cap) atomic_store_explicit(&queues[QUEUE_HDR + 3u * cap + dq], s, memory_order_relaxed);
-        atomic_fetch_add_explicit(&queues[Q_DEATHS_TOTAL], 1u, memory_order_relaxed);
-    } else {
-        os[0] = nx; os[1] = ny; os[2] = nvx; os[3] = nvy;
-        os[4] = nth; os[5] = budget; os[6] = (budget - e0) / dt;
-        for (int k = 0; k < 8; ++k) {
-            os[16 + k] = committed_aff[k];
-            os[24 + k] = os[48 + k];
+    if (e_rem <= 1e-12f) {
+        atomic_fetch_add_explicit(&queues[Q_DEATHS], 1u, memory_order_relaxed);
+        if (e_rem > 0.0f) {
+            deposit_conserved_cic(acc_field, barrier, gx, gy, inv_cw, inv_ch, new_px, new_py, e_rem * cfg_f[CF_CORPSE_REC], next_ce);
         }
-        os[40] = act_anchor;
-        os[41] = act_imm;
-        os[42] = act_tj;
+        uint dpos = atomic_fetch_add_explicit(&queues[Q_DEAD_CNT], 1u, memory_order_relaxed);
+        dead_slots[dpos] = gslot_i;
+    } else {
+        uint out_i = atomic_fetch_add_explicit(&queues[Q_NEXT_CNT], 1u, memory_order_relaxed);
+        if (out_i < cfg_u[CU_MAX_POP]) {
+            uint bo = out_i * 10u;
+            org_nxt[bo + 0u] = float4(new_px, new_py, new_vx, new_vy);
+            org_nxt[bo + 1u] = float4(new_hd, e_rem, ei, p1_0.w);
+            org_nxt[bo + 2u] = next_h;
+            org_nxt[bo + 3u] = next_ce;
+            org_nxt[bo + 4u] = c_base;
+            org_nxt[bo + 5u] = ekick;
+            org_nxt[bo + 6u] = tri;
+            org_nxt[bo + 7u] = float4(next_adh, next_con, next_shear, next_armor);
+            org_nxt[bo + 8u] = float4(next_bite, next_pol, next_wedge, p1_0.w);
+            meta_nxt[out_i * 2u + 0u] = uint4(m0.x, m0.y, m0.z, m0.w + 1u);
+            meta_nxt[out_i * 2u + 1u] = uint4(uint(next_cd & 0xffffffffUL), gslot_i, m1.z, uint(next_cd >> 32));
+        } else {
+            atomic_fetch_sub_explicit(&queues[Q_NEXT_CNT], 1u, memory_order_relaxed);
+            uint dpos = atomic_fetch_add_explicit(&queues[Q_DEAD_CNT], 1u, memory_order_relaxed);
+            dead_slots[dpos] = gslot_i;
+        }
+    }
+    } // end if (i < n_orgs)
+
+    // Threadgroup reduction eliminates 256x global CAS contention on telemetry accumulators
+    tg_gap[lid] = local_gap_flow;
+    tg_pred[lid] = local_pred_flow;
+    tg_sig[lid] = local_sig_flow;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = tg_size >> 1u; s > 0u; s >>= 1u) {
+        if (lid < s) {
+            tg_gap[lid] += tg_gap[lid + s];
+            tg_pred[lid] += tg_pred[lid + s];
+            tg_sig[lid] += tg_sig[lid + s];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lid == 0u) {
+        if (tg_gap[0] > 0.0f) atomic_add_f32(&queues[Q_GAP_FLOW], tg_gap[0]);
+        if (tg_pred[0] > 0.0f) atomic_add_f32(&queues[Q_PRED_FLOW], tg_pred[0]);
+        if (tg_sig[0] > 0.0f) atomic_add_f32(&queues[Q_SIG_FLOW], tg_sig[0]);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Phase 4h + 5: Deposits, Bidirectional Enzymatic Clearing, Cone, Births, Reclaim
-// ---------------------------------------------------------------------------
-kernel void v4_apply_deposits_cone(device const uint* accum [[buffer(0)]],
-                                   device float* next_field [[buffer(1)]],
-                                   device const uint* p [[buffer(2)]],
-                                   uint gid [[thread_position_in_grid]]) {
-    int cells = int(pu(p, P_GX)) * int(pu(p, P_GY));
-    if (int(gid) >= cells) return;
-    if (next_field[PLANE_BARRIER * cells + gid] > 0.5f) {
-        next_field[gid] = 0.0f;
-        for (int k = 0; k < 8; ++k) {
-            next_field[(PLANE_MOMENT0 + k) * cells + gid] = 0.0f;
-            next_field[(PLANE_MORPH0 + k) * cells + gid] = 0.0f;
+kernel void v4_reclaim_dead_slots(
+    constant uint* cfg_u [[buffer(0)]],
+    const device uint* dead_slots [[buffer(1)]],
+    device uint* free_slots [[buffer(2)]],
+    device atomic_uint* queues [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    uint dc = atomic_load_explicit(&queues[Q_DEAD_CNT], memory_order_relaxed);
+    if (tid >= dc) return;
+    uint pos = atomic_fetch_add_explicit(&queues[Q_FREE_TOP], 1u, memory_order_relaxed);
+    if (pos < cfg_u[CU_MAX_POP]) {
+        free_slots[pos] = dead_slots[tid];
+    } else {
+        atomic_fetch_sub_explicit(&queues[Q_FREE_TOP], 1u, memory_order_relaxed);
+    }
+}
+
+kernel void v4_fold_field_deposits(
+    constant uint* cfg_u [[buffer(0)]],
+    const device uint* acc_field [[buffer(1)]],
+    device float* field_next [[buffer(2)]],
+    uint c [[thread_position_in_grid]]
+) {
+    uint n_cells = cfg_u[CU_GX] * cfg_u[CU_GY];
+    if (c >= n_cells) return;
+    for (uint p = 0u; p < 7u; ++p) {
+        field_next[p * n_cells + c] += as_type<float>(acc_field[p * n_cells + c]);
+    }
+}
+
+// spec_u: [p_start, p_count, clamp_mode (0=none, 1=first_only, 2=all), 0]
+// spec_f: [rx, ry, keep_scale, 0]
+kernel void v4_diffuse_planes_step(
+    constant uint* cfg_u [[buffer(0)]],
+    constant uint* spec_u [[buffer(1)]],
+    constant float* spec_f [[buffer(2)]],
+    const device float* src_field [[buffer(3)]],
+    const device float* barrier [[buffer(4)]],
+    device float* dst_field [[buffer(5)]],
+    uint c [[thread_position_in_grid]]
+) {
+    int gx = int(cfg_u[CU_GX]), gy = int(cfg_u[CU_GY]);
+    int n = gx * gy;
+    if (int(c) >= n) return;
+    uint p_start = spec_u[0];
+    uint p_count = spec_u[1];
+    uint clamp_mode = spec_u[2];
+    if (barrier[c] >= 0.5f) {
+        for (uint k = 0u; k < p_count; ++k) {
+            dst_field[(p_start + k) * uint(n) + c] = 0.0f;
         }
-        next_field[PLANE_PROTEASE * cells + gid] = 0.0f;
-        next_field[PLANE_UX * cells + gid] = 0.0f;
-        next_field[PLANE_UY * cells + gid] = 0.0f;
         return;
     }
-
-    float e = max(0.0f, next_field[gid] + as_type<float>(accum[ACC_DEP_E * cells + gid]));
-    next_field[gid] = e;
-    float m[8]; float nsq = 0.0f;
-    for (int k = 0; k < 8; ++k) {
-        float mk = next_field[(PLANE_MOMENT0 + k) * cells + gid] + as_type<float>(accum[(ACC_DEP_M0 + k) * cells + gid]);
-        m[k] = mk; nsq += mk * mk;
+    int ix = int(c) % gx, iy = int(c) / gx;
+    int cl = iy*gx + ((ix == 0) ? (gx - 1) : (ix - 1));
+    int cr = iy*gx + ((ix + 1 == gx) ? 0 : (ix + 1));
+    int cd = ((iy == 0) ? (gy - 1) : (iy - 1))*gx + ix;
+    int cu = ((iy + 1 == gy) ? 0 : (iy + 1))*gx + ix;
+    float rx = spec_f[0], ry = spec_f[1], keep = spec_f[2];
+    float wl = (barrier[cl] < 0.5f) ? rx : 0.0f;
+    float wr = (barrier[cr] < 0.5f) ? rx : 0.0f;
+    float wd = (barrier[cd] < 0.5f) ? ry : 0.0f;
+    float wu = (barrier[cu] < 0.5f) ? ry : 0.0f;
+    float wc = 1.0f - (wl + wr + wd + wu);
+    for (uint k = 0u; k < p_count; ++k) {
+        uint off = (p_start + k) * uint(n);
+        float val = (wc*src_field[off + c] + wl*src_field[off + uint(cl)] + wr*src_field[off + uint(cr)]
+                   + wd*src_field[off + uint(cd)] + wu*src_field[off + uint(cu)]) * keep;
+        bool do_clamp = (clamp_mode == 2u) || (clamp_mode == 1u && k == 0u);
+        if (do_clamp && val < 0.0f) val = 0.0f;
+        dst_field[off + c] = val;
     }
+}
+
+kernel void v4_copy_planes(
+    constant uint* cfg_u [[buffer(0)]],
+    constant uint* spec_u [[buffer(1)]],
+    const device float* src_field [[buffer(2)]],
+    device float* dst_field [[buffer(3)]],
+    uint c [[thread_position_in_grid]]
+) {
+    uint n = cfg_u[CU_GX] * cfg_u[CU_GY];
+    if (c >= n) return;
+    uint p_start = spec_u[0];
+    uint p_count = spec_u[1];
+    for (uint k = 0u; k < p_count; ++k) {
+        uint off = (p_start + k) * n + c;
+        dst_field[off] = src_field[off];
+    }
+}
+
+kernel void v4_field_cone_guard(
+    constant uint* cfg_u [[buffer(0)]],
+    device float* field [[buffer(1)]],
+    uint c [[thread_position_in_grid]]
+) {
+    uint n_cells = cfg_u[CU_GX] * cfg_u[CU_GY];
+    if (c >= n_cells) return;
+    float e = field[c];
     if (e <= 0.0f) {
-        for (int k = 0; k < 8; ++k) next_field[(PLANE_MOMENT0 + k) * cells + gid] = 0.0f;
-    } else {
-        float norm = sqrt(nsq);
-        float sc = (norm > e) ? ((e / norm) * (1.0f - 4.0f * 1.1920929e-7f)) : 1.0f;
-        for (int k = 0; k < 8; ++k) next_field[(PLANE_MOMENT0 + k) * cells + gid] = m[k] * sc;
+        field[c] = 0.0f;
+        for (uint k = 0u; k < 4u; ++k) field[(1u + k) * n_cells + c] = 0.0f;
+        return;
     }
-
-    // Morphogen deposits + order-independent two-pass enzymatic clearing s_k *= exp(-rate)
-    bool bidir = flag_on(p, 0u) && flag_on(p, 1u);
-    for (int k = 0; k < 8; ++k) {
-        float sk = max(0.0f, next_field[(PLANE_MORPH0 + k) * cells + gid] + as_type<float>(accum[(ACC_DEP_S0 + k) * cells + gid]));
-        if (bidir) {
-            float clr = max(0.0f, as_type<float>(accum[(ACC_CLR_S0 + k) * cells + gid]));
-            if (clr > 0.0f) sk *= exp(-clr);
-        }
-        next_field[(PLANE_MORPH0 + k) * cells + gid] = sk;
-    }
-
-    if (flag_on(p, 11u)) {
-        next_field[PLANE_PROTEASE * cells + gid] =
-            max(0.0f, next_field[PLANE_PROTEASE * cells + gid] + as_type<float>(accum[ACC_DEP_PROT * cells + gid]));
-    } else {
-        next_field[PLANE_PROTEASE * cells + gid] = 0.0f;
-    }
-
-    if (flag_on(p, 4u)) {
-        float vx = next_field[PLANE_UX * cells + gid] + as_type<float>(accum[ACC_IMP_X * cells + gid]);
-        float vy = next_field[PLANE_UY * cells + gid] + as_type<float>(accum[ACC_IMP_Y * cells + gid]);
-        float umax = pf(p, P_FLUID_MAX_SPD);
-        float sq = vx * vx + vy * vy;
-        if (sq > umax * umax && sq > 0.0f) { float sc = umax * rsqrt(sq); vx *= sc; vy *= sc; }
-        next_field[PLANE_UX * cells + gid] = vx;
-        next_field[PLANE_UY * cells + gid] = vy;
-    } else {
-        next_field[PLANE_UX * cells + gid] = 0.0f;
-        next_field[PLANE_UY * cells + gid] = 0.0f;
+    float4 m = float4(field[n_cells+c], field[2u*n_cells+c], field[3u*n_cells+c], field[4u*n_cells+c]);
+    float norm = length(m);
+    if (norm > e && norm > 0.0f) {
+        float s = (e * (1.0f - 1e-5f)) / norm;
+        field[1u*n_cells+c] *= s;
+        field[2u*n_cells+c] *= s;
+        field[3u*n_cells+c] *= s;
+        field[4u*n_cells+c] *= s;
     }
 }
 
-kernel void v4_apply_births(device const uint* queues [[buffer(0)]],
-                            device const uint* birth_reqs [[buffer(1)]],
-                            device uint* org_meta [[buffer(2)]],
-                            device float* org_state [[buffer(3)]],
-                            device float* org_held_raw [[buffer(4)]],
-                            device uint* weights_u32 [[buffer(5)]],
-                            device const uint* p [[buffer(6)]],
-                            uint tgid [[threadgroup_position_in_grid]],
-                            uint simd_lane [[thread_index_in_simdgroup]],
-                            uint simd_id [[simdgroup_index_in_threadgroup]]) {
-    uint bc = min(queues[Q_BIRTH], pu(p, P_MAX_BIRTHS));
-    uint b_idx = tgid * 4u + simd_id;
-    if (b_idx >= bc) return;
+kernel void v4_bloom_weight_sums(
+    constant uint* cfg_u [[buffer(0)]],
+    constant float* cfg_f [[buffer(1)]],
+    const device float4* blooms [[buffer(2)]], // 2 float4s per bloom: (ox, oy, vx, vy), (dir0..3)
+    const device float* barrier [[buffer(3)]],
+    const device uint* cell_density_u [[buffer(4)]],
+    device float* w_sums [[buffer(5)]],
+    uint bi [[threadgroup_position_in_grid]],
+    uint ltid [[thread_position_in_threadgroup]]
+) {
+    uint nb = cfg_u[CU_N_BLOOMS];
+    if (bi >= nb) return;
+    threadgroup float sh[256];
+    ulong cur_tick = ulong(cfg_u[CU_TICK_LO]) | (ulong(cfg_u[CU_TICK_HI]) << 32);
+    float t_sim = float(cur_tick) * cfg_f[CF_DT];
+    int gx = int(cfg_u[CU_GX]), gy = int(cfg_u[CU_GY]);
+    int n_cells = gx * gy;
+    float ww = cfg_f[CF_WORLD_W], wh = cfg_f[CF_WORLD_H];
+    float cw = ww / float(gx), ch = wh / float(gy);
+    float sigma = max(cw, cfg_f[CF_BLOOM_RAD]);
+    float inv_2s2 = 1.0f / (2.0f * sigma * sigma);
+    float cut2 = (3.2f * sigma) * (3.2f * sigma);
+    float shade_k = max(0.0f, cfg_f[CF_CANOPY]);
+    float4 b0 = blooms[bi * 2u + 0u];
+    float bx = rem_euclid(b0.x + t_sim * b0.z, ww);
+    float by = rem_euclid(b0.y + t_sim * b0.w, wh);
 
-    device const uint* br = birth_reqs + b_idx * BIRTH_REQ_STRIDE;
-    uint ps = br[0], cs = br[1];
-    ulong parent_id = ulong(br[2]) | (ulong(br[3]) << 32ul);
-    ulong child_id  = ulong(br[4]) | (ulong(br[5]) << 32ul);
-    ulong seed = pu64(p, P_SEED_LO);
-    ulong cur_tick = pu64(p, P_TICK_LO);
-    uint P = pu(p, P_TOTAL_PARAMS);
-    uint H1 = pu(p, P_H1), H2 = pu(p, P_H2);
-    uint b0_off = pu(p, P_B0_OFF), w1_off = pu(p, P_W1_OFF), b1_off = pu(p, P_B1_OFF);
-    uint w2_off = pu(p, P_W2_OFF), b2_off = pu(p, P_B2_OFF), ereg_off = pu(p, P_EREG_OFF);
-    uint variant = pu(p, P_VARIANT);
-
-    device half* dst_w = reinterpret_cast<device half*>(weights_u32 + ulong(cs) * ulong(P >> 1));
-    device const half* src_w = reinterpret_cast<device const half*>(weights_u32 + ulong(ps) * ulong(P >> 1));
-
-    if (variant == 3u) {
-        // FreshOffspring: founder_v4_genome parallel across all 32 lanes
-        float sw0 = rsqrt(128.0f), sw1 = rsqrt(float(H1)), sw2 = rsqrt(float(H2)), ser = 0.25f * rsqrt(8.0f);
-        for (uint base = simd_lane * 4u; base < P; base += 128u) {
-            Philox4 b = philox4x64_10(seed, STREAM_FOUNDERS, child_id, 0ul, make_lane(2ul, 0ul), ulong(base >> 2));
-            float2 n01 = box_muller_f(b.w0, b.w1);
-            float2 n23 = box_muller_f(b.w2, b.w3);
-            float ns[4] = {n01.x, n01.y, n23.x, n23.y};
-            for (uint j = 0; j < 4u; ++j) {
-                uint idx = base + j;
-                if (idx >= P) break;
-                float sc = (idx < b0_off) ? sw0 : ((idx < w1_off) ? 0.22f
-                         : ((idx < b1_off) ? sw1 : ((idx < w2_off) ? 0.20f
-                         : ((idx < b2_off) ? sw2 : ((idx < ereg_off) ? 0.15f : ser)))));
-                dst_w[idx] = clamp_h16(ns[j] * sc);
-            }
+    float acc = 0.0f;
+    for (int c = int(ltid); c < n_cells; c += 256) {
+        if (barrier[c] >= 0.5f) continue;
+        float wx = (float(c % gx) + 0.5f) * cw;
+        float wy = (float(c / gx) + 0.5f) * ch;
+        float dx = wrap_delta(wx - bx, ww);
+        float dy = wrap_delta(wy - by, wh);
+        float r2 = dx*dx + dy*dy;
+        if (r2 <= cut2) {
+            float dens = as_type<float>(cell_density_u[c]);
+            acc += exp(-r2 * inv_2s2) / (1.0f + shade_k * dens);
         }
-    } else {
-        // Coalesced parallel copy of parent's F16 weight bank
-        uint words = P >> 1;
-        device uint* dw32 = weights_u32 + ulong(cs) * ulong(words);
-        device const uint* sw32 = weights_u32 + ulong(ps) * ulong(words);
-        for (uint wi = simd_lane; wi < words; wi += 32u) dw32[wi] = sw32[wi];
     }
-    simdgroup_barrier(mem_flags::mem_device);
-
-    if (simd_lane == 0u) {
-        device float* cos_s = org_state + cs * ORG_STATE_STRIDE;
-        device const float* pos_s = org_state + ps * ORG_STATE_STRIDE;
-
-        // Copy baseline affinity & epi_kick from parent initially
-        float a_base[8], epi_k[8];
-        for (int k = 0; k < 8; ++k) { a_base[k] = pos_s[8 + k]; epi_k[k] = pos_s[32 + k]; }
-
-        if (variant == 3u) {
-            float nsq = 0.0f;
-            for (int pp = 0; pp < 4; ++pp) {
-                Philox4 b = philox4x64_10(seed, STREAM_FOUNDERS, child_id, 0ul, make_lane(5ul, 0ul), ulong(pp));
-                float2 z = box_muller_f(b.w0, b.w1);
-                a_base[2*pp] = z.x; a_base[2*pp + 1] = z.y;
-                nsq += z.x*z.x + z.y*z.y;
-            }
-            float inv = (nsq > 1e-12f) ? rsqrt(nsq) : 0.0f;
-            for (int k = 0; k < 8; ++k) a_base[k] = (inv > 0.0f) ? (a_base[k] * inv) : (k == 0 ? 1.0f : 0.0f);
-
-            float esq = 0.0f;
-            for (int pp = 0; pp < 4; ++pp) {
-                Philox4 b = philox4x64_10(seed, STREAM_FOUNDERS, child_id, 0ul, make_lane(8ul, 0ul), ulong(pp));
-                float2 z = box_muller_f(b.w0, b.w1);
-                epi_k[2*pp] = z.x; epi_k[2*pp + 1] = z.y;
-                esq += z.x*z.x + z.y*z.y;
-            }
-            float einv = (esq > 1e-12f) ? rsqrt(esq) : 0.0f;
-            for (int k = 0; k < 8; ++k) epi_k[k] = (einv > 0.0f) ? (epi_k[k] * einv) : (k == 0 ? 1.0f : 0.0f);
-        } else {
-            // Exact clonal fidelity gating + draw-identical mutate_v4_genome
-            float p_gen = clamp(pf(p, P_GENOME_MUT_P), 0.0f, 1.0f);
-            float p_chem = clamp(pf(p, P_CHEM_MUT_P), 0.0f, 1.0f);
-            bool do_gen = false, do_chem = false, do_epi = false;
-            if (p_gen >= 1.0f && p_chem >= 1.0f) {
-                do_gen = true; do_chem = true; do_epi = true;
-            } else if (p_gen > 0.0f || p_chem > 0.0f) {
-                Philox4 cg = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, make_lane(10ul, 0ul), 0ul);
-                do_gen  = (p_gen >= 1.0f)  || (p_gen > 0.0f  && half_open_f(cg.w0) < p_gen);
-                do_chem = (p_chem >= 1.0f) || (p_chem > 0.0f && half_open_f(cg.w1) < p_chem);
-                do_epi  = (p_gen >= 1.0f)  || (p_gen > 0.0f  && half_open_f(cg.w2) < p_gen);
-            }
-
-            if (do_gen || do_chem || do_epi) {
-                ulong draw_c = 0ul;
-                ulong lane_w = make_lane(2ul, 0ul);
-                if (variant != 2u && do_gen) {
-                    // 1. Sparse point weight mutations
-                    float mwp = pf(p, P_MUT_W_PROB), mws = pf(p, P_MUT_W_STD);
-                    if (mwp > 0.0f && mws > 0.0f) {
-                        uint exp_cnt = uint(clamp(rint(mwp * float(P)), 1.0f, 64.0f));
-                        for (uint m = 0; m < exp_cnt; ++m) {
-                            Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                            uint tgt = uint(b.w0 % ulong(P));
-                            float z = box_muller_f(b.w1, b.w2).x;
-                            dst_w[tgt] = clamp_h16(float(dst_w[tgt]) + z * mws);
-                        }
-                    }
-                    // 2. Correlated L1 or L2 neuron mutation
-                    float cstd = pf(p, P_CORR_STD);
-                    Philox4 gb = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                    if (cstd > 0.0f && half_open_f(gb.w0) < pf(p, P_CORR_NEURON_P)) {
-                        if ((gb.w2 & 1ul) == 0ul) {
-                            uint j = uint(gb.w1 % ulong(H1));
-                            float sin_s = cstd * rsqrt(128.0f) * 2.5f;
-                            float sout_s = cstd * rsqrt(float(H1)) * 2.0f;
-                            for (uint i = 0; i < 128u; i += 4u) {
-                                Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                                float2 n01 = box_muller_f(b.w0, b.w1), n23 = box_muller_f(b.w2, b.w3);
-                                dst_w[j*128u + i + 0u] = clamp_h16(float(dst_w[j*128u + i + 0u]) + n01.x * sin_s);
-                                dst_w[j*128u + i + 1u] = clamp_h16(float(dst_w[j*128u + i + 1u]) + n01.y * sin_s);
-                                dst_w[j*128u + i + 2u] = clamp_h16(float(dst_w[j*128u + i + 2u]) + n23.x * sin_s);
-                                dst_w[j*128u + i + 3u] = clamp_h16(float(dst_w[j*128u + i + 3u]) + n23.y * sin_s);
-                            }
-                            Philox4 bb = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                            dst_w[b0_off + j] = clamp_h16(float(dst_w[b0_off + j]) + box_muller_f(bb.w0, bb.w1).x * cstd);
-                            for (uint k = 0; k < H2; k += 4u) {
-                                Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                                float2 n01 = box_muller_f(b.w0, b.w1), n23 = box_muller_f(b.w2, b.w3);
-                                float ns[4] = {n01.x, n01.y, n23.x, n23.y};
-                                for (uint d = 0; d < 4u && k + d < H2; ++d) {
-                                    uint slot = w1_off + (k + d) * H1 + j;
-                                    dst_w[slot] = clamp_h16(float(dst_w[slot]) + ns[d] * sout_s);
-                                }
-                            }
-                        } else {
-                            uint k = uint(gb.w1 % ulong(H2));
-                            float sin_s = cstd * rsqrt(float(H1)) * 2.2f;
-                            float sout_s = cstd * rsqrt(float(H2)) * 2.0f;
-                            for (uint j = 0; j < H1; j += 4u) {
-                                Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                                float2 n01 = box_muller_f(b.w0, b.w1), n23 = box_muller_f(b.w2, b.w3);
-                                float ns[4] = {n01.x, n01.y, n23.x, n23.y};
-                                for (uint d = 0; d < 4u && j + d < H1; ++d) {
-                                    uint slot = w1_off + k * H1 + j + d;
-                                    dst_w[slot] = clamp_h16(float(dst_w[slot]) + ns[d] * sin_s);
-                                }
-                            }
-                            Philox4 bb = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                            dst_w[b1_off + k] = clamp_h16(float(dst_w[b1_off + k]) + box_muller_f(bb.w0, bb.w1).x * cstd);
-                            for (uint o = 0; o < 48u; o += 4u) {
-                                Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                                float2 n01 = box_muller_f(b.w0, b.w1), n23 = box_muller_f(b.w2, b.w3);
-                                float ns[4] = {n01.x, n01.y, n23.x, n23.y};
-                                for (uint d = 0; d < 4u; ++d) {
-                                    uint slot = w2_off + (o + d) * H2 + k;
-                                    dst_w[slot] = clamp_h16(float(dst_w[slot]) + ns[d] * sout_s);
-                                }
-                            }
-                        }
-                    }
-                    // 3. Correlated 4-input sensory motif mutation
-                    Philox4 chb = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                    if (cstd > 0.0f && half_open_f(chb.w0) < pf(p, P_CORR_CHAN_P)) {
-                        uint base_in = uint(chb.w1 % 32ul) * 4u;
-                        uint jp = uint(chb.w2 % ulong(H1));
-                        Philox4 bg = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                        float2 n01 = box_muller_f(bg.w0, bg.w1), n23 = box_muller_f(bg.w2, bg.w3);
-                        float ns[4] = {n01.x, n01.y, n23.x, n23.y};
-                        for (uint d = 0; d < 4u; ++d) {
-                            uint slot = jp * 128u + base_in + d;
-                            dst_w[slot] = clamp_h16(float(dst_w[slot]) + ns[d] * cstd);
-                        }
-                    }
-                    // 4. Correlated E_reg row mutation
-                    Philox4 erb = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                    if (cstd > 0.0f && half_open_f(erb.w0) < pf(p, P_EREG_MUT_P)) {
-                        uint cp = uint(erb.w1 % 8ul);
-                        float ser = cstd * rsqrt(8.0f);
-                        for (uint pp = 0; pp < 4u; ++pp) {
-                            Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                            float2 n01 = box_muller_f(b.w0, b.w1);
-                            uint s0 = ereg_off + cp * 8u + 2u * pp;
-                            dst_w[s0]      = clamp_h16(float(dst_w[s0])      + n01.x * ser);
-                            dst_w[s0 + 1u] = clamp_h16(float(dst_w[s0 + 1u]) + n01.y * ser);
-                        }
-                    }
-                }
-                // 5. Mutate 8D baseline chemical affinity
-                if (do_chem && pf(p, P_CHEM_MUT_STD) > 0.0f) {
-                    float csd = pf(p, P_CHEM_MUT_STD), nsq = 0.0f;
-                    for (int pp = 0; pp < 4; ++pp) {
-                        Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                        float2 z = box_muller_f(b.w0, b.w1);
-                        a_base[2*pp]     += z.x * csd;
-                        a_base[2*pp + 1] += z.y * csd;
-                        nsq += a_base[2*pp]*a_base[2*pp] + a_base[2*pp+1]*a_base[2*pp+1];
-                    }
-                    float inv = (nsq > 1e-12f) ? rsqrt(nsq) : 0.0f;
-                    for (int k = 0; k < 8; ++k) a_base[k] = (inv > 0.0f) ? (a_base[k] * inv) : (k == 0 ? 1.0f : 0.0f);
-                }
-                // 6. Mutate 8D epigenetic division kick direction
-                if (do_epi && pf(p, P_EPI_MUT_STD) > 0.0f) {
-                    float esd = pf(p, P_EPI_MUT_STD), esq = 0.0f;
-                    for (int pp = 0; pp < 4; ++pp) {
-                        Philox4 b = philox4x64_10(seed, STREAM_MUTATION, parent_id, cur_tick, lane_w, draw_c++);
-                        float2 z = box_muller_f(b.w0, b.w1);
-                        epi_k[2*pp]     += z.x * esd;
-                        epi_k[2*pp + 1] += z.y * esd;
-                        esq += epi_k[2*pp]*epi_k[2*pp] + epi_k[2*pp+1]*epi_k[2*pp+1];
-                    }
-                    float einv = (esq > 1e-12f) ? rsqrt(esq) : 0.0f;
-                    for (int k = 0; k < 8; ++k) epi_k[k] = (einv > 0.0f) ? (epi_k[k] * einv) : (k == 0 ? 1.0f : 0.0f);
-                }
-            }
-        }
-
-        // Write child metadata, state, expressed affinity, and activate slot!
-        ulong nt = pu64(p, P_NTICK_LO);
-        ulong cd = nt + pu64(p, P_CD_TICKS_LO);
-        device uint* cm = org_meta + cs * ORG_META_STRIDE;
-        cm[1] = br[4]; cm[2] = br[5]; cm[3] = br[6]; cm[4] = br[7]; cm[5] = br[8];
-        cm[6] = uint(nt & 0xfffffffful); cm[7] = uint(nt >> 32ul);
-        cm[8] = uint(cd & 0xfffffffful); cm[9] = uint(cd >> 32ul);
-        cm[10] = br[9]; cm[11] = 0u; cm[12] = 0u;
-
-        cos_s[0] = as_type<float>(br[10]); cos_s[1] = as_type<float>(br[11]);
-        cos_s[2] = as_type<float>(br[12]); cos_s[3] = as_type<float>(br[13]);
-        cos_s[4] = as_type<float>(br[14]); cos_s[5] = as_type<float>(br[15]);
-        cos_s[6] = 0.0f; cos_s[7] = 0.0f;
-        for (int k = 0; k < V4_RAW_OUT_LEN; ++k) org_held_raw[cs * V4_RAW_OUT_LEN + k] = 0.0f;
-        float ch[8], c_aff[8];
-        for (int k = 0; k < 8; ++k) {
-            cos_s[8 + k] = a_base[k];
-            ch[k] = as_type<float>(br[16 + k]);
-            cos_s[24 + k] = ch[k];
-            cos_s[32 + k] = epi_k[k];
-        }
-        compute_expressed_affinity(a_base, dst_w + ereg_off, ch, flag_on(p, 14u), pf(p, P_EPI_ALPHA), c_aff);
-        for (int k = 0; k < 8; ++k) {
-            cos_s[16 + k] = c_aff[k];
-            cos_s[48 + k] = ch[k];
-            cos_s[56 + k] = c_aff[k];
-        }
-        cos_s[40] = as_type<float>(br[24]);
-        cos_s[41] = as_type<float>(br[25]);
-        cos_s[42] = as_type<float>(br[26]);
-        cos_s[43] = 0.0f;
-        cos_s[44] = 0.0f; cos_s[45] = 0.0f;
-        cm[0] = 1u;
+    sh[ltid] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (ltid < s) sh[ltid] += sh[ltid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+    if (ltid == 0u) w_sums[bi] = sh[0];
 }
 
-kernel void v4_reclaim_dead(device uint* queues [[buffer(0)]],
-                            device const uint* p [[buffer(1)]],
-                            uint gid [[thread_position_in_grid]]) {
-    uint cap = pu(p, P_CAP);
-    uint dc = min(queues[Q_DEAD], cap);
-    uint base = queues[Q_FREE_TOP];
-    if (gid < dc && base + gid < cap) {
-        queues[QUEUE_HDR + 2u * cap + base + gid] = queues[QUEUE_HDR + 3u * cap + gid];
-    }
-}
+kernel void v4_bloom_inject(
+    constant uint* cfg_u [[buffer(0)]],
+    constant float* cfg_f [[buffer(1)]],
+    const device float4* blooms [[buffer(2)]],
+    const device float* w_sums [[buffer(3)]],
+    const device uint* cell_density_u [[buffer(4)]],
+    device float* field [[buffer(5)]],
+    uint c [[thread_position_in_grid]]
+) {
+    int gx = int(cfg_u[CU_GX]), gy = int(cfg_u[CU_GY]);
+    int n_cells = gx * gy;
+    int open_cells = int(cfg_u[CU_OPEN_CELLS]);
+    if (int(c) >= n_cells || open_cells <= 0) return;
+    if (field[PLANE_BARRIER * n_cells + c] >= 0.5f) return;
 
-inline void fold_micro_acc(device uint* queues, int tick_idx, int lo_idx, int hi_idx) {
-    float v = as_type<float>(queues[tick_idx]);
-    queues[tick_idx] = 0u;
-    if (isfinite(v) && v > 0.0f) {
-        float whole = floor(v);
-        float frac = max(0.0f, v - whole);
-        ulong add_m = ulong(whole) * 1000000ul + ulong(frac * 1000000.0f + 0.5f);
-        ulong cur = ulong(queues[lo_idx]) | (ulong(queues[hi_idx]) << 32ul);
-        ulong nxt = cur + add_m;
-        queues[lo_idx] = uint(nxt & 0xfffffffful);
-        queues[hi_idx] = uint(nxt >> 32ul);
-    }
-}
+    ulong cur_tick = ulong(cfg_u[CU_TICK_LO]) | (ulong(cfg_u[CU_TICK_HI]) << 32);
+    float t_sim = float(cur_tick) * cfg_f[CF_DT];
+    float ww = cfg_f[CF_WORLD_W], wh = cfg_f[CF_WORLD_H];
+    float cw = ww / float(gx), ch = wh / float(gy);
+    float total_budget = cfg_f[CF_AMB_POWER] * (float(open_cells) * cw * ch) * cfg_f[CF_DT];
+    float purity = clamp(cfg_f[CF_AMB_PURITY], 0.0f, 1.0f);
+    float dens = as_type<float>(cell_density_u[c]);
+    float shd = 1.0f / (1.0f + max(0.0f, cfg_f[CF_CANOPY]) * dens);
 
-kernel void v4_finalize_free_top(device uint* queues [[buffer(0)]],
-                                 device const uint* p [[buffer(1)]],
-                                 uint gid [[thread_position_in_grid]]) {
-    if (gid == 0u) {
-        uint cap = pu(p, P_CAP);
-        uint dc = min(queues[Q_DEAD], cap);
-        queues[Q_FREE_TOP] = min(cap, queues[Q_FREE_TOP] + dc);
+    uint nb = cfg_u[CU_N_BLOOMS];
+    float bg_frac = (nb > 0u) ? clamp(cfg_f[CF_BLOOM_BG], 0.0f, 1.0f) : 1.0f;
+    float add_e = 0.0f;
+    float4 add_m = float4(0.0f);
+    if (bg_frac > 0.0f) add_e += (total_budget * bg_frac / float(open_cells)) * shd;
 
-        uint bc = min(queues[Q_BIRTH], pu(p, P_MAX_BIRTHS));
-        if (bc > 0u) {
-            ulong cur_id = ulong(queues[Q_NEXT_ID_LO]) | (ulong(queues[Q_NEXT_ID_HI]) << 32ul);
-            ulong next_id = cur_id + ulong(bc);
-            queues[Q_NEXT_ID_LO] = uint(next_id & 0xfffffffful);
-            queues[Q_NEXT_ID_HI] = uint(next_id >> 32ul);
+    if (nb > 0u && bg_frac < 1.0f) {
+        float wx = (float(int(c) % gx) + 0.5f) * cw;
+        float wy = (float(int(c) / gx) + 0.5f) * ch;
+        float sigma = max(cw, cfg_f[CF_BLOOM_RAD]);
+        float inv_2s2 = 1.0f / (2.0f * sigma * sigma);
+        float cut2 = (3.2f * sigma) * (3.2f * sigma);
+        float per_bloom = (total_budget * (1.0f - bg_frac)) / float(nb);
+        for (uint bi = 0u; bi < nb; ++bi) {
+            float ws = w_sums[bi];
+            if (ws <= 1e-18f) continue;
+            float4 b0 = blooms[bi * 2u + 0u];
+            float4 b1 = blooms[bi * 2u + 1u];
+            float bx = rem_euclid(b0.x + t_sim * b0.z, ww);
+            float by = rem_euclid(b0.y + t_sim * b0.w, wh);
+            float dx = wrap_delta(wx - bx, ww);
+            float dy = wrap_delta(wy - by, wh);
+            float r2 = dx*dx + dy*dy;
+            if (r2 <= cut2) {
+                float de = (per_bloom / ws) * exp(-r2 * inv_2s2) * shd;
+                add_e += de;
+                add_m += (de * purity) * b1;
+            }
         }
-
-        fold_micro_acc(queues, Q_SIG_TICK, Q_SIG_LO, Q_SIG_HI);
-        fold_micro_acc(queues, Q_REM_TICK, Q_REM_LO, Q_REM_HI);
-        fold_micro_acc(queues, Q_LYT_TICK, Q_LYT_LO, Q_LYT_HI);
+    }
+    if (add_e > 0.0f) {
+        field[c] += add_e;
+        field[1 * n_cells + c] += add_m.x;
+        field[2 * n_cells + c] += add_m.y;
+        field[3 * n_cells + c] += add_m.z;
+        field[4 * n_cells + c] += add_m.w;
     }
 }

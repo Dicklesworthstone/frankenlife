@@ -41,12 +41,20 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
   };
   const crf = crfOf(video.encode);
   const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
+  const isV4 = world.model?.startsWith("field-ecology-v4") ?? false;
   const reproduce = [
     "# flife is `cargo run --release -p flife-cli --` in the repository",
-    isV3
-      ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
-      : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
-    (isV3 ? render.command.replace("RUN", "run.v4") : render.command).replace("FRAMES", "frames"),
+    isV4
+      ? `flife v4 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`
+      : isV3
+        ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
+        : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
+    (isV4
+      ? render.command.replace("EPOCHS", "epochs_v4")
+      : isV3
+        ? render.command.replace("RUN", "run.v4")
+        : render.command
+    ).replace("FRAMES", "frames"),
     ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
   ];
 
@@ -119,7 +127,15 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
           <code>{reproduce.join("\n")}</code>
         </pre>
         <p className="px-4 pb-4 text-xs leading-relaxed text-slate-400">
-          {isV3 ? (
+          {isV4 ? (
+            <>
+              The 100,000-tick Checkpoint v6 (<code>FLV4CK06</code>) evolved on NVIDIA RTX 4090 CUDA and the filmed
+              4,500-tick window ran on Apple M5 Ultra Metal ({render.controllers}); Reference CPU, Apple Metal and RTX
+              4090 CUDA pass 3-way Gate G4 parity (5–55 ppb Metal↔CUDA energy parity, 0 memcheck errors), while
+              bit-exact digest replay holds on the same GPU route rather than across devices over 100k chaotic F32/F16
+              ticks.
+            </>
+          ) : isV3 ? (
             <>
               The 100,000-tick Checkpoint v4 evolved on NVIDIA RTX 4090 CUDA and the filmed window ran on Apple Metal (
               {render.controllers}); CPU, Metal and CUDA pass Gate G4 cross-backend parity, while bit-exact digest replay

@@ -109,7 +109,7 @@ const heroChips = [
   { label: "Replay and branch", href: "#replay" },
   { label: "21 v2 switches", href: "#ch-v2" },
   { label: "V3 pure-field morphogenesis", href: "#ch-v3" },
-  { label: "V4 spatial vision & clonal GRN", href: "#ch-v4" },
+  { label: "V4 multicellular biophysics", href: "#ch-v4" },
   { label: "Controls that remove a cause", href: "#controls" },
 ];
 
@@ -625,14 +625,16 @@ export default function Home() {
             id="v4-worlds"
             index={index("v4", "v4-worlds")}
             layout="wide"
-            eyebrow="field-ecology-v4 · 250k–300k ticks · 512² & 48×32 deep brains"
-            title="Spatial vision, [clonal] differentiation and predation."
+            eyebrow="field-ecology-v4 · 100k ticks · 395k live cells · obligate multicellularity"
+            title="Solid living [tissues], gap junctions and predation."
             kicker={
               <>
-                Zero aesthetic hacks and strict INV-01–INV-15 conservation: 128-input SO(2) geometric retinas,
-                overdamped focal-adhesion mechanics, 2× C¹ TSC subgrid pure-field sterics (INV-08), bidirectional
-                enzymatic morphogens, extracellular protease digestion and paid clonal gene regulation (
-                <code>a_eff = norm(a_base + α·E_reg·h)</code>).{" "}
+                100% emergent multicellular biophysics—zero scripted body plans, zero hardcoded rings or organs, exact
+                INV-01–INV-07 energy &amp; Newton&apos;s-3rd-law momentum conservation (explicitly lifting pure-field
+                INV-08 per plan §5.4 for short-range cadherin contact): selective homotypic/heterotypic adhesion,
+                tight-junction osmotic sealing, Ruelle-stable incompressibility, Kelvin-Voigt viscoelasticity,
+                conservative gap-junction ATP &amp; bioelectric conduction, contact phagocytosis + armor, and clonal
+                epigenetic differentiation (<code>c_eff = norm(c_base + α·E_reg·h)</code>).{" "}
                 <a className={link} href={siteConfig.v4Report}>
                   Full Version 4 report
                 </a>
@@ -647,9 +649,9 @@ export default function Home() {
             id="v4-physics"
             index={index("v4", "v4-physics")}
             layout="wide"
-            eyebrow="Modular Option A vs Option B · --ab KEY=VALUE"
-            title="Seven first-principles [switches]."
-            kicker="Every V4 mechanism is built cleanly on an Option A vs Option B switchboard so every morphological and ecological claim can be causally ablated from the exact same tick-0 world digest."
+            eyebrow="Modular biophysical switchboard · --ab KEY=VALUE"
+            title="Seven physical [laws], switchable at founding."
+            kicker="Every V4 biophysical law sits on a founding --ab switchboard so any morphological, vascular, trophic or evolutionary claim can be causally ablated from the exact same tick-0 Checkpoint v6 SHA-256 digest."
           >
             <Reveal>
               <V4Switchboard />
@@ -660,9 +662,9 @@ export default function Home() {
             id="v4-controls"
             index={index("v4", "v4-controls")}
             layout="wide"
-            eyebrow="13-run Option A/B matrix (40k) & 3-seed Gate G9 ensemble (30k)"
+            eyebrow="Matched-seed ablations (50k) & 3-seed Gate G9 ensemble"
             title="Prove every [mechanism] by removing it."
-            kicker="Exact same seed and tick-0 SHA-256: removing overdamped anchoring drops protease hunting 5.5× and melts ribbons into dust; removing the 8-probe retina drops hunting 3.7×; removing neural heredity causes 100% extinction across every held-out seed."
+            kicker="Identical tick-0 SHA-256: removing cadherin adhesion or genome heredity causes 100% extinction (0 alive); removing gap junctions turns swimming tissues into stagnant 3.6× slower biofilms; freezing neural weights collapses biomass 2.7×, motility 4.0×, predation 17× and clonal differentiation 10× across 3/3 held-out seeds."
           >
             <Reveal>
               <V4CausalStrip />
@@ -675,7 +677,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Gate G4 parity · M5 Ultra Metal vs RTX 4090 CUDA · Honest residuals"
             title="Measured V4 throughput, and what [still] remains."
-            kicker="Reference CPU, Apple Metal and 1× / 2× RTX 4090 CUDA agree to 1.5e-6 relative energy with zero memcheck errors and 5.1e-10 CPU-resume ledger closure — alongside an unvarnished account of the long-horizon frugal-grazer transition and the remaining gap to Fraser Price's multi-million-organism runs."
+            kicker="Reference CPU (F64), Apple M5 Ultra Metal (379 tps @ 113k cells, 271 tps @ 395k cells) and NVIDIA RTX 4090 CUDA (451 tps @ 113k cells) agree to 5–55 ppb Metal↔CUDA relative energy with zero compute-sanitizer errors and 5.0e-11 CPU-resume INV-03 closure."
           >
             <Reveal>
               <V4HardwareAndResiduals />

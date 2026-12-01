@@ -1,7 +1,8 @@
 #pragma once
-// FrankenLife Version 4 (`field-ecology-v4`) CUDA I/O, FIPS 180-4 SHA-256 seal,
-// canonical V4 TOML parser, Checkpoint v5 (`FLV4CKPT`) reader/writer, and
-// `V4RenderEpoch` (`FLV4EPCH`) exporter (`V4-07`).
+// FrankenLife Version 4 (`field-ecology-v4` Multicellular Biophysics) CUDA I/O:
+// Philox-4x64-10 semantic RNG (bit-exact with Rust `flife_core::rng`), canonical
+// TOML parser, Checkpoint v6 (`FLV4CK06`) reader/writer, deterministic bloom
+// builder, and `.v4epoch` (`FLV4EP06`) exporter sorted by ascending OrganismId.
 
 #include <algorithm>
 #include <array>
@@ -17,797 +18,558 @@
 #include <string>
 #include <vector>
 
-static constexpr int V4_PLANES = 24;
-static constexpr int V4_MOMENTS = 8;
-static constexpr int V4_MORPHOGENS = 8;
-static constexpr int V4_REC_LEN = 8;
-static constexpr int V4_INPUT_LEN = 128;
-static constexpr int V4_RAW_OUT_LEN = 48;
-static constexpr int V4_EREG_LEN = 64;
+static constexpr int V4_PLANES = 8;
+static constexpr int V4_MOMENTS = 4;
+static constexpr int V4_MORPHOGENS = 2;
+static constexpr int V4_REC_LEN = 4;
+static constexpr int V4_INPUT_LEN = 28;
+static constexpr int V4_RAW_OUT_LEN = 16;
+static constexpr int V4_EREG_LEN = 16;
+static constexpr int V4_MAX_BIN_CELLS = 48;
 
 static constexpr int PLANE_ENERGY = 0;
 static constexpr int PLANE_MOMENT0 = 1;
-static constexpr int PLANE_MORPH0 = 9;
-static constexpr int PLANE_PROTEASE = 17;
-static constexpr int PLANE_TJ_DENSITY = 18;
-static constexpr int PLANE_DENSITY = 19;
-static constexpr int PLANE_UX = 20;
-static constexpr int PLANE_UY = 21;
-static constexpr int PLANE_BARRIER = 22;
-static constexpr int PLANE_EFAR = 23;
+static constexpr int PLANE_MORPH0 = 5;
+static constexpr int PLANE_BARRIER = 7;
 
+static constexpr uint32_t V4_CKPT_VERSION = 6;
 static constexpr double V4_TAU = 6.283185307179586476925286766559;
 static constexpr double V4_PI  = 3.141592653589793238462643383279;
 
+// Frozen Stream codes matching Rust `flife_core::rng::Stream::code()` (big-endian ASCII)
+static constexpr uint64_t STREAM_FOUNDERS   = 0x666f756e64657273ULL; // "founders"
+static constexpr uint64_t STREAM_MUTATION   = 0x6d75746174696f6eULL; // "mutation"
+static constexpr uint64_t STREAM_SRC_CHEM   = 0x7372636368656d73ULL; // "srcchems"
+static constexpr uint64_t STREAM_SRC_PLACE  = 0x737263706c616365ULL; // "srcplace"
+static constexpr uint64_t STREAM_BIRTH      = 0x6269727468696e67ULL; // "birthing"
+
+// Frozen Lane::new(0, kind, index) encodings: (kind_code << 48) | index
+static constexpr uint64_t LANE_TOPO_0   = (1ULL << 48) | 0ULL;
+static constexpr uint64_t LANE_WEIGHT_0 = (2ULL << 48) | 0ULL;
+static constexpr uint64_t LANE_WEIGHT_1 = (2ULL << 48) | 1ULL;
+static constexpr uint64_t LANE_AFF_0    = (5ULL << 48) | 0ULL;
+static constexpr uint64_t LANE_AFF_2    = (5ULL << 48) | 2ULL;
+static constexpr uint64_t LANE_AFF_3    = (5ULL << 48) | 3ULL;
+
 // ---------------------------------------------------------------------------
-// FIPS 180-4 SHA-256 (exact Checkpoint v5 seal compatibility with Rust)
+// Host Philox-4x64-10 (bit-exact with Rust `flife_core::rng::SemanticRng`)
 // ---------------------------------------------------------------------------
-struct Sha256V4 {
-    uint32_t h[8];
-    uint64_t total_bits = 0;
-    uint8_t buf[64];
-    size_t buf_len = 0;
+static inline std::array<uint64_t, 4> host_philox4x64_10(
+    uint64_t key0, uint64_t key1,
+    uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3
+) {
+    static constexpr uint64_t M0 = 0xD2E7470EE14C6C93ULL;
+    static constexpr uint64_t M1 = 0xCA5A826395121157ULL;
+    static constexpr uint64_t W0 = 0x9E3779B97F4A7C15ULL;
+    static constexpr uint64_t W1 = 0xBB67AE8584CAA73BULL;
 
-    Sha256V4() {
-        h[0] = 0x6a09e667u; h[1] = 0xbb67ae85u; h[2] = 0x3c6ef372u; h[3] = 0xa54ff53au;
-        h[4] = 0x510e527fu; h[5] = 0x9b05688cu; h[6] = 0x1f83d9abu; h[7] = 0x5be0cd19u;
+    // Pre-block little-endian +1 increment
+    if (++c0 == 0 && ++c1 == 0 && ++c2 == 0) ++c3;
+    uint64_t k0 = key0, k1 = key1;
+    for (int r = 0; r < 10; ++r) {
+        unsigned __int128 p0 = (unsigned __int128)M0 * (unsigned __int128)c0;
+        unsigned __int128 p1 = (unsigned __int128)M1 * (unsigned __int128)c2;
+        uint64_t hi0 = uint64_t(p0 >> 64), lo0 = uint64_t(p0);
+        uint64_t hi1 = uint64_t(p1 >> 64), lo1 = uint64_t(p1);
+        c0 = hi1 ^ c1 ^ k0;
+        c1 = lo1;
+        c2 = hi0 ^ c3 ^ k1;
+        c3 = lo0;
+        k0 += W0;
+        k1 += W1;
     }
+    return {c0, c1, c2, c3};
+}
 
-    static inline uint32_t rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
+static inline double host_half_open_unit(uint64_t word) {
+    return double(word >> 11) * (1.0 / 9007199254740992.0);
+}
 
-    void compress(const uint8_t block[64]) {
-        static const uint32_t K[64] = {
-            0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
-            0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
-            0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
-            0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
-            0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
-            0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
-            0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
-            0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
-        };
-        uint32_t w[64];
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (uint32_t(block[4 * i]) << 24) | (uint32_t(block[4 * i + 1]) << 16) |
-                   (uint32_t(block[4 * i + 2]) << 8) | uint32_t(block[4 * i + 3]);
-        }
-        for (int i = 16; i < 64; ++i) {
-            uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; ++i) {
-            uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-            uint32_t ch = (e & f) ^ ((~e) & g);
-            uint32_t t1 = hh + S1 + ch + K[i] + w[i];
-            uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            uint32_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
-
-    void update(const uint8_t* data, size_t len) {
-        total_bits += uint64_t(len) * 8ull;
-        size_t i = 0;
-        if (buf_len > 0) {
-            while (i < len && buf_len < 64) buf[buf_len++] = data[i++];
-            if (buf_len == 64) { compress(buf); buf_len = 0; }
-        }
-        while (i + 64 <= len) { compress(data + i); i += 64; }
-        while (i < len) buf[buf_len++] = data[i++];
-    }
-
-    std::array<uint8_t, 32> finish() {
-        buf[buf_len++] = 0x80u;
-        if (buf_len > 56) {
-            while (buf_len < 64) buf[buf_len++] = 0;
-            compress(buf);
-            buf_len = 0;
-        }
-        while (buf_len < 56) buf[buf_len++] = 0;
-        for (int i = 7; i >= 0; --i) buf[buf_len++] = uint8_t((total_bits >> (i * 8)) & 0xffu);
-        compress(buf);
-        std::array<uint8_t, 32> out{};
-        for (int i = 0; i < 8; ++i) {
-            out[4 * i]     = uint8_t((h[i] >> 24) & 0xffu);
-            out[4 * i + 1] = uint8_t((h[i] >> 16) & 0xffu);
-            out[4 * i + 2] = uint8_t((h[i] >> 8) & 0xffu);
-            out[4 * i + 3] = uint8_t(h[i] & 0xffu);
-        }
-        return out;
-    }
-
-    static std::array<uint8_t, 32> hash(const uint8_t* data, size_t len) {
-        Sha256V4 s;
-        s.update(data, len);
-        return s.finish();
-    }
+// ---------------------------------------------------------------------------
+// Configuration & Bloom structures shared between host & CUDA kernels
+// ---------------------------------------------------------------------------
+struct V4BloomDev {
+    double ox, oy;
+    double vx, vy;
+    double dir[4];
 };
 
-// ---------------------------------------------------------------------------
-// Complete `field-ecology-v4` Simulation Parameters (matches Rust V4Config 1:1)
-// ---------------------------------------------------------------------------
 struct V4SimConfig {
-    int variant = 0; // 0=Full, 1=ChemistryOnly, 2=FixedController, 3=FreshOffspring
-    uint64_t seed = 1;
-    double world_w = 256.0;
-    double world_h = 256.0;
-    uint32_t gx = 256;
-    uint32_t gy = 256;
-    double hx = 1.0;
-    double hy = 1.0;
+    uint64_t seed = 401;
+    int variant = 0; // 0=Full, 1=ChemistryOnly, 2=FreshOffspring, 3=FixedController
+    int gx = 256, gy = 256;
+    double world_w = 512.0, world_h = 512.0;
     double dt = 1.0 / 32.0;
-    uint32_t tick_num = 1;
-    uint32_t tick_denom = 32;
-    double tiny_energy_threshold = 1.0e-12;
+    double conserved_diffusion = 0.40;
+    double conserved_decay = 0.04;
+    uint32_t max_pop = 524288;
+    int hidden_width = 16;
+    int params_per_org = 752;
 
-    uint32_t initial_count = 16384;
-    uint32_t max_count = 131072;
-    uint32_t h1 = 32;
-    uint32_t h2 = 24;
-    uint32_t eval_interval = 1;
-    uint32_t b0_offset = 0;
-    uint32_t w1_offset = 0;
-    uint32_t b1_offset = 0;
-    uint32_t w2_offset = 0;
-    uint32_t b2_offset = 0;
-    uint32_t ereg_offset = 0;
-    uint32_t total_params = 0;
-
-    // Field & Chemistry
-    double field_diffusion = 0.40;
-    double field_decay = 0.06;
+    // Chemistry & costs & reproduction & death
     double uptake_cap = 5.5;
     double uptake_half_sat = 0.25;
-    double max_efficiency = 0.62;
-    double toxicity_sens = 0.95;
-    double max_accel = 28.0;
-    double max_speed = 6.0;
-    double chem_drag_per_sec = 2.0;
-
-    // Costs, Emission, Reproduction, Death
-    double basal_cost = 0.28;
-    double sensor_cost = 0.015;
-    double neural_cost_per_param = 1.5e-7;
-    double motion_cost_coeff = 0.012;
-    double birth_energy = 0.25;
-
-    double emit_max_rate = 0.40;
-    double emit_gate_thresh = 0.55;
-    double emit_zero_dir = 1.0e-6;
-    double emit_transfer_eff = 0.90;
-
-    double repro_max_rate = 3.0;
-    double repro_min_parent_before = 6.2;
-    double repro_min_parent_after = 2.2;
-    double repro_min_child = 2.2;
-    double repro_min_frac = 0.25;
-    double repro_max_frac = 0.65;
-    double repro_cooldown_sec = 0.45;
-    uint64_t cooldown_ticks = 15;
-    double death_recycle = 0.82;
-
-    // Sensors
-    double comp_floor = 0.02;
-    double grad_len_scale = 4.0;
     double internal_energy_scale = 8.0;
-    double age_scale_sec = 120.0;
-    double velocity_scale = 4.0;
-    double energy_change_scale = 1.5;
-
-    // Point mutations
-    double mut_weight_prob = 0.008;
-    double mut_weight_std = 0.12;
-
-    // [v4.retina]
-    bool geometric_retina = true;
-    double retina_r1 = 1.8;
-    double retina_r2 = 5.5;
-    double retina_energy_scale = 1.0;
-    double retina_density_scale = 2.5;
-    double retina_pressure_scale = 4.0;
-    double retina_protease_scale = 1.0;
+    double basal_cost = 0.28;
+    double neural_param_cost = 1.5e-7;
+    double birth_energy = 0.25;
+    double repro_max_rate = 3.0;
+    double min_parent_e_attempt = 5.5;
+    double min_child_e = 1.8;
+    double min_parent_e_after = 1.8;
+    uint64_t cooldown_ticks = 14;
+    double corpse_recycle_frac = 0.80;
 
     // [v4.mechanics]
-    bool overdamped = true;
-    double overdamped_drag = 18.0;
-    double base_drag = 18.0;
-    double anchor_drag_gain = 14.0;
+    double cell_radius = 0.50;
+    double drag_per_second = 5.0;
+    double max_acceleration = 42.0;
+    double max_speed = 10.0;
     double lateral_thrust_ratio = 0.65;
+    double turn_rate_limit = 5.0;
+    double hard_core_stiffness = 55.0;
+    double viscous_coupling = 4.5;
+    double contractile_gain = 14.0;
+    double shear_crawl_gain = 10.0;
+    double active_work_cost = 0.06;
 
-    // [v4.sterics]
-    int steric_mode = 1; // 0=off, 1=subgrid-field, 2=hard-core, 3=coarse-field
-    int steric_eos = 1;  // 1=linear, 2=quadratic, 3=cubic
-    double steric_kappa = 8.0;
-    double steric_rest_rho = 0.0;
-    double steric_max_p = 24.0;
-    double steric_force_gain = 4.5;
-    double body_radius = 0.45;
-    double hard_core_stiffness = 24.0;
-    double tight_junction_kappa = 2.5;
-    bool selective_tight_junctions = true;
-    int hc_nx = 256;
-    int hc_ny = 256;
+    // [v4.adhesion]
+    int adhesion_enabled = 1;
+    double adhesion_range_diameters = 2.2;
+    double adhesion_stiffness = 18.0;
+    double cadherin_threshold = 0.15;
+    int pcp_enabled = 1;
+    double pcp_torque_rate = 4.0;
+    double max_wedge = 0.35;
+    double base_adhesion_init = 0.65;
 
-    // [v4.morphogens]
-    bool morph_enabled = true;
-    bool morph_bidirectional = true;
-    double morph_diff[8] = {1.8, 1.8, 8.0, 8.0, 32.0, 32.0, 100.0, 100.0};
-    double morph_decay[8] = {1.2, 1.2, 0.55, 0.55, 0.22, 0.22, 0.09, 0.09};
-    double morph_sec_cost = 0.008;
-    double morph_max_rate = 2.5;
-    double morph_clear_rate = 4.0;
-    double morph_clear_cost = 0.006;
-    double morph_sense_scale = 1.0;
-    double morph_grad_scale = 4.0;
-    float morph_lengths[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-
-    // [v4.ambient]
-    bool ambient_enabled = true;
-    double ambient_power = 1.35;
-    double ambient_grad_y = 0.0;
-    double ambient_wave_amp = 0.20;
-    double ambient_wave_period = 140.0;
-    int ambient_chem_mode = 2; // 0=neutral, 1=bands, 2=biome-mosaic, 3=uniform-axis
-    double ambient_chem_purity = 0.50;
-    double canopy_shading = 0.12;
-
-    // [v4.environment]
-    bool env_enabled = true;
-    double wall_restitution = 0.35;
-    double gravity_x = 0.0;
-    double gravity_y = 0.0;
-
-    // [v4.fluid]
-    bool fluid_enabled = true;
-    double fluid_viscosity = 0.85;
-    double fluid_friction = 0.12;
-    double fluid_react = 0.45;
-    double fluid_max_speed = 5.0;
-    int fluid_proj_sweeps = 0;
-    bool fluid_advect_conserved = true;
-    bool fluid_advect_morphogens = true;
-    double fluid_vort_turn = 0.55;
+    // [v4.gap_junctions]
+    int gap_enabled = 1;
+    double gap_conductance = 3.5;
+    double gap_max_frac = 0.35;
+    double gap_loss_frac = 0.05;
+    double signal_coupling = 1.0;
 
     // [v4.trophics]
-    bool lysis_enabled = true;
-    int lysis_mode = 0; // 0=neural-directed, 1=symplectic, 2=forward-kin
-    double lysis_rate = 1.20;
-    double lysis_eff = 0.90;
-    double lytic_release_fraction = 0.80;
-    double lytic_release_purity = 0.25;
-    bool protease_enabled = true;
-    double protease_diffusion = 1.6;
-    double protease_decay = 2.5;
-    double protease_max_rate = 2.0;
-    double protease_secretion_cost = 0.035;
-    double protease_damage_rate = 3.5;
-    double immunity_maintenance_cost = 0.75;
-    double symp_waste_frac = 0.85;
-    bool strict_trophics = true;
-    double sen_scale_sec = 120.0;
-    double sen_max_mult = 6.0;
+    int predation_enabled = 1;
+    double bite_range_diameters = 1.45;
+    double bite_rate = 6.5;
+    double kin_mismatch_threshold = 0.18;
+    double predation_efficiency = 0.72;
+    double detritus_fraction = 0.18;
+    double armor_damage_reduction = 0.88;
+    double armor_maint = 0.22;
+    double bite_maint = 0.18;
+    double armor_uptake_penalty = 0.55;
+    double bite_uptake_penalty = 0.68;
+    double senescence_scale = 160.0;
+    double senescence_max_mult = 8.0;
 
     // [v4.epigenetics]
-    bool recurrent_enabled = true;
-    bool metabolic_differentiation = true;
-    double epi_modulation_strength = 0.85;
-    double epi_remodeling_cost = 0.08;
-    double epi_gate_bias = 2.2;
-    bool oriented_budding = true;
-    double asym_div_kick = 0.45;
-    double bud_offset_radius = 0.85;
+    int epi_enabled = 1;
+    double epi_state_rate = 0.25;
+    double epi_mod_strength = 1.10;
+    double hippo_crowding_limit = 6.5;
+    int oriented_budding = 1;
+    double budding_offset_diameters = 0.95;
+    double asymmetric_kick = 0.25;
 
-    // [v4.control]
-    double thrust_gain = 10.0;
-    double nut_chemo_gain = 1.5;
-    double morph_chemo_gain = 4.0;
-    double turn_rate_limit = 5.0;
-    double uptake_valve_floor = 0.05;
+    // [v4.ambient]
+    int ambient_enabled = 1;
+    double ambient_power_area = 0.42;
+    int bloom_count = 24;
+    double bloom_radius = 18.0;
+    double bloom_speed = 1.8;
+    double bloom_bg_frac = 0.04;
+    double ambient_purity = 0.45;
+    double canopy_shading = 0.08;
+
+    // [v4.morphogens]
+    int morph_enabled = 1;
+    double morph_diff_fast = 2.5;
+    double morph_decay_fast = 1.2;
+    double morph_diff_slow = 18.0;
+    double morph_decay_slow = 0.25;
+    double morph_sec_rate = 2.0;
+    double morph_sec_cost = 0.008;
+
+    // [v4.environment]
+    double wall_restitution = 0.35;
 
     // [v4.mutation]
-    double genome_mut_prob = 0.08;
-    double chem_mut_prob = 0.015;
-    double corr_neuron_prob = 0.35;
-    double corr_channel_prob = 0.35;
-    double ereg_mut_prob = 0.30;
-    double corr_std = 0.22;
-    double chem_mut_std = 0.14;
-    double epi_bias_mut_std = 0.18;
+    double mut_weight_prob = 0.015;
+    double mut_weight_std = 0.14;
+    double mut_trait_std = 0.10;
+    double mut_ereg_prob = 0.12;
 
     // [v4.visual]
-    float cell_radius = 0.45f;
-    int color_mode = 0; // 0=expressed, 1=genome, 2=lineage
-
-    void finalize_derived() {
-        hx = world_w / double(gx);
-        hy = world_h / double(gy);
-        dt = double(tick_num) / double(tick_denom);
-        b0_offset = h1 * V4_INPUT_LEN;
-        w1_offset = b0_offset + h1;
-        b1_offset = w1_offset + h2 * h1;
-        w2_offset = b1_offset + h2;
-        b2_offset = w2_offset + V4_RAW_OUT_LEN * h2;
-        ereg_offset = b2_offset + V4_RAW_OUT_LEN;
-        total_params = ereg_offset + V4_EREG_LEN;
-
-        base_drag = overdamped ? overdamped_drag : chem_drag_per_sec;
-        double d_cut = std::max(1e-3, 2.0 * body_radius);
-        hc_nx = std::min(1024, std::max(1, int(std::floor(world_w / d_cut))));
-        hc_ny = std::min(1024, std::max(1, int(std::floor(world_h / d_cut))));
-
-        for (int k = 0; k < 8; ++k) {
-            if (morph_diff[k] > 0.0 && morph_decay[k] > 0.0) {
-                double lk = std::sqrt(morph_diff[k] / morph_decay[k]);
-                morph_lengths[k] = float(std::max(0.5, std::min(128.0, lk)));
-            } else {
-                morph_lengths[k] = 1.0f;
-            }
-        }
-        cooldown_ticks = uint64_t(std::ceil(repro_cooldown_sec / dt - 1e-12));
-    }
+    double visual_cell_radius = 0.50;
+    int color_mode = 0; // 0=expressed, 1=genome, 2=lineage, 3=trophic
 };
 
-static inline std::string trim_str_v4(const std::string& s) {
-    size_t a = 0;
-    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    size_t b = s.size();
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return s.substr(a, b - a);
+// Minimal canonical TOML parser for embedded Checkpoint v6 config
+static inline std::string trim_ws(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
 }
 
-static inline std::string unquote_toml_v4(const std::string& v) {
-    if (v.size() >= 2 && v.front() == '"' && v.back() == '"') return v.substr(1, v.size() - 2);
-    return v;
+static inline std::string unquote_toml(const std::string& s) {
+    std::string t = trim_ws(s);
+    if (t.size() >= 2 && t.front() == '"' && t.back() == '"') {
+        return t.substr(1, t.size() - 2);
+    }
+    return t;
 }
 
-static inline V4SimConfig parse_canonical_v4_toml(const std::string& toml) {
-    V4SimConfig c;
+static inline V4SimConfig parse_v4_toml(const std::string& toml) {
+    V4SimConfig c{};
+    uint32_t tick_num = 1, tick_den = 32;
+    double cooldown_sec = 0.45;
     std::string section;
     std::istringstream iss(toml);
     std::string line;
-    auto as_d = [](const std::string& v) { return std::stod(v); };
-    auto as_u64 = [](const std::string& v) { return std::stoull(v); };
-    auto as_u32 = [](const std::string& v) { return uint32_t(std::stoull(v)); };
-    auto as_bool = [](const std::string& v) { return v == "true"; };
-
     while (std::getline(iss, line)) {
-        auto hash = line.find('#');
-        if (hash != std::string::npos) line = line.substr(0, hash);
-        line = trim_str_v4(line);
+        // Strip comments outside quotes
+        bool in_q = false;
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (line[i] == '"') in_q = !in_q;
+            else if (line[i] == '#' && !in_q) { line.resize(i); break; }
+        }
+        line = trim_ws(line);
         if (line.empty()) continue;
         if (line.front() == '[' && line.back() == ']') {
-            section = trim_str_v4(line.substr(1, line.size() - 2));
+            section = trim_ws(line.substr(1, line.size() - 2));
             continue;
         }
-        auto eq = line.find('=');
+        size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
-        std::string key = trim_str_v4(line.substr(0, eq));
-        std::string val = trim_str_v4(line.substr(eq + 1));
+        std::string key = trim_ws(line.substr(0, eq));
+        std::string val = trim_ws(line.substr(eq + 1));
         std::string full = section.empty() ? key : (section + "." + key);
+        auto as_d = [&]() { return std::stod(val); };
+        auto as_u = [&]() { return std::stoull(val); };
+        auto as_b = [&]() { return val == "true" ? 1 : 0; };
 
-        if (full == "model") {
-            std::string m = unquote_toml_v4(val);
+        if (full == "seed") c.seed = as_u();
+        else if (full == "model") {
+            std::string m = unquote_toml(val);
             if (m == "field-ecology-v4-chemistry-only") c.variant = 1;
-            else if (m == "field-ecology-v4-fixed-controller") c.variant = 2;
-            else if (m == "field-ecology-v4-fresh-offspring") c.variant = 3;
+            else if (m == "field-ecology-v4-fresh-offspring") c.variant = 2;
+            else if (m == "field-ecology-v4-fixed-controller") c.variant = 3;
             else c.variant = 0;
-        } else if (full == "seed") c.seed = as_u64(val);
-        else if (full == "world.width") c.world_w = as_d(val);
-        else if (full == "world.height") c.world_h = as_d(val);
-        else if (full == "world.grid_width") c.gx = as_u32(val);
-        else if (full == "world.grid_height") c.gy = as_u32(val);
-        else if (full == "world.tick_numerator") c.tick_num = as_u32(val);
-        else if (full == "world.tick_denominator") c.tick_denom = as_u32(val);
-        else if (full == "world.diffusion") c.field_diffusion = as_d(val);
-        else if (full == "world.decay_per_second") c.field_decay = as_d(val);
-        else if (full == "world.tiny_energy_threshold") c.tiny_energy_threshold = as_d(val);
-        else if (full == "population.initial_count") c.initial_count = as_u32(val);
-        else if (full == "population.maximum_count") c.max_count = as_u32(val);
-        else if (full == "controller.evaluation_interval_ticks") c.eval_interval = as_u32(val);
-        else if (full == "controller.hidden_widths") {
-            auto lb = val.find('['), rb = val.find(']');
-            if (lb != std::string::npos && rb != std::string::npos && rb > lb + 1) {
-                std::string inner = trim_str_v4(val.substr(lb + 1, rb - lb - 1));
-                auto comma = inner.find(',');
-                if (comma != std::string::npos) {
-                    c.h1 = as_u32(trim_str_v4(inner.substr(0, comma)));
-                    c.h2 = as_u32(trim_str_v4(inner.substr(comma + 1)));
-                }
-            }
         }
-        else if (full == "chemistry.uptake_capacity_per_second") c.uptake_cap = as_d(val);
-        else if (full == "chemistry.uptake_half_saturation_density") c.uptake_half_sat = as_d(val);
-        else if (full == "chemistry.maximum_efficiency") c.max_efficiency = as_d(val);
-        else if (full == "chemistry.toxicity_sensitivity") c.toxicity_sens = as_d(val);
-        else if (full == "chemistry.maximum_acceleration") c.max_accel = as_d(val);
-        else if (full == "chemistry.maximum_speed") c.max_speed = as_d(val);
-        else if (full == "chemistry.drag_per_second") c.chem_drag_per_sec = as_d(val);
-        else if (full == "costs.basal_energy_per_second") c.basal_cost = as_d(val);
-        else if (full == "costs.sensor_energy_per_second_at_unit_scale") c.sensor_cost = as_d(val);
-        else if (full == "costs.neural_energy_per_parameter_evaluation") c.neural_cost_per_param = as_d(val);
-        else if (full == "costs.motion_energy_per_speed_squared_second") c.motion_cost_coeff = as_d(val);
-        else if (full == "costs.birth_energy") c.birth_energy = as_d(val);
-        else if (full == "emission.maximum_fractional_rate_per_second") c.emit_max_rate = as_d(val);
-        else if (full == "emission.gate_threshold") c.emit_gate_thresh = as_d(val);
-        else if (full == "emission.direction_zero_threshold") c.emit_zero_dir = as_d(val);
-        else if (full == "emission.transfer_efficiency") c.emit_transfer_eff = as_d(val);
-        else if (full == "reproduction.maximum_attempt_rate_per_second") c.repro_max_rate = as_d(val);
-        else if (full == "reproduction.minimum_parent_energy_before_attempt") c.repro_min_parent_before = as_d(val);
-        else if (full == "reproduction.minimum_parent_energy_after_split") c.repro_min_parent_after = as_d(val);
-        else if (full == "reproduction.minimum_child_energy") c.repro_min_child = as_d(val);
-        else if (full == "reproduction.minimum_child_fraction") c.repro_min_frac = as_d(val);
-        else if (full == "reproduction.maximum_child_fraction") c.repro_max_frac = as_d(val);
-        else if (full == "reproduction.cooldown_seconds") c.repro_cooldown_sec = as_d(val);
-        else if (full == "death.residual_energy_recycle_fraction") c.death_recycle = as_d(val);
-        else if (full == "sensors.composition_energy_floor_density") c.comp_floor = as_d(val);
-        else if (full == "sensors.gradient_length_scale_world_units") c.grad_len_scale = as_d(val);
-        else if (full == "sensors.internal_energy_scale") c.internal_energy_scale = as_d(val);
-        else if (full == "sensors.age_scale_seconds") c.age_scale_sec = as_d(val);
-        else if (full == "sensors.velocity_scale") c.velocity_scale = as_d(val);
-        else if (full == "sensors.energy_change_scale_per_second") c.energy_change_scale = as_d(val);
-        else if (full == "mutation.weight_probability") c.mut_weight_prob = as_d(val);
-        else if (full == "mutation.weight_standard_deviation") c.mut_weight_std = as_d(val);
-        // [v4.retina]
-        else if (full == "v4.retina.mode") c.geometric_retina = (unquote_toml_v4(val) == "geometric");
-        else if (full == "v4.retina.inner_radius") c.retina_r1 = as_d(val);
-        else if (full == "v4.retina.outer_radius") c.retina_r2 = as_d(val);
-        else if (full == "v4.retina.energy_scale") c.retina_energy_scale = as_d(val);
-        else if (full == "v4.retina.density_scale") c.retina_density_scale = as_d(val);
-        else if (full == "v4.retina.pressure_scale") c.retina_pressure_scale = as_d(val);
-        else if (full == "v4.retina.protease_scale") c.retina_protease_scale = as_d(val);
+        else if (full == "world.width") c.world_w = as_d();
+        else if (full == "world.height") c.world_h = as_d();
+        else if (full == "world.grid_width") c.gx = int(as_u());
+        else if (full == "world.grid_height") c.gy = int(as_u());
+        else if (full == "world.tick_numerator") tick_num = uint32_t(as_u());
+        else if (full == "world.tick_denominator") tick_den = uint32_t(as_u());
+        else if (full == "world.diffusion") c.conserved_diffusion = as_d();
+        else if (full == "world.decay_per_second") c.conserved_decay = as_d();
+        else if (full == "population.maximum_count") c.max_pop = uint32_t(as_u());
+        else if (full == "chemistry.uptake_capacity_per_second") c.uptake_cap = as_d();
+        else if (full == "chemistry.uptake_half_saturation_density") c.uptake_half_sat = as_d();
+        else if (full == "sensors.internal_energy_scale") c.internal_energy_scale = as_d();
+        else if (full == "costs.basal_energy_per_second") c.basal_cost = as_d();
+        else if (full == "costs.neural_energy_per_parameter_evaluation") c.neural_param_cost = as_d();
+        else if (full == "costs.birth_energy") c.birth_energy = as_d();
+        else if (full == "reproduction.maximum_attempt_rate_per_second") c.repro_max_rate = as_d();
+        else if (full == "reproduction.minimum_parent_energy_before_attempt") c.min_parent_e_attempt = as_d();
+        else if (full == "reproduction.minimum_child_energy") c.min_child_e = as_d();
+        else if (full == "reproduction.minimum_parent_energy_after_split") c.min_parent_e_after = as_d();
+        else if (full == "reproduction.cooldown_seconds") cooldown_sec = as_d();
+        else if (full == "death.residual_energy_recycle_fraction") c.corpse_recycle_frac = as_d();
         // [v4.mechanics]
-        else if (full == "v4.mechanics.mode") c.overdamped = (unquote_toml_v4(val) == "overdamped");
-        else if (full == "v4.mechanics.overdamped_drag_per_second") c.overdamped_drag = as_d(val);
-        else if (full == "v4.mechanics.anchor_drag_gain") c.anchor_drag_gain = as_d(val);
-        else if (full == "v4.mechanics.lateral_thrust_ratio") c.lateral_thrust_ratio = as_d(val);
-        // [v4.sterics]
-        else if (full == "v4.sterics.mode") {
-            std::string m = unquote_toml_v4(val);
-            c.steric_mode = (m == "subgrid-field") ? 1 : (m == "hard-core" ? 2 : (m == "coarse-field" ? 3 : 0));
-        } else if (full == "v4.sterics.eos_mode") {
-            std::string m = unquote_toml_v4(val);
-            c.steric_eos = (m == "linear") ? 1 : (m == "cubic" ? 3 : 2);
-        } else if (full == "v4.sterics.stiffness_kappa") c.steric_kappa = as_d(val);
-        else if (full == "v4.sterics.rest_density") c.steric_rest_rho = as_d(val);
-        else if (full == "v4.sterics.max_pressure") c.steric_max_p = as_d(val);
-        else if (full == "v4.sterics.force_gain") c.steric_force_gain = as_d(val);
-        else if (full == "v4.sterics.body_radius") c.body_radius = as_d(val);
-        else if (full == "v4.sterics.hard_core_stiffness") c.hard_core_stiffness = as_d(val);
-        else if (full == "v4.sterics.tight_junction_kappa") c.tight_junction_kappa = as_d(val);
-        else if (full == "v4.sterics.selective_tight_junctions") c.selective_tight_junctions = as_bool(val);
-        // [v4.morphogens]
-        else if (full == "v4.morphogens.enabled") c.morph_enabled = as_bool(val);
-        else if (full == "v4.morphogens.sculpt_mode") c.morph_bidirectional = (unquote_toml_v4(val) == "bidirectional");
-        else if (full == "v4.morphogens.octave0_diffusion") c.morph_diff[0] = c.morph_diff[1] = as_d(val);
-        else if (full == "v4.morphogens.octave0_decay_per_second") c.morph_decay[0] = c.morph_decay[1] = as_d(val);
-        else if (full == "v4.morphogens.octave1_diffusion") c.morph_diff[2] = c.morph_diff[3] = as_d(val);
-        else if (full == "v4.morphogens.octave1_decay_per_second") c.morph_decay[2] = c.morph_decay[3] = as_d(val);
-        else if (full == "v4.morphogens.octave2_diffusion") c.morph_diff[4] = c.morph_diff[5] = as_d(val);
-        else if (full == "v4.morphogens.octave2_decay_per_second") c.morph_decay[4] = c.morph_decay[5] = as_d(val);
-        else if (full == "v4.morphogens.octave3_diffusion") c.morph_diff[6] = c.morph_diff[7] = as_d(val);
-        else if (full == "v4.morphogens.octave3_decay_per_second") c.morph_decay[6] = c.morph_decay[7] = as_d(val);
-        else if (full == "v4.morphogens.secretion_cost_per_unit") c.morph_sec_cost = as_d(val);
-        else if (full == "v4.morphogens.max_secretion_rate_per_second") c.morph_max_rate = as_d(val);
-        else if (full == "v4.morphogens.max_clear_rate_per_second") c.morph_clear_rate = as_d(val);
-        else if (full == "v4.morphogens.clear_cost_per_unit") c.morph_clear_cost = as_d(val);
-        else if (full == "v4.morphogens.sensing_scale") c.morph_sense_scale = as_d(val);
-        else if (full == "v4.morphogens.gradient_length_scale") c.morph_grad_scale = as_d(val);
-        // [v4.ambient]
-        else if (full == "v4.ambient.enabled") c.ambient_enabled = as_bool(val);
-        else if (full == "v4.ambient.power_per_area") c.ambient_power = as_d(val);
-        else if (full == "v4.ambient.spatial_gradient_y") c.ambient_grad_y = as_d(val);
-        else if (full == "v4.ambient.wave_amplitude") c.ambient_wave_amp = as_d(val);
-        else if (full == "v4.ambient.wave_period_seconds") c.ambient_wave_period = as_d(val);
-        else if (full == "v4.ambient.chemical_mode") {
-            std::string m = unquote_toml_v4(val);
-            c.ambient_chem_mode = (m == "neutral") ? 0 : (m == "bands" ? 1 : (m == "uniform-axis" ? 3 : 2));
-        } else if (full == "v4.ambient.chemical_purity") c.ambient_chem_purity = as_d(val);
-        else if (full == "v4.ambient.canopy_shading") c.canopy_shading = as_d(val);
-        // [v4.environment]
-        else if (full == "v4.environment.enabled") c.env_enabled = as_bool(val);
-        else if (full == "v4.environment.wall_restitution") c.wall_restitution = as_d(val);
-        else if (full == "v4.environment.gravity_x") c.gravity_x = as_d(val);
-        else if (full == "v4.environment.gravity_y") c.gravity_y = as_d(val);
-        // [v4.fluid]
-        else if (full == "v4.fluid.enabled") c.fluid_enabled = as_bool(val);
-        else if (full == "v4.fluid.viscosity") c.fluid_viscosity = as_d(val);
-        else if (full == "v4.fluid.friction_per_second") c.fluid_friction = as_d(val);
-        else if (full == "v4.fluid.reaction_coupling") c.fluid_react = as_d(val);
-        else if (full == "v4.fluid.max_speed") c.fluid_max_speed = as_d(val);
-        else if (full == "v4.fluid.projection_sweeps") c.fluid_proj_sweeps = int(as_u32(val));
-        else if (full == "v4.fluid.advect_conserved") c.fluid_advect_conserved = as_bool(val);
-        else if (full == "v4.fluid.advect_morphogens") c.fluid_advect_morphogens = as_bool(val);
-        else if (full == "v4.fluid.vorticity_turn_coupling") c.fluid_vort_turn = as_d(val);
+        else if (full == "v4.mechanics.cell_radius") c.cell_radius = as_d();
+        else if (full == "v4.mechanics.drag_per_second") c.drag_per_second = as_d();
+        else if (full == "v4.mechanics.max_acceleration") c.max_acceleration = as_d();
+        else if (full == "v4.mechanics.max_speed") c.max_speed = as_d();
+        else if (full == "v4.mechanics.lateral_thrust_ratio") c.lateral_thrust_ratio = as_d();
+        else if (full == "v4.mechanics.turn_rate_limit") c.turn_rate_limit = as_d();
+        else if (full == "v4.mechanics.hard_core_stiffness") c.hard_core_stiffness = as_d();
+        else if (full == "v4.mechanics.viscous_coupling") c.viscous_coupling = as_d();
+        else if (full == "v4.mechanics.contractile_gain") c.contractile_gain = as_d();
+        else if (full == "v4.mechanics.shear_crawl_gain") c.shear_crawl_gain = as_d();
+        else if (full == "v4.mechanics.active_work_cost") c.active_work_cost = as_d();
+        // [v4.adhesion]
+        else if (full == "v4.adhesion.enabled") c.adhesion_enabled = as_b();
+        else if (full == "v4.adhesion.range_diameters") c.adhesion_range_diameters = as_d();
+        else if (full == "v4.adhesion.stiffness") c.adhesion_stiffness = as_d();
+        else if (full == "v4.adhesion.cadherin_threshold") c.cadherin_threshold = as_d();
+        else if (full == "v4.adhesion.pcp_enabled") c.pcp_enabled = as_b();
+        else if (full == "v4.adhesion.pcp_torque_rate") c.pcp_torque_rate = as_d();
+        else if (full == "v4.adhesion.max_wedge") c.max_wedge = as_d();
+        else if (full == "v4.adhesion.base_adhesion_init") c.base_adhesion_init = as_d();
+        // [v4.gap_junctions]
+        else if (full == "v4.gap_junctions.enabled") c.gap_enabled = as_b();
+        else if (full == "v4.gap_junctions.conductance_per_second") c.gap_conductance = as_d();
+        else if (full == "v4.gap_junctions.max_transfer_fraction") c.gap_max_frac = as_d();
+        else if (full == "v4.gap_junctions.conduction_loss_fraction") c.gap_loss_frac = as_d();
+        else if (full == "v4.gap_junctions.signal_coupling") c.signal_coupling = as_d();
         // [v4.trophics]
-        else if (full == "v4.trophics.lysis_enabled") c.lysis_enabled = as_bool(val);
-        else if (full == "v4.trophics.lysis_mode") {
-            std::string m = unquote_toml_v4(val);
-            c.lysis_mode = (m == "neural-directed") ? 0 : (m == "forward-kin" ? 2 : 1);
-        } else if (full == "v4.trophics.lysis_rate_per_second") c.lysis_rate = as_d(val);
-        else if (full == "v4.trophics.lysis_efficiency") c.lysis_eff = as_d(val);
-        else if (full == "v4.trophics.lytic_release_fraction") c.lytic_release_fraction = as_d(val);
-        else if (full == "v4.trophics.lytic_release_purity") c.lytic_release_purity = as_d(val);
-        else if (full == "v4.trophics.protease_enabled") c.protease_enabled = as_bool(val);
-        else if (full == "v4.trophics.protease_diffusion") c.protease_diffusion = as_d(val);
-        else if (full == "v4.trophics.protease_decay_per_second") c.protease_decay = as_d(val);
-        else if (full == "v4.trophics.protease_max_rate_per_second") c.protease_max_rate = as_d(val);
-        else if (full == "v4.trophics.protease_secretion_cost") c.protease_secretion_cost = as_d(val);
-        else if (full == "v4.trophics.protease_damage_rate") c.protease_damage_rate = as_d(val);
-        else if (full == "v4.trophics.immunity_maintenance_cost") c.immunity_maintenance_cost = as_d(val);
-        else if (full == "v4.trophics.symplectic_waste_fraction") c.symp_waste_frac = as_d(val);
-        else if (full == "v4.trophics.strict_trophics") c.strict_trophics = as_bool(val);
-        else if (full == "v4.trophics.senescence_scale_seconds") c.sen_scale_sec = as_d(val);
-        else if (full == "v4.trophics.senescence_max_multiplier") c.sen_max_mult = as_d(val);
+        else if (full == "v4.trophics.predation_enabled") c.predation_enabled = as_b();
+        else if (full == "v4.trophics.bite_range_diameters") c.bite_range_diameters = as_d();
+        else if (full == "v4.trophics.bite_rate_per_second") c.bite_rate = as_d();
+        else if (full == "v4.trophics.kin_mismatch_threshold") c.kin_mismatch_threshold = as_d();
+        else if (full == "v4.trophics.predation_efficiency") c.predation_efficiency = as_d();
+        else if (full == "v4.trophics.detritus_fraction") c.detritus_fraction = as_d();
+        else if (full == "v4.trophics.armor_damage_reduction") c.armor_damage_reduction = as_d();
+        else if (full == "v4.trophics.armor_maintenance_per_second") c.armor_maint = as_d();
+        else if (full == "v4.trophics.bite_maintenance_per_second") c.bite_maint = as_d();
+        else if (full == "v4.trophics.armor_uptake_penalty") c.armor_uptake_penalty = as_d();
+        else if (full == "v4.trophics.bite_uptake_penalty") c.bite_uptake_penalty = as_d();
+        else if (full == "v4.trophics.senescence_scale_seconds") c.senescence_scale = as_d();
+        else if (full == "v4.trophics.senescence_max_multiplier") c.senescence_max_mult = as_d();
         // [v4.epigenetics]
-        else if (full == "v4.epigenetics.recurrent_enabled") c.recurrent_enabled = as_bool(val);
-        else if (full == "v4.epigenetics.metabolic_differentiation") c.metabolic_differentiation = as_bool(val);
-        else if (full == "v4.epigenetics.modulation_strength") c.epi_modulation_strength = as_d(val);
-        else if (full == "v4.epigenetics.remodeling_cost") c.epi_remodeling_cost = as_d(val);
-        else if (full == "v4.epigenetics.gate_bias") c.epi_gate_bias = as_d(val);
-        else if (full == "v4.epigenetics.oriented_budding") c.oriented_budding = as_bool(val);
-        else if (full == "v4.epigenetics.asymmetric_division_kick") c.asym_div_kick = as_d(val);
-        else if (full == "v4.epigenetics.budding_offset_radius") c.bud_offset_radius = as_d(val);
-        // [v4.control]
-        else if (full == "v4.control.thrust_gain") c.thrust_gain = as_d(val);
-        else if (full == "v4.control.nutrient_chemotaxis_gain") c.nut_chemo_gain = as_d(val);
-        else if (full == "v4.control.morphogen_chemotaxis_gain") c.morph_chemo_gain = as_d(val);
-        else if (full == "v4.control.turn_rate_limit") c.turn_rate_limit = as_d(val);
-        else if (full == "v4.control.uptake_valve_floor") c.uptake_valve_floor = as_d(val);
+        else if (full == "v4.epigenetics.enabled") c.epi_enabled = as_b();
+        else if (full == "v4.epigenetics.state_update_rate") c.epi_state_rate = as_d();
+        else if (full == "v4.epigenetics.modulation_strength") c.epi_mod_strength = as_d();
+        else if (full == "v4.epigenetics.hippo_crowding_limit") c.hippo_crowding_limit = as_d();
+        else if (full == "v4.epigenetics.oriented_budding") c.oriented_budding = as_b();
+        else if (full == "v4.epigenetics.budding_offset_diameters") c.budding_offset_diameters = as_d();
+        else if (full == "v4.epigenetics.asymmetric_division_kick") c.asymmetric_kick = as_d();
+        // [v4.ambient]
+        else if (full == "v4.ambient.enabled") c.ambient_enabled = as_b();
+        else if (full == "v4.ambient.power_per_area") c.ambient_power_area = as_d();
+        else if (full == "v4.ambient.bloom_count") c.bloom_count = int(as_u());
+        else if (full == "v4.ambient.bloom_radius") c.bloom_radius = as_d();
+        else if (full == "v4.ambient.bloom_speed") c.bloom_speed = as_d();
+        else if (full == "v4.ambient.bloom_background_fraction") c.bloom_bg_frac = as_d();
+        else if (full == "v4.ambient.chemical_purity") c.ambient_purity = as_d();
+        else if (full == "v4.ambient.canopy_shading") c.canopy_shading = as_d();
+        // [v4.morphogens]
+        else if (full == "v4.morphogens.enabled") c.morph_enabled = as_b();
+        else if (full == "v4.morphogens.diffusion_fast") c.morph_diff_fast = as_d();
+        else if (full == "v4.morphogens.decay_fast") c.morph_decay_fast = as_d();
+        else if (full == "v4.morphogens.diffusion_slow") c.morph_diff_slow = as_d();
+        else if (full == "v4.morphogens.decay_slow") c.morph_decay_slow = as_d();
+        else if (full == "v4.morphogens.secretion_rate") c.morph_sec_rate = as_d();
+        else if (full == "v4.morphogens.secretion_cost") c.morph_sec_cost = as_d();
+        // [v4.environment]
+        else if (full == "v4.environment.wall_restitution") c.wall_restitution = as_d();
         // [v4.mutation]
-        else if (full == "v4.mutation.genome_mutation_probability") c.genome_mut_prob = as_d(val);
-        else if (full == "v4.mutation.chemistry_mutation_probability") c.chem_mut_prob = as_d(val);
-        else if (full == "v4.mutation.correlated_neuron_probability") c.corr_neuron_prob = as_d(val);
-        else if (full == "v4.mutation.correlated_channel_probability") c.corr_channel_prob = as_d(val);
-        else if (full == "v4.mutation.ereg_mutation_probability") c.ereg_mut_prob = as_d(val);
-        else if (full == "v4.mutation.correlated_std") c.corr_std = as_d(val);
-        else if (full == "v4.mutation.chemistry_mutation_std") c.chem_mut_std = as_d(val);
-        else if (full == "v4.mutation.epigenetic_bias_mutation_std") c.epi_bias_mut_std = as_d(val);
+        else if (full == "v4.mutation.weight_probability") c.mut_weight_prob = as_d();
+        else if (full == "v4.mutation.weight_std") c.mut_weight_std = as_d();
+        else if (full == "v4.mutation.trait_std") c.mut_trait_std = as_d();
+        else if (full == "v4.mutation.ereg_probability") c.mut_ereg_prob = as_d();
         // [v4.visual]
-        else if (full == "v4.visual.cell_radius_world_units") c.cell_radius = float(as_d(val));
+        else if (full == "v4.visual.cell_radius_world_units") c.visual_cell_radius = as_d();
         else if (full == "v4.visual.color_mode") {
-            std::string m = unquote_toml_v4(val);
-            c.color_mode = (m == "genome") ? 1 : (m == "lineage" ? 2 : 0);
+            std::string cm = unquote_toml(val);
+            if (cm == "genome") c.color_mode = 1;
+            else if (cm == "lineage") c.color_mode = 2;
+            else if (cm == "trophic") c.color_mode = 3;
+            else c.color_mode = 0;
         }
     }
-    c.finalize_derived();
+    c.dt = double(tick_num) / double(std::max<uint32_t>(1u, tick_den));
+    c.cooldown_ticks = uint64_t(std::max<long long>(0LL, std::llround(cooldown_sec / c.dt)));
     return c;
 }
 
+static inline std::vector<V4BloomDev> build_host_blooms(const V4SimConfig& cfg) {
+    std::vector<V4BloomDev> out;
+    if (cfg.bloom_count <= 0) return out;
+    out.reserve(size_t(cfg.bloom_count));
+    double speed = std::max(0.0, cfg.bloom_speed);
+    for (int i = 0; i < cfg.bloom_count; ++i) {
+        auto w0 = host_philox4x64_10(cfg.seed, STREAM_SRC_PLACE, uint64_t(i), 0ULL, LANE_AFF_0, 0ULL);
+        auto w1 = host_philox4x64_10(cfg.seed, STREAM_SRC_CHEM,  uint64_t(i), 1ULL, LANE_AFF_0, 0ULL);
+        V4BloomDev b{};
+        b.ox = host_half_open_unit(w0[0]) * cfg.world_w;
+        b.oy = host_half_open_unit(w0[1]) * cfg.world_h;
+        double ang = host_half_open_unit(w0[2]) * V4_TAU;
+        b.vx = speed * std::cos(ang);
+        b.vy = speed * std::sin(ang);
+        double n2 = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            b.dir[k] = host_half_open_unit(w1[k]) * 2.0 - 1.0;
+            n2 += b.dir[k] * b.dir[k];
+        }
+        if (n2 > 1e-12) {
+            double inv = 1.0 / std::sqrt(n2);
+            for (int k = 0; k < 4; ++k) b.dir[k] *= inv;
+        } else {
+            b.dir[0] = 1.0;
+        }
+        out.push_back(b);
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
-// Host representation of Checkpoint v5 (`FLV4CKPT`, version 5)
+// Checkpoint v6 (`FLV4CK06`) Host Representation & Exact Reader / Writer
 // ---------------------------------------------------------------------------
-struct HostOrganismV4 {
-    uint64_t id;
-    uint64_t lineage;
-    uint32_t generation;
-    uint64_t birth_tick;
-    uint64_t cooldown_until;
-    uint32_t phase;
-    uint8_t  held_valid;
-    double   px, py, vx, vy, heading, energy, dE;
-    float    prev_anchor, prev_immunity, prev_tj;
-    float    held_raw[V4_RAW_OUT_LEN];
-    float    rec[V4_REC_LEN];
-    double   expressed_affinity[V4_MOMENTS];
-    double   affinity_base[V4_MOMENTS];
-    float    epi_kick[V4_REC_LEN];
+struct V4HostOrganism {
+    uint64_t id, lineage, age_ticks, cooldown_until;
+    double px, py, vx, vy, heading, energy, prev_energy;
+    float rec[4], c_eff[4], c_base[4], epi_kick[4];
+    float traits[4]; // hetero, base_pol, base_wedge, base_adh
+    float eff[8];    // adh, con, shear, armor, bite, pol, wedge, contacts
     std::vector<uint16_t> weights_f16;
 };
 
-struct HostLedgerV4 {
-    double init_field = 0.0, init_org = 0.0;
-    double last_field = 0.0, last_org = 0.0;
-    uint8_t has_next_tick = 0;
-    uint64_t next_tick = 0;
-    uint64_t ticks = 0;
-    double sums[10] = {0};
-    double largest_residual = 0.0;
-    double drift[5] = {0};
-};
-
-struct HostCheckpointV5 {
-    std::string canonical_toml;
+struct V4HostCheckpoint {
+    uint64_t seed = 0, tick = 0, next_org_id = 1;
+    uint32_t hidden_width = 16, params_per_org = 752;
+    uint32_t gw = 0, gh = 0;
+    std::string config_toml;
     V4SimConfig cfg;
-    uint64_t tick = 0;
-    uint8_t has_next_org_id = 1;
-    uint64_t next_org_id = 1;
-    uint8_t has_next_lin_id = 1;
-    uint64_t next_lin_id = 1;
-    HostLedgerV4 ledger;
-    std::vector<float> field; // 24 * gx * gy
-    std::vector<HostOrganismV4> orgs;
+    std::vector<float> field_planes; // 8 * gw * gh
+    std::vector<V4HostOrganism> orgs;
 };
 
-struct BinReaderV4 {
-    const uint8_t* ptr;
-    size_t len;
-    size_t cur = 0;
+template <typename T>
+static inline T rd_le(const uint8_t* p) {
+    T v{};
+    std::memcpy(&v, p, sizeof(T));
+    return v;
+}
 
-    void need(size_t n) {
-        if (cur + n > len) throw std::runtime_error("unexpected EOF in Checkpoint v5");
+template <typename T>
+static inline void wr_le(std::vector<uint8_t>& buf, T v) {
+    uint8_t tmp[sizeof(T)];
+    std::memcpy(tmp, &v, sizeof(T));
+    buf.insert(buf.end(), tmp, tmp + sizeof(T));
+}
+
+static inline V4HostCheckpoint read_checkpoint_v6(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) throw std::runtime_error("failed to open v6 checkpoint: " + path);
+    size_t fsz = size_t(f.tellg());
+    f.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw(fsz);
+    if (fsz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), std::streamsize(fsz))) {
+        throw std::runtime_error("failed to read v6 checkpoint: " + path);
     }
-    uint8_t u8() { need(1); return ptr[cur++]; }
-    uint32_t u32() { need(4); uint32_t v; std::memcpy(&v, ptr + cur, 4); cur += 4; return v; }
-    uint64_t u64() { need(8); uint64_t v; std::memcpy(&v, ptr + cur, 8); cur += 8; return v; }
-    float f32() { need(4); float v; std::memcpy(&v, ptr + cur, 4); cur += 4; return v; }
-    double f64() { need(8); double v; std::memcpy(&v, ptr + cur, 8); cur += 8; return v; }
-    std::string bytes(size_t n) { need(n); std::string s((const char*)(ptr + cur), n); cur += n; return s; }
-};
-
-struct BinWriterV4 {
-    std::vector<uint8_t> buf;
-    void raw(const void* p, size_t n) {
-        const uint8_t* b = static_cast<const uint8_t*>(p);
-        buf.insert(buf.end(), b, b + n);
+    if (raw.size() < 60 || std::memcmp(raw.data(), "FLV4CK06", 8) != 0) {
+        throw std::runtime_error("invalid FLV4CK06 checkpoint magic");
     }
-    void u8(uint8_t v) { buf.push_back(v); }
-    void u16(uint16_t v) { raw(&v, 2); }
-    void u32(uint32_t v) { raw(&v, 4); }
-    void u64(uint64_t v) { raw(&v, 8); }
-    void f32(float v) { raw(&v, 4); }
-    void f64(double v) { raw(&v, 8); }
-};
+    uint32_t ver = rd_le<uint32_t>(raw.data() + 8);
+    if (ver != V4_CKPT_VERSION) {
+        throw std::runtime_error("unsupported FLV4CK06 checkpoint version");
+    }
+    V4HostCheckpoint ck{};
+    ck.seed           = rd_le<uint64_t>(raw.data() + 12);
+    ck.tick           = rd_le<uint64_t>(raw.data() + 20);
+    ck.next_org_id    = rd_le<uint64_t>(raw.data() + 28);
+    ck.hidden_width   = rd_le<uint32_t>(raw.data() + 36);
+    ck.params_per_org = rd_le<uint32_t>(raw.data() + 40);
+    uint32_t n_orgs   = rd_le<uint32_t>(raw.data() + 44);
+    ck.gw             = rd_le<uint32_t>(raw.data() + 48);
+    ck.gh             = rd_le<uint32_t>(raw.data() + 52);
+    uint32_t toml_len = rd_le<uint32_t>(raw.data() + 56);
 
-static inline HostCheckpointV5 read_checkpoint_v5(const std::string& path) {
-    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
-    if (!ifs) throw std::runtime_error("cannot open Checkpoint v5: " + path);
-    size_t sz = size_t(ifs.tellg());
-    if (sz < 48) throw std::runtime_error("Checkpoint v5 too small: " + path);
-    ifs.seekg(0);
-    std::vector<uint8_t> raw(sz);
-    if (!ifs.read(reinterpret_cast<char*>(raw.data()), std::streamsize(sz)))
-        throw std::runtime_error("failed reading Checkpoint v5: " + path);
+    size_t cur = 60;
+    if (cur + toml_len > raw.size()) throw std::runtime_error("truncated config TOML");
+    ck.config_toml.assign(reinterpret_cast<const char*>(raw.data() + cur), toml_len);
+    cur += toml_len;
+    ck.cfg = parse_v4_toml(ck.config_toml);
+    ck.cfg.hidden_width = int(ck.hidden_width);
+    ck.cfg.params_per_org = int(ck.params_per_org);
 
-    size_t body_len = sz - 32;
-    auto expected = Sha256V4::hash(raw.data(), body_len);
-    if (std::memcmp(expected.data(), raw.data() + body_len, 32) != 0)
-        throw std::runtime_error("Checkpoint v5 SHA-256 seal mismatch: " + path);
+    size_t field_elems = size_t(V4_PLANES) * size_t(ck.gw) * size_t(ck.gh);
+    size_t field_bytes = field_elems * sizeof(float);
+    if (cur + field_bytes > raw.size()) throw std::runtime_error("truncated field planes");
+    ck.field_planes.resize(field_elems);
+    std::memcpy(ck.field_planes.data(), raw.data() + cur, field_bytes);
+    cur += field_bytes;
 
-    BinReaderV4 r{raw.data(), body_len, 0};
-    if (r.bytes(8) != "FLV4CKPT")
-        throw std::runtime_error("bad Checkpoint v5 magic (expected FLV4CKPT)");
-    if (r.u32() != 5u)
-        throw std::runtime_error("unsupported Checkpoint v5 version (expected 5)");
+    // Validate exact organism byte count BEFORE allocating (OOM-safe)
+    size_t org_stride = 200 + size_t(ck.params_per_org) * 2;
+    size_t expected_org_bytes = size_t(n_orgs) * org_stride;
+    if (raw.size() - cur != expected_org_bytes) {
+        throw std::runtime_error("organism payload byte length mismatch in FLV4CK06");
+    }
 
-    HostCheckpointV5 ck;
-    uint32_t toml_len = r.u32();
-    ck.canonical_toml = r.bytes(toml_len);
-    ck.cfg = parse_canonical_v4_toml(ck.canonical_toml);
-
-    ck.tick = r.u64();
-    ck.has_next_org_id = r.u8(); ck.next_org_id = r.u64();
-    ck.has_next_lin_id = r.u8(); ck.next_lin_id = r.u64();
-
-    ck.ledger.init_field = r.f64(); ck.ledger.init_org = r.f64();
-    ck.ledger.last_field = r.f64(); ck.ledger.last_org = r.f64();
-    ck.ledger.has_next_tick = r.u8(); ck.ledger.next_tick = r.u64();
-    ck.ledger.ticks = r.u64();
-    for (int i = 0; i < 10; ++i) ck.ledger.sums[i] = r.f64();
-    ck.ledger.largest_residual = r.f64();
-    for (int i = 0; i < 5; ++i) ck.ledger.drift[i] = r.f64();
-
-    uint64_t field_elems = r.u64();
-    uint64_t expected_elems = uint64_t(V4_PLANES) * ck.cfg.gx * ck.cfg.gy;
-    if (field_elems != expected_elems)
-        throw std::runtime_error("Checkpoint v5 field size mismatch");
-    ck.field.resize(field_elems);
-    r.need(field_elems * sizeof(float));
-    std::memcpy(ck.field.data(), r.ptr + r.cur, field_elems * sizeof(float));
-    r.cur += field_elems * sizeof(float);
-
-    uint32_t n_orgs = r.u32();
-    uint32_t total_params = r.u32();
-    if (total_params != ck.cfg.total_params)
-        throw std::runtime_error("Checkpoint v5 total_params mismatch");
     ck.orgs.resize(n_orgs);
-    size_t w_bytes = size_t(total_params) * sizeof(uint16_t);
     for (uint32_t i = 0; i < n_orgs; ++i) {
-        HostOrganismV4& o = ck.orgs[i];
-        o.id = r.u64();
-        o.lineage = r.u64();
-        o.generation = r.u32();
-        o.birth_tick = r.u64();
-        o.cooldown_until = r.u64();
-        o.phase = r.u32();
-        o.held_valid = r.u8();
-        o.px = r.f64(); o.py = r.f64();
-        o.vx = r.f64(); o.vy = r.f64();
-        o.heading = r.f64();
-        o.energy = r.f64();
-        o.dE = r.f64();
-        o.prev_anchor = r.f32();
-        o.prev_immunity = r.f32();
-        o.prev_tj = r.f32();
-        r.need(V4_RAW_OUT_LEN * sizeof(float));
-        std::memcpy(o.held_raw, r.ptr + r.cur, V4_RAW_OUT_LEN * sizeof(float));
-        r.cur += V4_RAW_OUT_LEN * sizeof(float);
-        r.need(V4_REC_LEN * sizeof(float));
-        std::memcpy(o.rec, r.ptr + r.cur, V4_REC_LEN * sizeof(float));
-        r.cur += V4_REC_LEN * sizeof(float);
-        r.need(V4_MOMENTS * sizeof(double));
-        std::memcpy(o.expressed_affinity, r.ptr + r.cur, V4_MOMENTS * sizeof(double));
-        r.cur += V4_MOMENTS * sizeof(double);
-        r.need(V4_MOMENTS * sizeof(double));
-        std::memcpy(o.affinity_base, r.ptr + r.cur, V4_MOMENTS * sizeof(double));
-        r.cur += V4_MOMENTS * sizeof(double);
-        r.need(V4_REC_LEN * sizeof(float));
-        std::memcpy(o.epi_kick, r.ptr + r.cur, V4_REC_LEN * sizeof(float));
-        r.cur += V4_REC_LEN * sizeof(float);
-        o.weights_f16.resize(total_params);
-        r.need(w_bytes);
-        std::memcpy(o.weights_f16.data(), r.ptr + r.cur, w_bytes);
-        r.cur += w_bytes;
+        const uint8_t* p = raw.data() + cur;
+        V4HostOrganism& o = ck.orgs[i];
+        o.id             = rd_le<uint64_t>(p + 0);
+        o.lineage        = rd_le<uint64_t>(p + 8);
+        o.age_ticks      = rd_le<uint64_t>(p + 16);
+        o.cooldown_until = rd_le<uint64_t>(p + 24);
+        o.px             = rd_le<double>(p + 32);
+        o.py             = rd_le<double>(p + 40);
+        o.vx             = rd_le<double>(p + 48);
+        o.vy             = rd_le<double>(p + 56);
+        o.heading        = rd_le<double>(p + 64);
+        o.energy         = rd_le<double>(p + 72);
+        o.prev_energy    = rd_le<double>(p + 80);
+        std::memcpy(o.rec,      p + 88,  16);
+        std::memcpy(o.c_eff,    p + 104, 16);
+        std::memcpy(o.c_base,   p + 120, 16);
+        std::memcpy(o.epi_kick, p + 136, 16);
+        std::memcpy(o.traits,   p + 152, 16);
+        std::memcpy(o.eff,      p + 168, 32);
+        o.weights_f16.resize(ck.params_per_org);
+        std::memcpy(o.weights_f16.data(), p + 200, size_t(ck.params_per_org) * 2);
+        cur += org_stride;
     }
-    if (r.cur != body_len) throw std::runtime_error("trailing bytes in Checkpoint v5");
     return ck;
 }
 
-static inline void write_checkpoint_v5(const std::string& path, const HostCheckpointV5& ck) {
-    BinWriterV4 w;
-    w.buf.reserve(128 + ck.canonical_toml.size() + ck.field.size() * 4 +
-                  ck.orgs.size() * (ck.cfg.total_params * 2 + 512));
-    w.raw("FLV4CKPT", 8);
-    w.u32(5u);
-    w.u32(uint32_t(ck.canonical_toml.size()));
-    w.raw(ck.canonical_toml.data(), ck.canonical_toml.size());
+static inline void write_checkpoint_v6(const std::string& path, const V4HostCheckpoint& ck) {
+    size_t org_stride = 200 + size_t(ck.params_per_org) * 2;
+    std::vector<uint8_t> out;
+    out.reserve(60 + ck.config_toml.size() + ck.field_planes.size() * 4 + ck.orgs.size() * org_stride);
+    const char magic[8] = {'F','L','V','4','C','K','0','6'};
+    out.insert(out.end(), magic, magic + 8);
+    wr_le<uint32_t>(out, V4_CKPT_VERSION);
+    wr_le<uint64_t>(out, ck.seed);
+    wr_le<uint64_t>(out, ck.tick);
+    wr_le<uint64_t>(out, ck.next_org_id);
+    wr_le<uint32_t>(out, ck.hidden_width);
+    wr_le<uint32_t>(out, ck.params_per_org);
+    wr_le<uint32_t>(out, uint32_t(ck.orgs.size()));
+    wr_le<uint32_t>(out, ck.gw);
+    wr_le<uint32_t>(out, ck.gh);
+    wr_le<uint32_t>(out, uint32_t(ck.config_toml.size()));
+    out.insert(out.end(), ck.config_toml.begin(), ck.config_toml.end());
 
-    w.u64(ck.tick);
-    w.u8(ck.has_next_org_id); w.u64(ck.next_org_id);
-    w.u8(ck.has_next_lin_id); w.u64(ck.next_lin_id);
+    const uint8_t* fp = reinterpret_cast<const uint8_t*>(ck.field_planes.data());
+    out.insert(out.end(), fp, fp + ck.field_planes.size() * 4);
 
-    w.f64(ck.ledger.init_field); w.f64(ck.ledger.init_org);
-    w.f64(ck.ledger.last_field); w.f64(ck.ledger.last_org);
-    w.u8(ck.ledger.has_next_tick); w.u64(ck.ledger.next_tick);
-    w.u64(ck.ledger.ticks);
-    for (int i = 0; i < 10; ++i) w.f64(ck.ledger.sums[i]);
-    w.f64(ck.ledger.largest_residual);
-    for (int i = 0; i < 5; ++i) w.f64(ck.ledger.drift[i]);
-
-    w.u64(uint64_t(ck.field.size()));
-    w.raw(ck.field.data(), ck.field.size() * sizeof(float));
-
-    w.u32(uint32_t(ck.orgs.size()));
-    w.u32(ck.cfg.total_params);
     for (const auto& o : ck.orgs) {
-        w.u64(o.id); w.u64(o.lineage); w.u32(o.generation);
-        w.u64(o.birth_tick); w.u64(o.cooldown_until);
-        w.u32(o.phase); w.u8(o.held_valid);
-        w.f64(o.px); w.f64(o.py); w.f64(o.vx); w.f64(o.vy);
-        w.f64(o.heading); w.f64(o.energy); w.f64(o.dE);
-        w.f32(o.prev_anchor); w.f32(o.prev_immunity); w.f32(o.prev_tj);
-        w.raw(o.held_raw, V4_RAW_OUT_LEN * sizeof(float));
-        w.raw(o.rec, V4_REC_LEN * sizeof(float));
-        w.raw(o.expressed_affinity, V4_MOMENTS * sizeof(double));
-        w.raw(o.affinity_base, V4_MOMENTS * sizeof(double));
-        w.raw(o.epi_kick, V4_REC_LEN * sizeof(float));
-        w.raw(o.weights_f16.data(), o.weights_f16.size() * sizeof(uint16_t));
+        wr_le<uint64_t>(out, o.id);
+        wr_le<uint64_t>(out, o.lineage);
+        wr_le<uint64_t>(out, o.age_ticks);
+        wr_le<uint64_t>(out, o.cooldown_until);
+        wr_le<double>(out, o.px);
+        wr_le<double>(out, o.py);
+        wr_le<double>(out, o.vx);
+        wr_le<double>(out, o.vy);
+        wr_le<double>(out, o.heading);
+        wr_le<double>(out, o.energy);
+        wr_le<double>(out, o.prev_energy);
+        const uint8_t* fptr;
+        fptr = reinterpret_cast<const uint8_t*>(o.rec);      out.insert(out.end(), fptr, fptr + 16);
+        fptr = reinterpret_cast<const uint8_t*>(o.c_eff);    out.insert(out.end(), fptr, fptr + 16);
+        fptr = reinterpret_cast<const uint8_t*>(o.c_base);   out.insert(out.end(), fptr, fptr + 16);
+        fptr = reinterpret_cast<const uint8_t*>(o.epi_kick); out.insert(out.end(), fptr, fptr + 16);
+        fptr = reinterpret_cast<const uint8_t*>(o.traits);   out.insert(out.end(), fptr, fptr + 16);
+        fptr = reinterpret_cast<const uint8_t*>(o.eff);      out.insert(out.end(), fptr, fptr + 32);
+        fptr = reinterpret_cast<const uint8_t*>(o.weights_f16.data());
+        out.insert(out.end(), fptr, fptr + size_t(ck.params_per_org) * 2);
     }
 
-    auto seal = Sha256V4::hash(w.buf.data(), w.buf.size());
-    w.raw(seal.data(), 32);
-
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (!ofs) throw std::runtime_error("cannot write Checkpoint v5: " + path);
-    ofs.write(reinterpret_cast<const char*>(w.buf.data()), std::streamsize(w.buf.size()));
-    if (!ofs) throw std::runtime_error("failed writing Checkpoint v5: " + path);
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("failed to create v6 checkpoint: " + path);
+    f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+    if (!f) throw std::runtime_error("failed to write v6 checkpoint: " + path);
 }
 
 // ---------------------------------------------------------------------------
-// Pure `INV-09` `v4_organism_rgb` + `V4RenderEpoch` (`FLV4EPCH`) exporter
+// Organic RGB color mapping & `.v4epoch` (`FLV4EP06`) Exporter (sorted by id)
 // ---------------------------------------------------------------------------
-static inline void v4_hsl_to_rgb(double h, double s, double l, float rgb[3]) {
+static inline void hsl_to_rgb_v4(double h, double s, double l, float rgb[3]) {
     double c = (1.0 - std::abs(2.0 * l - 1.0)) * s;
     double hp = std::fmod(h * 6.0, 6.0);
     if (hp < 0.0) hp += 6.0;
-    double rem2 = std::fmod(hp, 2.0);
-    if (rem2 < 0.0) rem2 += 2.0;
-    double x = c * (1.0 - std::abs(rem2 - 1.0));
+    double x = c * (1.0 - std::abs(std::fmod(hp, 2.0) - 1.0));
     double r1 = 0, g1 = 0, b1 = 0;
     if (hp < 1.0)      { r1 = c; g1 = x; }
     else if (hp < 2.0) { r1 = x; g1 = c; }
@@ -816,87 +578,100 @@ static inline void v4_hsl_to_rgb(double h, double s, double l, float rgb[3]) {
     else if (hp < 5.0) { r1 = x; b1 = c; }
     else               { r1 = c; b1 = x; }
     double m = l - 0.5 * c;
-    rgb[0] = float(std::max(0.0, std::min(1.0, r1 + m)));
-    rgb[1] = float(std::max(0.0, std::min(1.0, g1 + m)));
-    rgb[2] = float(std::max(0.0, std::min(1.0, b1 + m)));
+    rgb[0] = float(std::min(1.0, std::max(0.0, r1 + m)));
+    rgb[1] = float(std::min(1.0, std::max(0.0, g1 + m)));
+    rgb[2] = float(std::min(1.0, std::max(0.0, b1 + m)));
 }
 
-static inline void v4_organism_rgb_host(
-    const float a_eff[8], const float a_base[8], float h0, float h1,
-    float e_norm, uint16_t lineage_slot, int color_mode, float rgb[3]
+static inline void v4_color_rgb(
+    const float c_eff[4], const float c_base[4],
+    float armor, float bite, float energy_norm, uint16_t lineage_slot,
+    int color_mode, float rgb[3]
 ) {
-    double e_c = std::max(0.0, std::min(1.0, double(e_norm)));
     if (color_mode == 2) {
-        // "lineage"
-        double frac = std::fmod(double(lineage_slot) * 0.6180339887498949, 1.0);
-        if (frac < 0.0) frac += 1.0;
-        double chroma = std::max(0.45, std::min(0.94, 0.72 + 0.16 * std::abs(double(h1))));
-        double light = std::max(0.24, std::min(0.90, 0.36 + 0.40 * e_c + 0.05 * double(h0)));
-        v4_hsl_to_rgb(frac, chroma, light, rgb);
+        double hue = std::fmod(double(lineage_slot) * 0.618033988749895, 1.0);
+        if (hue < 0.0) hue += 1.0;
+        hsl_to_rgb_v4(hue, 0.82, 0.42 + 0.24 * double(energy_norm), rgb);
+    } else if (color_mode == 3) {
+        // Contrast-stretched trophic anatomy matching Rust `flife-render::v4_organism_rgb`.
+        float arm = std::min(1.0f, std::max(0.0f, (armor - 0.12f) / 0.55f));
+        float b = std::min(1.0f, std::max(0.0f, (bite - 0.12f) / 0.55f));
+        float aut = std::min(1.0f, std::max(0.0f, (1.0f - arm) * (1.0f - b)));
+        float boost = 0.50f + 0.50f * std::min(1.0f, std::max(0.0f, energy_norm));
+        rgb[0] = std::min(1.0f, std::max(0.0f, (0.08f * aut + 0.28f * arm + 1.05f * b) * boost));
+        rgb[1] = std::min(1.0f, std::max(0.0f, (0.88f * aut + 0.72f * arm + 0.24f * b) * boost));
+        rgb[2] = std::min(1.0f, std::max(0.0f, (0.42f * aut + 1.05f * arm + 0.08f * b) * boost));
     } else {
-        // "expressed" (0) or "genome" (1) — vivid jewel hues + crisp porcelain white at poles
-        const float* aff = (color_mode == 1) ? a_base : a_eff;
-        double cx = aff[0] + 0.707 * aff[2] - 0.707 * aff[4] + 0.5 * aff[6];
-        double cy = aff[1] + 0.707 * aff[3] + 0.707 * aff[5] - 0.5 * aff[7];
-        double cz = 0.5 * (aff[0] - aff[2] + aff[4] - aff[6] + aff[1] - aff[3] + aff[5] - aff[7]);
-        double hue = std::fmod(std::atan2(cy, cx), V4_TAU);
-        if (hue < 0.0) hue += V4_TAU;
-        double pole = std::max(0.0, std::min(1.0, (std::abs(cz) - 0.55) / 0.35));
-        double chroma = std::max(0.06, std::min(0.96, 0.94 * (1.0 - 0.90 * pole * pole)));
-        double white_lift = pole * pole * 0.28;
-        double light = std::max(0.20, std::min(0.94, 0.30 + 0.36 * e_c + 0.05 * double(h0) + white_lift));
-        v4_hsl_to_rgb(hue / V4_TAU, chroma, light, rgb);
+        const float* c = (color_mode == 1) ? c_base : c_eff;
+        double ang = std::atan2(double(c[1]), double(c[0]));
+        if (ang < 0.0) ang += V4_TAU;
+        double hue = ang / V4_TAU;
+        double ivory = std::min(1.0, std::max(0.0, (double(c[2]) - 0.35) / 0.65));
+        double sat = std::min(0.96, std::max(0.20, 0.90 - 0.62 * ivory));
+        double en = std::min(1.0, std::max(0.0, double(energy_norm)));
+        double lit = std::min(0.88, std::max(0.22, 0.40 + 0.20 * en + 0.22 * ivory + 0.08 * double(c[3])));
+        hsl_to_rgb_v4(hue, sat, lit, rgb);
+        float ag = 0.14f * std::min(1.0f, std::max(0.0f, armor));
+        float bw = 0.16f * std::min(1.0f, std::max(0.0f, bite));
+        rgb[0] = std::min(1.0f, std::max(0.0f, rgb[0] + ag + bw));
+        rgb[1] = std::min(1.0f, std::max(0.0f, rgb[1] + ag * 0.95f - bw * 0.15f));
+        rgb[2] = std::min(1.0f, std::max(0.0f, rgb[2] + ag * 1.10f - bw * 0.25f));
     }
 }
 
-struct EpochCellRowV4 {
-    float x, y, heading, e_norm;
+struct V4EpochRow {
+    uint64_t id;
+    float x, y, heading, energy_norm;
     float rgb[3];
     float h0;
     uint16_t lineage_slot;
 };
 
-static inline void write_v4_render_epoch(
+static inline void write_v4_epoch_file(
     const std::string& path,
     uint64_t tick,
     const V4SimConfig& cfg,
-    const std::vector<EpochCellRowV4>& cells,
-    const float* energy,
-    const float* barrier,
-    const float* pressure,
-    const float* vorticity,
-    const float* ux,
-    const float* uy,
-    const float* morph0,
-    const float* morph2,
-    const float* morph4,
-    const float* morph6,
-    const float* protease
+    std::vector<V4EpochRow>& rows,
+    const float* field_planes
 ) {
+    // Canonical deterministic order by ascending OrganismId
+    std::sort(rows.begin(), rows.end(), [](const V4EpochRow& a, const V4EpochRow& b) {
+        return a.id < b.id;
+    });
     size_t grid_n = size_t(cfg.gx) * size_t(cfg.gy);
-    BinWriterV4 w;
-    w.buf.reserve(64 + cells.size() * 34 + grid_n * 11 * 4);
-    w.raw("FLV4EPCH", 8);
-    w.u64(tick);
-    w.f64(cfg.world_w);
-    w.f64(cfg.world_h);
-    w.u32(cfg.gx);
-    w.u32(cfg.gy);
-    w.f32(cfg.cell_radius);
-    w.u32(uint32_t(cells.size()));
-    for (const auto& c : cells) {
-        w.f32(c.x); w.f32(c.y); w.f32(c.heading); w.f32(c.e_norm);
-        w.f32(c.rgb[0]); w.f32(c.rgb[1]); w.f32(c.rgb[2]);
-        w.f32(c.h0); w.u16(c.lineage_slot);
+    std::vector<uint8_t> out;
+    out.reserve(48 + rows.size() * 34 + grid_n * 16);
+    const char magic[8] = {'F','L','V','4','E','P','0','6'};
+    out.insert(out.end(), magic, magic + 8);
+    wr_le<uint64_t>(out, tick);
+    wr_le<double>(out, cfg.world_w);
+    wr_le<double>(out, cfg.world_h);
+    wr_le<uint32_t>(out, uint32_t(cfg.gx));
+    wr_le<uint32_t>(out, uint32_t(cfg.gy));
+    wr_le<float>(out, float(cfg.visual_cell_radius));
+    wr_le<uint32_t>(out, uint32_t(rows.size()));
+    for (const auto& r : rows) {
+        wr_le<float>(out, r.x);
+        wr_le<float>(out, r.y);
+        wr_le<float>(out, r.heading);
+        wr_le<float>(out, r.energy_norm);
+        wr_le<float>(out, r.rgb[0]);
+        wr_le<float>(out, r.rgb[1]);
+        wr_le<float>(out, r.rgb[2]);
+        wr_le<float>(out, r.h0);
+        wr_le<uint16_t>(out, r.lineage_slot);
     }
-    const float* planes[11] = {
-        energy, barrier, pressure, vorticity, ux, uy,
-        morph0, morph2, morph4, morph6, protease
+    auto append_plane = [&](int plane_idx) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(field_planes + size_t(plane_idx) * grid_n);
+        out.insert(out.end(), p, p + grid_n * 4);
     };
-    for (int p = 0; p < 11; ++p) {
-        w.raw(planes[p], grid_n * sizeof(float));
-    }
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (!ofs) throw std::runtime_error("cannot write V4 render epoch: " + path);
-    ofs.write(reinterpret_cast<const char*>(w.buf.data()), std::streamsize(w.buf.size()));
+    append_plane(PLANE_ENERGY);
+    append_plane(PLANE_BARRIER);
+    append_plane(PLANE_MORPH0);
+    append_plane(PLANE_MORPH0 + 1);
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("failed to create .v4epoch: " + path);
+    f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+    if (!f) throw std::runtime_error("failed to write .v4epoch: " + path);
 }

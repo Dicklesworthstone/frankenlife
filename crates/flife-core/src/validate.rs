@@ -608,7 +608,7 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
             "independent-dense-mlp-v1",
             "recurrent-104-36-catalog-v1"
             | "skip-recurrent-64-36-catalog-v1"
-            | "two-layer-128-48-catalog-v4",
+            | "cellular-28-16-catalog-v4",
         ) => {
             issues.add(
                 "architecture_mutation.catalog",
@@ -621,7 +621,7 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
             "independent-recurrent-mlp-v1",
             "dense-104-36-catalog-v1"
             | "skip-recurrent-64-36-catalog-v1"
-            | "two-layer-128-48-catalog-v4",
+            | "cellular-28-16-catalog-v4",
         ) => {
             issues.add(
                 "architecture_mutation.catalog",
@@ -636,13 +636,13 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
                  \"skip-recurrent-64-36-catalog-v1\"",
             );
         }
-        ("independent-two-layer-recurrent-mlp-v4", other)
-            if other != "two-layer-128-48-catalog-v4" =>
+        ("independent-cellular-recurrent-mlp-v4", other)
+            if other != "cellular-28-16-catalog-v4" =>
         {
             issues.add(
                 "architecture_mutation.catalog",
-                "independent-two-layer-recurrent-mlp-v4 needs architecture_mutation.catalog = \
-                 \"two-layer-128-48-catalog-v4\"",
+                "independent-cellular-recurrent-mlp-v4 needs architecture_mutation.catalog = \
+                 \"cellular-28-16-catalog-v4\"",
             );
         }
         _ => {}
@@ -653,10 +653,10 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
             "independent-skip-recurrent-mlp-v1 belongs only to field-ecology-v3* models",
         );
     }
-    if family == "independent-two-layer-recurrent-mlp-v4" && !is_v4_model(&config.model) {
+    if family == "independent-cellular-recurrent-mlp-v4" && !is_v4_model(&config.model) {
         issues.add(
             "controller.family",
-            "independent-two-layer-recurrent-mlp-v4 belongs only to field-ecology-v4* models",
+            "independent-cellular-recurrent-mlp-v4 belongs only to field-ecology-v4* models",
         );
     }
 }
@@ -687,11 +687,11 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 ),
             );
         }
-        if sensors.schema != "geometric-retina-128-v4" {
+        if sensors.schema != "contact-quadrant-28-v4" {
             issues.add(
                 "sensors.schema",
                 format!(
-                    "field-ecology-v4 requires sensors.schema = \"geometric-retina-128-v4\", got `{}`",
+                    "field-ecology-v4 requires sensors.schema = \"contact-quadrant-28-v4\", got `{}`",
                     sensors.schema
                 ),
             );
@@ -700,7 +700,7 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
             issues.add(
                 "controller.input_width",
                 format!(
-                    "geometric-retina-128-v4 produces {V4_SENSOR_WIDTH} total retina+recurrent inputs, got {}",
+                    "contact-quadrant-28-v4 produces {V4_SENSOR_WIDTH} body-frame inputs, got {}",
                     controller.input_width
                 ),
             );
@@ -714,9 +714,8 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 ),
             );
         }
-        let h1 = controller.hidden_widths.first().copied().unwrap_or(0);
-        let h2 = controller.hidden_widths.get(1).copied().unwrap_or(0);
-        v4_brain_parameter_count(h1, h2)
+        let h = controller.hidden_widths.first().copied().unwrap_or(0);
+        v4_brain_parameter_count(h)
     } else if v3_model {
         if world.moment_channels != V3_MOMENT_CHANNELS {
             issues.add(
@@ -773,10 +772,10 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 "body-frame-multiscale-64-v3 belongs only to field-ecology-v3* models",
             );
         }
-        if sensors.schema == "geometric-retina-128-v4" {
+        if sensors.schema == "contact-quadrant-28-v4" {
             issues.add(
                 "sensors.schema",
-                "geometric-retina-128-v4 belongs only to field-ecology-v4* models",
+                "contact-quadrant-28-v4 belongs only to field-ecology-v4* models",
             );
         }
         let expected_inputs = u64::from(world.moment_channels)
@@ -948,11 +947,8 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
         });
     let any_v4_controller_mutation = !fixed_controller
         && config.v4.as_ref().is_some_and(|v4| {
-            v4.mutation.genome_mutation_probability > 0.0
-                && v4.mutation.correlated_std > 0.0
-                && (v4.mutation.correlated_neuron_probability > 0.0
-                    || v4.mutation.correlated_channel_probability > 0.0
-                    || v4.mutation.ereg_mutation_probability > 0.0)
+            v4.mutation.weight_std > 0.0
+                && (v4.mutation.weight_probability > 0.0 || v4.mutation.ereg_probability > 0.0)
         });
     let any_controller_mutation = (!fixed_controller
         && ((mutation.weight_probability > 0.0 && mutation.weight_standard_deviation > 0.0)
@@ -969,9 +965,7 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
             || v3.mutation.epigenetic_bias_mutation_std > 0.0
     });
     let any_v4_trait_mutation = config.v4.as_ref().is_some_and(|v4| {
-        (v4.mutation.chemistry_mutation_probability > 0.0 && v4.mutation.chemistry_mutation_std > 0.0)
-            || (v4.mutation.genome_mutation_probability > 0.0
-                && v4.mutation.epigenetic_bias_mutation_std > 0.0)
+        v4.mutation.trait_std > 0.0
     });
     let any_mutation = any_controller_mutation
         || mutation.chemistry_standard_deviation > 0.0

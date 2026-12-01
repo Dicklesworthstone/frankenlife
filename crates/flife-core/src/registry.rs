@@ -646,7 +646,7 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V3-05",
     ),
     entry(
-        "geometric-retina-128-v4",
+        "contact-quadrant-28-v4",
         Role::SensorSchema,
         "V4-03",
         "V4-03",
@@ -703,7 +703,7 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V3-06",
     ),
     entry(
-        "independent-two-layer-recurrent-mlp-v4",
+        "independent-cellular-recurrent-mlp-v4",
         Role::ControllerFamily,
         "V4-03",
         "V4-03",
@@ -792,7 +792,7 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V3-06",
     ),
     entry(
-        "two-layer-128-48-catalog-v4",
+        "cellular-28-16-catalog-v4",
         Role::TopologyCatalog,
         "V4-03",
         "V4-03",

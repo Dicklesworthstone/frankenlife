@@ -124,15 +124,16 @@ pub const FIELD_ECOLOGY_V3_FRESH_OFFSPRING: &str = "field-ecology-v3-fresh-offsp
 /// chemistry and physiological traits mutate normally.
 pub const FIELD_ECOLOGY_V3_FIXED_CONTROLLER: &str = "field-ecology-v3-fixed-controller";
 
-/// First-principles geometric-retina multicellular neural biosphere (`V4-01`..`V4-09`):
-/// 128-input SO(2)-equivariant geometric multi-ring spatial retina, overdamped
-/// Stokesian mechanics with controller focal-adhesion anchoring, 2x subgrid pure-field
-/// (`INV-08`) or optional hard-core excluded-volume sterics, 8-channel 4-octave
-/// bidirectional morphogens (paid secretion and order-independent enzymatic clearing),
-/// thermodynamically conserved extracellular lytic digestion (`Transfer::LyticRelease`),
-/// short-range protease enzyme vs immunity armor tradeoff, clonal epigenetic gene
-/// regulation of expressed 8D chemistry (`a_eff(h)` and `Flow::Remodeling`), and
-/// independent 2-hidden-layer F16 brains (`128 -> H1 -> H2 -> 48` + `E_reg[8x8]`).
+/// First-principles multicellular biophysics biosphere (`field-ecology-v4`):
+/// short-range selective cadherin adhesion and apical-basal PCP wedge polarity,
+/// Kelvin-Voigt viscoelastic tissue coupling with Newton's-3rd-law actomyosin
+/// contraction and tangential crawling shear, exact two-pass conservative
+/// gap-junction ATP and bioelectric signal conduction (`Transfer::Trophallaxis`),
+/// direct contact phagocytosis with physical armor shielding (`Transfer::LyticRelease`),
+/// Hippo-YAP crowding-gated oriented mitosis, 4-channel conserved nutrient field
+/// with 2-channel scent morphogens and drifting patchy blooms, and lean
+/// SO(2)-equivariant `28 -> H -> 16` plus `E_reg[4x4]` independent F16 cellular
+/// brains designed for 500K-2M live cells on RTX 4090 GPUs.
 pub const FIELD_ECOLOGY_V4: &str = "field-ecology-v4";
 
 /// [`FIELD_ECOLOGY_V4`] with all-zero raw controller outputs (chemistry-only control).
@@ -181,32 +182,33 @@ pub fn is_v4_model(model: &str) -> bool {
     )
 }
 
-/// Conserved chemical moment channels in `field-ecology-v4` (`V4-01`, `V4-02`).
-pub const V4_MOMENT_CHANNELS: u32 = 8;
+/// Conserved chemical moment channels in `field-ecology-v4` (`4`, SIMD `float4`-aligned).
+pub const V4_MOMENT_CHANNELS: u32 = 4;
 
-/// Bidirectional 4-octave morphogen channels in `field-ecology-v4` (`V4-01`, `V4-02`).
-pub const V4_MORPHOGEN_CHANNELS: u32 = 8;
+/// Diffusible scent/pheromone morphogen channels in `field-ecology-v4` (`2`: fast local + slow beacon).
+pub const V4_MORPHOGEN_CHANNELS: u32 = 2;
 
 /// Total planar F32 field planes in `V4FieldState`:
-/// `1` energy + `8` moments + `8` morphogens + `1` protease + `1` tight-junction
-/// density + `1` total density + `2` fluid velocity + `1` barrier + `1` far-field energy.
-pub const V4_FIELD_PLANES: u32 = 24;
+/// `1` energy + `4` chemical moments + `2` morphogens + `1` barrier mask = `8` planes.
+pub const V4_FIELD_PLANES: u32 = 8;
 
-/// Total 16-aligned SO(2)-equivariant geometric retina input width in `field-ecology-v4`
-/// (`[0..8]` intrinsic, `[8..16]` recurrent `h`, `[16..128]` multi-ring spatial retina).
-pub const V4_SENSOR_WIDTH: u32 = 128;
+/// Total 4-aligned SO(2)-equivariant contact-quadrant + field input width in `field-ecology-v4`
+/// (`[0..4]` intrinsic, `[4..8]` bioelectric `h`, `[8..12]` local field/gradient,
+/// `[12..16]` 4-quadrant contact density, `[16..20]` 4-quadrant kin/non-kin contact,
+/// `[20..24]` gap-junction neighbor `h_nbr`, `[24..28]` scent + neighbor energy delta).
+pub const V4_SENSOR_WIDTH: u32 = 28;
 
-/// Per-organism recurrent epigenetic state width in `field-ecology-v4`.
-pub const V4_RECURRENT_WIDTH: u32 = 8;
+/// Per-organism recurrent bioelectric/epigenetic internal state width in `field-ecology-v4`.
+pub const V4_RECURRENT_WIDTH: u32 = 4;
 
-/// Total 16-aligned linear controller output width in `field-ecology-v4`
-/// (motor, anchoring, 8 signed morphogens, emission, neural lysis, division, valves,
-/// epigenetic target/gate, and reflex assists).
-pub const V4_ACTION_WIDTH: u32 = 48;
+/// Total 4-aligned linear controller output width in `field-ecology-v4`
+/// (`thrust_fwd`, `thrust_lat`, `turn`, `adhesion`, `contractile`, `shear_crawl`,
+/// `armor`, `bite`, `polarity_strength`, `wedge`, `repro_gate`, `bud_angle`, `dh[0..4]`).
+pub const V4_ACTION_WIDTH: u32 = 16;
 
-/// Epigenetic regulatory matrix `E_reg` weights (`8 x 8 = 64`) stored at the tail of each
-/// organism's F16 parameter block (`a_eff = normalize(a_base + alpha_epi * E_reg * h)`).
-pub const V4_EREG_PARAMS: u32 = 64;
+/// Epigenetic regulatory matrix `E_reg` weights (`4 x 4 = 16`) stored at the tail of each
+/// organism's F16 parameter block (`c_eff = normalize(c_base + alpha_epi * E_reg * h)`).
+pub const V4_EREG_PARAMS: u32 = 16;
 
 /// Conserved chemical moment channels in `field-ecology-v3` (`V3-01`, `V3-02`).
 pub const V3_MOMENT_CHANNELS: u32 = 8;
@@ -330,20 +332,20 @@ pub fn skip_recurrent_parameter_count(
     })
 }
 
-/// Parameters, weights plus biases plus trailing `8 x 8` epigenetic regulatory
-/// matrix `E_reg`, of a `field-ecology-v4` 2-hidden-layer controller
-/// `128 -> h1 -> h2 -> 48` + `E_reg[8x8]` (`V4-01`, `V4-03`).
+/// Parameters, weights plus biases plus trailing `4 x 4` epigenetic regulatory
+/// matrix `E_reg`, of a `field-ecology-v4` cellular recurrent controller
+/// `28 -> h -> 16` + `E_reg[4x4]`.
 ///
-/// Exact count: `(128 + 1) * h1 + (h1 + 1) * h2 + (h2 + 1) * 48 + 64`.
-/// - `h1 = 48, h2 = 32` -> `9,408` F16 parameters (`18,816` bytes/org).
-/// - `h1 = 32, h2 = 24` -> `6,184` F16 parameters (`12,368` bytes/org).
-/// - `h1 = 16, h2 = 16` -> `3,216` F16 parameters (`6,432` bytes/org).
+/// Exact count: `(28 + 1) * h + (h + 1) * 16 + 16`.
+/// - `h = 16` -> `752` F16 parameters (`1,504` bytes/cell).
+/// - `h = 24` -> `1,112` F16 parameters (`2,224` bytes/cell).
+/// - `h = 32` -> `1,472` F16 parameters (`2,944` bytes/cell).
 ///
 /// # Errors
-/// [`CoreError::NumericalInvalid`] for zero `h1` or `h2`;
+/// [`CoreError::NumericalInvalid`] for zero `h`;
 /// [`CoreError::Overflow`] past `u64::MAX`.
-pub fn v4_brain_parameter_count(h1: u32, h2: u32) -> Result<u64, CoreError> {
-    let dense = dense_parameter_count(V4_SENSOR_WIDTH, &[h1, h2], V4_ACTION_WIDTH)?;
+pub fn v4_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
+    let dense = dense_parameter_count(V4_SENSOR_WIDTH, &[h], V4_ACTION_WIDTH)?;
     dense
         .checked_add(u64::from(V4_EREG_PARAMS))
         .ok_or(CoreError::Overflow {

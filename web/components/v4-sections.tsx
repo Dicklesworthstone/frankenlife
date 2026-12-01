@@ -1,14 +1,14 @@
 "use client";
 
 // The Version 4 (`field-ecology-v4`) chapter's interactive panels:
-// - 512² Giant Matchboard evolutionary trajectory (50k -> 100k wavefront -> 200k 5× macro)
-//   and 300,000-tick Clonal Epigenetic Differentiation toggle (`expressed a_eff(h)` vs
-//   `inherited genome a_base` vs `protease L(x,y)`), plus 4×4 porous chamber rings.
-// - Interactive 7-mechanism Option A / Option B V4 modular switchboard composing real CLI commands.
-// - Visual 4-panel matched-seed causal strip + full 13-condition Round 1 Option A/B & Gate G9 table
-//   + 3-seed held-out Gate G9 statistical ensemble.
-// - Measured CPU / Apple Metal / RTX 4090 CUDA throughput, Gate G4 parity, and honest residuals
-//   (including the long-horizon frugal-grazer transition and remaining gap to Neural-Kimchi-4B).
+// - 1024×1024 Giant Matchboard trajectory (10k -> 60k 1× -> 60k 8× macro, 395,162 live cells)
+//   and 100,000-tick Clonal Epigenetic Differentiation & Trophic Anatomy toggle
+//   (`expressed c_eff(h)` vs `inherited genome c_base` vs `trophic armor/bite`), plus 4×4 chambers.
+// - Interactive 7-mechanism biophysical switchboard composing real `flife v4 run --ab ...` commands.
+// - Visual 4-panel matched-seed causal strip + full 9-condition matched-seed ablation table
+//   + 3-seed held-out Gate G9 statistical ensemble (seeds 401, 402, 403).
+// - Measured CPU / Apple M5 Ultra Metal / 1× & 2× RTX 4090 CUDA throughput, 3-way Gate G4 parity,
+//   and honest scientific residuals.
 
 import { useState } from "react";
 
@@ -34,29 +34,29 @@ const v4ById = (id: string): V3Still => {
   return found;
 };
 
-/** Interactive 512² Giant trajectory + 300k Clonal Differentiation proof (`a_eff` vs `a_base` vs `protease`). */
+/** Interactive 1024×1024 Giant Matchboard trajectory + 100k Clonal Differentiation & Trophic toggle. */
 export function V4FlagshipPanels() {
-  const [giantView, setGiantView] = useState<"50k" | "100k" | "200k">("100k");
-  const [clonalView, setClonalView] = useState<"expressed" | "genome" | "protease">("expressed");
+  const [giantView, setGiantView] = useState<"10k" | "60k" | "macro">("macro");
+  const [clonalView, setClonalView] = useState<"expressed" | "genome" | "trophic">("expressed");
 
   const giantStill = v4ById(
-    giantView === "50k"
-      ? "v4-giant-50k-wide"
-      : giantView === "100k"
-        ? "v4-giant-100k-wave"
-        : "v4-giant-200k-macro",
+    giantView === "10k"
+      ? "v4-giant-10k-wide"
+      : giantView === "60k"
+        ? "v4-giant-60k-wide"
+        : "v4-giant-60k-macro",
   );
   const clonalStill = v4ById(
     clonalView === "expressed"
-      ? "v4-pred-300k-expressed"
+      ? "v4-clonal-expressed"
       : clonalView === "genome"
-        ? "v4-pred-300k-genome"
-        : "v4-pred-50k-protease",
+        ? "v4-clonal-genome"
+        : "v4-clonal-trophic",
   );
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-      {/* Panel 1: 512² Giant Matchboard 250,000-tick evolution */}
+      {/* Panel 1: 1024×1024 Giant Matchboard 395,162-cell evolution */}
       <Reveal delay={0}>
         <article className="panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]">
           <div className="relative aspect-square overflow-hidden bg-black">
@@ -78,18 +78,18 @@ export function V4FlagshipPanels() {
             </a>
             <Reticle inset={10} size={14} />
             <span className="pointer-events-none absolute top-3 left-3 rounded-full border border-white/10 bg-black/70 px-2.5 py-1 font-mono text-[10px] font-bold tracking-[0.12em] text-white uppercase backdrop-blur-md">
-              512² · 250k ticks
+              1024² · 395k cells
             </span>
             <div
               role="group"
-              aria-label="512² Giant Matchboard epoch view"
+              aria-label="1024×1024 Giant Matchboard epoch view"
               className="absolute top-3 right-3 inline-flex rounded-xl border border-white/15 bg-black/75 p-0.5 backdrop-blur-md"
             >
               {(
                 [
-                  ["50k", "50k 1×"],
-                  ["100k", "100k wave"],
-                  ["200k", "200k 5×"],
+                  ["10k", "10k 1×"],
+                  ["60k", "60k 1×"],
+                  ["macro", "60k 8×"],
                 ] as const
               ).map(([mode, text]) => (
                 <button
@@ -112,21 +112,21 @@ export function V4FlagshipPanels() {
           </div>
           <div className="flex flex-1 flex-col p-6 sm:p-7">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-2xl font-extrabold tracking-tight text-white">512² Giant Matchboard</h3>
+              <h3 className="text-2xl font-extrabold tracking-tight text-white">1024² Giant Matchboard</h3>
               <code className="text-[11px] text-green-300/80">presets/matchboard-giant-v4.toml</code>
             </div>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-300">
-              A 250,000-tick open-ocean evolution on a 512² 24-plane field with 2× C¹ TSC subgrid pure-field sterics
-              (INV-08): continent-scale coral archipelagos at 50k, a sweeping cyan-and-gold predatory crest at 100k, and
-              199,967 live independent 2-layer brains by tick 250,000.
+              A 60,000-tick open-ocean evolution across a 1024×1024 lean ocean (512² 7-plane field): 4,096 founders
+              self-organize into 395,162 live independent cellular brains (peaking at 468,968 across 194 surviving
+              lineages, 99.60% obligately multicellular) with zero solitary plankton dust.
             </p>
             <p className="mt-2 text-[13px] leading-relaxed text-slate-400">{giantStill.caption}</p>
             <ul className="mt-4 flex flex-wrap gap-1.5">
               {[
-                "128 → 32 → 24 → 48 + E_reg (6,184 F16)",
-                "2× subgrid C¹ TSC sterics (INV-08)",
+                "28 → 16 → 16 + E_reg (752 F16 / cell)",
+                "Ruelle-stable cadherin solids (Newton 3rd law)",
                 "0 capacity-refused births",
-                "104.3 tps @ 200k orgs on 1× 4090",
+                "270.7 tps M5 Ultra Metal · 165.2 tps 1× 4090",
               ].map((fact) => (
                 <li
                   key={fact}
@@ -138,32 +138,33 @@ export function V4FlagshipPanels() {
             </ul>
             <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-white/[0.06] pt-5">
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Alive at 250k</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">199,967</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">org E 2.6× field E</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Alive at 60k</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">395,162</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">peak 468,968 · 194 lin</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">RMS vorticity</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.763</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">lytic 308 E/tick</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Clustered</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">99.6%</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">gap 1,920 · pred 153</dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-[11px] leading-tight text-slate-500">Clonal shift</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.417</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">mean ‖a_eff − a_base‖</dd>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.599</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">mean ‖c_eff − c_base‖</dd>
               </div>
             </dl>
             <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">
               <WatchFilm id="v4-genesis" label={`Watch ${filmNotes["v4-genesis"]?.tab ?? "V4 · Genesis"} (4K60)`} />
               <p className="min-w-0 flex-1 basis-52 text-[12px] leading-snug text-slate-500">
-                4K60 open-ocean rings &amp; branching coral with 11.25 s whole-world 1× dwell before 3.6× and 6× macro zooms.
+                4K60 open-ocean multicellular biosphere with 11.25 s whole-world 1× dwell before 4.5× and 13.5× Voronoi
+                microscope zooms.
               </p>
             </div>
           </div>
         </article>
       </Reveal>
 
-      {/* Panel 2: 300,000-tick Clonal Epigenetic Differentiation proof */}
+      {/* Panel 2: 100,000-tick Clonal Epigenetic Differentiation & Trophic Anatomy proof */}
       <Reveal delay={0.08}>
         <article className="panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]">
           <div className="relative aspect-square overflow-hidden bg-black">
@@ -185,7 +186,7 @@ export function V4FlagshipPanels() {
             </a>
             <Reticle inset={10} size={14} />
             <span className="pointer-events-none absolute top-3 left-3 rounded-full border border-white/10 bg-black/70 px-2.5 py-1 font-mono text-[10px] font-bold tracking-[0.12em] text-white uppercase backdrop-blur-md">
-              Clonal GRN · 300k
+              Clonal GRN · 100k
             </span>
             <div
               role="group"
@@ -194,9 +195,9 @@ export function V4FlagshipPanels() {
             >
               {(
                 [
-                  ["expressed", "Expressed a_eff"],
-                  ["genome", "Genome a_base"],
-                  ["protease", "Protease L"],
+                  ["expressed", "Expressed c_eff"],
+                  ["genome", "Genome c_base"],
+                  ["trophic", "Armor / Bite"],
                 ] as const
               ).map(([mode, text]) => (
                 <button
@@ -211,7 +212,7 @@ export function V4FlagshipPanels() {
                         ? "bg-green-500 text-black"
                         : mode === "genome"
                           ? "bg-cyan-400 text-black"
-                          : "bg-fuchsia-400 text-black"
+                          : "bg-amber-400 text-black"
                       : "text-slate-300 hover:text-white",
                   )}
                 >
@@ -225,22 +226,22 @@ export function V4FlagshipPanels() {
           </div>
           <div className="flex flex-1 flex-col p-6 sm:p-7">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-2xl font-extrabold tracking-tight text-white">Clonal Differentiation &amp; Protease</h3>
-              <code className="text-[11px] text-green-300/80">presets/predation-rings-v4.toml</code>
+              <h3 className="text-2xl font-extrabold tracking-tight text-white">Clonal Differentiation &amp; Trophics</h3>
+              <code className="text-[11px] text-green-300/80">presets/genesis-v4.toml</code>
             </div>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-300">
-              Toggle <strong>Expressed a_eff</strong> against <strong>Genome a_base</strong> at identical cell
-              coordinates at tick 300,000: genetically solid-violet clones have actively paid ATP (
-              <code>Flow::Remodeling</code>) to express deep sapphire-blue chemistry via their evolved{" "}
-              <code>E_reg[8×8]</code> regulatory matrix.
+              Toggle <strong>Expressed c_eff</strong> against <strong>Genome c_base</strong> and{" "}
+              <strong>Armor / Bite</strong> at identical tick-100,000 cell coordinates: one genetically uniform
+              cobalt-blue clone expresses mint, violet, rose, and cyan organs via its evolved{" "}
+              <code>E_reg[4×4]</code> matrix while genetic MHC self-recognition prevents autoimmune cannibalism.
             </p>
             <p className="mt-2 text-[13px] leading-relaxed text-slate-400">{clonalStill.caption}</p>
             <ul className="mt-4 flex flex-wrap gap-1.5">
               {[
-                "Deep brain: 128 → 48 → 32 → 48 + E_reg (9,408 F16)",
-                "a_eff = norm(a_base + α·E_reg·h)",
-                "Paid remodeling & protease lysis",
-                "396 tps on 1× RTX 4090",
+                "c_eff = norm(c_base + α·E_reg·h)",
+                "Genetic MHC self/non-self predation",
+                "Gap-junction ATP & bioelectric h",
+                "451 tps 1× 4090 · 379 tps M5 Ultra Metal",
               ].map((fact) => (
                 <li
                   key={fact}
@@ -252,19 +253,19 @@ export function V4FlagshipPanels() {
             </ul>
             <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-white/[0.06] pt-5">
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">‖a_eff − a_base‖</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.487</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">peaked 0.506 @ 275k</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">‖c_eff − c_base‖</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.744</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">0.897 in chambers</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Remodeling</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">5.1×</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">0.052 → 0.264 E/tick</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Predation / Gap</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">380 / 875</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">conserved E / tick</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Anchor / Imm</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.54 / 0.36</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">evolved from 0.50 / 0.50</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Clustered</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">99.4%</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">mean adh 0.853</dd>
               </div>
             </dl>
             <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">
@@ -284,7 +285,7 @@ export function V4FlagshipPanels() {
   );
 }
 
-/** Interactive Option A vs Option B switchboard for V4's 7 first-principles physics modules. */
+/** Interactive Option A vs Option B switchboard for V4's 7 first-principles biophysical laws. */
 export function V4Switchboard() {
   const [choice, setChoice] = useState<Record<string, "A" | "B">>(() =>
     Object.fromEntries(v4Mechanisms.map((m) => [m.id, "A"])),
@@ -293,7 +294,7 @@ export function V4Switchboard() {
   const abFlags = v4Mechanisms
     .map((m) => `--ab ${m.key}=${(choice[m.id] ?? "A") === "A" ? m.optionA.value : m.optionB.value}`)
     .join(" ");
-  const cmd = `cargo run --release -p flife-cli -- v4 run presets/predation-rings-v4.toml --backend metal --ticks 40000 ${abFlags}`;
+  const cmd = `cargo run --release -p flife-cli -- v4 run presets/genesis-v4.toml --backend metal --ticks 50000 ${abFlags}`;
 
   return (
     <div className="space-y-5">
@@ -345,7 +346,7 @@ export function V4Switchboard() {
         })}
       </div>
       <CopyCommand
-        comment="Composed from your V4 Option A / Option B picks above (supports --backend cpu, --backend metal, or init-ckpt handoff to Dual RTX 4090 CUDA)"
+        comment="Composed from your V4 biophysical picks above (runs on --backend cpu, --backend metal, or Checkpoint v6 handoff to RTX 4090 CUDA)"
         command={cmd}
       />
     </div>
@@ -358,10 +359,10 @@ const V4_BAR: Record<V4ControlRow["kind"], string> = {
   ablation: "bg-cyan-400/75",
 };
 
-/** Visual 4-panel matched-seed A/B & G9 proof + full 13-condition Round 1 table + 3-seed G9 ensemble. */
+/** Visual 4-panel matched-seed causal strip + full matched-seed ablation table + 3-seed G9 ensemble. */
 export function V4CausalStrip() {
   const visualRows = v4Controls.filter((row) => row.stillId);
-  const maxProt = Math.max(...v4Controls.map((row) => row.proteaseMass), 1);
+  const maxPred = Math.max(...v4Controls.map((row) => row.predationFlow), 1);
 
   return (
     <div className="space-y-6">
@@ -404,17 +405,17 @@ export function V4CausalStrip() {
       <figure className="panel rounded-[1.75rem] p-6 sm:p-7">
         <figcaption className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="text-base font-bold text-white">
-            All thirteen matched V4 Option A/B &amp; Gate G9 conditions at tick 40,000
+            Matched-seed causal ablations &amp; Gate G9 controls at tick 50,000
           </span>
           <span className="font-mono text-[10.5px] text-slate-500">
-            256² · 16,384 founders · seed 40902 · identical tick-0 SHA-256 · bars show protease hunting mass
+            512×512 · 1,024 founders · seed 401 · identical tick-0 SHA-256 335f5778… · bars show contact predation flow
           </span>
         </figcaption>
         <ul className="mt-5 space-y-3">
           {v4Controls.map((row) => (
             <li
               key={row.id}
-              className="grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-white/[0.05] pt-3 first:border-t-0 first:pt-0 lg:grid-cols-[13.5rem_minmax(0,1fr)_16rem] lg:items-center"
+              className="grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-white/[0.05] pt-3 first:border-t-0 first:pt-0 lg:grid-cols-[13.5rem_minmax(0,1fr)_17rem] lg:items-center"
             >
               <div>
                 <span className={cn("text-[13px] leading-snug", row.kind === "treatment" ? "font-bold text-white" : "text-slate-200")}>
@@ -428,20 +429,20 @@ export function V4CausalStrip() {
                     <span
                       className={cn("absolute inset-y-0 left-0 rounded-full", V4_BAR[row.kind])}
                       style={{
-                        width: row.proteaseMass <= 0 ? "0.6%" : `${Math.max(2, (row.proteaseMass / maxProt) * 100)}%`,
+                        width: row.predationFlow <= 0 ? "0.6%" : `${Math.max(2, (row.predationFlow / maxPred) * 100)}%`,
                       }}
                     />
                   </span>
-                  <span className="w-16 shrink-0 text-right font-mono text-xs font-bold text-slate-200 tabular-nums">
-                    L {row.proteaseMass.toFixed(1)}
+                  <span className="w-20 shrink-0 text-right font-mono text-xs font-bold text-slate-200 tabular-nums">
+                    pred {row.predationFlow.toFixed(1)}
                   </span>
                 </div>
                 <p className="mt-1 text-[12px] leading-snug text-slate-400">{row.note}</p>
               </div>
               <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-400 tabular-nums lg:justify-end">
                 <span>pop {grouped(row.live)}</span>
-                <span>Δa {row.epiDiv.toFixed(3)}</span>
-                <span>vort {row.rmsVort.toFixed(2)}</span>
+                <span>spd {row.meanSpeed.toFixed(2)}</span>
+                <span>Δc {row.epiDiv.toFixed(3)}</span>
               </div>
             </li>
           ))}
@@ -452,20 +453,20 @@ export function V4CausalStrip() {
       <figure className="panel rounded-[1.75rem] p-6 sm:p-7">
         <figcaption className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="text-base font-bold text-white">
-            Gate G9 held-out 3-seed ensemble (calibrated V4, seeds 40902 · 40903 · 40904, tick 30,000)
+            Gate G9 held-out 3-seed ensemble (genesis-v4, seeds 401 · 402 · 403, tick 50,000)
           </span>
           <span className="font-mono text-[10.5px] text-slate-500">
-            12 matched runs · 0 capacity-refused births
+            10 matched runs · 0 capacity-refused births · Ecological claim
           </span>
         </figcaption>
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
+          <table className="w-full min-w-[38rem] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-white/10 font-mono text-[10.5px] tracking-[0.14em] text-slate-500 uppercase">
                 <th className="py-2 pr-4 font-medium">Model variant</th>
                 <th className="py-2 pr-4 font-medium">Mean pop (3 seeds)</th>
-                <th className="py-2 pr-4 font-medium">Mean org E</th>
-                <th className="py-2 pr-4 font-medium">Mean ‖a_eff − a_base‖</th>
+                <th className="py-2 pr-4 font-medium">Mean speed / pred</th>
+                <th className="py-2 pr-4 font-medium">Mean ‖c_eff − c_base‖</th>
                 <th className="py-2 font-medium">Seed consistency</th>
               </tr>
             </thead>
@@ -474,7 +475,7 @@ export function V4CausalStrip() {
                 <tr key={row.model} className="border-b border-white/[0.05] last:border-b-0">
                   <td className="py-3 pr-4 font-semibold text-white">{row.model}</td>
                   <td className="py-3 pr-4 font-mono text-xs text-green-300 tabular-nums">{row.meanPop}</td>
-                  <td className="py-3 pr-4 font-mono text-xs text-slate-200 tabular-nums">{row.meanOrgE}</td>
+                  <td className="py-3 pr-4 font-mono text-xs text-slate-200 tabular-nums">{row.meanSpeedPred}</td>
                   <td className="py-3 pr-4 font-mono text-xs text-cyan-300 tabular-nums">{row.meanEpiDiv}</td>
                   <td className="py-3 text-xs text-slate-400">{row.note}</td>
                 </tr>
@@ -487,19 +488,19 @@ export function V4CausalStrip() {
   );
 }
 
-/** Measured V4 CPU / Metal / RTX 4090 CUDA throughput, Gate G4 parity, and brutally honest V4 residuals. */
+/** Measured V4 CPU / Metal / RTX 4090 CUDA throughput, Gate G4 parity, and honest residuals. */
 export function V4HardwareAndResiduals() {
-  const chamberRings = v4ById("v4-chambers-rings");
+  const chambersStill = v4ById("v4-chambers-allopatric");
 
   return (
     <div className="space-y-6">
       <div className="panel rounded-[1.75rem] p-6 sm:p-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-lg font-extrabold text-white">
-            Measured Version 4 throughput &amp; Gate G4 parity (Reference CPU · M5 Ultra Metal · RTX 4090 CUDA)
+            Measured Version 4 throughput &amp; 3-way Gate G4 parity (CPU · M5 Ultra Metal · RTX 4090 CUDA)
           </h3>
           <span className="font-mono text-[11px] text-green-300/85">
-            Gate G4: 1.51e-6 rel energy diff · 0 memcheck errors · 5.1e-10 CPU-resume INV-03
+            Gate G4: 5–55 ppb Metal↔CUDA · 1.7e-5 CPU↔GPU · 0 memcheck errors · 5.0e-11 CPU-resume INV-03
           </span>
         </div>
         <div className="mt-4 overflow-x-auto">
@@ -531,28 +532,28 @@ export function V4HardwareAndResiduals() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,0.42fr)_minmax(0,0.58fr)]">
         <figure className="panel relative flex flex-col overflow-hidden rounded-[1.5rem]">
           <a
-            href={chamberRings.src}
+            href={chambersStill.src}
             className="focus-inset relative block aspect-square bg-black"
-            aria-label={`${chamberRings.label}: open full still`}
+            aria-label={`${chambersStill.label}: open full still`}
           >
             {/* eslint-disable-next-line @next/next/no-img-element -- static export; manifest verifies SHA-256 */}
             <img
-              src={chamberRings.src}
-              width={chamberRings.width}
-              height={chamberRings.height}
+              src={chambersStill.src}
+              width={chambersStill.width}
+              height={chambersStill.height}
               loading="lazy"
               decoding="async"
-              alt={`${chamberRings.label}: ${chamberRings.caption}`}
+              alt={`${chambersStill.label}: ${chambersStill.caption}`}
               className="h-full w-full object-cover"
             />
             <Reticle inset={8} size={12} />
             <span className="pointer-events-none absolute bottom-3 left-3 rounded-full border border-white/10 bg-black/70 px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-green-200 uppercase backdrop-blur-md">
-              tick {grouped(chamberRings.tick)} · {grouped(chamberRings.live)} alive
+              tick {grouped(chambersStill.tick)} · {grouped(chambersStill.live)} alive · {chambersStill.zoom}×
             </span>
           </a>
           <figcaption className="p-4">
-            <span className="text-[14px] font-bold text-white">{chamberRings.label}</span>
-            <p className="mt-1.5 text-[12.5px] leading-relaxed text-slate-400">{chamberRings.caption}</p>
+            <span className="text-[14px] font-bold text-white">{chambersStill.label}</span>
+            <p className="mt-1.5 text-[12.5px] leading-relaxed text-slate-400">{chambersStill.caption}</p>
           </figcaption>
         </figure>
 

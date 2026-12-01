@@ -1,1182 +1,1274 @@
-//! Reference CPU engine for `field-ecology-v4` (`V4-04`, `INV-01`..`INV-15`).
+//! Reference CPU engine for `field-ecology-v4` multicellular biophysics
+//! (`INV-01`..`INV-07`, `INV-09`..`INV-15`).
 //!
-//! Authoritative, deterministic, cancel-safe (`C.8`) tick state machine serving
-//! as the scalar reference oracle for Apple Silicon Metal (`V4-06`) and NVIDIA
-//! RTX 4090 CUDA (`V4-07`) backends:
-//! 1. Phase 1: 1x organism & selective tight-junction density, 2x self-subtracted
-//!    C1 TSC subgrid pure-field (`INV-08`) OR spatial-hash hard-core sterics;
-//!    selective tight-junction conserved diffusion & decay, 8 morphogens, and
-//!    short-range protease `L`; Beer-Lambert shaded ambient sunlight; 2D viscous
-//!    fluid + flux-conservative upwind advection; far-field energy cache.
-//! 2. Phase 2: 128-input SO(2)-equivariant Geometric Spatial Retina (Option A
-//!    `geometric` vs Option B `pinhole`), independent 2-hidden-layer F16 brain
-//!    (`128 -> H1 -> H2 -> 48` + `E_reg[8x8]`), bounded GRU epigenetic state `h'`,
-//!    and clonal expressed 8D chemistry `a_eff(h')` (Option A vs Option B).
-//! 3. Phase 3: Two-pass demand/grant uptake from immutable `obs_field` (`INV-04`),
-//!    modulated by neural uptake valve.
-//! 4. Phase 4: Ordered single-spend per-organism settlement (`INV-05`):
-//!    - Expressed 8D chemistry + symplectic byproduct recycling,
-//!    - Chemical toxicity + short-range protease damage vs immunity armor,
-//!      releasing `lytic_release_fraction` of victim energy directly into conserved
-//!      field `e` (`Transfer::LyticRelease`, exact `INV-03`),
-//!    - Basal * senescence * quadratic immunity armor maintenance, sensor,
-//!      controller, and active epigenetic remodeling (`Flow::Remodeling`),
-//!    - Exact exponential overdamped Stokesian mechanics + focal-adhesion anchoring
-//!      `gamma_eff = gamma_base * (1 + anchor_gain * anchor^2)` + steric acceleration
-//!      + Newton's 3rd-law fluid recoil + barrier reflection,
-//!    - Bidirectional paid morphogen secretion AND two-pass enzymatic clearing
-//!      (`Flow::Signaling`) + protease nozzle secretion,
-//!    - Conserved & neural-directed lytic emission at post-motion position (`C.4`),
-//!    - Atomic oriented budding + asymmetric epigenetic division + clonal fidelity (`C.5`),
-//!    - Tiny-energy clearing & expressed-chemistry corpse recycling.
-//! 5. Phase 5: Two-pass enzymatic morphogen clearing, fluid recoil fold, strict
-//!    `INV-01`/`INV-02`/`INV-03` ledger closure, and atomic publication (`C.8`).
+//! Canonical scalar oracle matching the Apple Silicon Metal (`flife-backend-metal`)
+//! and NVIDIA RTX 4090 CUDA (`cuda/flife_cuda_v4.cu`) backends 1:1:
+//! 1. **Phase 1 — Uniform Periodic Spatial Hash:** Bins live organisms into cells
+//!    of width `>= R_adh` (deterministic ascending-`id` order, cap `MAX_BIN_CELLS`).
+//! 2. **Phase 2 — Fused Pairwise Biophysics & Quadrant Contact Sensing (Pass 1):**
+//!    Pure read of immutable tick-`n` state computing Hertzian hard-core repulsion,
+//!    selective homotypic/heterotypic cadherin adhesion modulated by Nissen PCP
+//!    apical-basal wedge polarity, Kelvin-Voigt internal tissue viscosity, active
+//!    Newton's-3rd-law actomyosin contraction & tangential crawling shear, clamped
+//!    PCP torque, 4-quadrant contact & kin/non-kin sensors, gap-junction bioelectric
+//!    neighbor `h_nbr`, donor-capped `gap_scale[i]`, and victim-capped `prey_scale[i]`.
+//! 3. **Phase 3 — Lean `28 -> H -> 16` + `E_reg[4x4]` F16 Neural Inference:**
+//!    Evaluates every organism's independent F16 recurrent controller and updates
+//!    bioelectric state `h'` and epigenetically expressed 4D chemistry `c_eff(h')`.
+//! 4. **Phase 4 — Exact Two-Pass Conservative Exchange & Settlement (Pass 2):**
+//!    Two-pass `INV-04` conserved field uptake with autotroph-vs-armor/bite tradeoffs,
+//!    two-pass `INV-03` donor-capped gap-junction ATP transfer (`Transfer::Trophallaxis`),
+//!    two-pass `INV-03` victim-capped contact phagocytosis + detritus (`Transfer::LyticRelease`),
+//!    basal/senescence/armor/bite maintenance, viscoelastic Stokesian motion with
+//!    ATP-paid active work, paid scent secretion, Hippo-YAP crowding-gated oriented
+//!    mitosis (`INV-06`, `INV-11`, `INV-12`), and corpse recycling.
+//! 5. **Phase 5 — Conserved Field Transport, Drifting Blooms & Ledger Closure:**
+//!    5-plane conserved diffusion+decay (`INV-02`), 2-plane scent diffusion+decay,
+//!    `C.17` drifting patchy blooms, and strict `INV-03` `TickLedger` closure.
 
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
-use flife_core::binary16::F16;
 use flife_core::canonical::{Sha256Digest, Sha256Stream};
-use flife_core::clock::{Tick, TimeStep, age_seconds, stable_phase};
-use flife_core::ids::{Generation, IdSequence, LineageId, OrganismId};
+use flife_core::clock::{Tick, TimeStep};
+use flife_core::ids::{IdSequence, LineageId, OrganismId};
 use flife_core::ledger::{
-    CompensatedSum, EnergyBudget, EnergyLedger, Flow, Holdings, LedgerState, ResidualBudget,
-    TickClosure, TickLedger, Transfer,
+    CompensatedSum, EnergyBudget, EnergyLedger, Flow, Holdings, ResidualBudget, Transfer,
 };
 use flife_core::model::{
-    FIELD_ECOLOGY_V4, FIELD_ECOLOGY_V4_CHEMISTRY_ONLY, FIELD_ECOLOGY_V4_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V4_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V4_CHEMISTRY_ONLY, FIELD_ECOLOGY_V4_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V4_FRESH_OFFSPRING, V4_ACTION_WIDTH, V4_RECURRENT_WIDTH, V4_SENSOR_WIDTH,
 };
 use flife_core::numerics::{exp_neg, expm1_neg};
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
 use flife_core::v4::{V4Config, WORLD_V4_CHUNK_VERSION};
-use flife_core::{CoreError, ValidatedConfig};
+use flife_core::{CoreError, RunConfig, ValidatedConfig, validate};
 use flife_field::footprint::BufferLimits;
-use flife_field::invariants::{ConeTolerance, FieldSummary};
-use flife_field::v4::{
-    V4_BARRIER_PLANE, V4_FLUID_UX_PLANE, V4_FLUID_UY_PLANE, V4_MOMENT_COUNT, V4_MORPHOGEN_COUNT,
-    V4_PLANES, V4FieldPair, V4FieldState, V4FluidScratch, V4GrantPacket,
-    V4MorphogenClearingBuffer, V4TransportReport, advect_v4_scalars_upwind,
-    apply_v4_ambient_sunlight, build_v4_environment_barriers, cell_of_v4_position,
-    rebuild_v4_wall_proximity, recompute_v4_derived_pressure_and_vorticity,
-    resolve_and_debit_v4_uptake, snap_to_v4_fluid_position, step_v4_position_with_barriers,
-    step_v4_viscous_fluid, transport_v4_diffusion_and_decay, update_v4_sterics_and_densities,
-};
-use flife_genome::v4_mutation::{V4Genome, founder_v4_genome, mutate_v4_genome};
-use flife_neural::v3_abi::symplectic_partner_8;
-use flife_neural::v4_abi::{
-    V4_OUTPUT_LEN, V4_REC_LEN, V4ActionDecoding, V4BrainShape, V4OrganismSenseInput,
-    V4SensorScales, active_motor_acceleration_v4, compute_v4_expressed_affinity, decode_v4_actions,
-    evaluate_v4_brain_f16, observe_v4, update_v4_recurrent_state,
-};
+use flife_field::invariants::ConeTolerance;
+use flife_field::v4::{V4_ENERGY_PLANE, V4_FIRST_MOMENT_PLANE, V4_MOMENT_COUNT, V4FieldState};
+pub use flife_genome::v4_mutation::{V4Genome, founder_v4_genome, mutate_v4_genome};
+pub use flife_neural::v4_abi::{V4BrainShape, eval_v4_brain, express_epigenetic_chem};
 
-/// Magic prefix of a sealed binary `field-ecology-v4` Checkpoint v5 (`FLV4CKPT`).
-pub const V4_CHECKPOINT_MAGIC: [u8; 8] = *b"FLV4CKPT";
+/// Magic prefix for sealed `field-ecology-v4` multicellular checkpoints (`v6`).
+pub const V4_CHECKPOINT_MAGIC: [u8; 8] = *b"FLV4CK06";
 
-/// Which `field-ecology-v4*` scientific model or Gate G9 control variant a world runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Deterministic per-bin neighbor safety cap (identical across CPU, Metal, and CUDA).
+pub const V4_MAX_BIN_CELLS: usize = 48;
+
+/// Model control/ablation variant selected by `config.model`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V4ModelVariant {
-    /// Full closed-loop `field-ecology-v4`.
+    /// Full evolving `field-ecology-v4`.
     Full,
-    /// `field-ecology-v4-chemistry-only`: zero raw controller outputs (H2 control).
+    /// Zeroed raw neural outputs (`field-ecology-v4-chemistry-only`).
     ChemistryOnly,
-    /// `field-ecology-v4-fresh-offspring`: founder-drawn newborn genomes (inheritance control).
+    /// Founder-drawn newborn genomes (`field-ecology-v4-fresh-offspring`).
     FreshOffspring,
-    /// `field-ecology-v4-fixed-controller`: frozen controller weights across births.
+    /// Fixed neural weights with evolving traits (`field-ecology-v4-fixed-controller`).
     FixedController,
 }
 
 impl V4ModelVariant {
-    /// Resolve the variant from a validated model name.
-    ///
-    /// # Errors
-    /// [`CoreError::UnknownAlgorithm`] if `model` is not a `field-ecology-v4*` model.
-    pub fn from_model_name(model: &str) -> Result<Self, CoreError> {
+    /// Parse variant from canonical model string.
+    #[must_use]
+    pub fn from_model(model: &str) -> Self {
         match model {
-            FIELD_ECOLOGY_V4 => Ok(Self::Full),
-            FIELD_ECOLOGY_V4_CHEMISTRY_ONLY => Ok(Self::ChemistryOnly),
-            FIELD_ECOLOGY_V4_FRESH_OFFSPRING => Ok(Self::FreshOffspring),
-            FIELD_ECOLOGY_V4_FIXED_CONTROLLER => Ok(Self::FixedController),
-            other => Err(CoreError::UnknownAlgorithm {
-                role: "model",
-                name: other.to_owned(),
-            }),
+            FIELD_ECOLOGY_V4_CHEMISTRY_ONLY => Self::ChemistryOnly,
+            FIELD_ECOLOGY_V4_FRESH_OFFSPRING => Self::FreshOffspring,
+            FIELD_ECOLOGY_V4_FIXED_CONTROLLER => Self::FixedController,
+            _ => Self::Full,
         }
     }
 }
 
-/// One live organism in a [`V4World`].
+/// Authoritative committed state of one live `field-ecology-v4` cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V4Organism {
-    /// Stable monotonic organism identity (never reused on death, `INV-07`).
+    /// Monotonic, never-reused stable organism identity (`INV-07`).
     pub id: OrganismId,
-    /// Founding lineage identity for evolutionary diversity tracking.
+    /// Founding lineage identifier (preserved across mitosis).
     pub lineage: LineageId,
-    /// Ancestral generation count (`0` for founders).
-    pub generation: Generation,
-    /// Tick at which this organism was born.
-    pub birth_tick: Tick,
-    /// Earliest tick at which this organism may attempt reproduction.
-    pub cooldown_until: Tick,
-    /// Stable controller evaluation phase (`id % eval_interval`).
-    pub phase: u32,
-    /// Wrapped world position `[x, y]` (strictly in a fluid cell `B == 0`).
+    /// Continuous torus/chamber position `[x, y]`.
     pub position: [f64; 2],
-    /// World velocity `[vx, vy]`.
+    /// Continuous velocity `[vx, vy]`.
     pub velocity: [f64; 2],
-    /// Continuous body heading `theta in [0, 2*pi)`.
+    /// Apical/forward body-frame orientation `theta in [0, 2*pi)`.
     pub heading: f64,
-    /// Internal spendable ecological energy (`E > 0`, `INV-01`).
+    /// Strictly positive committed internal energy `E > 0` (`INV-01`).
     pub energy: f64,
-    /// Recent energy change rate `(E_now - E_prev) / dt`.
-    pub recent_energy_delta: f64,
-    /// Held linear raw controller outputs (`48` F32 values).
-    pub held_raw: [f32; V4_OUTPUT_LEN],
-    /// Whether `held_raw` is valid (`false` for newborns so they force-evaluate on first tick, `C.13`).
-    pub held_valid: bool,
-    /// Current 8D bounded recurrent epigenetic state `h in [-1, 1]^8`.
-    pub recurrent_state: [f32; V4_REC_LEN],
-    /// Current expressed 8D unit chemical affinity `a_eff` on `S^7`.
-    pub expressed_affinity: [f64; V4_MOMENT_COUNT],
-    /// Previous tick's focal-adhesion anchoring activation `[0, 1]`.
-    pub prev_anchor: f32,
-    /// Previous tick's metabolic immunity armor activation `[0, 1]`.
-    pub prev_immunity: f32,
-    /// Previous tick's tight-junction expression `[0, 1]`.
-    pub prev_tj: f32,
-    /// Independent heritable genome (`INV-13`).
+    /// Previous tick energy (for exact `dE/dt` sensor).
+    pub prev_energy: f64,
+    /// Integer age in ticks (`INV-11`).
+    pub age_ticks: u64,
+    /// Earliest tick at which next mitosis may be attempted.
+    pub cooldown_until: Tick,
+    /// Recurrent bioelectric/epigenetic internal state `h in [-1, 1]^4`.
+    pub recurrent: [f32; V4_RECURRENT_WIDTH as usize],
+    /// Epigenetically expressed unit 4D cadherin/chemistry vector `c_eff(h)` on `S^3`.
+    pub expressed_chem: [f32; V4_MOMENT_COUNT],
+    /// Held adhesion expression `g_adh in [0, 1]` (immutable during Pass 1).
+    pub adhesion: f32,
+    /// Held actomyosin contractile command `u_con in [-1, 1]`.
+    pub contractile: f32,
+    /// Held tangential crawling shear command `u_sh in [-1, 1]`.
+    pub shear_crawl: f32,
+    /// Held physical membrane armor `m in [0, 1]`.
+    pub armor: f32,
+    /// Held contact phagocytosis / bite activity `p in [0, 1]`.
+    pub bite: f32,
+    /// Held apical-basal polarity strength `alpha_pol in [0, 1]`.
+    pub polarity_strength: f32,
+    /// Held spontaneous wedge curvature `beta in [-max_wedge, max_wedge]`.
+    pub wedge: f32,
+    /// Last tick's weighted physical neighbor contact count (for metrics & Hippo-YAP).
+    pub contact_count: f32,
+    /// Heritable genome.
     pub genome: V4Genome,
 }
 
-/// Per-tick scientific and ecological report produced by [`V4World::step`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct V4TickReport {
-    /// Committed tick index after advancing.
-    pub tick: Tick,
-    /// Live population count after commit.
-    pub population: u32,
-    /// Births committed this tick.
-    pub births: u32,
-    /// Births refused by population ceiling this tick (`INV-12`).
-    pub refused_births_capacity: u32,
-    /// Deaths collected this tick.
-    pub deaths: u32,
-    /// Energy ledger closure verifying `INV-03`.
-    pub closure: TickClosure,
-    /// Diffusion & decay report.
-    pub transport: V4TransportReport,
-    /// Maximum fluid speed after update.
-    pub fluid_max_speed: f64,
-    /// RMS fluid vorticity.
-    pub fluid_rms_vorticity: f64,
-    /// Number of upwind advection substeps executed.
-    pub fluid_advection_substeps: u32,
-    /// Committed field `INV-01`/`INV-02` summary.
-    pub field: FieldSummary,
-    /// Distinct surviving founding lineages.
-    pub distinct_lineages: u32,
-    /// Mean internal organism energy (`0.0` if extinct).
-    pub mean_energy: f64,
-    /// Total morphogen mass across all 8 channels.
-    pub total_morphogen_mass: f64,
-    /// Total extracellular protease enzyme mass (`Plane 17`).
-    pub total_protease_mass: f64,
-    /// Mean variance of recurrent epigenetic state `h` across live organisms.
-    pub epigenetic_variance: f64,
-    /// Mean Euclidean divergence `||a_eff - a_base||_2` across live organisms (clonal differentiation!).
-    pub epigenetic_chemistry_divergence: f64,
-    /// Total conserved energy released via extracellular lytic digestion this tick (`Transfer::LyticRelease`).
-    pub lytic_released_energy: f64,
-    /// Total energy dissipated on active epigenetic remodeling this tick (`Flow::Remodeling`).
-    pub remodeling_dissipated: f64,
-    /// Mean focal-adhesion anchor activation `[0, 1]`.
-    pub mean_anchor: f64,
-    /// Mean immunity armor expression `[0, 1]`.
-    pub mean_immunity: f64,
-    /// Mean tight-junction expression `[0, 1]`.
-    pub mean_tight_junction: f64,
-    /// Ambient sunlight energy injected this tick.
-    pub ambient_injected: f64,
+/// Per-tick telemetry & conservation summary for `field-ecology-v4`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct V4TickMetrics {
+    /// Committed tick after step.
+    pub tick: u64,
+    /// Live cell count.
+    pub population: usize,
+    /// Committed births during this tick.
+    pub births: u64,
+    /// Deaths during this tick.
+    pub deaths: u64,
+    /// Births refused by population capacity ceiling (`INV-12`).
+    pub refused_births: u64,
+    /// Total conserved field energy `sum_c e_c`.
+    pub field_energy: f64,
+    /// Total organism internal energy `sum_i E_i`.
+    pub organism_energy: f64,
+    /// Absolute `INV-03` ledger residual for this tick.
+    pub ledger_residual: f64,
+    /// Total ATP transferred across gap junctions this tick.
+    pub gap_energy_flow: f64,
+    /// Total energy extracted by direct contact predation this tick.
+    pub predation_energy_flow: f64,
+    /// Total signaling dissipation (`Flow::Signaling`) this tick.
+    pub signaling_flow: f64,
+    /// Mean weighted contact count per cell (`> 1.5` indicates cohesive tissues).
+    pub mean_contacts: f64,
+    /// Fraction of cells currently in adhesive contact (`contact_count >= 0.5`).
+    pub cluster_fraction: f64,
+    /// Mean expressed adhesion across live cells.
+    pub mean_adhesion: f64,
+    /// Mean expressed membrane armor across live cells.
+    pub mean_armor: f64,
+    /// Mean expressed contact predation bite across live cells.
+    pub mean_bite: f64,
+    /// Mean speed across live cells (`world_units / s`).
+    pub mean_speed: f64,
+    /// Mean Euclidean divergence `||c_eff - c_base||_2` (clonal differentiation metric).
+    pub epigenetic_divergence: f64,
+    /// Distinct founding lineages surviving.
+    pub distinct_lineages: usize,
 }
 
-/// Complete, authoritative, cancel-safe `field-ecology-v4` simulation world.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, Default)]
+struct Pass1CellOut {
+    f_mech: [f64; 2],
+    torque_passive: f64,
+    gap_demand: f64,
+    gap_scale: f64,
+    prey_demand: f64,
+    prey_scale: f64,
+    dens_quad: [f64; 4],
+    kin_quad: [f64; 4],
+    nonkin_front: f64,
+    nonkin_any: f64,
+    h_nbr_sum: [f64; 4],
+    h_nbr_w: f64,
+    nbr_e_sum: f64,
+    contact_count: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SpatialHash {
+    bx: usize,
+    by: usize,
+    inv_bw: f64,
+    inv_bh: f64,
+}
+
+impl SpatialHash {
+    fn new(ww: f64, wh: f64, cutoff: f64) -> Self {
+        let r = cutoff.max(0.25);
+        let bx = ((ww / r).floor() as usize).max(3);
+        let by = ((wh / r).floor() as usize).max(3);
+        Self {
+            bx,
+            by,
+            inv_bw: (bx as f64) / ww,
+            inv_bh: (by as f64) / wh,
+        }
+    }
+
+    #[inline]
+    fn bin_coords(&self, pos: [f64; 2]) -> (usize, usize) {
+        let ix = ((pos[0] * self.inv_bw).floor() as isize).rem_euclid(self.bx as isize) as usize;
+        let iy = ((pos[1] * self.inv_bh).floor() as isize).rem_euclid(self.by as isize) as usize;
+        (ix, iy)
+    }
+
+    #[inline]
+    fn bin_index(&self, ix: usize, iy: usize) -> usize {
+        iy * self.bx + ix
+    }
+}
+
+/// Authoritative CPU simulation engine for `field-ecology-v4` multicellular biophysics.
 pub struct V4World {
-    config: ValidatedConfig,
-    variant: V4ModelVariant,
+    validated: ValidatedConfig,
     v4: V4Config,
+    variant: V4ModelVariant,
     shape: V4BrainShape,
-    scales: V4SensorScales,
-    decoding: V4ActionDecoding,
-    step_dt: TimeStep,
+    dt: TimeStep,
     tick: Tick,
-    field_pair: V4FieldPair,
-    obs_field: V4FieldState,
-    fluid_scratch: V4FluidScratch,
-    clearing_buf: V4MorphogenClearingBuffer,
+    next_org_id: IdSequence<OrganismId>,
+    field: V4FieldState,
     organisms: Vec<V4Organism>,
-    next_organism_id: IdSequence<OrganismId>,
-    next_lineage_id: IdSequence<LineageId>,
     ledger: EnergyLedger,
-    cone_tolerance: ConeTolerance,
-    residual_budget: ResidualBudget,
-    // Reusable per-tick scratch buffers
-    demand_scratch: Vec<f64>,
-    grants_scratch: Vec<V4GrantPacket>,
-    positions_scratch: Vec<[f64; 2]>,
-    tj_scratch: Vec<f64>,
-    requests_scratch: Vec<f64>,
-    hardcore_accel_scratch: Vec<[f64; 2]>,
+    last_metrics: V4TickMetrics,
+    // Reusable scratch buffers (zero per-tick heap thrashing)
+    bin_counts: Vec<u32>,
+    bin_offsets: Vec<usize>,
+    bin_cursor: Vec<usize>,
+    bin_sorted: Vec<usize>,
+    pass1: Vec<Pass1CellOut>,
+    cell_density: Vec<f32>,
+    cell_demand: Vec<f64>,
+    org_u_req: Vec<f64>,
+    org_cell: Vec<usize>,
 }
 
 impl V4World {
-    /// Initialize a deterministic `field-ecology-v4` world from `config`.
+    /// Construct a fresh seeded `field-ecology-v4` multicellular biosphere.
     ///
     /// # Errors
-    /// [`CoreError`] on invalid model/config, memory limit exhaustion, or barrier failure.
-    pub fn new(config: ValidatedConfig) -> Result<Self, CoreError> {
-        let variant = V4ModelVariant::from_model_name(&config.config().model)?;
-        let v4 = config
-            .config()
+    /// Returns [`CoreError`] on invalid config, field allocation failure, or ledger init error.
+    pub fn new(validated: ValidatedConfig) -> Result<Self, CoreError> {
+        let mut world = Self::new_empty_shell(validated)?;
+        let cfg = world.validated.config().clone();
+        let init_count = cfg.population.initial_count as usize;
+        let init_e = cfg.population.initial_energy;
+        let ww = world.field.grid().world_width();
+        let wh = world.field.grid().world_height();
+        let blooms = world.field.blooms().to_vec();
+        let bloom_r = world.v4.ambient.bloom_radius;
+        let rng = SemanticRng::new(cfg.seed);
+        let pos_lane = Lane::new(0, LaneKind::Affinity, 1)?;
+
+        world.organisms.reserve(init_count);
+        for idx in 0..init_count {
+            let id = world.next_org_id.issue()?;
+            let lineage = LineageId::new(id.get());
+            let genome = founder_v4_genome(cfg.seed, id, world.shape, &world.v4)?;
+
+            // Place 75% of founders near nutrient blooms (when blooms active) and 25%
+            // across open ocean; never inside a solid barrier cell.
+            let mut pos = [0.5 * ww, 0.5 * wh];
+            for attempt in 0_u64..32 {
+                let w = rng.block(Address {
+                    stream: Stream::Founders,
+                    entity: id.get(),
+                    ordinal: attempt,
+                    lane: pos_lane,
+                    draw: 0,
+                });
+                let cand = if !blooms.is_empty() && (idx % 4) != 3 {
+                    let b = &blooms[idx % blooms.len()];
+                    let ang = half_open_unit(w[0]) * TAU;
+                    let rad = half_open_unit(w[1]).sqrt() * (2.2 * bloom_r);
+                    [
+                        (b.origin[0] + rad * ang.cos()).rem_euclid(ww),
+                        (b.origin[1] + rad * ang.sin()).rem_euclid(wh),
+                    ]
+                } else {
+                    [half_open_unit(w[0]) * ww, half_open_unit(w[1]) * wh]
+                };
+                if !world.field.is_solid_position(cand) {
+                    pos = cand;
+                    break;
+                }
+            }
+            let h_word = rng.block(Address {
+                stream: Stream::Founders,
+                entity: id.get(),
+                ordinal: 99,
+                lane: pos_lane,
+                draw: 0,
+            });
+            let heading = half_open_unit(h_word[0]) * TAU;
+            let expressed = genome.base_chem;
+            let adh = genome.base_adhesion;
+            let pol = genome.base_polarity;
+            let wdg = genome.base_wedge;
+
+            world.organisms.push(V4Organism {
+                id,
+                lineage,
+                position: pos,
+                velocity: [0.0, 0.0],
+                heading,
+                energy: init_e,
+                prev_energy: init_e,
+                age_ticks: 0,
+                cooldown_until: Tick::new(0),
+                recurrent: [0.0; V4_RECURRENT_WIDTH as usize],
+                expressed_chem: expressed,
+                adhesion: adh,
+                contractile: 0.0,
+                shear_crawl: 0.0,
+                armor: 0.20,
+                bite: 0.20,
+                polarity_strength: pol,
+                wedge: wdg,
+                contact_count: 0.0,
+                genome,
+            });
+        }
+
+        world.reseed_ledger_from_current_state()?;
+        Ok(world)
+    }
+
+    /// Allocate an empty world shell without generating founders (used by checkpoint decode).
+    fn new_empty_shell(validated: ValidatedConfig) -> Result<Self, CoreError> {
+        let cfg = validated.config();
+        let v4 = cfg
             .v4
             .clone()
             .ok_or_else(|| {
                 CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
                     path: "v4".to_owned(),
-                    problem: "missing [v4] configuration on field-ecology-v4 model".to_owned(),
+                    problem: "V4World requires a field-ecology-v4 configuration".to_owned(),
                 }])
             })?;
-
-        let shape = V4BrainShape::from_config(&config)?;
-        let grid = V4FieldState::grid_from_v4_config(&config)?;
-        let limits = BufferLimits::new(config.config().execution.maximum_total_bytes);
-        let mut field_pair = V4FieldPair::zeroed(grid, &limits)?;
-        let mut obs_field = V4FieldState::zeroed(grid, &limits)?;
-
-        let world_seed = config.config().seed;
-        build_v4_environment_barriers(field_pair.current_mut(), &v4.environment, world_seed)?;
-        obs_field.copy_static_environment_from(field_pair.current());
-
-        let initial_field_energy = field_pair
-            .current_mut()
-            .seed_uniform_energy(config.config().field_initialization.energy_per_cell)?;
-
-        let pop_cfg = &config.config().population;
-        let eval_interval = config.config().controller.evaluation_interval_ticks;
-        let rng = SemanticRng::new(world_seed);
-        let pos_lane = Lane::new(0, LaneKind::Position, 0)?;
-        let dir_lane = Lane::new(0, LaneKind::Direction, 0)?;
-
-        let mut next_organism_id = IdSequence::<OrganismId>::starting_at(1);
-        let mut next_lineage_id = IdSequence::<LineageId>::starting_at(1);
-        let mut organisms = Vec::with_capacity(pop_cfg.initial_count as usize);
-        let mut initial_org_energy = CompensatedSum::ZERO;
-
-        for _ in 0..pop_cfg.initial_count {
-            let id = next_organism_id.issue()?;
-            let lineage = next_lineage_id.issue()?;
-            let p_block = rng.block(Address {
-                stream: Stream::Founders,
-                entity: id.get(),
-                ordinal: 0,
-                lane: pos_lane,
-                draw: 0,
-            });
-            let d_block = rng.block(Address {
-                stream: Stream::Founders,
-                entity: id.get(),
-                ordinal: 0,
-                lane: dir_lane,
-                draw: 0,
-            });
-            let raw_pos = [
-                half_open_unit(p_block[0]) * grid.world_width(),
-                half_open_unit(p_block[1]) * grid.world_height(),
-            ];
-            let pos = snap_to_v4_fluid_position(field_pair.current(), raw_pos)?;
-            let heading = half_open_unit(d_block[0]) * TAU;
-            let genome = founder_v4_genome(world_seed, id, shape)?;
-            let phase = stable_phase(id, eval_interval)?;
-            let expressed_affinity = genome.affinity_base; // h == 0 at founding
-            initial_org_energy.add(pop_cfg.initial_energy);
-
-            organisms.push(V4Organism {
-                id,
-                lineage,
-                generation: Generation::FOUNDER,
-                birth_tick: Tick::ZERO,
-                cooldown_until: Tick::ZERO,
-                phase,
-                position: pos,
-                velocity: [0.0, 0.0],
-                heading,
-                energy: pop_cfg.initial_energy,
-                recent_energy_delta: 0.0,
-                held_raw: [0.0; V4_OUTPUT_LEN],
-                held_valid: false,
-                recurrent_state: [0.0; V4_REC_LEN],
-                expressed_affinity,
-                prev_anchor: 0.0,
-                prev_immunity: 0.0,
-                prev_tj: 0.5,
-                genome,
-            });
-        }
-
-        let opening = Holdings::new(initial_field_energy, initial_org_energy.value())?;
-        let residual_budget = ResidualBudget::new(1e-4, 2e-5, 2e-4)?;
-        let ledger = EnergyLedger::new(opening, residual_budget);
-        let cone_tolerance = ConeTolerance::new(1e-5, 1e-4)?;
-        let step_dt = config.report().timestep;
-        let scales = V4SensorScales::from_config(&config);
-        let decoding = V4ActionDecoding::from_config(&config);
-        let cells = field_pair.current().cell_count();
+        let variant = V4ModelVariant::from_model(&cfg.model);
+        let h = cfg.controller.hidden_widths.first().copied().unwrap_or(16);
+        let shape = V4BrainShape::new(h)?;
+        let dt = TimeStep::new(cfg.world.tick_numerator, cfg.world.tick_denominator)?;
+        let field = V4FieldState::from_validated(&validated, BufferLimits::host())?;
+        let n_cells = field.cell_count();
+        let initial_holdings = Holdings::new(field.conserved_energy_total(), 0.0)?;
+        let ledger = EnergyLedger::new(initial_holdings, default_residual_budget()?);
 
         Ok(Self {
-            config,
-            variant,
+            validated,
             v4,
+            variant,
             shape,
-            scales,
-            decoding,
-            step_dt,
-            tick: Tick::ZERO,
-            field_pair,
-            obs_field,
-            fluid_scratch: V4FluidScratch::new(cells),
-            clearing_buf: V4MorphogenClearingBuffer::new(cells),
-            organisms,
-            next_organism_id,
-            next_lineage_id,
+            dt,
+            tick: Tick::new(0),
+            next_org_id: IdSequence::<OrganismId>::starting_at(1),
+            field,
+            organisms: Vec::new(),
             ledger,
-            cone_tolerance,
-            residual_budget,
-            demand_scratch: Vec::new(),
-            grants_scratch: Vec::new(),
-            positions_scratch: Vec::new(),
-            tj_scratch: Vec::new(),
-            requests_scratch: Vec::new(),
-            hardcore_accel_scratch: Vec::new(),
+            last_metrics: V4TickMetrics::default(),
+            bin_counts: Vec::new(),
+            bin_offsets: Vec::new(),
+            bin_cursor: Vec::new(),
+            bin_sorted: Vec::new(),
+            pass1: Vec::new(),
+            cell_density: vec![0.0_f32; n_cells],
+            cell_demand: vec![0.0_f64; n_cells],
+            org_u_req: Vec::new(),
+            org_cell: Vec::new(),
         })
     }
 
-    /// Validated configuration of this world.
-    #[must_use]
-    pub const fn config(&self) -> &ValidatedConfig {
-        &self.config
+    fn reseed_ledger_from_current_state(&mut self) -> Result<(), CoreError> {
+        let holdings = Holdings::new(
+            self.field.conserved_energy_total(),
+            self.organism_energy_total(),
+        )?;
+        self.ledger = EnergyLedger::new(holdings, default_residual_budget()?);
+        self.last_metrics = V4TickMetrics {
+            tick: self.tick.get(),
+            population: self.organisms.len(),
+            field_energy: holdings.field(),
+            organism_energy: holdings.organisms(),
+            ..V4TickMetrics::default()
+        };
+        Ok(())
     }
 
-    /// Active `[v4]` configuration.
+    /// Validated run configuration.
+    #[must_use]
+    pub const fn config(&self) -> &ValidatedConfig {
+        &self.validated
+    }
+
+    /// Active `[v4]` biophysics config.
     #[must_use]
     pub const fn v4_config(&self) -> &V4Config {
         &self.v4
     }
 
-    /// Active model/control variant.
+    /// Brain shape (`28 -> H -> 16` + `E_reg[4x4]`).
     #[must_use]
-    pub const fn variant(&self) -> V4ModelVariant {
-        self.variant
-    }
-
-    /// Active 2-layer brain shape (`128 -> H1 -> H2 -> 48` + `E_reg[8x8]`).
-    #[must_use]
-    pub const fn brain_shape(&self) -> V4BrainShape {
+    pub const fn shape(&self) -> V4BrainShape {
         self.shape
     }
 
-    /// Current committed tick index.
+    /// Current committed tick.
     #[must_use]
     pub const fn tick(&self) -> Tick {
         self.tick
     }
 
-    /// Committed 24-plane field state (`INV-10`).
+    /// Simulation time step.
     #[must_use]
-    pub const fn field(&self) -> &V4FieldState {
-        self.field_pair.current()
+    pub const fn dt(&self) -> TimeStep {
+        self.dt
     }
 
-    /// Committed live organisms in deterministic identity order.
+    /// Next monotonic organism ID to be issued.
     #[must_use]
-    pub fn organisms(&self) -> &[V4Organism] {
-        &self.organisms
-    }
-
-    /// Next monotonic organism ID to assign (`INV-07`).
-    #[must_use]
-    pub const fn next_organism_id_value(&self) -> u64 {
-        match self.next_organism_id.next_raw() {
+    pub const fn next_org_id_raw(&self) -> u64 {
+        match self.next_org_id.next_raw() {
             Some(v) => v,
             None => u64::MAX,
         }
     }
 
-    /// Committed energy ledger.
+    /// Read-only field reference.
     #[must_use]
-    pub const fn ledger(&self) -> &EnergyLedger {
-        &self.ledger
+    pub const fn field(&self) -> &V4FieldState {
+        &self.field
     }
 
-    /// Replace committed state from an external GPU backend snapshot (Metal or CUDA)
-    /// so canonical SHA-256 digests and Checkpoint v5 files can be written cleanly.
+    /// Mutable field reference (for tests & GPU sync).
+    pub fn field_mut(&mut self) -> &mut V4FieldState {
+        &mut self.field
+    }
+
+    /// Committed live organisms.
+    #[must_use]
+    pub fn organisms(&self) -> &[V4Organism] {
+        &self.organisms
+    }
+
+    /// Mutable live organisms (for unit tests & GPU checkpoint hydration).
+    pub fn organisms_mut(&mut self) -> &mut Vec<V4Organism> {
+        &mut self.organisms
+    }
+
+    /// Replace organisms directly and re-open ledger (used by unit tests and backend sync).
     ///
     /// # Errors
-    /// [`CoreError`] if field length does not match `24 * cells`.
-    pub fn restore_from_backend_snapshot(
+    /// Returns [`CoreError`] if ledger re-open fails.
+    pub fn replace_state(
         &mut self,
-        tick: u64,
-        next_organism_id: u64,
-        field_planes: &[f32],
+        tick: Tick,
+        next_org_id: u64,
         organisms: Vec<V4Organism>,
     ) -> Result<(), CoreError> {
-        let expected = self.field_pair.current().as_slice().len();
-        if field_planes.len() != expected {
-            return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
-                path: "backend_snapshot.field".to_owned(),
-                problem: format!(
-                    "field slice length {} does not match expected {expected}",
-                    field_planes.len()
-                ),
-            }]));
-        }
-        self.tick = Tick::new(tick);
-        self.next_organism_id = IdSequence::starting_at(next_organism_id.max(1));
-        let max_lineage = organisms.iter().map(|o| o.lineage.get()).max().unwrap_or(0);
-        let cur_next_lin = self.next_lineage_id.next_raw().unwrap_or(1);
-        self.next_lineage_id =
-            IdSequence::starting_at(cur_next_lin.max(max_lineage.saturating_add(1)));
-
-        self.field_pair
-            .current_mut()
-            .as_mut_slice()
-            .copy_from_slice(field_planes);
-        rebuild_v4_wall_proximity(self.field_pair.current_mut());
-        let _ = recompute_v4_derived_pressure_and_vorticity(
-            self.field_pair.current_mut(),
-            &self.v4.sterics,
-        )?;
-        self.obs_field
-            .copy_static_environment_from(self.field_pair.current());
+        self.tick = tick;
+        self.next_org_id = IdSequence::<OrganismId>::starting_at(next_org_id.max(1));
         self.organisms = organisms;
-
-        let field_e = self.field_pair.current().conserved_energy_total();
-        let mut org_e = CompensatedSum::ZERO;
-        for org in &self.organisms {
-            org_e.add(org.energy);
-        }
-        let holdings = Holdings::new(field_e, org_e.value())?;
-        self.ledger = EnergyLedger::new(holdings, self.residual_budget);
-        Ok(())
+        self.field.refresh_open_cell_count();
+        self.reseed_ledger_from_current_state()
     }
 
-    /// Advance the world by one ordered scientific tick (`C.8` cancel-safe).
+    /// Most recent tick telemetry summary.
+    #[must_use]
+    pub const fn last_metrics(&self) -> V4TickMetrics {
+        self.last_metrics
+    }
+
+    /// Neumaier-compensated sum of organism internal energies.
+    #[must_use]
+    pub fn organism_energy_total(&self) -> f64 {
+        let mut sum = CompensatedSum::default();
+        for o in &self.organisms {
+            sum.add(o.energy);
+        }
+        sum.value()
+    }
+
+    /// Deterministic state digest across tick, field, and live organisms.
+    #[must_use]
+    pub fn state_digest(&self) -> Sha256Digest {
+        let mut h = Sha256Stream::new();
+        h.update(&self.tick.get().to_le_bytes());
+        h.update(&(self.organisms.len() as u64).to_le_bytes());
+        for &v in self.field.raw_planes() {
+            h.update(&v.to_bits().to_le_bytes());
+        }
+        for o in &self.organisms {
+            h.update(&o.id.get().to_le_bytes());
+            h.update(&o.position[0].to_bits().to_le_bytes());
+            h.update(&o.position[1].to_bits().to_le_bytes());
+            h.update(&o.energy.to_bits().to_le_bytes());
+        }
+        h.finish()
+    }
+
+    /// Advance the world by one exact, energy-conserving tick.
     ///
     /// # Errors
-    /// [`CoreError`] on any invariant violation (`INV-01`..`INV-05`) or overflow.
+    /// Returns [`CoreError`] on invariant violation, numerical fault, or ledger failure.
     #[expect(
         clippy::too_many_lines,
-        reason = "the ordered v4 tick state machine reads clearest as one auditable sequential pipeline"
+        reason = "single sequential 5-phase oracle keeps CPU/Metal/CUDA correspondence auditable"
     )]
-    pub fn step(&mut self) -> Result<V4TickReport, CoreError> {
-        let cfg = self.config.config();
-        let chem = &cfg.chemistry;
-        let costs = &cfg.costs;
-        let repro = &cfg.reproduction;
-        let dt = self.step_dt.seconds_per_tick();
-        let next_tick = self.tick.next()?;
-        let world_seed = cfg.seed;
-
-        let opening_field_e = self.field_pair.current().conserved_energy_total();
-        let mut opening_org_e = CompensatedSum::ZERO;
-        for org in &self.organisms {
-            opening_org_e.add(org.energy);
-        }
-        let opening = Holdings::new(opening_field_e, opening_org_e.value())?;
-        let mut tick_ledger = TickLedger::open(self.tick, opening, self.residual_budget);
-
-        // -----------------------------------------------------------------
-        // Phase 1: Sterics (2x TSC subgrid or hard-core hash), selective TJ
-        //          diffusion/decay + protease, sunlight, fluid & advection
-        // -----------------------------------------------------------------
-        self.obs_field
-            .copy_static_environment_from(self.field_pair.current());
-        self.positions_scratch.clear();
-        self.positions_scratch.reserve(self.organisms.len());
-        self.tj_scratch.clear();
-        self.tj_scratch.reserve(self.organisms.len());
-        for org in &self.organisms {
-            self.positions_scratch.push(org.position);
-            self.tj_scratch.push(f64::from(org.prev_tj));
-        }
-        update_v4_sterics_and_densities(
-            &mut self.obs_field,
-            &self.positions_scratch,
-            &self.tj_scratch,
-            &self.v4.sterics,
-        );
-
-        let hard_core_mode = self.v4.sterics.mode == "hard-core";
-        let subgrid_mode = self.v4.sterics.mode == "subgrid-field";
-        if hard_core_mode {
-            compute_hard_core_excluded_volume(
-                self.obs_field.grid().world_width(),
-                self.obs_field.grid().world_height(),
-                &self.positions_scratch,
-                self.v4.sterics.body_radius,
-                self.v4.sterics.hard_core_stiffness,
-                &mut self.hardcore_accel_scratch,
-            );
-        } else {
-            self.hardcore_accel_scratch.clear();
-        }
-
-        let morph_params = self.v4.morphogen_channel_params();
-        let transport_report = transport_v4_diffusion_and_decay(
-            self.field_pair.current(),
-            &mut self.obs_field,
-            cfg.world.diffusion,
-            cfg.world.decay_per_second,
-            self.v4.sterics.tight_junction_kappa,
-            self.v4.morphogens.enabled,
-            &morph_params,
-            self.v4.trophics.protease_enabled,
-            self.v4.trophics.protease_diffusion,
-            self.v4.trophics.protease_decay_per_second,
-            self.step_dt,
-        )?;
-        if transport_report.conserved_decay_loss > 0.0 {
-            tick_ledger.record(Flow::Decay, transport_report.conserved_decay_loss)?;
-        }
-
-        let ambient_injected = apply_v4_ambient_sunlight(
-            &mut self.obs_field,
-            &self.v4.ambient,
-            self.tick,
-            self.step_dt,
-        );
-        if ambient_injected > 0.0 {
-            tick_ledger.record(Flow::SourcePower, ambient_injected)?;
-        }
-
-        let (fluid_max_speed, fluid_rms_vorticity) = step_v4_viscous_fluid(
-            &mut self.obs_field,
-            &self.v4.fluid,
-            self.step_dt,
-            &mut self.fluid_scratch,
-        )?;
-        let fluid_advection_substeps = advect_v4_scalars_upwind(
-            &mut self.obs_field,
-            &self.v4.fluid,
-            self.v4.trophics.protease_enabled,
-            self.step_dt,
-            &mut self.fluid_scratch,
-        );
-        self.obs_field.rebuild_energy_far();
-
-        let (_cur_ref, next_field) = self.field_pair.split_mut();
-        next_field.as_mut_slice().copy_from_slice(self.obs_field.as_slice());
-        next_field.copy_static_environment_from(&self.obs_field);
-        next_field.pressure_mut().copy_from_slice(self.obs_field.pressure());
-        next_field.vorticity_mut().copy_from_slice(self.obs_field.vorticity());
-
-        // -----------------------------------------------------------------
-        // Phase 2: 128-input SO(2) geometric retina & 2-layer F16 brain
-        // -----------------------------------------------------------------
+    pub fn step(&mut self) -> Result<V4TickMetrics, CoreError> {
+        let cfg = self.validated.config().clone();
+        let dt_s = self.dt.seconds_per_tick();
+        let grid = *self.field.grid();
+        let ww = grid.world_width();
+        let wh = grid.world_height();
+        let n_cells = self.field.cell_count();
         let n_orgs = self.organisms.len();
-        let eval_interval = cfg.controller.evaluation_interval_ticks;
-        let inv_area = 1.0 / self.obs_field.grid().cell_area();
-        let subgrid_cfg = subgrid_mode.then_some(&self.v4.sterics);
-        let mut observations = Vec::with_capacity(n_orgs);
-        let mut decoded_actions = Vec::with_capacity(n_orgs);
-        let mut evaluated_flags = Vec::with_capacity(n_orgs);
-        let mut next_held_raws = Vec::with_capacity(n_orgs);
-        let mut next_rec_states = Vec::with_capacity(n_orgs);
-        let mut next_affinities = Vec::with_capacity(n_orgs);
-        self.requests_scratch.clear();
-        self.requests_scratch.reserve(n_orgs);
 
-        for org in &self.organisms {
-            let age_s = age_seconds(org.birth_tick, self.tick, self.step_dt)?;
-            let sense_in = V4OrganismSenseInput {
-                position: org.position,
-                velocity: org.velocity,
-                heading: org.heading,
-                energy: org.energy,
-                age_seconds: age_s,
-                energy_change_rate: org.recent_energy_delta,
-                expressed_affinity: org.expressed_affinity,
-                recurrent_state: if self.v4.epigenetics.recurrent_enabled {
-                    org.recurrent_state
-                } else {
-                    [0.0_f32; V4_REC_LEN]
-                },
-                prev_anchor: org.prev_anchor,
-                prev_immunity: org.prev_immunity,
-            };
-            let obs = observe_v4(&self.obs_field, &self.scales, &sense_in, subgrid_cfg);
+        let d0 = 2.0 * self.v4.mechanics.cell_radius;
+        let d_jkr = 0.80 * d0;
+        let r_adh = self.v4.adhesion.range_diameters * d0;
+        let r_adh2 = r_adh * r_adh;
+        let r_bite = self.v4.trophics.bite_range_diameters * d0;
+        let inv_r_adh = 1.0 / r_adh.max(1e-9);
+        let inv_r_adh2 = inv_r_adh * inv_r_adh;
+        let inv_d0 = 1.0 / d0.max(1e-9);
+        let inv_adh_span = 1.0 / (r_adh - d_jkr).max(1e-9);
+        let inv_r_bite = 1.0 / r_bite.max(1e-9);
 
-            let due = !org.held_valid
-                || ((next_tick.get() % u64::from(eval_interval)) as u32 == org.phase);
-            let raw = if due {
-                match self.variant {
-                    V4ModelVariant::ChemistryOnly => [0.0_f32; V4_OUTPUT_LEN],
-                    _ => evaluate_v4_brain_f16(self.shape, &org.genome.weights_f16, &obs.inputs)?,
-                }
-            } else {
-                org.held_raw
-            };
-            let actions = decode_v4_actions(&raw, &self.decoding)?;
-            let rec_next = if due && self.v4.epigenetics.recurrent_enabled {
-                update_v4_recurrent_state(&org.recurrent_state, &actions.h_target, actions.h_gate)
-            } else if self.v4.epigenetics.recurrent_enabled {
-                org.recurrent_state
-            } else {
-                [0.0_f32; V4_REC_LEN]
-            };
-            let aff_next = compute_v4_expressed_affinity(
-                &org.genome.affinity_base,
-                self.shape,
-                &org.genome.weights_f16,
-                &rec_next,
-                self.v4.epigenetics.metabolic_differentiation,
-                self.v4.epigenetics.modulation_strength,
-            );
+        let holdings_before = Holdings::new(
+            self.field.conserved_energy_total(),
+            self.organism_energy_total(),
+        )?;
+        let mut tick_ledger = self.ledger.open(self.tick, holdings_before)?;
 
-            let local_e = self.obs_field.sample_plane_value(0, org.position);
-            let local_r = (local_e * inv_area).max(0.0);
-            let sat = local_r / (local_r + chem.uptake_half_saturation_density);
-            let req = chem.uptake_capacity_per_second * dt * actions.uptake_valve * sat;
-
-            observations.push(obs);
-            decoded_actions.push(actions);
-            evaluated_flags.push(due);
-            next_held_raws.push(raw);
-            next_rec_states.push(rec_next);
-            next_affinities.push(aff_next);
-            self.requests_scratch.push(req);
+        // ------------------------------------------------------------------
+        // Phase 1: Uniform periodic spatial hash (deterministic ascending id)
+        // ------------------------------------------------------------------
+        let shash = SpatialHash::new(ww, wh, r_adh);
+        let n_bins = shash.bx * shash.by;
+        self.bin_counts.resize(n_bins, 0);
+        self.bin_counts.fill(0);
+        for o in &self.organisms {
+            let (ix, iy) = shash.bin_coords(o.position);
+            self.bin_counts[shash.bin_index(ix, iy)] += 1;
+        }
+        self.bin_offsets.resize(n_bins + 1, 0);
+        self.bin_offsets[0] = 0;
+        for b in 0..n_bins {
+            self.bin_offsets[b + 1] = self.bin_offsets[b] + self.bin_counts[b] as usize;
+        }
+        self.bin_cursor.resize(n_bins, 0);
+        self.bin_cursor.copy_from_slice(&self.bin_offsets[..n_bins]);
+        self.bin_sorted.resize(n_orgs, 0);
+        for (i, o) in self.organisms.iter().enumerate() {
+            let (ix, iy) = shash.bin_coords(o.position);
+            let b = shash.bin_index(ix, iy);
+            let pos = self.bin_cursor[b];
+            self.bin_sorted[pos] = i;
+            self.bin_cursor[b] = pos + 1;
+        }
+        // Sort each bin by ascending OrganismId for strict determinism (INV-11)
+        for b in 0..n_bins {
+            let start = self.bin_offsets[b];
+            let end = self.bin_offsets[b + 1];
+            if end - start > 1 {
+                self.bin_sorted[start..end].sort_unstable_by_key(|&idx| self.organisms[idx].id);
+            }
         }
 
-        // -----------------------------------------------------------------
-        // Phase 3: Two-pass demand/grant uptake from immutable obs_field (INV-04)
-        // -----------------------------------------------------------------
-        let _total_debited = resolve_and_debit_v4_uptake(
-            &self.obs_field,
-            next_field,
-            &self.positions_scratch,
-            &self.requests_scratch,
-            &mut self.demand_scratch,
-            &mut self.grants_scratch,
-        );
+        // ------------------------------------------------------------------
+        // Phase 2: Fused Pairwise Biophysics & Quadrant Contact Sensing (Pass 1)
+        // ------------------------------------------------------------------
+        self.pass1.resize(n_orgs, Pass1CellOut::default());
+        let mech = &self.v4.mechanics;
+        let adh = &self.v4.adhesion;
+        let gap = &self.v4.gap_junctions;
+        let troph = &self.v4.trophics;
+        let tau_cad = adh.cadherin_threshold;
+        let inv_one_minus_tau = 1.0 / (1.0 - tau_cad).max(1e-6);
 
-        // -----------------------------------------------------------------
-        // Phase 4: Ordered single-spend per-organism settlement (INV-05)
-        // -----------------------------------------------------------------
-        self.fluid_scratch.clear_impulses();
-        self.clearing_buf.clear_for(next_field.cell_count());
-        let mut next_organisms = Vec::with_capacity(n_orgs + 64);
-        let mut staged_births: Vec<V4Organism> = Vec::new();
-        let mut next_org_id_seq = self.next_organism_id.clone();
-        let rng = SemanticRng::new(world_seed);
-        let birth_lane = Lane::new(0, LaneKind::Attempt, 0)?;
+        for i in 0..n_orgs {
+            let oi = &self.organisms[i];
+            let (bix, biy) = shash.bin_coords(oi.position);
+            let px_i = oi.heading.cos();
+            let py_i = oi.heading.sin();
+            let perp_x_i = -py_i;
+            let perp_y_i = px_i;
 
-        let param_cost =
-            (self.shape.total_params as f64) * costs.neural_energy_per_parameter_evaluation;
-        let base_maint = costs.basal_energy_per_second * dt;
-        let sensor_cost = costs.sensor_energy_per_second_at_unit_scale * dt;
-        let motion_cost_coeff = costs.motion_energy_per_speed_squared_second * dt;
-        let eff_max = chem.maximum_efficiency.clamp(0.0, 1.0);
-        let eff_min = (eff_max * 0.15).clamp(0.0, eff_max);
-        let eff_neutral = 0.5 * (eff_min + eff_max);
-        let cooldown_ticks = self.config.report().cooldown_ticks.get();
-        let max_pop = cfg.population.maximum_count as usize;
-        let mut live_count_proj = n_orgs;
-        let mut births_count = 0_u32;
-        let mut refused_births_capacity = 0_u32;
-        let mut deaths_count = 0_u32;
-        let mut lytic_released_energy = 0.0_f64;
-        let mut remodeling_dissipated = 0.0_f64;
+            let mut out = Pass1CellOut::default();
 
-        let overdamped = self.v4.mechanics.mode == "overdamped";
-        let base_drag = if overdamped {
-            self.v4.mechanics.overdamped_drag_per_second
-        } else {
-            chem.drag_per_second
-        };
-        let bidirectional_morphs = self.v4.morphogens.sculpt_mode == "bidirectional";
+            for dy_b in -1_isize..=1 {
+                let nby = (biy as isize + dy_b).rem_euclid(shash.by as isize) as usize;
+                for dx_b in -1_isize..=1 {
+                    let nbx = (bix as isize + dx_b).rem_euclid(shash.bx as isize) as usize;
+                    let b = shash.bin_index(nbx, nby);
+                    let start = self.bin_offsets[b];
+                    let end = self.bin_offsets[b + 1].min(start + V4_MAX_BIN_CELLS);
+                    for &j in &self.bin_sorted[start..end] {
+                        if j == i {
+                            continue;
+                        }
+                        let oj = &self.organisms[j];
+                        let dx = wrap_delta(oj.position[0] - oi.position[0], ww);
+                        let dy = wrap_delta(oj.position[1] - oi.position[1], wh);
+                        let d2 = dx * dx + dy * dy;
+                        if d2 >= r_adh2 {
+                            continue;
+                        }
+                        let d = d2.sqrt();
+                        let (rx, ry) = if d > 1e-6 {
+                            (dx / d, dy / d)
+                        } else if oi.id < oj.id {
+                            (1.0, 0.0)
+                        } else {
+                            (-1.0, 0.0)
+                        };
+                        let w_d = 1.0 - d * inv_r_adh;
+                        let s_act = (1.0 - d2 * inv_r_adh2).max(0.0);
 
-        for (i, org) in self.organisms.iter().enumerate() {
-            let obs = &observations[i];
-            let act = &decoded_actions[i];
-            let grant = &self.grants_scratch[i];
-            let mut budget = EnergyBudget::new(org.energy)?;
-            let a_cur = org.expressed_affinity;
+                        // Symmetric homotypic + heterotypic cadherin affinity A_ij
+                        let q_homo = dot4_f32(&oi.expressed_chem, &oj.expressed_chem);
+                        let q_het = f64::from(oi.expressed_chem[0]) * f64::from(oj.expressed_chem[1])
+                            + f64::from(oi.expressed_chem[1]) * f64::from(oj.expressed_chem[0])
+                            + f64::from(oi.expressed_chem[2]) * f64::from(oj.expressed_chem[3])
+                            + f64::from(oi.expressed_chem[3]) * f64::from(oj.expressed_chem[2]);
+                        let eta_het =
+                            0.5 * (f64::from(oi.genome.hetero_affinity) + f64::from(oj.genome.hetero_affinity));
+                        let q_cad = (1.0 - eta_het) * q_homo + eta_het * q_het;
+                        let cad_match = ((q_cad - tau_cad) * inv_one_minus_tau).clamp(0.0, 1.0);
+                        let a_ij = if adh.enabled {
+                            (f64::from(oi.adhesion) * f64::from(oj.adhesion))
+                                .max(0.0)
+                                .sqrt()
+                                * cad_match
+                        } else {
+                            0.0
+                        };
 
-            // 4a. Expressed 8D chemistry + symplectic byproduct + extracellular lytic digestion
-            let mut chem_tox_req = 0.0_f64;
-            if grant.energy > 0.0 {
-                let u = grant.energy;
-                let inv_u = 1.0 / u;
-                let mut z_norm_sq = 0.0_f64;
-                let mut align = 0.0_f64;
-                for k in 0..V4_MOMENT_COUNT {
-                    let zk = (grant.moments[k] * inv_u).clamp(-1.0, 1.0);
-                    z_norm_sq += zk * zk;
-                    align += a_cur[k] * zk;
-                }
-                let z_norm = z_norm_sq.sqrt().clamp(0.0, 1.0);
-                let cos_a = if z_norm > 1e-12 {
-                    (align / z_norm).clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                let (eff_neut_cur, polarized_eff) = if self.v4.trophics.strict_trophics {
-                    let pos = cos_a.max(0.0);
-                    (0.35 * eff_max, eff_max * pos * pos)
-                } else {
-                    (eff_neutral, eff_min + (eff_max - eff_min) * (0.5 * (1.0 + cos_a)))
-                };
-                let eff = ((1.0 - z_norm) * eff_neut_cur + z_norm * polarized_eff).clamp(0.0, 1.0);
-                let gain = (u * eff).min(u);
-                let unconverted = (u - gain).max(0.0);
+                        // Apical-basal PCP lateral+wedge factor S_wedge (symmetric!)
+                        let px_j = oj.heading.cos();
+                        let py_j = oj.heading.sin();
+                        let alpha_ij = (f64::from(oi.polarity_strength) * f64::from(oj.polarity_strength))
+                            .max(0.0)
+                            .sqrt();
+                        let bar_beta = 0.5 * (f64::from(oi.wedge) + f64::from(oj.wedge));
+                        let p_dot = px_i * px_j + py_i * py_j;
+                        let ri = px_i * rx + py_i * ry;
+                        let rj = px_j * rx + py_j * ry;
+                        let s_wedge = if adh.pcp_enabled {
+                            let guard = (2.0 * p_dot).clamp(0.0, 1.0);
+                            let raw = (p_dot - ri * rj + bar_beta * (ri - rj))
+                                / (1.0 + bar_beta * bar_beta);
+                            guard * raw.clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let a_eff_ij = a_ij * ((1.0 - 0.65 * alpha_ij) + 0.65 * alpha_ij * s_wedge);
 
-                let waste_credited = if self.v4.trophics.symplectic_waste_fraction > 0.0
-                    && unconverted > 0.0
-                {
-                    let waste_want = unconverted * self.v4.trophics.symplectic_waste_fraction;
-                    let waste_dir = symplectic_partner_8(&a_cur);
-                    next_field.deposit_conserved_cic(org.position, waste_want, &waste_dir)
-                } else {
-                    0.0
-                };
+                        // 1) Ruelle-stable nonlinear hard-core steric incompressibility (d < d0)
+                        let mut f_radial = 0.0_f64;
+                        if d < d0 && mech.hard_core_stiffness > 0.0 {
+                            let x = d * inv_d0;
+                            f_radial -= mech.hard_core_stiffness * (1.0 - x) / x.max(0.25);
+                        }
+                        // 2) Short-range JKR selective cadherin + PCP adhesion (d in (0.80*d0, R_adh))
+                        if d > d_jkr && a_eff_ij > 0.0 && adh.stiffness > 0.0 {
+                            let u = ((d - d_jkr) * inv_adh_span).clamp(0.0, 1.0);
+                            let s_u = 4.0 * u * (1.0 - u);
+                            f_radial += adh.stiffness * a_eff_ij * s_u;
+                        }
 
-                let net_uptake_debit = (u - waste_credited).max(gain);
-                tick_ledger.transfer(Transfer::Uptake, net_uptake_debit, gain)?;
-                if waste_credited > 0.0 {
-                    tick_ledger.transfer(
-                        Transfer::MetabolicByproduct,
-                        waste_credited,
-                        waste_credited,
-                    )?;
-                }
-                budget.credit(gain)?;
+                        // 3) Active Newton's-3rd-law actomyosin contraction/extension
+                        if a_ij > 0.0 && mech.contractile_gain > 0.0 {
+                            let u_con = 0.5 * (f64::from(oi.contractile) + f64::from(oj.contractile));
+                            f_radial += mech.contractile_gain * u_con * a_ij * s_act;
+                        }
+                        out.f_mech[0] += f_radial * rx;
+                        out.f_mech[1] += f_radial * ry;
 
-                let tox_mismatch = (-align).max(0.0);
-                if chem.toxicity_sensitivity > 0.0 && tox_mismatch > 0.0 {
-                    let armor = 1.0 - 0.40 * act.immunity;
-                    chem_tox_req = chem.toxicity_sensitivity * u * tox_mismatch * armor;
+                        // 4) Active Newton's-3rd-law tangential crawling / shear intercalation
+                        if a_ij > 0.0 && mech.shear_crawl_gain > 0.0 {
+                            let tx = -ry;
+                            let ty = rx;
+                            let sh_i = f64::from(oi.shear_crawl) * (px_i * tx + py_i * ty);
+                            let sh_j = f64::from(oj.shear_crawl) * (px_j * tx + py_j * ty);
+                            let f_sh = mech.shear_crawl_gain * a_ij * s_act * (sh_i - sh_j);
+                            out.f_mech[0] += f_sh * tx;
+                            out.f_mech[1] += f_sh * ty;
+                        }
+
+                        // 5) Kelvin-Voigt internal tissue viscosity (exact Newton's 3rd law!)
+                        if a_ij > 0.0 && mech.viscous_coupling > 0.0 {
+                            let vc = mech.viscous_coupling * a_ij * s_act;
+                            out.f_mech[0] += vc * (oj.velocity[0] - oi.velocity[0]);
+                            out.f_mech[1] += vc * (oj.velocity[1] - oi.velocity[1]);
+                        }
+
+                        // 6) Deterministic PCP alignment & wedge curvature torque
+                        if adh.enabled && adh.pcp_enabled && a_ij > 0.0 && adh.pcp_torque_rate > 0.0 {
+                            let cross_p = px_i * py_j - py_i * px_j;
+                            let ri_perp = perp_x_i * rx + perp_y_i * ry;
+                            out.torque_passive +=
+                                alpha_ij * a_ij * s_act * (cross_p - ri * ri_perp + bar_beta * ri_perp);
+                        }
+
+                        // 7) Gap-junction outgoing ATP demand (pure passive Fickian E_i > E_j)
+                        if gap.enabled && a_ij > 0.0 && oi.energy > oj.energy {
+                            out.gap_demand += gap.conductance_per_second
+                                * a_ij
+                                * s_act
+                                * (oi.energy - oj.energy)
+                                * dt_s;
+                        }
+
+                        // 8) Contact predation victim demand (d < R_bite, genetic MHC mismatch > delta_min)
+                        let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
+                        let mismatch = (0.5 * (1.0 - q_mhc)).clamp(0.0, 1.0);
+                        if troph.predation_enabled
+                            && d < r_bite
+                            && mismatch > troph.kin_mismatch_threshold
+                        {
+                            let b_want = troph.bite_rate_per_second
+                                * f64::from(oj.bite)
+                                * (mismatch - troph.kin_mismatch_threshold)
+                                * (1.0 - troph.armor_damage_reduction * f64::from(oi.armor))
+                                * (1.0 - d * inv_r_bite)
+                                * dt_s;
+                            out.prey_demand += b_want.max(0.0);
+                        }
+
+                        // 9) 4-Quadrant body-frame contact & bioelectric neighbor sensors
+                        let f_par = rx * px_i + ry * py_i;
+                        let f_perp = rx * perp_x_i + ry * perp_y_i;
+                        let q_f = f_par.max(0.0);
+                        let q_b = (-f_par).max(0.0);
+                        let q_l = f_perp.max(0.0);
+                        let q_r = (-f_perp).max(0.0);
+                        out.dens_quad[0] += q_f * w_d;
+                        out.dens_quad[1] += q_b * w_d;
+                        out.dens_quad[2] += q_l * w_d;
+                        out.dens_quad[3] += q_r * w_d;
+                        if a_ij > 0.0 {
+                            let kw = a_ij * w_d;
+                            out.kin_quad[0] += q_f * kw;
+                            out.kin_quad[1] += q_b * kw;
+                            out.kin_quad[2] += q_l * kw;
+                            out.kin_quad[3] += q_r * kw;
+                            for k in 0..4 {
+                                out.h_nbr_sum[k] += a_ij * f64::from(oj.recurrent[k]);
+                            }
+                            out.nbr_e_sum += a_ij * oj.energy;
+                            out.h_nbr_w += a_ij;
+                        }
+                        let nk = (mismatch - troph.kin_mismatch_threshold).max(0.0) * w_d;
+                        out.nonkin_front += q_f * nk;
+                        out.nonkin_any += nk;
+                        out.contact_count += w_d;
+                    }
                 }
             }
 
-            // Short-range extracellular protease enzyme damage (attenuated by paid immunity armor)
-            let prot_dmg_req = if self.v4.trophics.protease_enabled
-                && self.v4.trophics.protease_damage_rate > 0.0
-                && obs.local_protease > 0.0
-            {
-                let armor = 1.0 - 0.90 * act.immunity;
-                self.v4.trophics.protease_damage_rate * obs.local_protease * armor * dt
+            // Exact donor cap for gap junctions, then cap predation against remaining energy
+            // so `gap_out + pred_out <= oi.energy` ALWAYS holds (zero overdraft!).
+            out.gap_scale = if out.gap_demand > 1e-12 {
+                ((gap.max_transfer_fraction * oi.energy) / out.gap_demand).min(1.0)
+            } else {
+                0.0
+            };
+            let e_after_gap = (oi.energy - out.gap_scale * out.gap_demand).max(0.0);
+            out.prey_scale = if out.prey_demand > 1e-12 {
+                (e_after_gap / out.prey_demand).min(1.0)
             } else {
                 0.0
             };
 
-            let total_lytic_req = chem_tox_req + prot_dmg_req;
-            if total_lytic_req > 0.0 && !budget.is_exhausted() {
-                let dmg_pay = budget.pay(total_lytic_req)?;
-                let paid = dmg_pay.paid;
-                if paid > 0.0 {
-                    if self.v4.trophics.lytic_release_fraction > 0.0 {
-                        let release_want = paid * self.v4.trophics.lytic_release_fraction;
-                        let purity = self.v4.trophics.lytic_release_purity.clamp(0.0, 1.0);
-                        let mut release_dir = [0.0_f64; V4_MOMENT_COUNT];
-                        for k in 0..V4_MOMENT_COUNT {
-                            release_dir[k] = a_cur[k] * purity;
-                        }
-                        let credited =
-                            next_field.deposit_conserved_cic(org.position, release_want, &release_dir);
-                        tick_ledger.transfer(Transfer::LyticRelease, paid, credited)?;
-                        lytic_released_energy += credited;
-                    } else {
-                        tick_ledger.record(Flow::Toxicity, paid)?;
-                    }
-                }
-            }
+            self.pass1[i] = out;
+        }
 
-            // 4b. Maintenance (basal * senescence * quadratic immunity armor, sensor, controller, remodeling)
-            if !budget.is_exhausted() {
-                let age_s = age_seconds(org.birth_tick, self.tick, self.step_dt)?;
-                let sen_mult = if self.v4.trophics.senescence_scale_seconds > 0.0 {
-                    let ratio = age_s / self.v4.trophics.senescence_scale_seconds;
-                    (1.0 + ratio * ratio).min(self.v4.trophics.senescence_max_multiplier)
-                } else {
-                    1.0
-                };
-                let imm_mult =
-                    1.0 + self.v4.trophics.immunity_maintenance_cost * act.immunity * act.immunity;
-                let p_basal = budget.pay(base_maint * sen_mult * imm_mult)?;
-                if p_basal.paid > 0.0 {
-                    tick_ledger.record(Flow::Maintenance, p_basal.paid)?;
-                }
-            }
-            if !budget.is_exhausted() && sensor_cost > 0.0 {
-                let p_sens = budget.pay(sensor_cost)?;
-                if p_sens.paid > 0.0 {
-                    tick_ledger.record(Flow::SensorCost, p_sens.paid)?;
-                }
-            }
-            if !budget.is_exhausted() && evaluated_flags[i] && param_cost > 0.0 {
-                let p_ctrl = budget.pay(param_cost)?;
-                if p_ctrl.paid > 0.0 {
-                    tick_ledger.record(Flow::ControllerCost, p_ctrl.paid)?;
-                }
-            }
+        // ------------------------------------------------------------------
+        // Phase 3a: Two-pass conserved field uptake (`INV-04`)
+        // ------------------------------------------------------------------
+        self.cell_density.fill(0.0);
+        self.cell_demand.fill(0.0);
+        self.org_u_req.resize(n_orgs, 0.0);
+        self.org_cell.resize(n_orgs, 0);
 
-            // Epigenetic metabolic remodeling cost (Flow::Remodeling)
-            let mut committed_aff = a_cur;
-            if !budget.is_exhausted() {
-                let target_aff = next_affinities[i];
-                let da_sq: f64 = a_cur
-                    .iter()
-                    .zip(target_aff.iter())
-                    .map(|(a, b)| (b - a) * (b - a))
-                    .sum();
-                if self.v4.epigenetics.metabolic_differentiation
-                    && self.v4.epigenetics.remodeling_cost > 0.0
-                    && da_sq > 1e-12
-                {
-                    let rem_req = self.v4.epigenetics.remodeling_cost * da_sq;
-                    let pay = budget.pay(rem_req)?;
-                    if pay.paid > 0.0 {
-                        tick_ledger.record(Flow::Remodeling, pay.paid)?;
-                        remodeling_dissipated += pay.paid;
-                    }
-                    if pay.paid >= rem_req * 0.999_999 {
-                        committed_aff = target_aff;
-                    } else if rem_req > 0.0 {
-                        let frac = (pay.paid / rem_req).clamp(0.0, 1.0);
-                        let mut blended = [0.0_f64; V4_MOMENT_COUNT];
-                        let mut n2 = 0.0_f64;
-                        for k in 0..V4_MOMENT_COUNT {
-                            blended[k] = a_cur[k] + frac * (target_aff[k] - a_cur[k]);
-                            n2 += blended[k] * blended[k];
-                        }
-                        let norm = n2.sqrt();
-                        if norm > 1e-12 {
-                            for c in &mut blended {
-                                *c /= norm;
+        let u_max = cfg.chemistry.uptake_capacity_per_second;
+        let k_u = cfg.chemistry.uptake_half_saturation_density.max(1e-6);
+        let energy_slice = self.field.energy();
+
+        for (i, o) in self.organisms.iter().enumerate() {
+            let c = self.field.cell_of_position(o.position);
+            self.org_cell[i] = c;
+            self.cell_density[c] += 1.0;
+            let e_c = f64::from(energy_slice[c]);
+            if e_c > 0.0 && !self.field.is_solid(c) {
+                let arm_f = (1.0 - troph.armor_uptake_penalty * f64::from(o.armor)).clamp(0.05, 1.0);
+                let bite_f = (1.0 - troph.bite_uptake_penalty * f64::from(o.bite)).clamp(0.05, 1.0);
+                let req = u_max * arm_f * bite_f * (e_c / (e_c + k_u)) * dt_s;
+                self.org_u_req[i] = req;
+                self.cell_demand[c] += req;
+            } else {
+                self.org_u_req[i] = 0.0;
+            }
+        }
+
+        // Debit exact F32 amounts from `field` once per cell and record exact cell scale
+        let mut cell_grant_ratio = vec![0.0_f64; n_cells];
+        let mut cell_z_dir = vec![[0.0_f64; V4_MOMENT_COUNT]; n_cells];
+        {
+            let planes = self.field.raw_planes_mut();
+            for c in 0..n_cells {
+                let dem = self.cell_demand[c];
+                if dem <= 0.0 {
+                    continue;
+                }
+                let e_old_f32 = planes[V4_ENERGY_PLANE * n_cells + c];
+                let e_old = f64::from(e_old_f32);
+                if e_old <= 0.0 {
+                    continue;
+                }
+                for k in 0..V4_MOMENT_COUNT {
+                    let mk = f64::from(planes[(V4_FIRST_MOMENT_PLANE + k) * n_cells + c]);
+                    cell_z_dir[c][k] = mk / e_old;
+                }
+                let want_debit = dem.min(e_old);
+                let e_new_f32 = (e_old_f32 - want_debit as f32).max(0.0);
+                let actual_debit = f64::from(e_old_f32) - f64::from(e_new_f32);
+                if actual_debit <= 0.0 {
+                    continue;
+                }
+                planes[V4_ENERGY_PLANE * n_cells + c] = e_new_f32;
+                let keep_ratio = f64::from(e_new_f32) / e_old;
+                for k in 0..V4_MOMENT_COUNT {
+                    let idx = (V4_FIRST_MOMENT_PLANE + k) * n_cells + c;
+                    planes[idx] = (f64::from(planes[idx]) * keep_ratio) as f32;
+                }
+                cell_grant_ratio[c] = actual_debit / dem;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Phase 3b & 4: Pass 2 Gather + Neural Inference + Settlement
+        // ------------------------------------------------------------------
+        let mut next_field = self.field.clone();
+        let mut next_orgs: Vec<V4Organism> = Vec::with_capacity(n_orgs + 64);
+        let mut births = 0_u64;
+        let mut deaths = 0_u64;
+        let mut refused_births = 0_u64;
+        let mut gap_flow_sum = CompensatedSum::default();
+        let mut pred_flow_sum = CompensatedSum::default();
+        let mut sig_flow_sum = CompensatedSum::default();
+
+        let max_pop = cfg.population.maximum_count as usize;
+        let mut live_proj = n_orgs;
+        let e_scale = cfg.sensors.internal_energy_scale.max(1e-6);
+        let drag = mech.drag_per_second.max(0.0);
+        let drag_decay = if drag > 0.0 {
+            exp_neg(drag * dt_s).unwrap_or(0.0)
+        } else {
+            1.0
+        };
+        let force_coeff = if drag > 1e-12 {
+            expm1_neg(drag * dt_s).unwrap_or(1.0) / drag
+        } else {
+            dt_s
+        };
+        let rng = SemanticRng::new(cfg.seed);
+        let birth_lane = Lane::new(0, LaneKind::Topology, 0)?;
+        let cooldown_ticks =
+            ((cfg.reproduction.cooldown_seconds / dt_s).round().max(0.0)) as u64;
+        let max_wedge = adh.max_wedge;
+        let epi = &self.v4.epigenetics;
+        let morph = &self.v4.morphogens;
+
+        for i in 0..n_orgs {
+            let oi = &self.organisms[i];
+            let p1 = self.pass1[i];
+            let c = self.org_cell[i];
+            let px_i = oi.heading.cos();
+            let py_i = oi.heading.sin();
+            let perp_x_i = -py_i;
+            let perp_y_i = px_i;
+
+            // Exact Pass-2 gather of incoming gap-junction ATP & contact predation gain
+            let mut gap_in = 0.0_f64;
+            let mut pred_in = 0.0_f64;
+            if gap.enabled || troph.predation_enabled {
+                let (bix, biy) = shash.bin_coords(oi.position);
+                for dy_b in -1_isize..=1 {
+                    let nby = (biy as isize + dy_b).rem_euclid(shash.by as isize) as usize;
+                    for dx_b in -1_isize..=1 {
+                        let nbx = (bix as isize + dx_b).rem_euclid(shash.bx as isize) as usize;
+                        let b = shash.bin_index(nbx, nby);
+                        let start = self.bin_offsets[b];
+                        let end = self.bin_offsets[b + 1].min(start + V4_MAX_BIN_CELLS);
+                        for &j in &self.bin_sorted[start..end] {
+                            if j == i {
+                                continue;
                             }
-                            committed_aff = blended;
+                            let oj = &self.organisms[j];
+                            let dx = wrap_delta(oj.position[0] - oi.position[0], ww);
+                            let dy = wrap_delta(oj.position[1] - oi.position[1], wh);
+                            let d2 = dx * dx + dy * dy;
+                            if d2 >= r_adh2 {
+                                continue;
+                            }
+                            let d = d2.sqrt();
+                            let s_act = (1.0 - d2 * inv_r_adh2).max(0.0);
+                            let q_homo = dot4_f32(&oi.expressed_chem, &oj.expressed_chem);
+
+                            if gap.enabled && oj.energy > oi.energy {
+                                let p1j = self.pass1[j];
+                                if p1j.gap_scale > 0.0 {
+                                    let q_het = f64::from(oi.expressed_chem[0]) * f64::from(oj.expressed_chem[1])
+                                        + f64::from(oi.expressed_chem[1]) * f64::from(oj.expressed_chem[0])
+                                        + f64::from(oi.expressed_chem[2]) * f64::from(oj.expressed_chem[3])
+                                        + f64::from(oi.expressed_chem[3]) * f64::from(oj.expressed_chem[2]);
+                                    let eta_het = 0.5
+                                        * (f64::from(oi.genome.hetero_affinity)
+                                            + f64::from(oj.genome.hetero_affinity));
+                                    let q_cad = (1.0 - eta_het) * q_homo + eta_het * q_het;
+                                    let cad_match =
+                                        ((q_cad - tau_cad) * inv_one_minus_tau).clamp(0.0, 1.0);
+                                    let a_ij = if adh.enabled {
+                                        (f64::from(oi.adhesion) * f64::from(oj.adhesion))
+                                            .max(0.0)
+                                            .sqrt()
+                                            * cad_match
+                                    } else {
+                                        0.0
+                                    };
+                                    if a_ij > 0.0 {
+                                        let j_want = gap.conductance_per_second
+                                            * a_ij
+                                            * s_act
+                                            * (oj.energy - oi.energy)
+                                            * dt_s;
+                                        gap_in += (1.0 - gap.conduction_loss_fraction)
+                                            * p1j.gap_scale
+                                            * j_want;
+                                    }
+                                }
+                            }
+
+                            if troph.predation_enabled && d < r_bite {
+                                let p1j = self.pass1[j];
+                                if p1j.prey_scale > 0.0 {
+                                    let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
+                                    let mismatch = (0.5 * (1.0 - q_mhc)).clamp(0.0, 1.0);
+                                    if mismatch > troph.kin_mismatch_threshold {
+                                        let b_want = troph.bite_rate_per_second
+                                            * f64::from(oi.bite)
+                                            * (mismatch - troph.kin_mismatch_threshold)
+                                            * (1.0
+                                                - troph.armor_damage_reduction
+                                                    * f64::from(oj.armor))
+                                            * (1.0 - d * inv_r_bite)
+                                            * dt_s;
+                                        pred_in += troph.predation_efficiency
+                                            * p1j.prey_scale
+                                            * b_want.max(0.0);
+                                    }
+                                }
+                            }
                         }
                     }
-                } else {
-                    committed_aff = target_aff;
                 }
             }
 
-            // 4c. Overdamped Stokesian mechanics + focal-adhesion anchoring + sterics + fluid
-            let mut new_pos = org.position;
-            let mut new_vel = org.velocity;
-            let mut new_heading = org.heading;
-            if !budget.is_exhausted() {
-                let a_active = active_motor_acceleration_v4(
-                    org.heading,
-                    obs,
-                    act,
-                    &self.v4,
-                    chem.maximum_acceleration,
-                );
-                let a_steric = match self.v4.sterics.mode.as_str() {
-                    "subgrid-field" | "coarse-field" => [
-                        -self.v4.sterics.force_gain * obs.grad_pressure[0],
-                        -self.v4.sterics.force_gain * obs.grad_pressure[1],
-                    ],
-                    "hard-core" => self
-                        .hardcore_accel_scratch
-                        .get(i)
-                        .copied()
-                        .unwrap_or([0.0, 0.0]),
-                    _ => [0.0, 0.0],
-                };
-                let a_gravity = if self.v4.environment.enabled {
-                    [self.v4.environment.gravity_x, self.v4.environment.gravity_y]
-                } else {
-                    [0.0, 0.0]
-                };
-                let u_fluid = if self.v4.fluid.enabled {
-                    obs.fluid_velocity
-                } else {
-                    [0.0, 0.0]
-                };
-
-                // Exact exponential Stokesian drag with controller focal-adhesion anchoring
-                let gamma_eff = if overdamped {
-                    base_drag * (1.0 + self.v4.mechanics.anchor_drag_gain * act.anchor * act.anchor)
-                } else {
-                    base_drag
-                };
-                let drag_decay = if gamma_eff > 0.0 {
-                    exp_neg(gamma_eff * dt).unwrap_or(0.0)
-                } else {
-                    1.0
-                };
-                let force_coeff = if gamma_eff > 1e-12 {
-                    expm1_neg(gamma_eff * dt).unwrap_or(1.0) / gamma_eff
-                } else {
-                    dt
-                };
-
-                let v_rel_0 = [org.velocity[0] - u_fluid[0], org.velocity[1] - u_fluid[1]];
-                let mut v_rel = [
-                    drag_decay * v_rel_0[0]
-                        + force_coeff * (a_active[0] + a_steric[0] + a_gravity[0]),
-                    drag_decay * v_rel_0[1]
-                        + force_coeff * (a_active[1] + a_steric[1] + a_gravity[1]),
+            // Record exact conservative gap-junction & predation transfers on outgoing side
+            let gap_out = p1.gap_scale * p1.gap_demand;
+            if gap_out > 0.0 {
+                let credited = (gap_out * (1.0 - gap.conduction_loss_fraction)).min(gap_out);
+                tick_ledger.transfer(Transfer::Trophallaxis, gap_out, credited)?;
+                gap_flow_sum.add(credited);
+            }
+            let pred_out = p1.prey_scale * p1.prey_demand;
+            if pred_out > 0.0 {
+                let det_want = troph.detritus_fraction * pred_out;
+                let dir_f64 = [
+                    f64::from(oi.expressed_chem[0]),
+                    f64::from(oi.expressed_chem[1]),
+                    f64::from(oi.expressed_chem[2]),
+                    f64::from(oi.expressed_chem[3]),
                 ];
-                let mut v_prop = [u_fluid[0] + v_rel[0], u_fluid[1] + v_rel[1]];
-                let speed = v_prop[0].hypot(v_prop[1]);
-                if speed > chem.maximum_speed && speed > 0.0 {
-                    let s = chem.maximum_speed / speed;
-                    v_prop[0] *= s;
-                    v_prop[1] *= s;
-                    v_rel = [v_prop[0] - u_fluid[0], v_prop[1] - u_fluid[1]];
-                }
+                let det_cred = next_field.deposit_conserved_cic(oi.position, det_want, &dir_f64);
+                let pred_cred = (troph.predation_efficiency * pred_out + det_cred).min(pred_out);
+                tick_ledger.transfer(Transfer::LyticRelease, pred_out, pred_cred)?;
+                pred_flow_sum.add(troph.predation_efficiency * pred_out);
+            }
 
-                // Affordable motion cost on relative kinetic effort (scales whole v_rel if unaffordable)
-                let rel_speed_sq = v_rel[0] * v_rel[0] + v_rel[1] * v_rel[1];
-                let cost_req = motion_cost_coeff * rel_speed_sq;
-                let mut thrust_afford_scale = 1.0_f64;
-                if cost_req > 0.0 {
+            // Uptake assimilation from cell `c`
+            let u_grant = self.org_u_req[i] * cell_grant_ratio[c];
+            let mut u_gain = 0.0_f64;
+            let mut chem_match = 0.0_f64;
+            if u_grant > 0.0 {
+                for k in 0..V4_MOMENT_COUNT {
+                    chem_match += f64::from(oi.expressed_chem[k]) * cell_z_dir[c][k];
+                }
+                let eff = (0.55 + 0.35 * chem_match).clamp(0.15, 0.90);
+                u_gain = (u_grant * eff).min(u_grant);
+                tick_ledger.transfer(Transfer::Uptake, u_grant, u_gain)?;
+            }
+
+            // Build 28 body-frame SO(2)-equivariant inputs & evaluate 28 -> H -> 16 brain
+            let sample = self.field.sample_local_and_grad(oi.position);
+            let grad_q_par = sample.grad_energy[0] * px_i + sample.grad_energy[1] * py_i;
+            let grad_q_perp = sample.grad_energy[0] * perp_x_i + sample.grad_energy[1] * perp_y_i;
+            let grad_m_par = sample.grad_morph0[0] * px_i + sample.grad_morph0[1] * py_i;
+            let grad_m_perp = sample.grad_morph0[0] * perp_x_i + sample.grad_morph0[1] * perp_y_i;
+            let sen_s = troph.senescence_scale_seconds.max(1.0);
+            let age_s = (oi.age_ticks as f64) * dt_s;
+            let inv_hn = 1.0 / (p1.h_nbr_w + 0.1);
+            let nbr_e_mean = if p1.h_nbr_w > 1e-6 {
+                p1.nbr_e_sum / p1.h_nbr_w
+            } else {
+                oi.energy
+            };
+            let sc = gap.signal_coupling;
+
+            let inputs: [f32; V4_SENSOR_WIDTH as usize] = [
+                // [0..4] intrinsic physiology
+                (oi.energy / (oi.energy + e_scale)) as f32,
+                ((oi.energy - oi.prev_energy) / (dt_s * 2.0)).tanh() as f32,
+                (age_s / (age_s + sen_s)) as f32,
+                (p1.contact_count / 4.0).tanh() as f32,
+                // [4..8] own bioelectric state h
+                oi.recurrent[0],
+                oi.recurrent[1],
+                oi.recurrent[2],
+                oi.recurrent[3],
+                // [8..12] local field & energy gradient in body frame
+                (sample.energy / 1.5).tanh() as f32,
+                (grad_q_par * 2.0).tanh() as f32,
+                (grad_q_perp * 2.0).tanh() as f32,
+                chem_match.clamp(-1.0, 1.0) as f32,
+                // [12..16] 4-quadrant contact density (exposed skin vs core vs tip!)
+                p1.dens_quad[0].tanh() as f32,
+                p1.dens_quad[1].tanh() as f32,
+                p1.dens_quad[2].tanh() as f32,
+                p1.dens_quad[3].tanh() as f32,
+                // [16..20] 4-quadrant kin balance & non-kin prey/predator contact
+                (p1.kin_quad[0] - p1.kin_quad[1]).tanh() as f32,
+                (p1.kin_quad[2] - p1.kin_quad[3]).tanh() as f32,
+                (p1.nonkin_front * 2.0).tanh() as f32,
+                p1.nonkin_any.tanh() as f32,
+                // [20..24] gap-junction bioelectric neighbor state h_nbr
+                (sc * p1.h_nbr_sum[0] * inv_hn).tanh() as f32,
+                (sc * p1.h_nbr_sum[1] * inv_hn).tanh() as f32,
+                (sc * p1.h_nbr_sum[2] * inv_hn).tanh() as f32,
+                (sc * p1.h_nbr_sum[3] * inv_hn).tanh() as f32,
+                // [24..28] scent morphogen & neighbor energy delta
+                sample.morph0.tanh() as f32,
+                (grad_m_par * 2.0).tanh() as f32,
+                (grad_m_perp * 2.0).tanh() as f32,
+                ((nbr_e_mean - oi.energy) / e_scale).tanh() as f32,
+            ];
+
+            let raw_out = if self.variant == V4ModelVariant::ChemistryOnly {
+                [0.0_f32; V4_ACTION_WIDTH as usize]
+            } else {
+                eval_v4_brain(&inputs, &oi.genome.weights_f16, self.shape)
+            };
+
+            // Decode the 16 linear outputs cleanly
+            let thrust_fwd = f64::from(raw_out[0]).tanh();
+            let thrust_lat = f64::from(raw_out[1]).tanh();
+            let turn_cmd = f64::from(raw_out[2]).tanh();
+            let next_adh =
+                sigmoid(f64::from(raw_out[3]) + logit(f64::from(oi.genome.base_adhesion))) as f32;
+            let next_con = f64::from(raw_out[4]).tanh() as f32;
+            let next_shear = f64::from(raw_out[5]).tanh() as f32;
+            let next_armor = sigmoid(f64::from(raw_out[6]) - 0.65) as f32;
+            let next_bite = sigmoid(f64::from(raw_out[7]) - 0.65) as f32;
+            let next_pol =
+                sigmoid(f64::from(raw_out[8]) + logit(f64::from(oi.genome.base_polarity))) as f32;
+            let base_w_norm = (f64::from(oi.genome.base_wedge) / max_wedge.max(1e-6)).clamp(-0.95, 0.95);
+            let next_wedge = (max_wedge * (f64::from(raw_out[9]) + base_w_norm.atanh()).tanh()) as f32;
+            let repro_gate = sigmoid(f64::from(raw_out[10]) + 0.5);
+            let bud_angle_rel = std::f64::consts::PI * f64::from(raw_out[11]).tanh();
+
+            let mut next_h = oi.recurrent;
+            if epi.enabled {
+                let lr = epi.state_update_rate as f32;
+                for k in 0..4 {
+                    let target = raw_out[12 + k].tanh();
+                    next_h[k] = ((1.0 - lr) * next_h[k] + lr * target).clamp(-1.0, 1.0);
+                }
+            }
+            let next_c_eff = if epi.enabled {
+                express_epigenetic_chem(
+                    &oi.genome.base_chem,
+                    &next_h,
+                    &oi.genome.weights_f16[self.shape.off_ereg..],
+                    epi.modulation_strength as f32,
+                )
+            } else {
+                oi.genome.base_chem
+            };
+
+            // Open single-spend EnergyBudget (INV-05)
+            let start_e = (oi.energy - gap_out - pred_out).max(0.0) + u_gain + gap_in + pred_in;
+            let mut budget = EnergyBudget::new(start_e)?;
+
+            // 1) Basal (with tight-junction osmotic membrane sealing) + Gompertz senescence
+            //    + armor + bite + neural maintenance
+            let sen_mult = if troph.senescence_scale_seconds > 0.0 {
+                let r = age_s / troph.senescence_scale_seconds;
+                1.0 + (r * r).min(troph.senescence_max_multiplier)
+            } else {
+                1.0
+            };
+            let seal_mult = 0.12 + 0.88 * (-1.15 * p1.h_nbr_w).exp();
+            let arm_f64 = f64::from(next_armor);
+            let bite_f64 = f64::from(next_bite);
+            let maint_req = dt_s
+                * (cfg.costs.basal_energy_per_second * seal_mult * sen_mult
+                    + troph.armor_maintenance_per_second * arm_f64 * arm_f64
+                    + troph.bite_maintenance_per_second * bite_f64 * bite_f64)
+                + cfg.costs.neural_energy_per_parameter_evaluation * (self.shape.total_params as f64);
+            if maint_req > 0.0 {
+                let pay = budget.pay(maint_req)?;
+                if pay.paid > 0.0 {
+                    tick_ledger.record(Flow::Maintenance, pay.paid)?;
+                }
+            }
+
+            // 2) Paid active motion & viscoelastic integration
+            let mut new_pos = oi.position;
+            let mut new_vel = oi.velocity;
+            let mut new_heading = oi.heading;
+            if !budget.is_exhausted() {
+                let effort_sq = thrust_fwd * thrust_fwd
+                    + thrust_lat * thrust_lat
+                    + 0.35 * f64::from(next_con * next_con)
+                    + 0.35 * f64::from(next_shear * next_shear);
+                let work_req = mech.active_work_cost * effort_sq * dt_s;
+                let mut afford_scale = 1.0_f64;
+                if work_req > 0.0 {
                     let avail = budget.remaining();
-                    if cost_req > avail {
-                        let scale = (avail / cost_req).max(0.0).sqrt();
-                        v_rel[0] *= scale;
-                        v_rel[1] *= scale;
-                        v_prop = [u_fluid[0] + v_rel[0], u_fluid[1] + v_rel[1]];
-                        thrust_afford_scale = scale;
+                    if work_req > avail {
+                        afford_scale = (avail / work_req).max(0.0).sqrt();
                     }
-                    let pay = budget.pay(cost_req)?;
+                    let pay = budget.pay(work_req)?;
                     if pay.paid > 0.0 {
                         tick_ledger.record(Flow::MotionCost, pay.paid)?;
                     }
                 }
+                let ax_act = afford_scale
+                    * mech.max_acceleration
+                    * (thrust_fwd * px_i + mech.lateral_thrust_ratio * thrust_lat * perp_x_i);
+                let ay_act = afford_scale
+                    * mech.max_acceleration
+                    * (thrust_fwd * py_i + mech.lateral_thrust_ratio * thrust_lat * perp_y_i);
 
-                // Newton's 3rd-law reaction impulse deposited CIC into fluid
-                if self.v4.fluid.enabled && self.v4.fluid.reaction_coupling > 0.0 {
-                    let rc = -self.v4.fluid.reaction_coupling * thrust_afford_scale * dt;
-                    self.fluid_scratch.deposit_reaction_impulse(
-                        &self.obs_field,
-                        org.position,
-                        [rc * a_active[0], rc * a_active[1]],
-                    );
+                let mut vx = drag_decay * oi.velocity[0] + force_coeff * (ax_act + p1.f_mech[0]);
+                let mut vy = drag_decay * oi.velocity[1] + force_coeff * (ay_act + p1.f_mech[1]);
+                let spd = vx.hypot(vy);
+                if spd > mech.max_speed && spd > 0.0 {
+                    let s = mech.max_speed / spd;
+                    vx *= s;
+                    vy *= s;
                 }
+                let dtheta_passive = (adh.pcp_torque_rate * p1.torque_passive * dt_s).clamp(-0.25, 0.25);
+                let dtheta_act = afford_scale * mech.turn_rate_limit * turn_cmd * dt_s;
+                new_heading = (oi.heading + dtheta_passive + dtheta_act).rem_euclid(TAU);
 
-                let dtheta = dt
-                    * (act.turn_rate_norm * self.v4.control.turn_rate_limit
-                        + if self.v4.fluid.enabled {
-                            self.v4.fluid.vorticity_turn_coupling * 0.5 * obs.fluid_vorticity
-                        } else {
-                            0.0
-                        });
-                new_heading = (org.heading + dtheta).rem_euclid(TAU);
-
-                let (stepped_pos, stepped_vel) = step_v4_position_with_barriers(
-                    &self.obs_field,
-                    org.position,
-                    v_prop,
-                    dt,
+                let (sp, sv) = step_position_with_barriers(
+                    &self.field,
+                    oi.position,
+                    [vx, vy],
+                    dt_s,
                     self.v4.environment.wall_restitution,
-                )?;
-                new_pos = stepped_pos;
-                new_vel = stepped_vel;
+                );
+                new_pos = sp;
+                new_vel = sv;
             }
 
-            // 4d. Bidirectional paid morphogen secretion & order-independent enzymatic clearing
-            if !budget.is_exhausted() && self.v4.morphogens.enabled {
-                let m_cfg = &self.v4.morphogens;
-                let max_mass_tick = m_cfg.max_secretion_rate_per_second * dt;
-                let max_clear_tick = m_cfg.max_clear_rate_per_second * dt;
-                for (k, &cmd) in act.morphogen_cmd.iter().enumerate() {
+            // 3) Paid scent morphogen secretion driven by bioelectric state h[0], h[1]
+            if !budget.is_exhausted() && morph.enabled && morph.secretion_rate > 0.0 {
+                for (ch, &hk) in next_h.iter().take(2).enumerate() {
                     if budget.is_exhausted() {
                         break;
                     }
-                    if cmd > 0.02 && max_mass_tick > 0.0 {
-                        let mass_req = cmd * max_mass_tick;
-                        let cost_req = mass_req * m_cfg.secretion_cost_per_unit;
+                    if hk > 0.25 {
+                        let frac = f64::from((hk - 0.25) / 0.75);
+                        let mass_req = frac * morph.secretion_rate * dt_s;
+                        let cost_req = mass_req * morph.secretion_cost;
                         if cost_req > 0.0 {
                             let pay = budget.pay(cost_req)?;
                             if pay.paid > 0.0 {
                                 tick_ledger.record(Flow::Signaling, pay.paid)?;
-                                let mass_actual = mass_req * (pay.paid / cost_req);
-                                next_field.deposit_morphogen_cic(k, new_pos, mass_actual);
+                                sig_flow_sum.add(pay.paid);
+                                let actual_mass = mass_req * (pay.paid / cost_req);
+                                next_field.deposit_morphogen_cic(ch, new_pos, actual_mass);
                             }
                         } else {
-                            next_field.deposit_morphogen_cic(k, new_pos, mass_req);
-                        }
-                    } else if cmd < -0.02 && bidirectional_morphs && max_clear_tick > 0.0 {
-                        let effort_req = (-cmd) * max_clear_tick;
-                        let cost_req = effort_req * m_cfg.clear_cost_per_unit;
-                        if cost_req > 0.0 {
-                            let pay = budget.pay(cost_req)?;
-                            if pay.paid > 0.0 {
-                                tick_ledger.record(Flow::Signaling, pay.paid)?;
-                                let effort_actual = effort_req * (pay.paid / cost_req);
-                                self.clearing_buf.accumulate_cic(
-                                    &self.obs_field,
-                                    k,
-                                    new_pos,
-                                    effort_actual,
-                                );
-                            }
-                        } else {
-                            self.clearing_buf
-                                .accumulate_cic(&self.obs_field, k, new_pos, effort_req);
+                            next_field.deposit_morphogen_cic(ch, new_pos, mass_req);
                         }
                     }
                 }
             }
 
-            // Short-range extracellular protease enzyme secretion at forward nozzle
+            // 4) Hippo-YAP contact-inhibited oriented mitosis (INV-06, INV-11, INV-12)
+            let mut next_cooldown = oi.cooldown_until;
+            let hippo = (1.0 - p1.contact_count / epi.hippo_crowding_limit).clamp(0.0, 1.0);
             if !budget.is_exhausted()
-                && self.v4.trophics.protease_enabled
-                && act.lysis_gate > 0.5
-                && self.v4.trophics.protease_max_rate_per_second > 0.0
+                && self.tick >= oi.cooldown_until
+                && budget.remaining() >= cfg.reproduction.minimum_parent_energy_before_attempt
+                && hippo > 0.0
+                && repro_gate > 0.0
             {
-                let strength = (act.lysis_gate - 0.5) * 2.0;
-                let mass_req = strength * self.v4.trophics.protease_max_rate_per_second * dt;
-                let cost_req = mass_req * self.v4.trophics.protease_secretion_cost;
-                let nozzle_raw = [
-                    new_pos[0] + 1.2 * new_heading.cos(),
-                    new_pos[1] + 1.2 * new_heading.sin(),
-                ];
-                let nozzle_pos = self
-                    .obs_field
-                    .grid()
-                    .wrap_position(nozzle_raw)
-                    .ok()
-                    .filter(|&p| !self.obs_field.is_solid(cell_of_v4_position(&self.obs_field, p)))
-                    .unwrap_or(new_pos);
-                if cost_req > 0.0 {
-                    let pay = budget.pay(cost_req)?;
-                    if pay.paid > 0.0 {
-                        tick_ledger.record(Flow::Signaling, pay.paid)?;
-                        let mass_actual = mass_req * (pay.paid / cost_req);
-                        next_field.deposit_protease_cic(nozzle_pos, mass_actual);
-                    }
-                } else {
-                    next_field.deposit_protease_cic(nozzle_pos, mass_req);
-                }
-            }
-
-            // 4e. Conserved emission + active lytic chemical emission at post-motion pos (C.4)
-            if !budget.is_exhausted()
-                && let Some(dir) = act.emission_direction
-                && act.emission_spend_fraction > 0.0
-            {
-                let spend_req = budget.remaining() * act.emission_spend_fraction;
-                let pay = budget.pay(spend_req)?;
-                if pay.paid > 0.0 {
-                    let deposit_want = pay.paid * cfg.emission.transfer_efficiency;
-                    let credited = next_field.deposit_conserved_cic(new_pos, deposit_want, &dir);
-                    tick_ledger.transfer(Transfer::Emission, pay.paid, credited)?;
-                }
-            }
-
-            if !budget.is_exhausted()
-                && self.v4.trophics.lysis_enabled
-                && act.lysis_gate > 0.5
-                && self.v4.trophics.lysis_rate_per_second > 0.0
-            {
-                let strength = (act.lysis_gate - 0.5) * 2.0;
-                let frac = expm1_neg(self.v4.trophics.lysis_rate_per_second * strength * dt)
-                    .unwrap_or(1.0);
-                let spend_req = budget.remaining() * frac;
-                let pay = budget.pay(spend_req)?;
-                if pay.paid > 0.0 {
-                    let nozzle_pos = || {
-                        let jet_raw = [
-                            new_pos[0] + 1.4 * new_heading.cos(),
-                            new_pos[1] + 1.4 * new_heading.sin(),
-                        ];
-                        self.obs_field
-                            .grid()
-                            .wrap_position(jet_raw)
-                            .ok()
-                            .filter(|&p| {
-                                !self.obs_field.is_solid(cell_of_v4_position(&self.obs_field, p))
-                            })
-                            .unwrap_or(new_pos)
-                    };
-                    let (lysis_pos, lysis_dir) = match self.v4.trophics.lysis_mode.as_str() {
-                        "neural-directed" => (
-                            nozzle_pos(),
-                            act.lysis_direction
-                                .unwrap_or_else(|| symplectic_partner_8(&committed_aff)),
-                        ),
-                        "forward-kin" => (nozzle_pos(), committed_aff),
-                        _ => (new_pos, symplectic_partner_8(&committed_aff)),
-                    };
-                    let deposit_want = pay.paid * self.v4.trophics.lysis_efficiency;
-                    let credited =
-                        next_field.deposit_conserved_cic(lysis_pos, deposit_want, &lysis_dir);
-                    tick_ledger.transfer(Transfer::Emission, pay.paid, credited)?;
-                }
-            }
-
-            // 4f. Reproduction transaction (oriented budding + asymmetric epigenetic kick + clonal fidelity)
-            let mut next_cooldown = org.cooldown_until;
-            if !budget.is_exhausted()
-                && self.tick >= org.cooldown_until
-                && budget.remaining() >= repro.minimum_parent_energy_before_attempt
-                && act.birth_probability > 0.0
-            {
+                let rate = cfg.reproduction.maximum_attempt_rate_per_second * repro_gate * hippo;
+                let p_birth = expm1_neg(rate * dt_s).unwrap_or(1.0);
                 let b_words = rng.block(Address {
                     stream: Stream::Birth,
-                    entity: org.id.get(),
+                    entity: oi.id.get(),
                     ordinal: self.tick.get(),
                     lane: birth_lane,
                     draw: 0,
                 });
-                if half_open_unit(b_words[0]) < act.birth_probability {
-                    if live_count_proj >= max_pop {
-                        refused_births_capacity += 1;
+                if half_open_unit(b_words[0]) < p_birth {
+                    if live_proj >= max_pop {
+                        refused_births += 1;
                     } else {
-                        let avail_after_cost = budget.remaining() - costs.birth_energy;
-                        let child_e = avail_after_cost * act.child_energy_fraction;
-                        let parent_after = avail_after_cost - child_e;
-                        if avail_after_cost > 0.0
-                            && child_e >= repro.minimum_child_energy
-                            && parent_after >= repro.minimum_parent_energy_after_split
+                        let avail_after = budget.remaining() - cfg.costs.birth_energy;
+                        let child_e = avail_after * 0.48;
+                        let parent_after = avail_after - child_e;
+                        if avail_after > 0.0
+                            && child_e >= cfg.reproduction.minimum_child_energy
+                            && parent_after >= cfg.reproduction.minimum_parent_energy_after_split
                         {
-                            let child_id = next_org_id_seq.issue()?;
+                            let child_id = self.next_org_id.issue()?;
                             let child_genome = match self.variant {
                                 V4ModelVariant::FreshOffspring => {
-                                    founder_v4_genome(world_seed, child_id, self.shape)?
+                                    founder_v4_genome(cfg.seed, child_id, self.shape, &self.v4)?
                                 }
                                 V4ModelVariant::FixedController => mutate_v4_genome(
-                                    world_seed,
-                                    org.id,
+                                    cfg.seed,
+                                    oi.id,
                                     self.tick.get(),
-                                    &org.genome,
-                                    cfg.mutation.weight_probability,
-                                    cfg.mutation.weight_standard_deviation,
-                                    &self.v4.mutation,
+                                    &oi.genome,
+                                    &self.v4,
                                     true,
-                                )?
-                                .0,
+                                )?,
                                 V4ModelVariant::Full | V4ModelVariant::ChemistryOnly => {
                                     mutate_v4_genome(
-                                        world_seed,
-                                        org.id,
+                                        cfg.seed,
+                                        oi.id,
                                         self.tick.get(),
-                                        &org.genome,
-                                        cfg.mutation.weight_probability,
-                                        cfg.mutation.weight_standard_deviation,
-                                        &self.v4.mutation,
+                                        &oi.genome,
+                                        &self.v4,
                                         false,
                                     )?
-                                    .0
                                 }
                             };
 
-                            let total_debit = costs.birth_energy + child_e;
+                            let total_debit = cfg.costs.birth_energy + child_e;
                             let pay = budget.pay(total_debit)?;
                             let actual_child_e = child_e.min(pay.paid);
                             tick_ledger.transfer(
@@ -1185,688 +1277,558 @@ impl V4World {
                                 actual_child_e,
                             )?;
 
-                            let bud_angle = if self.v4.epigenetics.oriented_budding {
-                                new_heading + act.budding_angle_offset
+                            let bud_ang = if epi.oriented_budding {
+                                new_heading + bud_angle_rel
                             } else {
                                 half_open_unit(b_words[1]) * TAU
                             };
-                            let r_bud = self.v4.epigenetics.budding_offset_radius;
-                            let raw_child_pos = [
-                                new_pos[0] + r_bud * bud_angle.cos(),
-                                new_pos[1] + r_bud * bud_angle.sin(),
+                            let r_bud = epi.budding_offset_diameters * d0;
+                            let cand_pos = [
+                                (new_pos[0] + r_bud * bud_ang.cos()).rem_euclid(ww),
+                                (new_pos[1] + r_bud * bud_ang.sin()).rem_euclid(wh),
                             ];
-                            let child_pos = snap_to_v4_fluid_position(&self.obs_field, raw_child_pos)?;
-
-                            let mut child_h = if self.v4.epigenetics.recurrent_enabled {
-                                next_rec_states[i]
+                            let child_pos = if self.field.is_solid_position(cand_pos) {
+                                new_pos
                             } else {
-                                [0.0_f32; V4_REC_LEN]
+                                cand_pos
                             };
-                            let kick_amp = (act.asymmetric_epi_kick
-                                * self.v4.epigenetics.asymmetric_division_kick)
-                                as f32;
-                            if self.v4.epigenetics.recurrent_enabled && kick_amp > 0.0 {
-                                for (k, hk) in child_h.iter_mut().enumerate() {
-                                    *hk = (*hk + kick_amp * org.genome.epigenetic_kick_dir[k])
+
+                            // Asymmetric developmental epigenetic kick on daughter h
+                            let mut child_h = next_h;
+                            if epi.enabled {
+                                let k_mag = epi.asymmetric_division_kick as f32;
+                                for k in 0..4 {
+                                    child_h[k] = (next_h[k] + k_mag * child_genome.epigenetic_kick[k])
                                         .clamp(-1.0, 1.0);
                                 }
                             }
-                            let child_aff = compute_v4_expressed_affinity(
-                                &child_genome.affinity_base,
-                                self.shape,
-                                &child_genome.weights_f16,
-                                &child_h,
-                                self.v4.epigenetics.metabolic_differentiation,
-                                self.v4.epigenetics.modulation_strength,
-                            );
-                            let child_phase = stable_phase(child_id, eval_interval)?;
+                            let child_c_eff = if epi.enabled {
+                                express_epigenetic_chem(
+                                    &child_genome.base_chem,
+                                    &child_h,
+                                    &child_genome.weights_f16[self.shape.off_ereg..],
+                                    epi.modulation_strength as f32,
+                                )
+                            } else {
+                                child_genome.base_chem
+                            };
 
-                            staged_births.push(V4Organism {
+                            let next_cd = Tick::new(self.tick.get().saturating_add(cooldown_ticks));
+                            next_cooldown = next_cd;
+
+                            next_orgs.push(V4Organism {
                                 id: child_id,
-                                lineage: org.lineage,
-                                generation: org.generation.child()?,
-                                birth_tick: next_tick,
-                                cooldown_until: Tick::new(
-                                    next_tick.get().saturating_add(cooldown_ticks),
-                                ),
-                                phase: child_phase,
+                                lineage: oi.lineage,
                                 position: child_pos,
                                 velocity: new_vel,
-                                heading: bud_angle.rem_euclid(TAU),
+                                heading: new_heading,
                                 energy: actual_child_e,
-                                recent_energy_delta: 0.0,
-                                held_raw: [0.0; V4_OUTPUT_LEN],
-                                held_valid: false,
-                                recurrent_state: child_h,
-                                expressed_affinity: child_aff,
-                                prev_anchor: act.anchor as f32,
-                                prev_immunity: act.immunity as f32,
-                                prev_tj: act.tight_junction as f32,
+                                prev_energy: actual_child_e,
+                                age_ticks: 0,
+                                cooldown_until: next_cd,
+                                recurrent: child_h,
+                                expressed_chem: child_c_eff,
+                                adhesion: child_genome.base_adhesion,
+                                contractile: 0.0,
+                                shear_crawl: 0.0,
+                                armor: next_armor,
+                                bite: next_bite,
+                                polarity_strength: child_genome.base_polarity,
+                                wedge: child_genome.base_wedge,
+                                contact_count: p1.contact_count as f32,
                                 genome: child_genome,
                             });
-                            next_cooldown =
-                                Tick::new(next_tick.get().saturating_add(cooldown_ticks));
-                            live_count_proj += 1;
-                            births_count += 1;
+                            births += 1;
+                            live_proj += 1;
                         }
                     }
                 }
             }
 
-            // 4g. Tiny-energy clearing & death/corpse recycling (INV-01, C.12)
+            // 5) Exhaustion & corpse recycling (`INV-01`: zero-energy cell never survives!)
             let rem = budget.remaining();
-            let alive = !budget.is_exhausted() && rem > cfg.world.tiny_energy_threshold;
-            if alive {
-                next_organisms.push(V4Organism {
-                    id: org.id,
-                    lineage: org.lineage,
-                    generation: org.generation,
-                    birth_tick: org.birth_tick,
-                    cooldown_until: next_cooldown,
-                    phase: org.phase,
+            if rem <= 1e-12 {
+                deaths += 1;
+                if rem > 0.0 {
+                    let rec_want = rem * cfg.death.residual_energy_recycle_fraction;
+                    let dir_f64 = [
+                        f64::from(next_c_eff[0]),
+                        f64::from(next_c_eff[1]),
+                        f64::from(next_c_eff[2]),
+                        f64::from(next_c_eff[3]),
+                    ];
+                    let cred = next_field
+                        .deposit_conserved_cic(new_pos, rec_want, &dir_f64)
+                        .min(rem);
+                    tick_ledger.transfer(Transfer::Recycling, rem, cred)?;
+                }
+            } else {
+                next_orgs.push(V4Organism {
+                    id: oi.id,
+                    lineage: oi.lineage,
                     position: new_pos,
                     velocity: new_vel,
                     heading: new_heading,
                     energy: rem,
-                    recent_energy_delta: (rem - org.energy) / dt,
-                    held_raw: next_held_raws[i],
-                    held_valid: true,
-                    recurrent_state: next_rec_states[i],
-                    expressed_affinity: committed_aff,
-                    prev_anchor: act.anchor as f32,
-                    prev_immunity: act.immunity as f32,
-                    prev_tj: act.tight_junction as f32,
-                    genome: org.genome.clone(),
-                });
-            } else {
-                deaths_count += 1;
-                live_count_proj = live_count_proj.saturating_sub(1);
-                if rem > 0.0 {
-                    if rem <= cfg.world.tiny_energy_threshold && !budget.is_exhausted() {
-                        tick_ledger.record(Flow::TinyReservoir, rem)?;
-                    } else {
-                        let rec_want = rem * cfg.death.residual_energy_recycle_fraction;
-                        let credited =
-                            next_field.deposit_conserved_cic(new_pos, rec_want, &committed_aff);
-                        tick_ledger.transfer(Transfer::Recycling, rem, credited)?;
-                    }
-                }
-            }
-        }
-
-        next_organisms.extend(staged_births);
-
-        // 4h. Apply order-independent two-pass enzymatic morphogen clearing & fold fluid impulses
-        if self.v4.morphogens.enabled && bidirectional_morphs {
-            self.clearing_buf.apply_to_field(next_field);
-        }
-        if self.v4.fluid.enabled && self.v4.fluid.reaction_coupling > 0.0 {
-            let cells = next_field.cell_count();
-            let u_max = self.v4.fluid.max_speed as f32;
-            let u_max_sq = u_max * u_max;
-            let barrier_start = V4_BARRIER_PLANE * cells;
-            let ux_start = V4_FLUID_UX_PLANE * cells;
-            let uy_start = V4_FLUID_UY_PLANE * cells;
-            let data = next_field.as_mut_slice();
-            for idx in 0..cells {
-                if data[barrier_start + idx] > 0.5 {
-                    continue;
-                }
-                let mut ux = data[ux_start + idx] + self.fluid_scratch.impulse_x[idx];
-                let mut uy = data[uy_start + idx] + self.fluid_scratch.impulse_y[idx];
-                let sq = ux * ux + uy * uy;
-                if sq > u_max_sq && sq > 0.0 {
-                    let s = u_max / sq.sqrt();
-                    ux *= s;
-                    uy *= s;
-                }
-                data[ux_start + idx] = ux;
-                data[uy_start + idx] = uy;
-            }
-        }
-        self.fluid_scratch.clear_impulses();
-
-        // -----------------------------------------------------------------
-        // Phase 5: Field invariants, INV-03 ledger closure & atomic commit
-        // -----------------------------------------------------------------
-        next_field.contract_cone_strict();
-        let field_summary = next_field.check_invariants(self.cone_tolerance)?;
-
-        let mut closing_org_e = CompensatedSum::ZERO;
-        let mut lineages = BTreeSet::new();
-        let mut h_sum = [0.0_f64; V4_REC_LEN];
-        let mut h_sq = [0.0_f64; V4_REC_LEN];
-        let mut epi_div_sum = 0.0_f64;
-        let mut anchor_sum = 0.0_f64;
-        let mut imm_sum = 0.0_f64;
-        let mut tj_sum = 0.0_f64;
-
-        for org in &next_organisms {
-            if !org.energy.is_finite() || org.energy <= 0.0 {
-                return Err(CoreError::NumericalInvalid {
-                    quantity: "v4 organism energy (INV-01)",
-                    detail: format!("organism {} committed with energy {}", org.id.get(), org.energy),
+                    prev_energy: oi.energy,
+                    age_ticks: oi.age_ticks.saturating_add(1),
+                    cooldown_until: next_cooldown,
+                    recurrent: next_h,
+                    expressed_chem: next_c_eff,
+                    adhesion: next_adh,
+                    contractile: next_con,
+                    shear_crawl: next_shear,
+                    armor: next_armor,
+                    bite: next_bite,
+                    polarity_strength: next_pol,
+                    wedge: next_wedge,
+                    contact_count: p1.contact_count as f32,
+                    genome: oi.genome.clone(),
                 });
             }
-            closing_org_e.add(org.energy);
-            lineages.insert(org.lineage.get());
-            for k in 0..V4_REC_LEN {
-                let v = f64::from(org.recurrent_state[k]);
-                h_sum[k] += v;
-                h_sq[k] += v * v;
-            }
-            let diff_sq: f64 = org
-                .expressed_affinity
-                .iter()
-                .zip(org.genome.affinity_base.iter())
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum();
-            epi_div_sum += diff_sq.sqrt();
-            anchor_sum += f64::from(org.prev_anchor);
-            imm_sum += f64::from(org.prev_immunity);
-            tj_sum += f64::from(org.prev_tj);
         }
 
-        let closing = Holdings::new(field_summary.energy_total, closing_org_e.value())?;
-        let closure = tick_ledger.close(closing)?;
-        let mut next_ledger = self.ledger.clone();
-        next_ledger.commit(&closure)?;
-
-        let mut total_morphogen_mass = 0.0_f64;
-        for k in 0..V4_MORPHOGEN_COUNT {
-            for &v in next_field.morphogen(k) {
-                total_morphogen_mass += f64::from(v);
-            }
+        // ------------------------------------------------------------------
+        // Phase 5: Field Diffusion, Decay, Drifting Blooms & Ledger Closure
+        // ------------------------------------------------------------------
+        let decay_loss = next_field.step_transport(
+            self.dt,
+            cfg.world.diffusion,
+            cfg.world.decay_per_second,
+            &self.v4.morphogens,
+        )?;
+        if decay_loss > 0.0 {
+            tick_ledger.record(Flow::Decay, decay_loss)?;
         }
-        let total_protease_mass: f64 = next_field.protease().iter().map(|&v| f64::from(v)).sum();
 
-        let pop_len = next_organisms.len();
-        let (mean_energy, epigenetic_variance, epigenetic_chemistry_divergence, mean_anchor, mean_immunity, mean_tight_junction) =
-            if pop_len > 0 {
-                let inv_n = 1.0 / (pop_len as f64);
-                let mut var_sum = 0.0_f64;
-                for k in 0..V4_REC_LEN {
-                    let mu = h_sum[k] * inv_n;
-                    var_sum += (h_sq[k] * inv_n - mu * mu).max(0.0);
-                }
-                (
-                    closing_org_e.value() * inv_n,
-                    var_sum / (V4_REC_LEN as f64),
-                    epi_div_sum * inv_n,
-                    anchor_sum * inv_n,
-                    imm_sum * inv_n,
-                    tj_sum * inv_n,
-                )
-            } else {
-                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-            };
-
-        self.field_pair.publish();
-        self.organisms = next_organisms;
-        self.next_organism_id = next_org_id_seq;
-        self.ledger = next_ledger;
-        self.tick = next_tick;
-
-        Ok(V4TickReport {
-            tick: self.tick,
-            population: pop_len as u32,
-            births: births_count,
-            refused_births_capacity,
-            deaths: deaths_count,
-            closure,
-            transport: transport_report,
-            fluid_max_speed,
-            fluid_rms_vorticity,
-            fluid_advection_substeps,
-            field: field_summary,
-            distinct_lineages: lineages.len() as u32,
-            mean_energy,
-            total_morphogen_mass,
-            total_protease_mass,
-            epigenetic_variance,
-            epigenetic_chemistry_divergence,
-            lytic_released_energy,
-            remodeling_dissipated,
-            mean_anchor,
-            mean_immunity,
-            mean_tight_junction,
-            ambient_injected,
-        })
-    }
-
-    /// Deterministic SHA-256 digest of the complete committed `V4World` state.
-    #[must_use]
-    pub fn state_digest(&self) -> Sha256Digest {
-        let mut h = Sha256Stream::new();
-        h.update(b"flife.v4.state.v1");
-        h.update(&self.tick.get().to_le_bytes());
-        h.update(&(self.organisms.len() as u64).to_le_bytes());
-        for &v in self.field().as_slice() {
-            let bits = if v == 0.0 { 0_u32 } else { v.to_bits() };
-            h.update(&bits.to_le_bytes());
-        }
-        for org in &self.organisms {
-            h.update(&org.id.get().to_le_bytes());
-            h.update(&org.lineage.get().to_le_bytes());
-            h.update(&org.generation.get().to_le_bytes());
-            h.update(&org.position[0].to_bits().to_le_bytes());
-            h.update(&org.position[1].to_bits().to_le_bytes());
-            h.update(&org.velocity[0].to_bits().to_le_bytes());
-            h.update(&org.velocity[1].to_bits().to_le_bytes());
-            h.update(&org.heading.to_bits().to_le_bytes());
-            h.update(&org.energy.to_bits().to_le_bytes());
-            h.update(&org.prev_anchor.to_bits().to_le_bytes());
-            h.update(&org.prev_immunity.to_bits().to_le_bytes());
-            h.update(&org.prev_tj.to_bits().to_le_bytes());
-            for &s in &org.recurrent_state {
-                h.update(&s.to_bits().to_le_bytes());
-            }
-            for &a in &org.expressed_affinity {
-                h.update(&a.to_bits().to_le_bytes());
-            }
-            for &a in &org.genome.affinity_base {
-                h.update(&a.to_bits().to_le_bytes());
-            }
-            for &w in &org.genome.weights_f16 {
-                h.update(&w.to_bits().to_le_bytes());
-            }
-        }
-        h.finish()
-    }
-
-    /// Encode the complete committed `V4World` into a SHA-256-sealed binary
-    /// Checkpoint v5 (`FLV4CKPT`, `WORLD_V4_CHUNK_VERSION = 5`).
-    #[must_use]
-    pub fn encode_checkpoint_v5(&self) -> Vec<u8> {
-        let toml_bytes = self.config.canonical_toml().into_bytes();
-        let field_slice = self.field().as_slice();
-        let mut payload = Vec::with_capacity(
-            64 + toml_bytes.len()
-                + field_slice.len() * 4
-                + self.organisms.len() * (512 + self.shape.total_params * 2),
+        let injected = next_field.inject_ambient_blooms(
+            self.tick,
+            self.dt,
+            &self.v4.ambient,
+            &self.cell_density,
         );
-        payload.extend_from_slice(&V4_CHECKPOINT_MAGIC);
-        payload.extend_from_slice(&WORLD_V4_CHUNK_VERSION.to_le_bytes());
-        payload.extend_from_slice(&(toml_bytes.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&toml_bytes);
+        if injected > 0.0 {
+            tick_ledger.record(Flow::SourcePower, injected)?;
+        }
 
-        payload.extend_from_slice(&self.tick.get().to_le_bytes());
-        let write_opt_u64 = |buf: &mut Vec<u8>, opt: Option<u64>| match opt {
-            Some(v) => {
-                buf.push(1);
-                buf.extend_from_slice(&v.to_le_bytes());
+        next_field.check_invariants(ConeTolerance::new(1e-4, 1e-4)?)?;
+
+        let mut org_e_after = CompensatedSum::default();
+        let mut contacts_sum = 0.0_f64;
+        let mut clustered = 0_usize;
+        let mut adh_sum = 0.0_f64;
+        let mut arm_sum = 0.0_f64;
+        let mut bite_sum = 0.0_f64;
+        let mut spd_sum = 0.0_f64;
+        let mut epi_div_sum = 0.0_f64;
+        let mut lineages = BTreeSet::new();
+        for o in &next_orgs {
+            org_e_after.add(o.energy);
+            let cc = f64::from(o.contact_count);
+            contacts_sum += cc;
+            if cc >= 0.5 {
+                clustered += 1;
             }
-            None => {
-                buf.push(0);
-                buf.extend_from_slice(&0_u64.to_le_bytes());
+            adh_sum += f64::from(o.adhesion);
+            arm_sum += f64::from(o.armor);
+            bite_sum += f64::from(o.bite);
+            spd_sum += o.velocity[0].hypot(o.velocity[1]);
+            let mut d2 = 0.0_f64;
+            for k in 0..V4_MOMENT_COUNT {
+                let dk = f64::from(o.expressed_chem[k]) - f64::from(o.genome.base_chem[k]);
+                d2 += dk * dk;
             }
+            epi_div_sum += d2.sqrt();
+            lineages.insert(o.lineage.get());
+        }
+
+        let holdings_after = Holdings::new(
+            next_field.conserved_energy_total(),
+            org_e_after.value(),
+        )?;
+        let closure = tick_ledger.close(holdings_after)?;
+        let ledger_residual = closure.residual().abs();
+        self.ledger.commit(&closure)?;
+
+        // Atomic publication (`C.8`)
+        self.field = next_field;
+        self.organisms = next_orgs;
+        self.tick = self.tick.next()?;
+
+        let inv_n = if self.organisms.is_empty() {
+            0.0
+        } else {
+            1.0 / (self.organisms.len() as f64)
         };
-        write_opt_u64(&mut payload, self.next_organism_id.next_raw());
-        write_opt_u64(&mut payload, self.next_lineage_id.next_raw());
-
-        let lstate = self.ledger.state();
-        payload.extend_from_slice(&lstate.initial.field().to_bits().to_le_bytes());
-        payload.extend_from_slice(&lstate.initial.organisms().to_bits().to_le_bytes());
-        payload.extend_from_slice(&lstate.last.field().to_bits().to_le_bytes());
-        payload.extend_from_slice(&lstate.last.organisms().to_bits().to_le_bytes());
-        write_opt_u64(&mut payload, lstate.next_tick.map(Tick::get));
-        payload.extend_from_slice(&lstate.ticks.to_le_bytes());
-        for sum in [
-            lstate.injected,
-            lstate.removed,
-            lstate.dissipated,
-            lstate.turnover,
-            lstate.residual,
-        ] {
-            let [a, b] = sum.parts();
-            payload.extend_from_slice(&a.to_bits().to_le_bytes());
-            payload.extend_from_slice(&b.to_bits().to_le_bytes());
-        }
-        payload.extend_from_slice(&lstate.largest_tick_residual.to_bits().to_le_bytes());
-        for &d in &lstate.drift {
-            payload.extend_from_slice(&d.to_bits().to_le_bytes());
-        }
-
-        // 24-plane field state
-        payload.extend_from_slice(&(field_slice.len() as u64).to_le_bytes());
-        for &v in field_slice {
-            payload.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-
-        // Live organisms + independent 2-layer F16 genomes
-        payload.extend_from_slice(&(self.organisms.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&(self.shape.total_params as u32).to_le_bytes());
-        for org in &self.organisms {
-            payload.extend_from_slice(&org.id.get().to_le_bytes());
-            payload.extend_from_slice(&org.lineage.get().to_le_bytes());
-            payload.extend_from_slice(&org.generation.get().to_le_bytes());
-            payload.extend_from_slice(&org.birth_tick.get().to_le_bytes());
-            payload.extend_from_slice(&org.cooldown_until.get().to_le_bytes());
-            payload.extend_from_slice(&org.phase.to_le_bytes());
-            payload.push(u8::from(org.held_valid));
-            payload.extend_from_slice(&org.position[0].to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.position[1].to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.velocity[0].to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.velocity[1].to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.heading.to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.energy.to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.recent_energy_delta.to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.prev_anchor.to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.prev_immunity.to_bits().to_le_bytes());
-            payload.extend_from_slice(&org.prev_tj.to_bits().to_le_bytes());
-            for &r in &org.held_raw {
-                payload.extend_from_slice(&r.to_bits().to_le_bytes());
-            }
-            for &h in &org.recurrent_state {
-                payload.extend_from_slice(&h.to_bits().to_le_bytes());
-            }
-            for &a in &org.expressed_affinity {
-                payload.extend_from_slice(&a.to_bits().to_le_bytes());
-            }
-            for &a in &org.genome.affinity_base {
-                payload.extend_from_slice(&a.to_bits().to_le_bytes());
-            }
-            for &e in &org.genome.epigenetic_kick_dir {
-                payload.extend_from_slice(&e.to_bits().to_le_bytes());
-            }
-            for &w in &org.genome.weights_f16 {
-                payload.extend_from_slice(&w.to_bits().to_le_bytes());
-            }
-        }
-
-        let seal = Sha256Digest::of(&payload);
-        payload.extend_from_slice(seal.as_bytes());
-        payload
+        let metrics = V4TickMetrics {
+            tick: self.tick.get(),
+            population: self.organisms.len(),
+            births,
+            deaths,
+            refused_births,
+            field_energy: holdings_after.field(),
+            organism_energy: holdings_after.organisms(),
+            ledger_residual,
+            gap_energy_flow: gap_flow_sum.value(),
+            predation_energy_flow: pred_flow_sum.value(),
+            signaling_flow: sig_flow_sum.value(),
+            mean_contacts: contacts_sum * inv_n,
+            cluster_fraction: (clustered as f64) * inv_n,
+            mean_adhesion: adh_sum * inv_n,
+            mean_armor: arm_sum * inv_n,
+            mean_bite: bite_sum * inv_n,
+            mean_speed: spd_sum * inv_n,
+            epigenetic_divergence: epi_div_sum * inv_n,
+            distinct_lineages: lineages.len(),
+        };
+        self.last_metrics = metrics;
+        Ok(metrics)
     }
 
-    /// Decode and verify a SHA-256-sealed binary Checkpoint v5 (`FLV4CKPT`).
+    /// Encode this world into a compact, self-contained Checkpoint v6 (`FLV4CK06`).
+    #[must_use]
+    pub fn encode_checkpoint_v6(&self) -> Vec<u8> {
+        let toml_str = self.validated.canonical_toml();
+        let toml = toml_str.as_bytes();
+        let grid = self.field.grid();
+        let field_f32 = self.field.raw_planes();
+        let org_fixed_bytes = 32 + 56 + 64 + 16 + 32; // 200 bytes fixed + 2 * total_params
+        let org_stride = org_fixed_bytes + self.shape.total_params * 2;
+        let total_cap = 60 + toml.len() + field_f32.len() * 4 + self.organisms.len() * org_stride;
+        let mut out = Vec::with_capacity(total_cap);
+
+        // 60-byte fixed header
+        out.extend_from_slice(&V4_CHECKPOINT_MAGIC);
+        out.extend_from_slice(&WORLD_V4_CHUNK_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.validated.config().seed.to_le_bytes());
+        out.extend_from_slice(&self.tick.get().to_le_bytes());
+        out.extend_from_slice(&self.next_org_id_raw().to_le_bytes());
+        out.extend_from_slice(&(self.shape.hidden as u32).to_le_bytes());
+        out.extend_from_slice(&(self.shape.total_params as u32).to_le_bytes());
+        out.extend_from_slice(&(self.organisms.len() as u32).to_le_bytes());
+        out.extend_from_slice(&grid.cells_x().to_le_bytes());
+        out.extend_from_slice(&grid.cells_y().to_le_bytes());
+        out.extend_from_slice(&(toml.len() as u32).to_le_bytes());
+
+        // Canonical config TOML
+        out.extend_from_slice(toml);
+
+        // 8-plane F32 field
+        for &v in field_f32 {
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+
+        // Fixed-stride organisms
+        for o in &self.organisms {
+            out.extend_from_slice(&o.id.get().to_le_bytes());
+            out.extend_from_slice(&o.lineage.get().to_le_bytes());
+            out.extend_from_slice(&o.age_ticks.to_le_bytes());
+            out.extend_from_slice(&o.cooldown_until.get().to_le_bytes());
+            out.extend_from_slice(&o.position[0].to_bits().to_le_bytes());
+            out.extend_from_slice(&o.position[1].to_bits().to_le_bytes());
+            out.extend_from_slice(&o.velocity[0].to_bits().to_le_bytes());
+            out.extend_from_slice(&o.velocity[1].to_bits().to_le_bytes());
+            out.extend_from_slice(&o.heading.to_bits().to_le_bytes());
+            out.extend_from_slice(&o.energy.to_bits().to_le_bytes());
+            out.extend_from_slice(&o.prev_energy.to_bits().to_le_bytes());
+            for &v in &o.recurrent {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            for &v in &o.expressed_chem {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            for &v in &o.genome.base_chem {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            for &v in &o.genome.epigenetic_kick {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            for v in [
+                o.genome.hetero_affinity,
+                o.genome.base_polarity,
+                o.genome.base_wedge,
+                o.genome.base_adhesion,
+            ] {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            for v in [
+                o.adhesion,
+                o.contractile,
+                o.shear_crawl,
+                o.armor,
+                o.bite,
+                o.polarity_strength,
+                o.wedge,
+                o.contact_count,
+            ] {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+            for &w in &o.genome.weights_f16 {
+                out.extend_from_slice(&w.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Decode a Checkpoint v6 (`FLV4CK06`) byte buffer with strict bounds & `INV-01` checks.
     ///
     /// # Errors
-    /// [`CoreError::IncompatibleCheckpoint`] if magic, version, seal, or lengths are corrupted.
-    pub fn decode_checkpoint_v5(bytes: &[u8]) -> Result<Self, CoreError> {
+    /// Returns [`CoreError::IncompatibleCheckpoint`] if malformed, truncated, or invalid.
+    pub fn decode_checkpoint_v6(bytes: &[u8]) -> Result<Self, CoreError> {
         let bad = |msg: &str| CoreError::IncompatibleCheckpoint {
             reason: msg.to_owned(),
         };
-        if bytes.len() < 48 {
-            return Err(bad("v4 checkpoint truncated"));
+        if bytes.len() < 60 || bytes[..8] != V4_CHECKPOINT_MAGIC {
+            return Err(bad("invalid v4 checkpoint magic (expected FLV4CK06)"));
         }
-        let body_len = bytes.len() - 32;
-        let expected_seal = Sha256Digest::of(&bytes[..body_len]);
-        if &bytes[body_len..] != expected_seal.as_bytes() {
-            return Err(bad("v4 checkpoint SHA-256 seal mismatch"));
-        }
-        let body = &bytes[..body_len];
-        let mut cursor = 0_usize;
-
-        let take = |cur: &mut usize, n: usize| -> Result<&[u8], CoreError> {
-            let end = cur.checked_add(n).ok_or_else(|| bad("checkpoint overflow"))?;
-            if end > body.len() {
-                return Err(bad("unexpected EOF in v4 checkpoint"));
-            }
-            let slice = &body[*cur..end];
-            *cur = end;
-            Ok(slice)
+        let rd_u32 = |off: usize| -> Result<u32, CoreError> {
+            let s = bytes.get(off..off + 4).ok_or_else(|| bad("truncated u32"))?;
+            Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
         };
-        let take_u32 = |cur: &mut usize| -> Result<u32, CoreError> {
-            let b = take(cur, 4)?;
-            Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let take_u64 = |cur: &mut usize| -> Result<u64, CoreError> {
-            let b = take(cur, 8)?;
+        let rd_u64 = |off: usize| -> Result<u64, CoreError> {
+            let s = bytes.get(off..off + 8).ok_or_else(|| bad("truncated u64"))?;
             Ok(u64::from_le_bytes([
-                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
             ]))
         };
-        let take_f32 = |cur: &mut usize| -> Result<f32, CoreError> {
-            Ok(f32::from_bits(take_u32(cur)?))
-        };
-        let take_f64 = |cur: &mut usize| -> Result<f64, CoreError> {
-            Ok(f64::from_bits(take_u64(cur)?))
-        };
 
-        if take(&mut cursor, 8)? != V4_CHECKPOINT_MAGIC {
-            return Err(bad("wrong v4 checkpoint magic"));
+        let ver = rd_u32(8)?;
+        if ver != WORLD_V4_CHUNK_VERSION {
+            return Err(bad("unsupported v4 checkpoint version"));
         }
-        let version = take_u32(&mut cursor)?;
-        if version != WORLD_V4_CHUNK_VERSION {
-            return Err(bad(&format!(
-                "unsupported v4 checkpoint version {version} (expected {WORLD_V4_CHUNK_VERSION})"
-            )));
+        let _seed = rd_u64(12)?;
+        let tick_raw = rd_u64(20)?;
+        let next_org_id_raw = rd_u64(28)?;
+        let hidden = rd_u32(36)?;
+        let params_per_org = rd_u32(40)? as usize;
+        let n_orgs = rd_u32(44)? as usize;
+        let gw = rd_u32(48)?;
+        let gh = rd_u32(52)?;
+        let toml_len = rd_u32(56)? as usize;
+
+        let mut cursor = 60_usize;
+        let toml_bytes = bytes
+            .get(cursor..cursor + toml_len)
+            .ok_or_else(|| bad("truncated config TOML"))?;
+        cursor += toml_len;
+        let toml_str = std::str::from_utf8(toml_bytes).map_err(|_| bad("non-UTF8 config TOML"))?;
+        let cfg = RunConfig::from_toml(toml_str)?;
+        let validated = validate(cfg)?;
+        let mut world = Self::new_empty_shell(validated)?;
+
+        if world.field.grid().cells_x() != gw || world.field.grid().cells_y() != gh {
+            return Err(bad("checkpoint grid dimensions do not match embedded config"));
         }
-        let toml_len = take_u32(&mut cursor)? as usize;
-        let toml_str = std::str::from_utf8(take(&mut cursor, toml_len)?)
-            .map_err(|_| bad("v4 checkpoint config is not valid UTF-8"))?;
-        let config = ValidatedConfig::from_toml(toml_str)?;
-        let mut world = Self::new(config)?;
-
-        let take_opt_u64 = |cur: &mut usize| -> Result<Option<u64>, CoreError> {
-            let tag = take(cur, 1)?[0];
-            let val = take_u64(cur)?;
-            Ok(if tag != 0 { Some(val) } else { None })
-        };
-        let take_sum = |cur: &mut usize| -> Result<CompensatedSum, CoreError> {
-            let a = take_f64(cur)?;
-            let b = take_f64(cur)?;
-            Ok(CompensatedSum::from_parts([a, b]))
-        };
-
-        world.tick = Tick::new(take_u64(&mut cursor)?);
-        world.next_organism_id = IdSequence::resume(take_opt_u64(&mut cursor)?);
-        world.next_lineage_id = IdSequence::resume(take_opt_u64(&mut cursor)?);
-
-        let lstate = LedgerState {
-            initial: Holdings::new(take_f64(&mut cursor)?, take_f64(&mut cursor)?)?,
-            last: Holdings::new(take_f64(&mut cursor)?, take_f64(&mut cursor)?)?,
-            next_tick: take_opt_u64(&mut cursor)?.map(Tick::new),
-            ticks: take_u64(&mut cursor)?,
-            injected: take_sum(&mut cursor)?,
-            removed: take_sum(&mut cursor)?,
-            dissipated: take_sum(&mut cursor)?,
-            turnover: take_sum(&mut cursor)?,
-            residual: take_sum(&mut cursor)?,
-            largest_tick_residual: take_f64(&mut cursor)?,
-            drift: [
-                take_f64(&mut cursor)?,
-                take_f64(&mut cursor)?,
-                take_f64(&mut cursor)?,
-                take_f64(&mut cursor)?,
-                take_f64(&mut cursor)?,
-            ],
-        };
-        world.ledger = EnergyLedger::restore(lstate, world.residual_budget)?;
-
-        let expected_field_elems = (world.field().cell_count() * V4_PLANES) as u64;
-        let field_elems = take_u64(&mut cursor)?;
-        if field_elems != expected_field_elems {
-            return Err(bad("v4 checkpoint field length mismatch"));
-        }
-        for slot in world.field_pair.current_mut().as_mut_slice().iter_mut() {
-            *slot = take_f32(&mut cursor)?;
+        if world.shape.hidden != hidden as usize || world.shape.total_params != params_per_org {
+            return Err(bad("checkpoint brain shape does not match embedded config"));
         }
 
-        let n_orgs = take_u32(&mut cursor)? as usize;
-        let total_params = take_u32(&mut cursor)? as usize;
-        if total_params != world.shape.total_params {
-            return Err(bad("v4 checkpoint genome parameter count mismatch"));
+        let field_elems = world.field.raw_planes().len();
+        let field_bytes = field_elems
+            .checked_mul(4)
+            .ok_or_else(|| bad("field byte size overflow"))?;
+        let field_slice = bytes
+            .get(cursor..cursor + field_bytes)
+            .ok_or_else(|| bad("truncated field planes"))?;
+        cursor += field_bytes;
+        for (dst, &chunk) in world
+            .field
+            .raw_planes_mut()
+            .iter_mut()
+            .zip(field_slice.as_chunks::<4>().0.iter())
+        {
+            *dst = f32::from_bits(u32::from_le_bytes(chunk));
         }
+        world.field.refresh_open_cell_count();
+        world
+            .field
+            .check_invariants(ConeTolerance::new(1e-4, 1e-4)?)?;
+
+        // Exact byte-length validation BEFORE Vec::with_capacity (prevents corrupt-header OOM)
+        let org_stride = 200_usize
+            .checked_add(params_per_org.checked_mul(2).ok_or_else(|| bad("param stride overflow"))?)
+            .ok_or_else(|| bad("org stride overflow"))?;
+        let expected_org_bytes = n_orgs
+            .checked_mul(org_stride)
+            .ok_or_else(|| bad("organism payload size overflow"))?;
+        if bytes.len().saturating_sub(cursor) != expected_org_bytes {
+            return Err(bad("organism payload byte length mismatch"));
+        }
+
+        let rd_f64 = |off: usize| -> Result<f64, CoreError> {
+            Ok(f64::from_bits(rd_u64(off)?))
+        };
+        let rd_f32 = |off: usize| -> Result<f32, CoreError> {
+            Ok(f32::from_bits(rd_u32(off)?))
+        };
+
         let mut orgs = Vec::with_capacity(n_orgs);
         for _ in 0..n_orgs {
-            let id = OrganismId::new(take_u64(&mut cursor)?);
-            let lineage = LineageId::new(take_u64(&mut cursor)?);
-            let generation = Generation::new(take_u32(&mut cursor)?);
-            let birth_tick = Tick::new(take_u64(&mut cursor)?);
-            let cooldown_until = Tick::new(take_u64(&mut cursor)?);
-            let phase = take_u32(&mut cursor)?;
-            let held_valid = take(&mut cursor, 1)?[0] != 0;
-            let position = [take_f64(&mut cursor)?, take_f64(&mut cursor)?];
-            let velocity = [take_f64(&mut cursor)?, take_f64(&mut cursor)?];
-            let heading = take_f64(&mut cursor)?;
-            let energy = take_f64(&mut cursor)?;
-            let recent_energy_delta = take_f64(&mut cursor)?;
-            let prev_anchor = take_f32(&mut cursor)?;
-            let prev_immunity = take_f32(&mut cursor)?;
-            let prev_tj = take_f32(&mut cursor)?;
-            let mut held_raw = [0.0_f32; V4_OUTPUT_LEN];
-            for r in &mut held_raw {
-                *r = take_f32(&mut cursor)?;
+            let id_raw = rd_u64(cursor)?;
+            let id = OrganismId::new(id_raw);
+            let lineage = LineageId::new(rd_u64(cursor + 8)?);
+            let age_ticks = rd_u64(cursor + 16)?;
+            let cooldown_until = Tick::new(rd_u64(cursor + 24)?);
+            let position = [rd_f64(cursor + 32)?, rd_f64(cursor + 40)?];
+            let velocity = [rd_f64(cursor + 48)?, rd_f64(cursor + 56)?];
+            let heading = rd_f64(cursor + 64)?;
+            let energy = rd_f64(cursor + 72)?;
+            let prev_energy = rd_f64(cursor + 80)?;
+            if !energy.is_finite()
+                || energy <= 0.0
+                || !position[0].is_finite()
+                || !position[1].is_finite()
+                || !velocity[0].is_finite()
+                || !velocity[1].is_finite()
+                || !heading.is_finite()
+            {
+                return Err(bad("corrupt organism violates INV-01 finiteness or positive energy"));
             }
-            let mut recurrent_state = [0.0_f32; V4_REC_LEN];
-            for h in &mut recurrent_state {
-                *h = take_f32(&mut cursor)?;
+            let recurrent = [
+                rd_f32(cursor + 88)?,
+                rd_f32(cursor + 92)?,
+                rd_f32(cursor + 96)?,
+                rd_f32(cursor + 100)?,
+            ];
+            let expressed_chem = [
+                rd_f32(cursor + 104)?,
+                rd_f32(cursor + 108)?,
+                rd_f32(cursor + 112)?,
+                rd_f32(cursor + 116)?,
+            ];
+            let base_chem = [
+                rd_f32(cursor + 120)?,
+                rd_f32(cursor + 124)?,
+                rd_f32(cursor + 128)?,
+                rd_f32(cursor + 132)?,
+            ];
+            let epigenetic_kick = [
+                rd_f32(cursor + 136)?,
+                rd_f32(cursor + 140)?,
+                rd_f32(cursor + 144)?,
+                rd_f32(cursor + 148)?,
+            ];
+            let hetero_affinity = rd_f32(cursor + 152)?;
+            let base_polarity = rd_f32(cursor + 156)?;
+            let base_wedge = rd_f32(cursor + 160)?;
+            let base_adhesion = rd_f32(cursor + 164)?;
+            let adhesion = rd_f32(cursor + 168)?;
+            let contractile = rd_f32(cursor + 172)?;
+            let shear_crawl = rd_f32(cursor + 176)?;
+            let armor = rd_f32(cursor + 180)?;
+            let bite = rd_f32(cursor + 184)?;
+            let polarity_strength = rd_f32(cursor + 188)?;
+            let wedge = rd_f32(cursor + 192)?;
+            let contact_count = rd_f32(cursor + 196)?;
+
+            let w_off = cursor + 200;
+            let w_slice = bytes
+                .get(w_off..w_off + params_per_org * 2)
+                .ok_or_else(|| bad("truncated f16 weights"))?;
+            let mut weights_f16 = Vec::with_capacity(params_per_org);
+            for &pair in w_slice.as_chunks::<2>().0 {
+                weights_f16.push(u16::from_le_bytes(pair));
             }
-            let mut expressed_affinity = [0.0_f64; V4_MOMENT_COUNT];
-            for a in &mut expressed_affinity {
-                *a = take_f64(&mut cursor)?;
-            }
-            let mut affinity_base = [0.0_f64; V4_MOMENT_COUNT];
-            for a in &mut affinity_base {
-                *a = take_f64(&mut cursor)?;
-            }
-            let mut epigenetic_kick_dir = [0.0_f32; V4_REC_LEN];
-            for e in &mut epigenetic_kick_dir {
-                *e = take_f32(&mut cursor)?;
-            }
-            let mut weights_f16 = Vec::with_capacity(total_params);
-            for _ in 0..total_params {
-                let b = take(&mut cursor, 2)?;
-                let bits = u16::from_le_bytes([b[0], b[1]]);
-                weights_f16.push(F16::from_bits(bits));
-            }
+            cursor += org_stride;
+
             orgs.push(V4Organism {
                 id,
                 lineage,
-                generation,
-                birth_tick,
-                cooldown_until,
-                phase,
                 position,
                 velocity,
                 heading,
                 energy,
-                recent_energy_delta,
-                held_raw,
-                held_valid,
-                recurrent_state,
-                expressed_affinity,
-                prev_anchor,
-                prev_immunity,
-                prev_tj,
+                prev_energy,
+                age_ticks,
+                cooldown_until,
+                recurrent,
+                expressed_chem,
+                adhesion,
+                contractile,
+                shear_crawl,
+                armor,
+                bite,
+                polarity_strength,
+                wedge,
+                contact_count,
                 genome: V4Genome {
-                    shape: world.shape,
+                    base_chem,
+                    hetero_affinity,
+                    base_polarity,
+                    base_wedge,
+                    base_adhesion,
+                    epigenetic_kick,
                     weights_f16,
-                    affinity_base,
-                    epigenetic_kick_dir,
                 },
             });
         }
-        if cursor != body.len() {
-            return Err(bad("trailing unread bytes in v4 checkpoint"));
-        }
 
-        // Rebuild derived non-authoritative caches cleanly without mutating the 24 restored planes
-        rebuild_v4_wall_proximity(world.field_pair.current_mut());
-        let _ = recompute_v4_derived_pressure_and_vorticity(
-            world.field_pair.current_mut(),
-            &world.v4.sterics,
-        )?;
-        world
-            .obs_field
-            .copy_static_environment_from(world.field_pair.current());
-        world.organisms = orgs;
+        world.replace_state(Tick::new(tick_raw), next_org_id_raw, orgs)?;
         Ok(world)
     }
 }
 
-/// Option B (`sterics.mode == "hard-core"`): purely repulsive short-range excluded-volume
-/// acceleration computed in `O(N)` via a periodic uniform spatial cell hash.
-///
-/// Strictly impenetrable matter ONLY: zero attraction, zero adhesion, zero pairwise
-/// signaling. Only pairs with `0 < d < 2 * body_radius` experience radial push
-/// `stiffness * (1 - d / (2 * body_radius)) * (x_i - x_j) / d`.
-fn compute_hard_core_excluded_volume(
-    world_w: f64,
-    world_h: f64,
-    positions: &[[f64; 2]],
-    body_radius: f64,
-    stiffness: f64,
-    out: &mut Vec<[f64; 2]>,
-) {
-    let n = positions.len();
-    out.clear();
-    out.resize(n, [0.0, 0.0]);
-    if n < 2 || body_radius <= 0.0 || stiffness <= 0.0 {
-        return;
+#[inline]
+fn wrap_delta(d: f64, span: f64) -> f64 {
+    let half = 0.5 * span;
+    if d > half {
+        d - span
+    } else if d < -half {
+        d + span
+    } else {
+        d
     }
-    let d_cut = 2.0 * body_radius;
-    let d_cut_sq = d_cut * d_cut;
-    let nx = ((world_w / d_cut).floor().max(1.0) as usize).min(2048);
-    let ny = ((world_h / d_cut).floor().max(1.0) as usize).min(2048);
-    let cell_w = world_w / (nx as f64);
-    let cell_h = world_h / (ny as f64);
-    let n_cells = nx * ny;
+}
 
-    // Deterministic CSR counting sort into uniform periodic spatial cells
-    let mut counts = vec![0_usize; n_cells];
-    let mut org_cell = Vec::with_capacity(n);
-    for &p in positions {
-        let cx = ((p[0] / cell_w).floor() as i64).rem_euclid(nx as i64) as usize;
-        let cy = ((p[1] / cell_h).floor() as i64).rem_euclid(ny as i64) as usize;
-        let c = cy * nx + cx;
-        org_cell.push(c);
-        counts[c] += 1;
-    }
-    let mut offsets = vec![0_usize; n_cells + 1];
-    for c in 0..n_cells {
-        offsets[c + 1] = offsets[c] + counts[c];
-    }
-    let mut cursor = offsets[..n_cells].to_vec();
-    let mut sorted = vec![0_usize; n];
-    for (i, &c) in org_cell.iter().enumerate() {
-        sorted[cursor[c]] = i;
-        cursor[c] += 1;
-    }
+#[inline]
+fn dot4_f32(a: &[f32; 4], b: &[f32; 4]) -> f64 {
+    f64::from(a[0]) * f64::from(b[0])
+        + f64::from(a[1]) * f64::from(b[1])
+        + f64::from(a[2]) * f64::from(b[2])
+        + f64::from(a[3]) * f64::from(b[3])
+}
 
-    let half_w = 0.5 * world_w;
-    let half_h = 0.5 * world_h;
-    for i in 0..n {
-        let pi = positions[i];
-        let cx = ((pi[0] / cell_w).floor() as i64).rem_euclid(nx as i64) as isize;
-        let cy = ((pi[1] / cell_h).floor() as i64).rem_euclid(ny as i64) as isize;
-        let mut ax = 0.0_f64;
-        let mut ay = 0.0_f64;
-        for dy in -1_isize..=1 {
-            let ny_c = (cy + dy).rem_euclid(ny as isize) as usize;
-            let row = ny_c * nx;
-            for dx in -1_isize..=1 {
-                let nx_c = (cx + dx).rem_euclid(nx as isize) as usize;
-                let cell = row + nx_c;
-                for &j in &sorted[offsets[cell]..offsets[cell + 1]] {
-                    if j == i {
-                        continue;
-                    }
-                    let pj = positions[j];
-                    let mut rx = pi[0] - pj[0];
-                    let mut ry = pi[1] - pj[1];
-                    if rx > half_w {
-                        rx -= world_w;
-                    } else if rx < -half_w {
-                        rx += world_w;
-                    }
-                    if ry > half_h {
-                        ry -= world_h;
-                    } else if ry < -half_h {
-                        ry += world_h;
-                    }
-                    let d2 = rx * rx + ry * ry;
-                    if d2 > 1e-12 && d2 < d_cut_sq {
-                        let d = d2.sqrt();
-                        let mag = stiffness * (1.0 - d / d_cut) / d;
-                        ax += rx * mag;
-                        ay += ry * mag;
-                    }
-                }
-            }
-        }
-        out[i] = [ax, ay];
+#[inline]
+fn sigmoid(x: f64) -> f64 {
+    1.0 / (1.0 + (-x.clamp(-24.0, 24.0)).exp())
+}
+
+#[inline]
+fn logit(p: f64) -> f64 {
+    let q = p.clamp(1e-4, 1.0 - 1e-4);
+    (q / (1.0 - q)).ln()
+}
+
+fn step_position_with_barriers(
+    field: &V4FieldState,
+    pos: [f64; 2],
+    mut vel: [f64; 2],
+    dt: f64,
+    restitution: f64,
+) -> ([f64; 2], [f64; 2]) {
+    let ww = field.grid().world_width();
+    let wh = field.grid().world_height();
+    let cand_x = (pos[0] + vel[0] * dt).rem_euclid(ww);
+    let cand_y = (pos[1] + vel[1] * dt).rem_euclid(wh);
+    if !field.is_solid_position([cand_x, cand_y]) {
+        return ([cand_x, cand_y], vel);
     }
+    // Axis-separated barrier reflection
+    let mut out_x = pos[0];
+    let mut out_y = pos[1];
+    if !field.is_solid_position([cand_x, pos[1]]) {
+        out_x = cand_x;
+    } else {
+        vel[0] = -vel[0] * restitution;
+    }
+    if !field.is_solid_position([out_x, cand_y]) {
+        out_y = cand_y;
+    } else {
+        vel[1] = -vel[1] * restitution;
+    }
+    ([out_x, out_y], vel)
+}
+
+fn default_residual_budget() -> Result<ResidualBudget, CoreError> {
+    ResidualBudget::new(1e-2, 1e-4, 1e-3)
 }

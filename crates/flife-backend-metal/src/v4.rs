@@ -167,6 +167,8 @@ pub struct V4MetalSummary {
 /// Lightweight organism render row downloaded without reading neural weights (`INV-09`).
 #[derive(Debug, Clone)]
 pub struct V4MetalRenderOrganism {
+    /// Stable monotonic organism id (sorted ascending for cross-backend render determinism).
+    pub id: u64,
     /// Position `[x, y]`.
     pub position: [f32; 2],
     /// Velocity `[vx, vy]`.
@@ -619,6 +621,10 @@ impl MetalV4Engine {
         set_f32(&mut base_params, 130, v4.mutation.correlated_std);
         set_f32(&mut base_params, 131, v4.mutation.chemistry_mutation_std);
         set_f32(&mut base_params, 132, v4.mutation.epigenetic_bias_mutation_std);
+        base_params[133] = v4.ambient.bloom_count.min(16);
+        set_f32(&mut base_params, 134, v4.ambient.bloom_radius);
+        set_f32(&mut base_params, 135, v4.ambient.bloom_speed);
+        set_f32(&mut base_params, 136, v4.ambient.bloom_background_fraction);
 
         // Allocate GPU buffers
         let field_cur = owner.upload(initial_field)?;
@@ -1527,6 +1533,7 @@ impl MetalV4Engine {
             let mut recurrent_state = [0.0_f32; REC_LEN];
             recurrent_state.copy_from_slice(&st[24..32]);
             organisms.push(V4MetalRenderOrganism {
+                id: u64::from(m[1]) | (u64::from(m[2]) << 32),
                 position: [st[0], st[1]],
                 velocity: [st[2], st[3]],
                 heading: st[4],
@@ -1537,6 +1544,7 @@ impl MetalV4Engine {
                 lineage: u64::from(m[3]) | (u64::from(m[4]) << 32),
             });
         }
+        organisms.sort_unstable_by_key(|o| o.id);
         let pressure = h_der[DER_PRES * self.cells..(DER_PRES + 1) * self.cells].to_vec();
         let vorticity = h_der[DER_VORT * self.cells..(DER_VORT + 1) * self.cells].to_vec();
         Ok(V4MetalRenderSnapshot {

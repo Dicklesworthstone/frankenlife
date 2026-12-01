@@ -209,6 +209,10 @@ fn v4_06_gate_g4_active_births_hard_core_and_option_b_matrix() {
     assert!(m_sum.births_window > 15, "expected active births on Metal, got {}", m_sum.births_window);
     assert_eq!(r_snap.organisms.len() as u32, m_sum.population);
     assert!(
+        r_snap.organisms.windows(2).all(|w| w[0].id < w[1].id),
+        "Metal render snapshot must return organisms strictly sorted by ascending id"
+    );
+    assert!(
         m_sum.epigenetic_chemistry_divergence < 1e-5,
         "Option B static epigenetics must keep a_eff == a_base, got {}",
         m_sum.epigenetic_chemistry_divergence
@@ -229,4 +233,62 @@ fn v4_06_gate_g4_active_births_hard_core_and_option_b_matrix() {
     );
     assert!(tot_rel < 5e-3, "Option B total energy diverged: {tot_rel}");
     assert!(pop_rel < 0.05, "Option B population diverged: {pop_rel}");
+}
+
+#[test]
+fn v4_drifting_solar_blooms_conserve_power_and_match_cpu_metal_gate_g4() {
+    let toml_str = include_str!("../../../presets/blooms-v4.toml");
+    let mut raw = RunConfig::from_toml(toml_str).expect("parse blooms-v4");
+    raw.seed = 1234;
+    raw.world.grid_width = 48;
+    raw.world.grid_height = 48;
+    raw.world.width = 48.0;
+    raw.world.height = 48.0;
+    raw.population.initial_count = 256;
+    raw.population.maximum_count = 1024;
+    raw.controller.hidden_widths = vec![16, 16];
+    if let Some(v4) = raw.v4.as_mut() {
+        v4.ambient.bloom_count = 4;
+        v4.ambient.bloom_radius = 6.5;
+        v4.ambient.bloom_speed = 1.2;
+        v4.ambient.bloom_background_fraction = 0.06;
+    }
+    let config = validate(raw).expect("validate blooms-v4");
+
+    let mut cpu = V4World::new(config.clone()).expect("init CPU blooms");
+    let init_orgs = to_metal_orgs(&cpu);
+    let init_field = cpu.field().as_slice().to_vec();
+    let next_id = cpu.next_organism_id_value();
+
+    let mut metal = match MetalV4Engine::new(config, 0, next_id, &init_field, &init_orgs) {
+        Ok(m) => m,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(e) => panic!("MetalV4Engine blooms init failed: {e}"),
+    };
+
+    let mut cpu_last = None;
+    for _ in 0..25 {
+        let rep = cpu.step().expect("cpu bloom step");
+        assert!(
+            rep.closure.residual().abs() < 1e-4,
+            "INV-03 residual with blooms too high: {}",
+            rep.closure.residual()
+        );
+        cpu_last = Some(rep);
+        metal.step_one().expect("metal bloom step");
+    }
+    let cpu_rep = cpu_last.expect("25 steps ran");
+    let m_sum = metal.read_summary().expect("metal bloom summary");
+    let fe_rel = (cpu_rep.field.energy_total - m_sum.field_energy).abs()
+        / cpu_rep.field.energy_total.max(1e-12);
+    let tot_cpu = cpu_rep.field.energy_total + cpu_rep.closure.closing().organisms();
+    let tot_m = m_sum.field_energy + m_sum.organism_energy;
+    let tot_rel = (tot_cpu - tot_m).abs() / tot_cpu.max(1e-12);
+    eprintln!(
+        "[V4 Blooms Gate G4] (25t): pop={}=={} fe_rel={fe_rel:.3e} tot_rel={tot_rel:.3e}",
+        cpu_rep.population, m_sum.population
+    );
+    assert_eq!(cpu_rep.population, m_sum.population);
+    assert!(fe_rel < 5e-4, "blooms field energy diverged: {fe_rel}");
+    assert!(tot_rel < 2e-4, "blooms total energy diverged: {tot_rel}");
 }

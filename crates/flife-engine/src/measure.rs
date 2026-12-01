@@ -17,8 +17,8 @@
 //!   counts whole or not at all, so the cells' area approximates the
 //!   disk's only to within the cells along its edge.
 //!
-//! It reads each organism's row and the committed field's energy plane
-//! once, copies no genome, and changes nothing: the world's digest is the
+//! It reads the population and the disk's field energy, copies no genome,
+//! and changes nothing: the world's digest is the
 //! same after it. Its cost grows with the population and the grid, not
 //! with the genome bank.
 
@@ -71,6 +71,51 @@ pub(crate) fn cell_in_disk(
     Ok(crate::intervention::within_radius(dx, dy, radius))
 }
 
+/// Visit cell centres inside a periodic disk in canonical cell order. Project
+/// onto each axis first so a local brush only tests the bounding box in 2D.
+/// A seam-crossing x projection has two runs in index order. Neither the
+/// projection nor the visit needs storage proportional to the grid.
+pub(crate) fn visit_disk_cells(
+    grid: &FieldGrid,
+    center: [f64; 2],
+    radius: f64,
+    mut visit: impl FnMut(u32, u32) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    use crate::intervention::within_radius;
+    use flife_field::grid::minimum_image;
+
+    let mut columns = [0..0, 0..0];
+    let mut run = 0;
+    for x in 0..grid.cells_x() {
+        let at = (f64::from(x) + 0.5) * grid.cell_width();
+        let dx = minimum_image(center[0], at, grid.world_width())?;
+        if within_radius(dx, 0.0, radius) {
+            if !columns[0].is_empty() && x > columns[0].end {
+                run = 1;
+            }
+            if columns[run].is_empty() {
+                columns[run].start = x;
+            }
+            columns[run].end = x + 1;
+        }
+    }
+    for y in 0..grid.cells_y() {
+        let at = (f64::from(y) + 0.5) * grid.cell_height();
+        let dy = minimum_image(center[1], at, grid.world_height())?;
+        if !within_radius(0.0, dy, radius) {
+            continue;
+        }
+        for x in columns.iter().cloned().flatten() {
+            let at = (f64::from(x) + 0.5) * grid.cell_width();
+            let dx = minimum_image(center[0], at, grid.world_width())?;
+            if within_radius(dx, dy, radius) {
+                visit(x, y)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Measure the disk of `radius` about `center` in the committed world at
 /// `tick`: `population` and `field` on `grid`.
 pub(crate) fn measure(
@@ -100,7 +145,7 @@ pub(crate) fn measure(
 
     let mut organisms = 0_u64;
     let mut organism_energy = 0.0;
-    for organism in population.iter() {
+    for organism in population.iter_render_rows_range(0..population.len()) {
         if disk.removes_at(grid, organism.position)? {
             organisms += 1;
             organism_energy += organism.energy;
@@ -112,28 +157,24 @@ pub(crate) fn measure(
     let trail_energy = field.trail_energy();
     let mut cells = 0_u64;
     let mut field_energy = 0.0;
-    for y in 0..grid.cells_y() {
-        for x in 0..grid.cells_x() {
-            if !cell_in_disk(grid, center, radius, x, y)? {
-                continue;
-            }
-            let index = grid
-                .cell_index(x, y)
-                .ok_or_else(|| CoreError::StateConflict {
-                    operation: "measure region",
-                    detail: format!("cell ({x}, {y}) is outside the grid"),
-                })?;
-            let value = energy.get(index).ok_or_else(|| CoreError::StateConflict {
+    visit_disk_cells(grid, center, radius, |x, y| {
+        let index = grid
+            .cell_index(x, y)
+            .ok_or_else(|| CoreError::StateConflict {
                 operation: "measure region",
-                detail: format!("the field holds no energy for cell ({x}, {y})"),
+                detail: format!("cell ({x}, {y}) is outside the grid"),
             })?;
-            cells += 1;
-            field_energy += f64::from(*value);
-            if let Some(trail) = trail_energy.and_then(|plane| plane.get(index)) {
-                field_energy += f64::from(*trail);
-            }
+        let value = energy.get(index).ok_or_else(|| CoreError::StateConflict {
+            operation: "measure region",
+            detail: format!("the field holds no energy for cell ({x}, {y})"),
+        })?;
+        cells += 1;
+        field_energy += f64::from(*value);
+        if let Some(trail) = trail_energy.and_then(|plane| plane.get(index)) {
+            field_energy += f64::from(*trail);
         }
-    }
+        Ok(())
+    })?;
 
     Ok(RegionMeasurement {
         tick,
@@ -162,7 +203,7 @@ fn distinct_lineages(
     lineages
         .try_reserve_exact(usize::try_from(count).map_err(|_| refused())?)
         .map_err(|_| refused())?;
-    for organism in population.iter() {
+    for organism in population.iter_render_rows_range(0..population.len()) {
         if disk.removes_at(grid, organism.position)? {
             lineages.push(organism.lineage);
         }
@@ -170,4 +211,38 @@ fn distinct_lineages(
     lineages.sort_unstable();
     lineages.dedup();
     Ok(u64::try_from(lineages.len()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cell_in_disk, visit_disk_cells};
+    use flife_field::FieldGrid;
+
+    #[test]
+    fn bounded_disk_visits_match_a_full_scan_in_cell_order() {
+        for scale in [1.0, 1.0e-200, 1.0e180] {
+            let grid = FieldGrid::new(31, 16, 31.0 * scale, 24.0 * scale).expect("grid");
+            for (x, y) in [(0.0, 0.0), (0.5, 0.75), (30.9, 23.9), (17.5, 6.75)] {
+                let center = [x * scale, y * scale];
+                for r in [0.01, 0.5, 1.0, 3.0, 12.0] {
+                    let radius = r * scale;
+                    let mut expected = Vec::new();
+                    for y in 0..grid.cells_y() {
+                        for x in 0..grid.cells_x() {
+                            if cell_in_disk(&grid, center, radius, x, y).expect("distance") {
+                                expected.push((x, y));
+                            }
+                        }
+                    }
+                    let mut actual = Vec::new();
+                    visit_disk_cells(&grid, center, radius, |x, y| {
+                        actual.push((x, y));
+                        Ok(())
+                    })
+                    .expect("visit");
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 }

@@ -36,7 +36,7 @@ use super::{
 };
 use crate::intervention::Intervention;
 use crate::lifecycle::Disposition;
-use crate::measure::{RegionMeasurement, cell_in_disk};
+use crate::measure::{RegionMeasurement, visit_disk_cells};
 use crate::population::{Entrant, Population};
 
 fn refuse(detail: impl Into<String>) -> CoreError {
@@ -148,40 +148,34 @@ impl World {
             field.enable_vascular(vascular.initial_conductance(), &limits)?;
         }
         let source = self.field.current();
-        for y in 0..grid.cells_y() {
-            for x in 0..grid.cells_x() {
-                if !cell_in_disk(&grid, center, radius, x, y)? {
-                    continue;
-                }
-                let cell = source
-                    .cell(x, y)
-                    .ok_or_else(|| refuse(format!("the field holds no cell ({x}, {y})")))?;
+        visit_disk_cells(&grid, center, radius, |x, y| {
+            let cell = source
+                .cell(x, y)
+                .ok_or_else(|| refuse(format!("the field holds no cell ({x}, {y})")))?;
+            field
+                .current_mut()
+                .set_cell(x, y, &cell)
+                .ok_or_else(|| refuse(format!("the crop holds no cell ({x}, {y})")))?;
+            if let Some((e1, m1)) = source.trail_cell(x, y) {
                 field
                     .current_mut()
-                    .set_cell(x, y, &cell)
-                    .ok_or_else(|| refuse(format!("the crop holds no cell ({x}, {y})")))?;
-                if let Some((e1, m1)) = source.trail_cell(x, y) {
-                    field
-                        .current_mut()
-                        .set_trail_cell(x, y, e1, &m1)
-                        .ok_or_else(|| {
-                            refuse(format!("the crop holds no trail cell ({x}, {y})"))
-                        })?;
+                    .set_trail_cell(x, y, e1, &m1)
+                    .ok_or_else(|| refuse(format!("the crop holds no trail cell ({x}, {y})")))?;
+            }
+            if let (Some((src_gx, src_gy)), Some((dst_gx, dst_gy)), Some(index)) = (
+                source.vascular_edges(),
+                field.current_mut().vascular_edges_mut(),
+                grid.cell_index(x, y),
+            ) {
+                if let (Some(&vx), Some(slot_x)) = (src_gx.get(index), dst_gx.get_mut(index)) {
+                    *slot_x = vx;
                 }
-                if let (Some((src_gx, src_gy)), Some((dst_gx, dst_gy)), Some(index)) = (
-                    source.vascular_edges(),
-                    field.current_mut().vascular_edges_mut(),
-                    grid.cell_index(x, y),
-                ) {
-                    if let (Some(&vx), Some(slot_x)) = (src_gx.get(index), dst_gx.get_mut(index)) {
-                        *slot_x = vx;
-                    }
-                    if let (Some(&vy), Some(slot_y)) = (src_gy.get(index), dst_gy.get_mut(index)) {
-                        *slot_y = vy;
-                    }
+                if let (Some(&vy), Some(slot_y)) = (src_gy.get(index), dst_gy.get_mut(index)) {
+                    *slot_y = vy;
                 }
             }
-        }
+            Ok(())
+        })?;
 
         let disk = Intervention::RemoveOrganisms {
             center,

@@ -950,11 +950,10 @@ fn inject_region(
 ) -> Result<f64, CoreError> {
     let grid = *field.grid();
     let mut count = 0_u64;
-    for y in 0..grid.cells_y() {
-        for x in 0..grid.cells_x() {
-            count += u64::from(crate::measure::cell_in_disk(&grid, center, radius, x, y)?);
-        }
-    }
+    crate::measure::visit_disk_cells(&grid, center, radius, |_, _| {
+        count += 1;
+        Ok(())
+    })?;
     if count == 0 {
         #[expect(
             clippy::cast_possible_truncation,
@@ -979,32 +978,28 @@ fn inject_region(
     let share = amount / count as f64;
     let mut remaining = amount;
     let mut applied = CompensatedSum::ZERO;
-    for y in 0..grid.cells_y() {
-        for x in 0..grid.cells_x() {
-            if !crate::measure::cell_in_disk(&grid, center, radius, x, y)? {
-                continue;
-            }
-            let allocation = share.min(remaining);
-            if allocation == 0.0 {
-                continue;
-            }
-            let index = grid
-                .cell_index(x, y)
-                .ok_or_else(|| CoreError::LayoutMismatch {
-                    buffer: "field",
-                    detail: format!("region cell ({x}, {y}) is outside the grid"),
-                })?;
-            let before = f64::from(field.energy()[index]);
-            let (_, added) = inject_packet(field, [x, y], allocation, direction)?;
-            let after = f64::from(field.energy()[index]);
-            // Ceiling(after - before) covers any rounding of the reported
-            // F64 delta. Rounding the remaining budget down then guarantees
-            // that the actual sum of cell gains never exceeds `amount`.
-            let charged = -sub_down(before, after);
-            remaining = sub_down(remaining, charged).max(0.0);
-            applied.add(added);
+    crate::measure::visit_disk_cells(&grid, center, radius, |x, y| {
+        let allocation = share.min(remaining);
+        if allocation == 0.0 {
+            return Ok(());
         }
-    }
+        let index = grid
+            .cell_index(x, y)
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "field",
+                detail: format!("region cell ({x}, {y}) is outside the grid"),
+            })?;
+        let before = f64::from(field.energy()[index]);
+        let (_, added) = inject_packet(field, [x, y], allocation, direction)?;
+        let after = f64::from(field.energy()[index]);
+        // Ceiling(after - before) covers any rounding of the reported
+        // F64 delta. Rounding the remaining budget down then guarantees
+        // that the actual sum of cell gains never exceeds `amount`.
+        let charged = -sub_down(before, after);
+        remaining = sub_down(remaining, charged).max(0.0);
+        applied.add(added);
+        Ok(())
+    })?;
     Ok(applied.value())
 }
 

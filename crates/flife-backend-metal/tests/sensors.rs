@@ -242,6 +242,38 @@ fn the_metal_samples_are_the_reference_samples_bit_for_bit() {
 }
 
 #[test]
+fn bounded_batches_regrow_and_reuse_levels_without_reading_stale_field_values() {
+    let Some(mut device) = metal() else { return };
+    let grid = FieldGrid::new(32, 32, 32.0, 32.0).expect("grid");
+    let mut pyramid = SensorPyramid::new(grid, 4, &LIMITS).expect("pyramid");
+    let mut rng = Rng(0xD3E7_4120);
+    for (scale, count, retained) in [
+        (1.0, 2, 0),
+        (3.5, 2, 2),
+        (1.0, 8, 2),
+        (3.5, 1, 2),
+        (9.0, 3, 4),
+    ] {
+        let field = random_field(grid, &mut rng);
+        pyramid
+            .build_for_scale_on(&field, 1, scale)
+            .expect("active levels");
+        let queries = vec![
+            SensorQuery {
+                position: [3.25, 31.75],
+                scale
+            };
+            count
+        ];
+        assert_eq!(
+            compare(&mut device, "active prefix", &mut pyramid, &field, &queries),
+            count
+        );
+        assert_eq!(device.owner().usage().buffers, 5 + retained);
+    }
+}
+
+#[test]
 fn the_metal_samples_of_the_running_preset_are_the_reference_samples() {
     let Some(mut device) = metal() else { return };
     let config = ValidatedConfig::from_toml(PRESET).expect("the preset validates");

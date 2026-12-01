@@ -3291,19 +3291,21 @@ impl World {
         // `apply_grants_on` behind the GPU controller dispatch inside the
         // single worker budget.
         let has_sensor_backend = sensors.backend.is_some();
-        let (sampled, sensor_failure) = if has_sensor_backend {
-            // The device port is offered the entire configured pyramid.
-            let view = pyramid.build_on(&*next, field_work.workers())?;
-            sample_with(population, rows, &view, &*next, sensors)
-        } else {
+        let view = if sensors
+            .backend
+            .as_ref()
+            .is_none_or(|device| device.accepts_scale_bounded_pyramid())
+        {
             let scale = if rows.is_empty() {
                 0.0
             } else {
                 population.maximum_admitted_sensing_scale()
             };
-            pyramid.build_for_scale_on(&*next, field_work.workers(), scale)?;
-            (None, None)
+            pyramid.build_for_scale_on(&*next, field_work.workers(), scale)?
+        } else {
+            pyramid.build_on(&*next, field_work.workers())?
         };
+        let (sampled, sensor_failure) = sample_with(population, rows, &view, &*next, sensors);
         let can_apply_grants = watch.organism.is_none()
             && fields.backend.is_none()
             && !has_sensor_backend

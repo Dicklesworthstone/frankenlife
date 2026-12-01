@@ -88,6 +88,7 @@ struct Buffers {
     grid: FieldGrid,
     planes: usize,
     levels: u32,
+    coarse_values: usize,
     capacity: usize,
     field: Owned<f32>,
     pyramid: Owned<u32>,
@@ -198,20 +199,22 @@ impl MetalSensors {
     ) -> Result<(), CoreError> {
         let grid = *pyramid.grid();
         let planes = pyramid.planes();
-        let current = self.buffers.as_ref().is_some_and(|buffers| {
-            buffers.grid == grid
-                && buffers.planes == planes
-                && buffers.levels == pyramid.levels()
-                && buffers.capacity >= count
-        });
-        if current {
+        let prior = self
+            .buffers
+            .as_ref()
+            .filter(|b| b.grid == grid && b.planes == planes);
+        if prior.is_some_and(|b| b.levels >= pyramid.levels() && b.capacity >= count) {
             return Ok(());
         }
-        self.buffers = None;
+        // Retain the largest geometry and query capacity seen on this grid.
+        // A finer batch binds only its active prefix, even after a coarser batch.
+        let depth = prior.map_or(pyramid.levels(), |b| b.levels.max(pyramid.levels()));
+        let previous_values = prior.map_or(0, |b| b.coarse_values);
         let capacity = count
-            .max(1)
+            .max(prior.map_or(1, |b| b.capacity))
             .checked_next_power_of_two()
             .ok_or_else(overflow)?;
+        self.buffers = None;
         let cells = usize::try_from(grid.cell_count()).map_err(|_| overflow())?;
         let values = cells.checked_mul(planes).ok_or_else(overflow)?;
         let sample_words = 3 * planes * 2;
@@ -222,20 +225,22 @@ impl MetalSensors {
                 0
             }
         });
+        let coarse = coarse.max(previous_values);
         let owner = &self.owner;
         let mut level_params = Vec::new();
-        for _ in 1..levels.len() {
+        for _ in 0..depth {
             level_params.push(owner.zeroed_owned(LEVEL_WORDS)?);
         }
         self.buffers = Some(Buffers {
             grid,
             planes,
-            levels: pyramid.levels(),
+            levels: depth,
+            coarse_values: coarse,
             capacity,
             field: owner.zeroed_owned(values)?,
             pyramid: owner.zeroed_owned(coarse.checked_mul(2).ok_or_else(overflow)?.max(2))?,
             level_params,
-            sample_params: owner.zeroed_owned(S_HEADER + S_LEVEL * levels.len())?,
+            sample_params: owner.zeroed_owned(S_HEADER + S_LEVEL * (depth as usize + 1))?,
             queries: owner.zeroed_owned(capacity.checked_mul(QUERY).ok_or_else(overflow)?)?,
             samples: owner
                 .zeroed_owned(capacity.checked_mul(sample_words).ok_or_else(overflow)?)?,
@@ -333,7 +338,8 @@ impl MetalSensors {
             put(&mut sample_params, at + 3, geometry.spacing_x);
             put(&mut sample_params, at + 5, geometry.spacing_y);
         }
-        for (index, params) in buffers.level_params.iter().enumerate() {
+        let active_params = &buffers.level_params[..levels.len() - 1];
+        for (index, params) in active_params.iter().enumerate() {
             // Coarse level `index + 1` from level `index`.
             let (fine, coarse) = (levels[index], levels[index + 1]);
             let mut words_ = [0_u32; LEVEL_WORDS];
@@ -367,14 +373,13 @@ impl MetalSensors {
         // samples.
         let first_bindings = [
             buffers.field.buffer().reads(),
-            buffers.level_params.first().map_or_else(
+            active_params.first().map_or_else(
                 || buffers.sample_params.buffer().reads(),
                 |params| params.buffer().reads(),
             ),
             buffers.pyramid.buffer().writes(),
         ];
-        let next_bindings: Vec<_> = buffers
-            .level_params
+        let next_bindings: Vec<_> = active_params
             .iter()
             .skip(1)
             .map(|params| [params.buffer().reads(), buffers.pyramid.buffer().writes()])
@@ -436,6 +441,10 @@ fn put_corners(query: &mut [u32], at: usize, corners: &Corners) {
 }
 
 impl SensorBackend for MetalSensors {
+    fn accepts_scale_bounded_pyramid(&self) -> bool {
+        true
+    }
+
     fn describe(&self) -> String {
         format!("metal ({})", self.owner.device_name())
     }

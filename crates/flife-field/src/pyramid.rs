@@ -538,6 +538,13 @@ pub struct SensorQuery {
 
 /// Phase 3's raw sampling on another device (plan §10.7; FL-031).
 pub trait SensorBackend: std::fmt::Debug + Send {
+    /// Whether sampling accepts just the prefix of levels needed by this batch's
+    /// scales. The finest field is always available. Other backends receive every
+    /// configured level.
+    fn accepts_scale_bounded_pyramid(&self) -> bool {
+        false
+    }
+
     /// The backend and its device, for run records.
     fn describe(&self) -> String;
 

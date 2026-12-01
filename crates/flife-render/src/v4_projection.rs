@@ -68,21 +68,20 @@ pub fn v4_organism_rgb(
                 expressed_chem
             };
             let hue = (f64::from(c[1]).atan2(f64::from(c[0])).rem_euclid(TAU)) / TAU;
-            // High c[2] shifts organically toward bright porcelain-ivory structural matrix
-            let ivory = ((f64::from(c[2]) - 0.35) / 0.65).clamp(0.0, 1.0);
-            let sat = (0.90 - 0.62 * ivory).clamp(0.20, 0.96);
-            let lit = (0.40
-                + 0.20 * f64::from(energy_norm.clamp(0.0, 1.0))
-                + 0.22 * ivory
-                + 0.08 * f64::from(c[3]))
-            .clamp(0.22, 0.88);
+            // High c[2] shifts organically toward gleaming pearl-ivory structural matrix
+            let ivory = ((f64::from(c[2]) - 0.40) / 0.60).clamp(0.0, 1.0);
+            let sat = (0.94 - 0.68 * ivory).clamp(0.14, 0.98);
+            // Wide bioluminescent darkfield dynamic range: starved edges stay deep velvet jewel,
+            // energetic feeding fronts and structural ivory cores glow brightly against black void.
+            let e_n = f64::from(energy_norm.clamp(0.0, 1.0));
+            let lit = (0.24 + 0.34 * e_n + 0.26 * ivory + 0.06 * f64::from(c[3])).clamp(0.18, 0.88);
             let mut rgb = hsl_to_rgb(hue, sat, lit);
-            // Subtle armor structural brightening & predator warm glow (pure read-only)
-            let arm_glow = 0.14 * armor.clamp(0.0, 1.0);
-            let bite_warm = 0.16 * bite.clamp(0.0, 1.0);
-            rgb[0] = (rgb[0] + arm_glow + bite_warm).clamp(0.0, 1.0);
-            rgb[1] = (rgb[1] + arm_glow * 0.95 - bite_warm * 0.15).clamp(0.0, 1.0);
-            rgb[2] = (rgb[2] + arm_glow * 1.10 - bite_warm * 0.25).clamp(0.0, 1.0);
+            // Crisp porcelain-sapphire armor sheen & warm ruby-amber predator glow (pure INV-09)
+            let arm_glow = 0.20 * ((armor - 0.20) / 0.80).clamp(0.0, 1.0);
+            let bite_warm = 0.26 * ((bite - 0.20) / 0.80).clamp(0.0, 1.0);
+            rgb[0] = (rgb[0] + arm_glow * 0.85 + bite_warm).clamp(0.0, 1.0);
+            rgb[1] = (rgb[1] + arm_glow * 0.95 - bite_warm * 0.22).clamp(0.0, 1.0);
+            rgb[2] = (rgb[2] + arm_glow * 1.15 - bite_warm * 0.32).clamp(0.0, 1.0);
             rgb
         }
     }

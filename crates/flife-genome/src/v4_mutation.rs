@@ -76,7 +76,7 @@ pub fn founder_v4_genome(
     );
 
     let hetero_affinity = (half_open_unit(t1[0]) * 0.35) as f32;
-    let base_polarity = (0.12 + half_open_unit(t1[1]) * 0.43) as f32;
+    let base_polarity = (0.04 + half_open_unit(t1[1]) * 0.88) as f32;
     let max_w = v4.adhesion.max_wedge;
     let base_wedge = ((half_open_unit(t1[2]) * 2.0 - 1.0) * 0.55 * max_w) as f32;
     let base_adhesion =
@@ -181,7 +181,7 @@ pub fn mutate_v4_genome(
         });
         let mut raw_c = child.base_chem;
         for (slot, &word) in raw_c.iter_mut().zip(t0.iter()) {
-            *slot += (tri_noise(word) * mu.trait_std * 0.45) as f32;
+            *slot += (tri_noise(word) * mu.trait_std * 0.08) as f32;
         }
         child.base_chem = normalize4_f32(raw_c, parent.base_chem);
         child.hetero_affinity =

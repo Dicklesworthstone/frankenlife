@@ -1,0 +1,30 @@
+import { describe, expect, test } from "bun:test";
+
+import { FILM_VERSIONS, groupFilmsByVersion, versionOfFilm } from "@/components/film-reel";
+import { films } from "@/lib/media";
+
+describe("FilmReel version grouping", () => {
+  test("groups every committed film into V4, V3, V2, or V1 without losing any film", () => {
+    const groups = groupFilmsByVersion(films);
+    expect(groups.map((g) => g.meta.id)).toEqual(["v4", "v3", "v2", "v1"]);
+    const flattened = groups.flatMap((g) => g.films.map((f) => f.id));
+    expect(flattened.length).toBe(films.length);
+    expect(new Set(flattened)).toEqual(new Set(films.map((f) => f.id)));
+  });
+
+  test("maps V1 confluent, V2 mechanisms, V3 pure-field, and V4 biophysics to their exact versions", () => {
+    const byId = new Map(films.map((f) => [f.id, versionOfFilm(f)]));
+    expect(byId.get("confluent")).toBe("v1");
+    expect(byId.get("confluent-veins")).toBe("v2");
+    expect(byId.get("confluent-polarity")).toBe("v2");
+    expect(byId.get("v3-membranes")).toBe("v3");
+    expect(byId.get("v3-chambers")).toBe("v3");
+    expect(byId.get("v4-genesis")).toBe("v4");
+    expect(byId.get("v4-predation")).toBe("v4");
+    expect(byId.get("v4-chambers")).toBe("v4");
+  });
+
+  test("defines all four version buckets in descending release order", () => {
+    expect(FILM_VERSIONS.map((v) => v.id)).toEqual(["v4", "v3", "v2", "v1"]);
+  });
+});

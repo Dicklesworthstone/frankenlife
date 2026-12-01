@@ -18,24 +18,24 @@ field_dtype = "f32"
 tick_numerator = 1
 tick_denominator = 32
 transport_scheme = "positive-five-point-v1"
-diffusion = 5.0
-decay_per_second = 0.60
+diffusion = 30.0
+decay_per_second = 0.06
 stability_policy = "subcycle"
 exchange_kernel = "grid-cic-v1"
 tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 1024
-maximum_count = 524288
-initial_energy = 5.5
+initial_count = 64
+maximum_count = 393216
+initial_energy = 10.0
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
 automatic_reseed = false
 
 [field_initialization]
-energy_per_cell = 3.0
+energy_per_cell = 6.0
 composition = "zero"
 
 [sources]
@@ -121,7 +121,7 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.88
+basal_energy_per_second = 1.38
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
@@ -198,76 +198,76 @@ metrics_interval_ticks = 100
 
 [v4.mechanics]
 cell_radius = 0.50
-drag_per_second = 4.2
-max_acceleration = 14.0
-max_speed = 7.5
-lateral_thrust_ratio = 0.65
-turn_rate_limit = 5.6
-hard_core_stiffness = 140.0
-viscous_coupling = 4.0
-contractile_gain = 10.0
-shear_crawl_gain = 10.0
-active_work_cost = 0.045
+drag_per_second = 1.00
+max_acceleration = 28.0
+max_speed = 18.0
+lateral_thrust_ratio = 1.0
+turn_rate_limit = 6.8
+hard_core_stiffness = 220.0
+viscous_coupling = 4.6
+contractile_gain = 18.0
+shear_crawl_gain = 20.0
+active_work_cost = 0.022
 
 [v4.adhesion]
 enabled = true
-range_diameters = 1.52
-stiffness = 34.0
-cadherin_threshold = 0.18
-pcp_enabled = false
-pcp_torque_rate = 7.5
+range_diameters = 1.54
+stiffness = 102.0
+cadherin_threshold = 0.24
+pcp_enabled = true
+pcp_torque_rate = 12.5
 max_wedge = 0.45
-base_adhesion_init = 0.84
+base_adhesion_init = 0.88
 
 [v4.gap_junctions]
 enabled = true
-conductance_per_second = 8.0
-max_transfer_fraction = 0.42
-conduction_loss_fraction = 0.002
-signal_coupling = 1.35
+conductance_per_second = 42.0
+max_transfer_fraction = 0.49
+conduction_loss_fraction = 0.001
+signal_coupling = 1.85
 
 [v4.trophics]
 predation_enabled = true
-bite_range_diameters = 1.40
-bite_rate_per_second = 30.0
-kin_mismatch_threshold = 0.24
-predation_efficiency = 0.84
-detritus_fraction = 0.11
-armor_damage_reduction = 0.94
-armor_maintenance_per_second = 0.11
-bite_maintenance_per_second = 0.095
-armor_uptake_penalty = 0.45
+bite_range_diameters = 1.52
+bite_rate_per_second = 48.0
+kin_mismatch_threshold = 0.22
+predation_efficiency = 0.90
+detritus_fraction = 0.10
+armor_damage_reduction = 0.96
+armor_maintenance_per_second = 0.13
+bite_maintenance_per_second = 0.12
+armor_uptake_penalty = 0.48
 bite_uptake_penalty = 0.58
-senescence_scale_seconds = 900.0
-senescence_max_multiplier = 3.0
+senescence_scale_seconds = 1100.0
+senescence_max_multiplier = 2.6
 
 [v4.epigenetics]
 enabled = true
-state_update_rate = 0.25
-modulation_strength = 0.72
-hippo_crowding_limit = 2.6
+state_update_rate = 0.14
+modulation_strength = 1.35
+hippo_crowding_limit = 4.0
 oriented_budding = true
-budding_offset_diameters = 0.90
-asymmetric_division_kick = 0.30
+budding_offset_diameters = 0.92
+asymmetric_division_kick = 0.22
 
 [v4.ambient]
 enabled = true
-power_per_area = 0.30
-bloom_count = 0
-bloom_radius = 17.0
-bloom_speed = 0.0
-bloom_background_fraction = 1.0
-chemical_purity = 0.0
-canopy_shading = 0.02
+power_per_area = 0.50
+bloom_count = 5
+bloom_radius = 68.0
+bloom_speed = 3.2
+bloom_background_fraction = 0.05
+chemical_purity = 0.12
+canopy_shading = 0.06
 
 [v4.morphogens]
 enabled = true
-diffusion_fast = 2.5
-decay_fast = 1.2
-diffusion_slow = 18.0
-decay_slow = 0.25
-secretion_rate = 2.2
-secretion_cost = 0.008
+diffusion_fast = 30.0
+decay_fast = 0.04
+diffusion_slow = 30.0
+decay_slow = 0.04
+secretion_rate = 3.0
+secretion_cost = 0.002
 
 [v4.environment]
 enabled = false

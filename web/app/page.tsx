@@ -135,7 +135,7 @@ export default function Home() {
               <FilmReel
                 feather
                 idPrefix="hero"
-                className="mx-auto w-full lg:max-w-[min(100%,calc((100svh-11rem)*var(--film-aspect)))]"
+                className="mx-auto w-full lg:max-w-[min(100%,calc((100svh-13.5rem)*var(--film-aspect)))]"
               />
             </div>
             <div className="rise-in relative z-10 order-2 px-5 pt-9 pb-14 sm:px-8 lg:order-1 lg:py-24 lg:pr-4 lg:pl-12 xl:pl-20">

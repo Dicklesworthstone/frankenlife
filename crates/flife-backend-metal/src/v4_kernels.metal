@@ -551,10 +551,12 @@ kernel void v4_pass1_biophysics(
                 float4 e0j = org_cur[bj + 7u];
                 float4 e1j = org_cur[bj + 8u];
 
+                float q_mhc = dot(cbi, org_cur[bj + 4u]);
                 float q_homo = dot(ci, cj);
                 float q_het = ci.x*cj.y + ci.y*cj.x + ci.z*cj.w + ci.w*cj.z;
                 float eta_het = 0.5f * (tri.x + trj.x);
-                float q_cad = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                float q_diff = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                float q_cad = 0.62f * q_mhc + 0.38f * q_diff;
                 float cad_match = clamp((q_cad - tau_cad) * inv_1m_tau, 0.0f, 1.0f);
                 float a_ij = (cfg_u[CU_ADH_EN] != 0u) ? sqrt(max(0.0f, e0i.x * e0j.x)) * cad_match : 0.0f;
 
@@ -570,7 +572,7 @@ kernel void v4_pass1_biophysics(
                     float raw = (p_dot - ri * rj + bar_beta * (ri - rj)) / (1.0f + bar_beta * bar_beta);
                     s_wedge = guard * clamp(raw, 0.0f, 1.0f);
                 }
-                float a_eff_ij = a_ij * ((1.0f - 0.65f * alpha_ij) + 0.65f * alpha_ij * s_wedge);
+                float a_eff_ij = a_ij * ((1.0f - 0.76f * alpha_ij) + 0.76f * alpha_ij * s_wedge);
 
                 float f_rad = 0.0f;
                 if (d < d0 && cfg_f[CF_HARD_CORE] > 0.0f) {
@@ -609,7 +611,6 @@ kernel void v4_pass1_biophysics(
                 if (cfg_u[CU_GAP_EN] != 0u && a_ij > 0.0f && ei > ej) {
                     gap_dem += cfg_f[CF_GAP_COND] * a_ij * s_act * (ei - ej) * dt;
                 }
-                float q_mhc = dot(cbi, org_cur[bj + 4u]);
                 float mismatch = clamp(0.5f * (1.0f - q_mhc), 0.0f, 1.0f);
                 float dmin = cfg_f[CF_KIN_MISMATCH];
                 if (cfg_u[CU_PRED_EN] != 0u && d < r_bite && mismatch > dmin) {
@@ -821,9 +822,11 @@ kernel void v4_pass2_neural_settle(
                     float4 p1j_1 = p1_in[j * 7u + 1u];
 
                     if (cfg_u[CU_GAP_EN] != 0u && ej > ei && p1j_1.y > 0.0f) {
+                        float q_mhc = dot(c_base, org_cur[bj + 4u]);
                         float q_het = ci.x*cj.y + ci.y*cj.x + ci.z*cj.w + ci.w*cj.z;
                         float eta_het = 0.5f * (tri.x + org_cur[bj + 6u].x);
-                        float q_cad = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                        float q_diff = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                        float q_cad = 0.62f * q_mhc + 0.38f * q_diff;
                         float cad_match = clamp((q_cad - tau_cad) * inv_1m_tau, 0.0f, 1.0f);
                         float a_ij = (cfg_u[CU_ADH_EN] != 0u) ? sqrt(max(0.0f, e0i.x * org_cur[bj + 7u].x)) * cad_match : 0.0f;
                         if (a_ij > 0.0f) {
@@ -898,8 +901,8 @@ kernel void v4_pass2_neural_settle(
     inp[3] = tanh(p1_0.w * 0.25f);
     inp[4] = h_cur.x; inp[5] = h_cur.y; inp[6] = h_cur.z; inp[7] = h_cur.w;
     inp[8] = tanh(q_loc / 1.5f);
-    inp[9] = tanh((gq_x * px_i + gq_y * py_i) * 2.0f);
-    inp[10] = tanh((gq_x * perp_x + gq_y * perp_y) * 2.0f);
+    inp[9] = tanh((gq_x * px_i + gq_y * py_i) * 8.0f);
+    inp[10] = tanh((gq_x * perp_x + gq_y * perp_y) * 8.0f);
     inp[11] = clamp(chem_match, -1.0f, 1.0f);
     inp[12] = tanh(dq.x); inp[13] = tanh(dq.y); inp[14] = tanh(dq.z); inp[15] = tanh(dq.w);
     inp[16] = tanh(kq.x - kq.y);
@@ -911,8 +914,8 @@ kernel void v4_pass2_neural_settle(
     inp[22] = tanh(sc * hns.z * inv_hn);
     inp[23] = tanh(sc * hns.w * inv_hn);
     inp[24] = tanh(m_loc);
-    inp[25] = tanh((gm_x * px_i + gm_y * py_i) * 2.0f);
-    inp[26] = tanh((gm_x * perp_x + gm_y * perp_y) * 2.0f);
+    inp[25] = tanh((gm_x * px_i + gm_y * py_i) * 8.0f);
+    inp[26] = tanh((gm_x * perp_x + gm_y * perp_y) * 8.0f);
     inp[27] = tanh((nbr_e_mean - ei) / e_scale);
 
     // 4. Native FP16 28 -> H -> 16 neural forward pass
@@ -961,7 +964,13 @@ kernel void v4_pass2_neural_settle(
     float4 next_h = h_cur;
     if (cfg_u[CU_EPI_EN] != 0u) {
         float lr = cfg_f[CF_EPI_RATE];
-        next_h = clamp((1.0f - lr) * next_h + lr * tanh(float4(raw_out[12], raw_out[13], raw_out[14], raw_out[15])), -1.0f, 1.0f);
+        float4 h_base = next_h;
+        if (cfg_u[CU_GAP_EN] != 0u && nst.z > 1e-6f) {
+            float gap_mix = 0.28f * (nst.z / (nst.z + 1.0f));
+            float4 h_nbr = hns / nst.z;
+            h_base = next_h + gap_mix * (h_nbr - next_h);
+        }
+        next_h = clamp((1.0f - lr) * h_base + lr * tanh(float4(raw_out[12], raw_out[13], raw_out[14], raw_out[15])), -1.0f, 1.0f);
     }
     float4 next_ce = c_base;
     if (cfg_u[CU_EPI_EN] != 0u) {
@@ -1077,7 +1086,7 @@ kernel void v4_pass2_neural_settle(
                             PhiloxBlock t1 = msl_philox4x64_10(seed, STREAM_FOUNDERS, child_id, 2UL, LANE_AFF_2, 0UL);
                             PhiloxBlock t2 = msl_philox4x64_10(seed, STREAM_FOUNDERS, child_id, 3UL, LANE_AFF_2, 0UL);
                             ch_base = normalize4_f(float4(msl_unit(t0.w[0])*2.0f-1.0f, msl_unit(t0.w[1])*2.0f-1.0f, msl_unit(t0.w[2])*2.0f-1.0f, msl_unit(t0.w[3])*2.0f-1.0f), float4(1,0,0,0));
-                            ch_tr = float4(msl_unit(t1.w[0])*0.35f, 0.12f+msl_unit(t1.w[1])*0.43f, (msl_unit(t1.w[2])*2.0f-1.0f)*0.55f*mw, clamp(cfg_f[CF_BASE_ADH_INIT]+(msl_unit(t1.w[3])*2.0f-1.0f)*0.15f, 0.05f, 0.95f));
+                            ch_tr = float4(msl_unit(t1.w[0])*0.35f, 0.04f+msl_unit(t1.w[1])*0.88f, (msl_unit(t1.w[2])*2.0f-1.0f)*0.55f*mw, clamp(cfg_f[CF_BASE_ADH_INIT]+(msl_unit(t1.w[3])*2.0f-1.0f)*0.15f, 0.05f, 0.95f));
                             ch_kick = float4((msl_unit(t2.w[0])*2.0f-1.0f)*0.25f, (msl_unit(t2.w[1])*2.0f-1.0f)*0.25f, (msl_unit(t2.w[2])*2.0f-1.0f)*0.25f, (msl_unit(t2.w[3])*2.0f-1.0f)*0.25f);
                             float sw1 = 0.9f / sqrt(float(V4_INPUT_LEN));
                             float sw2 = 0.9f / sqrt(float(H));
@@ -1096,7 +1105,7 @@ kernel void v4_pass2_neural_settle(
                                 PhiloxBlock t1 = msl_philox4x64_10(seed, STREAM_MUTATION, idi, cur_tick, LANE_AFF_3, 1UL);
                                 PhiloxBlock t2 = msl_philox4x64_10(seed, STREAM_MUTATION, idi, cur_tick, LANE_AFF_3, 2UL);
                                 float ts = cfg_f[CF_MUT_T_STD];
-                                ch_base = normalize4_f(ch_base + float4(msl_tri_noise(t0.w[0]), msl_tri_noise(t0.w[1]), msl_tri_noise(t0.w[2]), msl_tri_noise(t0.w[3]))*(ts*0.45f), c_base);
+                                ch_base = normalize4_f(ch_base + float4(msl_tri_noise(t0.w[0]), msl_tri_noise(t0.w[1]), msl_tri_noise(t0.w[2]), msl_tri_noise(t0.w[3]))*(ts*0.08f), c_base);
                                 ch_tr.x = clamp(ch_tr.x + msl_tri_noise(t1.w[0])*ts*0.35f, 0.0f, 1.0f);
                                 ch_tr.y = clamp(ch_tr.y + msl_tri_noise(t1.w[1])*ts*0.45f, 0.05f, 0.95f);
                                 ch_tr.z = clamp(ch_tr.z + msl_tri_noise(t1.w[2])*ts*0.25f, -mw, mw);

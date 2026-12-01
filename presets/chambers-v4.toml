@@ -17,24 +17,24 @@ field_dtype = "f32"
 tick_numerator = 1
 tick_denominator = 32
 transport_scheme = "positive-five-point-v1"
-diffusion = 5.0
-decay_per_second = 0.66
+diffusion = 30.0
+decay_per_second = 0.06
 stability_policy = "subcycle"
 exchange_kernel = "grid-cic-v1"
 tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 1024
-maximum_count = 524288
-initial_energy = 5.5
+initial_count = 54
+maximum_count = 393216
+initial_energy = 10.0
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
 automatic_reseed = false
 
 [field_initialization]
-energy_per_cell = 3.0
+energy_per_cell = 6.0
 composition = "zero"
 
 [sources]
@@ -120,7 +120,7 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.88
+basal_energy_per_second = 1.45
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
@@ -197,84 +197,84 @@ metrics_interval_ticks = 100
 
 [v4.mechanics]
 cell_radius = 0.50
-drag_per_second = 4.2
-max_acceleration = 14.0
-max_speed = 7.5
-lateral_thrust_ratio = 0.65
-turn_rate_limit = 5.2
-hard_core_stiffness = 140.0
-viscous_coupling = 4.0
-contractile_gain = 10.0
-shear_crawl_gain = 10.0
-active_work_cost = 0.045
+drag_per_second = 1.15
+max_acceleration = 24.0
+max_speed = 15.0
+lateral_thrust_ratio = 1.0
+turn_rate_limit = 6.0
+hard_core_stiffness = 220.0
+viscous_coupling = 5.0
+contractile_gain = 16.0
+shear_crawl_gain = 18.0
+active_work_cost = 0.024
 
 [v4.adhesion]
 enabled = true
-range_diameters = 1.52
-stiffness = 35.0
-cadherin_threshold = 0.18
-pcp_enabled = false
-pcp_torque_rate = 6.5
-max_wedge = 0.40
-base_adhesion_init = 0.82
+range_diameters = 1.54
+stiffness = 104.0
+cadherin_threshold = 0.22
+pcp_enabled = true
+pcp_torque_rate = 10.5
+max_wedge = 0.42
+base_adhesion_init = 0.90
 
 [v4.gap_junctions]
 enabled = true
-conductance_per_second = 8.0
-max_transfer_fraction = 0.40
-conduction_loss_fraction = 0.002
-signal_coupling = 1.3
+conductance_per_second = 42.0
+max_transfer_fraction = 0.49
+conduction_loss_fraction = 0.001
+signal_coupling = 1.85
 
 [v4.trophics]
 predation_enabled = true
-bite_range_diameters = 1.38
-bite_rate_per_second = 26.0
-kin_mismatch_threshold = 0.24
-predation_efficiency = 0.82
-detritus_fraction = 0.12
-armor_damage_reduction = 0.93
-armor_maintenance_per_second = 0.115
-bite_maintenance_per_second = 0.10
-armor_uptake_penalty = 0.45
-bite_uptake_penalty = 0.58
-senescence_scale_seconds = 900.0
-senescence_max_multiplier = 3.0
+bite_range_diameters = 1.50
+bite_rate_per_second = 48.0
+kin_mismatch_threshold = 0.22
+predation_efficiency = 0.88
+detritus_fraction = 0.10
+armor_damage_reduction = 0.95
+armor_maintenance_per_second = 0.09
+bite_maintenance_per_second = 0.08
+armor_uptake_penalty = 0.35
+bite_uptake_penalty = 0.45
+senescence_scale_seconds = 1200.0
+senescence_max_multiplier = 2.5
 
 [v4.epigenetics]
 enabled = true
-state_update_rate = 0.25
-modulation_strength = 0.72
-hippo_crowding_limit = 2.6
+state_update_rate = 0.14
+modulation_strength = 1.25
+hippo_crowding_limit = 4.0
 oriented_budding = true
-budding_offset_diameters = 0.90
-asymmetric_division_kick = 0.28
+budding_offset_diameters = 0.92
+asymmetric_division_kick = 0.20
 
 [v4.ambient]
 enabled = true
-power_per_area = 0.33
-bloom_count = 0
-bloom_radius = 16.0
-bloom_speed = 0.0
-bloom_background_fraction = 1.0
-chemical_purity = 0.0
-canopy_shading = 0.02
+power_per_area = 0.42
+bloom_count = 5
+bloom_radius = 64.0
+bloom_speed = 2.4
+bloom_background_fraction = 0.10
+chemical_purity = 0.16
+canopy_shading = 0.05
 
 [v4.morphogens]
 enabled = true
-diffusion_fast = 2.5
-decay_fast = 1.2
-diffusion_slow = 18.0
-decay_slow = 0.25
-secretion_rate = 2.0
-secretion_cost = 0.008
+diffusion_fast = 30.0
+decay_fast = 0.04
+diffusion_slow = 30.0
+decay_slow = 0.04
+secretion_rate = 2.8
+secretion_cost = 0.002
 
 [v4.environment]
 enabled = true
 layout = "chambers"
-chamber_count_x = 4
-chamber_count_y = 4
+chamber_count_x = 3
+chamber_count_y = 3
 wall_thickness_cells = 2
-slit_width_cells = 8
+slit_width_cells = 9
 wall_restitution = 0.35
 
 [v4.mutation]

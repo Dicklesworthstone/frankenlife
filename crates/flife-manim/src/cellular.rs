@@ -26,10 +26,10 @@ pub const V3_MAX_ZOOM: f64 = 150.0;
 /// Presentation view style (pure `INV-09`; never affects physics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3RenderStyle {
-    /// Adaptive multi-scale organic biological rendering: crisp luminous micro-grain
-    /// tissue splats at wide zoom (`cell_r_px < 2.2`), transitioning smoothly across
-    /// `cell_r_px = 2.2..7.2 px` into matte Voronoi-clipped living polygonal cells at
-    /// deep microscopic magnification with zero visual pop.
+    /// Adaptive multi-scale organic biological rendering: silky luminous darkfield
+    /// tissue splats at wide/mid zoom (`cell_r_px < 4.5`), transitioning smoothly across
+    /// `cell_r_px = 4.5..10.5 px` into 3D cushioned Voronoi-clipped living cells with
+    /// translucent membrane rims and wet specular highlights at deep zoom.
     Multiscale,
     /// Option A: Adaptive Voronoi-clipped shaded cells at close zoom + crisp HDR splats at wide zoom.
     Cellular,
@@ -369,20 +369,20 @@ fn render_rgba8_inner(
         }
 
         let voronoi_threshold = if cam.style == V3RenderStyle::Multiscale {
-            2.2_f32
+            4.5_f32
         } else {
             2.0_f32
         };
         if cell_r_px >= voronoi_threshold && cam.style != V3RenderStyle::Points {
-            // Deep microscopic 3D shaded cellular pass!
-            // `Multiscale`: continuously ramps Voronoi crease & subtle matte 3D relief from
-            // `cell_r_px = 2.2` to `7.2` px so 1x -> 25x cinema zooms have ZERO visual pop
-            // and ZERO glossy glass-bubble beads at medium magnification.
+            // Deep microscopic 3D cushioned cellular pass!
+            // `Multiscale`: continuously ramps Voronoi contact crease, 3D dome relief,
+            // translucent membrane rim glow, and wet specular highlights across
+            // `cell_r_px = 4.5..10.5` px for zero visual pop on 1x -> 25x zooms.
             // `Cellular`: full Voronoi bisector clipping from `2.0 px`.
             // `Spheres`: smooth unclipped 3D spheres for A/B visual comparison.
             let use_voronoi = matches!(cam.style, V3RenderStyle::Cellular | V3RenderStyle::Multiscale);
             let micro_t = if cam.style == V3RenderStyle::Multiscale {
-                ((cell_r_px - 2.2) / 5.0).clamp(0.0, 1.0)
+                ((cell_r_px - 4.5) / 6.0).clamp(0.0, 1.0)
             } else {
                 1.0
             };
@@ -417,7 +417,7 @@ fn render_rgba8_inner(
 
             let r_sq_max = (cell_r_px + 1.5) * (cell_r_px + 1.5);
             let seam_gap = if cam.style == V3RenderStyle::Multiscale {
-                (cell_r_px * 0.075 * micro_t).clamp(0.0, 2.0)
+                (cell_r_px * 0.065 * micro_t).clamp(0.0, 1.8)
             } else {
                 (cell_r_px * 0.08).clamp(0.4, 2.2)
             };
@@ -517,34 +517,42 @@ fn render_rgba8_inner(
                     }
                     let alpha = ((aa_width - sdf) / (2.0 * aa_width)).clamp(0.0, 1.0);
 
-                    // 3D hemispherical normal shading + crisp dark Voronoi intercellular membrane crease
+                    // 3D cushioned biological darkfield shading + Voronoi intercellular membrane crease
                     let nx = (rel_x / cell_r_px).clamp(-1.0, 1.0);
                     let ny = (-rel_y / cell_r_px).clamp(-1.0, 1.0);
                     let nz = (1.0 - (nx * nx + ny * ny).min(1.0)).sqrt();
-                    let light = (0.36 * nx + 0.48 * ny + 0.80 * nz).max(0.0);
+                    let light = (0.34 * nx + 0.50 * ny + 0.80 * nz).max(0.0);
                     // Tactile dark membrane crease along Voronoi polygon boundaries ("matchboard" & "stone")
                     let seam_ao = if min_bisector.is_finite() {
-                        let raw_ao = ((min_bisector - seam_gap) / (cell_r_px * 0.30)).clamp(0.14, 1.0);
+                        let raw_ao = ((min_bisector - seam_gap) / (cell_r_px * 0.34)).clamp(0.10, 1.0);
                         1.0 - micro_t * (1.0 - raw_ao)
                     } else {
                         1.0
                     };
                     let shade = if cam.style == V3RenderStyle::Multiscale {
-                        let flat_shade = 0.78 + 0.24 * owner.energy;
-                        let relief_shade = (0.34 + 0.72 * light) * seam_ao;
+                        let flat_shade = 0.66 + 0.40 * owner.energy;
+                        let relief_shade = (0.24 + 0.82 * light) * seam_ao;
                         flat_shade * (1.0 - micro_t) + relief_shade * micro_t
                     } else {
-                        (0.28 + 0.78 * light) * seam_ao
+                        (0.26 + 0.80 * light) * seam_ao
                     };
-                    let spec_gain = if cam.style == V3RenderStyle::Multiscale { 0.04 * micro_t } else { 0.28 };
-                    let spec = light.powf(14.0) * spec_gain * seam_ao;
-                    let core = (1.0 - (d1 / (cell_r_px * 0.55)).min(1.0)).powf(2.0)
-                        * (0.08 + 0.16 * owner.energy)
+                    let rim = (1.0 - nz).powf(2.4) * (0.18 + 0.14 * owner.energy) * micro_t * seam_ao;
+                    let spec_gain = if cam.style == V3RenderStyle::Multiscale {
+                        0.22 * micro_t
+                    } else {
+                        0.28
+                    };
+                    let spec = light.powf(18.0) * spec_gain * seam_ao;
+                    let core = (1.0 - (d1 / (cell_r_px * 0.58)).min(1.0)).powf(2.0)
+                        * (0.10 + 0.22 * owner.energy)
                         * micro_t;
 
-                    let cr = owner.rgb[0] * shade + spec + core * (0.4 + 0.6 * owner.rgb[0]);
-                    let cg = owner.rgb[1] * shade + spec + core * (0.4 + 0.6 * owner.rgb[1]);
-                    let cb = owner.rgb[2] * shade + spec + core * (0.4 + 0.6 * owner.rgb[2]);
+                    let raw_r = owner.rgb[0] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[0]);
+                    let raw_g = owner.rgb[1] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[1]);
+                    let raw_b = owner.rgb[2] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[2]);
+                    let cr = raw_r / (1.0 + 0.14 * raw_r);
+                    let cg = raw_g / (1.0 + 0.14 * raw_g);
+                    let cb = raw_b / (1.0 + 0.14 * raw_b);
                     let dst = &mut hdr[row + px];
                     dst[0] = dst[0] * (1.0 - alpha) + cr * alpha;
                     dst[1] = dst[1] * (1.0 - alpha) + cg * alpha;
@@ -552,23 +560,25 @@ fn render_rgba8_inner(
                 }
             }
         } else {
-            // Wide/medium ecosystem view: crisp organic micro-grain splats so
-            // 100k-2M cells read as coherent living tissues, membranes, and internal
-            // anatomy against pitch-black space (zero glossy soap-bubble artifacts!).
-            let max_splat = if cam.style == V3RenderStyle::Multiscale { 2.35 } else { 2.0 };
+            // Wide/medium ecosystem view: silky bioluminescent darkfield PSF splats so
+            // 100k-2M cells read as velvety living tissues, filaments, and hollow organs
+            // against obsidian pitch-black space (zero pixel-mosaic gravel!).
+            let max_splat = if cam.style == V3RenderStyle::Multiscale { 4.6 } else { 2.0 };
             let splat_r = if cam.style == V3RenderStyle::Multiscale {
-                (cell_r_px * 1.02).clamp(0.80, max_splat)
+                (cell_r_px * 1.15).clamp(0.85, max_splat)
             } else {
                 (cell_r_px * 0.92).clamp(0.75, max_splat)
             };
             let rad_i = splat_r.ceil() as isize;
             let mut accum_rgb = vec![[0.0_f32; 3]; w * h];
             let mut accum_w = vec![0.0_f32; w * h];
+            let r2 = splat_r * splat_r;
+            let inv_r2 = 1.0 / r2;
 
             for sc in &visible {
                 let cx = sc.px.floor() as isize;
                 let cy = sc.py.floor() as isize;
-                let bright = 0.65 + 0.70 * sc.energy;
+                let bright = 0.56 + 1.05 * sc.energy;
                 for dy in -rad_i..=rad_i {
                     let py = cy + dy;
                     if py < 0 || py >= h as isize {
@@ -583,11 +593,11 @@ fn render_rgba8_inner(
                         }
                         let wx = (px as f32 + 0.5) - sc.px;
                         let d2 = wx * wx + wy * wy;
-                        let r2 = splat_r * splat_r;
                         if d2 > r2 {
                             continue;
                         }
-                        let weight = (1.0 - d2 / r2) * bright;
+                        let u = 1.0 - d2 * inv_r2;
+                        let weight = (u * u) * bright;
                         let idx = row + px as usize;
                         accum_rgb[idx][0] += sc.rgb[0] * weight;
                         accum_rgb[idx][1] += sc.rgb[1] * weight;
@@ -597,7 +607,8 @@ fn render_rgba8_inner(
                 }
             }
 
-            // Soft exposure curve preserving chromatic hue while illuminating dense membranes
+            // Soft darkfield exposure curve preserving rich jewel chroma while giving
+            // dense multi-layered tissues velvety subsurface glow with clean highlight rolloff
             for idx in 0..(w * h) {
                 let tw = accum_w[idx];
                 if tw <= 0.0 {
@@ -606,12 +617,15 @@ fn render_rgba8_inner(
                 let mean_r = accum_rgb[idx][0] / tw;
                 let mean_g = accum_rgb[idx][1] / tw;
                 let mean_b = accum_rgb[idx][2] / tw;
-                let alpha = (1.0 - (-tw * 1.45).exp()).clamp(0.0, 1.0);
-                let boost = 1.0 + 0.35 * (tw / (tw + 2.5));
+                let alpha = (1.0 - (-tw * 2.15).exp()).clamp(0.0, 1.0);
+                let boost = 1.18 + 0.48 * (tw / (tw + 2.0));
+                let tr = (mean_r * boost) / (1.0 + 0.24 * mean_r * boost);
+                let tg = (mean_g * boost) / (1.0 + 0.24 * mean_g * boost);
+                let tb = (mean_b * boost) / (1.0 + 0.24 * mean_b * boost);
                 let dst = &mut hdr[idx];
-                dst[0] = dst[0] * (1.0 - alpha) + (mean_r * boost) * alpha;
-                dst[1] = dst[1] * (1.0 - alpha) + (mean_g * boost) * alpha;
-                dst[2] = dst[2] * (1.0 - alpha) + (mean_b * boost) * alpha;
+                dst[0] = dst[0] * (1.0 - alpha) + tr * alpha;
+                dst[1] = dst[1] * (1.0 - alpha) + tg * alpha;
+                dst[2] = dst[2] * (1.0 - alpha) + tb * alpha;
             }
         }
     }

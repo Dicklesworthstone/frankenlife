@@ -629,7 +629,10 @@ impl V4World {
                         let w_d = 1.0 - d * inv_r_adh;
                         let s_act = (1.0 - d2 * inv_r_adh2).max(0.0);
 
-                        // Symmetric homotypic + heterotypic cadherin affinity A_ij
+                        // Symmetric clonal-ECM + differential-cadherin affinity A_ij:
+                        // `q_mhc` keeps epigenetically differentiated sibling tissues of
+                        // the same clone bonded while `q_diff` sorts layers (Steinberg DAH).
+                        let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
                         let q_homo = dot4_f32(&oi.expressed_chem, &oj.expressed_chem);
                         let q_het = f64::from(oi.expressed_chem[0]) * f64::from(oj.expressed_chem[1])
                             + f64::from(oi.expressed_chem[1]) * f64::from(oj.expressed_chem[0])
@@ -637,7 +640,8 @@ impl V4World {
                             + f64::from(oi.expressed_chem[3]) * f64::from(oj.expressed_chem[2]);
                         let eta_het =
                             0.5 * (f64::from(oi.genome.hetero_affinity) + f64::from(oj.genome.hetero_affinity));
-                        let q_cad = (1.0 - eta_het) * q_homo + eta_het * q_het;
+                        let q_diff = (1.0 - eta_het) * q_homo + eta_het * q_het;
+                        let q_cad = 0.62 * q_mhc + 0.38 * q_diff;
                         let cad_match = ((q_cad - tau_cad) * inv_one_minus_tau).clamp(0.0, 1.0);
                         let a_ij = if adh.enabled {
                             (f64::from(oi.adhesion) * f64::from(oj.adhesion))
@@ -666,7 +670,7 @@ impl V4World {
                         } else {
                             1.0
                         };
-                        let a_eff_ij = a_ij * ((1.0 - 0.65 * alpha_ij) + 0.65 * alpha_ij * s_wedge);
+                        let a_eff_ij = a_ij * ((1.0 - 0.76 * alpha_ij) + 0.76 * alpha_ij * s_wedge);
 
                         // 1) Ruelle-stable nonlinear hard-core steric incompressibility (d < d0)
                         let mut f_radial = 0.0_f64;
@@ -725,7 +729,6 @@ impl V4World {
                         }
 
                         // 8) Contact predation victim demand (d < R_bite, genetic MHC mismatch > delta_min)
-                        let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
                         let mismatch = (0.5 * (1.0 - q_mhc)).clamp(0.0, 1.0);
                         if troph.predation_enabled
                             && d < r_bite
@@ -924,6 +927,7 @@ impl V4World {
                             if gap.enabled && oj.energy > oi.energy {
                                 let p1j = self.pass1[j];
                                 if p1j.gap_scale > 0.0 {
+                                    let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
                                     let q_het = f64::from(oi.expressed_chem[0]) * f64::from(oj.expressed_chem[1])
                                         + f64::from(oi.expressed_chem[1]) * f64::from(oj.expressed_chem[0])
                                         + f64::from(oi.expressed_chem[2]) * f64::from(oj.expressed_chem[3])
@@ -931,7 +935,8 @@ impl V4World {
                                     let eta_het = 0.5
                                         * (f64::from(oi.genome.hetero_affinity)
                                             + f64::from(oj.genome.hetero_affinity));
-                                    let q_cad = (1.0 - eta_het) * q_homo + eta_het * q_het;
+                                    let q_diff = (1.0 - eta_het) * q_homo + eta_het * q_het;
+                                    let q_cad = 0.62 * q_mhc + 0.38 * q_diff;
                                     let cad_match =
                                         ((q_cad - tau_cad) * inv_one_minus_tau).clamp(0.0, 1.0);
                                     let a_ij = if adh.enabled {
@@ -1044,8 +1049,8 @@ impl V4World {
                 oi.recurrent[3],
                 // [8..12] local field & energy gradient in body frame
                 (sample.energy / 1.5).tanh() as f32,
-                (grad_q_par * 2.0).tanh() as f32,
-                (grad_q_perp * 2.0).tanh() as f32,
+                (grad_q_par * 8.0).tanh() as f32,
+                (grad_q_perp * 8.0).tanh() as f32,
                 chem_match.clamp(-1.0, 1.0) as f32,
                 // [12..16] 4-quadrant contact density (exposed skin vs core vs tip!)
                 p1.dens_quad[0].tanh() as f32,
@@ -1064,8 +1069,8 @@ impl V4World {
                 (sc * p1.h_nbr_sum[3] * inv_hn).tanh() as f32,
                 // [24..28] scent morphogen & neighbor energy delta
                 sample.morph0.tanh() as f32,
-                (grad_m_par * 2.0).tanh() as f32,
-                (grad_m_perp * 2.0).tanh() as f32,
+                (grad_m_par * 8.0).tanh() as f32,
+                (grad_m_perp * 8.0).tanh() as f32,
                 ((nbr_e_mean - oi.energy) / e_scale).tanh() as f32,
             ];
 
@@ -1095,9 +1100,20 @@ impl V4World {
             let mut next_h = oi.recurrent;
             if epi.enabled {
                 let lr = epi.state_update_rate as f32;
+                let gap_mix = if gap.enabled && p1.h_nbr_w > 1e-6 {
+                    (0.28 * (p1.h_nbr_w / (p1.h_nbr_w + 1.0))) as f32
+                } else {
+                    0.0
+                };
                 for k in 0..4 {
+                    let h_base = if gap_mix > 0.0 {
+                        let h_nbr = (p1.h_nbr_sum[k] / p1.h_nbr_w) as f32;
+                        next_h[k] + gap_mix * (h_nbr - next_h[k])
+                    } else {
+                        next_h[k]
+                    };
                     let target = raw_out[12 + k].tanh();
-                    next_h[k] = ((1.0 - lr) * next_h[k] + lr * target).clamp(-1.0, 1.0);
+                    next_h[k] = ((1.0 - lr) * h_base + lr * target).clamp(-1.0, 1.0);
                 }
             }
             let next_c_eff = if epi.enabled {

@@ -156,8 +156,8 @@ export function V4FlagshipPanels() {
             <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">
               <WatchFilm id="v4-genesis" label={`Watch ${filmNotes["v4-genesis"]?.tab ?? "V4 · Genesis"} (4K60)`} />
               <p className="min-w-0 flex-1 basis-52 text-[12px] leading-snug text-slate-500">
-                4K60 open-ocean multicellular biosphere with 11.25 s whole-world 1× dwell before 4.5× and 13.5× Voronoi
-                microscope zooms.
+                4K60 open-ocean multicellular biosphere with 10.5 s whole-world 1× dwell before 4.5× and 12.5× 3D
+                darkfield microscope zooms.
               </p>
             </div>
           </div>
@@ -186,7 +186,7 @@ export function V4FlagshipPanels() {
             </a>
             <Reticle inset={10} size={14} />
             <span className="pointer-events-none absolute top-3 left-3 rounded-full border border-white/10 bg-black/70 px-2.5 py-1 font-mono text-[10px] font-bold tracking-[0.12em] text-white uppercase backdrop-blur-md">
-              Clonal GRN · 100k
+              Clonal GRN · 41.8k
             </span>
             <div
               role="group"
@@ -231,9 +231,10 @@ export function V4FlagshipPanels() {
             </div>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-300">
               Toggle <strong>Expressed c_eff</strong> against <strong>Genome c_base</strong> and{" "}
-              <strong>Armor / Bite</strong> at identical tick-100,000 cell coordinates: one genetically uniform
-              cobalt-blue clone expresses mint, violet, rose, and cyan organs via its evolved{" "}
-              <code>E_reg[4×4]</code> matrix while genetic MHC self-recognition prevents autoimmune cannibalism.
+              <strong>Armor / Bite</strong> at identical tick-41,800 cell coordinates: one genetically uniform
+              ruby-coral clone expresses royal-violet, turquoise, and crimson organs via its evolved{" "}
+              <code>E_reg[4×4]</code> matrix and gap-junction bioelectric <code>h</code> diffusion while genetic MHC
+              self-recognition prevents autoimmune cannibalism.
             </p>
             <p className="mt-2 text-[13px] leading-relaxed text-slate-400">{clonalStill.caption}</p>
             <ul className="mt-4 flex flex-wrap gap-1.5">
@@ -254,18 +255,18 @@ export function V4FlagshipPanels() {
             <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-white/[0.06] pt-5">
               <div className="min-w-0">
                 <dt className="text-[11px] leading-tight text-slate-500">‖c_eff − c_base‖</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.744</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">0.897 in chambers</dd>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.806</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">0.802 in chambers</dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-[11px] leading-tight text-slate-500">Predation / Gap</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">380 / 875</dd>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">2.2k / 123k</dd>
                 <dd className="mt-0.5 text-[11px] text-slate-500">conserved E / tick</dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-[11px] leading-tight text-slate-500">Clustered</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">99.4%</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">mean adh 0.853</dd>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">99.8%</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">mean speed 8.05</dd>
               </div>
             </dl>
             <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">

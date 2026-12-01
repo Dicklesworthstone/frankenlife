@@ -353,10 +353,13 @@ __global__ void k_pass1_biophysics(
                 float s_act = fmaxf(0.0f, 1.0f - d2 * inv_r_adh2);
 
                 float4 cj = cur.c_eff[j];
+                float4 cbj = cur.c_base[j];
+                float q_mhc = cbi.x*cbj.x + cbi.y*cbj.y + cbi.z*cbj.z + cbi.w*cbj.w;
                 float q_homo = ci.x*cj.x + ci.y*cj.y + ci.z*cj.z + ci.w*cj.w;
                 float q_het  = ci.x*cj.y + ci.y*cj.x + ci.z*cj.w + ci.w*cj.z;
                 float eta_het = 0.5f * (het_i + cur.traits[j].x);
-                float q_cad = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                float q_diff = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                float q_cad = 0.62f * q_mhc + 0.38f * q_diff;
                 float cad_match = fminf(1.0f, fmaxf(0.0f, (q_cad - tau_cad) * inv_1m_tau));
 
                 float4 e0j = cur.eff0[j];
@@ -378,7 +381,7 @@ __global__ void k_pass1_biophysics(
                     float raw = (p_dot - ri * rj + bar_beta * (ri - rj)) / (1.0f + bar_beta * bar_beta);
                     s_wedge = guard * fminf(1.0f, fmaxf(0.0f, raw));
                 }
-                float a_eff_ij = a_ij * ((1.0f - 0.65f * alpha_ij) + 0.65f * alpha_ij * s_wedge);
+                float a_eff_ij = a_ij * ((1.0f - 0.76f * alpha_ij) + 0.76f * alpha_ij * s_wedge);
 
                 // Radial forces: Ruelle-stable nonlinear hard-core repulsion, short-range JKR adhesion, contraction
                 float f_rad = 0.0f;
@@ -427,8 +430,6 @@ __global__ void k_pass1_biophysics(
                 }
 
                 // Contact predation incoming victim demand (d < R_bite, genetic MHC self/non-self)
-                float4 cbj = cur.c_base[j];
-                float q_mhc = cbi.x*cbj.x + cbi.y*cbj.y + cbi.z*cbj.z + cbi.w*cbj.w;
                 float mismatch = fminf(1.0f, fmaxf(0.0f, 0.5f * (1.0f - q_mhc)));
                 float delta_min = float(cfg.kin_mismatch_threshold);
                 if (cfg.predation_enabled && d < r_bite && mismatch > delta_min) {
@@ -642,9 +643,12 @@ __global__ void k_pass2_neural_settle(
                     if (cfg.gap_enabled && cur.energy[j] > ei) {
                         double gs_j = p1.gap_scale[j];
                         if (gs_j > 0.0) {
+                            float4 cbj = cur.c_base[j];
+                            float q_mhc = c_base_i.x*cbj.x + c_base_i.y*cbj.y + c_base_i.z*cbj.z + c_base_i.w*cbj.w;
                             float q_het = ci.x*cj.y + ci.y*cj.x + ci.z*cj.w + ci.w*cj.z;
                             float eta_het = 0.5f * (tr_i.x + cur.traits[j].x);
-                            float q_cad = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                            float q_diff = (1.0f - eta_het) * q_homo + eta_het * q_het;
+                            float q_cad = 0.62f * q_mhc + 0.38f * q_diff;
                             float cad_match = fminf(1.0f, fmaxf(0.0f, (q_cad - tau_cad) * inv_1m_tau));
                             float a_ij = cfg.adhesion_enabled
                                 ? sqrtf(fmaxf(0.0f, e0i.x * cur.eff0[j].x)) * cad_match
@@ -743,8 +747,8 @@ __global__ void k_pass2_neural_settle(
     inp[3]  = tanhf(p1.contact_count[i] * 0.25f);
     inp[4]  = h_cur.x; inp[5] = h_cur.y; inp[6] = h_cur.z; inp[7] = h_cur.w;
     inp[8]  = tanhf(float(q_loc / 1.5));
-    inp[9]  = tanhf(float(gq_par * 2.0));
-    inp[10] = tanhf(float(gq_perp * 2.0));
+    inp[9]  = tanhf(float(gq_par * 8.0));
+    inp[10] = tanhf(float(gq_perp * 8.0));
     inp[11] = float(fmin(1.0, fmax(-1.0, chem_match)));
     inp[12] = tanhf(dq.x); inp[13] = tanhf(dq.y); inp[14] = tanhf(dq.z); inp[15] = tanhf(dq.w);
     inp[16] = tanhf(kq.x - kq.y);
@@ -756,8 +760,8 @@ __global__ void k_pass2_neural_settle(
     inp[22] = tanhf(sc * hns.z * inv_hn);
     inp[23] = tanhf(sc * hns.w * inv_hn);
     inp[24] = tanhf(float(m_loc));
-    inp[25] = tanhf(float(gm_par * 2.0));
-    inp[26] = tanhf(float(gm_perp * 2.0));
+    inp[25] = tanhf(float(gm_par * 8.0));
+    inp[26] = tanhf(float(gm_perp * 8.0));
     inp[27] = tanhf(float((nbr_e_mean - ei) / e_scale));
 
     // 4. Register-resident 28 -> H -> 16 F16 neural forward pass
@@ -811,10 +815,19 @@ __global__ void k_pass2_neural_settle(
     float4 next_h = h_cur;
     if (cfg.epi_enabled) {
         float lr = float(cfg.epi_state_rate);
-        next_h.x = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * next_h.x + lr * tanhf(raw_out[12])));
-        next_h.y = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * next_h.y + lr * tanhf(raw_out[13])));
-        next_h.z = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * next_h.z + lr * tanhf(raw_out[14])));
-        next_h.w = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * next_h.w + lr * tanhf(raw_out[15])));
+        float4 h_base = next_h;
+        if (cfg.gap_enabled && nst.x > 1e-6f) {
+            float gap_mix = 0.28f * (nst.x / (nst.x + 1.0f));
+            float inv_w = 1.0f / nst.x;
+            h_base.x = next_h.x + gap_mix * (hns.x * inv_w - next_h.x);
+            h_base.y = next_h.y + gap_mix * (hns.y * inv_w - next_h.y);
+            h_base.z = next_h.z + gap_mix * (hns.z * inv_w - next_h.z);
+            h_base.w = next_h.w + gap_mix * (hns.w * inv_w - next_h.w);
+        }
+        next_h.x = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * h_base.x + lr * tanhf(raw_out[12])));
+        next_h.y = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * h_base.y + lr * tanhf(raw_out[13])));
+        next_h.z = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * h_base.z + lr * tanhf(raw_out[14])));
+        next_h.w = fminf(1.0f, fmaxf(-1.0f, (1.0f - lr) * h_base.w + lr * tanhf(raw_out[15])));
     }
     float4 next_c_eff = c_base_i;
     if (cfg.epi_enabled) {
@@ -970,7 +983,7 @@ __global__ void k_pass2_neural_settle(
                                 float(dev_half_open_unit(t0.w[3])*2.0 - 1.0)
                             ), make_float4(1,0,0,0));
                             ch_tr.x = float(dev_half_open_unit(t1.w[0]) * 0.35);
-                            ch_tr.y = float(0.12 + dev_half_open_unit(t1.w[1]) * 0.43);
+                            ch_tr.y = float(0.04 + dev_half_open_unit(t1.w[1]) * 0.88);
                             ch_tr.z = float((dev_half_open_unit(t1.w[2])*2.0 - 1.0) * 0.55 * cfg.max_wedge);
                             ch_tr.w = float(fmin(0.95, fmax(0.05, cfg.base_adhesion_init + (dev_half_open_unit(t1.w[3])*2.0 - 1.0)*0.15)));
                             ch_kick = make_float4(
@@ -997,10 +1010,10 @@ __global__ void k_pass2_neural_settle(
                                 PhiloxBlock t2 = dev_philox4x64_10(cfg.seed, STREAM_MUTATION, cur.id[i], cur_tick, LANE_AFF_3, 2ULL);
                                 double ts = cfg.mut_trait_std;
                                 ch_base = dev_normalize4(make_float4(
-                                    ch_base.x + float(dev_tri_noise(t0.w[0]) * ts * 0.45),
-                                    ch_base.y + float(dev_tri_noise(t0.w[1]) * ts * 0.45),
-                                    ch_base.z + float(dev_tri_noise(t0.w[2]) * ts * 0.45),
-                                    ch_base.w + float(dev_tri_noise(t0.w[3]) * ts * 0.45)
+                                    ch_base.x + float(dev_tri_noise(t0.w[0]) * ts * 0.08),
+                                    ch_base.y + float(dev_tri_noise(t0.w[1]) * ts * 0.08),
+                                    ch_base.z + float(dev_tri_noise(t0.w[2]) * ts * 0.08),
+                                    ch_base.w + float(dev_tri_noise(t0.w[3]) * ts * 0.08)
                                 ), c_base_i);
                                 ch_tr.x = float(fmin(1.0, fmax(0.0, double(ch_tr.x) + dev_tri_noise(t1.w[0])*ts*0.35)));
                                 ch_tr.y = float(fmin(0.95, fmax(0.05, double(ch_tr.y) + dev_tri_noise(t1.w[1])*ts*0.45)));

@@ -43,41 +43,41 @@
     {
       "id": "v4-clonal-expressed",
       "label": "Clonal differentiation \u00b7 expressed chemistry c_eff(h)",
-      "src": "/media/v4-clonal-expressed-6749c0c9b54b.jpg",
-      "sha256": "6749c0c9b54b14c9bdc9ded968eca7b8355a7c919d4ef695221c40c47af46722",
-      "bytes": 339330,
+      "src": "/media/v4-clonal-expressed-f314e9812fa0.jpg",
+      "sha256": "f314e9812fa0812613f69f0ad18a42c82c3d8acf19366b4aa4e7683e71070bd0",
+      "bytes": 308033,
       "width": 1024,
       "height": 1024,
-      "tick": 100000,
-      "live": 113646,
+      "tick": 41800,
+      "live": 192215,
       "zoom": 14.0,
-      "caption": "Tick 100,000 (14\u00d7 Voronoi microscope) colored by expressed epigenetic chemistry c_eff(h): single clonal bodies express distinct mint, violet, rose, and cyan tissue layers (mean divergence 0.744)."
+      "caption": "Tick 41,800 (14\u00d7 3D darkfield Voronoi microscope) colored by expressed epigenetic chemistry c_eff(h): passive gap-junction bioelectric h diffusion coordinates smooth royal-violet, turquoise, golden-lime, and crimson organs (mean divergence 0.806)."
     },
     {
       "id": "v4-clonal-genome",
       "label": "Clonal differentiation \u00b7 inherited genome c_base",
-      "src": "/media/v4-clonal-genome-1c701e192c36.jpg",
-      "sha256": "1c701e192c3637457e3bd9042b41ac2b96129c43a73dc15cbd931bfcd3455089",
-      "bytes": 341398,
+      "src": "/media/v4-clonal-genome-0ad64dc0010a.jpg",
+      "sha256": "0ad64dc0010a18480cdc9ec12801de7167842854efc69938a21b02ab6a46eb61",
+      "bytes": 319907,
       "width": 1024,
       "height": 1024,
-      "tick": 100000,
-      "live": 113646,
+      "tick": 41800,
+      "live": 192215,
       "zoom": 14.0,
-      "caption": "Identical tick-100,000 cells at identical coordinates colored by heritable baseline chemistry c_base: the multi-colored branching leviathan on the right is genetically one uniform cobalt-blue clone."
+      "caption": "Identical tick-41,800 cells at identical coordinates colored by heritable baseline chemistry c_base: the multi-colored royal-violet-and-turquoise organism spanning the center is genetically one uniform ruby-coral clone alongside a golden-ochre clone."
     },
     {
       "id": "v4-clonal-trophic",
       "label": "Trophic anatomy \u00b7 armor vs contact predation bite",
-      "src": "/media/v4-clonal-trophic-ab78cc4f7db2.jpg",
-      "sha256": "ab78cc4f7db2901631e4cc2d11fec801aa6900da97b889d5d68ba8fa06fee1b0",
-      "bytes": 264133,
+      "src": "/media/v4-clonal-trophic-0c8035206789.jpg",
+      "sha256": "0c803520678989aae87c37146ef664908f1c7c84422b180d1814f7766597cb2a",
+      "bytes": 244783,
       "width": 1024,
       "height": 1024,
-      "tick": 100000,
-      "live": 113646,
+      "tick": 41800,
+      "live": 192215,
       "zoom": 14.0,
-      "caption": "Identical tick-100,000 cells in pure read-only trophic projection: sapphire-porcelain armored dermis (upper left), warm coral-amber biting tips, and emerald autotrophic tissue."
+      "caption": "Identical tick-41,800 cells in pure read-only trophic projection: armored porcelain dermis (mean armor 0.483), active predatory rims (mean bite 0.531, 2,193 predation flow/tick), and emerald grazing buds."
     },
     {
       "id": "v4-ab-full",
@@ -133,16 +133,16 @@
     },
     {
       "id": "v4-chambers-allopatric",
-      "label": "4\u00d74 walled chambers \u00b7 allopatric speciation (tick 100,000)",
-      "src": "/media/v4-chambers-allopatric-88c9be2fa5a4.jpg",
-      "sha256": "88c9be2fa5a4d4e13fe9a5bd0a6c777d833d6567f376d3019dc49cd5b3e733a9",
-      "bytes": 394867,
+      "label": "3\u00d73 walled chambers \u00b7 allopatric speciation (tick 41,800)",
+      "src": "/media/v4-chambers-allopatric-211b77825aa4.jpg",
+      "sha256": "211b77825aa418140f41ed73b4cb1be61278650303002b1da1ab503aeacb9735",
+      "bytes": 782913,
       "width": 1024,
       "height": 1024,
-      "tick": 100000,
-      "live": 106959,
-      "zoom": 6.0,
-      "caption": "Sixteen Neumann-walled chambers linked by doorway slits (6\u00d7 intersection view): 106,959 cells (99.45% clustered, 0.897 epigenetic divergence) evolve distinct room faunas that collide through corridors."
+      "tick": 41800,
+      "live": 181637,
+      "zoom": 4.5,
+      "caption": "Nine Neumann-walled architectural chambers linked by 9-cell doorway slits (4.5\u00d7 crossroads view): 181,637 cells (99.79% clustered, 8.38 mean speed, 0.802 clonal divergence) evolve distinct sapphire, opalescent-pearl, magenta, and chartreuse room biomes that squeeze through corridors."
     }
   ]
 }

@@ -1306,10 +1306,7 @@ fn restorable_before(
         }
         let tick = ByteReader::new(environment.bytes, "environment chunk").u64()?;
         if tick > at {
-            return Err(CoreError::StateConflict {
-                operation: "restore historical run",
-                detail: format!("checkpoint tick {tick} is after requested tick {at}"),
-            });
+            return Err(after_requested_tick(tick, at));
         }
     }
     let restored = restore_from(&reader, profile)?;
@@ -1329,6 +1326,13 @@ fn restorable_before(
         });
     }
     Ok(restored)
+}
+
+fn after_requested_tick(tick: u64, at: u64) -> CoreError {
+    CoreError::StateConflict {
+        operation: "restore historical run",
+        detail: format!("checkpoint tick {tick} is after requested tick {at}"),
+    }
 }
 
 /// The session the run in `run_dir` records, running configuration
@@ -2101,8 +2105,7 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
     let (session, lineage) = run_identity(run_dir, revision)?;
     let limits = SessionConfig::from_config(session, &config)?;
     let profile = NumericalProfile::reference_f32()?;
-    let mut skipped = Vec::new();
-    let (history, journal, history_from) = match limits.durability {
+    let (mut history, journal) = match limits.durability {
         Durability::WriteAhead => {
             let catalog = run_dir.join(CATALOG_FILE);
             let history = on_plain_thread("read historical command journal", || {
@@ -2110,64 +2113,50 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             })?;
             let marks = history.watermarks();
             (
-                history,
+                Some(history),
                 Some(JournalMarks {
                     admitted: marks.admitted,
                     outcomes: marks.outcomes,
                 }),
-                None,
             )
         }
-        Durability::Volatile => {
-            let recovered = store
-                .latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
-                    restorable(held, genomes, profile, revision, session)
-                })?;
-            skipped.extend(
-                recovered
-                    .skipped
-                    .into_iter()
-                    .map(|entry| SkippedCheckpoint {
-                        sequence: entry.sequence,
-                        kind: entry.kind,
-                        reason: entry.reason,
-                    }),
-            );
-            let Some((sequence, restored)) = recovered.latest else {
-                return Err(CoreError::StateConflict {
-                    operation: "restore historical run",
-                    detail: format!(
-                        "{} has no restorable checkpoint containing its volatile command history",
-                        run_dir.display()
-                    ),
-                });
-            };
-            let history_from = CheckpointAt {
-                sequence,
-                tick: restored.world.tick().get(),
-            };
-            let history = restored.book.history();
-            // Release the newer world before restoring the older one.
-            drop(restored);
-            (history, None, Some(history_from))
-        }
+        Durability::Volatile => (None, None),
     };
 
-    let recovered = store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
-        restorable_before(held, genomes, profile, revision, session, Some(at))
+    let mut history_from = None;
+    let recovered =
+        store.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
+            if history.is_some() {
+                return restorable_before(held, genomes, profile, revision, session, Some(at));
+            }
+            // The first restorable volatile checkpoint supplies all known commands.
+            // Reuse its world if eligible. Otherwise keep only the history when
+            // moving on to the next, older checkpoint.
+            let restored = restorable(held, genomes, profile, revision, session)?;
+            let tick = restored.world.tick().get();
+            history = Some(restored.book.history());
+            history_from = Some(CheckpointAt { sequence, tick });
+            if tick > at {
+                return Err(after_requested_tick(tick, at));
+            }
+            Ok(restored)
+        })?;
+    let history = history.ok_or_else(|| CoreError::StateConflict {
+        operation: "restore historical run",
+        detail: format!(
+            "{} has no restorable checkpoint containing its volatile command history",
+            run_dir.display()
+        ),
     })?;
-    skipped.extend(
-        recovered
-            .skipped
-            .into_iter()
-            .map(|entry| SkippedCheckpoint {
-                sequence: entry.sequence,
-                kind: entry.kind,
-                reason: entry.reason,
-            }),
-    );
-    skipped.sort_by_key(|entry| std::cmp::Reverse(entry.sequence));
-    skipped.dedup_by_key(|entry| entry.sequence);
+    let skipped = recovered
+        .skipped
+        .into_iter()
+        .map(|entry| SkippedCheckpoint {
+            sequence: entry.sequence,
+            kind: entry.kind,
+            reason: entry.reason,
+        })
+        .collect();
     let (mut world, mut book, from) = match recovered.latest {
         Some((sequence, restored)) => {
             let from = CheckpointAt {

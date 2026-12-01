@@ -397,6 +397,28 @@ fn inspection_replays_late_commands_and_cancellations_without_changing_saved_run
 }
 
 #[test]
+fn volatile_replay_uses_the_newest_intact_book_and_the_nearest_eligible_world() {
+    let recorded = recorded(Durability::Volatile, &[0, 4, 8, 12]);
+    let broken = damage(&recorded, 12);
+    let newest = recorded.checkpoints[&8];
+    for (target, state_tick, skipped) in [(7, 4, vec![broken, newest]), (9, 8, vec![broken])] {
+        let recovered = recover_at(&recorded.dir, target).expect("replays known commands");
+        assert_eq!(recovered.world.digest(), recorded.digests[&target]);
+        assert_eq!(recovered.history_from.expect("history").sequence, newest);
+        assert_eq!(recovered.from.expect("state").tick, state_tick);
+        assert_eq!(recovered.book.admitted(), 3);
+        assert_eq!(
+            recovered
+                .skipped
+                .iter()
+                .map(|entry| entry.sequence)
+                .collect::<Vec<_>>(),
+            skipped
+        );
+    }
+}
+
+#[test]
 fn damaged_old_state_falls_back_without_losing_newer_history() {
     for mode in [Durability::Volatile, Durability::WriteAhead] {
         let recorded = recorded(mode, &[0, 4, 8, 12]);

@@ -405,6 +405,22 @@ impl V4FieldState {
         self.plane(V4_BARRIER_PLANE)[idx] > 0.5
     }
 
+    /// Whether continuous world position `pos` (wrapped toroidally) falls inside a
+    /// solid impermeable barrier cell (`B > 0.5`).
+    #[must_use]
+    #[inline]
+    pub fn is_solid_position(&self, pos: [f64; 2]) -> bool {
+        let gx = self.grid.cells_x() as usize;
+        let gy = self.grid.cells_y() as usize;
+        let ix = (pos[0] / self.grid.cell_width())
+            .floor()
+            .rem_euclid(gx as f64) as usize;
+        let iy = (pos[1] / self.grid.cell_height())
+            .floor()
+            .rem_euclid(gy as f64) as usize;
+        self.is_solid(iy.min(gy - 1) * gx + ix.min(gx - 1))
+    }
+
     /// Whether 2x subgrid cell `(sx, sy)` falls inside a solid impermeable barrier.
     #[must_use]
     #[inline]
@@ -1470,6 +1486,34 @@ pub fn apply_v4_ambient_sunlight(
     let purity = ambient.chemical_purity.clamp(0.0, 0.999);
     let mode = ambient.chemical_mode.as_str();
     let shade_alpha = ambient.canopy_shading.max(0.0);
+    let world_w = grid.world_width();
+    let world_h = grid.world_height();
+    let hx = grid.cell_width();
+    let hy = grid.cell_height();
+
+    // Precompute deterministic drifting Gaussian solar bloom centers when enabled (`bloom_count > 0`).
+    // Analytical mean normalization `mean_s = N * (2 * pi * sigma^2) / (W * H)` keeps total
+    // mean injected power strictly equal to `power_per_area` (zero free energy, `INV-03`).
+    let n_blooms = ambient.bloom_count.min(16) as usize;
+    let mut bloom_centers = [[0.0_f64; 2]; 16];
+    let bloom_sigma = ambient.bloom_radius.max(1e-3);
+    let inv_2sig2 = 0.5 / (bloom_sigma * bloom_sigma);
+    let bloom_bg = ambient.bloom_background_fraction.clamp(0.0, 1.0);
+    let bloom_norm = if n_blooms > 0 {
+        let mean_s = (n_blooms as f64) * TAU * bloom_sigma * bloom_sigma / (world_w * world_h);
+        (1.0 - bloom_bg) / mean_s.max(1e-6)
+    } else {
+        0.0
+    };
+    for (b, center) in bloom_centers.iter_mut().enumerate().take(n_blooms) {
+        let bf = (b + 1) as f64;
+        let u0 = (0.618_033_988_749_894_9 * bf + 0.37).fract();
+        let v0 = (0.754_877_666_246_692_7 * bf + 0.19).fract();
+        let ang = TAU * (0.569_840_290_998_053_2 * bf + 0.11).fract();
+        let bx = (u0 * world_w + ambient.bloom_speed * ang.cos() * t_sec).rem_euclid(world_w);
+        let by = (v0 * world_h + ambient.bloom_speed * ang.sin() * t_sec).rem_euclid(world_h);
+        *center = [bx, by];
+    }
 
     let barrier_start = V4_BARRIER_PLANE * cells;
     let density_start = V4_DENSITY_PLANE * cells;
@@ -1477,6 +1521,7 @@ pub fn apply_v4_ambient_sunlight(
 
     for y in 0..gy {
         let yn = (y as f64 + 0.5) / (gy as f64);
+        let wy = (y as f64 + 0.5) * hy;
         let grad_factor = 1.0 + ambient.spatial_gradient_y * (2.0 * yn - 1.0);
         let row = y * gx;
         for x in 0..gx {
@@ -1490,13 +1535,35 @@ pub fn apply_v4_ambient_sunlight(
             } else {
                 0.0
             };
+            let bloom_factor = if n_blooms > 0 {
+                let wx = (x as f64 + 0.5) * hx;
+                let mut sum_g = 0.0_f64;
+                for &[bx, by] in bloom_centers.iter().take(n_blooms) {
+                    let mut dx = wx - bx;
+                    let mut dy = wy - by;
+                    if dx > 0.5 * world_w {
+                        dx -= world_w;
+                    } else if dx < -0.5 * world_w {
+                        dx += world_w;
+                    }
+                    if dy > 0.5 * world_h {
+                        dy -= world_h;
+                    } else if dy < -0.5 * world_h {
+                        dy += world_h;
+                    }
+                    sum_g += (-(dx * dx + dy * dy) * inv_2sig2).exp();
+                }
+                bloom_bg + bloom_norm * sum_g
+            } else {
+                1.0
+            };
             let shade = if shade_alpha > 0.0 {
                 let rho = f64::from(field.data[density_start + idx]).max(0.0);
                 (-shade_alpha * rho).exp()
             } else {
                 1.0
             };
-            let local_factor = (grad_factor + wave).max(0.0) * shade;
+            let local_factor = (grad_factor + wave).max(0.0) * bloom_factor * shade;
             let add_e = (base_cell_energy * local_factor) as f32;
             if add_e <= 0.0 {
                 continue;

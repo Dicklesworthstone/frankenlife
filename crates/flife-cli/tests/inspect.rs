@@ -513,6 +513,10 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
     assert_eq!(header["checkpoint"]["tick"], 30);
     assert_eq!(header["digest"], end["digest"], "the run's last world");
 
+    let (status, summary, err) = flife(&["inspect", text(&run_dir), "--summary"]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(summary, newest[..1]);
+
     for (tick, checkpoint_tick) in [
         (28_u64, Some(28)),
         (21, Some(21)),
@@ -633,6 +637,46 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
         );
         let field = records.last().expect("records");
         assert_eq!(field["record"], "field");
+        if tick == 29 {
+            // Select out of order and repeat an ID after checkpoint replay.
+            // All global data must still match the unrestricted inspection.
+            let first = organisms.first().expect("first organism");
+            let last = organisms.last().expect("last organism");
+            let a = first["id"].as_u64().expect("id").to_string();
+            let b = last["id"].as_u64().expect("id").to_string();
+            assert_ne!(a, b);
+            let (status, selected, err) = flife(&[
+                "inspect",
+                text(&run_dir),
+                "--at",
+                "29",
+                "--field",
+                "--organism",
+                &b,
+                "--organism",
+                &a,
+                "--organism",
+                &b,
+            ]);
+            assert_eq!(status, Some(0), "{err:?}");
+            assert_eq!(
+                selected.iter().collect::<Vec<_>>(),
+                [header, *first, *last, field]
+            );
+            let (status, out, err) = flife(&[
+                "inspect",
+                text(&run_dir),
+                "--at",
+                "29",
+                "--organism",
+                &a,
+                "--organism",
+                "18446744073709551615",
+            ]);
+            assert_eq!(status, Some(2));
+            assert!(out.is_empty());
+            assert_eq!(err[0]["kind"], "state-conflict");
+        }
         let cells: Vec<u32> = field["energy"]
             .as_array()
             .expect("a list")

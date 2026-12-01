@@ -527,6 +527,14 @@ enum Command {
         /// command history; the newest checkpoint that restores if omitted.
         #[arg(long)]
         at: Option<u64>,
+        /// Print rows only for these live organism IDs, once per ID in
+        /// ascending order. The header always describes the whole world.
+        #[arg(long = "organism", value_name = "ID", conflicts_with = "summary")]
+        organisms: Vec<u64>,
+        /// Omit organism rows. May be combined with --field, --weights,
+        /// --ancestry or --diagnostics.
+        #[arg(long)]
+        summary: bool,
         /// Also print the field's energy plane, row-major.
         #[arg(long)]
         field: bool,
@@ -1125,6 +1133,8 @@ fn main() -> ExitCode {
         Command::Inspect {
             run_dir,
             at,
+            organisms,
+            summary,
             field,
             weights,
             ancestry,
@@ -1134,6 +1144,7 @@ fn main() -> ExitCode {
             &run_dir,
             InspectOptions {
                 at,
+                organisms: (summary || !organisms.is_empty()).then_some(organisms),
                 field,
                 weights,
                 ancestry,

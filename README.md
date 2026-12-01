@@ -829,6 +829,12 @@ Its header reports the actual inspected `tick` separately from the source `check
 founded run's initial state reports `checkpoint: null`. Inspection does not change the saved run. Without
 `--at`, it reads the newest valid checkpoint.
 
+For a large world, `flife inspect runs/colony --summary` prints the whole-world header.
+Add `--field`, `--weights ID`, `--ancestry ID` or `--diagnostics` to request those records.
+Use `--organism ID` instead of `--summary` to load detailed organism rows for selected live IDs.
+Repeat the option for several IDs. Each appears once, in ascending order. The population count,
+energy totals and digest always describe the entire world at the inspected tick.
+
 Keep descendant counts and retained ancestor paths across checkpoints with `--trace-ancestry`. Studio traces
 automatically; headless runs opt in before their memory admission. Once saved, the index continues through
 `resume`, `step`, and branches even when the flag is omitted. It never changes the world's scientific digest.

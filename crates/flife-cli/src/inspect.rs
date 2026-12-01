@@ -8,7 +8,7 @@
 //!   when one was restored, the world's digest, its size
 //!   and grid, the live count and the energy the field and the organisms
 //!   hold;
-//! - one [`InspectedOrganism`] per live organism, in identity order: its
+//! - one [`InspectedOrganism`] per selected live organism (all by default), in identity order: its
 //!   identity, genome, lineage, generation, parent and birth tick, its
 //!   position, velocity and energy, its topology and parameter count, its
 //!   heritable chemistry (affinity direction, the 33 motion-response
@@ -36,8 +36,8 @@ use std::path::Path;
 use flife_core::checkpoint::ChunkFamily;
 use flife_core::ids::OrganismId;
 use flife_core::{CoreError, V2Feature};
-use flife_engine::{ControllerWeights, NumericalProfile, World};
-use flife_genome::CADHERIN_TERMS;
+use flife_engine::{ControllerWeights, NumericalProfile, Organism, World};
+use flife_genome::{CADHERIN_TERMS, Genome};
 use flife_store::{ChunkStore, Durability};
 use serde::Serialize;
 
@@ -57,6 +57,10 @@ pub struct InspectOptions {
     /// The exact tick to reconstruct using recorded commands and
     /// cancellations; the newest checkpoint that restores if `None`.
     pub at: Option<u64>,
+    /// Emit rows for these live identities in ascending order, once each.
+    /// `None` includes everyone. An empty selection emits only the header
+    /// and explicitly requested field, weight, ancestry or diagnostic records.
+    pub organisms: Option<Vec<u64>>,
     /// Whether to report the field's energy plane.
     pub field: bool,
     /// The organisms whose whole controller to report, in this order.
@@ -346,7 +350,7 @@ pub struct InspectedDiagnostics {
 pub struct Inspection {
     /// The header.
     pub inspected: Inspected,
-    /// The live organisms, in identity order.
+    /// The selected live organisms, in identity order.
     pub organisms: Vec<InspectedOrganism>,
     /// The field's energy plane, with [`InspectOptions::field`].
     pub field: Option<InspectedField>,
@@ -376,7 +380,11 @@ fn conflict(detail: String) -> CoreError {
 /// reconstruction is available, another process holds the run, or an
 /// organism whose weights are asked for is not in the inspected world;
 /// [`recover_at`]'s replay and memory admission errors; the store's errors.
-pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, CoreError> {
+pub fn inspect(run_dir: &Path, mut options: InspectOptions) -> Result<Inspection, CoreError> {
+    if let Some(ids) = &mut options.organisms {
+        ids.sort_unstable();
+        ids.dedup();
+    }
     if options.ancestry.len() > MAX_ANCESTRY_QUERIES {
         return Err(conflict(format!(
             "at most {MAX_ANCESTRY_QUERIES} ancestry queries can be inspected at once"
@@ -572,13 +580,8 @@ fn of(
     let affinity_rotation_active = world.v2_rules().affinity_rotation_enabled();
     let notch_delta_active = world.v2_rules().notch_delta().is_some();
     let population = world.population();
-    let mut organisms = Vec::new();
-    let mut organism_energy = 0.0;
-    for organism in population.iter() {
-        let genome = population
-            .genome(organism.id)
-            .ok_or_else(|| conflict(format!("{} has no genome", organism.id)))?;
-        organism_energy += organism.energy;
+    let record = |organism: Organism, genome: Option<&Genome>| -> Result<_, CoreError> {
+        let genome = genome.ok_or_else(|| conflict(format!("{} has no genome", organism.id)))?;
         let epigenetic_state = differentiation.map(|diff| {
             let state = organism.held.recurrent_state();
             if state.is_empty() {
@@ -594,7 +597,7 @@ fn of(
         } else {
             None
         };
-        organisms.push(InspectedOrganism {
+        Ok(InspectedOrganism {
             record: "organism",
             id: organism.id.get(),
             genome: organism.genome.get(),
@@ -640,8 +643,27 @@ fn of(
             cohesiveness: cadherin_active
                 .then(|| genome.traits().cohesiveness())
                 .flatten(),
-        });
-    }
+        })
+    };
+    let organisms = match &options.organisms {
+        Some(ids) => ids
+            .iter()
+            .map(|&id| {
+                let organism_id = OrganismId::new(id);
+                let organism = population.get(organism_id).ok_or_else(|| {
+                    conflict(format!(
+                        "organism {id} is not in the committed world at tick {}",
+                        world.tick().get()
+                    ))
+                })?;
+                record(organism, population.genome(organism_id))
+            })
+            .collect::<Result<_, _>>()?,
+        None => population
+            .iter_with_genomes()
+            .map(|(organism, genome)| record(organism, genome))
+            .collect::<Result<_, _>>()?,
+    };
     let state = world.field();
     let grid = state.grid();
     let cells = [grid.cells_x(), grid.cells_y()];
@@ -660,9 +682,9 @@ fn of(
             height: grid.world_height(),
             cells,
         },
-        live: organisms.len(),
+        live: population.len(),
         field_energy: state.energy_total(),
-        organism_energy,
+        organism_energy: population.energy_sum_ordered_f64(),
         ancestry_since,
     };
     let field = options.field.then(|| {

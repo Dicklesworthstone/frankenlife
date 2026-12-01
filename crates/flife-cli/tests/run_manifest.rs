@@ -186,6 +186,8 @@ fn standalone_run_resume_branch_and_transplant_write_appendix_b1_manifests() {
     assert_eq!(m_run["results"]["tick"], 6);
     assert_eq!(m_run["results"]["ticks_published"], 6);
     assert_eq!(m_run["results"]["digest"], end["digest"]);
+    assert_eq!(m_run["results"]["live"], end["survey"]["live"]);
+    assert_eq!(m_run["results"]["extinct"], end["survey"]["live"] == 0);
     assert!(
         m_run["results"]["ticks_per_second"]
             .as_f64()
@@ -411,6 +413,9 @@ fn standalone_run_resume_branch_and_transplant_write_appendix_b1_manifests() {
     assert_eq!(m_studio["results"]["status"], "closed");
     assert_eq!(m_studio["results"]["tick"], expected_ckpt.tick);
     assert_eq!(m_studio["results"]["digest"], expected_digest);
+    let live = closed.world.population().ids().count();
+    assert_eq!(m_studio["results"]["live"], live);
+    assert_eq!(m_studio["results"]["extinct"], live == 0);
     assert!(
         m_studio["results"].get("ticks_published").is_none(),
         "studio manifest must omit unmeasured step tally fields"

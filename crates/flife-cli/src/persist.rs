@@ -1026,7 +1026,7 @@ pub(crate) fn write_run_manifest(
     closed: &flife_runtime::SessionClosed,
     stop: &crate::run::Stop,
     tally: &crate::observe::Tally,
-    survey: &crate::observe::Survey,
+    digest: &str,
     controllers: &ControllerSummary,
     checkpoint: Option<(CheckpointAt, Option<Sha256Digest>)>,
     wall_seconds: f64,
@@ -1070,9 +1070,9 @@ pub(crate) fn write_run_manifest(
     let mut results = serde_json::json!({
         "status": status,
         "tick": closed.boundary.tick.get(),
-        "digest": closed.world.digest().to_hex(),
-        "extinct": survey.live == 0,
-        "live": survey.live,
+        "digest": digest,
+        "extinct": closed.world.population().is_empty(),
+        "live": closed.world.population().len(),
         "ticks_published": tally.ticks,
         "births": tally.births,
         "deaths": tally.deaths,
@@ -1146,7 +1146,6 @@ pub fn write_studio_manifest(
         config,
         checkpoint.map(|(at, _)| (at, resolved_hex.as_deref())),
     );
-    let survey = crate::observe::Survey::of(&closed.world);
     let controllers = ControllerSummary::of(&closed.world);
     let (status, detail) = match closed.world.fault() {
         Some(fault) => ("failed", Some(format!("{fault:?}"))),
@@ -1168,8 +1167,8 @@ pub fn write_studio_manifest(
         "status": status,
         "tick": closed.boundary.tick.get(),
         "digest": closed.world.digest().to_hex(),
-        "extinct": survey.live == 0,
-        "live": survey.live,
+        "extinct": closed.world.population().is_empty(),
+        "live": closed.world.population().len(),
         "wall_seconds": wall_seconds,
     });
     if let (Some(detail), serde_json::Value::Object(map)) = (detail, &mut results) {

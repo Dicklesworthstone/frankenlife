@@ -1173,6 +1173,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
     let survey = Survey::of(&closed.world);
     let controllers = ControllerSummary::of(&closed.world);
     let wall_seconds = clock.elapsed().as_secs_f64();
+    let digest = closed.world.digest().to_hex();
     let checkpoint = checkpoints.as_ref().and_then(Checkpoints::last);
     if let Some(target) = target {
         let sha256 = match &mut checkpoints {
@@ -1185,7 +1186,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
             &closed,
             &stop,
             &tally,
-            &survey,
+            &digest,
             &controllers,
             last,
             wall_seconds,
@@ -1207,7 +1208,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
         schema: RUN_SCHEMA,
         stop: stop.clone(),
         tick: closed.boundary.tick.get(),
-        digest: closed.world.digest().to_hex(),
+        digest,
         tally: Box::new(tally.clone()),
         survey: Box::new(survey.clone()),
         controllers,

@@ -374,6 +374,7 @@ struct Staged {
     tick: Tick,
     epoch: ResourceEpoch,
     events: u64,
+    closing: Holdings,
     checked: CheckedTick,
     births: Vec<Entrant>,
     ledger: EnergyLedger,
@@ -438,6 +439,25 @@ impl Candidate<'_> {
         if let Some(ancestry) = &world.ancestry {
             ancestry.admits(&staged.report)?;
         }
+        let can_cache_rows = staged.births.len() <= 4_096 && {
+            let mut prev_id = world.scratch.survivors.last().map(|o| o.id);
+            let mut ok = true;
+            for entrant in &staged.births {
+                if prev_id.is_some_and(|p| entrant.organism.id <= p) {
+                    ok = false;
+                    break;
+                }
+                prev_id = Some(entrant.organism.id);
+            }
+            ok
+        };
+        let mut tail_orgs = if can_cache_rows && !staged.births.is_empty() {
+            let mut v = Vec::with_capacity(staged.births.len());
+            v.extend(staged.births.iter().map(|e| e.organism));
+            v
+        } else {
+            Vec::new()
+        };
         let mut released_slots = Vec::new();
         let released = world
             .controllers
@@ -468,6 +488,24 @@ impl Candidate<'_> {
         world.tick = staged.tick;
         world.epoch = staged.epoch;
         world.events = staged.events;
+        world.rows_cache = if can_cache_rows
+            && (tail_orgs.is_empty()
+                || world.scratch.survivors.try_reserve(tail_orgs.len()).is_ok())
+        {
+            world.scratch.survivors.append(&mut tail_orgs);
+            if world.scratch.survivors.len() == world.population.len() {
+                std::mem::swap(&mut world.scratch.rows, &mut world.scratch.survivors);
+                Some(RowsCache {
+                    epoch: staged.epoch,
+                    field_energy: staged.closing.field,
+                    organisms_energy: staged.closing.organisms,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if let Some(sensed) = staged.sensed {
             if sensed.evaluated {
                 world.watch.evaluated = Some(sensed.clone());
@@ -1468,6 +1506,17 @@ impl Working {
     }
 }
 
+/// Non-scientific cross-tick cache verifying that `World::scratch.rows` already
+/// holds the exact identity-ordered `Organism` snapshot committed at `epoch`
+/// along with its exact opening field and organism energy totals, avoiding a
+/// redundant `173 MB` `Population::read_into` sweep on consecutive ticks.
+#[derive(Debug, Clone, Copy)]
+struct RowsCache {
+    epoch: ResourceEpoch,
+    field_energy: f64,
+    organisms_energy: f64,
+}
+
 /// A committed world and the operators that advance it.
 #[derive(Debug)]
 pub struct World {
@@ -1497,6 +1546,7 @@ pub struct World {
     uptake: Uptake,
     settle: Settle,
     watch: Watch,
+    rows_cache: Option<RowsCache>,
     /// The live population's ancestry while the world traces it (FL-021):
     /// not scientific state, like the watch.
     ancestry: Option<Ancestry>,
@@ -1626,6 +1676,7 @@ impl World {
             uptake: Uptake::default(),
             settle: Settle::default(),
             watch: Watch::default(),
+            rows_cache: None,
             ancestry: None,
             restored: 0,
         };
@@ -3198,6 +3249,7 @@ impl World {
             uptake: uptake_state,
             settle: settle_state,
             watch,
+            rows_cache,
             ..
         } = self;
         let Scratch {
@@ -3246,9 +3298,15 @@ impl World {
         // Phase 1 sealed `interventions` at this boundary. The removals take
         // their organisms out here, before anything senses or acts; the
         // injections apply below, with phase 2's external sources.
-        let (opening_field, opening_organisms) =
-            population
-                .copy_rows_with_totals_on(rows, lanes.len(), || field.current().energy_total())?;
+        let cached_rows = rows_cache.take();
+        let (opening_field, opening_organisms) = match cached_rows {
+            Some(cache) if cache.epoch == *epoch && rows.len() == population.len() => {
+                (cache.field_energy, cache.organisms_energy)
+            }
+            _ => population.copy_rows_with_totals_on(rows, lanes.len(), || {
+                field.current().energy_total()
+            })?,
+        };
         let opening = Holdings::new(opening_field, opening_organisms)?;
         let mut tick_ledger = ledger.open(from, opening)?;
         let mut applied = Vec::new();
@@ -5024,6 +5082,7 @@ impl World {
             tick: to,
             epoch: next_epoch,
             events: end,
+            closing,
             checked,
             births: entrants,
             ledger: next_ledger,

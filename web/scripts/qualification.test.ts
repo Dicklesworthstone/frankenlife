@@ -29,7 +29,8 @@ const MEDIA_R2_DIR = fileURLToPath(new URL("../media-r2", import.meta.url));
 
 const MAX_MOBILE_AVIF_BYTES = 512 * 1024;
 const MAX_DESKTOP_AVIF_BYTES = 1024 * 1024;
-const MAX_TOTAL_STATIC_MEDIA_BYTES = 32 * 1024 * 1024;
+// Five 4K60 films' posters/AVIFs/social cards + v1/v2/v3 stills (every single asset still <= Cloudflare's 25 MiB cap).
+const MAX_TOTAL_STATIC_MEDIA_BYTES = 48 * 1024 * 1024;
 const WASM32_ADDRESS_SPACE_BYTES = 4 * 1024 * 1024 * 1024;
 
 describe("FL-056 browser capability and artifact-size qualification", () => {

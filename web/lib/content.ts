@@ -37,24 +37,24 @@ export const filmFacts = {
   ceiling: 262_144,
   tiles: [
     {
-      value: "262,144",
-      label: "alive in every frame",
-      body: "The world's population ceiling. Each organism is a body 0.25 units across on an 80-unit torus.",
+      value: "122k – 262k",
+      label: "independent brains live",
+      body: "The V3.1 films self-regulate at ~122k–128k organisms on a 512² pure field (0 refused births); the v1/v2 confluent trilogy runs at its 262,144 ceiling on an 80-unit torus.",
     },
     {
-      value: "Hue · light",
-      label: "lineage · its own energy",
-      body: "A founder's descendants share a hue. Each is lit by its own energy: black with none, white at 1.8 times what it needs to divide.",
+      value: "Species · energy",
+      label: "Voronoi cells or spheres",
+      body: "V3.1 colours chemical species on S⁷ as 3D Voronoi-clipped cells over pitch-black ocean; the v1/v2 trilogy colours founder lineage lit by each organism's own energy.",
     },
     {
-      value: "1 switch",
-      label: "between the films",
-      body: "The v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity, at the engine's defaults. With it off, the run reaches the confluent film's own digest.",
+      value: "Real rules",
+      label: "between the five films",
+      body: "The two V3.1 films test damped fluid vs MAC-projected 4×4 vortex chambers with zero contact forces; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
-      label: "where the camera looks",
-      body: "A small preview of the same frames finds where organisms changed most, and each shot eases there. The zooms and timings are set by hand.",
+      label: "long 1× dwell, then zoom",
+      body: "Each film opens on the zoomed-out 1× whole world for 9–11 seconds before easing smoothly into the most active regions chosen by a preview of the same frames.",
     },
   ],
 };
@@ -63,12 +63,27 @@ export const filmFacts = {
  * What each film is, for its tab and the line beneath it (lib/films/index.ts
  * lists the films; each manifest records how it was made). A world with no
  * preset names the committed configuration it ran (`config`, whose
- * config_hash is the manifest's) and the one v2 mechanism it switches on.
+ * config_hash is the manifest's) and, for single-switch v2 films, the
+ * mechanism it switches on.
  */
 export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v3-membranes": {
+    tab: "V3 · Core-Shell",
+    chip: "v3.1 · damped 512²",
+    title: "V3.1 core-shell biosphere",
+    config: "experiments/website-films/v3-membranes.toml",
+    line: "field-ecology-v3 with zero pairwise contact forces (INV-08): ~122,000 independent F16 skip-recurrent brains evolving on a 512² 21-plane field (damped viscous fluid, Weber-Fechner 4-octave morphogens, clonal fidelity, tight junctions and strict symplectic trophics). Dwells 10.7 s on the whole world before easing into 3.5× and 6× Voronoi cellular close-ups.",
+  },
+  "v3-chambers": {
+    tab: "V3 · Chambers",
+    chip: "v3.1 · vortices 512²",
+    title: "V3.1 allopatric vortex chambers",
+    config: "experiments/website-films/v3-chambers.toml",
+    line: "field-ecology-v3 in 16 Neumann slit chambers under divergence-free MAC-projected fluid and downward gravity: ~128,000 organisms forming distinct room biomes linked by doorway shear jets. Dwells 10.7 s on all 16 chambers before zooming to 3.5× and 6×.",
+  },
   confluent: {
     tab: "Confluent",
     chip: "v1 · contact",
@@ -1123,6 +1138,8 @@ export const presets: {
 export const v3Flagships = [
   {
     id: "membranes-512",
+    film: "v3-membranes",
+    filmLine: "4K60 film (ticks 100,000 → 103,200): 10.7 s on the full 512² ocean, then 3.5× and 6× close-ups.",
     tag: "V3.1 · fluid=damped · open 512²",
     name: "Core-shell biosphere",
     preset: "presets/giant-3m-v3.toml",
@@ -1139,6 +1156,8 @@ export const v3Flagships = [
   },
   {
     id: "chambers-512",
+    film: "v3-chambers",
+    filmLine: "4K60 film (ticks 100,000 → 103,200): 10.7 s on all 16 chambers, then 3.5× and 6× doorway jets.",
     tag: "V3.1 · fluid=project · 4×4 grid 512²",
     name: "Allopatric vortex chambers",
     preset: "presets/chambers-v3.toml",

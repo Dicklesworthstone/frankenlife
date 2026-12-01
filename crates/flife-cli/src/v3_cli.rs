@@ -899,6 +899,21 @@ pub fn write_epoch_png(
     std::fs::write(out_png, png).map_err(|e| io_err("write png", out_png, &e))
 }
 
+/// Per-frame record written by [`batch_render_v3_epochs_with_camera`] when requested.
+#[derive(Debug, Clone, Serialize)]
+pub struct V3BatchFrameRecord {
+    /// Zero-based sequential output frame index.
+    pub frame: usize,
+    /// Committed simulation tick of this epoch.
+    pub tick: u64,
+    /// Live organism count at this tick.
+    pub live: u32,
+    /// Camera center in world coordinates (`[x, y]`).
+    pub center: [f64; 2],
+    /// Camera zoom factor (`1.0` = whole world).
+    pub zoom: f64,
+}
+
 /// Batch-render every `.v3epoch` or `.v4` file in `in_dir` (sorted lexicographically)
 /// into PNGs in `out_dir`, optionally encoding an MP4 via `ffmpeg`.
 ///
@@ -911,6 +926,39 @@ pub fn batch_render_v3_epochs(
     video_out: Option<&Path>,
     fps: u32,
 ) -> Result<usize, CoreError> {
+    let records = batch_render_v3_epochs_with_camera(
+        in_dir,
+        out_dir,
+        camera,
+        None,
+        video_out,
+        fps,
+        0,
+        None,
+    )?;
+    Ok(records.len())
+}
+
+/// Parallel camera-keyframed batch renderer for `.v3epoch` / Checkpoint v4 sequences.
+///
+/// Evaluates `camera_path` (when provided) at each frame's committed tick with
+/// smoothstep easing, renders frames concurrently across `threads` OS workers
+/// (pure `INV-09` read-only presentation), optionally writes per-frame JSON
+/// metadata to `frames_json`, and optionally encodes an MP4 to `video_out`.
+///
+/// # Errors
+/// [`CoreError`] on decode, IO, thread, or `ffmpeg` failure.
+#[allow(clippy::too_many_arguments)]
+pub fn batch_render_v3_epochs_with_camera(
+    in_dir: &Path,
+    out_dir: &Path,
+    base_camera: &V3CameraStyle,
+    camera_path: Option<&crate::camera::CameraPath>,
+    video_out: Option<&Path>,
+    fps: u32,
+    threads: usize,
+    frames_json: Option<&Path>,
+) -> Result<Vec<V3BatchFrameRecord>, CoreError> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| io_err("read epoch dir", in_dir, &e))?
         .filter_map(Result::ok)
@@ -924,10 +972,110 @@ pub fn batch_render_v3_epochs(
     files.sort();
     std::fs::create_dir_all(out_dir).map_err(|e| io_err("create out dir", out_dir, &e))?;
 
-    for (idx, path) in files.iter().enumerate() {
-        let epoch = load_v3_epoch_or_ckpt(path)?;
-        let out_png = out_dir.join(format!("frame_{idx:06}.png"));
-        write_epoch_png(&epoch, camera, &out_png)?;
+    let n_files = files.len();
+    let workers = if threads == 0 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .min(32)
+    } else {
+        threads.min(64)
+    }
+    .clamp(1, n_files.max(1));
+
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<Option<V3BatchFrameRecord>>> =
+        std::sync::Mutex::new(vec![None; n_files]);
+    let first_err: std::sync::Mutex<Option<CoreError>> = std::sync::Mutex::new(None);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if first_err.lock().ok().is_some_and(|g| g.is_some()) {
+                        break;
+                    }
+                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= n_files {
+                        break;
+                    }
+                    let path = &files[idx];
+                    let step_res: Result<V3BatchFrameRecord, CoreError> = (|| {
+                        let epoch = load_v3_epoch_or_ckpt(path)?;
+                        let mut cam = *base_camera;
+                        let (center, zoom) = if let Some(cpath) = camera_path {
+                            let view = cpath.at(epoch.tick, [epoch.world_width, epoch.world_height]);
+                            cam.center = Some(view.center);
+                            cam.zoom = view.zoom;
+                            (view.center, view.zoom)
+                        } else {
+                            let c = cam.center.unwrap_or([
+                                epoch.world_width * 0.5,
+                                epoch.world_height * 0.5,
+                            ]);
+                            (c, cam.zoom)
+                        };
+                        let out_png = out_dir.join(format!("frame_{idx:06}.png"));
+                        write_epoch_png(&epoch, &cam, &out_png)?;
+                        Ok(V3BatchFrameRecord {
+                            frame: idx,
+                            tick: epoch.tick,
+                            live: epoch.cells.len() as u32,
+                            center,
+                            zoom,
+                        })
+                    })();
+                    match step_res {
+                        Ok(rec) => {
+                            if let Ok(mut guard) = results.lock() {
+                                guard[idx] = Some(rec);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut guard) = first_err.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(err);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Ok(mut guard) = first_err.lock()
+        && let Some(err) = guard.take()
+    {
+        return Err(err);
+    }
+
+    let records: Vec<V3BatchFrameRecord> = results
+        .into_inner()
+        .map_err(|_| {
+            CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                path: out_dir.display().to_string(),
+                problem: "failed to collect rendered frame metadata: mutex poisoned".to_owned(),
+            }])
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
+
+    if let Some(json_path) = frames_json {
+        if let Some(parent) = json_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("create json dir", parent, &e))?;
+        }
+        let body = serde_json::to_string_pretty(&records).map_err(|e| {
+            CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                path: json_path.display().to_string(),
+                problem: format!("failed to serialize frame records: {e}"),
+            }])
+        })?;
+        std::fs::write(json_path, body).map_err(|e| io_err("write frames json", json_path, &e))?;
     }
 
     if let Some(mp4) = video_out
@@ -961,7 +1109,7 @@ pub fn batch_render_v3_epochs(
         }
     }
 
-    Ok(files.len())
+    Ok(records)
 }
 
 /// Compare two Checkpoint v4 files (e.g., Reference CPU vs Metal or Dual-4090 CUDA)

@@ -10,8 +10,10 @@ import { useState } from "react";
 import { CopyCommand } from "@/components/copy-command";
 import { Reticle } from "@/components/franken";
 import { Reveal } from "@/components/reveal";
+import { WatchFilm } from "@/components/watch-film";
 import {
   type V3ControlRow,
+  filmNotes,
   v3Controls,
   v3Flagships,
   v3Hardware,
@@ -123,6 +125,13 @@ export function V3FlagshipPanels() {
                     </div>
                   ))}
                 </dl>
+                <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">
+                  <WatchFilm
+                    id={world.film}
+                    label={`Watch ${filmNotes[world.film]?.tab ?? world.name} (4K60)`}
+                  />
+                  <p className="min-w-0 flex-1 basis-56 text-[12px] leading-snug text-slate-500">{world.filmLine}</p>
+                </div>
               </div>
             </article>
           </Reveal>

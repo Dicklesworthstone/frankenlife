@@ -92,7 +92,16 @@ function filmModel(manifest: FilmManifest) {
     const tick = world.ticks[frame] ?? world.from.tick;
     const zoom = render.zoom?.[frame] ?? 1;
     // A scale bar in world units: the view spans torus / zoom units across the frame.
-    const barUnits = zoom >= 2 ? 5 : 10;
+    const barUnits =
+      torusExtent[0] >= 256
+        ? zoom >= 4
+          ? 20
+          : zoom >= 2
+            ? 40
+            : 100
+        : zoom >= 2
+          ? 5
+          : 10;
     return {
       tick,
       tickText: grouped(tick),

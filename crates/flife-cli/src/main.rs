@@ -718,6 +718,16 @@ enum V3Action {
         center: Option<String>,
         #[arg(long, default_value = "cellular")]
         style: String,
+        #[arg(long, default_value_t = 0.08)]
+        aura: f32,
+        #[arg(long)]
+        radius: Option<f32>,
+        #[arg(long)]
+        camera: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+        #[arg(long)]
+        frames_json: Option<PathBuf>,
     },
     /// Verify cross-backend parity between two Checkpoint v4 files.
     Parity {
@@ -1269,7 +1279,8 @@ fn main() -> ExitCode {
 
 fn run_v3_action(action: V3Action) -> ExitCode {
     use flife_cli::v3_cli::{
-        V3InitOverrides, batch_render_v3_epochs, compare_v3_checkpoints, init_v3_checkpoint,
+        V3InitOverrides, batch_render_v3_epochs_with_camera, compare_v3_checkpoints,
+        init_v3_checkpoint,
         load_v3_epoch_or_ckpt, parse_center_xy, parse_v3_style, run_v3_cpu, run_v3_cuda_worker,
         run_v3_metal, write_epoch_png,
     };
@@ -1479,6 +1490,11 @@ fn run_v3_action(action: V3Action) -> ExitCode {
             zoom,
             center,
             style,
+            aura,
+            radius,
+            camera: camera_path_file,
+            threads,
+            frames_json,
         } => {
             let render_style = match parse_v3_style(&style) {
                 Ok(s) => s,
@@ -1488,16 +1504,43 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                 Ok(c) => c,
                 Err(error) => return fail(error.kind(), error.to_string()),
             };
+            let loaded_path = match camera_path_file
+                .as_deref()
+                .map(|p| {
+                    let raw = std::fs::read_to_string(p).map_err(|e| {
+                        flife_core::CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                            path: p.display().to_string(),
+                            problem: format!("failed to read camera path: {e}"),
+                        }])
+                    })?;
+                    flife_cli::camera::CameraPath::from_json(&raw)
+                })
+                .transpose()
+            {
+                Ok(cp) => cp,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
             let camera = V3CameraStyle {
                 width: size,
                 height: size,
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                cell_radius_override: radius,
+                morphogen_overlay_gain: aura.clamp(0.0, 1.0),
                 ..V3CameraStyle::default()
             };
-            match batch_render_v3_epochs(&in_dir, &out_dir, &camera, video.as_deref(), fps) {
-                Ok(frames) => {
+            match batch_render_v3_epochs_with_camera(
+                &in_dir,
+                &out_dir,
+                &camera,
+                loaded_path.as_ref(),
+                video.as_deref(),
+                fps,
+                threads,
+                frames_json.as_deref(),
+            ) {
+                Ok(records) => {
                     #[derive(Serialize)]
                     struct BatchRecord<'a> {
                         schema: &'static str,
@@ -1506,7 +1549,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                     }
                     print(&BatchRecord {
                         schema: "frankenlife.v3.batch_render.v1",
-                        frames,
+                        frames: records.len(),
                         out_dir: &out_dir.to_string_lossy(),
                     });
                     ExitCode::SUCCESS

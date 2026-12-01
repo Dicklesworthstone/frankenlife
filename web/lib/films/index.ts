@@ -10,6 +10,14 @@ import type { FilmManifest } from "@/lib/media";
 import confluent from "./confluent.json";
 import confluentPolarity from "./confluent-polarity.json";
 import confluentVeins from "./confluent-veins.json";
+import v3Chambers from "./v3-chambers.json";
+import v3Membranes from "./v3-membranes.json";
 
-// A JSON import types each array as a list, not a pair; scripts/media.ts writes the FilmManifest shape.
-export const FILM_MANIFESTS = [confluent, confluentVeins, confluentPolarity] as unknown as FilmManifest[];
+// A JSON import types each array as a list, not a pair; scripts/media.ts & scripts/media-v3.ts write the FilmManifest shape.
+export const FILM_MANIFESTS = [
+  v3Membranes,
+  v3Chambers,
+  confluent,
+  confluentVeins,
+  confluentPolarity,
+] as unknown as FilmManifest[];

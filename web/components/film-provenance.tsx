@@ -40,9 +40,12 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
     return at >= 0 ? encode[at + 1] : undefined;
   };
   const crf = crfOf(video.encode);
+  const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
   const reproduce = [
     "# flife is `cargo run --release -p flife-cli --` in the repository",
-    `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
+    isV3
+      ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt RUN`
+      : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
     render.command.replace("FRAMES", "frames"),
     ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
   ];

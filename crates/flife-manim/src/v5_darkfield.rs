@@ -528,13 +528,23 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
 
         for c in &epoch.cells {
             let (sx, sy) = vt.world_to_screen(f64::from(c.position[0]), f64::from(c.position[1]));
-            if sx + pad < 0.0 || sx - pad >= w_f || sy + pad < 0.0 || sy - pad >= h_f {
+            if !sx.is_finite()
+                || !sy.is_finite()
+                || sx + pad < 0.0
+                || sx - pad >= w_f
+                || sy + pad < 0.0
+                || sy - pad >= h_f
+            {
                 continue;
             }
-            let x0 = ((sx - pad).floor() as isize).max(0) as usize;
-            let x1 = ((sx + pad).ceil() as isize).min(vt.w as isize - 1) as usize;
-            let y0 = ((sy - pad).floor() as isize).max(0) as usize;
-            let y1 = ((sy + pad).ceil() as isize).min(vt.h as isize - 1) as usize;
+            let x0_i = ((sx - pad).floor() as isize).max(0);
+            let x1_i = ((sx + pad).ceil() as isize).min(vt.w as isize - 1);
+            let y0_i = ((sy - pad).floor() as isize).max(0);
+            let y1_i = ((sy + pad).ceil() as isize).min(vt.h as isize - 1);
+            if x0_i > x1_i || y0_i > y1_i {
+                continue;
+            }
+            let (x0, x1, y0, y1) = (x0_i as usize, x1_i as usize, y0_i as usize, y1_i as usize);
             let ch = c.heading.cos();
             let sh = c.heading.sin();
             let inv_r = 1.0 / r;
@@ -596,17 +606,27 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
         let pad = f64::from(r) + 1.5;
         let inv_r2 = 1.0 / (r * r);
         // Scale per-splat intensity gently at sub-pixel zoom so dense colonies shine cleanly
-        let gain = (0.72 + 0.38 * (cell_r_px / 1.5).clamp(0.0, 1.0)) * (r.min(1.3) / 1.3).max(0.68);
+        let gain = (0.98 + 0.42 * (cell_r_px / 1.5).clamp(0.0, 1.0)) * (r.min(1.3) / 1.3).max(0.82);
 
         for c in &epoch.cells {
             let (sx, sy) = vt.world_to_screen(f64::from(c.position[0]), f64::from(c.position[1]));
-            if sx + pad < 0.0 || sx - pad >= w_f || sy + pad < 0.0 || sy - pad >= h_f {
+            if !sx.is_finite()
+                || !sy.is_finite()
+                || sx + pad < 0.0
+                || sx - pad >= w_f
+                || sy + pad < 0.0
+                || sy - pad >= h_f
+            {
                 continue;
             }
-            let x0 = ((sx - pad).floor() as isize).max(0) as usize;
-            let x1 = ((sx + pad).ceil() as isize).min(vt.w as isize - 1) as usize;
-            let y0 = ((sy - pad).floor() as isize).max(0) as usize;
-            let y1 = ((sy + pad).ceil() as isize).min(vt.h as isize - 1) as usize;
+            let x0_i = ((sx - pad).floor() as isize).max(0);
+            let x1_i = ((sx + pad).ceil() as isize).min(vt.w as isize - 1);
+            let y0_i = ((sy - pad).floor() as isize).max(0);
+            let y1_i = ((sy + pad).ceil() as isize).min(vt.h as isize - 1);
+            if x0_i > x1_i || y0_i > y1_i {
+                continue;
+            }
+            let (x0, x1, y0, y1) = (x0_i as usize, x1_i as usize, y0_i as usize, y1_i as usize);
 
             for py in y0..=y1 {
                 let dy = (py as f32 + 0.5) - sy as f32;
@@ -644,13 +664,22 @@ fn draw_capsule_additive(
     col: [f32; 3],
     alpha: f32,
 ) {
-    let min_x = ((x0.min(x1) - half_thick - 1.0).floor() as isize).max(0) as usize;
-    let max_x = ((x0.max(x1) + half_thick + 1.0).ceil() as isize).min(w as isize - 1) as usize;
-    let min_y = ((y0.min(y1) - half_thick - 1.0).floor() as isize).max(0) as usize;
-    let max_y = ((y0.max(y1) + half_thick + 1.0).ceil() as isize).min(h as isize - 1) as usize;
-    if min_x > max_x || min_y > max_y {
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
         return;
     }
+    let min_x_i = ((x0.min(x1) - half_thick - 1.0).floor() as isize).max(0);
+    let max_x_i = ((x0.max(x1) + half_thick + 1.0).ceil() as isize).min(w as isize - 1);
+    let min_y_i = ((y0.min(y1) - half_thick - 1.0).floor() as isize).max(0);
+    let max_y_i = ((y0.max(y1) + half_thick + 1.0).ceil() as isize).min(h as isize - 1);
+    if min_x_i > max_x_i || min_y_i > max_y_i {
+        return;
+    }
+    let (min_x, max_x, min_y, max_y) = (
+        min_x_i as usize,
+        max_x_i as usize,
+        min_y_i as usize,
+        max_y_i as usize,
+    );
     let abx = x1 - x0;
     let aby = y1 - y0;
     let ab2 = (abx * abx + aby * aby).max(1e-6);

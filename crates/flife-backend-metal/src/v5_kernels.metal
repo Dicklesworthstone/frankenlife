@@ -501,7 +501,8 @@ kernel void v5_pass1_biophysics(
     float r_bite = d0 * cfg_f[CF_BITE_RANGE_D];
     float max_r = max(d0, max(r_bite, r_cbond));
     float max_r2 = max_r * max_r;
-    float shield_i = clamp(1.0f - cfg_f[CF_ARMOR_RED] * e1i.x, 0.0f, 1.0f);
+    float arm_i = e1i.x;
+    float shield_i = clamp(1.0f - cfg_f[CF_ARMOR_RED] * arm_i * sqrt(max(0.0f, arm_i)), 0.0f, 1.0f);
 
     float fx = 0.0f, fy = 0.0f, torque = 0.0f, steric_c = 0.0f;
     float pred_dem = 0.0f, gap_dem = 0.0f;
@@ -573,10 +574,15 @@ kernel void v5_pass1_biophysics(
 
                 if (pred_en && d < r_bite) {
                     float mismatch = clamp(0.5f * (1.0f - q_mhc), 0.0f, 1.0f);
-                    float hunt_j = org_cur[bj + 7u].w;
-                    if (mismatch > cfg_f[CF_KIN_MISMATCH] && hunt_j > 0.01f) {
+                    float hj_raw = org_cur[bj + 7u].w;
+                    float hunt_j = hj_raw * sqrt(max(0.0f, hj_raw));
+                    if (mismatch > cfg_f[CF_KIN_MISMATCH] && hj_raw > 0.01f) {
+                        uint4 bsj_b = meta_cur[j * 3u + 2u];
+                        uint bcj_b = uint(bsj_b.x != V5_NO_BOND) + uint(bsj_b.y != V5_NO_BOND)
+                                   + uint(bsj_b.z != V5_NO_BOND) + uint(bsj_b.w != V5_NO_BOND);
+                        float brace_j = 0.30f + 0.35f * float(min(bcj_b, 2u));
                         float wb = max(0.0f, 1.0f - d / r_bite);
-                        pred_dem += cfg_f[CF_BITE_RATE] * hunt_j * shield_i * wb * dt;
+                        pred_dem += cfg_f[CF_BITE_RATE] * hunt_j * brace_j * shield_i * wb * dt;
                     }
                 }
 
@@ -686,7 +692,9 @@ kernel void v5_pass1_biophysics(
     }
 
     float gap_scale = (gap_dem > 1e-12f) ? clamp((cfg_f[CF_GAP_MAX_FRAC] * p1.y) / gap_dem, 0.0f, 1.0f) : 1.0f;
-    float prey_scale = (pred_dem > 1e-12f) ? clamp((0.95f * p1.y) / pred_dem, 0.0f, 1.0f) : 1.0f;
+    // INV-05 single-spend guarantee: outgoing vascular + predation losses share ONE E_i pool!
+    float avail_for_pred = max(0.0f, 0.98f * p1.y - gap_dem * gap_scale);
+    float prey_scale = (pred_dem > 1e-12f) ? clamp(avail_for_pred / pred_dem, 0.0f, 1.0f) : 1.0f;
 
     // 2C) 3-way Pareto grazer field uptake demand (INV-04)
     int gx = int(cfg_u[CU_GX]), gy = int(cfg_u[CU_GY]);
@@ -696,7 +704,7 @@ kernel void v5_pass1_biophysics(
     open_cic_weights_f(barrier, gx, gy, clamp_y, ww, wh, p0.x, p0.y, u_cells, u_w);
     float loc_e = field_cur[u_cells.x] * u_w.x + field_cur[u_cells.y] * u_w.y
                 + field_cur[u_cells.z] * u_w.z + field_cur[u_cells.w] * u_w.w;
-    float graze_mult = 0.15f + 0.85f * e0i.z;
+    float graze_mult = 0.05f + 0.95f * e0i.z * sqrt(max(0.0f, e0i.z));
     float eff_cap = cfg_f[CF_UPTAKE_CAP] * graze_mult;
     float u_req = (loc_e > 0.0f && eff_cap > 0.0f)
         ? (eff_cap * (loc_e / (loc_e + cfg_f[CF_UPTAKE_HALF])) * dt) : 0.0f;
@@ -968,8 +976,10 @@ kernel void v5_pass2_neural_settle(
         int by0 = clamp_y ? clamp_i(int(floor(wy * (float(by_n) / wh))), 0, by_n - 1)
                           : (int(floor(wy * (float(by_n) / wh))) % by_n);
         if (!clamp_y && by0 < 0) by0 += by_n;
-        float shield_i = clamp(1.0f - cfg_f[CF_ARMOR_RED] * e1i.x, 0.0f, 1.0f);
-        float hunt_i = e0i.w;
+        float arm_i = e1i.x;
+        float shield_i = clamp(1.0f - cfg_f[CF_ARMOR_RED] * arm_i * sqrt(max(0.0f, arm_i)), 0.0f, 1.0f);
+        float hi_raw = e0i.w;
+        float hunt_i = hi_raw * sqrt(max(0.0f, hi_raw));
 
         for (int dy_b = -1; dy_b <= 1; ++dy_b) {
             int by_i = by0 + dy_b;
@@ -998,9 +1008,14 @@ kernel void v5_pass2_neural_settle(
                     if (mismatch <= cfg_f[CF_KIN_MISMATCH]) continue;
                     float wb = max(0.0f, 1.0f - sqrt(d2) / r_bite);
 
-                    float hunt_j = org_cur[bj + 7u].w;
-                    if (hunt_j > 0.01f) {
-                        float lost = cfg_f[CF_BITE_RATE] * hunt_j * shield_i * wb * dt * pf1.w;
+                    float hj_raw = org_cur[bj + 7u].w;
+                    float hunt_j = hj_raw * sqrt(max(0.0f, hj_raw));
+                    if (hj_raw > 0.01f) {
+                        uint4 bsj_b = meta_cur[j * 3u + 2u];
+                        uint bcj_b = uint(bsj_b.x != V5_NO_BOND) + uint(bsj_b.y != V5_NO_BOND)
+                                   + uint(bsj_b.z != V5_NO_BOND) + uint(bsj_b.w != V5_NO_BOND);
+                        float brace_j = 0.30f + 0.35f * float(min(bcj_b, 2u));
+                        float lost = cfg_f[CF_BITE_RATE] * hunt_j * brace_j * shield_i * wb * dt * pf1.w;
                         pred_out += lost;
                         float assm = lost * cfg_f[CF_PRED_EFF];
                         float detr = lost * cfg_f[CF_DETRITUS_FRAC];
@@ -1009,10 +1024,14 @@ kernel void v5_pass2_neural_settle(
                             deposit_energy_cic_atomic(acc_field, barrier, gx, gy, clamp_y, ww, wh, p0.x, p0.y, detr);
                         }
                     }
-                    if (hunt_i > 0.01f) {
-                        float shield_j = clamp(1.0f - cfg_f[CF_ARMOR_RED] * org_cur[bj + 8u].x, 0.0f, 1.0f);
+                    if (hi_raw > 0.01f) {
+                        uint bci_b = uint(bs_i[0] != V5_NO_BOND) + uint(bs_i[1] != V5_NO_BOND)
+                                   + uint(bs_i[2] != V5_NO_BOND) + uint(bs_i[3] != V5_NO_BOND);
+                        float brace_i = 0.30f + 0.35f * float(min(bci_b, 2u));
+                        float arm_j = org_cur[bj + 8u].x;
+                        float shield_j = clamp(1.0f - cfg_f[CF_ARMOR_RED] * arm_j * sqrt(max(0.0f, arm_j)), 0.0f, 1.0f);
                         float ps_j = p1_f32[j * 5u + 1u].w;
-                        float lost_j = cfg_f[CF_BITE_RATE] * hunt_i * shield_j * wb * dt * ps_j;
+                        float lost_j = cfg_f[CF_BITE_RATE] * hunt_i * brace_i * shield_j * wb * dt * ps_j;
                         pred_in += lost_j * cfg_f[CF_PRED_EFF];
                     }
                 }
@@ -1121,7 +1140,7 @@ kernel void v5_pass2_neural_settle(
     float turn_cmd   = tanh(raw_out[2]);
     float next_ms    = tanh(raw_out[3]);
     float next_mb    = tanh(raw_out[4]);
-    float3 next_role = role_softmax_3_f(raw_out[5] + tri.w, raw_out[6] + e1i.w);
+    float3 next_role = role_softmax_3_f(2.4f * raw_out[5] + tri.w, 2.4f * raw_out[6] + e1i.w);
     float next_bdes  = sigmoid_f(raw_out[7] + tri.z);
     float next_bdet  = sigmoid_f(raw_out[8] - 1.5f);
     float repro_gate = sigmoid_f(raw_out[9] + 0.5f);
@@ -1173,15 +1192,16 @@ kernel void v5_pass2_neural_settle(
 
         float g_par = max(0.0f, cfg_f[CF_DRAG_PAR]);
         float g_perp = g_par * max(1.0f, cfg_f[CF_ANISO_RATIO]);
-        float dec_par, frc_par, dec_perp, frc_perp;
-        drag_coeffs_f(g_par, dt, dec_par, frc_par);
+        float g_eff_par = (bond_cnt == 0u) ? g_perp : ((bond_cnt == 1u) ? (0.25f * g_par + 0.75f * g_perp) : g_par);
+        float eff_dec_par, eff_frc_par, dec_perp, frc_perp;
+        drag_coeffs_f(g_eff_par, dt, eff_dec_par, eff_frc_par);
         drag_coeffs_f(g_perp, dt, dec_perp, frc_perp);
 
         float v_par = p0.z * px_i + p0.w * py_i;
         float v_perp = p0.z * perp_x + p0.w * perp_y;
         float a_par = ax_tot * px_i + ay_tot * py_i;
         float a_perp = ax_tot * perp_x + ay_tot * perp_y;
-        float nv_par = dec_par * v_par + frc_par * a_par;
+        float nv_par = eff_dec_par * v_par + eff_frc_par * a_par;
         float nv_perp = dec_perp * v_perp + frc_perp * a_perp;
 
         nvx = nv_par * px_i + nv_perp * perp_x;

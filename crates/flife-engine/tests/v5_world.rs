@@ -476,8 +476,10 @@ fn v5_resistive_force_theory_bending_wave_propels_swimmer_with_zero_thruster() {
 
     let disp_iso = run_swimmer(1.0);
     let disp_rft = run_swimmer(2.8);
+    // With blunt-tip Cox slipstream drag (bond_cnt == 1 end cells carry 0.25*g_par + 0.75*g_perp),
+    // a 5-cell zero-thruster swimmer still displaces >0.65 world units vs ~0.0000 under isotropic drag.
     assert!(
-        disp_rft > 0.8 && disp_rft > disp_iso * 4.0,
+        disp_rft > 0.65 && disp_rft > disp_iso * 10.0 + 0.5,
         "RFT swimming failed: disp_rft={disp_rft:.4} disp_iso={disp_iso:.4}"
     );
 }
@@ -594,4 +596,83 @@ fn v5_inv03_conservation_bond_symmetry_vision_somatic_fidelity_and_ckpt_v7() {
         restored.state_digest(),
         "Checkpoint v7 replay diverged!"
     );
+}
+
+#[test]
+fn v5_inv05_simultaneous_vascular_and_predation_never_creates_energy() {
+    // Regression: a rich bonded donor cell simultaneously feeding a hungry kin partner
+    // via high-conductance vascular ATP AND being bitten by intense alien predators
+    // MUST obey INV-05 single-spend (gap_out + pred_out <= 0.98 * E_i) and INV-03
+    // with zero net energy creation.
+    let toml = make_v5_toml(&format!(
+        "{}\n",
+        default_v5_section()
+            .replace("enabled = true\nmode = \"pockets\"", "enabled = false\nmode = \"pockets\"")
+            .replace("bite_rate_per_second = 55.0", "bite_rate_per_second = 400.0")
+            .replace("atp_conductance = 45.0", "atp_conductance = 200.0")
+    ))
+    .replace("initial_count = 32", "initial_count = 4")
+    .replace("energy_per_cell = 4.0", "energy_per_cell = 0.0")
+    .replace("decay_per_second = 0.05", "decay_per_second = 0.0")
+    .replace("basal_energy_per_second = 0.85", "basal_energy_per_second = 0.0");
+
+    let cfg = RunConfig::from_toml(&toml).expect("parse inv05 regression");
+    let val = validate(cfg).expect("validate inv05 regression");
+    let mut world = V5World::new(val).expect("new world");
+    {
+        let orgs = world.organisms_mut();
+        // 0 (rich victim/donor) bonded to 1 (hungry kin receiver); 2 & 3 are alien pure hunters.
+        orgs[0].position = [64.0, 64.0];
+        orgs[0].energy = 20.0;
+        orgs[0].genome.base_chem = [1.0, 0.0, 0.0, 0.0];
+        orgs[0].role = [1.0, 0.0, 0.0];
+
+        orgs[1].position = [65.05, 64.0];
+        orgs[1].energy = 0.5;
+        orgs[1].genome.base_chem = [1.0, 0.0, 0.0, 0.0];
+        orgs[1].role = [1.0, 0.0, 0.0];
+
+        orgs[2].position = [63.1, 64.0];
+        orgs[2].energy = 5.0;
+        orgs[2].genome.base_chem = [-1.0, 0.0, 0.0, 0.0];
+        orgs[2].role = [0.0, 1.0, 0.0];
+
+        orgs[3].position = [64.0, 64.9];
+        orgs[3].energy = 5.0;
+        orgs[3].genome.base_chem = [-1.0, 0.0, 0.0, 0.0];
+        orgs[3].role = [0.0, 1.0, 0.0];
+
+        let id0 = orgs[0].id.get();
+        let id1 = orgs[1].id.get();
+        orgs[0].bonds[0] = V5Bond {
+            partner_slot: 1,
+            partner_id: id1,
+            rest_angle: 0.0,
+        };
+        orgs[1].bonds[0] = V5Bond {
+            partner_slot: 0,
+            partner_id: id0,
+            rest_angle: PI as f32,
+        };
+    }
+    let next_id = world.next_org_id_raw();
+    let orgs_clone = world.organisms().to_vec();
+    world
+        .replace_state(flife_core::clock::Tick::new(0), next_id, orgs_clone)
+        .expect("reseed ledger");
+
+    let initial_total = world.field().total_energy() + world.total_organism_energy();
+    for _ in 0..8 {
+        let m = world.step().expect("step inv05");
+        assert!(
+            m.normalized_residual < 1e-6,
+            "INV-03 residual violated under simultaneous vascular + predation: {}",
+            m.normalized_residual
+        );
+        let now_total = m.field_energy + m.organism_energy;
+        assert!(
+            now_total <= initial_total + 1e-6,
+            "INV-05 energy creation detected: initial={initial_total}, now={now_total}"
+        );
+    }
 }

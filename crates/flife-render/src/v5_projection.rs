@@ -81,14 +81,19 @@ pub fn v5_organism_rgb(
     let e_n = energy_norm.clamp(0.0, 1.0);
     match color_mode {
         "role" => {
-            let g = role[0].clamp(0.0, 1.0);
-            let h = role[1].clamp(0.0, 1.0);
-            let a = role[2].clamp(0.0, 1.0);
-            // Contrast-boost relative to uniform (1/3, 1/3, 1/3) so specialization pops honestly
-            let boost = 0.45 + 0.55 * e_n;
-            let r = (0.08 * g + 1.08 * h + 0.88 * a) * boost;
-            let gr = (0.94 * g + 0.30 * h + 0.94 * a) * boost;
-            let b = (0.58 * g + 0.10 * h + 1.08 * a) * boost;
+            // Pure INV-09 contrast-stretched Pareto organ visualization:
+            // vivid emerald grazers, vermilion-crimson hunters, porcelain-ice armor.
+            let gp = role[0].clamp(0.0, 1.0).powf(2.0);
+            let hp = role[1].clamp(0.0, 1.0).powf(2.0);
+            let ap = role[2].clamp(0.0, 1.0).powf(2.0);
+            let inv = 1.0 / (gp + hp + ap).max(1e-6);
+            let g = gp * inv;
+            let h = hp * inv;
+            let a = ap * inv;
+            let boost = 0.52 + 0.48 * e_n;
+            let r = (0.06 * g + 1.05 * h + 0.86 * a) * boost;
+            let gr = (0.96 * g + 0.22 * h + 0.94 * a) * boost;
+            let b = (0.50 * g + 0.08 * h + 1.08 * a) * boost;
             [r.clamp(0.0, 1.0), gr.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]
         }
         "energy" => {

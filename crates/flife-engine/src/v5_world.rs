@@ -693,7 +693,9 @@ impl V5World {
             } else {
                 ((yi / self.bin_h).floor() as isize).rem_euclid(self.bin_ny as isize)
             };
-            let shield_i = (1.0 - eco.armor_damage_reduction * f64::from(oi.role[2])).clamp(0.0, 1.0);
+            let arm_i = f64::from(oi.role[2]);
+            let shield_i =
+                (1.0 - eco.armor_damage_reduction * arm_i * arm_i.sqrt()).clamp(0.0, 1.0);
 
             for dy_b in -1_isize..=1 {
                 let by_i = by0 + dy_b;
@@ -748,13 +750,20 @@ impl V5World {
 
                         let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
 
-                        // 2) Contact predation victim demand (high-payoff heterotrophy!)
+                        // 2) Contact predation victim demand (anchored multicellular mechanical leverage!)
                         if eco.predation_enabled && d < r_bite {
                             let mismatch = (0.5 * (1.0 - q_mhc)).clamp(0.0, 1.0);
-                            let hunt_j = f64::from(oj.role[1]);
-                            if mismatch > eco.kin_mismatch_threshold && hunt_j > 0.01 {
+                            let hj_raw = f64::from(oj.role[1]);
+                            let hunt_j = hj_raw * hj_raw.sqrt();
+                            if mismatch > eco.kin_mismatch_threshold && hj_raw > 0.01 {
+                                let brace_j = 0.30 + 0.35 * (oj.bond_count().min(2) as f64);
                                 let w_bite = (1.0 - d / r_bite).max(0.0);
-                                pred_dem += eco.bite_rate_per_second * hunt_j * shield_i * w_bite * dt_s;
+                                pred_dem += eco.bite_rate_per_second
+                                    * hunt_j
+                                    * brace_j
+                                    * shield_i
+                                    * w_bite
+                                    * dt_s;
                             }
                         }
 
@@ -879,8 +888,10 @@ impl V5World {
             } else {
                 1.0
             };
+            // INV-05 single-spend guarantee: outgoing vascular + predation losses share ONE E_i pool!
+            let avail_for_pred = (0.98 * ei - gap_dem * gap_scale).max(0.0);
             let prey_scale = if pred_dem > 1e-12 {
-                ((0.95 * ei) / pred_dem).clamp(0.0, 1.0)
+                (avail_for_pred / pred_dem).clamp(0.0, 1.0)
             } else {
                 1.0
             };
@@ -890,7 +901,8 @@ impl V5World {
             for (&c, &w) in uptake_cells.iter().zip(uptake_weights.iter()) {
                 local_e += f64::from(e_plane[c]) * w;
             }
-            let graze_mult = 0.15 + 0.85 * f64::from(oi.role[0]);
+            let gr_raw = f64::from(oi.role[0]);
+            let graze_mult = 0.05 + 0.95 * gr_raw * gr_raw.sqrt();
             let eff_cap = u_cap * graze_mult;
             let uptake_req = if local_e > 0.0 && eff_cap > 0.0 {
                 eff_cap * (local_e / (local_e + u_half)) * dt_s
@@ -952,10 +964,12 @@ impl V5World {
         let rng = SemanticRng::new(cfg.seed);
         let birth_lane = Lane::new(0, LaneKind::Topology, 0)?;
 
-        // Exact RFT anisotropic drag coefficients
+        // Exact RFT & Cox slipstream drag coefficients (0 bonds=sphere, 1=blunt tip, >=2=streamlined spine)
         let g_par = mech.drag_parallel.max(0.0);
         let g_perp = g_par * mech.anisotropic_drag_ratio.max(1.0);
+        let g_tip = 0.25 * g_par + 0.75 * g_perp;
         let (decay_par, force_par) = drag_coeffs(g_par, dt_s);
+        let (decay_tip, force_tip) = drag_coeffs(g_tip, dt_s);
         let (decay_perp, force_perp) = drag_coeffs(g_perp, dt_s);
 
         let cooldown_ticks = ((cfg.reproduction.cooldown_seconds / dt_s).ceil().max(1.0)) as u64;
@@ -1041,9 +1055,11 @@ impl V5World {
                 } else {
                     ((yi / self.bin_h).floor() as isize).rem_euclid(self.bin_ny as isize)
                 };
+                let arm_i = f64::from(oi.role[2]);
                 let shield_i =
-                    (1.0 - eco.armor_damage_reduction * f64::from(oi.role[2])).clamp(0.0, 1.0);
-                let hunt_i = f64::from(oi.role[1]);
+                    (1.0 - eco.armor_damage_reduction * arm_i * arm_i.sqrt()).clamp(0.0, 1.0);
+                let hi_raw = f64::from(oi.role[1]);
+                let hunt_i = hi_raw * hi_raw.sqrt();
 
                 for dy_b in -1_isize..=1 {
                     let by_i = by0 + dy_b;
@@ -1084,9 +1100,16 @@ impl V5World {
                             let w_bite = (1.0 - d / r_bite).max(0.0);
 
                             // Outgoing bite loss suffered by i from j
-                            let hunt_j = f64::from(oj.role[1]);
-                            if hunt_j > 0.01 {
-                                let raw = eco.bite_rate_per_second * hunt_j * shield_i * w_bite * dt_s;
+                            let hj_raw = f64::from(oj.role[1]);
+                            let hunt_j = hj_raw * hj_raw.sqrt();
+                            if hj_raw > 0.01 {
+                                let brace_j = 0.30 + 0.35 * (oj.bond_count().min(2) as f64);
+                                let raw = eco.bite_rate_per_second
+                                    * hunt_j
+                                    * brace_j
+                                    * shield_i
+                                    * w_bite
+                                    * dt_s;
                                 let lost = raw * p1.prey_scale;
                                 pred_out += lost;
                                 let assm = lost * eco.predation_efficiency;
@@ -1100,11 +1123,18 @@ impl V5World {
                             }
 
                             // Incoming bite gain assimilated by i from j
-                            if hunt_i > 0.01 {
+                            if hi_raw > 0.01 {
+                                let brace_i = 0.30 + 0.35 * (oi.bond_count().min(2) as f64);
+                                let arm_j = f64::from(oj.role[2]);
                                 let shield_j = (1.0
-                                    - eco.armor_damage_reduction * f64::from(oj.role[2]))
+                                    - eco.armor_damage_reduction * arm_j * arm_j.sqrt())
                                 .clamp(0.0, 1.0);
-                                let raw = eco.bite_rate_per_second * hunt_i * shield_j * w_bite * dt_s;
+                                let raw = eco.bite_rate_per_second
+                                    * hunt_i
+                                    * brace_i
+                                    * shield_j
+                                    * w_bite
+                                    * dt_s;
                                 let lost_j = raw * self.pass1[j].prey_scale;
                                 pred_in += lost_j * eco.predation_efficiency;
                             }
@@ -1217,8 +1247,8 @@ impl V5World {
             let next_muscle_stretch = f64::from(raw_out[3]).tanh() as f32;
             let next_muscle_bend = f64::from(raw_out[4]).tanh() as f32;
             let next_role = role_softmax_3(
-                raw_out[5] + oi.genome.base_role_bias[0],
-                raw_out[6] + oi.genome.base_role_bias[1],
+                2.4 * raw_out[5] + oi.genome.base_role_bias[0],
+                2.4 * raw_out[6] + oi.genome.base_role_bias[1],
             );
             let next_bond_desire =
                 sigmoid(f64::from(raw_out[7]) + f64::from(oi.genome.base_bond_bias)) as f32;
@@ -1320,7 +1350,14 @@ impl V5World {
                 let a_par = ax_total * px_i + ay_total * py_i;
                 let a_perp = ax_total * perp_x_i + ay_total * perp_y_i;
 
-                let nv_par = decay_par * v_par + force_par * a_par;
+                // Smooth Cox slender-body hydrodynamics:
+                // 0 bonds = isotropic Stokes sphere, 1 bond = blunt exposed tip, >=2 = slipstreamed body!
+                let (eff_dec_par, eff_frc_par) = match p1.bond_cnt {
+                    0 => (decay_perp, force_perp),
+                    1 => (decay_tip, force_tip),
+                    _ => (decay_par, force_par),
+                };
+                let nv_par = eff_dec_par * v_par + eff_frc_par * a_par;
                 let nv_perp = decay_perp * v_perp + force_perp * a_perp;
 
                 let mut vx = nv_par * px_i + nv_perp * perp_x_i;

@@ -160,6 +160,8 @@ pub struct V5StatsReport {
     pub model: String,
     /// Committed tick.
     pub tick: u64,
+    /// Canonical SHA-256 state digest.
+    pub digest: String,
     /// World dimensions `[W, H]`.
     pub world_size: [f64; 2],
     /// Live organism count.
@@ -500,8 +502,8 @@ fn world_to_metal(world: &V5World) -> Result<V5MetalWorld, CoreError> {
 
     V5MetalWorld::new(
         world.validated().clone(),
-        world.next_org_id_raw(),
         world.tick().get(),
+        world.next_org_id_raw(),
         world.field().raw_planes(),
         world.field().pockets(),
         &metal_orgs,
@@ -1217,6 +1219,7 @@ pub fn v5_checkpoint_stats(ckpt_path: &Path) -> Result<V5StatsReport, CoreError>
         schema: "frankenlife.v5.stats.v1",
         model: world.validated().config().model.clone(),
         tick: world.tick().get(),
+        digest: world.state_digest().to_string(),
         world_size: [ww, wh],
         population: n,
         field_energy: world.field().total_energy(),
@@ -1269,7 +1272,17 @@ pub fn batch_render_v5_epochs_with_camera(
                 .is_some_and(|ext| matches!(ext, "v5epoch" | "fl5" | "ckpt"))
         })
         .collect();
-    files.sort();
+    files.sort_by(|a, b| {
+        let parse_tick = |p: &Path| -> Option<u64> {
+            let stem = p.file_stem()?.to_str()?;
+            let digits = stem.rsplit('_').next()?;
+            digits.parse::<u64>().ok()
+        };
+        match (parse_tick(a), parse_tick(b)) {
+            (Some(ta), Some(tb)) => ta.cmp(&tb).then_with(|| a.cmp(b)),
+            _ => a.cmp(b),
+        }
+    });
     if files.is_empty() {
         return Err(CoreError::InvalidConfig(vec![ConfigIssue {
             path: in_dir.display().to_string(),

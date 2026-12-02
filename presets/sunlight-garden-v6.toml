@@ -4,8 +4,8 @@ model = "field-ecology-v6"
 seed = 20260603
 
 [world]
-width = 512.0
-height = 512.0
+width = 704.0
+height = 704.0
 grid_width = 256
 grid_height = 256
 boundary = "periodic"
@@ -22,9 +22,9 @@ tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 24000
+initial_count = 20000
 maximum_count = 160000
-initial_energy = 12.0
+initial_energy = 10.0
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
@@ -54,7 +54,7 @@ maximum_efficiency = 0.85
 affinity_norm_limit = 1.0
 affinity_gain = 4.0
 discrimination_threshold = 0.05
-uptake_capacity_per_second = 2.8
+uptake_capacity_per_second = 6.5
 uptake_half_saturation_density = 0.80
 toxicity_sensitivity = 0.95
 chemistry_evaluation = "per-granted-cell-packet"
@@ -73,8 +73,8 @@ internal_energy_scale = 8.0
 age_scale_seconds = 200.0
 velocity_scale = 8.0
 energy_change_scale_per_second = 2.0
-initial_scale_world_units = 2.0
-minimum_scale_world_units = 2.0
+initial_scale_world_units = 3.0
+minimum_scale_world_units = 3.0
 maximum_scale_world_units = 32.0
 pyramid_filter = "positive-box-v1"
 pyramid_scale_blend = "log-linear-v1"
@@ -117,13 +117,13 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.34
+basal_energy_per_second = 0.55
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
 neural_energy_per_parameter_evaluation = 1.0e-7
 motion_energy_per_speed_squared_second = 0.01
-birth_energy = 1.2
+birth_energy = 1.0
 
 [emission]
 gate_threshold = 0.55
@@ -135,13 +135,13 @@ position = "post-motion"
 visibility = "next-tick"
 
 [reproduction]
-maximum_attempt_rate_per_second = 1.2
-minimum_parent_energy_before_attempt = 13.0
-minimum_child_energy = 3.5
-minimum_parent_energy_after_split = 4.0
+maximum_attempt_rate_per_second = 2.5
+minimum_parent_energy_before_attempt = 9.5
+minimum_child_energy = 2.8
+minimum_parent_energy_after_split = 3.2
 minimum_child_fraction = 0.38
 maximum_child_fraction = 0.52
-cooldown_seconds = 1.5
+cooldown_seconds = 0.75
 child_position_offset_radius = 1.2
 newborn_activation = "next-tick"
 
@@ -193,23 +193,23 @@ preserve_pinned_discoveries = true
 metrics_interval_ticks = 200
 
 [v6.tissue]
-base_radius = 0.80
-min_radius_mult = 0.55
-max_radius_mult = 2.70
+base_radius = 1.00
+min_radius_mult = 0.50
+max_radius_mult = 2.85
 radius_growth_rate = 0.35
-struct_energy_base = 1.6
-repulsion_stiffness = 32.0
+struct_energy_base = 1.2
+repulsion_stiffness = 105.0
 adhesion_enabled = true
-adhesion_kin_strength = 28.0
-adhesion_hetero_strength = 5.5
+adhesion_kin_strength = 40.0
+adhesion_hetero_strength = 3.5
 adhesion_range_mult = 1.55
-viscoelastic_damping = 15.0
-atp_conductance = 7.5
+viscoelastic_damping = 12.0
+atp_conductance = 8.0
 max_transfer_fraction = 0.32
 h_diffusion = 0.18
 h_update_rate = 0.18
 epi_modulation_strength = 0.68
-asymmetric_division_kick = 0.38
+asymmetric_division_kick = 0.40
 
 [v6.fluid]
 layout = "benthic"
@@ -220,44 +220,44 @@ slit_width_cells = 14
 fluid_enabled = true
 fluid_viscosity = 3.0
 fluid_damping = 0.30
-fluid_coupling = 0.75
+fluid_coupling = 0.80
 field_advection = 1.0
-drag_rate = 3.0
-max_acceleration = 6.8
-max_speed = 4.8
-turn_rate_limit = 3.0
-active_work_cost = 0.05
+drag_rate = 2.8
+max_acceleration = 9.2
+max_speed = 5.5
+turn_rate_limit = 3.2
+active_work_cost = 0.04
 gravity = 0.45
 chem_enabled = true
-chem_diffusion = 6.2
-chem_decay_per_second = 0.065
-chem_force_strength = 17.0
-chem_toxicity_rate = 1.15
-chem_toxicity_threshold = 0.18
-metabolic_shed_rate = 1.20
-active_emit_energy_rate = 0.48
-emit_signal_per_energy = 2.4
+chem_diffusion = 16.0
+chem_decay_per_second = 0.09
+chem_force_strength = 38.0
+chem_toxicity_rate = 0.35
+chem_toxicity_threshold = 0.22
+metabolic_shed_rate = 1.25
+active_emit_energy_rate = 0.45
+emit_signal_per_energy = 2.6
 far_vision_enabled = true
 
 [v6.ecology]
 resource_mode = "sunlight"
-power_per_area = 0.040
+power_per_area = 0.035
 plume_count = 3
 plume_radius = 120.0
 plume_speed = 0.40
 background_fraction = 0.35
-canopy_shading = 0.62
+canopy_shading = 0.56
 organic_decay_per_second = 0.010
-organic_uptake_multiplier = 2.00
-interior_basal_fraction = 0.13
+organic_uptake_multiplier = 2.05
+interior_basal_fraction = 0.12
 predation_enabled = true
-bite_rate_per_second = 2.8
+bite_rate_per_second = 6.2
 kin_mismatch_threshold = 0.34
 predation_efficiency = 0.74
 armor_damage_reduction = 0.82
 armor_maintenance_per_second = 0.05
 bite_maintenance_per_second = 0.15
-senescence_scale_seconds = 900.0
+senescence_scale_seconds = 145.0
 senescence_max_multiplier = 3.0
 somatic_weight_probability = 0.0012
 germline_weight_probability = 0.0065

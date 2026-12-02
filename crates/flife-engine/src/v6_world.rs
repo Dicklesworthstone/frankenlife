@@ -952,16 +952,28 @@ impl V6World {
             let act = actions[i];
             let vis = vision_samples[i];
 
-            // 1. Hostile chemical warfare toxicity (0.30 * ||M|| - a.M penalizes orthogonal/hostile rivals)
+            // 1. Hostile foreign chemical warfare toxicity (cancellation-free orthogonal
+            //    M_for = M - max(b.M, 0)*b so self-scent never masks rival poison or self-collapses)
+            let mut m_for_vec = [0.0_f64; V6_CHEM];
+            let mut m_for2 = 0.0_f64;
+            let mut aff_for = 0.0_f64;
+            if v6.fluid.chem_enabled {
+                let mut b_dot_m = 0.0_f64;
+                for c in 0..V6_CHEM {
+                    b_dot_m += f64::from(o.genome.base_chem[c]) * f64::from(vis.l0_chem[c]);
+                }
+                let s_self = b_dot_m.max(0.0);
+                for c in 0..V6_CHEM {
+                    let mf = f64::from(vis.l0_chem[c]) - s_self * f64::from(o.genome.base_chem[c]);
+                    m_for_vec[c] = mf;
+                    m_for2 += mf * mf;
+                    aff_for += f64::from(o.genome.affinity[c]) * mf;
+                }
+            }
+
             if v6.fluid.chem_enabled && v6.fluid.chem_toxicity_rate > 0.0 {
-                let m_mag = vis
-                    .l0_chem
-                    .iter()
-                    .map(|&x| f64::from(x) * f64::from(x))
-                    .sum::<f64>()
-                    .sqrt();
-                let compat = f64::from(dot8_v6(o.genome.affinity, vis.l0_chem));
-                let excess = (0.30 * m_mag - compat - v6.fluid.chem_toxicity_threshold).max(0.0);
+                let m_for = m_for2.sqrt();
+                let excess = (0.45 * m_for - aff_for - v6.fluid.chem_toxicity_threshold).max(0.0);
                 if excess > 0.0 {
                     let tox_req = v6.fluid.chem_toxicity_rate
                         * dt
@@ -978,7 +990,7 @@ impl V6World {
             let exp_fac =
                 v6.ecology.interior_basal_fraction + (1.0 - v6.ecology.interior_basal_fraction) * (1.0 - shield_frac);
             let r_ratio = o.radius / r0;
-            let size_maint = 0.6 + 0.4 * r_ratio * r_ratio;
+            let size_maint = 0.50 + 0.50 * r_ratio;
             let sen_mult = if v6.ecology.senescence_scale_seconds > 0.0 {
                 let age_s = f64::from(o.age_ticks) * dt;
                 let u = age_s / v6.ecology.senescence_scale_seconds;
@@ -1064,31 +1076,30 @@ impl V6World {
                     }
                 }
 
-                // Long-range chemomechanical moat force: grad(a . M) - 0.42 * grad(||M||)
-                // Self & evolved cross-feeders feel attraction; orthogonal/foreign rivals get pushed
-                // radially out of the organism's chemical halo, carving wide black exclusion moats!
+                // Long-range zero-self-collapse chemomechanical moat & symbiont force:
+                // Project out self-scent M_for = M - max(b.M, 0)*b so an organism's own dense scent
+                // produces IDENTICALLY ZERO self-collapse while NEVER masking neighboring rival scents!
+                // - Rival foreign scent (aff_sig < 0.35): strong outward repulsion -> clean wide black moats!
+                // - Evolved cross-feeder / predator (aff_sig > 0.35): chemotactic hunting across the moat!
                 let mut fcx = 0.0_f64;
                 let mut fcy = 0.0_f64;
                 if chem_force_k > 0.0 {
-                    let mut gx_a = 0.0_f64;
-                    let mut gy_a = 0.0_f64;
-                    let mut m2 = 0.0_f64;
-                    let mut mgx = 0.0_f64;
-                    let mut mgy = 0.0_f64;
+                    let mut mf_gx = 0.0_f64;
+                    let mut mf_gy = 0.0_f64;
                     for c in 0..V6_CHEM {
-                        let a = f64::from(o.genome.affinity[c]);
-                        let mv = f64::from(vis.l0_chem[c]);
-                        let gx = f64::from(vis.l0_chem_gx[c]);
-                        let gy = f64::from(vis.l0_chem_gy[c]);
-                        gx_a += a * gx;
-                        gy_a += a * gy;
-                        m2 += mv * mv;
-                        mgx += mv * gx;
-                        mgy += mv * gy;
+                        let mf = m_for_vec[c];
+                        mf_gx += mf * f64::from(vis.l0_chem_gx[c]);
+                        mf_gy += mf * f64::from(vis.l0_chem_gy[c]);
                     }
-                    let inv_m = (m2 + 0.01).sqrt().recip();
-                    fcx = chem_force_k * (gx_a - 0.42 * mgx * inv_m);
-                    fcy = chem_force_k * (gy_a - 0.42 * mgy * inv_m);
+                    let inv_mf = (m_for2 + 0.01).sqrt().recip();
+                    let aff_sig = (aff_for * inv_mf).clamp(-1.0, 1.0);
+                    let chi = if aff_sig < 0.35 {
+                        -1.6 * (0.35 - aff_sig)
+                    } else {
+                        0.90 * (aff_sig - 0.35)
+                    };
+                    fcx = chem_force_k * chi * (mf_gx * inv_mf);
+                    fcy = chem_force_k * chi * (mf_gy * inv_mf);
                     let fcm = (fcx * fcx + fcy * fcy).sqrt();
                     let cap_fc = 2.5 * max_acc;
                     if fcm > cap_fc {

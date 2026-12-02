@@ -420,11 +420,13 @@ fn v6_chemical_moat_repels_foreign_cell_while_cross_feeder_harvests_organic() {
         orgs[0].pos = [36.0, 32.0];
         orgs[0].vel = [0.0, 0.0];
         orgs[0].energy = 8.0;
+        orgs[0].genome.base_chem = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         orgs[0].genome.affinity = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
         orgs[1].pos = [36.0, 32.0];
         orgs[1].vel = [0.0, 0.0];
         orgs[1].energy = 8.0;
+        orgs[1].genome.base_chem = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         orgs[1].genome.affinity = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     }
     // Keep them from touching each other (place cell 1 at symmetric left slope x=28 -> pulled +x toward 32!)

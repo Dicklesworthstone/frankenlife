@@ -1534,11 +1534,22 @@ kernel void v6_phase4_settle_lifecycle(
     float2 pos = pvi.xy;
     float2 vel = pvi.zw;
 
-    // 1. Hostile chemical warfare toxicity
+    // 1. Hostile foreign chemical warfare toxicity (cancellation-free M_for = M - max(b.M, 0)*b)
+    float4 mf0 = float4(0.0f);
+    float4 mf1 = float4(0.0f);
+    float m_for2 = 0.0f;
+    float aff_for = 0.0f;
+    if (cfg_u[CU_CHEM_EN] != 0u) {
+        float s_self = max(dot8(cbi0, cbi1, l0_c0, l0_c1), 0.0f);
+        mf0 = l0_c0 - s_self * cbi0;
+        mf1 = l0_c1 - s_self * cbi1;
+        m_for2 = dot(mf0, mf0) + dot(mf1, mf1);
+        aff_for = dot8(affi0, affi1, mf0, mf1);
+    }
+
     if (cfg_u[CU_CHEM_EN] != 0u && cfg_f[CF_CHEM_TOX_RATE] > 0.0f) {
-        float m_mag = sqrt(dot(l0_c0, l0_c0) + dot(l0_c1, l0_c1));
-        float compat = dot8(affi0, affi1, l0_c0, l0_c1);
-        float excess = max(0.30f * m_mag - compat - cfg_f[CF_CHEM_TOX_TH], 0.0f);
+        float m_for = sqrt(m_for2);
+        float excess = max(0.45f * m_for - aff_for - cfg_f[CF_CHEM_TOX_TH], 0.0f);
         if (excess > 0.0f) {
             float tox_req = cfg_f[CF_CHEM_TOX_RATE] * dt * excess * (1.0f - armor_red * act1.z);
             energy -= min(energy, tox_req);
@@ -1552,7 +1563,7 @@ kernel void v6_phase4_settle_lifecycle(
     float shield = min(float(contacts), 5.0f) / 5.0f;
     float exp_fac = cfg_f[CF_INT_BASAL] + (1.0f - cfg_f[CF_INT_BASAL]) * (1.0f - shield);
     float r_ratio = radius / r0;
-    float size_maint = 0.6f + 0.4f * r_ratio * r_ratio;
+    float size_maint = 0.50f + 0.50f * r_ratio;
     float sen_mult = 1.0f;
     if (cfg_f[CF_SEN_SCALE] > 0.0f) {
         float u = (float(m1.y) * dt) / cfg_f[CF_SEN_SCALE];
@@ -1630,16 +1641,18 @@ kernel void v6_phase4_settle_lifecycle(
             }
         }
 
-        // Long-range chemomechanical moat force: grad(a . M) - 0.42 * grad(||M||)
+        // Long-range zero-self-collapse chemomechanical moat & symbiont force
+        // Orthogonal projection M_for = M - max(b.M, 0)*b gives zero self-collapse and unmasked moats.
         float2 fc = float2(0.0f);
         if (cfg_u[CU_CHEM_EN] != 0u && cfg_f[CF_CHEM_FORCE] > 0.0f) {
-            float gx_a = dot8(affi0, affi1, l0_gx0, l0_gx1);
-            float gy_a = dot8(affi0, affi1, l0_gy0, l0_gy1);
-            float m2 = dot(l0_c0, l0_c0) + dot(l0_c1, l0_c1);
-            float mgx = dot8(l0_c0, l0_c1, l0_gx0, l0_gx1);
-            float mgy = dot8(l0_c0, l0_c1, l0_gy0, l0_gy1);
-            float inv_m = rsqrt(m2 + 0.01f);
-            fc = cfg_f[CF_CHEM_FORCE] * float2(gx_a - 0.42f * mgx * inv_m, gy_a - 0.42f * mgy * inv_m);
+            float mf_gx = dot8(mf0, mf1, l0_gx0, l0_gx1);
+            float mf_gy = dot8(mf0, mf1, l0_gy0, l0_gy1);
+            float inv_mf = rsqrt(m_for2 + 0.01f);
+            float aff_sig = clamp(aff_for * inv_mf, -1.0f, 1.0f);
+            float chi = (aff_sig < 0.35f)
+                ? (-1.6f * (0.35f - aff_sig))
+                : (0.90f * (aff_sig - 0.35f));
+            fc = (cfg_f[CF_CHEM_FORCE] * chi * inv_mf) * float2(mf_gx, mf_gy);
             float fcm = length(fc);
             float cap_fc = 2.5f * max_acc;
             if (fcm > cap_fc) fc *= (cap_fc / fcm);

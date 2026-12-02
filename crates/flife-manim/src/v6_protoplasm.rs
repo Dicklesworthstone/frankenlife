@@ -270,10 +270,10 @@ impl CellBinGrid {
             d_outer
         };
 
-        // Crisp dark intercellular membrane cleft (thinner when zoomed out so micro-tissues glow crisply)
+        // Crisp delicate intercellular membrane cleft so cohesive bodies read as unified protoplasm
         let r_px = ra / world_per_px.max(1e-6);
         let cleft_w = if has_wall {
-            (ra * 0.065).max(0.45 * world_per_px).min(ra * 0.22)
+            (ra * 0.045).max(0.35 * world_per_px).min(ra * 0.18)
         } else {
             0.0
         };
@@ -284,15 +284,15 @@ impl CellBinGrid {
         }
 
         // 3D squishy protoplasmic dome shading
-        let interior = ((sd - cleft_w * 0.5) / (0.68 * ra)).clamp(0.0, 1.0);
+        let interior = ((sd - cleft_w * 0.5) / (0.64 * ra)).clamp(0.0, 1.0);
         let nx = best_dx / ra;
         let ny = best_dy / ra;
-        let dome = 0.44 + 0.56 * interior.sqrt();
+        let dome = 0.48 + 0.52 * interior.sqrt();
         let key = (-0.42 * nx - 0.52 * ny).clamp(-0.35, 0.65);
         let spec = if r_px >= 2.2 {
             (1.0 - ((nx + 0.30) * (nx + 0.30) + (ny + 0.34) * (ny + 0.34)) * 3.8).clamp(0.0, 1.0)
                 .powi(3)
-                * 0.34
+                * 0.36
         } else {
             0.0
         };
@@ -300,19 +300,19 @@ impl CellBinGrid {
         // Soft bright dermal shell rim on armored cells
         let armor_rim = if ca.armor > 0.30 {
             let rim_band = (1.0 - ((sd - cleft_w * 0.5) / (0.24 * ra)).clamp(0.0, 1.0)).powi(2);
-            ((ca.armor - 0.30) / 0.70).clamp(0.0, 1.0) * rim_band * 0.42
+            ((ca.armor - 0.30) / 0.70).clamp(0.0, 1.0) * rim_band * 0.45
         } else {
             0.0
         };
 
-        // Subtle bilateral cleavage / polarity crease (`o|o`) on high-energy cells at close/mid zoom
+        // Distinct bilateral cleavage / polarity crease (`o|o`) on high-energy cells at close/mid zoom
         let mut crease = 1.0_f32;
-        if r_px >= 3.2 && ca.energy_norm > 0.46 {
+        if r_px >= 2.8 && ca.energy_norm > 0.42 {
             let ch = ca.heading.cos();
             let sh = ca.heading.sin();
             let fwd = (best_dx * ch + best_dy * sh) / ra;
             let lat = (-best_dx * sh + best_dy * ch) / ra;
-            let crease_strength = ((ca.energy_norm - 0.46) / 0.54).clamp(0.0, 1.0) * 0.24;
+            let crease_strength = ((ca.energy_norm - 0.42) / 0.58).clamp(0.0, 1.0) * 0.42;
             let groove = (-fwd * fwd * 22.0).exp() * (1.0 - (lat * lat * 0.85).clamp(0.0, 1.0));
             crease = 1.0 - crease_strength * groove;
         }
@@ -483,13 +483,23 @@ pub fn render_v6_rgba8(epoch: &V6RenderEpoch, style: V6CameraStyle) -> Vec<u8> {
     let ww = f64::from(epoch.world_width);
     let wh = f64::from(epoch.world_height);
     let zoom = style.zoom.clamp(1.0, V6_MAX_ZOOM);
-    let [cx, cy] = style.center.unwrap_or([0.5 * ww, 0.5 * wh]);
+    let [cx, raw_cy] = style.center.unwrap_or([0.5 * ww, 0.5 * wh]);
 
     let base_scale = (w as f64 / ww).min(h as f64 / wh);
     let scale = base_scale * zoom;
     let world_per_px = (1.0 / scale) as f32;
     let half_w = 0.5 * w as f64;
     let half_h = 0.5 * h as f64;
+    let cy = if epoch.clamp_y {
+        let half_view_h = half_h / scale;
+        if half_view_h < 0.5 * wh {
+            raw_cy.clamp(half_view_h, wh - half_view_h)
+        } else {
+            0.5 * wh
+        }
+    } else {
+        raw_cy
+    };
 
     let gw = epoch.grid_width as usize;
     let gh = epoch.grid_height as usize;

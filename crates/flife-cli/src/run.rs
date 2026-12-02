@@ -290,6 +290,11 @@ pub enum Record {
         name: String,
         /// Its session.
         session: u64,
+        /// The child's canonical configuration hash.
+        config_hash: String,
+        /// Parameter keys changed from the parent's configuration.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        parameter_changes: Vec<String>,
         /// The checkpoint it starts from.
         parent: BranchParent,
         /// Every fork it descends through, root first; the last is its own.
@@ -617,6 +622,7 @@ pub(crate) fn run_with_cancel(
         if matches!(
             command.intervention,
             flife_engine::Intervention::EditSource { .. }
+                | flife_engine::Intervention::ShiftSource { .. }
         ) {
             world.check_intervention(&command.intervention)?;
         }

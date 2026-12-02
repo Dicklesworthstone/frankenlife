@@ -62,8 +62,10 @@ fn ecological_controls_report_only_the_changed_parameters() {
 
 #[test]
 fn changes_to_identity_abi_state_and_unlisted_rules_are_refused() {
+    type ConfigChange = (&'static str, fn(&mut RunConfig));
+
     let parent = parent(false);
-    let changes: &[(&str, fn(&mut RunConfig))] = &[
+    let changes: &[ConfigChange] = &[
         ("name", |config| config.name = "renamed".into()),
         ("seed", |config| config.seed += 1),
         ("model", |config| {

@@ -202,16 +202,24 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `PARENT` is a run directory that no process holds; `DIR` is new or empty.
   - `--at` is the committed tick of a parent checkpoint. By default it is the newest one that restores.
   - `--name` is 1 to 256 bytes, `DIR`'s name by default.
+  - `--config FILE` supplies a complete validated child configuration. Only the 14 explicit
+    `flife_core::BRANCH_PARAMETER_KEYS` may differ: architecture mutation enable/probability, five trait/weight
+    mutation rates, five energy cost coefficients, and emission rate/transfer efficiency. Every other field
+    stays fixed, including model, seed, controller ABI/cadence, V2 features, sources and execution limits.
+    Validation precedes destination creation. The exact evolved state and inherited command bytes survive;
+    changed rates apply on the next tick. A changed configuration hash participates in the child's session ID.
   - `--inject` gives the branch's own brushes, at or after T, numbered after every inherited command, then
     `--inject-material` (FL-022) its own material brushes, `--remove` (FL-022) its own removals, and
     `--introduce` (FL-022) its own introductions, then the region energy and region material groups, followed
     by `--edit-source` replacements, in that order.
   - In the library: `branch(parent, dir, &BranchOptions { at, name, commands, durability })`.
+    `branch_with_config(parent, dir, &options, Some(&config))` selects compatible changed parameters; `None`
+    preserves the existing branch operation. Its record reports child/parent configuration hashes and changed keys.
 
 - FL-039: `flife compare CONTROL TREATMENT --at T [--until U] [--every K]` emits one
   `frankenlife.branch-comparison.v1` JSON record. In the library:
   `compare(control, treatment, &CompareOptions { at, until, every })`.
-  - The directories must identify distinct sessions with the same canonical configuration and verified common
+  - The directories must identify distinct sessions with identical or branch-compatible configurations and verified common
     checkpoint ancestry. Siblings and cousins need an exact shared fork record in their lineage prefix. An
     ancestor/descendant pair needs the ancestor's full lineage as a prefix plus its session at the next fork,
     and that fork's exact checkpoint must remain indexed and verify in the ancestor's store. Session IDs alone
@@ -228,8 +236,9 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - Each sample holds both branches' live/founder/descendant/lineage counts, highest generation, logical controller
     parameter count, field and organism energy, total holdings, and cumulative injected/removed/dissipated/residual
     energy. Differences are treatment minus control; count differences use signed 128-bit integers, never floats.
-  - The header records the model, exact rational timestep, configuration, common fork and sampling interval. Each
-    source identifies its session, verified state checkpoint, command-history checkpoint or journal watermarks,
+  - The header records the model, exact rational timestep, common fork and sampling interval. A common
+    `config_hash` is present only when the configurations are identical; `parameter_changes` lists differing
+    admitted keys otherwise. Each source identifies its own configuration hash, session, verified state checkpoint, command-history checkpoint or journal watermarks,
     skipped checkpoints, and scientific digests at the first and last sample. It contains no path, host or wall time.
   - The control world is dropped before loading the treatment world. Compact measurement rows and a reusable
     population-sized lineage buffer enter memory admission; no second live genome bank or per-sample genome copy
@@ -1883,8 +1892,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
     that ancestry from session IDs alone. Experiment reports (FL-041) provide seed-ensemble statistics for runs
     founded afresh per seed.
     Nothing assumes common random numbers stay coupled after the branches' births differ.
-  - A branch runs the parent's configuration. Changing parameters at a fork (an intervention that is not a
-    command) is not supported.
+  - Parameter changes at a fork are limited to the explicit compatible rates above. Controller ABI, model,
+    feature toggles, timestep, source declarations and quotas cannot change through `--config`.
   - Sharing is hard links, so the parent and the branch must be on one file system. Across file systems the
     store falls back to writing each chunk. That path is shared with damaged parent chunks, which are tested, but a
     cross-file-system branch is not.

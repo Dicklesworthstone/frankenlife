@@ -111,7 +111,7 @@ pub use analyze::{
 };
 pub use branch::{
     BRANCH_NAME_MAX_BYTES, BranchOptions, BranchParent, ForkRecord, FoundingChunks, Inherited,
-    branch, branch_session,
+    branch, branch_session, branch_with_config,
 };
 pub use camera::{CameraKey, CameraPath, CameraView};
 pub use capabilities::{

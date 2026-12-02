@@ -898,11 +898,30 @@ flife branch runs/colony runs/treatment --at 400 --name treatment --inject-regio
 flife compare runs/colony runs/treatment --at 400 --until 512 --every 16
 ```
 
-Both runs must share the same configuration and verified checkpoint ancestry. A parent must retain the exact
+Both runs must have identical or compatible branch parameters and verified checkpoint ancestry. A parent must retain the exact
 checkpoint its descendant names; siblings and cousins carry their common fork in their recorded lineage.
 Start at or after both selected sessions' own forks. The final tick is always sampled;
 increase `--every` for trajectories that would exceed 4,096 samples. A paired trajectory describes this
 branch experiment; seed-ensemble effect estimates remain the job of `experiment` and `analyze`.
+
+To test an evolved population under changed ecological parameters, copy its saved `config.toml`, edit the desired
+rates, and supply the complete file to `branch --config`:
+
+```bash
+# In no-emission.toml, set [emission] maximum_fractional_rate_per_second = 0.0.
+flife branch runs/colony runs/no-emission --at 400 --name no-emission --config no-emission.toml
+flife compare runs/colony runs/no-emission --at 400 --until 512 --every 16
+flife resume runs/no-emission --until 1024
+```
+
+The branch keeps the exact genomes, identities, held controller decisions, recurrent state, field and energy
+ledger at the fork. Allowed changes cover emission rate and transfer efficiency; architecture mutation enablement
+and probability; weight mutation, replacement, chemistry and sensing mutation rates; and basal, sensing, neural,
+motion and birth energy costs. This supports controls such as no emission, fixed topology and no controller
+complexity cost on an existing population. All other configuration fields must match, including the seed, model,
+controller ABI, timestep, cadence, V2 features and capacity limits. The child stores its own configuration and
+revision; inherited commands retain their original payloads and still apply at their recorded boundaries.
+Comparisons report each side's configuration hash and the changed keys, and replay each side under its own rules.
 
 For recovery curves across an experiment's seeds, use its existing recorded observations:
 

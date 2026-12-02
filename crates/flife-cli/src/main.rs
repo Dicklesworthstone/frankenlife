@@ -411,6 +411,11 @@ enum Command {
         /// name if omitted.
         #[arg(long)]
         name: Option<String>,
+        /// Complete child configuration with only compatible ecological
+        /// parameter changes: emission, mutation and energy costs. Seed,
+        /// model, controller ABI, cadence and all other fields stay fixed.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// The branch's own command: energy into a field cell at a
         /// committed tick at or after the checkpoint's, written
         /// `TICK:X,Y:AMOUNT`; repeatable.
@@ -1005,28 +1010,36 @@ fn main() -> ExitCode {
             run_dir,
             at,
             name,
+            config,
             injections,
             materials,
             removals,
             introductions,
             regions,
             checkpoint_durability,
-        } => match flife_cli::branch(
-            &parent,
-            &run_dir,
-            &BranchOptions {
-                at,
-                name,
-                commands: regions.commands(&injections, &materials, &removals, &introductions),
-                durability: checkpoint_durability,
-            },
-        ) {
-            Ok(record) => {
-                print(&record);
-                ExitCode::SUCCESS
+        } => {
+            let config = match config.as_ref().map(|path| load(path, &[])).transpose() {
+                Ok(config) => config,
+                Err(code) => return code,
+            };
+            match flife_cli::branch_with_config(
+                &parent,
+                &run_dir,
+                &BranchOptions {
+                    at,
+                    name,
+                    commands: regions.commands(&injections, &materials, &removals, &introductions),
+                    durability: checkpoint_durability,
+                },
+                config.as_ref(),
+            ) {
+                Ok(record) => {
+                    print(&record);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
             }
-            Err(error) => fail(error.kind(), error.to_string()),
-        },
+        }
         Command::Compare {
             control,
             treatment,

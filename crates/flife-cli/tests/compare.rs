@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use flife_cli::{
     BranchOptions, CATALOG_FILE, CompareOptions, ComparisonState, Injection, Introduction,
     MAX_COMPARISON_SAMPLES, RUN_SESSION, STORE_DIR, ScheduledCommand, StoreDurability, branch,
-    compare, create, found, recover_at,
+    branch_with_config, compare, create, found, recover_at,
 };
 use flife_core::ids::CommandId;
 use flife_core::{CoreError, RunConfig, Sha256Digest, Tick, ValidatedConfig, validate};
@@ -104,7 +104,7 @@ fn parent(config: &ValidatedConfig) -> PathBuf {
             tick: Tick::new(10),
             retarget: false,
         },
-        expected_revision: None,
+        expected_revision: Some(config.config_hash()),
         intervention: Intervention::InjectEnergy {
             cell: [4, 4],
             amount: 2.0,
@@ -315,7 +315,7 @@ fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_save
         let paired = compare(&control, &treatment, &options).expect("paired observations");
         assert_eq!(paired.schema, flife_cli::COMPARISON_SCHEMA);
         assert_eq!(paired.fork.tick, 4);
-        assert_eq!(paired.config_hash, config.config_hash().to_hex());
+        assert_eq!(paired.config_hash, Some(config.config_hash().to_hex()));
         assert_ne!(paired.control.session, paired.treatment.session);
         assert_eq!(
             paired
@@ -425,6 +425,215 @@ fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_save
         );
         assert_eq!(parent_before, held(&parent, &config));
     }
+}
+
+#[test]
+fn parameter_branches_preserve_the_fork_and_compare_each_revision_with_its_own_dynamics() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    for mode in [Durability::Volatile, Durability::WriteAhead] {
+        let config = config(mode);
+        let parent = parent(&config);
+        let parent_before = held(&parent, &config);
+        let control = fork(&parent, "same-name", 4, Vec::new());
+        let mut changed = config.config().clone();
+        changed.costs.basal_energy_per_second = 0.0;
+        changed.costs.neural_energy_per_parameter_evaluation = 0.0;
+        changed.emission.maximum_fractional_rate_per_second = 0.0;
+        let changed = validate(changed).expect("compatible ecological controls");
+        let changed_keys = [
+            "costs.basal_energy_per_second",
+            "costs.neural_energy_per_parameter_evaluation",
+            "emission.maximum_fractional_rate_per_second",
+        ];
+        let config_file = fresh("parameter-config").with_extension("toml");
+        fs::write(&config_file, changed.canonical_toml()).expect("child configuration");
+        let treatment = fresh("parameter-treatment");
+        let command = common::output(
+            ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                .arg("branch")
+                .arg(&parent)
+                .arg(&treatment)
+                .arg("--config")
+                .arg(&config_file)
+                .args([
+                    "--at",
+                    "4",
+                    "--name",
+                    "same-name",
+                    "--checkpoint-durability",
+                    "process-crash",
+                ]),
+        );
+        assert!(command.status.success(), "{command:?}");
+        let made: Value = serde_json::from_slice(&command.stdout).expect("branch record");
+        assert_eq!(made["config_hash"], changed.config_hash().to_hex());
+        assert_eq!(made["parent"]["config_hash"], config.config_hash().to_hex());
+        assert_eq!(made["parameter_changes"], serde_json::json!(changed_keys));
+        assert!(made["chunks"]["linked"].as_u64().expect("linked chunks") > 0);
+        let before = (held(&control, &config), held(&treatment, &changed));
+        let options = CompareOptions {
+            at: 4,
+            until: Some(13),
+            every: NonZeroU64::new(2).expect("interval"),
+        };
+        let paired = compare(&control, &treatment, &options).expect("parameter comparison");
+        assert_eq!(paired.config_hash, None);
+        assert_eq!(paired.parameter_changes, changed_keys);
+        assert_eq!(paired.control.config_hash, config.config_hash().to_hex());
+        assert_eq!(paired.treatment.config_hash, changed.config_hash().to_hex());
+        assert_ne!(
+            paired.control.session, paired.treatment.session,
+            "revision identifies the child"
+        );
+        assert_eq!(paired.control.start_digest, paired.treatment.start_digest);
+        assert_eq!(made["digest"], paired.control.start_digest);
+        assert_eq!(paired.samples[0].control, paired.samples[0].treatment);
+        let json = serde_json::to_value(&paired).expect("comparison JSON");
+        assert!(
+            json.get("config_hash").is_none(),
+            "no invented common revision"
+        );
+
+        // The oracle begins from the same founding configuration and
+        // changes rules only at the fork. Its surviving interventions are
+        // applied directly, independently of the replay and comparison code.
+        let mut left = found(&config).expect("direct control");
+        let mut right = found(&config).expect("direct treatment");
+        for _ in 0..4 {
+            direct_step(&mut left, false);
+            direct_step(&mut right, false);
+        }
+        right
+            .reconfigure_branch(&changed)
+            .expect("change rules at fork");
+        for sample in &paired.samples {
+            while left.tick().get() < sample.tick {
+                direct_step(&mut left, false);
+                direct_step(&mut right, false);
+            }
+            assert_state(sample.control, &left);
+            assert_state(sample.treatment, &right);
+        }
+        assert_eq!(paired.control.end_digest, left.digest().to_hex());
+        assert_eq!(paired.treatment.end_digest, right.digest().to_hex());
+        assert_ne!(paired.control.end_digest, paired.treatment.end_digest);
+        let last = paired.samples.last().expect("final pair");
+        assert!(
+            last.energy_difference.dissipated < 0.0,
+            "the child pays reduced costs"
+        );
+        assert_eq!(
+            last.energy_difference.injected, 0.0,
+            "the inherited revision-bound brush still applies"
+        );
+        assert!(last.control.energy.injected > paired.samples[0].control.energy.injected);
+
+        let ancestral = compare(&parent, &treatment, &options).expect("parent and changed child");
+        assert_eq!(ancestral.samples, paired.samples);
+        let reversed = compare(&treatment, &parent, &options).expect("changed child and parent");
+        for (forward, reverse) in paired.samples.iter().zip(&reversed.samples) {
+            assert_eq!(forward.control, reverse.treatment);
+            assert_eq!(forward.treatment, reverse.control);
+            assert_eq!(
+                forward.energy_difference.dissipated,
+                -reverse.energy_difference.dissipated
+            );
+        }
+        assert_eq!(
+            before,
+            (held(&control, &config), held(&treatment, &changed))
+        );
+        assert_eq!(parent_before, held(&parent, &config));
+
+        // A second fork can restore the original parameters without
+        // altering either ancestor or dropping its revision-bound history.
+        let restored = fresh("restored-parameters");
+        branch_with_config(
+            &treatment,
+            &restored,
+            &BranchOptions {
+                at: Some(4),
+                name: Some("restored".into()),
+                commands: Vec::new(),
+                durability: StoreDurability::ProcessCrash,
+            },
+            Some(&config),
+        )
+        .expect("restore original rates at another fork");
+        let restored_pair = compare(&control, &restored, &options).expect("same parameters again");
+        assert!(restored_pair.parameter_changes.is_empty());
+        assert_eq!(
+            restored_pair.config_hash,
+            Some(config.config_hash().to_hex())
+        );
+        assert_eq!(
+            restored_pair.control.end_digest,
+            restored_pair.treatment.end_digest
+        );
+
+        let resumed = common::output(
+            ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                .arg("resume")
+                .arg(&treatment)
+                .args([
+                    "--until",
+                    "13",
+                    "--every",
+                    "0",
+                    "--checkpoint-durability",
+                    "process-crash",
+                ]),
+        );
+        assert!(resumed.status.success(), "{resumed:?}");
+        let resumed = recover_at(&treatment, 13).expect("committed parameter branch");
+        assert_eq!(resumed.world.digest().to_hex(), paired.treatment.end_digest);
+        assert_eq!(resumed.book.revision(), changed.config_hash());
+    }
+}
+
+#[test]
+fn incompatible_branch_parameters_fail_before_creating_a_destination() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = config(Durability::Volatile);
+    let parent = parent(&config);
+    let original = held(&parent, &config);
+    type ConfigChange = (&'static str, fn(&mut RunConfig));
+    let changes: &[ConfigChange] = &[
+        ("seed", |config| config.seed += 1),
+        ("controller.evaluation_interval_ticks", |config| {
+            config.controller.evaluation_interval_ticks += 1
+        }),
+        ("world.tick_denominator", |config| {
+            config.world.tick_denominator *= 2
+        }),
+        ("controller.hidden_widths", |config| {
+            config.controller.hidden_widths = vec![8]
+        }),
+    ];
+    for (key, change) in changes {
+        let mut changed = config.config().clone();
+        changed.emission.maximum_fractional_rate_per_second = 0.0;
+        change(&mut changed);
+        let changed = validate(changed).expect("valid founding configuration");
+        let destination = fresh("refused-parameter-branch");
+        let result = branch_with_config(
+            &parent,
+            &destination,
+            &BranchOptions {
+                at: Some(4),
+                name: Some("refused".into()),
+                commands: Vec::new(),
+                durability: StoreDurability::ProcessCrash,
+            },
+            Some(&changed),
+        );
+        assert!(
+            matches!(result, Err(CoreError::StateConflict { detail, .. }) if detail.contains(key)),
+            "{key}"
+        );
+        assert!(!destination.exists());
+    }
+    assert_eq!(original, held(&parent, &config));
 }
 
 #[test]

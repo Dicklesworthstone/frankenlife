@@ -12,7 +12,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use flife_core::ids::SessionId;
-use flife_core::{CoreError, Sha256Digest, Tick};
+use flife_core::{CoreError, Sha256Digest, Tick, branch_config_changes};
 use flife_engine::World;
 use flife_runtime::Fork;
 use flife_store::{ChunkStore, CommandJournal};
@@ -170,6 +170,8 @@ pub struct ComparisonSample {
 pub struct ComparisonSource {
     /// The run's session identity.
     pub session: u64,
+    /// This run's canonical configuration hash, including branch parameters.
+    pub config_hash: String,
     /// State checkpoint restored before replay.
     pub checkpoint: Option<InspectedCheckpoint>,
     /// Newest valid checkpoint supplying volatile command history.
@@ -192,8 +194,13 @@ pub struct Comparison {
     pub record: &'static str,
     /// [`COMPARISON_SCHEMA`].
     pub schema: &'static str,
-    /// The runs' common canonical configuration hash.
-    pub config_hash: String,
+    /// The common canonical configuration hash, present only when both
+    /// runs use the same parameters. Each source always names its own hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_hash: Option<String>,
+    /// Admitted parameter keys that differ between the selected runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parameter_changes: Vec<String>,
     /// The shared scientific model.
     pub model: String,
     /// Simulation seconds per tick as an exact rational.
@@ -300,7 +307,7 @@ fn verify_ancestor(
 fn common_fork(
     control: &Path,
     treatment: &Path,
-    revision: Sha256Digest,
+    revisions: [Sha256Digest; 2],
     control_session: SessionId,
     treatment_session: SessionId,
     control_lineage: &[Fork],
@@ -320,7 +327,13 @@ fn common_fork(
         && let Some(&fork) = treatment_lineage.get(shared)
         && fork.parent == control_session
     {
-        verify_ancestor(control, revision, control_session, control_lineage, fork)?;
+        verify_ancestor(
+            control,
+            revisions[0],
+            control_session,
+            control_lineage,
+            fork,
+        )?;
         return Ok(fork);
     }
     if shared == treatment_lineage.len()
@@ -329,7 +342,7 @@ fn common_fork(
     {
         verify_ancestor(
             treatment,
-            revision,
+            revisions[1],
             treatment_session,
             treatment_lineage,
             fork,
@@ -445,6 +458,7 @@ fn collect(
     Ok((
         ComparisonSource {
             session: session.get(),
+            config_hash: revision.to_hex(),
             checkpoint,
             history_checkpoint: run.history_from,
             journal: run.journal,
@@ -462,6 +476,8 @@ fn collect(
 /// interventions and cancellations are replayed at their original boundaries.
 /// A requested interval beyond the saved history continues each run's known
 /// pending commands privately.
+/// Compatible parameter branches replay under their own configurations;
+/// each side names its revision and the result lists all changed parameters.
 ///
 /// The first world is released before loading the second. Saved run files
 /// are unchanged. An active writer, incompatible histories, a capacity pause
@@ -469,7 +485,7 @@ fn collect(
 /// trajectory is never presented as a complete paired result.
 ///
 /// # Errors
-/// Recovery and replay errors; different configurations, sessions that are
+/// Recovery and replay errors; incompatible configurations, sessions that are
 /// not provably related and distinct, a target before either session's fork, a reversed
 /// interval, more than [`MAX_COMPARISON_SAMPLES`] rows, or insufficient memory.
 pub fn compare(
@@ -481,15 +497,14 @@ pub fn compare(
     let config = read_config(control)?;
     let treatment_config = read_config(treatment)?;
     let revision = config.config_hash();
-    if treatment_config.config_hash() != revision {
-        return Err(refused("the branches run different configurations"));
-    }
+    let treatment_revision = treatment_config.config_hash();
+    let parameter_changes = branch_config_changes(&config, &treatment_config)?;
     let (control_session, lineage) = run_identity(control, revision)?;
-    let (treatment_session, treatment_lineage) = run_identity(treatment, revision)?;
+    let (treatment_session, treatment_lineage) = run_identity(treatment, treatment_revision)?;
     let fork = common_fork(
         control,
         treatment,
-        revision,
+        [revision, treatment_revision],
         control_session,
         treatment_session,
         &lineage,
@@ -520,7 +535,7 @@ pub fn compare(
         treatment,
         *options,
         count,
-        revision,
+        treatment_revision,
         treatment_session,
         &treatment_lineage,
     )?;
@@ -542,7 +557,8 @@ pub fn compare(
     Ok(Comparison {
         record: "comparison",
         schema: COMPARISON_SCHEMA,
-        config_hash: revision.to_hex(),
+        config_hash: (revision == treatment_revision).then(|| revision.to_hex()),
+        parameter_changes,
         model: config.config().model.clone(),
         timestep: [
             u64::from(timestep.numerator()),

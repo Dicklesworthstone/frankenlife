@@ -50,41 +50,71 @@ jobs:
         run: >
           rustfmt --check --config skip_children=true
           crates/flife-core/src/model.rs crates/flife-core/src/registry.rs crates/flife-core/src/rng.rs
-          crates/flife-core/tests/core_fixtures.rs crates/flife-core/tests/rng.rs
+          crates/flife-core/src/branching.rs
+          crates/flife-core/tests/core_fixtures.rs crates/flife-core/tests/rng.rs crates/flife-core/tests/branching.rs
           crates/flife-engine/src/world.rs crates/flife-engine/src/inspect.rs
-          crates/flife-engine/src/reproduction.rs
+          crates/flife-engine/src/reproduction.rs crates/flife-engine/src/intervention.rs
+          crates/flife-engine/src/world/checkpoint.rs crates/flife-engine/src/world/crop.rs
           crates/flife-engine/tests/ablation.rs crates/flife-engine/tests/controller_backend.rs
-          crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
+          crates/flife-engine/tests/branch_parameters.rs crates/flife-engine/tests/source_edit.rs
+          crates/flife-runtime/src/book.rs crates/flife-runtime/src/command.rs crates/flife-runtime/src/session.rs
+          crates/flife-runtime/tests/branch.rs crates/flife-runtime/tests/source_admission.rs
+          crates/flife-runtime/tests/source_command_codec.rs crates/flife-runtime/tests/journal_replay.rs
+          crates/flife-cli/src/branch.rs crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
+          crates/flife-cli/src/persist.rs crates/flife-cli/src/commands.rs crates/flife-cli/src/run.rs
           crates/flife-cli/src/metrics.rs crates/flife-cli/src/observe.rs
           crates/flife-cli/src/lib.rs crates/flife-cli/src/main.rs
           crates/flife-cli/tests/compare.rs crates/flife-cli/tests/experiment.rs
           crates/flife-cli/tests/retained_worlds.rs crates/flife-cli/tests/metrics.rs
-          crates/flife-cli/tests/smoke.rs
+          crates/flife-cli/tests/smoke.rs crates/flife-cli/tests/branch.rs crates/flife-cli/tests/resume.rs
+          crates/flife-cli/tests/history.rs crates/flife-cli/tests/experiment_interventions.rs
+          crates/flife-studio/src/timeline.rs crates/flife-studio/tests/timeline.rs
 
       - name: Test core model contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-core --test core_fixtures --test rng
+          -p flife-core --test core_fixtures --test rng --test branching
 
       - name: Test engine decisions and backend recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-engine --test ablation --test controller_backend
+          -p flife-engine --test ablation --test controller_backend --test branch_parameters --test source_edit
+
+      - name: Test branch revisions and durable source interventions
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-runtime --test branch --test source_command_codec --test source_admission --test journal_replay
 
       - name: Test laboratory comparisons and experiments
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
           -p flife-cli --test compare --test experiment --test v2_toggles
-          --test retained_worlds --test metrics --test smoke
+          --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions
+
+      - name: Test source commands through branch and resume
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-cli --test branch --test resume source_
+
+      - name: Test command parsing and source timeline payloads
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --lib --bin flife
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test timeline source_
 
       - name: Lint libraries and the exercised targets
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo clippy -Z git=shallow-deps --locked
-          -p flife-core -p flife-engine -p flife-cli
-          --lib --bin flife --test core_fixtures --test rng --test ablation --test controller_backend
+          -p flife-core -p flife-engine -p flife-runtime -p flife-cli -p flife-studio
+          --lib --bin flife --test core_fixtures --test rng --test branching
+          --test ablation --test controller_backend --test branch_parameters --test source_edit
+          --test branch --test source_command_codec --test source_admission --test journal_replay
           --test compare --test experiment --test v2_toggles --test retained_worlds
-          --test metrics --test smoke -- -D warnings
+          --test metrics --test smoke --test resume --test history --test experiment_interventions
+          --test timeline -- -D warnings

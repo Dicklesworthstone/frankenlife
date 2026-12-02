@@ -15,11 +15,11 @@
 //!   each later checkpoint carries the lineage (§16.3). The branch admits
 //!   only commands of its own session.
 //! - The founding checkpoint is the parent's world re-encoded with the
-//!   branch's book. Its world chunks (configuration, field, genomes,
+//!   branch's book. Its scientific state chunks (field, genomes,
 //!   particles and the rest) are byte-identical to the parent's, so the
 //!   branch's store links the parent's verified chunk files instead of
-//!   keeping copies (FL-035's sharing). Only the command closure is kept
-//!   as written. It is streamed a page at a time
+//!   keeping copies (FL-035's sharing). A parameter branch changes only
+//!   its configuration and command closure. It is streamed a page at a time
 //!   ([`ChunkStore::stream_sharing`]), never held whole: each chunk's pages
 //!   go to a temporary file, which the parent's link then replaces.
 //! - The branch's catalog records its lineage, its name, the parent run,
@@ -38,7 +38,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flife_core::canonical::Sha256Digest;
 use flife_core::checkpoint::ChunkFamily;
 use flife_core::ids::SessionId;
-use flife_core::{CoreError, Tick};
+use flife_core::{CoreError, Tick, ValidatedConfig, branch_config_changes};
 use flife_engine::NumericalProfile;
 use flife_runtime::{Admission, Durability, JournalContents, SessionConfig};
 use flife_store::{BranchOrigin, ChunkStore, CommandJournal};
@@ -89,6 +89,8 @@ pub struct BranchParent {
     pub run_dir: String,
     /// The parent session.
     pub session: u64,
+    /// The parent's canonical configuration hash, before any branch changes.
+    pub config_hash: String,
     /// The checkpoint's sequence number in the parent's store.
     pub sequence: u64,
     /// Its committed tick.
@@ -132,6 +134,23 @@ pub fn branch_session(checkpoint: Sha256Digest, name: &str) -> SessionId {
     SessionId::new(u64::from_le_bytes(first))
 }
 
+/// A changed revision is part of the child's identity: equal names and
+/// parent checkpoints must not collapse distinct parameter experiments.
+fn parameter_branch_session(
+    checkpoint: Sha256Digest,
+    name: &str,
+    revision: Sha256Digest,
+) -> SessionId {
+    let mut input = b"frankenlife.parameter-branch-session.v1\0".to_vec();
+    input.extend_from_slice(checkpoint.as_bytes());
+    input.extend_from_slice(revision.as_bytes());
+    input.extend_from_slice(name.as_bytes());
+    let digest = Sha256Digest::of(&input);
+    let mut first = [0_u8; 8];
+    first.copy_from_slice(&digest.as_bytes()[..8]);
+    SessionId::new(u64::from_le_bytes(first))
+}
+
 fn conflict(detail: String) -> CoreError {
     CoreError::StateConflict {
         operation: "branch run",
@@ -151,6 +170,26 @@ fn conflict(detail: String) -> CoreError {
 /// lineage; or for a command that is not admitted (one due before the
 /// checkpoint's tick); the store's and catalog's errors.
 pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<Record, CoreError> {
+    branch_with_config(parent, run_dir, options, None)
+}
+
+/// Branch from an exact checkpoint, optionally changing the parameters
+/// admitted by [`flife_core::BRANCH_PARAMETER_KEYS`]. The world keeps all
+/// identities, genomes, controller state, field, source state and ledger
+/// history. Changed rates take effect on the next tick. The child's saved
+/// configuration and command revision identify the new experiment, while
+/// inherited commands retain their original canonical bytes and outcomes.
+///
+/// # Errors
+/// The errors of [`branch`], or a configuration change outside the explicit
+/// compatibility policy. Configuration and command validation precede
+/// creating the destination directory.
+pub fn branch_with_config(
+    parent: &Path,
+    run_dir: &Path,
+    options: &BranchOptions,
+    config: Option<&ValidatedConfig>,
+) -> Result<Record, CoreError> {
     let name = match &options.name {
         Some(name) => name.clone(),
         None => run_dir
@@ -164,16 +203,19 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
             name.len()
         )));
     }
-    let config = read_config(parent)?;
+    let parent_config = read_config(parent)?;
+    let parent_revision = parent_config.config_hash();
+    let config = config.unwrap_or(&parent_config);
+    let parameter_changes = branch_config_changes(&parent_config, config)?;
     let revision = config.config_hash();
-    let (parent_session, _) = run_identity(parent, revision)?;
+    let (parent_session, _) = run_identity(parent, parent_revision)?;
     let profile = NumericalProfile::reference_f32()?;
     let donor = ChunkStore::open(parent.join(STORE_DIR), options.durability)?;
     // The genome chunk is streamed, never held whole; the container's
     // digest is the store's, hashed from its files a buffer at a time.
     let recovered =
         donor.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
-            let restored = restorable(held, genomes, profile, revision, parent_session)?;
+            let restored = restorable(held, genomes, profile, parent_revision, parent_session)?;
             let tick = restored.world.tick().get();
             if options.at.is_some_and(|at| at != tick) {
                 return Err(conflict(format!("it holds tick {tick}")));
@@ -189,14 +231,23 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
                 .map_or_else(String::new, |at| format!(" at tick {at}"))
         )));
     };
-    let world = restored.world;
+    let mut world = restored.world;
+    if !parameter_changes.is_empty() {
+        world.reconfigure_branch(config)?;
+    }
     // FL-043: admit the restored world and its streamed founding checkpoint
     // against `[execution] maximum_total_bytes` before creating `run_dir`.
     world.admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
     let tick = world.tick();
-    let session = branch_session(digest, &name);
-    let limits = SessionConfig::from_config(session, &config)?;
-    let mut book = restored.book.branch(session, tick, digest)?;
+    let session = if revision == parent_revision {
+        branch_session(digest, &name)
+    } else {
+        parameter_branch_session(digest, &name, revision)
+    };
+    let limits = SessionConfig::from_config(session, config)?;
+    let mut book = restored
+        .book
+        .branch_with_revision(session, tick, digest, revision)?;
     book.set_durability(limits.durability);
     let inherited = Inherited {
         admitted: book.lineage().last().map_or(0, |fork| fork.admitted),
@@ -229,7 +280,7 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
         commands.push(command.id.get());
     }
 
-    create(run_dir, &config)?;
+    create(run_dir, config)?;
     let history = match limits.durability {
         Durability::WriteAhead => book.history(),
         Durability::Volatile => JournalContents::default(),
@@ -250,9 +301,9 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
     let persistence = Persistence {
         checkpoint_every: 0,
         durability: options.durability,
-        ..Persistence::new(run_dir, &config)
+        ..Persistence::new(run_dir, config)
     };
-    let mut checkpoints = Checkpoints::open(&persistence, &config, session)?;
+    let mut checkpoints = Checkpoints::open(&persistence, config, session)?;
     let (published, linked) = checkpoints.stream_from(&world, &book, Some(&donor))?;
     let Record::Checkpoint {
         sequence: founding,
@@ -268,6 +319,7 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
     let parent_record = BranchParent {
         run_dir: parent.display().to_string(),
         session: parent_session.get(),
+        config_hash: parent_revision.to_hex(),
         sequence,
         tick: tick.get(),
         sha256: digest.to_hex(),
@@ -283,17 +335,19 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
         .collect();
     let live = world.population().len();
     let manifest = build_manifest(
-        &config,
+        config,
         tick.get(),
         book.admitted(),
         serde_json::json!({
             "run": name,
             "kind": "branch",
             "session": session.get(),
+            "parameter_changes": parameter_changes,
             "parent": {
                 "kind": "branch",
                 "parent_run_dir": parent_record.run_dir,
                 "parent_session": parent_record.session,
+                "parent_config_hash": parent_record.config_hash,
                 "parent_sequence": parent_record.sequence,
                 "tick": parent_record.tick,
                 "checkpoint_sha256": parent_record.sha256,
@@ -331,6 +385,8 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
         schema: RUN_SCHEMA,
         name,
         session: session.get(),
+        config_hash: revision.to_hex(),
+        parameter_changes,
         parent: parent_record,
         lineage: lineage_records,
         inherited,

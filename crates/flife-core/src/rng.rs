@@ -123,6 +123,10 @@ pub enum LaneKind {
     Position,
     /// A Bernoulli attempt, such as a parent's reproduction attempt.
     Attempt,
+    /// A swap in the admitted-newborn genome permutation (FL-041): the
+    /// birth stream, entity the recipient child's stable identity, ordinal
+    /// the input tick, with candidate, index and draw all zero.
+    InheritanceShuffle,
 }
 
 impl LaneKind {
@@ -140,6 +144,7 @@ impl LaneKind {
             Self::Direction => 8,
             Self::Position => 9,
             Self::Attempt => 10,
+            Self::InheritanceShuffle => 11,
         }
     }
 }

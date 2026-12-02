@@ -95,8 +95,10 @@ Appendix B.2, C.13).
 FL-041 (`flife-rln`) supplies ablation models (plan §15.3, §21.6), each with one rule changed and its own
 registered model name, so an ablated run never shares a model identity with the baseline:
 `field-ecology-v1-chemistry-only` (decisions decode from an all-zero output), `field-ecology-v1-fresh-offspring`
-(a newborn's genome is the one a founder would have at its identity), and `field-ecology-v1-frozen-decisions`
-(each organism holds the raw actions from its own first evaluation for life). The corresponding
+(a newborn's genome is the one a founder would have at its identity), `field-ecology-v1-frozen-decisions`
+(each organism holds the raw actions from its own first evaluation for life), and
+`field-ecology-v1-shuffled-inheritance` (normally mutated genomes are permuted among admitted newborns).
+The corresponding
 `field-ecology-v2-*` models preserve the selected v2 feature configuration. The existing v2 `fixed-controller`
 control holds controller weights across inheritance; it is distinct from `frozen-decisions`, which permits
 ordinary genetic mutation and holds only the selected raw actions within each lifetime.
@@ -190,8 +192,9 @@ each runs and owns the field.
   and `step` advances and publishes.
 - `Candidate`: `report`, `field` (the next field), `base` (the committed tick and epoch), `cancel` and `publish`.
 - `TickReport`: the input and published ticks, the epoch, the event range (deaths, then births, each in identity
-  order), live count, evaluations, emitters, viable attempts, `BirthEvent`s (child, parent, genome, mutation
-  record), rejected births, deaths, the uptake summary, phase 2's `FieldStepReport`, the next field's
+  order), live count, evaluations, emitters, viable attempts, `BirthEvent`s (child, reproductive parent,
+  `inherited_from` genomic donor or `None` for fresh-offspring, genome, actual topology, mutation record),
+  rejected births, deaths, the uptake summary, phase 2's `FieldStepReport`, the next field's
   `FieldSummary`, the tick's `TickClosure` and the run's `LedgerReport`. `NumericalFault` holds the input tick and
   error of the advance that stopped the run.
 - `founder_position`: words 0 and 1 of `(founders, organism, 0, lane (0, position, 0), 0)` as half-open uniforms
@@ -210,7 +213,8 @@ each runs and owns the field.
   anything else); `TickReport::introductions`, an `IntroductionEvent { organism, genome, topology }` per introduced
   organism in identity order, after the births (the event range counts them last).
   `Intervention::declared_energy` is no longer `const` (it multiplies the count).
-- FL-041: `ModelVariant` (`Baseline`, `ChemistryOnly`, `FreshOffspring`) and `ModelVariant::of(model)`;
+- FL-041: `ModelVariant` and `ModelVariant::of(model)`, including `ShuffledInheritance` and
+  `V2ShuffledInheritance`, selected by `shuffles_inheritance()`;
   `reproduction::Offspring` (`Inherited`, or `Fresh { catalog, limits, initial_scale }`), the new `offspring`
   field of `BirthContext`.
 - FL-043: `Footprint { state, field, scratch, staging }` with `total()`; `World::allocated()` (what the world holds
@@ -572,7 +576,8 @@ each runs and owns the field.
   - lifecycle (on configuration): the next organism, lineage and genome identities, the event count and the
     quota's logical, allocated and live counts;
   - field (on configuration): the shape and every plane's F32 values;
-  - genomes (on topology): every live genome in identity order, with its topology, parent, traits and
+  - genomes (on topology): every live genome in organism identity order, with its own identity, topology,
+    genomic parent, traits and
     parameters;
   - particles (on genomes): identity, genome, parent, lineage, generation, position, velocity and energy;
   - held (on particles): each organism's held outputs with the tick they were evaluated at, its phase, cooldown
@@ -634,6 +639,28 @@ each runs and owns the field.
   namespace, allocation or checkpoint version is needed. A watched snapshot traces the latest actual evaluation
   while `decoded` reports the frozen selected actions. V2 correlation diagnostics continue measuring those
   selected actions across the population; different founders can have different frozen actions.
+- `field-ecology-v1-shuffled-inheritance` and `field-ecology-v2-shuffled-inheritance`: normal attempts,
+  mutation, admission and rejection finish first. The accepted births, in ascending child identity, then
+  receive a Sattolo single-cycle permutation of their sealed genomes, mutation records and genomic donor
+  identities. With two or more accepted births every genome moves to another reproductive parent's child;
+  zero/singleton cohorts are unchanged. This samples single cycles, not all possible derangements. The
+  permutation's word is `(birth, recipient child, input tick, lane (0, inheritance-shuffle, 0), 0)`, with the
+  new frozen `LaneKind::InheritanceShuffle` code 11. Descending index `i` swaps with `choose(word, i)` in
+  `0..i`; no old RNG lane, draw convention or scientific baseline changes.
+  The entire genome moves, including topology, weight dtype and parameter bits, chemical affinity, motion
+  response, sensing scale, and v2 polarity/cadherin traits. Its original unique genome ID and `Genome::parent()`
+  stay intact; the receiving newborn's genome reference is updated to match. The precise genome/topology
+  multiset, mutation work, logical and allocated genome charges, birth energy splits and admission decisions
+  are preserved. Permutation uses in-place swaps with constant additional scratch and no parameter copies.
+  Reproductive parent, lineage, generation, energy, position/offset, velocity, stable phase and cooldown stay
+  with the physical birth. Its inherited recurrent/epigenetic state and initial polarity orientation also stay
+  there: this is a genomic-inheritance control, not a control that erases non-genetic state inheritance. Every
+  newborn still has invalid action outputs and evaluates for itself on the next step, even off phase.
+  `BirthEvent::inherited_from` names the actual genomic donor and `topology` names the actual child topology;
+  lineage metrics and ancestry still follow `parent`. Existing genome and particle checkpoint fields already
+  retain the distinct genome IDs, genomic parents and reproductive ancestry; no checkpoint version or extra
+  persistent state is introduced. Later population trajectories and budgets can diverge because genomes are
+  placed in different births. The no-op singleton case must remain visible when interpreting an experiment.
 - The founding is the same under every model: the model name changes no founder.
 
 **Invariants — the footprint (FL-043; §7.5, §19.4).**
@@ -1034,7 +1061,19 @@ Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-c
   newborns evaluate independently off phase. A 192-tick run agrees across arrangements, one/four workers,
   candidate cancellation and an off-phase checkpoint restored at tick 63.
 
-These establish the controls' mechanics and reproducibility, not ecological evidence for or against H2.
+- `shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets`: complete sealed genomes
+  and mutation records equal the baseline cohort's multiset, while assignment follows the dedicated RNG lane.
+  Covers zero/singleton/eight-birth cohorts and two births admitted under capacity refusal, both v1 and v2 with
+  epigenetic, polarity and cadherin features. The entire ledger, field, resident charges, parent rows and
+  non-genetic newborn state remain equal to the baseline at this first birth step.
+- `shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_checkpoints`: recurrent F16
+  v1 and epigenetic F32 v2, mixed-topology donors, distinct reproductive/genomic provenance, invalid newborn
+  action outputs and forced off-phase evaluation. A 65-tick continuation agrees across arrangements, one/four
+  workers, a cancelled birth candidate, and a checkpoint restored with a newly shuffled cohort.
+- `shuffled_inheritance_does_not_change_capacity_pause_or_retry`: staging two births before a quota shortfall
+  rolls back all genomes and identities; repeated pauses match the baseline without retained allocations.
+
+These establish the controls' mechanics and reproducibility, not ecological evidence for the hypotheses.
 
 `tests/footprint.rs` (2 tests, FL-043), on the preset at 512 founders:
 - `a_founded_world_holds_its_footprint_and_stepping_never_grows_it`: at founding the allocated fields and scratch
@@ -1467,6 +1506,7 @@ velocity, first-order splitting at the configured fixed timestep.
   contract's cone-tolerance gap).
 - Sensor gradients come from FL-007.
 - A Metal implementation is FL-032; its parity with this reference is a separate numerical profile.
-- FL-041: §21.6's shuffled-inheritance and shuffled- or frozen-controller variants are not models here.
-  `chemistry-only` fixes every decision at the zero output rather than at a random or frozen one, and keeps the
-  controller's cost, so it isolates the decisions, not the cost of having a controller.
+- FL-041: shuffled-controller evaluation is not implemented. The implemented `frozen-decisions` control
+  holds first action outputs, while `shuffled-inheritance` permutes genomes only within each tick's admitted
+  newborn cohort. Neither control changes singleton genomic inheritance or erases epigenetic state inheritance.
+  `chemistry-only` retains normal controller evaluation cost while decoding zero actions.

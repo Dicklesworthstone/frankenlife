@@ -896,6 +896,16 @@ discovery = [5]
 
     assert_eq!(measures("chemistry-only").emitter_ticks, 0);
     assert!(measures("chemistry-only").births > 0);
+    let shuffled = measures("shuffled-inheritance");
+    assert!(shuffled.births > 0 && shuffled.mutated_parameters > 0);
+    assert!(shuffled.topology_changes > 0);
+    assert!(shuffled.shuffled_births > 0);
+    assert!(shuffled.shuffled_births <= shuffled.births);
+    assert_eq!(control.shuffled_births, 0);
+    let legacy = serde_json::to_value(control).expect("serializes baseline measures");
+    assert!(legacy.get("shuffled_births").is_none());
+    let decoded: Measures = serde_json::from_value(legacy).expect("reads absent exposure as zero");
+    assert_eq!(decoded, control);
 
     let inherited = heredity("control");
     let fresh = heredity("fresh-offspring");
@@ -979,6 +989,38 @@ ablation = "frozen-decisions"
             .expect("frozen result");
         assert!(normal.result.digest.is_some() && held.result.digest.is_some());
         assert_ne!(normal.result.digest, held.result.digest, "{model}");
+    }
+}
+
+#[test]
+fn shuffled_inheritance_controls_preserve_configuration_and_model_family() {
+    for model in [
+        "field-ecology-v1",
+        "field-ecology-v2",
+        "field-ecology-v1-shuffled-inheritance",
+        "field-ecology-v2-shuffled-inheritance",
+    ] {
+        let base = appendix_a().replacen(
+            "model = \"field-ecology-v1\"",
+            &format!("model = \"{model}\""),
+            1,
+        );
+        let text = format!(
+            "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+             [[conditions]]\nname = \"control\"\n\
+             [[conditions]]\nname = \"shuffled\"\nablation = \"shuffled-inheritance\"\n"
+        );
+        let experiment = Experiment::new(spec(&text), &base).expect("a registered control");
+        let control = experiment.configuration(0, 1).expect("the baseline");
+        let shuffled = experiment
+            .configuration(1, 1)
+            .expect("the shuffled condition");
+        let mut expected = control.config().clone();
+        if !model.ends_with("-shuffled-inheritance") {
+            expected.model = format!("{model}-shuffled-inheritance");
+        }
+        assert_eq!(shuffled.config(), &expected, "{model}");
+        assert_eq!(shuffled.v2_feature_bitmask(), control.v2_feature_bitmask());
     }
 }
 
@@ -1089,6 +1131,12 @@ fn ablations_refuse_to_silently_replace_other_model_rules() {
         ("field-ecology-v2-fixed-controller", "chemistry-only"),
         ("field-ecology-v1-fresh-offspring", "fixed-controller"),
         ("field-ecology-v2-fresh-offspring", "fixed-controller"),
+        ("field-ecology-v1-ungated-motion", "shuffled-inheritance"),
+        ("field-ecology-v1-chemistry-only", "shuffled-inheritance"),
+        ("field-ecology-v1-fresh-offspring", "shuffled-inheritance"),
+        ("field-ecology-v2-fixed-controller", "shuffled-inheritance"),
+        ("field-ecology-v1-shuffled-inheritance", "chemistry-only"),
+        ("field-ecology-v2-shuffled-inheritance", "fresh-offspring"),
     ] {
         let base = appendix_a().replacen(
             "model = \"field-ecology-v1\"",

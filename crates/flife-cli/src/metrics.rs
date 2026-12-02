@@ -508,15 +508,17 @@ impl Tracker {
     }
 
     /// Fold one published tick's report: its births (each child takes its
-    /// parent's lineage, the next generation, and the parent's topology or
-    /// the one its mutation changed to), then its deaths.
+    /// reproductive parent's lineage and the next generation, and the
+    /// topology of its own genome), then its deaths. Genetic ancestry can
+    /// differ under the shuffled-inheritance and fresh-offspring controls.
     ///
     /// # Errors
     /// [`CoreError::StateConflict`], leaving the tracker unusable, when the
     /// report does not advance from the tracker's tick; a child's parent is
     /// not alive, its identity is not above every one issued before, or its
-    /// topology change starts elsewhere than its parent's; a death is not
-    /// of a live organism or disagrees with its genome, lineage or
+    /// inherited genome names an unknown donor or its topology disagrees
+    /// with that donor and the mutation record; a death is not of a live
+    /// organism or disagrees with its genome, lineage or
     /// generation; or the live count differs from the report's.
     pub fn record(&mut self, report: &TickReport) -> Result<(), CoreError> {
         let started = Instant::now();
@@ -541,18 +543,7 @@ impl Tracker {
                     birth.child, self.next
                 )));
             }
-            let topology = match &birth.record.topology {
-                Some(change) if change.from.index() != parent.topology => {
-                    return Err(conflict(format!(
-                        "{}'s topology change starts at {}, its parent's is {}",
-                        birth.child,
-                        change.from.index(),
-                        parent.topology
-                    )));
-                }
-                Some(change) => change.to.index(),
-                None => parent.topology,
-            };
+            let topology = self.birth_topology(birth)?;
             let member = Member {
                 genome: birth.genome,
                 lineage: parent.lineage,
@@ -632,6 +623,47 @@ impl Tracker {
         self.window.to = tick;
         self.window.record_seconds += started.elapsed().as_secs_f64();
         Ok(())
+    }
+
+    /// Validate genetic topology separately from reproductive ancestry.
+    fn birth_topology(&self, birth: &flife_engine::BirthEvent) -> Result<usize, CoreError> {
+        let topology = birth.topology.index();
+        match birth.inherited_from {
+            Some(donor) => {
+                let inherited = self.live.get(&donor).ok_or_else(|| {
+                    conflict(format!(
+                        "{}'s genetic donor {donor} is not alive",
+                        birth.child
+                    ))
+                })?;
+                let expected = match &birth.record.topology {
+                    Some(change) if change.from.index() != inherited.topology => {
+                        return Err(conflict(format!(
+                            "{}'s topology change starts at {}, its genetic donor's is {}",
+                            birth.child,
+                            change.from.index(),
+                            inherited.topology
+                        )));
+                    }
+                    Some(change) => change.to.index(),
+                    None => inherited.topology,
+                };
+                if topology != expected {
+                    return Err(conflict(format!(
+                        "{}'s genome has topology {topology}, its inheritance record requires {expected}",
+                        birth.child
+                    )));
+                }
+            }
+            None if birth.record.topology.is_some() => {
+                return Err(conflict(format!(
+                    "{} has a topology mutation without a genetic donor",
+                    birth.child
+                )));
+            }
+            None => {}
+        }
+        Ok(topology)
     }
 
     /// The record at the tracker's tick, its sampled part from `epoch`,

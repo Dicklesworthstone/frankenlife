@@ -232,6 +232,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     },
     AlgorithmEntry {
         status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets",
+        },
+        ..entry(
+            "field-ecology-v1-shuffled-inheritance",
+            Role::Model,
+            "§15.3, §21.6",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
             evidence: "test:flife-engine::tests/contact.rs::a_contact_world_separates_overlapping_organisms_and_keeps_the_ledger",
         },
         ..entry("field-ecology-v1-contact", Role::Model, "§5.4", "FL-006")
@@ -371,6 +382,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             "field-ecology-v2-frozen-decisions",
             Role::Model,
             "V2-EPIC, §15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_checkpoints",
+        },
+        ..entry(
+            "field-ecology-v2-shuffled-inheritance",
+            Role::Model,
+            "V2-EPIC, §15.3, §21.6",
             "FL-041",
         )
     },

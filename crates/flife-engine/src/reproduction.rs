@@ -73,6 +73,13 @@
 //! pauses, retries or fails the run, and never becomes a birth-selection
 //! rule (§7.5).
 //!
+//! The `shuffled-inheritance` models permute the normally mutated genomes
+//! only after the whole admitted cohort is staged. Sealed genomes, mutation
+//! records and genomic donor identities move together; reproductive budgets
+//! and non-genetic newborn state stay with their original birth. Genome
+//! IDs and genomic parent IDs remain intact. The dedicated semantic lane
+//! produces a single cycle for cohorts of two or more; singletons stay put.
+//!
 //! **Commit.** A [`Birth`] carries the child's identity, genome, slot, and
 //! energy together (INV-06). [`Births::settle`] checks every parent's budget
 //! against its proposal before changing any, then returns the budgets the
@@ -93,7 +100,8 @@ use flife_core::ids::{Generation, GenomeId, IdSequence, LineageId, OrganismId};
 use flife_core::ledger::{EnergyBudget, TickLedger, Transfer, sub_down};
 use flife_core::numerics::{normalize_turns, sigmoid, sin_cos_turns};
 use flife_core::rng::{
-    Address, Block, Lane, LaneKind, SemanticRng, Stream, bernoulli, box_muller, half_open_unit,
+    Address, Block, Lane, LaneKind, SemanticRng, Stream, bernoulli, box_muller, choose,
+    half_open_unit,
 };
 use flife_core::{CoreError, ValidatedConfig};
 use flife_field::{FieldGrid, ProposalConstants};
@@ -1241,8 +1249,12 @@ pub struct Newborn {
 /// One staged birth: identity, genome, slot and energy together (INV-06).
 #[derive(Debug)]
 pub struct Birth {
-    /// The parent.
+    /// The reproductive parent, which supplies the energy and placement.
     pub parent: OrganismId,
+    /// The organism whose genome was mutated to make `genome`; `None`
+    /// for fresh-offspring. This provenance travels with the genome under
+    /// admitted-newborn shuffling, separately from reproductive ancestry.
+    pub inherited_from: Option<OrganismId>,
     /// The energy split.
     pub split: Split,
     /// The parent's new cooldown deadline, the same as the child's.
@@ -1294,6 +1306,68 @@ impl Births {
     #[must_use]
     pub fn born(&self) -> &[Birth] {
         &self.born
+    }
+
+    /// Permute normally inherited genomes among the admitted newborns.
+    ///
+    /// Sattolo's algorithm selects a single cycle, not a uniform arbitrary
+    /// derangement. For two or more births every genome moves to another
+    /// reproductive parent's child; zero/singleton cohorts are unchanged.
+    /// Only sealed genomes, mutation records and their donor identities
+    /// move. Energy, placement, ancestry, phase, cooldown and non-genetic
+    /// newborn state (including epigenetic state and polarity) stay put.
+    /// The genome and quota multisets are therefore exactly preserved,
+    /// with no parameter copy or additional staging allocation.
+    ///
+    /// The birth stream's dedicated lane addresses each descending swap
+    /// by the receiving child's stable ID and the advance's input tick.
+    /// Worker, storage, admission-arrival and backend order do not enter it.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for births from another tick, genomes
+    /// already reassigned, or a violated nonempty-choice invariant;
+    /// [`CoreError::Overflow`] if the input tick cannot advance.
+    pub(crate) fn shuffle_inheritance(
+        &mut self,
+        rng: &SemanticRng,
+        tick: Tick,
+    ) -> Result<(), CoreError> {
+        if self.born.len() < 2 {
+            return Ok(());
+        }
+        let birth_tick = tick.next()?;
+        if self.born.iter().any(|birth| {
+            birth.newborn.birth_tick != birth_tick || birth.inherited_from != Some(birth.parent)
+        }) {
+            return Err(CoreError::StateConflict {
+                operation: "shuffle inherited genomes",
+                detail: "expected unshuffled inherited births from this tick".to_owned(),
+            });
+        }
+        let lane = Lane::new(0, LaneKind::InheritanceShuffle, 0)?;
+        for i in (1..self.born.len()).rev() {
+            let word = rng.word0(Address {
+                stream: Stream::Birth,
+                entity: self.born[i].newborn.id.get(),
+                ordinal: tick.get(),
+                lane,
+                draw: 0,
+            });
+            let j = choose(word, i).ok_or_else(|| CoreError::StateConflict {
+                operation: "shuffle inherited genomes",
+                detail: "a nonempty donor prefix could not be selected".to_owned(),
+            })?;
+            let (earlier, later) = self.born.split_at_mut(i);
+            let recipient = &mut later[0];
+            let donor = &mut earlier[j];
+            std::mem::swap(&mut recipient.genome, &mut donor.genome);
+            std::mem::swap(&mut recipient.record, &mut donor.record);
+            std::mem::swap(&mut recipient.inherited_from, &mut donor.inherited_from);
+        }
+        for birth in &mut self.born {
+            birth.newborn.genome = birth.genome.id();
+        }
+        Ok(())
     }
 
     /// Births whose every candidate was rejected.
@@ -1937,6 +2011,7 @@ fn stage_detached(
             *identities = issued;
             Ok(Staged::Born(Box::new(Birth {
                 parent: intent.parent,
+                inherited_from: genome.parent().map(|_| intent.parent),
                 split: intent.split,
                 parent_cooldown_deadline: deadline,
                 newborn: Newborn {
@@ -2141,6 +2216,7 @@ fn stage(
             *identities = issued;
             Ok(Staged::Born(Box::new(Birth {
                 parent: intent.parent,
+                inherited_from: genome.parent().map(|_| intent.parent),
                 split: intent.split,
                 parent_cooldown_deadline: deadline,
                 newborn: Newborn {

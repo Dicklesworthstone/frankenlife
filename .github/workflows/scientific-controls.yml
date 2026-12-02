@@ -49,20 +49,23 @@ jobs:
       - name: Check comparison and control formatting
         run: >
           rustfmt --check --config skip_children=true
-          crates/flife-core/src/model.rs crates/flife-core/src/registry.rs
-          crates/flife-core/tests/core_fixtures.rs
+          crates/flife-core/src/model.rs crates/flife-core/src/registry.rs crates/flife-core/src/rng.rs
+          crates/flife-core/tests/core_fixtures.rs crates/flife-core/tests/rng.rs
           crates/flife-engine/src/world.rs crates/flife-engine/src/inspect.rs
+          crates/flife-engine/src/reproduction.rs
           crates/flife-engine/tests/ablation.rs crates/flife-engine/tests/controller_backend.rs
           crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
+          crates/flife-cli/src/metrics.rs crates/flife-cli/src/observe.rs
           crates/flife-cli/src/lib.rs crates/flife-cli/src/main.rs
           crates/flife-cli/tests/compare.rs crates/flife-cli/tests/experiment.rs
-          crates/flife-cli/tests/retained_worlds.rs
+          crates/flife-cli/tests/retained_worlds.rs crates/flife-cli/tests/metrics.rs
+          crates/flife-cli/tests/smoke.rs
 
       - name: Test core model contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-core --test core_fixtures
+          -p flife-core --test core_fixtures --test rng
 
       - name: Test engine decisions and backend recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -74,12 +77,14 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-cli --test compare --test experiment --test v2_toggles --test retained_worlds
+          -p flife-cli --test compare --test experiment --test v2_toggles
+          --test retained_worlds --test metrics --test smoke
 
       - name: Lint libraries and the exercised targets
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo clippy -Z git=shallow-deps --locked
           -p flife-core -p flife-engine -p flife-cli
-          --lib --bin flife --test core_fixtures --test ablation --test controller_backend
-          --test compare --test experiment --test v2_toggles --test retained_worlds -- -D warnings
+          --lib --bin flife --test core_fixtures --test rng --test ablation --test controller_backend
+          --test compare --test experiment --test v2_toggles --test retained_worlds
+          --test metrics --test smoke -- -D warnings

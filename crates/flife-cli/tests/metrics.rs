@@ -697,6 +697,91 @@ fn the_tracker_holds_the_committed_world_at_every_tick() {
     assert!(preset.extinctions > 1_000, "founder lineages die out");
 }
 
+/// Genetic donors can differ from reproductive parents. Metrics must use
+/// the child's actual topology without moving its reproductive lineage.
+#[test]
+fn the_tracker_follows_shuffled_inheritance_and_fresh_offspring() {
+    for model in [
+        "field-ecology-v1-shuffled-inheritance",
+        "field-ecology-v2-shuffled-inheritance",
+        "field-ecology-v1-fresh-offspring",
+    ] {
+        let mut config = ecology_with("volatile-in-memory", "1.0").config().clone();
+        config.model = model.to_owned();
+        config.controller.hidden_widths = vec![8];
+        config.population.initial_energy = 100.0;
+        config.population.maximum_count = 512;
+        config.population.capacity_policy = "refuse-excess-births-v1".into();
+        config.emission.maximum_fractional_rate_per_second = 0.0;
+        config.reproduction.maximum_attempt_rate_per_second = 1.0e6;
+        config.reproduction.cooldown_seconds = 0.125;
+        let config = flife_core::validate(config).expect("a registered control");
+        let mut world = found(&config).expect("founds the control");
+        let mut tracker = Tracker::new(&world, 1).expect("a tracker");
+        let mut shuffled = 0;
+        let mut distinct_parent_topologies = 0;
+        let mut births = 0;
+        let mut tally = Tally::default();
+        for _ in 0..64 {
+            let report = step(&mut world);
+            tally.record(&report);
+            for birth in &report.births {
+                births += 1;
+                if let Some(donor) = birth.inherited_from
+                    && donor != birth.parent
+                {
+                    shuffled += 1;
+                    let donor_topology =
+                        world.population().genome(donor).expect("the donor").topology();
+                    let parent_topology = world
+                        .population()
+                        .genome(birth.parent)
+                        .expect("the parent")
+                        .topology();
+                    if donor_topology != parent_topology {
+                        distinct_parent_topologies += 1;
+                    }
+                }
+                if model.ends_with("fresh-offspring") {
+                    assert_eq!(birth.inherited_from, None);
+                }
+                let child = world.population().get(birth.child).expect("the child");
+                let parent = world.population().get(birth.parent).expect("the parent");
+                assert_eq!(child.lineage, parent.lineage);
+                assert_eq!(child.generation.get(), parent.generation.get() + 1);
+                assert_eq!(
+                    birth.topology,
+                    world
+                        .population()
+                        .genome(birth.child)
+                        .expect("the genome")
+                        .topology()
+                );
+            }
+            tracker
+                .record(&report)
+                .expect("follows actual genetic ancestry");
+            assert_eq!(
+                tracker.organisms().collect::<Vec<_>>(),
+                committed(&world),
+                "{model} at tick {}",
+                report.tick.get()
+            );
+        }
+        assert!(births > 0, "{model} has births");
+        assert_eq!(tally.shuffled_births, shuffled);
+        if model.ends_with("shuffled-inheritance") {
+            assert!(shuffled > 0, "{model} exchanges genomes between lineages");
+            assert!(
+                distinct_parent_topologies > 0,
+                "{model} uses different donor topologies"
+            );
+        } else {
+            assert_eq!(shuffled, 0, "fresh genomes have no genetic donor");
+        }
+    }
+}
+
 /// FL-022: introduced organisms enter the tracker from the report's
 /// introductions, as founders of their own lineages, and leave it when they
 /// die: at every tick the tracker holds exactly the committed world, through
@@ -1064,6 +1149,33 @@ fn the_tracker_refuses_reports_that_break_identity() {
                     change.from = change.to;
                 },
             );
+            refused(
+                &tracker,
+                &report,
+                (
+                    "an incorrect newborn topology",
+                    "inheritance record requires",
+                ),
+                &|r: &mut TickReport| {
+                    r.births[at].topology = r.births[at]
+                        .record
+                        .topology
+                        .as_ref()
+                        .expect("a change")
+                        .from;
+                },
+            );
+            refused(
+                &tracker,
+                &report,
+                (
+                    "a mutation without a genetic donor",
+                    "without a genetic donor",
+                ),
+                &|r: &mut TickReport| {
+                    r.births[at].inherited_from = None;
+                },
+            );
             topology_refused = true;
         }
         if topology_refused && !report.births.is_empty() && !report.deaths.is_empty() {
@@ -1090,6 +1202,9 @@ fn the_tracker_refuses_reports_that_break_identity() {
     });
     refused(("an unknown parent", "is not alive"), &|r| {
         r.births[0].parent = stranger;
+    });
+    refused(("an unknown genetic donor", "genetic donor"), &|r| {
+        r.births[0].inherited_from = Some(stranger);
     });
     refused(("the identity of a live organism", issued), &|r| {
         r.births[0].child = elder;

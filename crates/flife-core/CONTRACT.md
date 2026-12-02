@@ -292,6 +292,11 @@ Every issue is reported, not just the first.
   ratio, cited to the same file.
   A configuration naming one validates like `field-ecology-v1` and has its own configuration hash and model
   descriptor.
+- FL-041 also registers `field-ecology-v1-shuffled-inheritance` and
+  `field-ecology-v2-shuffled-inheritance`: normally mutated genomes are permuted within each tick's admitted
+  newborn cohort. `LaneKind::InheritanceShuffle` adds code 11 on the birth stream; every existing lane code
+  and baseline address stays unchanged. The v2 identity keeps the configured modular features. Full semantics
+  and direct cohort, budget, worker/layout and checkpoint regressions belong to `flife-engine`.
 - Every other entry is `Specified`: defined in the plan and owned by the named FL item, with no known-answer
   vectors yet. A run naming one cannot pass G1 or G3 until its owner implements it.
 - An `Implemented` entry cites a `test:<crate>::<path>::<fn>`, and the registry test checks that the cited

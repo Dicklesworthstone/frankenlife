@@ -131,7 +131,7 @@ into a tracker that checks every identity as it goes, and prints a record every 
 births, deaths, lifespans, mutation acceptance, energy flows, uptake contention, the architecture distribution and
 lineage diversity. Motility, clustering and resource concentration are sampled from the render epoch, and the
 start record declares which figures are which.
-FL-041 runs experiments: `flife experiment SPEC --out DIR` runs a control and its conditions (seven named ablations,
+FL-041 runs experiments: `flife experiment SPEC --out DIR` runs a control and its conditions (eight named ablations,
 overrides, a parameter sweep) over discovery and held-out seeds. It catalogs every run in FrankenSQLite whether it
 reached its tick, died out, paused or was refused, keeps each run's records and Appendix B.1 manifest, and reports
 each condition against the control as an effect over k of n paired seeds with an exact sign-flip p-value. A
@@ -153,6 +153,13 @@ with a `field-ecology-v1` or `field-ecology-v2` base. This differs from `fixed-c
 weights fixed while decisions continue to respond. Contact, inhibition and sorting models retain their
 mechanics when selecting the existing `chemistry-only` or `fresh-offspring` controls. Unsupported combinations
 are refused explicitly, including fixed inheritance on models that draw fresh founder genomes for offspring.
+`shuffled-inheritance` tests genomic inheritance while preserving each tick's newborn genome distribution:
+normal births and mutations run first, then the admitted newborns exchange complete genomes in a deterministic
+single-cycle permutation. Each cohort keeps exactly the same genomes, topology counts and birth costs. Genetic
+donors are recorded separately from reproductive parents; lineage and non-genetic newborn state stay with the
+reproductive parent. A tick with one newborn leaves its genome unchanged. The `shuffled_births` tally and result
+measure count actual cross-parent assignments (omitted zeros mean zero), so an inactive control stays visible.
+Use `ablation = "shuffled-inheritance"` with a `field-ecology-v1` or `field-ecology-v2` base.
 Conditions can also declare ordered `[[conditions.interventions]]` tables to schedule injuries, field energy or
 material, source chemistry changes, founder introductions, and chosen-genome clones. Each table names `kind`,
 `tick` and its payload. Protocols run through the same session commands as the CLI, are validated before any

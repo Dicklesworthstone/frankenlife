@@ -205,6 +205,38 @@ fn semantic_blocks_match_numpy() {
     assert_eq!(founder.get(), 0x0002_0000_0003_0065);
     assert_eq!(lane(0, LaneKind::Attempt, 0).get(), 0x000a_0000_0000_0000);
     assert_eq!(lane(0, LaneKind::Position, 0).get(), 0x0009_0000_0000_0000);
+    assert_eq!(
+        lane(0, LaneKind::InheritanceShuffle, 0).get(),
+        0x000b_0000_0000_0000
+    );
+}
+
+#[test]
+fn inheritance_shuffle_draws_are_isolated_from_birth_decisions_and_positions() {
+    let rng = SemanticRng::new(42);
+    let shuffled = address(
+        Stream::Birth,
+        7,
+        1234,
+        lane(0, LaneKind::InheritanceShuffle, 0),
+        0,
+    );
+    let shuffled_block = rng.block_via_fnp(shuffled);
+    assert_eq!(rng.block(shuffled), shuffled_block);
+    assert_eq!(rng.word0(shuffled), shuffled_block[0]);
+    for kind in [LaneKind::Attempt, LaneKind::Position] {
+        let original = address(Stream::Birth, 7, 1234, lane(0, kind, 0), 0);
+        assert_ne!(original, shuffled);
+        assert_ne!(rng.block(original), shuffled_block);
+    }
+    assert_ne!(
+        rng.block(Address { entity: 8, ..shuffled }),
+        shuffled_block
+    );
+    assert_ne!(
+        rng.block(Address { ordinal: 1235, ..shuffled }),
+        shuffled_block
+    );
 }
 
 #[test]
@@ -239,6 +271,7 @@ fn lanes_pack_injectively_and_refuse_overflow() {
         LaneKind::Direction,
         LaneKind::Position,
         LaneKind::Attempt,
+        LaneKind::InheritanceShuffle,
     ];
     let codes: HashSet<u64> = kinds.iter().map(|kind| kind.code()).collect();
     assert_eq!(codes.len(), kinds.len());

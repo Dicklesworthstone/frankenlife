@@ -34,6 +34,10 @@ pub struct Tally {
     pub ticks: u64,
     /// Births committed.
     pub births: u64,
+    /// Births assigned a genome inherited from another reproductive parent.
+    /// Singleton cohorts are unchanged and do not contribute.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub shuffled_births: u64,
     /// Viable attempts whose every mutation candidate was rejected.
     pub rejected_births: u64,
     /// Viable attempts `refuse-excess-births-v1` refused for capacity.
@@ -56,7 +60,7 @@ pub struct Tally {
     pub perturbed_parameters: u64,
     /// Parameters replaced by them.
     pub replaced_parameters: u64,
-    /// Births whose child changed topology.
+    /// Accepted genomes whose mutation changed topology, before shuffling.
     pub topology_changes: u64,
     /// Mutation candidates rejected before the accepted one.
     pub rejected_candidates: u64,
@@ -90,6 +94,11 @@ impl Tally {
         self.child_endowment += report.closure.credited(Transfer::ChildEndowment);
         self.recycled += report.closure.credited(Transfer::Recycling);
         for birth in &report.births {
+            self.shuffled_births += u64::from(
+                birth
+                    .inherited_from
+                    .is_some_and(|donor| donor != birth.parent),
+            );
             self.perturbed_parameters += u64::from(birth.record.perturbed);
             self.replaced_parameters += u64::from(birth.record.replaced);
             self.topology_changes += u64::from(birth.record.topology.is_some());
@@ -104,12 +113,21 @@ impl Tally {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires &u64"
+)]
+pub(crate) const fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Genome comparisons between live relatives, with unrelated founders as
-/// the baseline.
+/// Genome comparisons between live reproductive relatives, with unrelated
+/// founders as the baseline. Under shuffled inheritance these intentionally
+/// compare reproductive parents, not the distinct genetic donors.
 ///
 /// Parameters are compared bit for bit: a child copies its parent's
 /// parameters and a birth perturbs or replaces a few of them. Traits are

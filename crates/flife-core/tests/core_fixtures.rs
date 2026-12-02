@@ -11,7 +11,8 @@ use flife_core::ids::{Generation, IdSequence, OrganismId, SequentialId};
 use flife_core::model::{
     FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, dense_parameter_count, genome_bank_bytes,
+    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
+    dense_parameter_count, genome_bank_bytes,
 };
 use flife_core::registry::{self, REGISTRY, Role, Status};
 use flife_core::schema::{self, Kind};
@@ -1084,6 +1085,7 @@ fn v2_feature_registry_auto_profile_and_validation() {
         FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
         FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
         FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+        FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
     ] {
         let mut cfg = starter();
         cfg.model = model.to_owned();

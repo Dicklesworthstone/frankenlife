@@ -27,6 +27,14 @@ pub const FIELD_ECOLOGY_V1_FROZEN_DECISIONS: &str = "field-ecology-v1-frozen-dec
 /// their energy and every other rule are unchanged.
 pub const FIELD_ECOLOGY_V1_FRESH_OFFSPRING: &str = "field-ecology-v1-fresh-offspring";
 
+/// `field-ecology-v1` with the normally mutated genomes of each tick's
+/// admitted newborns shuffled among them (plan §15.3, §21.6; FL-041).
+/// Cohorts of two or more use a semantic-random single-cycle permutation,
+/// so no child receives its own reproductive parent's genome proposal.
+/// The exact genome multiset and birth budgets are preserved. Singleton
+/// cohorts are unchanged; non-genetic newborn state stays with its birth.
+pub const FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE: &str = "field-ecology-v1-shuffled-inheritance";
+
 /// `field-ecology-v1` with one rule changed (plan §5.4): the chemical
 /// response's gain `g_u` is 1 instead of the tick's uptake ratio
 /// `U / (Δt U_max)`, so an organism that absorbed nothing still follows the
@@ -116,6 +124,11 @@ pub const FIELD_ECOLOGY_V2_FIXED_CONTROLLER: &str = "field-ecology-v2-fixed-cont
 /// the first evaluated actions stay fixed while recurrent state evolves.
 pub const FIELD_ECOLOGY_V2_FROZEN_DECISIONS: &str = "field-ecology-v2-frozen-decisions";
 
+/// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE`]'s
+/// admitted-newborn genome permutation. Epigenetic state and initial
+/// polarity orientation still come from the reproductive parent.
+pub const FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE: &str = "field-ecology-v2-shuffled-inheritance";
+
 /// Whether `model` names a registered `field-ecology-v2*` model.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
@@ -126,6 +139,7 @@ pub fn is_v2_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V2_FRESH_OFFSPRING
             | FIELD_ECOLOGY_V2_FIXED_CONTROLLER
             | FIELD_ECOLOGY_V2_FROZEN_DECISIONS
+            | FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE
     )
 }
 

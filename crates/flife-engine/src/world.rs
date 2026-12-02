@@ -81,9 +81,11 @@ use flife_core::model::{
     FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
+    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE,
+    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
     FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
     FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
 };
 use flife_core::numerics::sin_cos_turns;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
@@ -255,10 +257,18 @@ pub struct NumericalFault {
 pub struct BirthEvent {
     /// The child.
     pub child: OrganismId,
-    /// Its parent.
+    /// Its reproductive parent, which supplied its energy, placement,
+    /// lineage and generation.
     pub parent: OrganismId,
+    /// The organism whose genome was mutated to make this child's genome.
+    /// May differ from `parent` under shuffled inheritance; `None` for
+    /// fresh-offspring. The sealed genome also retains its parent genome ID.
+    pub inherited_from: Option<OrganismId>,
     /// The child's genome.
     pub genome: GenomeId,
+    /// The child's actual controller topology, after mutation and any
+    /// admitted-newborn genome permutation.
+    pub topology: TopologyId,
     /// How the genome was made.
     pub record: MutationRecord,
 }
@@ -548,6 +558,9 @@ pub enum ModelVariant {
     /// `field-ecology-v1-fresh-offspring`: a newborn's genome is a
     /// founder's genome drawn at its own identity.
     FreshOffspring,
+    /// `field-ecology-v1-shuffled-inheritance`: normally mutated genomes
+    /// are permuted among the tick's admitted newborns.
+    ShuffledInheritance,
     /// `field-ecology-v1-ungated-motion`: §5.4's response gain `g_u` is 1,
     /// not the tick's uptake ratio.
     UngatedMotion,
@@ -594,6 +607,9 @@ pub enum ModelVariant {
     /// `field-ecology-v2-frozen-decisions`: v2 with each organism's first
     /// raw actions held for life; recurrent state still evolves normally.
     V2FrozenDecisions,
+    /// `field-ecology-v2-shuffled-inheritance`: v2 with the admitted
+    /// newborns' normally mutated genomes permuted among them.
+    V2ShuffledInheritance,
 }
 
 impl ModelVariant {
@@ -607,6 +623,7 @@ impl ModelVariant {
             FIELD_ECOLOGY_V1_CHEMISTRY_ONLY => Ok(Self::ChemistryOnly),
             FIELD_ECOLOGY_V1_FROZEN_DECISIONS => Ok(Self::FrozenDecisions),
             FIELD_ECOLOGY_V1_FRESH_OFFSPRING => Ok(Self::FreshOffspring),
+            FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE => Ok(Self::ShuffledInheritance),
             FIELD_ECOLOGY_V1_UNGATED_MOTION => Ok(Self::UngatedMotion),
             FIELD_ECOLOGY_V1_CONTACT => Ok(Self::Contact),
             FIELD_ECOLOGY_V1_CONTACT_CHEMISTRY_ONLY => Ok(Self::ContactChemistryOnly),
@@ -624,6 +641,7 @@ impl ModelVariant {
             FIELD_ECOLOGY_V2_FRESH_OFFSPRING => Ok(Self::V2FreshOffspring),
             FIELD_ECOLOGY_V2_FIXED_CONTROLLER => Ok(Self::V2FixedController),
             FIELD_ECOLOGY_V2_FROZEN_DECISIONS => Ok(Self::V2FrozenDecisions),
+            FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE => Ok(Self::V2ShuffledInheritance),
             other => Err(CoreError::UnknownAlgorithm {
                 role: "model",
                 name: other.to_owned(),
@@ -643,6 +661,7 @@ impl ModelVariant {
                 | Self::V2FreshOffspring
                 | Self::V2FixedController
                 | Self::V2FrozenDecisions
+                | Self::V2ShuffledInheritance
         )
     }
 
@@ -686,6 +705,13 @@ impl ModelVariant {
                 | Self::SortingFreshOffspring
                 | Self::V2FreshOffspring
         )
+    }
+
+    /// Whether normally mutated genomes are shuffled among the tick's
+    /// admitted newborns without changing their reproductive budgets.
+    #[must_use]
+    pub const fn shuffles_inheritance(self) -> bool {
+        matches!(self, Self::ShuffledInheritance | Self::V2ShuffledInheritance)
     }
 
     /// Whether survivors are displaced by soft-disk contact.
@@ -3836,7 +3862,7 @@ impl World {
         );
         let mut next_identities = identities.clone();
         let mut next_quota = quota.clone();
-        let births = match resolve_births_with_wave_preparer(
+        let mut births = match resolve_births_with_wave_preparer(
             &context,
             &mut wave_mutator,
             &requests,
@@ -3848,6 +3874,9 @@ impl World {
             BirthResolution::Staged(births) => births,
             BirthResolution::Paused(shortfall) => return Ok(Prepared::Paused(shortfall)),
         };
+        if rules.variant.shuffles_inheritance() {
+            births.shuffle_inheritance(&rules.rng, from)?;
+        }
         let kept = births.settle(&mut tick_ledger, |id| {
             find(working, id).map(|organism| organism.budget)
         })?;
@@ -4415,12 +4444,16 @@ impl World {
         let mut born_events = Vec::with_capacity(born.len());
         for birth in born {
             let parent = birth.parent;
+            let inherited_from = birth.inherited_from;
+            let topology = birth.genome.topology();
             let (entrant, record) = Entrant::born(birth);
             organisms.add(entrant.organism.energy);
             born_events.push(BirthEvent {
                 child: entrant.organism.id,
                 parent,
+                inherited_from,
                 genome: entrant.organism.genome,
+                topology,
                 record,
             });
             entrants.push(entrant);

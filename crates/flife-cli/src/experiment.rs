@@ -136,7 +136,7 @@ pub const ABLATIONS: &[Ablation] = &[
     },
     Ablation {
         name: "fixed-controller",
-        question: "Does controller evolution matter? (§21.6): children inherit their parent's \
+        question: "Does controller evolution matter? (§21.6): offspring genomes retain their donor's \
                    controller unchanged; traits still mutate",
         set: &[
             ("mutation.weight_probability", "0.0"),
@@ -162,6 +162,13 @@ pub const ABLATIONS: &[Ablation] = &[
         question: "Does inheritance matter? (§15.3): each newborn gets the genome a founder \
                    would have at its identity, unmutated, instead of its parent's mutated genome",
         set: &[("model", "\"field-ecology-v1-fresh-offspring\"")],
+    },
+    Ablation {
+        name: "shuffled-inheritance",
+        question: "Does genomic inheritance along reproductive lineages matter? (§15.3, §21.6): \
+                   normally mutated genomes are permuted among each tick's admitted newborns, \
+                   preserving the cohort's genomes and birth budgets; singleton cohorts are unchanged",
+        set: &[("model", "\"field-ecology-v1-shuffled-inheritance\"")],
     },
 ];
 
@@ -243,6 +250,14 @@ fn ablation_set_for_model(
         ("frozen-decisions", "field-ecology-v2" | "field-ecology-v2-frozen-decisions") => {
             &[("model", "\"field-ecology-v2-frozen-decisions\"")]
         }
+        (
+            "shuffled-inheritance",
+            "field-ecology-v1" | "field-ecology-v1-shuffled-inheritance",
+        ) => ablation.set,
+        (
+            "shuffled-inheritance",
+            "field-ecology-v2" | "field-ecology-v2-shuffled-inheritance",
+        ) => &[("model", "\"field-ecology-v2-shuffled-inheritance\"")],
         ("fixed-controller", "field-ecology-v2" | "field-ecology-v2-fixed-controller") => {
             &[("model", "\"field-ecology-v2-fixed-controller\"")]
         }
@@ -255,7 +270,10 @@ fn ablation_set_for_model(
                 ),
             ));
         }
-        ("chemistry-only" | "fresh-offspring" | "frozen-decisions", _) => {
+        (
+            "chemistry-only" | "fresh-offspring" | "frozen-decisions" | "shuffled-inheritance",
+            _,
+        ) => {
             return Err(spec_error(
                 "ablation",
                 format!(
@@ -1018,6 +1036,11 @@ pub struct Measures {
     pub least_live: u64,
     /// Births committed.
     pub births: u64,
+    /// Births whose genome was inherited from a different reproductive
+    /// parent's offspring. Zero for unchanged singleton cohorts and models
+    /// without inheritance shuffling; omitted zero values also read as zero.
+    #[serde(default, skip_serializing_if = "crate::observe::is_zero")]
+    pub shuffled_births: u64,
     /// Deaths committed.
     pub deaths: u64,
     /// The largest live generation at the end.
@@ -1030,7 +1053,7 @@ pub struct Measures {
     pub emitter_ticks: u64,
     /// Energy organisms paid to emit.
     pub emission_paid: f64,
-    /// Births whose child changed topology.
+    /// Accepted genomes whose mutation changed topology, before shuffling.
     pub topology_changes: u64,
     /// Parameters the births perturbed or replaced.
     pub mutated_parameters: u64,
@@ -1191,6 +1214,7 @@ impl Measures {
             peak_live: wide(tally.peak_live),
             least_live: wide(tally.least_live.unwrap_or(survey.live)),
             births: tally.births,
+            shuffled_births: tally.shuffled_births,
             deaths: tally.deaths,
             max_generation: u64::from(survey.max_generation),
             lineages_alive: wide(survey.lineages_alive),

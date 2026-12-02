@@ -14,6 +14,7 @@ use crate::v2::{V2Abi, V2Config, V2Feature};
 use crate::v3::{V3Abi, V3Config, V3Feature};
 use crate::v4::{V4Abi, V4Config, V4Feature};
 use crate::v5::{V5Abi, V5Config, V5Feature};
+use crate::v6::{V6Abi, V6Config, V6Feature};
 
 /// The configuration schema this build reads.
 pub const CONFIG_SCHEMA: &str = "frankenlife.config.v1";
@@ -92,6 +93,10 @@ pub struct RunConfig {
     /// `None` so all earlier canonical TOML hashes remain 100% byte-identical.
     #[serde(default)]
     pub v5: Option<V5Config>,
+    /// `[v6]`: continuum protoplasm configuration for `field-ecology-v6*` models.
+    /// Omitted when `None` so all earlier canonical TOML hashes stay byte-identical.
+    #[serde(default)]
+    pub v6: Option<V6Config>,
 }
 
 /// `[contact]` (plan §5.4): the contact models' body and its adhesion.
@@ -164,6 +169,9 @@ impl RunConfig {
     pub fn inv08_pure_field(&self) -> bool {
         if let Some(v5) = &self.v5 {
             return v5.inv08_pure_field() && self.contact.is_none();
+        }
+        if let Some(v6) = &self.v6 {
+            return v6.inv08_pure_field() && self.contact.is_none();
         }
         if let Some(v4) = &self.v4 {
             return v4.inv08_pure_field() && self.contact.is_none();
@@ -241,6 +249,24 @@ impl RunConfig {
     #[must_use]
     pub fn v5_feature_bitmask(&self) -> u64 {
         self.v5.as_ref().map_or(0, V5Config::feature_bitmask)
+    }
+
+    /// Effective 4-aligned pure-scientific ABI for `field-ecology-v6*` models.
+    #[must_use]
+    pub fn v6_abi(&self) -> Option<V6Abi> {
+        self.v6.as_ref().map(V6Config::abi)
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v6*` configuration.
+    #[must_use]
+    pub fn is_v6_feature_enabled(&self, feature: V6Feature) -> bool {
+        self.v6.as_ref().is_some_and(|v6| v6.is_enabled(feature))
+    }
+
+    /// Bitmask of active v6 features (`0` for all earlier configs).
+    #[must_use]
+    pub fn v6_feature_bitmask(&self) -> u64 {
+        self.v6.as_ref().map_or(0, V6Config::feature_bitmask)
     }
 }
 

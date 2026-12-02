@@ -52,6 +52,7 @@ pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 pub mod validate;
 
 pub use canonical::{Sha256Digest, Sha256Stream};
@@ -67,4 +68,5 @@ pub use v2::{FeatureOverride, V2Abi, V2Config, V2Feature, V2Profile, apply_featu
 pub use v3::{V3Abi, V3Config, V3Feature, WORLD_V3_CHUNK_VERSION};
 pub use v4::{V4Abi, V4Config, V4Feature, WORLD_V4_CHUNK_VERSION};
 pub use v5::{V5Abi, V5Config, V5Feature, WORLD_V5_CHUNK_VERSION};
+pub use v6::{V6Abi, V6Config, V6Feature, WORLD_V6_CHUNK_VERSION};
 pub use validate::{ValidatedConfig, ValidationReport, validate};

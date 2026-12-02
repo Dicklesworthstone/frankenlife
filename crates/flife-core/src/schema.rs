@@ -121,7 +121,7 @@ fn scope_of(section: &str, key: &str) -> Scope {
         ("", _) => Scope::Run,
         ("execution", "determinism" | "math_mode") => Scope::Numerics,
         ("execution", _) => Scope::Execution,
-        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual", _) => {
+        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual" | "v6.visual", _) => {
             Scope::Presentation
         }
         _ => Scope::Model,
@@ -2019,6 +2019,87 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v5.visual", "cell_radius_world_units", visual.cell_radius_world_units, U::WorldLength, Positive);
         r.boolean("v5.visual", "show_bonds", visual.show_bonds);
         r.boolean("v5.visual", "show_barriers", visual.show_barriers);
+    }
+
+    if let Some(v6) = &config.v6 {
+        let t = &v6.tissue;
+        r.float("v6.tissue", "base_radius", t.base_radius, U::WorldLength, Positive);
+        r.float("v6.tissue", "min_radius_mult", t.min_radius_mult, U::Dimensionless, Positive);
+        r.float("v6.tissue", "max_radius_mult", t.max_radius_mult, U::Dimensionless, Positive);
+        r.float("v6.tissue", "radius_growth_rate", t.radius_growth_rate, U::PerSimulationSecond, NonNegative);
+        r.float("v6.tissue", "struct_energy_base", t.struct_energy_base, U::Energy, NonNegative);
+        r.float("v6.tissue", "repulsion_stiffness", t.repulsion_stiffness, U::WorldLengthPerSecondSquared, NonNegative);
+        r.boolean("v6.tissue", "adhesion_enabled", t.adhesion_enabled);
+        r.float("v6.tissue", "adhesion_kin_strength", t.adhesion_kin_strength, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v6.tissue", "adhesion_hetero_strength", t.adhesion_hetero_strength, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v6.tissue", "adhesion_range_mult", t.adhesion_range_mult, U::Dimensionless, Positive);
+        r.float("v6.tissue", "viscoelastic_damping", t.viscoelastic_damping, U::PerSimulationSecond, NonNegative);
+        r.float("v6.tissue", "atp_conductance", t.atp_conductance, U::PerSimulationSecond, NonNegative);
+        r.float("v6.tissue", "max_transfer_fraction", t.max_transfer_fraction, U::Dimensionless, UnitPositive);
+        r.float("v6.tissue", "h_diffusion", t.h_diffusion, U::Dimensionless, UnitClosed);
+        r.float("v6.tissue", "h_update_rate", t.h_update_rate, U::Dimensionless, UnitPositive);
+        r.float("v6.tissue", "epi_modulation_strength", t.epi_modulation_strength, U::Dimensionless, NonNegative);
+        r.float("v6.tissue", "asymmetric_division_kick", t.asymmetric_division_kick, U::Dimensionless, NonNegative);
+
+        let f = &v6.fluid;
+        r.boolean("v6.fluid", "fluid_enabled", f.fluid_enabled);
+        r.float("v6.fluid", "fluid_viscosity", f.fluid_viscosity, U::Diffusion, NonNegative);
+        r.float("v6.fluid", "fluid_damping", f.fluid_damping, U::PerSimulationSecond, NonNegative);
+        r.float("v6.fluid", "drag_rate", f.drag_rate, U::PerSimulationSecond, NonNegative);
+        r.float("v6.fluid", "fluid_coupling", f.fluid_coupling, U::Dimensionless, NonNegative);
+        r.float("v6.fluid", "max_acceleration", f.max_acceleration, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v6.fluid", "max_speed", f.max_speed, U::WorldLengthPerSecond, Positive);
+        r.float("v6.fluid", "turn_rate_limit", f.turn_rate_limit, U::PerSimulationSecond, NonNegative);
+        r.float("v6.fluid", "active_work_cost", f.active_work_cost, U::EnergyPerSecond, NonNegative);
+        r.boolean("v6.fluid", "chem_enabled", f.chem_enabled);
+        r.float("v6.fluid", "chem_diffusion", f.chem_diffusion, U::Diffusion, NonNegative);
+        r.float("v6.fluid", "chem_decay_per_second", f.chem_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v6.fluid", "field_advection", f.field_advection, U::Dimensionless, UnitClosed);
+        r.float("v6.fluid", "metabolic_shed_rate", f.metabolic_shed_rate, U::Dimensionless, NonNegative);
+        r.float("v6.fluid", "active_emit_energy_rate", f.active_emit_energy_rate, U::EnergyPerSecond, NonNegative);
+        r.float("v6.fluid", "emit_signal_per_energy", f.emit_signal_per_energy, U::Dimensionless, NonNegative);
+        r.float("v6.fluid", "chem_force_strength", f.chem_force_strength, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v6.fluid", "chem_toxicity_rate", f.chem_toxicity_rate, U::EnergyPerSecond, NonNegative);
+        r.float("v6.fluid", "chem_toxicity_threshold", f.chem_toxicity_threshold, U::Dimensionless, NonNegative);
+        r.boolean("v6.fluid", "far_vision_enabled", f.far_vision_enabled);
+        r.float("v6.fluid", "gravity", f.gravity, U::WorldLengthPerSecondSquared, NonNegative);
+        r.text("v6.fluid", "layout", &f.layout);
+        r.int("v6.fluid", "chamber_count_x", f.chamber_count_x, U::Count, AtLeastOne);
+        r.int("v6.fluid", "chamber_count_y", f.chamber_count_y, U::Count, AtLeastOne);
+        r.int("v6.fluid", "wall_thickness_cells", f.wall_thickness_cells, U::Count, AtLeastOne);
+        r.int("v6.fluid", "slit_width_cells", f.slit_width_cells, U::Count, Any);
+
+        let e = &v6.ecology;
+        r.text("v6.ecology", "resource_mode", &e.resource_mode);
+        r.float("v6.ecology", "power_per_area", e.power_per_area, U::EnergyPerSecond, NonNegative);
+        r.int("v6.ecology", "plume_count", e.plume_count, U::Count, Any);
+        r.float("v6.ecology", "plume_radius", e.plume_radius, U::WorldLength, Positive);
+        r.float("v6.ecology", "plume_speed", e.plume_speed, U::WorldLengthPerSecond, NonNegative);
+        r.float("v6.ecology", "background_fraction", e.background_fraction, U::Dimensionless, UnitClosed);
+        r.float("v6.ecology", "canopy_shading", e.canopy_shading, U::Dimensionless, NonNegative);
+        r.float("v6.ecology", "organic_decay_per_second", e.organic_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v6.ecology", "organic_uptake_multiplier", e.organic_uptake_multiplier, U::Dimensionless, NonNegative);
+        r.float("v6.ecology", "interior_basal_fraction", e.interior_basal_fraction, U::Dimensionless, UnitPositive);
+        r.boolean("v6.ecology", "predation_enabled", e.predation_enabled);
+        r.float("v6.ecology", "bite_rate_per_second", e.bite_rate_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v6.ecology", "kin_mismatch_threshold", e.kin_mismatch_threshold, U::Dimensionless, UnitClosed);
+        r.float("v6.ecology", "predation_efficiency", e.predation_efficiency, U::Dimensionless, UnitClosed);
+        r.float("v6.ecology", "armor_damage_reduction", e.armor_damage_reduction, U::Dimensionless, UnitClosed);
+        r.float("v6.ecology", "armor_maintenance_per_second", e.armor_maintenance_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v6.ecology", "bite_maintenance_per_second", e.bite_maintenance_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v6.ecology", "senescence_scale_seconds", e.senescence_scale_seconds, U::SimulationSeconds, NonNegative);
+        r.float("v6.ecology", "senescence_max_multiplier", e.senescence_max_multiplier, U::Dimensionless, NonNegative);
+        r.float("v6.ecology", "somatic_weight_probability", e.somatic_weight_probability, U::Probability, UnitClosed);
+        r.float("v6.ecology", "germline_weight_probability", e.germline_weight_probability, U::Probability, UnitClosed);
+        r.float("v6.ecology", "weight_std", e.weight_std, U::Dimensionless, NonNegative);
+        r.float("v6.ecology", "macro_mutation_probability", e.macro_mutation_probability, U::Probability, UnitClosed);
+        r.float("v6.ecology", "trait_std", e.trait_std, U::Dimensionless, NonNegative);
+
+        let vis = &v6.visual;
+        r.text("v6.visual", "style", &vis.style);
+        r.text("v6.visual", "color_mode", &vis.color_mode);
+        r.boolean("v6.visual", "show_barriers", vis.show_barriers);
+        r.float("v6.visual", "field_overlay_alpha", vis.field_overlay_alpha, U::Dimensionless, UnitClosed);
     }
 
     r.0

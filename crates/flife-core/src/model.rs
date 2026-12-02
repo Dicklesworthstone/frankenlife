@@ -159,6 +159,20 @@ pub const FIELD_ECOLOGY_V5_FRESH_OFFSPRING: &str = "field-ecology-v5-fresh-offsp
 /// baseline chemistry and morphological traits mutate normally (neural agency control).
 pub const FIELD_ECOLOGY_V5_FIXED_CONTROLLER: &str = "field-ecology-v5-fixed-controller";
 
+/// Continuum protoplasm biosphere (`field-ecology-v6`): variable-radius packed tissues,
+/// 12-plane viscous fluid & 8-channel chemical moats/cross-feeding, 3-level vision & 40->H->28 brains.
+pub const FIELD_ECOLOGY_V6: &str = "field-ecology-v6";
+
+/// [`FIELD_ECOLOGY_V6`] with all-zero raw controller outputs (mechanics/chemistry-only control).
+pub const FIELD_ECOLOGY_V6_CHEMISTRY_ONLY: &str = "field-ecology-v6-chemistry-only";
+
+/// [`FIELD_ECOLOGY_V6`] with founder-drawn newborn genomes (inheritance control).
+pub const FIELD_ECOLOGY_V6_FRESH_OFFSPRING: &str = "field-ecology-v6-fresh-offspring";
+
+/// [`FIELD_ECOLOGY_V6`] with fixed controller weights across births while
+/// chemistry and size traits mutate normally (neural agency control).
+pub const FIELD_ECOLOGY_V6_FIXED_CONTROLLER: &str = "field-ecology-v6-fixed-controller";
+
 /// Whether `model` names one of the four `field-ecology-v2*` models.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
@@ -206,6 +220,34 @@ pub fn is_v5_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V5_FIXED_CONTROLLER
     )
 }
+
+/// Whether `model` names one of the four `field-ecology-v6*` models.
+#[must_use]
+pub fn is_v6_model(model: &str) -> bool {
+    matches!(
+        model,
+        FIELD_ECOLOGY_V6
+            | FIELD_ECOLOGY_V6_CHEMISTRY_ONLY
+            | FIELD_ECOLOGY_V6_FRESH_OFFSPRING
+            | FIELD_ECOLOGY_V6_FIXED_CONTROLLER
+    )
+}
+
+/// Diffusible chemical morphogen/toxin channels in `field-ecology-v6` (`8`).
+pub const V6_CHEM_CHANNELS: u32 = 8;
+
+/// Dynamic F32 field planes in `V6FieldState`:
+/// `E_ambient` + `E_organic` + `8` chemical channels + `u_x` + `u_y` = `12` planes.
+pub const V6_FIELD_PLANES: u32 = 12;
+
+/// Total 4-aligned SO(2)-invariant multi-scale sensor inputs in `field-ecology-v6` (`40`).
+pub const V6_SENSOR_WIDTH: u32 = 40;
+
+/// Per-organism recurrent bioelectric/epigenetic memory width in `field-ecology-v6` (`8`).
+pub const V6_RECURRENT_WIDTH: u32 = 8;
+
+/// Total 4-aligned linear controller output width in `field-ecology-v6` (`28`).
+pub const V6_ACTION_WIDTH: u32 = 28;
 
 /// Diffusible chemical signal channels in `field-ecology-v5` (`4`, SIMD `float4`-aligned).
 pub const V5_CHEM_CHANNELS: u32 = 4;
@@ -418,6 +460,17 @@ pub fn v5_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
         .ok_or(CoreError::Overflow {
             quantity: "v5 parameter count",
         })
+}
+
+/// Parameters (weights plus biases) of a `field-ecology-v6` protoplasm controller `40 -> h -> 28`.
+/// - `h = 24` -> `1,684` F16 parameters (`3,368` bytes/cell).
+/// - `h = 32` -> `2,236` F16 parameters (`4,472` bytes/cell).
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] for zero `h`;
+/// [`CoreError::Overflow`] past `u64::MAX`.
+pub fn v6_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
+    dense_parameter_count(V6_SENSOR_WIDTH, &[h], V6_ACTION_WIDTH)
 }
 
 /// Bytes for `organisms` genomes of `parameters` each at `dtype_bytes`

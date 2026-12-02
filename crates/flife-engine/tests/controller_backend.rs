@@ -31,6 +31,10 @@ fn config() -> ValidatedConfig {
 
 /// Meets the spatial pass and pre-settlement thresholds, so the off-CPU
 /// overlap reaches the early observation-field debit as well as uptake.
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure is a test failure"
+)]
 fn large_spatial_config() -> ValidatedConfig {
     let mut config = RunConfig::from_toml(PRESET).expect("the preset parses");
     config.world.grid_width = 256;
@@ -391,6 +395,10 @@ impl ControllerBackend for OverlappedFlatReferenceBatch {
         self.inner.evaluate(jobs, outputs)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "fault injection requires completed fixture outputs"
+    )]
     fn evaluate_flat_f32(
         &mut self,
         jobs: &[FlatControllerJob<'_>],

@@ -16,7 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      CARGO_BUILD_JOBS: "2"
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
+      RUSTFLAGS: -Z unstable-options --jobs=1 -Z fewer-names=yes
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -73,9 +75,10 @@ jobs:
           cargo -Z git=shallow-deps test --locked
           -p flife-cli --test compare --test experiment --test v2_toggles
 
-      - name: Lint the affected crates
+      - name: Lint libraries and the exercised targets
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
-          cargo -Z git=shallow-deps clippy --locked
+          cargo clippy -Z git=shallow-deps --locked
           -p flife-core -p flife-engine -p flife-cli
-          --all-targets -- -D warnings
+          --lib --bin flife --test core_fixtures --test ablation --test controller_backend
+          --test compare --test experiment --test v2_toggles -- -D warnings

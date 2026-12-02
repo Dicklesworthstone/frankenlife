@@ -1,0 +1,188 @@
+//! Lean, 4-aligned excitable neural particle-tissue ABI (`28 -> H -> 12`)
+//! for `field-ecology-v7`.
+//!
+//! Designed for `400k–1M+` live independent cells on Apple Metal 3.0 (`H = 12`
+//! -> `504` F16 weights = `1,008` bytes/cell):
+//! - Inputs (`28`, 4-aligned): self energy/age/dE/contacts, own 4D bioelectric
+//!   state `s`, velocity & local energy, body-frame kin/non-kin directional
+//!   sectors, mean neighbor state `s_nb`, **forward-minus-back neighbor signal
+//!   gradient `s_grad_fwd`** (enabling travelling bioelectric waves), and
+//!   2-scale energy & scent gradients.
+//! - Outputs (`12`, 4-aligned): thrust `(fwd, lat)`, torque, Particle-Life
+//!   `force_gain`, gap-junction `share_gate`, directional `bite_gate`,
+//!   `repro_gate`, oriented `divide_angle`, and 4D bioelectric `s_drive`.
+//! - Asymmetric Particle-Life affinity `s_i^T K_i s_j` with heritable `4 x 4` `K_i`.
+
+use flife_core::CoreError;
+use flife_core::binary16::F16;
+use flife_core::model::{
+    V7_ACTION_WIDTH, V7_INTERACT_PARAMS, V7_SENSOR_WIDTH, V7_STATE_CHANNELS,
+    v7_brain_parameter_count,
+};
+
+/// Body-frame directional sensor width (`28`).
+pub const V7_INPUT_LEN: usize = V7_SENSOR_WIDTH as usize;
+/// Linear controller output width (`12`).
+pub const V7_RAW_OUT_LEN: usize = V7_ACTION_WIDTH as usize;
+/// Bioelectric / genetic / scent channel width (`4`).
+pub const V7_STATE_LEN: usize = V7_STATE_CHANNELS as usize;
+/// Entries in the heritable asymmetric `4 x 4` interaction matrix `K` (`16`).
+pub const V7_K_LEN: usize = V7_INTERACT_PARAMS as usize;
+
+/// Exact shape of a `field-ecology-v7` `28 -> H -> 12` F16 controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V7BrainShape {
+    /// Hidden layer width `H` (multiple of 4 in `8..=48`; default `12`).
+    pub hidden: usize,
+    /// Total F16 parameter count `(28 + 1) * H + (H + 1) * 12`.
+    pub total_params: usize,
+    /// Offset of `b1` (`28 * H`).
+    pub off_b1: usize,
+    /// Offset of `W2` (`29 * H`).
+    pub off_w2: usize,
+    /// Offset of `b2` (`29 * H + 12 * H`).
+    pub off_b2: usize,
+}
+
+impl V7BrainShape {
+    /// Construct shape from hidden width `h`.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on invalid `h`.
+    pub fn new(h: u32) -> Result<Self, CoreError> {
+        let total = usize::try_from(v7_brain_parameter_count(h)?).map_err(|_| {
+            CoreError::Overflow {
+                quantity: "v7 brain shape",
+            }
+        })?;
+        let hidden = h as usize;
+        let off_b1 = V7_INPUT_LEN * hidden;
+        let off_w2 = off_b1 + hidden;
+        let off_b2 = off_w2 + hidden * V7_RAW_OUT_LEN;
+        Ok(Self {
+            hidden,
+            total_params: total,
+            off_b1,
+            off_w2,
+            off_b2,
+        })
+    }
+}
+
+/// Decoded per-cell actions from the `12` linear neural outputs (`C.11`: single activation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct V7DecodedAction {
+    /// Active forward swimming thrust in `[-1, 1]`.
+    pub thrust_fwd: f32,
+    /// Active lateral swimming thrust in `[-1, 1]`.
+    pub thrust_lat: f32,
+    /// Angular turning torque in `[-1, 1]`.
+    pub torque: f32,
+    /// Local asymmetric Particle-Life force gain in `[0, 1]`.
+    pub force_gain: f32,
+    /// Gap-junction ATP sharing gate in `[0, 1]`.
+    pub share_gate: f32,
+    /// Forward-cone directional predation effort in `[0, 1]`.
+    pub bite_gate: f32,
+    /// Mitosis propensity gate in `[0, 1]`.
+    pub repro_gate: f32,
+    /// Oriented mitosis cleavage angle offset in `[-pi, pi]`.
+    pub divide_angle: f32,
+    /// 4D excitable bioelectric state drive in `[-1, 1]^4`.
+    pub s_drive: [f32; V7_STATE_LEN],
+}
+
+/// Normalize a 4D vector onto `S^3` (fallback `+e_0` if degenerate).
+#[inline]
+#[must_use]
+pub fn normalize4_v7(v: [f32; V7_STATE_LEN]) -> [f32; V7_STATE_LEN] {
+    let n2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3];
+    if n2 > 1e-12 && n2.is_finite() {
+        let inv = n2.sqrt().recip();
+        [v[0] * inv, v[1] * inv, v[2] * inv, v[3] * inv]
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// Dot product of two 4D vectors.
+#[inline]
+#[must_use]
+pub fn dot4_v7(a: [f32; V7_STATE_LEN], b: [f32; V7_STATE_LEN]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+}
+
+/// Evaluate asymmetric Particle-Life affinity `s_i^T K_i s_j`, clamped to `[-2.5, 2.5]`.
+#[inline]
+#[must_use]
+pub fn interact_affinity_v7(
+    s_i: [f32; V7_STATE_LEN],
+    k_i: &[f32; V7_K_LEN],
+    s_j: [f32; V7_STATE_LEN],
+) -> f32 {
+    let mut sum = 0.0_f32;
+    for (r, &sr) in s_i.iter().enumerate() {
+        let row = r * V7_STATE_LEN;
+        let ks = k_i[row] * s_j[0]
+            + k_i[row + 1] * s_j[1]
+            + k_i[row + 2] * s_j[2]
+            + k_i[row + 3] * s_j[3];
+        sum += sr * ks;
+    }
+    sum.clamp(-2.5, 2.5)
+}
+
+#[inline]
+fn sigmoid_f32(x: f32) -> f32 {
+    1.0 / (1.0 + (-x.clamp(-16.0, 16.0)).exp())
+}
+
+/// Evaluate one independent `28 -> H -> 12` F16 controller in exact F32 bias-first order.
+#[must_use]
+pub fn eval_v7_controller_f16(
+    inputs: &[f32; V7_INPUT_LEN],
+    weights_f16: &[u16],
+    shape: V7BrainShape,
+) -> [f32; V7_RAW_OUT_LEN] {
+    let mut hidden = [0.0_f32; 48];
+    let h_len = shape.hidden.min(48);
+    for (j, h_slot) in hidden.iter_mut().enumerate().take(h_len) {
+        let mut acc = F16::from_bits(weights_f16[shape.off_b1 + j]).to_f32();
+        let row = j * V7_INPUT_LEN;
+        for (k, &inp) in inputs.iter().enumerate() {
+            acc += F16::from_bits(weights_f16[row + k]).to_f32() * inp;
+        }
+        *h_slot = acc.clamp(-16.0, 16.0).tanh();
+    }
+    let mut raw = [0.0_f32; V7_RAW_OUT_LEN];
+    for (o, out_slot) in raw.iter_mut().enumerate() {
+        let mut acc = F16::from_bits(weights_f16[shape.off_b2 + o]).to_f32();
+        let row = shape.off_w2 + o * h_len;
+        for (j, &hj) in hidden.iter().enumerate().take(h_len) {
+            acc += F16::from_bits(weights_f16[row + j]).to_f32() * hj;
+        }
+        *out_slot = acc;
+    }
+    raw
+}
+
+/// Decode the `12` linear outputs into bounded physical actions (`C.11`: single activation).
+#[must_use]
+pub fn decode_v7_action(raw: &[f32; V7_RAW_OUT_LEN]) -> V7DecodedAction {
+    V7DecodedAction {
+        thrust_fwd: raw[0].clamp(-12.0, 12.0).tanh(),
+        thrust_lat: raw[1].clamp(-12.0, 12.0).tanh(),
+        torque: raw[2].clamp(-12.0, 12.0).tanh(),
+        force_gain: sigmoid_f32(raw[3]),
+        share_gate: sigmoid_f32(raw[4]),
+        bite_gate: sigmoid_f32(raw[5] - 0.5),
+        repro_gate: sigmoid_f32(raw[6] + 0.5),
+        divide_angle: raw[7].clamp(-12.0, 12.0).tanh() * core::f32::consts::PI,
+        s_drive: [
+            raw[8].clamp(-12.0, 12.0).tanh(),
+            raw[9].clamp(-12.0, 12.0).tanh(),
+            raw[10].clamp(-12.0, 12.0).tanh(),
+            raw[11].clamp(-12.0, 12.0).tanh(),
+        ],
+    }
+}

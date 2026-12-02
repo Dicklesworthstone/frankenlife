@@ -37,6 +37,7 @@ pub mod v3_controller;
 pub mod v4_abi;
 pub mod v5_abi;
 pub mod v6_abi;
+pub mod v7_abi;
 pub mod weights;
 
 pub use actions::{

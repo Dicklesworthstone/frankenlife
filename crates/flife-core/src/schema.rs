@@ -121,7 +121,7 @@ fn scope_of(section: &str, key: &str) -> Scope {
         ("", _) => Scope::Run,
         ("execution", "determinism" | "math_mode") => Scope::Numerics,
         ("execution", _) => Scope::Execution,
-        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual" | "v6.visual", _) => {
+        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual" | "v6.visual" | "v7.visual", _) => {
             Scope::Presentation
         }
         _ => Scope::Model,
@@ -2100,6 +2100,73 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.text("v6.visual", "color_mode", &vis.color_mode);
         r.boolean("v6.visual", "show_barriers", vis.show_barriers);
         r.float("v6.visual", "field_overlay_alpha", vis.field_overlay_alpha, U::Dimensionless, UnitClosed);
+    }
+
+    if let Some(v7) = &config.v7 {
+        let p = &v7.physics;
+        r.float("v7.physics", "cell_radius", p.cell_radius, U::WorldLength, Positive);
+        r.float("v7.physics", "interaction_radius", p.interaction_radius, U::WorldLength, Positive);
+        r.float("v7.physics", "repulsion_stiffness", p.repulsion_stiffness, U::WorldLengthPerSecondSquared, NonNegative);
+        r.boolean("v7.physics", "particle_life_enabled", p.particle_life_enabled);
+        r.float("v7.physics", "particle_life_strength", p.particle_life_strength, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v7.physics", "kin_cohesion_bias", p.kin_cohesion_bias, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v7.physics", "polarity_alignment", p.polarity_alignment, U::PerSimulationSecond, NonNegative);
+        r.float("v7.physics", "drag_rate", p.drag_rate, U::PerSimulationSecond, NonNegative);
+        r.float("v7.physics", "max_acceleration", p.max_acceleration, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v7.physics", "max_speed", p.max_speed, U::WorldLengthPerSecond, Positive);
+        r.float("v7.physics", "turn_rate_limit", p.turn_rate_limit, U::PerSimulationSecond, NonNegative);
+        r.float("v7.physics", "active_work_cost", p.active_work_cost, U::EnergyPerSecond, NonNegative);
+        r.float("v7.physics", "state_update_rate", p.state_update_rate, U::Dimensionless, UnitPositive);
+        r.boolean("v7.physics", "excitable_signaling", p.excitable_signaling);
+        r.float("v7.physics", "gravity", p.gravity, U::WorldLengthPerSecondSquared, NonNegative);
+
+        let f = &v7.field;
+        r.text("v7.field", "layout", &f.layout);
+        r.int("v7.field", "chamber_count_x", f.chamber_count_x, U::Count, AtLeastOne);
+        r.int("v7.field", "chamber_count_y", f.chamber_count_y, U::Count, AtLeastOne);
+        r.int("v7.field", "wall_thickness_cells", f.wall_thickness_cells, U::Count, AtLeastOne);
+        r.int("v7.field", "slit_width_cells", f.slit_width_cells, U::Count, Any);
+        r.float("v7.field", "energy_diffusion", f.energy_diffusion, U::Diffusion, NonNegative);
+        r.float("v7.field", "energy_decay_per_second", f.energy_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v7.field", "organic_decay_per_second", f.organic_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v7.field", "scent_diffusion", f.scent_diffusion, U::Diffusion, NonNegative);
+        r.float("v7.field", "scent_decay_per_second", f.scent_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v7.field", "scent_emit_rate", f.scent_emit_rate, U::Dimensionless, NonNegative);
+        r.float("v7.field", "scent_force_strength", f.scent_force_strength, U::WorldLengthPerSecondSquared, NonNegative);
+
+        let e = &v7.ecology;
+        r.text("v7.ecology", "resource_mode", &e.resource_mode);
+        r.float("v7.ecology", "power_per_area", e.power_per_area, U::EnergyPerSecond, NonNegative);
+        r.int("v7.ecology", "source_count", e.source_count, U::Count, Any);
+        r.float("v7.ecology", "source_radius", e.source_radius, U::WorldLength, Positive);
+        r.float("v7.ecology", "source_speed", e.source_speed, U::WorldLengthPerSecond, NonNegative);
+        r.float("v7.ecology", "oasis_period_seconds", e.oasis_period_seconds, U::SimulationSeconds, Positive);
+        r.float("v7.ecology", "background_fraction", e.background_fraction, U::Dimensionless, UnitClosed);
+        r.float("v7.ecology", "canopy_shading", e.canopy_shading, U::Dimensionless, NonNegative);
+        r.float("v7.ecology", "organic_uptake_multiplier", e.organic_uptake_multiplier, U::Dimensionless, NonNegative);
+        r.float("v7.ecology", "share_conductance", e.share_conductance, U::PerSimulationSecond, NonNegative);
+        r.float("v7.ecology", "max_share_fraction", e.max_share_fraction, U::Dimensionless, UnitPositive);
+        r.boolean("v7.ecology", "predation_enabled", e.predation_enabled);
+        r.float("v7.ecology", "bite_rate_per_second", e.bite_rate_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v7.ecology", "kin_mismatch_threshold", e.kin_mismatch_threshold, U::Dimensionless, UnitClosed);
+        r.float("v7.ecology", "predation_efficiency", e.predation_efficiency, U::Dimensionless, UnitClosed);
+        r.float("v7.ecology", "contact_shield_strength", e.contact_shield_strength, U::Dimensionless, UnitClosed);
+        r.float("v7.ecology", "senescence_scale_seconds", e.senescence_scale_seconds, U::SimulationSeconds, NonNegative);
+        r.float("v7.ecology", "senescence_max_multiplier", e.senescence_max_multiplier, U::Dimensionless, NonNegative);
+        r.float("v7.ecology", "somatic_weight_probability", e.somatic_weight_probability, U::Probability, UnitClosed);
+        r.float("v7.ecology", "germline_weight_probability", e.germline_weight_probability, U::Probability, UnitClosed);
+        r.float("v7.ecology", "germline_split_probability", e.germline_split_probability, U::Probability, UnitClosed);
+        r.float("v7.ecology", "crossover_probability", e.crossover_probability, U::Probability, UnitClosed);
+        r.float("v7.ecology", "weight_std", e.weight_std, U::Dimensionless, NonNegative);
+        r.float("v7.ecology", "interact_k_std", e.interact_k_std, U::Dimensionless, NonNegative);
+        r.float("v7.ecology", "gene_id_std", e.gene_id_std, U::Dimensionless, NonNegative);
+        r.float("v7.ecology", "asymmetric_state_kick", e.asymmetric_state_kick, U::Dimensionless, NonNegative);
+
+        let vis = &v7.visual;
+        r.text("v7.visual", "style", &vis.style);
+        r.text("v7.visual", "color_mode", &vis.color_mode);
+        r.boolean("v7.visual", "show_barriers", vis.show_barriers);
+        r.float("v7.visual", "exposure", vis.exposure, U::Dimensionless, Positive);
     }
 
     r.0

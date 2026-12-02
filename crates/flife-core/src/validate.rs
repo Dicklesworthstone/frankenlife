@@ -24,14 +24,16 @@ use crate::model::{
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
     FIELD_ECOLOGY_V3_FIXED_CONTROLLER, FIELD_ECOLOGY_V4_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V5_FIXED_CONTROLLER, FIELD_ECOLOGY_V6_FIXED_CONTROLLER, INTRINSIC_INPUTS,
+    FIELD_ECOLOGY_V5_FIXED_CONTROLLER, FIELD_ECOLOGY_V6_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V7_FIXED_CONTROLLER, INTRINSIC_INPUTS,
     MAXIMUM_CONTACT_SWEEPS, MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH, MOMENT_CHANNELS,
     SENSOR_WIDTH, V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, V4_ACTION_WIDTH,
     V4_MOMENT_CHANNELS, V4_SENSOR_WIDTH, V5_ACTION_WIDTH, V5_CHEM_CHANNELS, V5_SENSOR_WIDTH,
-    V6_ACTION_WIDTH, V6_CHEM_CHANNELS, V6_SENSOR_WIDTH, dense_parameter_count, genome_bank_bytes,
-    is_v2_model, is_v3_model, is_v4_model, is_v5_model, is_v6_model,
-    skip_recurrent_parameter_count, v4_brain_parameter_count, v5_brain_parameter_count,
-    v6_brain_parameter_count,
+    V6_ACTION_WIDTH, V6_CHEM_CHANNELS, V6_SENSOR_WIDTH, V7_ACTION_WIDTH, V7_SENSOR_WIDTH,
+    V7_STATE_CHANNELS, dense_parameter_count, genome_bank_bytes, is_v2_model, is_v3_model,
+    is_v4_model, is_v5_model, is_v6_model, is_v7_model, skip_recurrent_parameter_count,
+    v4_brain_parameter_count, v5_brain_parameter_count, v6_brain_parameter_count,
+    v7_brain_parameter_count,
 };
 use crate::registry::{self, REGISTRY};
 use crate::schema::{self, FloatBound, IntBound, Kind, Value};
@@ -40,6 +42,7 @@ use crate::v3::{self, V3Abi, V3Feature};
 use crate::v4::{self, V4Abi, V4Feature};
 use crate::v5::{self, V5Abi, V5Feature};
 use crate::v6::{self, V6Abi, V6Feature};
+use crate::v7::{self, V7Abi, V7Feature};
 
 /// Quantities derived while validating (plan A.2).
 #[derive(Debug, Clone, PartialEq)]
@@ -247,6 +250,24 @@ impl ValidatedConfig {
     pub fn v6_feature_bitmask(&self) -> u64 {
         self.config.v6_feature_bitmask()
     }
+
+    /// Effective 4-aligned pure-scientific ABI for `field-ecology-v7*` models.
+    #[must_use]
+    pub fn v7_abi(&self) -> Option<V7Abi> {
+        self.config.v7_abi()
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v7*` configuration.
+    #[must_use]
+    pub fn is_v7_feature_enabled(&self, feature: V7Feature) -> bool {
+        self.config.is_v7_feature_enabled(feature)
+    }
+
+    /// Bitmask of active v7 features (`0` on earlier models).
+    #[must_use]
+    pub fn v7_feature_bitmask(&self) -> u64 {
+        self.config.v7_feature_bitmask()
+    }
 }
 
 #[derive(Default)]
@@ -387,6 +408,11 @@ fn check_text(path: &str, text: &str, issues: &mut Issues) {
                 issues.add(path, problem);
             }
         }
+        p if p.starts_with("v7.") => {
+            if let Some(problem) = v7::validate_v7_text(p, text) {
+                issues.add(path, problem);
+            }
+        }
         _ => issues.add(path, "has no text format rule"),
     }
 }
@@ -409,6 +435,7 @@ pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
     v4::validate_v4(&config, &mut issues.0);
     v5::validate_v5(&config, &mut issues.0);
     v6::validate_v6(&config, &mut issues.0);
+    v7::validate_v7(&config, &mut issues.0);
     let report = check_model(&config, &mut issues);
     match report {
         Some(report) if issues.0.is_empty() => Ok(ValidatedConfig { config, report }),
@@ -429,8 +456,13 @@ pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
 /// its presence in `v2::validate_v2`).
 fn check_contact(config: &RunConfig, issues: &mut Issues) {
     let model = config.model.as_str();
-    if is_v3_model(model) || is_v4_model(model) || is_v5_model(model) || is_v6_model(model) {
-        // `v3`..`v6` validators refuse legacy `[contact]` explicitly.
+    if is_v3_model(model)
+        || is_v4_model(model)
+        || is_v5_model(model)
+        || is_v6_model(model)
+        || is_v7_model(model)
+    {
+        // `v3`..`v7` validators refuse legacy `[contact]` explicitly.
         return;
     }
     if is_v2_model(model) {
@@ -725,6 +757,12 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
             "independent-protoplasm-mlp-v6 belongs only to field-ecology-v6* models",
         );
     }
+    if family == "independent-excitable-mlp-v7" && !is_v7_model(&config.model) {
+        issues.add(
+            "controller.family",
+            "independent-excitable-mlp-v7 belongs only to field-ecology-v7* models",
+        );
+    }
 }
 
 /// The cross-key rules. Returns the report when every derived quantity
@@ -745,7 +783,47 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     let v4_model = is_v4_model(&config.model);
     let v5_model = is_v5_model(&config.model);
     let v6_model = is_v6_model(&config.model);
-    let default_parameter_count = if v6_model {
+    let v7_model = is_v7_model(&config.model);
+    let default_parameter_count = if v7_model {
+        if world.moment_channels != V7_STATE_CHANNELS {
+            issues.add(
+                "world.moment_channels",
+                format!(
+                    "field-ecology-v7 has {V7_STATE_CHANNELS} scent/state channels, got {}",
+                    world.moment_channels
+                ),
+            );
+        }
+        if sensors.schema != "excitable-particle-28-v7" {
+            issues.add(
+                "sensors.schema",
+                format!(
+                    "field-ecology-v7 requires sensors.schema = \"excitable-particle-28-v7\", got `{}`",
+                    sensors.schema
+                ),
+            );
+        }
+        if controller.input_width != V7_SENSOR_WIDTH {
+            issues.add(
+                "controller.input_width",
+                format!(
+                    "excitable-particle-28-v7 produces {V7_SENSOR_WIDTH} body-frame inputs, got {}",
+                    controller.input_width
+                ),
+            );
+        }
+        if controller.output_width != V7_ACTION_WIDTH {
+            issues.add(
+                "controller.output_width",
+                format!(
+                    "field-ecology-v7 decodes {V7_ACTION_WIDTH} linear outputs, got {}",
+                    controller.output_width
+                ),
+            );
+        }
+        let h = controller.hidden_widths.first().copied().unwrap_or(0);
+        v7_brain_parameter_count(h)
+    } else if v6_model {
         if world.moment_channels != V6_CHEM_CHANNELS {
             issues.add(
                 "world.moment_channels",
@@ -936,6 +1014,12 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 "protoplasm-multiscale-40-v6 belongs only to field-ecology-v6* models",
             );
         }
+        if sensors.schema == "excitable-particle-28-v7" {
+            issues.add(
+                "sensors.schema",
+                "excitable-particle-28-v7 belongs only to field-ecology-v7* models",
+            );
+        }
         let expected_inputs = u64::from(world.moment_channels)
             .saturating_add(1)
             .saturating_mul(3)
@@ -1097,7 +1181,8 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
         || config.model == FIELD_ECOLOGY_V3_FIXED_CONTROLLER
         || config.model == FIELD_ECOLOGY_V4_FIXED_CONTROLLER
         || config.model == FIELD_ECOLOGY_V5_FIXED_CONTROLLER
-        || config.model == FIELD_ECOLOGY_V6_FIXED_CONTROLLER;
+        || config.model == FIELD_ECOLOGY_V6_FIXED_CONTROLLER
+        || config.model == FIELD_ECOLOGY_V7_FIXED_CONTROLLER;
     let any_v3_controller_mutation = !fixed_controller
         && config.v3.as_ref().is_some_and(|v3| {
             v3.mutation.correlated_std > 0.0

@@ -15,6 +15,7 @@ use crate::v3::{V3Abi, V3Config, V3Feature};
 use crate::v4::{V4Abi, V4Config, V4Feature};
 use crate::v5::{V5Abi, V5Config, V5Feature};
 use crate::v6::{V6Abi, V6Config, V6Feature};
+use crate::v7::{V7Abi, V7Config, V7Feature};
 
 /// The configuration schema this build reads.
 pub const CONFIG_SCHEMA: &str = "frankenlife.config.v1";
@@ -97,6 +98,10 @@ pub struct RunConfig {
     /// Omitted when `None` so all earlier canonical TOML hashes stay byte-identical.
     #[serde(default)]
     pub v6: Option<V6Config>,
+    /// `[v7]`: excitable neural particle-tissue configuration for `field-ecology-v7*` models.
+    /// Omitted when `None` so all earlier canonical TOML hashes stay byte-identical.
+    #[serde(default)]
+    pub v7: Option<V7Config>,
 }
 
 /// `[contact]` (plan §5.4): the contact models' body and its adhesion.
@@ -172,6 +177,9 @@ impl RunConfig {
         }
         if let Some(v6) = &self.v6 {
             return v6.inv08_pure_field() && self.contact.is_none();
+        }
+        if let Some(v7) = &self.v7 {
+            return v7.inv08_pure_field() && self.contact.is_none();
         }
         if let Some(v4) = &self.v4 {
             return v4.inv08_pure_field() && self.contact.is_none();
@@ -267,6 +275,24 @@ impl RunConfig {
     #[must_use]
     pub fn v6_feature_bitmask(&self) -> u64 {
         self.v6.as_ref().map_or(0, V6Config::feature_bitmask)
+    }
+
+    /// Effective 4-aligned pure-scientific ABI for `field-ecology-v7*` models.
+    #[must_use]
+    pub fn v7_abi(&self) -> Option<V7Abi> {
+        self.v7.as_ref().map(V7Config::abi)
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v7*` configuration.
+    #[must_use]
+    pub fn is_v7_feature_enabled(&self, feature: V7Feature) -> bool {
+        self.v7.as_ref().is_some_and(|v7| v7.is_enabled(feature))
+    }
+
+    /// Bitmask of active v7 features (`0` for all earlier configs).
+    #[must_use]
+    pub fn v7_feature_bitmask(&self) -> u64 {
+        self.v7.as_ref().map_or(0, V7Config::feature_bitmask)
     }
 }
 

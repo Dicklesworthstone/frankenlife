@@ -173,6 +173,21 @@ pub const FIELD_ECOLOGY_V6_FRESH_OFFSPRING: &str = "field-ecology-v6-fresh-offsp
 /// chemistry and size traits mutate normally (neural agency control).
 pub const FIELD_ECOLOGY_V6_FIXED_CONTROLLER: &str = "field-ecology-v6-fixed-controller";
 
+/// Excitable neural particle-tissue biosphere (`field-ecology-v7`): asymmetric
+/// `4x4` Particle-Life state forces, directional `28 -> H -> 12` F16 brains,
+/// lean 6-plane field, and high-turnover Darwinian selection at `400k–1M` scale.
+pub const FIELD_ECOLOGY_V7: &str = "field-ecology-v7";
+
+/// [`FIELD_ECOLOGY_V7`] with all-zero raw controller outputs (mechanics-only control).
+pub const FIELD_ECOLOGY_V7_CHEMISTRY_ONLY: &str = "field-ecology-v7-chemistry-only";
+
+/// [`FIELD_ECOLOGY_V7`] with founder-drawn newborn genomes (no heredity control).
+pub const FIELD_ECOLOGY_V7_FRESH_OFFSPRING: &str = "field-ecology-v7-fresh-offspring";
+
+/// [`FIELD_ECOLOGY_V7`] with fixed controller weights across births while
+/// `gene_id` and `interact_k` traits mutate normally (neural agency control).
+pub const FIELD_ECOLOGY_V7_FIXED_CONTROLLER: &str = "field-ecology-v7-fixed-controller";
+
 /// Whether `model` names one of the four `field-ecology-v2*` models.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
@@ -248,6 +263,33 @@ pub const V6_RECURRENT_WIDTH: u32 = 8;
 
 /// Total 4-aligned linear controller output width in `field-ecology-v6` (`28`).
 pub const V6_ACTION_WIDTH: u32 = 28;
+
+/// Whether `model` names one of the four `field-ecology-v7*` models.
+#[must_use]
+pub fn is_v7_model(model: &str) -> bool {
+    matches!(
+        model,
+        FIELD_ECOLOGY_V7
+            | FIELD_ECOLOGY_V7_CHEMISTRY_ONLY
+            | FIELD_ECOLOGY_V7_FRESH_OFFSPRING
+            | FIELD_ECOLOGY_V7_FIXED_CONTROLLER
+    )
+}
+
+/// Bioelectric state / scent / genetic-identity channel count in `field-ecology-v7` (`4`).
+pub const V7_STATE_CHANNELS: u32 = 4;
+
+/// Dynamic F32 field planes in `V7FieldState`: `E_amb`, `E_org`, `C_0..C_3` (`6`).
+pub const V7_FIELD_PLANES: u32 = 6;
+
+/// Total 4-aligned body-frame directional sensor inputs in `field-ecology-v7` (`28`).
+pub const V7_SENSOR_WIDTH: u32 = 28;
+
+/// Total 4-aligned linear controller outputs in `field-ecology-v7` (`12`).
+pub const V7_ACTION_WIDTH: u32 = 12;
+
+/// Entries in each cell's heritable asymmetric `4 x 4` Particle-Life matrix `K` (`16`).
+pub const V7_INTERACT_PARAMS: u32 = 16;
 
 /// Diffusible chemical signal channels in `field-ecology-v5` (`4`, SIMD `float4`-aligned).
 pub const V5_CHEM_CHANNELS: u32 = 4;
@@ -471,6 +513,17 @@ pub fn v5_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
 /// [`CoreError::Overflow`] past `u64::MAX`.
 pub fn v6_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
     dense_parameter_count(V6_SENSOR_WIDTH, &[h], V6_ACTION_WIDTH)
+}
+
+/// Parameters (weights plus biases) of a `field-ecology-v7` excitable controller `28 -> h -> 12`.
+/// - `h = 12` -> `504` F16 parameters (`1,008` bytes/cell).
+/// - `h = 16` -> `668` F16 parameters (`1,336` bytes/cell).
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] for zero `h`;
+/// [`CoreError::Overflow`] past `u64::MAX`.
+pub fn v7_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
+    dense_parameter_count(V7_SENSOR_WIDTH, &[h], V7_ACTION_WIDTH)
 }
 
 /// Bytes for `organisms` genomes of `parameters` each at `dtype_bytes`

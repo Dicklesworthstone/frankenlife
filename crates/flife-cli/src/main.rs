@@ -633,6 +633,14 @@ enum Command {
         #[command(subcommand)]
         action: V6Action,
     },
+    /// First-principles `field-ecology-v7` ("Excitable Neural Particle-Tissue") engine:
+    /// high-scale (`250k–1M+` cells) asymmetric heritable Particle-Life + 28->H->12 F16 excitable
+    /// controllers, lean 6-plane field with Neumann flow baffles, GPU-native darkfield & organic
+    /// Voronoi rendering, un-gameable hollow-lumen scorecard, and neutral-arena Darwinian tournament.
+    V7 {
+        #[command(subcommand)]
+        action: V7Action,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1204,6 +1212,157 @@ enum V6Action {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum V7Action {
+    /// Initialize a sealed Checkpoint v9 (`FLV7FILE`) from a `v7` preset with optional overrides.
+    InitCkpt {
+        preset: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        world: Option<f64>,
+        #[arg(long)]
+        layout: Option<String>,
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Run `field-ecology-v7` on Apple Silicon Metal 3.0 (`metal`, default) or Reference CPU (`cpu`).
+    Run {
+        input: PathBuf,
+        #[arg(long, default_value = "metal")]
+        backend: String,
+        #[arg(long, default_value_t = 5000)]
+        ticks: u64,
+        #[arg(long, default_value_t = 1000)]
+        every: u64,
+        #[arg(long)]
+        out_ckpt: Option<PathBuf>,
+        #[arg(long)]
+        ckpt_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        ckpt_every: u64,
+        #[arg(long)]
+        render_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        render_every: u64,
+        #[arg(long, default_value_t = 1080)]
+        size: u32,
+        #[arg(long, default_value = "auto")]
+        style: String,
+        #[arg(long, default_value = "bioelectric")]
+        color: String,
+        #[arg(long, default_value_t = 1.35)]
+        exposure: f32,
+        #[arg(long)]
+        no_barriers: bool,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        world: Option<f64>,
+        #[arg(long)]
+        layout: Option<String>,
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Compute the un-gameable deterministic 4-Axis Emergence & Hollow-Lumen Scorecard for a Checkpoint v9.
+    Score {
+        ckpt: PathBuf,
+    },
+    /// Run a head-to-head neutral-arena Darwinian tournament pitting an early checkpoint against a late checkpoint.
+    Tournament {
+        early_ckpt: PathBuf,
+        late_ckpt: PathBuf,
+        #[arg(long, default_value_t = 15000)]
+        ticks: u64,
+        #[arg(long, default_value_t = 10000)]
+        sample: usize,
+        #[arg(long, default_value_t = 77777)]
+        seed: u64,
+        #[arg(long, default_value = "metal")]
+        backend: String,
+    },
+    /// Render one Checkpoint v9 (`FLV7FILE`) directly on Apple Silicon Metal 3.0 to PNG (`INV-09`).
+    RenderEpoch {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 1080)]
+        size: u32,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f32,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "auto")]
+        style: String,
+        #[arg(long, default_value = "bioelectric")]
+        color: String,
+        #[arg(long, default_value_t = 1.35)]
+        exposure: f32,
+        #[arg(long)]
+        no_barriers: bool,
+    },
+    /// Step a Checkpoint v9 directly on Apple Silicon Metal 3.0 and stream GPU frames into an MP4 (and/or PNGs).
+    BatchRender {
+        input: PathBuf,
+        #[arg(long, default_value_t = 600)]
+        frames: usize,
+        #[arg(long, default_value_t = 3)]
+        every: u64,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+        #[arg(long, default_value_t = 1080)]
+        size: u32,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f32,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long)]
+        camera: Option<PathBuf>,
+        #[arg(long, default_value = "auto")]
+        style: String,
+        #[arg(long, default_value = "bioelectric")]
+        color: String,
+        #[arg(long, default_value_t = 1.35)]
+        exposure: f32,
+        #[arg(long)]
+        no_barriers: bool,
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        #[arg(long)]
+        video: Option<PathBuf>,
+        #[arg(long, default_value_t = 16)]
+        crf: u32,
+        #[arg(long)]
+        frames_json: Option<PathBuf>,
+    },
+}
+
 #[derive(Debug, clap::Args)]
 struct CheckpointFlags {
     /// With a run directory, publish a checkpoint at every multiple of
@@ -1388,6 +1547,7 @@ fn main() -> ExitCode {
         Command::V4 { action } => run_v4_action(action),
         Command::V5 { action } => run_v5_action(action),
         Command::V6 { action } => run_v6_action(action),
+        Command::V7 { action } => run_v7_action(action),
         Command::Run {
             config,
             ticks,
@@ -2901,6 +3061,336 @@ fn run_v6_action(action: V6Action) -> ExitCode {
                         schema: "frankenlife.v6.batch_render.v1",
                         frames: records.len(),
                         out_dir: &out_dir.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+    }
+}
+
+fn parse_center_f32(raw: Option<String>) -> Result<Option<[f32; 2]>, flife_core::CoreError> {
+    raw.map(|s| {
+        let Some((x_str, y_str)) = s.split_once(',') else {
+            return Err(flife_core::CoreError::StateConflict {
+                operation: "parse v7 center",
+                detail: format!("expected X,Y, got `{s}`"),
+            });
+        };
+        let x: f32 = x_str.trim().parse().map_err(|_| flife_core::CoreError::StateConflict {
+            operation: "parse v7 center x",
+            detail: format!("invalid float `{x_str}`"),
+        })?;
+        let y: f32 = y_str.trim().parse().map_err(|_| flife_core::CoreError::StateConflict {
+            operation: "parse v7 center y",
+            detail: format!("invalid float `{y_str}`"),
+        })?;
+        Ok([x, y])
+    })
+    .transpose()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "dispatches all six V7 subcommands cleanly with structured JSON stdout records"
+)]
+fn run_v7_action(action: V7Action) -> ExitCode {
+    use flife_cli::v7_cli::{
+        V7InitOverrides, V7RunOptions, batch_render_v7_video, init_v7_checkpoint, parse_v7_color,
+        parse_v7_style, render_v7_ckpt_png, run_v7_tournament, run_v7_world, score_v7_checkpoint,
+    };
+
+    match action {
+        V7Action::InitCkpt {
+            preset,
+            out,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            world,
+            layout,
+            ab,
+        } => {
+            let overrides = V7InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                world_size: world,
+                layout,
+                ab_switches: ab,
+            };
+            match init_v7_checkpoint(&preset, &out, &overrides) {
+                Ok(w) => {
+                    #[derive(Serialize)]
+                    struct InitRecord<'a> {
+                        schema: &'static str,
+                        model: &'a str,
+                        seed: u64,
+                        tick: u64,
+                        population: usize,
+                        digest: String,
+                        out: &'a str,
+                    }
+                    print(&InitRecord {
+                        schema: "frankenlife.v7.init_ckpt.v1",
+                        model: &w.validated().config().model,
+                        seed: w.validated().config().seed,
+                        tick: w.tick().get(),
+                        population: w.organisms().len(),
+                        digest: w.state_digest().to_hex(),
+                        out: &out.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V7Action::Run {
+            input,
+            backend,
+            ticks,
+            every,
+            out_ckpt,
+            ckpt_dir,
+            ckpt_every,
+            render_dir,
+            render_every,
+            size,
+            style,
+            color,
+            exposure,
+            no_barriers,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            world,
+            layout,
+            ab,
+        } => {
+            let render_style = match parse_v7_style(&style) {
+                Ok(s) => s,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let color_mode = match parse_v7_color(&color) {
+                Ok(c) => c,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let overrides = V7InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                world_size: world,
+                layout,
+                ab_switches: ab,
+            };
+            let opts = V7RunOptions {
+                backend,
+                ticks,
+                report_every: every,
+                out_ckpt,
+                snapshot_dir: ckpt_dir,
+                snapshot_every: ckpt_every,
+                render_dir,
+                render_every,
+                render_size: size,
+                render_style,
+                color_mode,
+                exposure,
+                show_barriers: !no_barriers,
+            };
+            match run_v7_world(&input, &overrides, &opts, print) {
+                Ok(summary) => {
+                    #[derive(Serialize)]
+                    struct DoneRecord<'a> {
+                        schema: &'static str,
+                        #[serde(flatten)]
+                        summary: &'a flife_cli::v7_cli::V7RunSummary,
+                    }
+                    print(&DoneRecord {
+                        schema: "frankenlife.v7.done.v1",
+                        summary: &summary,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V7Action::Score { ckpt } => match score_v7_checkpoint(&ckpt) {
+            Ok(sc) => {
+                print(&sc);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+        V7Action::Tournament {
+            early_ckpt,
+            late_ckpt,
+            ticks,
+            sample,
+            seed,
+            backend,
+        } => match run_v7_tournament(&early_ckpt, &late_ckpt, ticks, sample, seed, &backend) {
+            Ok(report) => {
+                print(&report);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+        V7Action::RenderEpoch {
+            input,
+            out,
+            size,
+            width,
+            height,
+            zoom,
+            center,
+            style,
+            color,
+            exposure,
+            no_barriers,
+        } => {
+            let render_style = match parse_v7_style(&style) {
+                Ok(s) => s,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let color_mode = match parse_v7_color(&color) {
+                Ok(c) => c,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let parsed_center = match parse_center_f32(center) {
+                Ok(c) => c,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let w = width.unwrap_or(size);
+            let h = height.unwrap_or(size);
+            match render_v7_ckpt_png(
+                &input,
+                &out,
+                w,
+                h,
+                parsed_center,
+                zoom,
+                render_style,
+                color_mode,
+                !no_barriers,
+                exposure,
+            ) {
+                Ok((tick, live)) => {
+                    #[derive(Serialize)]
+                    struct RenderRecord<'a> {
+                        schema: &'static str,
+                        tick: u64,
+                        live: usize,
+                        width: u32,
+                        height: u32,
+                        out: &'a str,
+                    }
+                    print(&RenderRecord {
+                        schema: "frankenlife.v7.render_epoch.v1",
+                        tick,
+                        live,
+                        width: w,
+                        height: h,
+                        out: &out.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V7Action::BatchRender {
+            input,
+            frames,
+            every,
+            fps,
+            size,
+            width,
+            height,
+            zoom,
+            center,
+            camera,
+            style,
+            color,
+            exposure,
+            no_barriers,
+            out_dir,
+            video,
+            crf,
+            frames_json,
+        } => {
+            let render_style = match parse_v7_style(&style) {
+                Ok(s) => s,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let color_mode = match parse_v7_color(&color) {
+                Ok(c) => c,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let parsed_center = match parse_center_f32(center) {
+                Ok(c) => c,
+                Err(e) => return fail(e.kind(), e.to_string()),
+            };
+            let loaded_path = match camera
+                .map(|p| -> Result<flife_cli::camera::CameraPath, flife_core::CoreError> {
+                    let raw = std::fs::read_to_string(&p).map_err(|e| {
+                        flife_core::CoreError::StateConflict {
+                            operation: "v7 camera read",
+                            detail: format!("{}: {e}", p.display()),
+                        }
+                    })?;
+                    flife_cli::camera::CameraPath::from_json(&raw)
+                })
+                .transpose()
+            {
+                Ok(cp) => cp,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let w = width.unwrap_or(size);
+            let h = height.unwrap_or(size);
+            match batch_render_v7_video(
+                &input,
+                frames,
+                every,
+                w,
+                h,
+                fps,
+                render_style,
+                color_mode,
+                !no_barriers,
+                exposure,
+                parsed_center,
+                zoom,
+                loaded_path.as_ref(),
+                out_dir.as_deref(),
+                video.as_deref(),
+                crf,
+                frames_json.as_deref(),
+            ) {
+                Ok(records) => {
+                    #[derive(Serialize)]
+                    struct BatchRecord<'a> {
+                        schema: &'static str,
+                        frames: usize,
+                        width: u32,
+                        height: u32,
+                        video: Option<&'a str>,
+                    }
+                    let vid_s = video.as_ref().map(|p| p.to_string_lossy().into_owned());
+                    print(&BatchRecord {
+                        schema: "frankenlife.v7.batch_render.v1",
+                        frames: records.len(),
+                        width: w,
+                        height: h,
+                        video: vid_s.as_deref(),
                     });
                     ExitCode::SUCCESS
                 }

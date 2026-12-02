@@ -37,6 +37,7 @@ pub mod v3_mutation;
 pub mod v4_mutation;
 pub mod v5_mutation;
 pub mod v6_mutation;
+pub mod v7_mutation;
 
 pub use arena::GenomeArena;
 pub use catalog::{

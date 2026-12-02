@@ -428,6 +428,25 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V6-EPIC, §15.3, §21.6",
         "V6-01",
     ),
+    entry("field-ecology-v7", Role::Model, "V7-EPIC, §17.2", "V7-01"),
+    entry(
+        "field-ecology-v7-chemistry-only",
+        Role::Model,
+        "V7-EPIC, §15.3, §21.6",
+        "V7-01",
+    ),
+    entry(
+        "field-ecology-v7-fresh-offspring",
+        Role::Model,
+        "V7-EPIC, §15.3, §21.6",
+        "V7-01",
+    ),
+    entry(
+        "field-ecology-v7-fixed-controller",
+        Role::Model,
+        "V7-EPIC, §15.3, §21.6",
+        "V7-01",
+    ),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-field::tests/field_layout.rs::minimum_image_is_half_open_and_adds_no_rounding",
@@ -701,6 +720,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V6-01",
         "V6-01",
     ),
+    entry(
+        "excitable-particle-28-v7",
+        Role::SensorSchema,
+        "V7-01",
+        "V7-01",
+    ),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-neural::tests/sensing.rs::observations_follow_the_abi_order_and_formulas",
@@ -769,6 +794,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         Role::ControllerFamily,
         "V6-01",
         "V6-01",
+    ),
+    entry(
+        "independent-excitable-mlp-v7",
+        Role::ControllerFamily,
+        "V7-01",
+        "V7-01",
     ),
     AlgorithmEntry {
         status: Status::Implemented {
@@ -870,6 +901,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         Role::TopologyCatalog,
         "V6-01",
         "V6-01",
+    ),
+    entry(
+        "excitable-28-12-catalog-v7",
+        Role::TopologyCatalog,
+        "V7-01",
+        "V7-01",
     ),
     AlgorithmEntry {
         status: Status::Implemented {
@@ -996,6 +1033,7 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     entry("cuda-v4", Role::Backend, "V4-07", "V4-07"),
     entry("metal-v5", Role::Backend, "V5-06", "V5-06"),
     entry("metal-v6", Role::Backend, "V6-02", "V6-02"),
+    entry("metal-v7", Role::Backend, "V7-02", "V7-02"),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-engine::tests/world.rs::c7_compact_and_free_list_worlds_publish_the_same_epochs",
@@ -1137,6 +1175,7 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     entry("expressed-v4", Role::ColorMapping, "V4-05", "V4-05"),
     entry("darkfield-v5", Role::ColorMapping, "V5-05", "V5-05"),
     entry("protoplasm-v6", Role::ColorMapping, "V6-03", "V6-03"),
+    entry("darkfield-v7", Role::ColorMapping, "V7-03", "V7-03"),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-render::tests/interpolation.rs::interpolation_follows_each_organism_on_its_true_path_across_the_seams",

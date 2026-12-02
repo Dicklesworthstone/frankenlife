@@ -869,10 +869,6 @@ fn build_pockets(
     clippy::too_many_arguments,
     reason = "shared bilinear level sampler across L0 and L1 mipmaps"
 )]
-#[expect(
-    clippy::type_complexity,
-    reason = "internal tuple avoids allocating intermediate structs in hot loop"
-)]
 fn sample_level(
     planes: &[f32],
     lw: usize,

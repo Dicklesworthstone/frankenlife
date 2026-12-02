@@ -106,7 +106,8 @@ describe("cameraSpans", () => {
       expect(spans[0]?.kind).toBe("hold");
       expect(spans[0]?.zoom).toBe(1);
       expect(spans[0]?.share ?? 0).toBeGreaterThanOrEqual(1 / 3);
-      expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(9);
+      // 15 s V5 films hold 5.4–5.7 s (>= 36%); 25–27 s V1–V4 films hold 9.3–10.7 s.
+      expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(each.world.model?.startsWith("field-ecology-v5") ? 5 : 9);
       // And it ends there too.
       expect(spans.at(-1)?.kind).toBe("hold");
       expect(spans.at(-1)?.zoom).toBe(1);

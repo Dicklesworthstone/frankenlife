@@ -2333,7 +2333,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
                     field_glow,
                 },
             };
-            match run_v5_world(&input, &overrides, &opts, |rec| print(rec)) {
+            match run_v5_world(&input, &overrides, &opts, print) {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(error) => fail(error.kind(), error.to_string()),
             }

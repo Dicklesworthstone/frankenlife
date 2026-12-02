@@ -332,9 +332,8 @@ impl V5RenderEpoch {
             })?;
             bytes
                 .get(*pos..end)
-                .map(|s| {
+                .inspect(|_| {
                     *pos = end;
-                    s
                 })
                 .ok_or_else(|| CoreError::LayoutMismatch {
                     buffer: "v5 epoch",

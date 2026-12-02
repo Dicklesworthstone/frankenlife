@@ -40,22 +40,22 @@ export const filmFacts = {
     {
       value: "106k – 262k",
       label: "independent brains live",
-      body: "The three V4 films self-regulate at ~107k–122k obligately multicellular cellular brains on 512×512 (and scale to 395k–469k on 1024×1024); the V3.1 films hold ~122k–128k on 512²; the v1/v2 confluent trilogy runs at its 262,144 ceiling on an 80-unit torus.",
+      body: "The three V5 biomorph films self-regulate at 106k–137k articulated cellular brains (14k–27k bonded bodies, 0 refused births) on 768×768 after 100,000 ticks; V4 holds 90k–203k on 512² (395k–469k on 1024²); V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
-      value: "Expressed · genome",
-      label: "Voronoi tissues or spheres",
-      body: "V4 colours expressed clonal epigenetic chemistry c_eff(h) on S³ as seamless multiscale-to-Voronoi living tissues over pitch-black void; V3.1 colours static chemistry; the v1/v2 trilogy colours founder lineage lit by energy.",
+      value: "Darkfield · bonds",
+      label: "articulated bodies or spheres",
+      body: "V5 draws crisp darkfield micro-particles at 1× that transition seamlessly into 3D-shaded polarized cells linked by translucent cytoskeletal bond filaments at 5×–19×; V4 draws Voronoi tissues; V3.1 colours static chemistry; v1/v2 colour founder lineage lit by energy.",
     },
     {
       value: "Real rules",
-      label: "across eight films",
-      body: "The three V4 films showcase selective cadherin adhesion, tight-junction sealing, gap-junction ATP & bioelectric conduction, contact phagocytosis and clonal organ differentiation; the V3.1 films test damped vs MAC-projected fluid; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
+      label: "across eleven films",
+      body: "V5 pairs finite-valence (0–4) persistent cytoskeletal bonds, resistive-force-theory swimming muscles, 3-octave far-field vision, clonal somatic fidelity and Michod Pareto specialization; V4 tests cadherin tissues; V3.1 tests pure-field fluid; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
-      label: "long 1× dwell, then zoom",
-      body: "Each film opens on the zoomed-out 1× whole world for 9.3–10.7 seconds before easing smoothly into 3.5×–12.5× macro and 3D darkfield microscope close-ups chosen from the same frames.",
+      label: "wide 1× dwell, then zoom",
+      body: "Each film opens on the zoomed-out 1× whole world before easing smoothly into 3.5×–19× mid and darkfield microscope close-ups tracked from the same committed epochs.",
     },
   ],
 };
@@ -71,6 +71,24 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v5-genesis": {
+    tab: "V5 · Genesis",
+    chip: "v5 · 125k biomorphs 768²",
+    title: "V5 articulated biomorphs & branching neural reefs",
+    line: "field-ecology-v5 evolved 100,000 ticks on Apple M5 Ultra Metal (445 tps, 0 refused births) across a 768×768 open ocean fed by 16 drifting nutrient pockets: 123k–130k independent brains (96.5% multicellular, 14,227 bonded bodies, 2,164 large bodies, gen 161–198, COM speed 1.78 wu/s) self-organizing into luminous branching colonies and undulating whip swimmers. Opens 5.7 s at 1× before easing into 5× and 18× darkfield microscope zooms.",
+  },
+  "v5-pelagic": {
+    tab: "V5 · Pelagic",
+    chip: "v5 · 108k swimmers 768²",
+    title: "V5 gravity-stratified pelagic siphonophores",
+    line: "field-ecology-v5 evolved 100,000 ticks under downward gravity (g = 2.8) and Beer-Lambert top-down sunlight (420 tps, 0 refused births): 106k–108k live cells across 27,363 free-swimming articulated bodies (100% slender chains & whips, COM speed 2.16 wu/s, gen 228–356, organ differentiation up to 0.222, 3,352 predation/tick) propelled by resistive-force-theory bending waves. Dwells 5.4 s on the stratified ocean before 5× and 19× zooms.",
+  },
+  "v5-chambers": {
+    tab: "V5 · Chambers",
+    chip: "v5 · 2×2 speciation 768²",
+    title: "V5 allopatric chambers & hollow-ring swimmers",
+    line: "field-ecology-v5 evolved 100,000 ticks inside four Neumann chambers joined by 18-cell doorway slits (431 tps, 0 refused births): 130k–137k live cells across 17,351 bonded bodies (96.4% multicellular, 2,140 large bodies, gen 120–204) diverging into magenta, emerald, indigo and opalescent-lilac room biomes with closed hollow rings and worms actively migrating through corridors. Opens 5.7 s at 1× before 5× and 18× zooms.",
+  },
   "v4-genesis": {
     tab: "V4 · Genesis",
     chip: "v4 · 194k tissue 512²",
@@ -243,8 +261,24 @@ export const chapters: Chapter[] = [
     ],
   },
   {
-    id: "evidence",
+    id: "v5",
     number: "07",
+    short: "V5",
+    label: "Version 5",
+    title: "Articulated [biomorphs] & swimming brains.",
+    thesis:
+      "Zero unbonded glue: finite-valence (0–4) persistent cytoskeletal bonds, resistive-force-theory bending muscles, 3-octave far-field vision, clonal somatic fidelity and Michod Pareto specialization evolving 100,000 ticks on Apple Metal at 420–685 ticks/s.",
+    colour: 0,
+    sections: [
+      { id: "v5-worlds", label: "Three 100k flagships" },
+      { id: "v5-physics", label: "Six biophysical fixes" },
+      { id: "v5-controls", label: "Paired Brenner ablations" },
+      { id: "v5-hardware", label: "Metal speed & residuals" },
+    ],
+  },
+  {
+    id: "evidence",
+    number: "08",
     short: "Proof",
     label: "Evidence",
     title: "Claims, [kept apart].",
@@ -260,15 +294,15 @@ export const chapters: Chapter[] = [
   },
   {
     id: "lab",
-    number: "08",
+    number: "09",
     short: "Lab",
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Nineteen worlds to open across v1, v2, v3 and v4, a native Studio to watch and touch them, and a command line that records everything.",
+      "Twenty-two worlds to open across v1, v2, v3, v4 and v5, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 7,
     sections: [
-      { id: "worlds", label: "Nineteen worlds" },
+      { id: "worlds", label: "Twenty-two worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -977,7 +1011,7 @@ export const presets: {
   grid: number;
   torus: number;
   dt: string;
-  kind: "profile" | "search" | "v2" | "v3" | "v4";
+  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5";
   chosen: string;
   body: string;
   /** A separately named preset that is this one with one change (lib/presets.test.ts checks which). */
@@ -1214,6 +1248,42 @@ export const presets: {
     kind: "v4",
     chosen: "V4 · 395k giant ocean",
     body: "1024×1024 open ocean (512² 7-plane field) hosting 395,162 live independent cellular brains (peak 468,968 across 194 lineages, 99.6% clustered, 0 refused births) at 271 tps on Apple M5 Ultra Metal and 165 tps on 1× RTX 4090.",
+  },
+  {
+    file: "genesis-v5",
+    model: "field-ecology-v5 · articulated biomorphs",
+    founders: 1024,
+    ceiling: 262144,
+    grid: 384,
+    torus: 768,
+    dt: "1/24",
+    kind: "v5",
+    chosen: "V5 · 100k open ocean",
+    body: "Zero unbonded glue: finite-valence (0–4) persistent cytoskeletal bonds, resistive-force-theory muscles, 3-octave far-field vision, clonal somatic fidelity and Michod Pareto roles across 16 drifting nutrient pockets (125k cells, 14.2k bodies, gen 161–198, 445 tps Metal).",
+  },
+  {
+    file: "pelagic-v5",
+    model: "field-ecology-v5 · pelagic gravity swimmers",
+    founders: 1024,
+    ceiling: 262144,
+    grid: 384,
+    torus: 768,
+    dt: "1/24",
+    kind: "v5",
+    chosen: "V5 · 100k siphonophores",
+    body: "Downward gravity (g = 2.8) + Beer-Lambert sunlit surface drives 108k cells across 27,363 slender swimming bodies (100% articulated chains, 2.16 wu/s COM speed, gen 228–356, organ differentiation up to 0.222) at 420 tps on M5 Ultra Metal.",
+  },
+  {
+    file: "chambers-v5",
+    model: "field-ecology-v5 · 2×2 allopatric chambers",
+    founders: 1024,
+    ceiling: 262144,
+    grid: 384,
+    torus: 768,
+    dt: "1/24",
+    kind: "v5",
+    chosen: "V5 · 100k walled rooms",
+    body: "Four impermeable Neumann chambers joined by 18-cell doorway slits: 133k cells across 17,351 bonded bodies (96.4% multicellular, 2,140 large bodies, gen 120–204) evolving distinct magenta, emerald, indigo and opal room faunas with closed swimming rings.",
   },
 ];
 
@@ -1807,6 +1877,239 @@ export const v4Residuals = [
   },
 ];
 
+// Version 5 (`field-ecology-v5`) empirical data (Round-3 100k Metal runs & paired 60k Brenner ablations).
+export type V5Mechanism = {
+  id: string;
+  name: string;
+  key: string;
+  optionA: { value: string; label: string; effect: string };
+  optionB: { value: string; label: string; effect: string };
+  rule: string;
+};
+
+export const v5Mechanisms: V5Mechanism[] = [
+  {
+    id: "bonds",
+    name: "Finite-valence cytoskeletal bonds",
+    key: "bonds",
+    optionA: {
+      value: "on",
+      label: "0–4 explicit springs + bending",
+      effect: "Zero unbonded glue: explicit symmetric Hooke springs, Kelvin-Voigt damping and exact Lagrangian angular bending stiffness build articulated worms, rings and branched reefs (90%–96.5% multicellular, +67% biomass vs unbonded).",
+    },
+    optionB: {
+      value: "off",
+      label: "No cytoskeletal bonds",
+      effect: "Disabling bonds collapses the world to solitary dust (0% multicellular, 0 cohesive COM swimming, 0 organ differentiation) and destroys 36% of population and 40% of living biomass.",
+    },
+    rule: "Unbonded neighbors only experience short-range steric repulsion; bonded pairs obey exact Newton's 3rd law (< 1e-11 residual) across stretch, damping and 3-body bending torques.",
+  },
+  {
+    id: "rft",
+    name: "Resistive-force-theory swimming",
+    key: "mechanics.anisotropic_drag_ratio",
+    optionA: {
+      value: "2.2",
+      label: "Cox slender-body (2.2×)",
+      effect: "Smooth Cox slipstream drag (sphere → blunt tip → streamlined interior spine) lets active neural bending muscles propel multi-segment swimmers with zero thruster cheats (0.713 vs 0.000 wu in unit proof; 2.16 wu/s COM in pelagic).",
+    },
+    optionB: {
+      value: "1.0",
+      label: "Isotropic Stokes drag (1.0×)",
+      effect: "Removing perpendicular-to-parallel drag anisotropy prevents undulating flagellar/serpent waves from generating net forward thrust, grounding articulated chains into stationary wiggling.",
+    },
+    rule: "Bond-count-smooth Cox drag eliminates 2-cell dumbbell exploits while preserving exact viscous dissipation accounting on every tick.",
+  },
+  {
+    id: "far-vision",
+    name: "3-octave far-field vision pyramid",
+    key: "far_vision",
+    optionA: {
+      value: "on",
+      label: "L0 + L1 + L2 mipmap vision",
+      effect: "Each cell senses local field (L0) plus smoothed mid-range (L1, ~10 wu) and far-field (L2, ~24 wu) food, scent and biomass gradients: drives 1.73× faster COM swimming (1.55 vs 0.90) and 1.77× deeper organ differentiation.",
+    },
+    optionB: {
+      value: "off",
+      label: "Local L0 sensing only",
+      effect: "Blinding L1/L2 far-field vision slashes cohesive COM speed 42%, organ differentiation 44%, branching 6× and evolutionary turnover 21% over 60,000 matched ticks.",
+    },
+    rule: "Two separable binomial downsample passes build L1/L2 density pyramids once per tick on GPU before neural inference reads them in heading-relative body frame.",
+  },
+  {
+    id: "fidelity",
+    name: "Somatic vs germline fidelity",
+    key: "mutation.somatic_weight_probability",
+    optionA: {
+      value: "0.001",
+      label: "Clonal somatic (0.001)",
+      effect: "Birth-bonded somatic mitoses copy the genome at high fidelity so a multicellular animal stays genetically clonal (enabling organ division of labor) while unbonded germline spores mutate 4.5× faster with rare 3× macro-jumps.",
+    },
+    optionB: {
+      value: "0.015",
+      label: "Noisy somatic (0.015)",
+      effect: "High somatic mutation scrambles neural controllers inside growing bodies, eroding coordinated muscle waves and clonal MHC identity.",
+    },
+    rule: "Somatic bonds form at mitosis only when the parent still has valence < 4 and neural bud-adhesion gate opens; every birth commits atomically (INV-06).",
+  },
+  {
+    id: "predation",
+    name: "Anchored Pareto trophics",
+    key: "predation",
+    optionA: {
+      value: "on",
+      label: "Michod Pareto + leverage",
+      effect: "Convex specialization (w·√w) across [grazer, hunter, armor] plus anchored mechanical bite leverage (0.30 + 0.35·min(bonds,2)) drives clonal hunter-head / grazer-body organs (organ diff up to 0.222, 3,352 pred/tick in pelagic).",
+    },
+    optionB: {
+      value: "off",
+      label: "Grazers only (no predation)",
+      effect: "Disabling contact predation removes hunter-prey selection pressure and collapses trophic arms races to pure nutrient grazing.",
+    },
+    rule: "Shared INV-05 single-spend donor cap (avail_for_pred = max(0, 0.98·E − vascular_out)) guarantees simultaneous vascular ATP sharing and predation can never create energy.",
+  },
+  {
+    id: "gravity",
+    name: "Pelagic gravity & Beer-Lambert light",
+    key: "mechanics.gravity",
+    optionA: {
+      value: "0.0",
+      label: "Zero-G pocket ocean",
+      effect: "Drifting C.17 normalized nutrient pockets across open water or Neumann chambers elicit radial branching reefs, hollow swimming rings and allopatric room biomes.",
+    },
+    optionB: {
+      value: "2.8",
+      label: "Pelagic gravity + canopy",
+      effect: "Downward gravity (g = 2.8) + top-down Beer-Lambert sunlight with biomass shading (α = 0.28) selects 100%-chain slender swimmers racing vertically between sunlit blooms and abyssal hunting zones.",
+    },
+    rule: "C.17 exact per-source energy normalization ensures identical total power P·Δt per tick regardless of grid size or local shading.",
+  },
+];
+
+export type V5ControlRow = {
+  id: string;
+  label: string;
+  switchSpec: string;
+  kind: "treatment" | "control" | "ablation";
+  live: number;
+  orgEnergy: number;
+  comSpeed: number;
+  organDiff: number;
+  predationFlow: number;
+  meanGen: number;
+  stillId: string;
+  note: string;
+};
+
+export const v5Controls: V5ControlRow[] = [
+  {
+    id: "v5-c01",
+    label: "Full V5 biomorphs",
+    switchSpec: "presets/genesis-v5.toml (all laws on)",
+    kind: "treatment",
+    live: 60702,
+    orgEnergy: 275405,
+    comSpeed: 1.548,
+    organDiff: 0.073,
+    predationFlow: 161.4,
+    meanGen: 94.4,
+    stillId: "v5-ab-full",
+    note: "96.3% multicellular (6,068 bodies, max 4,962 cells, 26.7% branching), 1.55 wu/s COM speed, 0.073 organ diff, 0 refused births",
+  },
+  {
+    id: "v5-c02",
+    label: "Fixed controller (H2 control)",
+    switchSpec: "--model field-ecology-v5-fixed-controller",
+    kind: "control",
+    live: 59595,
+    orgEnergy: 283545,
+    comSpeed: 0.367,
+    organDiff: 0.035,
+    predationFlow: 24.6,
+    meanGen: 70.9,
+    stillId: "v5-ab-fixed",
+    note: "Frozen neural weights (traits still evolve): −76% COM speed (4.2× slower!), −52% organ diff, −85% predation, 35× smaller max body (143)",
+  },
+  {
+    id: "v5-c03",
+    label: "No cytoskeletal bonds",
+    switchSpec: "--ab bonds=off",
+    kind: "ablation",
+    live: 38754,
+    orgEnergy: 165267,
+    comSpeed: 0.0,
+    organDiff: 0.0,
+    predationFlow: 1356.7,
+    meanGen: 125.0,
+    stillId: "v5-ab-nobonds",
+    note: "Solitary dust only (0% multicellular, 0 bodies, 0 COM speed, 0 organ diff) with −36% population and −40% total living biomass",
+  },
+  {
+    id: "v5-c04",
+    label: "No far-field vision (L0 only)",
+    switchSpec: "--ab far_vision=off",
+    kind: "ablation",
+    live: 60089,
+    orgEnergy: 278849,
+    comSpeed: 0.897,
+    organDiff: 0.041,
+    predationFlow: 368.3,
+    meanGen: 74.4,
+    stillId: "v5-ab-nofar",
+    note: "Blinding L1/L2 mipmap vision cuts cohesive COM speed 42%, organ differentiation 44%, branching 6× and evolutionary generation 21%",
+  },
+];
+
+export const v5Hardware = [
+  {
+    scale: "768×768 · genesis-v5 (125k live cells, 384² field)",
+    metal: "445 tps",
+    horizon: "100,000 ticks in 230 s",
+    parity: "rel 4.07e-5 (open)",
+    note: "14,227 bonded bodies, 2,164 large bodies, gen 161–198, 0 capacity-refused births",
+  },
+  {
+    scale: "768×768 · pelagic-v5 (108k live cells, g = 2.8)",
+    metal: "420 tps",
+    horizon: "100,000 ticks in 233 s",
+    parity: "rel 3.50e-5 (benthic)",
+    note: "27,363 slender swimmers (100% chain), 2.16 wu/s COM speed, gen 228–356, 3,352 pred/t",
+  },
+  {
+    scale: "768×768 · chambers-v5 (133k live cells, 2×2 slits)",
+    metal: "431 tps",
+    horizon: "100,000 ticks in 239 s",
+    parity: "rel 4.48e-5 (chambers)",
+    note: "17,351 bonded bodies, 2,140 large bodies, 100% GPU bond symmetry, 0 refused births",
+  },
+  {
+    scale: "512×512 · Brenner ablations (~60k live cells)",
+    metal: "491 – 714 tps",
+    horizon: "60,000 ticks in 83 – 121 s",
+    parity: "Metal 3.0 atomic_float",
+    note: "Replacing CAS loops with hardware atomic_float + simd_sum delivered a 22× GPU speedup",
+  },
+];
+
+export const v5Residuals = [
+  {
+    title: "Multi-seed Gate G9 ensemble is single-seed so far",
+    body: "The paired 60,000-tick Brenner causal ablations (full vs fixed-controller vs no-bonds vs no-far-vision) show huge effect sizes on seed 50501 (4.2× COM speed, −40% biomass, −42% vision speed), but a held-out 8-seed statistical ensemble matching FL-048 has not been run yet.",
+  },
+  {
+    title: "Explicit lifting of pure-field INV-08 for cytoskeletal bonds",
+    body: "Like V4, V5 operates under plan §5.4's multicellular contact variant—replacing V4's unbonded cadherin glue with finite-valence (0–4) persistent cytoskeletal bonds and steric exclusion while keeping exact INV-01–INV-07 energy and Newton's-3rd-law momentum conservation.",
+  },
+  {
+    title: "Metal-first GPU backend; CUDA and live Studio viewport next",
+    body: "V5 runs end-to-end on Reference CPU (F64) and Apple Silicon Metal 3.0 with verified Gate G4 parity across all three layouts (3.5e-5–4.5e-5 energy parity), while NVIDIA CUDA kernels and live flife-studio V5 interactive rendering remain follow-on work.",
+  },
+  {
+    title: "880-parameter compact brains and 100k-tick horizon",
+    body: "Each V5 cell runs an independent 36 → 16 → 16 + E_reg[4×4] controller (880 F16 weights) over 100,000 ticks (~120–356 generations); deeper recurrent brains, multi-million-tick runs and higher-valence organ skeletons are natural next experiments.",
+  },
+];
+
 // Plan §22.1 / README "Milestones and gates": evidence gates, not calendar promises.
 export const milestones = [
   { id: "M0", name: "Compatible foundation", deliverable: "Runtime, typed arrays, an independent-network batch and a FrankenManim frame in one program", gates: ["G0"] },
@@ -1815,7 +2118,7 @@ export const milestones = [
   { id: "M3", name: "Qualified acceleration", deliverable: "CPU/Metal parity, persistent buffers, fused population inference, variable topology", gates: ["G4"] },
   { id: "M4", name: "Screenshot-scale world", deliverable: "400k independent networks near 10k parameters on a 1024² field, interactive, honest clocks", gates: ["G7", "G8"] },
   { id: "M5", name: "Scientific and visual release", deliverable: "A seed gallery, ablations, experiment reports, reliable Cinema export", gates: ["G9", "G10"] },
-  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches, 104 Stage-2 runs), field-ecology-v3 / V3.1 (pure-field 21-plane morphogens + fluid), and field-ecology-v4 (multicellular biophysics—selective cadherin adhesion, tight-junction osmotic sealing, Ruelle-stable incompressibility, Kelvin-Voigt viscoelasticity, gap-junction ATP & bioelectric conduction, contact phagocytosis + armor & clonal GRN across CPU, Apple M5 Ultra Metal and Dual RTX 4090 CUDA, 3-way Gate G4 parity, 395k-cell giant world & 3-seed G9 ensemble in experiments/v4_emergence/README.md)", gates: [] },
+  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches, 104 Stage-2 runs), field-ecology-v3 / V3.1 (pure-field 21-plane morphogens + fluid), field-ecology-v4 (cadherin tissues, gap junctions & clonal GRN), and field-ecology-v5 (zero-glue finite-valence cytoskeletal bonds, resistive-force-theory swimming muscles, 3-octave far-field vision, clonal somatic fidelity & Michod Pareto specialization — 100k-tick Metal runs at 420–685 tps with Gate G4 CPU↔Metal parity and paired 60k Brenner ablations)", gates: [] },
 ];
 
 export const stack = [
@@ -1937,6 +2240,22 @@ export const commands = [
     ].join("\n"),
   },
   {
+    comment: "Run Version 5 articulated biomorphs (cytoskeletal bonds, RFT swimming muscles, 3-octave vision & Pareto roles) on Apple Metal or CPU",
+    command: [
+      "cargo run --release -p flife-cli -- v5 run presets/pelagic-v5.toml --backend metal --ticks 100000 --out-ckpt pelagic_100k.fl5",
+      "cargo run --release -p flife-cli -- v5 stats pelagic_100k.fl5",
+      "cargo run --release -p flife-cli -- v5 render-epoch pelagic_100k.fl5 --out v5-role.png --size 2048 --zoom 22 --color role",
+    ].join("\n"),
+  },
+  {
+    comment: "Run paired Version 5 Brenner ablations (frozen neural weights, no bonds, or no far-field vision) from an identical seed",
+    command: [
+      "cargo run --release -p flife-cli -- v5 run presets/genesis-v5.toml --backend metal --model field-ecology-v5-fixed-controller --ticks 60000",
+      "cargo run --release -p flife-cli -- v5 run presets/genesis-v5.toml --backend metal --ab bonds=off --ticks 60000",
+      "cargo run --release -p flife-cli -- v5 run presets/genesis-v5.toml --backend metal --ab far_vision=off --ticks 60000",
+    ].join("\n"),
+  },
+  {
     comment: "Render 4K at 60 fps (2160 × 2160 square or 3840 × 2160 widescreen) from a kept run, or export a Studio timeline in 4K Cinema mode",
     command: [
       "cargo run --release -p flife-cli -- render --run-dir my-run --ticks 2400 --every 4 --width 2160 --height 2160 --fps 60 --out frames --video world-4k60.mp4",
@@ -1962,6 +2281,7 @@ export const cliSurface = [
   { name: "render", body: "Frames and MP4 through FrankenManim (including 4K60 and V2 overlays), from a config or kept run" },
   { name: "v3", body: "Run, initialize Checkpoint v4, mix --ab Option A/B switches and render Voronoi cellular stills for field-ecology-v3 on CPU, Metal and CUDA" },
   { name: "v4", body: "Run, initialize Checkpoint v6, check 3-way Gate G4 parity, mix biophysical --ab switches and render multiscale Voronoi / genome / trophic stills for field-ecology-v4 on CPU, Apple Metal and Dual RTX 4090 CUDA" },
+  { name: "v5", body: "Run, initialize Checkpoint v7 (FLV5CK07), inspect connected-body stats, run paired --ab ablations and render darkfield expressed / genome / Pareto-role stills and 4K60 films for field-ecology-v5 on Reference CPU and Apple Metal 3.0" },
 ];
 
 export const inspiration =

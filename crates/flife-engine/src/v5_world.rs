@@ -729,6 +729,10 @@ impl V5World {
                         let (ux, uy) = if d > 1e-8 {
                             (dx / d, dy / d)
                         } else {
+                            #[expect(
+                                clippy::approx_constant,
+                                reason = "matches Metal MSL fallback literal for Gate G4 parity"
+                            )]
                             let ang = ((i as f64) * 1.618_033_988_75).rem_euclid(TAU);
                             (ang.cos(), ang.sin())
                         };

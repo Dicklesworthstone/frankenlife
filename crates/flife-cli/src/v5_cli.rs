@@ -353,7 +353,7 @@ pub fn load_v5_config(
                 v5.ecology.senescence_scale_seconds = parse_f64(v, k)?;
             }
             "vision" | "vision.enabled" => v5.vision.enabled = parse_bool(v, k)?,
-            "far_vision" | "vision.far_vision_enabled" => {
+            "far_vision" | "far-vision" | "vision.far_vision_enabled" => {
                 v5.vision.far_vision_enabled = parse_bool(v, k)?;
             }
             "vision.metabolic_shed_rate" => v5.vision.metabolic_shed_rate = parse_f64(v, k)?,
@@ -370,7 +370,7 @@ pub fn load_v5_config(
             }
             "mechanics.max_acceleration" => v5.mechanics.max_acceleration = parse_f64(v, k)?,
             "mechanics.max_speed" => v5.mechanics.max_speed = parse_f64(v, k)?,
-            "mechanics.gravity" => v5.mechanics.gravity = parse_f64(v, k)?,
+            "gravity" | "mechanics.gravity" => v5.mechanics.gravity = parse_f64(v, k)?,
             "mechanics.active_work_cost" => v5.mechanics.active_work_cost = parse_f64(v, k)?,
             "resources.mode" => v5.resources.mode = v.to_owned(),
             "resources.power_per_area" => v5.resources.power_per_area = parse_f64(v, k)?,
@@ -419,6 +419,7 @@ pub fn load_v5_config(
                 v5.environment.chamber_count_x = n;
                 v5.environment.chamber_count_y = n;
             }
+            "color" | "visual.color_mode" => v5.visual.color_mode = v.to_owned(),
             _ => {
                 return Err(CoreError::InvalidConfig(vec![ConfigIssue {
                     path: "--ab".to_owned(),
@@ -1211,7 +1212,7 @@ pub fn v5_checkpoint_stats(ckpt_path: &Path) -> Result<V5StatsReport, CoreError>
         });
     }
 
-    bodies.sort_by(|a, b| b.size.cmp(&a.size));
+    bodies.sort_by_key(|a| std::cmp::Reverse(a.size));
     bodies.truncate(15);
 
     let inv_n = if n > 0 { 1.0 / (n as f64) } else { 0.0 };
@@ -1328,10 +1329,12 @@ pub fn batch_render_v5_epochs_with_camera(
                         cam.zoom = view.zoom;
                         (view.center, view.zoom)
                     } else {
-                        let c = cam.center.unwrap_or([
-                            f64::from(epoch.world_width) * 0.5,
-                            f64::from(epoch.world_height) * 0.5,
-                        ]);
+                        let c = cam.center.unwrap_or_else(|| {
+                            [
+                                f64::from(epoch.world_width) * 0.5,
+                                f64::from(epoch.world_height) * 0.5,
+                            ]
+                        });
                         (c, cam.zoom)
                     };
                     let out_png = out_dir.join(format!("frame_{idx:06}.png"));

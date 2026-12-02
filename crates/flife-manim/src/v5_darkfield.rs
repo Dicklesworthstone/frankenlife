@@ -181,6 +181,10 @@ impl ViewTransform {
 }
 
 #[inline]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hot per-pixel bilinear field sampler"
+)]
 fn sample_plane_bilinear(
     plane: &[f32],
     gx: usize,

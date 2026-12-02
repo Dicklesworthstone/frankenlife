@@ -88,6 +88,13 @@ are no hidden defaults.
   writer and the descriptor all read it, and the round-trip test catches a key missing from the table.
 - Equal configurations serialize to equal bytes, and the canonical TOML parses back to an equal configuration.
   Floats use shortest round-trip form with `-0.0` written as `0.0`.
+- `branch_config_changes(parent, child)` admits only `BRANCH_PARAMETER_KEYS`: paid-emission rate and transfer
+  efficiency, architecture-mutation enablement and probability, the five weight/trait mutation rates, and basal,
+  sensor, controller, motion and birth costs. Both effective configurations must already validate. It compares
+  complete typed configurations after copying only those admitted values, so every unlisted or future field is
+  refused; the schema table only supplies the sorted changed-key report. Seed, model, controller ABI and cadence,
+  topology catalog, V2 features, initialization, storage dtypes, capacities and execution/presentation settings
+  remain fixed. A changed parameter has a new canonical configuration hash.
 - Every named algorithm resolves to exactly one registry entry for its key. An unknown name, or a known name under
   the wrong key, is refused.
 - Ledger (INV-03).

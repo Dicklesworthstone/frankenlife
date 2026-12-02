@@ -219,6 +219,85 @@ fn a_branch_round_trips_with_its_lineage_and_continues_its_parents_world() {
 }
 
 #[test]
+fn a_parameter_branch_preserves_admitted_revisions_and_binds_new_commands_to_its_own() {
+    let (mut world, mut book, _) = parent();
+    let parent_revision = world.config().config_hash();
+    let mut inherited = command(3, at(8), inject(CELL, 2.0));
+    inherited.expected_revision = Some(parent_revision);
+    assert!(matches!(
+        book.admit(inherited, world.tick(), world.field().grid(), false),
+        Admission::Accepted { retry: false, .. }
+    ));
+    let parent_bytes = checkpoint(&world, &book).expect("parent checkpoint");
+    let parent_digest = Sha256Digest::of(&parent_bytes);
+    let inherited_history = book.history();
+    let state = world.digest();
+    let mut target = world.config().config().clone();
+    target.costs.neural_energy_per_parameter_evaluation = 0.0;
+    let target = flife_core::validate(target).expect("branch configuration");
+    world
+        .reconfigure_branch(&target)
+        .expect("state-compatible controls");
+    assert_eq!(world.digest(), state);
+    let mut branch = book
+        .branch_with_revision(BRANCH, world.tick(), parent_digest, target.config_hash())
+        .expect("branch with new revision");
+    assert_eq!(branch.revision(), target.config_hash());
+    assert_eq!(book.revision(), parent_revision);
+    assert_eq!(branch.history(), inherited_history);
+    assert_eq!(
+        branch.lineage().last().expect("fork").checkpoint,
+        parent_digest
+    );
+    assert_eq!(
+        branch.history().accepted[2].0.expected_revision,
+        Some(parent_revision)
+    );
+
+    let mut own = command(4, at(9), inject(CELL, 3.0));
+    own.session = BRANCH;
+    own.expected_revision = Some(parent_revision);
+    assert!(matches!(
+        branch.admit(own, world.tick(), world.field().grid(), false),
+        Admission::Rejected(Rejection::RevisionMismatch { revision }) if revision == target.config_hash()
+    ));
+    own.expected_revision = Some(target.config_hash());
+    assert!(matches!(
+        branch.admit(own, world.tick(), world.field().grid(), false),
+        Admission::Accepted { retry: false, .. }
+    ));
+    let child_bytes = checkpoint(&world, &branch).expect("branch checkpoint");
+    let mut resumed = restore(&child_bytes, profile()).expect("restore branch");
+    assert_eq!(resumed.book.revision(), target.config_hash());
+    assert_eq!(resumed.book.history(), branch.history());
+    assert_eq!(
+        checkpoint(&resumed.world, &resumed.book).expect("canonical checkpoint"),
+        child_bytes
+    );
+    assert!(
+        resumed
+            .book
+            .recover(&branch.history(), resumed.world.tick())
+            .expect("recover inherited receipts")
+            .is_empty()
+    );
+    while resumed.world.tick().get() < 10 {
+        advance(&mut resumed.world, &mut resumed.book);
+    }
+    for id in [2, 3, 4] {
+        assert!(matches!(
+            resumed.book.status(CommandId::new(id)),
+            Some(CommandStatus::Terminal(Outcome::Applied { .. }))
+        ));
+    }
+    assert_eq!(
+        book.history(),
+        inherited_history,
+        "the parent's history stays independent"
+    );
+}
+
+#[test]
 fn a_lineage_that_is_not_one_is_refused() {
     let (world, book, bytes) = parent();
     let digest = Sha256Digest::of(&bytes);

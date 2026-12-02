@@ -1639,10 +1639,46 @@ impl World {
         self.tick
     }
 
-    /// The validated configuration the world was founded from.
+    /// The validated effective configuration of this world.
     #[must_use]
     pub const fn config(&self) -> &ValidatedConfig {
         &self.config
+    }
+
+    /// Apply admitted parameter changes to a restored checkpoint before
+    /// founding a new branch session. Returns the changed keys in lexical
+    /// order; see [`flife_core::BRANCH_PARAMETER_KEYS`] for the fixed list.
+    ///
+    /// Builds every derived rule before publication. No physical state,
+    /// genome, identity, held action, recurrent state, source path, ledger,
+    /// epoch or event cursor changes. The scientific state digest therefore
+    /// stays equal at the fork; the effective configuration hash records
+    /// the changed rules, which apply from the next tick. The caller must
+    /// bind a new session and command-book revision to this configuration.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a stopped world or a change outside
+    /// the admitted parameter set. Rule-construction errors leave both the
+    /// current configuration and rules untouched.
+    pub fn reconfigure_branch(
+        &mut self,
+        config: &ValidatedConfig,
+    ) -> Result<Vec<String>, CoreError> {
+        if self.fault.is_some() {
+            return Err(CoreError::StateConflict {
+                operation: "reconfigure branch",
+                detail: "a stopped world cannot found a resumable branch".into(),
+            });
+        }
+        let changed = flife_core::branch_config_changes(&self.config, config)?;
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        let rules = Rules::from_config(config, self.rules.profile)?;
+        let config = config.clone();
+        self.rules = rules;
+        self.config = config;
+        Ok(changed)
     }
 
     /// The numerical profile the world is checked against.

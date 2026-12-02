@@ -607,6 +607,19 @@ each runs and owns the field.
   reference path until its owner calls `set_controller_backend`, `set_field_backend` or `set_sensor_backend`, and
   no result depends on any of them.
 
+**Invariants — parameter branches (§14.4, §15.3, §16.3).**
+- `World::reconfigure_branch(config)` applies only the core's admitted parameter changes to a restored world;
+  the caller must create a new session and command-book revision. It builds all derived rules before replacing
+  the effective configuration and rules. A refused change leaves both untouched. A stopped world is refused.
+- No genome is copied or reinitialized. Fields, organisms, held raw decisions, recurrent and V2 state, source
+  paths/edits, identity sequences, quotas, ledger, ancestry, tick, epoch and event cursor remain unchanged at
+  the fork. The physical-state digest therefore stays equal, while the new configuration hash identifies the
+  rules that apply from the next tick. Existing checkpoint codecs carry that new effective configuration;
+  scientific state chunks stay identical and retain immutable sharing.
+- `tests/branch_parameters.rs` checks evolved dense-F32, recurrent-F16 and V2 excitable-recurrent worlds,
+  byte-identical state chunks at the fork, changed emission/controller costs on subsequent ticks, exact resume,
+  and unchanged configuration/state/continuation after a refused controller-cadence change.
+
 **Invariants — ablation models (FL-041; §15.3, §21.6).**
 - `field-ecology-v1-chemistry-only`: every due controller is evaluated and its cost charged exactly as in the
   baseline (same evaluations, same `controller-cost`, `sensor-cost`, `motion-cost` and `maintenance` bits on the

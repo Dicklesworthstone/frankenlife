@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 pub mod binary16;
+pub mod branching;
 pub mod canonical;
 pub mod checkpoint;
 pub mod clock;
@@ -51,6 +52,7 @@ pub mod units;
 pub mod v2;
 pub mod validate;
 
+pub use branching::{BRANCH_PARAMETER_KEYS, branch_config_changes};
 pub use canonical::{Sha256Digest, Sha256Stream};
 pub use clock::{Tick, TickSpan, TimeStep};
 pub use config::RunConfig;

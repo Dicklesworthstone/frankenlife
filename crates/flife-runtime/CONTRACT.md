@@ -107,6 +107,8 @@ inherits every command and outcome, records the fork, and from then on admits on
   refuses the restore.
 - FL-039:
   - `CommandBook::branch(session, tick, checkpoint)` returns the branch's book;
+  - `CommandBook::branch_with_revision(session, tick, checkpoint, revision)` binds new admissions to a
+    parameter branch's effective configuration;
   - `Fork { parent, admitted, tick, checkpoint }`, and `CommandBook::lineage` and `admitted_by`;
   - `admitting_session(lineage, session, order)`, the same rule for a journal;
   - `CommandBook::history`, the `JournalContents` a journal of the book would hold, and `last_command`;
@@ -223,14 +225,20 @@ inherits every command and outcome, records the fork, and from then on admits on
   parent's would. It appends one `Fork`: the parent session, the next admission order at the fork, the tick and
   the parent checkpoint's SHA-256. The branch is open even if the parent was closed. It starts `Volatile`, and the
   caller sets its durability. The parent book is unchanged.
+- `branch_with_revision` preserves the same history and lineage while changing the child book's revision.
+  Inherited canonical command payloads, expected revisions, content hashes, acceptances, pending boundaries and
+  outcomes are retained exactly: their revision was checked when admitted, and recovery never re-admits them
+  under the child's parameters. New commands must name the child's revision when supplying an expected one.
+  The exact parent checkpoint digest retains the old configuration's provenance. The caller checks the world's
+  parameter compatibility before pairing this book with `World::reconfigure_branch`.
 - Every admission order has exactly one admitting session, `admitted_by(order)`. An order before a fork's
   `admitted` belongs to that fork's parent, taking the oldest such fork; any later order belongs to the book's
   own session. A branch admits only its own session's commands (`WrongSession` otherwise). Identities are still
   one namespace per book, so a branch command that reuses an inherited identity is `ConflictingReuse`.
 - A book that is not a branch writes FL-016's commands chunk, version 1, byte for byte as before. A branch writes
   version 2: the same fields, then its lineage, each fork with its parent, admitted order, tick and checkpoint
-  SHA-256. Only the commands chunk of a branch's checkpoint differs from its parent's checkpoint at the same
-  tick (tested).
+  SHA-256. With unchanged parameters only the commands chunk differs from the parent's checkpoint at the same
+  tick (tested). A parameter branch also writes its new effective configuration; physical state stays unchanged.
 - `restore` of a version 2 chunk requires a lineage of at least one fork. Each fork's session must be distinct
   from the others and from the book's. Each fork's admitted order must be at most the next order, and its tick at
   most the committed tick. Forks must be in order of admissions and ticks. Every record's command must be of the

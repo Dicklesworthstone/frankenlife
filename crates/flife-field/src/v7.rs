@@ -543,7 +543,10 @@ fn inject_v7_sources(
                 }
                 let trans = (-k_shade * depth).exp();
                 let y_frac = (y as f64 + 0.5) / (gh as f64);
-                let w = bg * 0.15 + (1.0 - bg * 0.15) * trans * (-1.6 * y_frac).exp();
+                let top_t = (y_frac / 0.08).clamp(0.0, 1.0);
+                let top_soft = top_t * top_t * (3.0 - 2.0 * top_t);
+                let photic = top_soft * (-2.2 * (y_frac - 0.06).max(0.0)).exp();
+                let w = bg * 0.15 + (1.0 - bg * 0.15) * trans * photic;
                 weights[idx] = w;
                 w_total += w;
                 depth += f64::from(field.density[idx]).max(0.0) * 0.18 + 0.008;
@@ -672,12 +675,12 @@ pub fn build_v7_barriers(gw: usize, gh: usize, v7: &V7Config) -> Vec<u8> {
             // create sheltered coves, narrow straits, and eddies without rigid box grids!
             let thick = ((v7.field.wall_thickness_cells as f64).max(1.5)) * 1.1;
             let arcs: &[(f64, f64, f64, f64, f64)] = &[
-                // (cx_frac, cy_frac, r_frac, ang_start, ang_end)
-                (0.28, 0.30, 0.16, 0.2, 2.3),
-                (0.72, 0.28, 0.18, 2.1, 4.3),
-                (0.50, 0.52, 0.14, 0.6, 2.6),
-                (0.26, 0.74, 0.17, 3.3, 5.5),
-                (0.75, 0.72, 0.16, 4.8, 6.9),
+                // (cx_frac, cy_frac, r_frac, ang_start, ang_end) — cleanly separated curved channels
+                (0.24, 0.28, 0.14, 0.25, 2.35),
+                (0.76, 0.27, 0.15, 2.15, 4.25),
+                (0.50, 0.50, 0.12, 0.65, 2.55),
+                (0.24, 0.76, 0.14, 3.45, 5.45),
+                (0.76, 0.75, 0.14, 4.85, 6.75),
             ];
             let dim = (gw.min(gh)) as f64;
             for y in 0..gh {

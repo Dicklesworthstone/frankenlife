@@ -700,7 +700,10 @@ kernel void v7_sunlight_weights(
             }
             float trans = exp(-k_shade * depth);
             float y_frac = (float(y) + 0.5f) / float(gh);
-            float w = bg * 0.15f + (1.0f - bg * 0.15f) * trans * exp(-1.6f * y_frac);
+            float top_t = clamp(y_frac / 0.08f, 0.0f, 1.0f);
+            float top_soft = top_t * top_t * (3.0f - 2.0f * top_t);
+            float photic = top_soft * exp(-2.2f * max(y_frac - 0.06f, 0.0f));
+            float w = bg * 0.15f + (1.0f - bg * 0.15f) * trans * photic;
             res_weights[idx] = w;
             col_sum += w;
             depth += float(density_u[idx]) * 0.18f + 0.008f;
@@ -966,7 +969,7 @@ kernel void v7_phase1_sense_brain_demand(
     // Phase 2a: Two-pass uptake demand with Michaelis-Menten ambient saturation
     float dt = cfg_f[CF_DT];
     float cap_amb = cfg_f[CF_UPTAKE_CAP];
-    float graze_eff = max(1.0f - 0.72f * bite_gate, 0.12f);
+    float graze_eff = max(1.0f - 0.65f * bite_gate, 0.15f);
 
     uint4 fp_cells;
     float4 fp_w;
@@ -1185,8 +1188,9 @@ kernel void v7_phase3a_pairs(
                             a_pl += f_mag * u;
                         }
 
-                        if (align_a > 0.0f && d < 2.6f * r0 && q_kin > 0.35f) {
-                            float wv = 1.0f - d / (2.6f * r0);
+                        float4 sj_aln = org_cur[jb + 2u];
+                        if (align_a > 0.0f && d < 2.8f * r0 && q_kin > 0.45f && dot(si, sj_aln) > 0.10f) {
+                            float wv = 1.0f - d / (2.8f * r0);
                             aln.xy += wv * pv_j.zw;
                             aln.z += wv;
                         }
@@ -1384,7 +1388,7 @@ kernel void v7_phase4_settle(
         a_act *= (max_acc / a_norm);
     }
     float2 a_pl_vec = fp5.zw;
-    float pl_cap = 2.5f * max_acc;
+    float pl_cap = 1.6f * max_acc;
     float pl_norm = length(a_pl_vec);
     if (pl_norm > pl_cap && pl_norm > 1e-6f) {
         a_pl_vec *= (pl_cap / pl_norm);
@@ -1396,7 +1400,7 @@ kernel void v7_phase4_settle(
     float sen_mult = (sen_tau > 1e-5f) ? min(1.0f + (age_s / sen_tau) * (age_s / sen_tau), max(cfg_f[CF_SEN_MAX], 1.0f)) : 1.0f;
     float total_bill = cfg_f[CF_BASAL_RATE] * sen_mult * dt
                      + cfg_f[CF_WORK_COST] * dot(a_act, a_act) * dt
-                     + 0.045f * a1.y * dt;
+                     + 0.030f * a1.y * dt;
     float paid = min(total_bill, energy);
     energy -= paid;
     float act_sc = (total_bill > 1e-12f) ? clamp(paid / total_bill, 0.0f, 1.0f) : 1.0f;

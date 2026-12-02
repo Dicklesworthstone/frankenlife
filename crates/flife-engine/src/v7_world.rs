@@ -595,7 +595,7 @@ impl V7World {
             // Pure trophic specialization tradeoff + Michaelis-Menten ambient saturation
             // (sparse ocean keeps delicate plankton mist instead of uniform wallpaper,
             // while rich fronts & E_org corpses fuel massive multicellular bodies!)
-            let graze_eff = (1.0 - 0.72 * f64::from(act.bite_gate)).max(0.12);
+            let graze_eff = (1.0 - 0.65 * f64::from(act.bite_gate)).max(0.15);
             let e_amb_loc = f64::from(
                 fp.iter()
                     .map(|&(c, w)| w * self.field.planes[V7_PLANE_E_AMB * n_cells + c])
@@ -780,9 +780,14 @@ impl V7World {
                                     py += f_mag * uy;
                                 }
 
-                                // 3. Light kin velocity alignment (allows internal tissue streaming!)
-                                if p_align > 0.0 && d < 2.6 * r0 && q_kin > 0.35 {
-                                    let wv = 1.0 - d / (2.6 * r0);
+                                // 3. State-gated kin velocity alignment: same-state tissues move coherently
+                                //    as giant macro-organisms while distinct cell types still stream freely!
+                                if p_align > 0.0
+                                    && d < 2.8 * r0
+                                    && q_kin > 0.45
+                                    && dot4_v7(oi.state, oj.state) > 0.10
+                                {
+                                    let wv = 1.0 - d / (2.8 * r0);
                                     avx += wv * oj.vel[0];
                                     avy += wv * oj.vel[1];
                                     avw += wv;
@@ -1021,7 +1026,7 @@ impl V7World {
             }
             let mut px_pl = a_pl[i][0];
             let mut py_pl = a_pl[i][1];
-            let pl_cap = 2.5 * max_acc;
+            let pl_cap = 1.6 * max_acc;
             let pl_norm = (px_pl * px_pl + py_pl * py_pl).sqrt();
             if pl_norm > pl_cap && pl_norm > 1e-12 {
                 let sc = pl_cap / pl_norm;
@@ -1038,7 +1043,7 @@ impl V7World {
             };
             let basal_bill = basal_rate * sen_mult * dt;
             let work_bill = work_c * (ax_act * ax_act + ay_act * ay_act) * dt;
-            let bite_bill = 0.045 * f64::from(act.bite_gate) * dt;
+            let bite_bill = 0.030 * f64::from(act.bite_gate) * dt;
             let total_bill = basal_bill + work_bill + bite_bill;
             let paid = total_bill.min(o.energy);
             o.energy -= paid;

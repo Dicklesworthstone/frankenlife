@@ -169,24 +169,83 @@ pub fn ablation(name: &str) -> Result<&'static Ablation, CoreError> {
         })
 }
 
-/// Model-family-aware overrides for a named ablation (V2-01): routes
-/// `chemistry-only`, `fresh-offspring`, and `fixed-controller` to the
-/// `field-ecology-v2-*` control models when `base_model` is `field-ecology-v2*`,
-/// while keeping `field-ecology-v1*` 100% unchanged.
+/// A control must keep the base world's other mechanisms. In particular,
+/// replacing a contact model with the pure-field baseline would remove
+/// contact along with the mechanism the experiment intended to ablate.
+/// Refuse combinations without a registered model rather than silently
+/// replacing an existing control or changing the motion law.
 fn ablation_set_for_model(
     ablation: &'static Ablation,
     base_model: &str,
-) -> &'static [(&'static str, &'static str)] {
-    if is_v2_model(base_model) {
-        match ablation.name {
-            "chemistry-only" => &[("model", "\"field-ecology-v2-chemistry-only\"")],
-            "fresh-offspring" => &[("model", "\"field-ecology-v2-fresh-offspring\"")],
-            "fixed-controller" => &[("model", "\"field-ecology-v2-fixed-controller\"")],
-            _ => ablation.set,
+) -> Result<&'static [(&'static str, &'static str)], CoreError> {
+    Ok(match (ablation.name, base_model) {
+        (
+            "chemistry-only",
+            "field-ecology-v1" | "field-ecology-v1-chemistry-only",
+        )
+        | (
+            "fresh-offspring",
+            "field-ecology-v1" | "field-ecology-v1-fresh-offspring",
+        ) => ablation.set,
+        (
+            "chemistry-only",
+            "field-ecology-v1-contact" | "field-ecology-v1-contact-chemistry-only",
+        ) => &[("model", "\"field-ecology-v1-contact-chemistry-only\"")],
+        (
+            "fresh-offspring",
+            "field-ecology-v1-contact" | "field-ecology-v1-contact-fresh-offspring",
+        ) => &[("model", "\"field-ecology-v1-contact-fresh-offspring\"")],
+        (
+            "chemistry-only",
+            "field-ecology-v1-contact-inhibition"
+            | "field-ecology-v1-contact-inhibition-chemistry-only",
+        ) => &[("model", "\"field-ecology-v1-contact-inhibition-chemistry-only\"")],
+        (
+            "fresh-offspring",
+            "field-ecology-v1-contact-inhibition"
+            | "field-ecology-v1-contact-inhibition-fresh-offspring",
+        ) => &[("model", "\"field-ecology-v1-contact-inhibition-fresh-offspring\"")],
+        (
+            "chemistry-only",
+            "field-ecology-v1-contact-sorting"
+            | "field-ecology-v1-contact-sorting-chemistry-only",
+        ) => &[("model", "\"field-ecology-v1-contact-sorting-chemistry-only\"")],
+        (
+            "fresh-offspring",
+            "field-ecology-v1-contact-sorting"
+            | "field-ecology-v1-contact-sorting-fresh-offspring",
+        ) => &[("model", "\"field-ecology-v1-contact-sorting-fresh-offspring\"")],
+        ("chemistry-only", "field-ecology-v2" | "field-ecology-v2-chemistry-only") => {
+            &[("model", "\"field-ecology-v2-chemistry-only\"")]
         }
-    } else {
-        ablation.set
-    }
+        ("fresh-offspring", "field-ecology-v2" | "field-ecology-v2-fresh-offspring") => {
+            &[("model", "\"field-ecology-v2-fresh-offspring\"")]
+        }
+        ("fixed-controller", "field-ecology-v2" | "field-ecology-v2-fixed-controller") => {
+            &[("model", "\"field-ecology-v2-fixed-controller\"")]
+        }
+        ("fixed-controller", model) if model.ends_with("-fresh-offspring") => {
+            return Err(spec_error(
+                "ablation",
+                format!(
+                    "`fixed-controller` has no registered control for `{base_model}`: \
+                     founder-drawn offspring do not inherit their parent's controller"
+                ),
+            ));
+        }
+        ("chemistry-only" | "fresh-offspring", _) => {
+            return Err(spec_error(
+                "ablation",
+                format!(
+                    "`{}` has no registered control preserving the other rules of `{base_model}`",
+                    ablation.name
+                ),
+            ));
+        }
+        // Configuration-only controls also compose with an existing
+        // model control: keep that model identity and change these keys.
+        _ => ablation.set,
+    })
 }
 
 /// An experiment specification, as parsed.
@@ -735,9 +794,15 @@ impl Experiment {
         for (key, value) in shared.iter().chain(own) {
             set.insert(key.clone(), literal(value)?);
         }
-        let ablation_set = ablation.map_or(&[][..], |ablation| {
-            ablation_set_for_model(ablation, base_model)
-        });
+        let effective_model = own
+            .get("model")
+            .or_else(|| shared.get("model"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or(base_model);
+        let ablation_set = ablation
+            .map(|ablation| ablation_set_for_model(ablation, effective_model))
+            .transpose()?
+            .unwrap_or(&[]);
         for &(key, value) in ablation_set {
             if set.insert(key.to_owned(), value.to_owned()).is_some() {
                 return Err(spec_error(

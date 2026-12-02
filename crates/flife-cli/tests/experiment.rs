@@ -951,6 +951,114 @@ fn spec(text: &str) -> Spec {
 }
 
 #[test]
+fn contact_ablations_preserve_every_rule_except_the_named_control() {
+    let conditions = r#"
+[[conditions]]
+name = "control"
+
+[[conditions]]
+name = "chemistry-only"
+ablation = "chemistry-only"
+
+[[conditions]]
+name = "fresh-offspring"
+ablation = "fresh-offspring"
+"#;
+    let text = format!(
+        "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n{conditions}"
+    );
+    for (model, extra) in [
+        ("field-ecology-v1-contact", ""),
+        (
+            "field-ecology-v1-contact-inhibition",
+            "sweeps = 3\ninhibition = 0.75\n",
+        ),
+        ("field-ecology-v1-contact-sorting", "repulsion = 0.6\n"),
+    ] {
+        let base = format!(
+            "{}\n[contact]\ndiameter = 0.25\nstiffness = 0.5\nadhesion = 0.25\nadhesion_range = 2.0\n{extra}",
+            appendix_a().replacen(
+                "model = \"field-ecology-v1\"",
+                &format!("model = \"{model}\""),
+                1,
+            )
+        );
+        let experiment = Experiment::new(spec(&text), &base).expect("contact controls resolve");
+        let control = experiment.configuration(0, 1).expect("the contact control");
+        assert!(control.config().contact.is_some());
+        for (index, ablation) in [(1, "chemistry-only"), (2, "fresh-offspring")] {
+            let actual = experiment.configuration(index, 1).expect("the ablated world");
+            let mut expected = control.config().clone();
+            expected.model = format!("{model}-{ablation}");
+            assert_eq!(actual.config(), &expected, "{model}: {ablation}");
+            assert_ne!(actual.config_hash(), control.config_hash());
+            assert_eq!(
+                experiment.conditions[index].set["model"],
+                format!("\"{model}-{ablation}\"")
+            );
+        }
+    }
+}
+
+#[test]
+fn ablations_refuse_to_silently_replace_other_model_rules() {
+    for (model, ablation) in [
+        ("field-ecology-v1-ungated-motion", "chemistry-only"),
+        ("field-ecology-v1-ungated-motion", "fresh-offspring"),
+        ("field-ecology-v1-chemistry-only", "fresh-offspring"),
+        ("field-ecology-v1-fresh-offspring", "chemistry-only"),
+        ("field-ecology-v2-fixed-controller", "chemistry-only"),
+        ("field-ecology-v1-fresh-offspring", "fixed-controller"),
+        ("field-ecology-v2-fresh-offspring", "fixed-controller"),
+    ] {
+        let base = appendix_a().replacen(
+            "model = \"field-ecology-v1\"",
+            &format!("model = \"{model}\""),
+            1,
+        );
+        let text = format!(
+            "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+             [[conditions]]\nname = \"control\"\n\
+             [[conditions]]\nname = \"ablated\"\nablation = \"{ablation}\"\n"
+        );
+        let error = Experiment::new(spec(&text), &base).expect_err("no matching combined model");
+        assert!(
+            error.to_string().contains("no registered control"),
+            "{model}: {ablation}: {error}"
+        );
+    }
+}
+
+#[test]
+fn fixed_controller_checks_the_model_selected_by_condition_overrides() {
+    let text = format!(
+        "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+         [[conditions]]\nname = \"control\"\n\
+         [[conditions]]\nname = \"fixed\"\nablation = \"fixed-controller\"\n"
+    );
+    for model in [
+        "field-ecology-v1-fresh-offspring",
+        "field-ecology-v2-fresh-offspring",
+    ] {
+        for shared in [false, true] {
+            let mut input = spec(&text);
+            let overrides = if shared {
+                &mut input.set
+            } else {
+                &mut input.conditions[1].set
+            };
+            overrides.insert("model".into(), toml::Value::String(model.into()));
+            let error = Experiment::new(input, appendix_a())
+                .expect_err("fresh offspring cannot inherit fixed controllers");
+            assert!(
+                error.to_string().contains("no registered control"),
+                "shared={shared}, {model}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn specifications_that_would_hide_a_choice_are_refused() {
     let base = appendix_a();
     let good = format!(

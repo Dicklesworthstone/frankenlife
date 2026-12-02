@@ -26,6 +26,7 @@ flife-store = { path = "../flife-store" }
 fmn-codec.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # Experiment specifications (FL-041) are TOML, and their overrides are
 # applied to the base configuration's TOML before it is validated.
 toml.workspace = true

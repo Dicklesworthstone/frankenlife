@@ -2477,12 +2477,100 @@ pub fn import_shards(
 
 /// Verified import payload ready to commit durably into the destination
 /// directory and catalog (all schema, identity, `RunResult`, manifest, and
-/// record-file SHA-256 checks passed before any destination mutation).
+/// record-file SHA-256 checks passed before any artifact or catalog row is published).
 struct VerifiedImport<'a> {
     row: &'a CatalogedRun,
     file_name: String,
-    src_bytes: Vec<u8>,
+    staged: Option<tempfile::TempPath>,
     already_cataloged: bool,
+}
+
+/// Stream the exact bytes used for publication through the digest. A sink
+/// verifies an already present file without retaining its contents in memory.
+fn copy_checked_records(
+    source: &Path,
+    writer: impl Write,
+    expected: &str,
+) -> Result<(), CoreError> {
+    let mut input = std::fs::File::open(source).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            CoreError::StateConflict {
+                operation: "import experiment shard",
+                detail: format!("missing records {}", source.display()),
+            }
+        } else {
+            RecordFile::storage_error(source, "open import records", &error)
+        }
+    })?;
+    let mut output = HashedWriter {
+        writer,
+        hash: Sha256Stream::new(),
+    };
+    std::io::copy(&mut input, &mut output)
+        .map_err(|error| RecordFile::storage_error(source, "stream import records", &error))?;
+    let actual = output.hash.finish().to_hex();
+    if actual != expected {
+        return Err(CoreError::StateConflict {
+            operation: "import experiment shard",
+            detail: format!(
+                "records {} SHA-256 mismatch: expected {expected}, found {actual}",
+                source.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Stage missing artifacts on the destination filesystem. Closing each file
+/// bounds memory and open descriptors as the batch grows. A failed check
+/// drops all staged paths without publishing any run.
+fn stage_import_records(
+    source: &Path,
+    directory: &Path,
+    file_name: &str,
+    expected: &str,
+) -> Result<Option<tempfile::TempPath>, CoreError> {
+    let dest = directory.join(file_name);
+    if dest
+        .try_exists()
+        .map_err(|error| RecordFile::storage_error(&dest, "inspect destination records", &error))?
+    {
+        copy_checked_records(source, std::io::sink(), expected)?;
+        copy_checked_records(&dest, std::io::sink(), expected)?;
+        return Ok(None);
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix(".flife-import-")
+        .tempfile_in(directory)
+        .map_err(|error| RecordFile::storage_error(&dest, "stage import records", &error))?;
+    copy_checked_records(source, &mut file, expected)?;
+    file.as_file()
+        .sync_all()
+        .map_err(|error| RecordFile::storage_error(&dest, "sync staged records", &error))?;
+    Ok(Some(file.into_temp_path()))
+}
+
+fn publish_import_records(
+    staged: Option<tempfile::TempPath>,
+    dest: &Path,
+    expected: &str,
+) -> Result<(), CoreError> {
+    if let Some(staged) = staged {
+        match staged.persist_noclobber(dest) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(RecordFile::storage_error(
+                    dest,
+                    "publish imported records",
+                    &error.error,
+                ));
+            }
+        }
+    }
+    // Concurrent imports and duplicate shards may publish the same ordinal.
+    // Reuse their final file only if the bytes agree.
+    copy_checked_records(dest, std::io::sink(), expected)
 }
 
 fn verify_import_row<'a>(
@@ -2702,27 +2790,6 @@ fn verify_import_row<'a>(
 
     let file_name = format!("run-{:06}.ndjson", row.ordinal);
     let src_records = shard_dir.join(RUNS_DIR).join(&file_name);
-    let src_bytes = std::fs::read(&src_records).map_err(|error| CoreError::StateConflict {
-        operation: "import experiment shard",
-        detail: format!(
-            "shard {} missing or unreadable records {}: {error}",
-            shard_dir.display(),
-            src_records.display()
-        ),
-    })?;
-    let actual_sha = Sha256Digest::of(&src_bytes).to_hex();
-    if actual_sha != row.records_sha256 {
-        return Err(CoreError::StateConflict {
-            operation: "import experiment shard",
-            detail: format!(
-                "shard {} run {} records SHA-256 mismatch: catalog has {}, file has {actual_sha}",
-                shard_dir.display(),
-                row.ordinal,
-                row.records_sha256
-            ),
-        });
-    }
-
     if let Some(staged) = staged_by_ordinal.get(&row.ordinal)
         && *staged != row
     {
@@ -2751,30 +2818,12 @@ fn verify_import_row<'a>(
         None => false,
     };
 
-    let dest_records = dest_runs_dir.join(&file_name);
-    if dest_records.exists() {
-        let dest_bytes =
-            std::fs::read(&dest_records).map_err(|error| CoreError::StorageFailed {
-                operation: "read destination run records",
-                path: dest_records.display().to_string(),
-                reason: error.to_string(),
-            })?;
-        if Sha256Digest::of(&dest_bytes).to_hex() != row.records_sha256 {
-            return Err(CoreError::StateConflict {
-                operation: "import experiment shard",
-                detail: format!(
-                    "destination {} exists with mismatched SHA-256 for run {}",
-                    dest_records.display(),
-                    row.ordinal
-                ),
-            });
-        }
-    }
-
+    let staged =
+        stage_import_records(&src_records, dest_runs_dir, &file_name, &row.records_sha256)?;
     Ok(VerifiedImport {
         row,
         file_name,
-        src_bytes,
+        staged,
         already_cataloged,
     })
 }
@@ -2789,9 +2838,7 @@ fn commit_verified_imports(
     let mut skipped_existing = 0_usize;
     for item in verified {
         let dest_records = dest_runs_dir.join(&item.file_name);
-        if !dest_records.exists() {
-            write_durably(&dest_records, &item.src_bytes)?;
-        }
+        publish_import_records(item.staged, &dest_records, &item.row.records_sha256)?;
         if item.already_cataloged || existing_by_ordinal.contains_key(&item.row.ordinal) {
             skipped_existing += 1;
         } else {
@@ -2871,8 +2918,8 @@ fn import_shards_into(
         .map(|run| (run.ordinal, run))
         .collect();
 
-    // Pass 1 (pure read-only verification): verify EVERY discovery row and
-    // reject any unknown split across ALL shards before mutating `dest`.
+    // Pass 1 (verify and stage privately): verify EVERY discovery row and
+    // reject any unknown split across ALL shards before publishing any run.
     let mut staged_discovery: BTreeMap<u64, &CatalogedRun> = BTreeMap::new();
     let mut verified_discovery: Vec<VerifiedImport<'_>> = Vec::new();
     for (shard_dir, runs) in &shard_rows {
@@ -2914,7 +2961,7 @@ fn import_shards_into(
         }
     }
 
-    // Pass 2 (pure read-only verification): resolve held-out plan from
+    // Pass 2 (verify and stage privately): resolve held-out plan from
     // `existing + staged_discovery` and verify EVERY held-out row BEFORE
     // committing either pass, so a bad held-out shard leaves zero partial writes!
     let mut verified_held_out: Vec<VerifiedImport<'_>> = Vec::new();
@@ -4355,6 +4402,33 @@ mod record_tests {
         assert_eq!(hash, Sha256Digest::of(previous.as_bytes()));
         assert_eq!(std::fs::read(&path).expect("records"), previous.as_bytes());
         assert!(!path.with_extension("partial").exists());
+    }
+
+    #[test]
+    fn shard_import_publishes_the_verified_snapshot_without_clobbering() {
+        let root = tempfile::tempdir().expect("directory");
+        let source = root.path().join("source");
+        let dest = root.path().join("run.ndjson");
+        let bytes = b"0123456789abcdef\n".repeat(RECORD_BUFFER_BYTES);
+        let hash = Sha256Digest::of(&bytes).to_hex();
+        std::fs::write(&source, &bytes).expect("source records");
+        let stage = || stage_import_records(&source, root.path(), "run.ndjson", &hash);
+        let staged = stage().expect("stage");
+        let duplicate = stage().expect("stage competing copy");
+        let loser = stage().expect("stage another competing copy");
+        assert!(!dest.exists());
+        std::fs::write(&source, b"changed after verification").expect("replace source");
+        assert!(stage().is_err());
+        publish_import_records(staged, &dest, &hash).expect("publish snapshot");
+        assert_eq!(std::fs::read(&dest).expect("destination"), bytes);
+        publish_import_records(duplicate, &dest, &hash).expect("reuse equivalent winner");
+        std::fs::write(&dest, b"another artifact").expect("replace destination");
+        assert!(publish_import_records(loser, &dest, &hash).is_err());
+        assert_eq!(
+            std::fs::read(&dest).expect("conflict preserved"),
+            b"another artifact"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).expect("contents").count(), 2);
     }
 
     struct ShortWriter {

@@ -99,18 +99,29 @@ describe("cameraSpans", () => {
     expect(spans.reduce((sum, span) => sum + span.seconds, 0)).toBeCloseTo(3200 / 2 / 60, 12);
   });
 
-  test("every film on the site opens on the whole torus for at least a third of its length before it moves in", () => {
+  test("V1–V5 films open on the whole torus for at least a third of their length; V6 opens on hero macro, visits 9.5×+ microscopy and 1× wide", () => {
     for (const each of films) {
       const { world, video, render } = each;
       const spans = cameraSpans(render.camera?.keys ?? [], world.from.tick, world.to.tick, world.every, video.fps);
-      expect(spans[0]?.kind).toBe("hold");
-      expect(spans[0]?.zoom).toBe(1);
-      expect(spans[0]?.share ?? 0).toBeGreaterThanOrEqual(1 / 3);
-      // 15 s V5 films hold 5.4–5.7 s (>= 36%); 25–27 s V1–V4 films hold 9.3–10.7 s.
-      expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(each.world.model?.startsWith("field-ecology-v5") ? 5 : 9);
-      // And it ends there too.
-      expect(spans.at(-1)?.kind).toBe("hold");
-      expect(spans.at(-1)?.zoom).toBe(1);
+      if (each.world.model?.startsWith("field-ecology-v6")) {
+        expect(spans[0]?.kind).toBe("hold");
+        expect(spans[0]?.zoom ?? 0).toBeGreaterThanOrEqual(2.5);
+        expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(2);
+        // Must visit both high-magnification Voronoi microscopy (>= 9.5×) and the 1× full world.
+        expect(spans.some((s) => s.kind === "hold" && s.zoom >= 9.5)).toBe(true);
+        expect(spans.some((s) => s.kind === "hold" && s.zoom === 1)).toBe(true);
+        expect(spans.at(-1)?.kind).toBe("hold");
+        expect(spans.at(-1)?.zoom).toBe(spans[0]?.zoom);
+      } else {
+        expect(spans[0]?.kind).toBe("hold");
+        expect(spans[0]?.zoom).toBe(1);
+        expect(spans[0]?.share ?? 0).toBeGreaterThanOrEqual(1 / 3);
+        // 15 s V5 films hold 5.4–5.7 s (>= 36%); 25–27 s V1–V4 films hold 9.3–10.7 s.
+        expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(each.world.model?.startsWith("field-ecology-v5") ? 5 : 9);
+        // And it ends there too.
+        expect(spans.at(-1)?.kind).toBe("hold");
+        expect(spans.at(-1)?.zoom).toBe(1);
+      }
     }
   });
 

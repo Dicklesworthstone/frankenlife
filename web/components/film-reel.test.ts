@@ -4,15 +4,15 @@ import { FILM_VERSIONS, groupFilmsByVersion, versionOfFilm } from "@/components/
 import { films } from "@/lib/media";
 
 describe("FilmReel version grouping", () => {
-  test("groups every committed film into V5, V4, V3, V2, or V1 without losing any film", () => {
+  test("groups every committed film into V6, V5, V4, V3, V2, or V1 without losing any film", () => {
     const groups = groupFilmsByVersion(films);
-    expect(groups.map((g) => g.meta.id)).toEqual(["v5", "v4", "v3", "v2", "v1"]);
+    expect(groups.map((g) => g.meta.id)).toEqual(["v6", "v5", "v4", "v3", "v2", "v1"]);
     const flattened = groups.flatMap((g) => g.films.map((f) => f.id));
     expect(flattened.length).toBe(films.length);
     expect(new Set(flattened)).toEqual(new Set(films.map((f) => f.id)));
   });
 
-  test("maps V1 confluent, V2 mechanisms, V3 pure-field, V4 biophysics, and V5 biomorphs to their exact versions", () => {
+  test("maps V1 confluent, V2 mechanisms, V3 pure-field, V4 biophysics, V5 biomorphs, and V6 protoplasm to their exact versions", () => {
     const byId = new Map(films.map((f) => [f.id, versionOfFilm(f)]));
     expect(byId.get("confluent")).toBe("v1");
     expect(byId.get("confluent-veins")).toBe("v2");
@@ -25,9 +25,12 @@ describe("FilmReel version grouping", () => {
     expect(byId.get("v5-genesis")).toBe("v5");
     expect(byId.get("v5-pelagic")).toBe("v5");
     expect(byId.get("v5-chambers")).toBe("v5");
+    expect(byId.get("v6-chambers")).toBe("v6");
+    expect(byId.get("v6-sunlight-garden")).toBe("v6");
+    expect(byId.get("v6-protoplasm")).toBe("v6");
   });
 
-  test("defines all five version buckets in descending release order", () => {
-    expect(FILM_VERSIONS.map((v) => v.id)).toEqual(["v5", "v4", "v3", "v2", "v1"]);
+  test("defines all six version buckets in descending release order", () => {
+    expect(FILM_VERSIONS.map((v) => v.id)).toEqual(["v6", "v5", "v4", "v3", "v2", "v1"]);
   });
 });

@@ -1117,7 +1117,8 @@ kernel void v6_phase1_sense_infer(
     float cap_amb = cfg_f[CF_UPTAKE_CAP];
     float r_scale = clamp(hres.y / cfg_f[CF_R0], 0.4f, 3.0f);
     float graze_eff = max((1.0f - 0.55f * armor_lvl) * (1.0f - 0.35f * bite_eff), 0.05f);
-    float req_amb = max(cap_amb * dt * graze_eff * r_scale, 0.0f);
+    float biofilm_coop = 0.16f + 0.84f * (min(float(kin_cnt), 3.0f) / 3.0f);
+    float req_amb = max(cap_amb * dt * graze_eff * r_scale * biofilm_coop, 0.0f);
 
     float cmag = sqrt(dot(l0_c0, l0_c0) + dot(l0_c1, l0_c1));
     float cross_match = 0.25f;
@@ -1153,7 +1154,7 @@ kernel void v6_phase1_sense_infer(
 
     uint ub = i * uint(P1_U4);
     p1_u32[ub + 0] = fp_c;
-    p1_u32[ub + 1] = uint4(kin_cnt + nonkin_cnt, 0u, 0u, 0u);
+    p1_u32[ub + 1] = uint4(kin_cnt + nonkin_cnt, kin_cnt, 0u, 0u);
 }
 
 // =========================================================================
@@ -1446,6 +1447,7 @@ kernel void v6_phase4_settle_lifecycle(
     float4 scales = p1_f32[pb + 18];
     uint4 fp_c = p1_u32[ub + 0];
     uint contacts = p1_u32[ub + 1].x;
+    uint kin_contacts = p1_u32[ub + 1].y;
 
     float ww = cfg_f[CF_WORLD_W];
     float wh = cfg_f[CF_WORLD_H];
@@ -1556,11 +1558,11 @@ kernel void v6_phase4_settle_lifecycle(
         }
     }
 
-    // 2. Perimeter-shielded basal + armor/bite maintenance + senescence
+    // 2. Kin-epithelium perimeter-shielded basal + armor/bite maintenance + senescence
     float r0 = cfg_f[CF_R0];
     float r_min = cfg_f[CF_R_MIN];
     float r_max = cfg_f[CF_R_MAX];
-    float shield = min(float(contacts), 5.0f) / 5.0f;
+    float shield = min(float(kin_contacts), 5.0f) / 5.0f;
     float exp_fac = cfg_f[CF_INT_BASAL] + (1.0f - cfg_f[CF_INT_BASAL]) * (1.0f - shield);
     float r_ratio = radius / r0;
     float size_maint = 0.50f + 0.50f * r_ratio;

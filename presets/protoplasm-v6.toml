@@ -24,14 +24,14 @@ tiny_energy_threshold = 1.0e-12
 [population]
 initial_count = 20000
 maximum_count = 160000
-initial_energy = 10.0
+initial_energy = 22.0
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
 automatic_reseed = false
 
 [field_initialization]
-energy_per_cell = 0.55
+energy_per_cell = 0.90
 composition = "zero"
 
 [sources]
@@ -117,7 +117,7 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.55
+basal_energy_per_second = 1.65
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
@@ -241,7 +241,7 @@ far_vision_enabled = true
 
 [v6.ecology]
 resource_mode = "broad-plumes"
-power_per_area = 0.036
+power_per_area = 0.062
 plume_count = 4
 plume_radius = 125.0
 plume_speed = 0.55
@@ -249,7 +249,7 @@ background_fraction = 0.24
 canopy_shading = 0.50
 organic_decay_per_second = 0.012
 organic_uptake_multiplier = 2.05
-interior_basal_fraction = 0.12
+interior_basal_fraction = 0.11
 predation_enabled = true
 bite_rate_per_second = 6.2
 kin_mismatch_threshold = 0.34

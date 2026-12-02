@@ -20,7 +20,7 @@
 import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { collectStaticMedia, controls, films, stills, v3Stills, v4Stills, v5Stills } from "../lib/media";
+import { collectStaticMedia, controls, films, stills, v3Stills, v4Stills, v5Stills, v6Stills } from "../lib/media";
 import { ASSET_LIMIT } from "./media-options";
 import { UPLOAD_LIMIT, verifyFilmVideos, verifyMediaDirectory } from "./media-verify";
 
@@ -29,16 +29,16 @@ const MEDIA_R2_DIR = fileURLToPath(new URL("../media-r2", import.meta.url));
 
 const MAX_MOBILE_AVIF_BYTES = 512 * 1024;
 const MAX_DESKTOP_AVIF_BYTES = 1024 * 1024;
-// Eleven 4K60 films' posters/AVIFs/social cards + v1/v2/v3/v4/v5 stills (every single asset still <= Cloudflare's 25 MiB cap).
-const MAX_TOTAL_STATIC_MEDIA_BYTES = 80 * 1024 * 1024;
+// Fourteen 4K60 films' posters/AVIFs/social cards + v1/v2/v3/v4/v5/v6 stills (every single asset still <= Cloudflare's 25 MiB cap).
+const MAX_TOTAL_STATIC_MEDIA_BYTES = 115 * 1024 * 1024;
 const WASM32_ADDRESS_SPACE_BYTES = 4 * 1024 * 1024 * 1024;
 
 describe("FL-056 browser capability and artifact-size qualification", () => {
   test("every static media artifact satisfies byte-for-byte SHA-256 and Cloudflare 25 MiB asset caps", () => {
-    expect(films.length).toBeGreaterThanOrEqual(11);
-    expect(verifyMediaDirectory(films, [controls, stills, v3Stills, v4Stills, v5Stills], PUBLIC_DIR, ASSET_LIMIT)).toEqual([]);
+    expect(films.length).toBeGreaterThanOrEqual(14);
+    expect(verifyMediaDirectory(films, [controls, stills, v3Stills, v4Stills, v5Stills, v6Stills], PUBLIC_DIR, ASSET_LIMIT)).toEqual([]);
 
-    const staticFiles = collectStaticMedia(films, [controls, stills, v3Stills, v4Stills, v5Stills]);
+    const staticFiles = collectStaticMedia(films, [controls, stills, v3Stills, v4Stills, v5Stills, v6Stills]);
     expect(staticFiles.length).toBeGreaterThan(0);
 
     let totalStaticBytes = 0;

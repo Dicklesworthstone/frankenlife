@@ -13,6 +13,7 @@ import stillsManifest from "./stills.json";
 import v3StillsManifest from "./v3-stills.json";
 import v4StillsManifest from "./v4-stills.json";
 import v5StillsManifest from "./v5-stills.json";
+import v6StillsManifest from "./v6-stills.json";
 
 export const MEDIA_SCHEMA = "frankenlife.website-media.v1";
 
@@ -307,8 +308,11 @@ export const v4Stills = v4StillsManifest as unknown as { schema: string; stills:
 /** The Version 5 stills (lib/v5-stills.json). */
 export const v5Stills = v5StillsManifest as unknown as { schema: string; stills: V3Still[] };
 
+/** The Version 6 stills (lib/v6-stills.json). */
+export const v6Stills = v6StillsManifest as unknown as { schema: string; stills: V3Still[] };
+
 /** Every static file the site serves from /media/ (public/media/), once each, as the manifests name them. */
-export const staticMedia: MediaFile[] = collectStaticMedia(films, [controls, stills, v3Stills, v4Stills, v5Stills]);
+export const staticMedia: MediaFile[] = collectStaticMedia(films, [controls, stills, v3Stills, v4Stills, v5Stills, v6Stills]);
 
 /** A film's videos: the film, then its phone encode if it has one, each as the site names it. */
 export function videosOf(filmManifest: FilmManifest): MediaFile[] {

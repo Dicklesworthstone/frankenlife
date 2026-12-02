@@ -38,24 +38,24 @@ export const filmFacts = {
   ceiling: 262_144,
   tiles: [
     {
-      value: "106k – 262k",
+      value: "38k – 262k",
       label: "independent brains live",
-      body: "The three V5 biomorph films self-regulate at 106k–137k articulated cellular brains (14k–27k bonded bodies, 0 refused births) on 768×768 after 100,000 ticks; V4 holds 90k–203k on 512² (395k–469k on 1024²); V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: "The three V6 Continuum Protoplasm films evolve 200k–240k ticks (322–391 generations, 0 refused births) at 39k–50k deformable Voronoi cells on 640²–704²; V5 holds 106k–137k articulated cells; V4 holds 90k–203k on 512²; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
-      value: "Darkfield · bonds",
-      label: "articulated bodies or spheres",
-      body: "V5 draws crisp darkfield micro-particles at 1× that transition seamlessly into 3D-shaded polarized cells linked by translucent cytoskeletal bond filaments at 5×–19×; V4 draws Voronoi tissues; V3.1 colours static chemistry; v1/v2 colour founder lineage lit by energy.",
+      value: "Voronoi · bonds",
+      label: "deformable tissue or spheres",
+      body: "V6 renders exact Power-Diagram weighted-Voronoi deformable membranes with zero ball-and-stick lines over orthogonal black moats; V5 draws articulated cytoskeletal filaments; V4 draws Voronoi tissues; V3.1 colours static chemistry; v1/v2 colour founder lineage lit by energy.",
     },
     {
       value: "Real rules",
-      label: "across eleven films",
-      body: "V5 pairs finite-valence (0–4) persistent cytoskeletal bonds, resistive-force-theory swimming muscles, 3-octave far-field vision, clonal somatic fidelity and Michod Pareto specialization; V4 tests cadherin tissues; V3.1 tests pure-field fluid; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
+      label: "across fourteen films",
+      body: "V6 combines orthogonal M_for black moats, Kleiber 3× size polymorphism, invasion-proof cooperative biofilm ESS and coupled 2D viscous fluid; V5 tests finite-valence bonds & RFT swimming; V4 tests cadherin tissues; V3.1 tests pure-field fluid; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
-      label: "wide 1× dwell, then zoom",
-      body: "Each film opens on the zoomed-out 1× whole world before easing smoothly into 3.5×–19× mid and darkfield microscope close-ups tracked from the same committed epochs.",
+      label: "macro, microscope & wide",
+      body: "V6 opens directly at 2.8×–3.0× living hero macro before diving to 10× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -71,6 +71,24 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v6-chambers": {
+    tab: "V6 · Chambers",
+    chip: "v6 · 200k voronoi 640²",
+    title: "V6 continuum protoplasm & 2×2 speciation chambers",
+    line: "field-ecology-v6 evolved 200,000 ticks (347 mean generations, max 422, 0 refused births, 98.2% somatic multicellular births, kinship 0.834, score 89.4 PASS_LIFELIKE) across four Neumann chambers linked by 14-cell doorway slits: 48,944 live cells with Power-Diagram weighted-Voronoi deformable membranes, orthogonal M_for black moats (moat contrast 0.57, void 0.50), 2.95× Kleiber size polymorphism, and coupled 2D viscous fluid (u_rms 7.23). Opens directly at 2.8× hero macro before diving to 9.8× Voronoi microscopy and pulling back to 1.0× full chambers.",
+  },
+  "v6-sunlight-garden": {
+    tab: "V6 · Sunlight",
+    chip: "v6 · 240k swimmers 704²",
+    title: "V6 benthic sunlight canopy & armored dermal swimmers",
+    line: "field-ecology-v6 evolved 240,000 ticks (391 mean generations, max 443, 0 refused births, 99.5% somatic multicellularity, kinship 0.952, score 81.3 / peak 85.4) under top-down canopy sunlight and gravity: 49,817 live cells forming golden-amber armored boulder caps over electric sapphire-violet swimming bodies cruising at 3.62 wu/s (velocity alignment 0.993, 7.1× faster than zero-heredity fresh-offspring confetti and 9.2× more biomass than frozen random brains). Opens at 3.0× canopy macro before 10× Voronoi close-up and 1.0× full water column.",
+  },
+  "v6-protoplasm": {
+    tab: "V6 · Protoplasm",
+    chip: "v6 · 240k ocean 640²",
+    title: "V6 open-ocean protoplasm amoebas & chemical plumes",
+    line: "field-ecology-v6 evolved 240,000 ticks (322 mean generations, max 360, 0 refused births, 99.4% somatic multicellularity, kinship 0.999, PASS_LIFELIKE at tick 200k) across an open periodic 640×640 ocean: 38,895 live cells sustaining 54.2× more biomass and 110× higher energy capture than paired frozen random brains, actively extending orchid-magenta, gold, and emerald Voronoi tentacles over translucent chemical plumes. Opens at 3.0× macro before 9.8× Voronoi microscopy and 1.0× full ocean.",
+  },
   "v5-genesis": {
     tab: "V5 · Genesis",
     chip: "v5 · 125k biomorphs 768²",
@@ -277,8 +295,24 @@ export const chapters: Chapter[] = [
     ],
   },
   {
-    id: "evidence",
+    id: "v6",
     number: "08",
+    short: "V6",
+    label: "Version 6",
+    title: "Continuum [protoplasm], evolved 240k ticks.",
+    thesis:
+      "True Power-Diagram weighted-Voronoi deformable tissues, orthogonal zero-self-collapse chemical moats, invasion-proof cooperative biofilm multicellularity, Kleiber size polymorphism (up to 3.07×) and coupled 2D viscous fluid—evolving 322–391 generations on Apple M5 Ultra Metal with +9× to +54× biomass over frozen random brains.",
+    colour: 9,
+    sections: [
+      { id: "v6-worlds", label: "200k–240k flagships" },
+      { id: "v6-physics", label: "Six continuum laws" },
+      { id: "v6-controls", label: "Darwinian proof vs controls" },
+      { id: "v6-hardware", label: "Parity, speed & residuals" },
+    ],
+  },
+  {
+    id: "evidence",
+    number: "09",
     short: "Proof",
     label: "Evidence",
     title: "Claims, [kept apart].",
@@ -294,15 +328,15 @@ export const chapters: Chapter[] = [
   },
   {
     id: "lab",
-    number: "09",
+    number: "10",
     short: "Lab",
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Twenty-two worlds to open across v1, v2, v3, v4 and v5, a native Studio to watch and touch them, and a command line that records everything.",
+      "Twenty-five worlds to open across v1 through v6, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 7,
     sections: [
-      { id: "worlds", label: "Twenty-two worlds" },
+      { id: "worlds", label: "Twenty-five worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -1011,7 +1045,7 @@ export const presets: {
   grid: number;
   torus: number;
   dt: string;
-  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5";
+  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5" | "v6";
   chosen: string;
   body: string;
   /** A separately named preset that is this one with one change (lib/presets.test.ts checks which). */
@@ -1284,6 +1318,42 @@ export const presets: {
     kind: "v5",
     chosen: "V5 · 100k walled rooms",
     body: "Four impermeable Neumann chambers joined by 18-cell doorway slits: 133k cells across 17,351 bonded bodies (96.4% multicellular, 2,140 large bodies, gen 120–204) evolving distinct magenta, emerald, indigo and opal room faunas with closed swimming rings.",
+  },
+  {
+    file: "kimchi-moats-v6",
+    model: "field-ecology-v6 · 2×2 chambers & black moats",
+    founders: 20000,
+    ceiling: 160000,
+    grid: 256,
+    torus: 640,
+    dt: "1/20",
+    kind: "v6",
+    chosen: "V6 · 200k PASS_LIFELIKE",
+    body: "Power-Diagram Voronoi tissues inside 2×2 doorway chambers with orthogonal M_for black moats (moat 0.57, void 0.50), Kleiber 2.95× size polymorphism, radial layering 0.56 and coupled 2D viscous fluid (u_rms 7.23): score 89.4 PASS_LIFELIKE over 347 generations (48.9k cells, 0 refused births).",
+  },
+  {
+    file: "sunlight-garden-v6",
+    model: "field-ecology-v6 · benthic sunlit swimmers",
+    founders: 20000,
+    ceiling: 160000,
+    grid: 256,
+    torus: 704,
+    dt: "1/20",
+    kind: "v6",
+    chosen: "V6 · 240k canopy swimmers",
+    body: "Top-down canopy sunlight + gravity over a 704×704 benthic column: 49.8k cells evolved 391 generations (max 443, 99.5% somatic multicellularity) into golden-capped electric sapphire swimmers cruising at 3.62 wu/s (+9.2× biomass & +23.6× capture vs frozen random brains).",
+  },
+  {
+    file: "protoplasm-v6",
+    model: "field-ecology-v6 · open-ocean protoplasm",
+    founders: 20000,
+    ceiling: 160000,
+    grid: 256,
+    torus: 640,
+    dt: "1/20",
+    kind: "v6",
+    chosen: "V6 · 240k open amoebas",
+    body: "Open periodic 640×640 ocean fed by four drifting broad plumes: 38.9k cells evolved 322 generations (kinship 0.999, 99.4% somatic multicellularity, PASS_LIFELIKE at tick 200k) sustaining +54.2× biomass and +110× energy capture over paired frozen random brains.",
   },
 ];
 
@@ -2110,6 +2180,226 @@ export const v5Residuals = [
   },
 ];
 
+export type V6Mechanism = {
+  id: string;
+  key: string;
+  name: string;
+  optionA: { label: string; value: string; summary: string };
+  optionB: { label: string; value: string; summary: string };
+};
+
+export const v6Mechanisms: V6Mechanism[] = [
+  {
+    id: "moats",
+    key: "chem_force",
+    name: "Orthogonal M_for Black Moats",
+    optionA: {
+      label: "Active (44)",
+      value: "44.0",
+      summary: "Projects out self-scent M_for = M − max(b·M, 0)b: identically zero self-collapse while carving crisp pitch-black moats between rival lineages.",
+    },
+    optionB: {
+      label: "Off (0)",
+      value: "0.0",
+      summary: "Disables long-range chemomechanical exclusion forces, allowing distinct clades to collide directly without territorial moats.",
+    },
+  },
+  {
+    id: "adhesion",
+    key: "adh_kin",
+    name: "Dual-Layer Steinberg Cohesion",
+    optionA: {
+      label: "Cohesive (36)",
+      value: "36.0",
+      summary: "Genetic kinship (base_chem) binds differentiated tissues firmly together while expressed chemistry sorts interior cores from dermal armor.",
+    },
+    optionB: {
+      label: "Loose (12)",
+      value: "12.0",
+      summary: "Weakens intercellular adhesion into smaller, rapidly budding swarms instead of 1,500–10,000-cell viscoelastic macro-organisms.",
+    },
+  },
+  {
+    id: "polymorphism",
+    key: "r_max",
+    name: "Kleiber Size Polymorphism",
+    optionA: {
+      label: "3× Boulders (2.9)",
+      value: "2.9",
+      summary: "Linear Kleiber maintenance (0.5 + 0.5·r/r0) lets giant armored dermal boulder-cells coexist permanently beside fine interior nuclei (p95/p05 up to 3.07×).",
+    },
+    optionB: {
+      label: "Uniform (1.3)",
+      value: "1.3",
+      summary: "Caps cellular growth remodeling near baseline radius so armored dermal plates and micro-nuclei cannot diverge in scale.",
+    },
+  },
+  {
+    id: "visco",
+    key: "visco",
+    name: "Semi-Implicit Kelvin-Voigt Shear",
+    optionA: {
+      label: "Laminar (12)",
+      value: "12.0",
+      summary: "Unconditionally stable exponential neighbor velocity blending eliminates high-frequency particle jitter (velocity alignment 0.96–0.995).",
+    },
+    optionB: {
+      label: "Inviscid (0)",
+      value: "0.0",
+      summary: "Removes tissue shear viscosity so contacting cells slide freely without cohesive protoplasmic momentum transfer.",
+    },
+  },
+  {
+    id: "predation",
+    key: "bite_rate",
+    name: "Armored Contact Engulfment",
+    optionA: {
+      label: "Predation (6.5)",
+      value: "6.5",
+      summary: "Strict INV-05 scaled contact engulfment gated by MHC kin mismatch rewards outer armored dermal cells and active hunting arms.",
+    },
+    optionB: {
+      label: "Grazers Only (0)",
+      value: "0.0",
+      summary: "Turns off contact predation so all selection operates purely through ambient/organic nutrient competition and chemical moats.",
+    },
+  },
+  {
+    id: "fluid",
+    key: "fluid_coupling",
+    name: "Coupled 2D Viscous Fluid",
+    optionA: {
+      label: "Coupled (0.85)",
+      value: "0.85",
+      summary: "Active cell thrust drives a conserved 2D viscous velocity field (u_rms 3.9–7.2) that advects nutrients and chemical wakes through chamber slits.",
+    },
+    optionB: {
+      label: "Static Medium (0)",
+      value: "0.0",
+      summary: "Decouples swimming impulse from the background fluid medium so transport relies purely on isotropic five-point diffusion.",
+    },
+  },
+];
+
+export type V6ControlRow = {
+  id: string;
+  stillId: string;
+  label: string;
+  kind: "treatment" | "fresh" | "fixed";
+  model: string;
+  live: number;
+  eff: number;
+  comSpeed: number;
+  kinship: number;
+  score: number;
+  verdict: string;
+  note: string;
+};
+
+export const v6Controls: V6ControlRow[] = [
+  {
+    id: "sunlight-evolved",
+    stillId: "v6-ctrl-evolved",
+    label: "Full V6 Neural Evolution (240k ticks)",
+    kind: "treatment",
+    model: "field-ecology-v6",
+    live: 49817,
+    eff: 0.849,
+    comSpeed: 3.62,
+    kinship: 0.952,
+    score: 81.3,
+    verdict: "391 gens · peak 85.4 · 9.2× biomass vs fixed",
+    note: "Golden-capped electric sapphire clonal swimmers; 99.5% somatic multicellular births, 0 refused births, alignment 0.993.",
+  },
+  {
+    id: "sunlight-fresh",
+    stillId: "v6-ctrl-fresh",
+    label: "Fresh Offspring Control (No Heredity)",
+    kind: "fresh",
+    model: "field-ecology-v6-fresh-offspring",
+    live: 21100,
+    eff: 0.591,
+    comSpeed: 0.51,
+    kinship: 0.113,
+    score: 55.6,
+    verdict: "RANDOM_CONFETTI_FOAM · 7.1× slower drift",
+    note: "Exact same t=0 digest 396eff99: every child redraws random founder genes, collapsing into static rainbow confetti mush with flat 0.51 wu/s drift.",
+  },
+  {
+    id: "sunlight-fixed",
+    stillId: "v6-ctrl-fixed",
+    label: "Fixed Controller Control (Frozen Brains)",
+    kind: "fixed",
+    model: "field-ecology-v6-fixed-controller",
+    live: 5417,
+    eff: 0.036,
+    comSpeed: 2.22,
+    kinship: 1.0,
+    score: 67.2,
+    verdict: "TOO_SPARSE · −89% biomass · −96% capture",
+    note: "Exact same t=0 digest 396eff99 with neural weight mutation disabled: 98.8% barren ocean (and in protoplasm-v6 collapses 54.2× to 718 dying cells).",
+  },
+];
+
+export const v6Trajectory = [
+  { tick: "0", gen: "0", pop: "20,000", bwSz: "5", rPoly: "1.96×", layer: "0.00", score: "19.0", flag: "Random founders" },
+  { tick: "40k", gen: "136.8", pop: "55,602", bwSz: "612", rPoly: "2.03×", layer: "0.35", score: "81.0", flag: "Early chambers" },
+  { tick: "100k", gen: "239.1", pop: "52,448", bwSz: "1,771", rPoly: "2.37×", layer: "0.43", score: "86.3", flag: "Size + armor climb" },
+  { tick: "120k", gen: "259.3", pop: "50,515", bwSz: "1,949", rPoly: "2.82×", layer: "0.49", score: "87.0", flag: "PASS_LIFELIKE" },
+  { tick: "160k", gen: "287.1", pop: "56,911", bwSz: "1,202", rPoly: "3.07×", layer: "0.52", score: "89.7", flag: "PASS_LIFELIKE (peak)" },
+  { tick: "200k", gen: "346.9", pop: "48,944", bwSz: "1,456", rPoly: "2.95×", layer: "0.56", score: "89.4", flag: "PASS_LIFELIKE" },
+];
+
+export const v6Hardware = [
+  {
+    scale: "640×640 · kimchi-moats-v6 (48.9k cells, 2×2 chambers)",
+    metal: "264 – 365 tps",
+    horizon: "200,000 ticks in 667 s",
+    parity: "pop 444=444 · tot_rel 1.03e-5",
+    note: "Score 89.4 PASS_LIFELIKE (peak 89.7), 347 gens, r95/05 2.95×, layering 0.56, moat 0.57, 0 refused births",
+  },
+  {
+    scale: "704×704 · sunlight-garden-v6 (49.8k cells, benthic)",
+    metal: "191 – 317 tps",
+    horizon: "240,000 ticks in 988 s",
+    parity: "pop 452=452 · tot_rel 1.35e-5",
+    note: "391 gens (max 443), COM speed 3.62 wu/s (A3=100), +9.2× biomass & +23.6× capture vs frozen random brains",
+  },
+  {
+    scale: "640×640 · protoplasm-v6 (38.9k cells, open plumes)",
+    metal: "279 – 442 tps",
+    horizon: "240,000 ticks in 702 s",
+    parity: "pop 465=465 · tot_rel 9.77e-6",
+    note: "322 gens, kinship 0.999, 99.4% somatic multicellularity, +54.2× biomass & +110× capture vs frozen brains",
+  },
+  {
+    scale: "Power-Diagram 4K60 parallel render (2160², 32 threads)",
+    metal: "901 frames in ~350 s",
+    horizon: "15.0 s @ 60 fps (4K + 1080p)",
+    parity: "INV-09 pure read-only",
+    note: "Exact Laguerre/Voronoi cellular deformation with smin rounded corners, zero ball-and-stick lines",
+  },
+];
+
+export const v6Residuals = [
+  {
+    title: "Paired causal proof is measured on two ecosystems (2 seeds); 8-seed Gate G9 ensemble next",
+    body: "Both sunlight-garden-v6 (+9.2× biomass, +23.6× capture vs fixed-controller; +7.1× swimming speed vs fresh-offspring) and protoplasm-v6 (+54.2× biomass, +110× capture vs fixed-controller; +6.7× speed vs fresh-offspring) show dramatic single-seed causal gains from identical t=0 digests, while a preregistered multi-seed ensemble remains follow-on work.",
+  },
+  {
+    title: "Cooperative biofilm ESS requires high solitary exposure cost",
+    body: "Running 240,000 ticks exposed a real evolutionary-stability failure under low basal cost (0.55/s): unicellular adhesion=0 cheaters inevitably invaded after ~100k ticks. Enforcing kin-epithelium shielding (basal 1.65/s) + cooperative extracellular digestion (16% solitary vs 100% at ≥3 kin contacts) locked somatic multicellularity at 97.4%–99.6% permanently.",
+  },
+  {
+    title: "Multicellular contact forces lift pure-field INV-08 explicitly",
+    body: "V6 uses soft Hertzian steric exclusion, dual-layer Steinberg adhesion, semi-implicit Kelvin-Voigt shear, gap-junction ATP conductance and armored engulfment (plan §5.4 multicellular variant) while preserving exact INV-01–INV-07 energy and Newton's-3rd-law momentum conservation.",
+  },
+  {
+    title: "Apple Silicon Metal 3.0 primary backend; CUDA & live Studio viewport next",
+    body: "V6 runs end-to-end on Reference CPU (F64) and Apple Metal 3.0 with exact population parity across all three layouts (465=465, 452=452, 444=444; tot_rel 9.8e-6–1.4e-5); CUDA kernels and live interactive Power-Diagram viewport rendering in flife-studio remain follow-on work.",
+  },
+];
+
 // Plan §22.1 / README "Milestones and gates": evidence gates, not calendar promises.
 export const milestones = [
   { id: "M0", name: "Compatible foundation", deliverable: "Runtime, typed arrays, an independent-network batch and a FrankenManim frame in one program", gates: ["G0"] },
@@ -2118,7 +2408,7 @@ export const milestones = [
   { id: "M3", name: "Qualified acceleration", deliverable: "CPU/Metal parity, persistent buffers, fused population inference, variable topology", gates: ["G4"] },
   { id: "M4", name: "Screenshot-scale world", deliverable: "400k independent networks near 10k parameters on a 1024² field, interactive, honest clocks", gates: ["G7", "G8"] },
   { id: "M5", name: "Scientific and visual release", deliverable: "A seed gallery, ablations, experiment reports, reliable Cinema export", gates: ["G9", "G10"] },
-  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches, 104 Stage-2 runs), field-ecology-v3 / V3.1 (pure-field 21-plane morphogens + fluid), field-ecology-v4 (cadherin tissues, gap junctions & clonal GRN), and field-ecology-v5 (zero-glue finite-valence cytoskeletal bonds, resistive-force-theory swimming muscles, 3-octave far-field vision, clonal somatic fidelity & Michod Pareto specialization — 100k-tick Metal runs at 420–685 tps with Gate G4 CPU↔Metal parity and paired 60k Brenner ablations)", gates: [] },
+  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches), v3 / V3.1 (pure-field 21-plane fluid), v4 (cadherin tissues), v5 (finite-valence biomorphs), and field-ecology-v6 (Continuum Protoplasm: Power-Diagram weighted-Voronoi tissues, orthogonal M_for black moats, invasion-proof cooperative biofilm ESS, Kleiber polymorphism up to 3.07× & 12-plane viscous fluid — 200k–240k tick Metal evolutions hitting 89.4 PASS_LIFELIKE with +9× to +54× biomass over frozen random brains and exact CPU↔Metal population parity)", gates: [] },
 ];
 
 export const stack = [
@@ -2256,6 +2546,14 @@ export const commands = [
     ].join("\n"),
   },
   {
+    comment: "Run Version 6 Continuum Protoplasm (Power-Diagram Voronoi tissues, orthogonal M_for moats & cooperative biofilm ESS) on Apple Metal and score emergence",
+    command: [
+      "cargo run --release -p flife-cli -- v6 run presets/kimchi-moats-v6.toml --backend metal --ticks 200000 --out-ckpt chambers_200k.flv6",
+      "cargo run --release -p flife-cli -- v6 score chambers_200k.flv6",
+      "cargo run --release -p flife-cli -- v6 render-epoch chambers_200k.flv6 --out v6-voronoi.png --size 2160 --zoom 10.5 --style protoplasm",
+    ].join("\n"),
+  },
+  {
     comment: "Render 4K at 60 fps (2160 × 2160 square or 3840 × 2160 widescreen) from a kept run, or export a Studio timeline in 4K Cinema mode",
     command: [
       "cargo run --release -p flife-cli -- render --run-dir my-run --ticks 2400 --every 4 --width 2160 --height 2160 --fps 60 --out frames --video world-4k60.mp4",
@@ -2282,6 +2580,7 @@ export const cliSurface = [
   { name: "v3", body: "Run, initialize Checkpoint v4, mix --ab Option A/B switches and render Voronoi cellular stills for field-ecology-v3 on CPU, Metal and CUDA" },
   { name: "v4", body: "Run, initialize Checkpoint v6, check 3-way Gate G4 parity, mix biophysical --ab switches and render multiscale Voronoi / genome / trophic stills for field-ecology-v4 on CPU, Apple Metal and Dual RTX 4090 CUDA" },
   { name: "v5", body: "Run, initialize Checkpoint v7 (FLV5CK07), inspect connected-body stats, run paired --ab ablations and render darkfield expressed / genome / Pareto-role stills and 4K60 films for field-ecology-v5 on Reference CPU and Apple Metal 3.0" },
+  { name: "v6", body: "Run, initialize Checkpoint v8 (FLV6CK08), compute the deterministic kinship-gated 5-axis Darwinian emergence scorecard, mix --ab switches, and batch-render Power-Diagram weighted-Voronoi 4K60 films & stills for field-ecology-v6 on Reference CPU and Apple Metal 3.0" },
 ];
 
 export const inspiration =

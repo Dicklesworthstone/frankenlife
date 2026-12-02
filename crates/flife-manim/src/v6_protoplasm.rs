@@ -478,6 +478,16 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
 /// Render an immutable [`V6RenderEpoch`] to packed sRGB RGBA8 pixels (`width * height * 4`).
 #[must_use]
 pub fn render_v6_rgba8(epoch: &V6RenderEpoch, style: V6CameraStyle) -> Vec<u8> {
+    render_v6_rgba8_with_threads(epoch, style, 32)
+}
+
+/// Render an immutable [`V6RenderEpoch`] using at most `max_threads` worker threads.
+#[must_use]
+pub fn render_v6_rgba8_with_threads(
+    epoch: &V6RenderEpoch,
+    style: V6CameraStyle,
+    max_threads: usize,
+) -> Vec<u8> {
     let w = style.width.max(1) as usize;
     let h = style.height.max(1) as usize;
     let ww = f64::from(epoch.world_width);
@@ -559,7 +569,7 @@ pub fn render_v6_rgba8(epoch: &V6RenderEpoch, style: V6CameraStyle) -> Vec<u8> {
     let mut rgba = vec![0_u8; w * h * 4];
     let n_threads = std::thread::available_parallelism()
         .map_or(4, std::num::NonZeroUsize::get)
-        .min(16)
+        .min(max_threads.max(1))
         .min(h);
     let rows_per_band = h.div_ceil(n_threads);
 

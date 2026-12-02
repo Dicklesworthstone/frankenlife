@@ -24,14 +24,14 @@ tiny_energy_threshold = 1.0e-12
 [population]
 initial_count = 20000
 maximum_count = 160000
-initial_energy = 10.0
+initial_energy = 22.0
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
 automatic_reseed = false
 
 [field_initialization]
-energy_per_cell = 0.55
+energy_per_cell = 0.90
 composition = "zero"
 
 [sources]
@@ -117,7 +117,7 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.55
+basal_energy_per_second = 1.65
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
@@ -200,10 +200,10 @@ radius_growth_rate = 0.40
 struct_energy_base = 1.2
 repulsion_stiffness = 105.0
 adhesion_enabled = true
-adhesion_kin_strength = 46.0
-adhesion_hetero_strength = 3.0
+adhesion_kin_strength = 36.0
+adhesion_hetero_strength = 3.5
 adhesion_range_mult = 1.55
-viscoelastic_damping = 12.5
+viscoelastic_damping = 12.0
 atp_conductance = 8.0
 max_transfer_fraction = 0.34
 h_diffusion = 0.20
@@ -212,7 +212,7 @@ epi_modulation_strength = 0.72
 asymmetric_division_kick = 0.42
 
 [v6.fluid]
-layout = "open"
+layout = "chambers"
 chamber_count_x = 2
 chamber_count_y = 2
 wall_thickness_cells = 3
@@ -229,9 +229,9 @@ turn_rate_limit = 3.4
 active_work_cost = 0.04
 gravity = 0.0
 chem_enabled = true
-chem_diffusion = 20.0
-chem_decay_per_second = 0.075
-chem_force_strength = 42.0
+chem_diffusion = 18.0
+chem_decay_per_second = 0.08
+chem_force_strength = 44.0
 chem_toxicity_rate = 0.35
 chem_toxicity_threshold = 0.22
 metabolic_shed_rate = 1.30
@@ -240,12 +240,12 @@ emit_signal_per_energy = 2.8
 far_vision_enabled = true
 
 [v6.ecology]
-resource_mode = "uniform-sparse"
-power_per_area = 0.032
-plume_count = 3
+resource_mode = "broad-plumes"
+power_per_area = 0.068
+plume_count = 4
 plume_radius = 120.0
-plume_speed = 0.40
-background_fraction = 1.0
+plume_speed = 0.45
+background_fraction = 0.26
 canopy_shading = 0.50
 organic_decay_per_second = 0.010
 organic_uptake_multiplier = 2.15

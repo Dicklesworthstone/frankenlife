@@ -1197,6 +1197,10 @@ enum V6Action {
         color: Option<String>,
         #[arg(long)]
         camera: Option<PathBuf>,
+        #[arg(long)]
+        frames_json: Option<PathBuf>,
+        #[arg(long)]
+        threads: Option<usize>,
     },
 }
 
@@ -2839,6 +2843,8 @@ fn run_v6_action(action: V6Action) -> ExitCode {
             overlay_alpha,
             color,
             camera: camera_path_file,
+            frames_json,
+            threads,
         } => {
             let render_style = match parse_v6_style(&style) {
                 Ok(s) => s,
@@ -2881,8 +2887,10 @@ fn run_v6_action(action: V6Action) -> ExitCode {
                 loaded_path.as_ref(),
                 video.as_deref(),
                 fps,
+                frames_json.as_deref(),
+                threads,
             ) {
-                Ok(frames) => {
+                Ok(records) => {
                     #[derive(Serialize)]
                     struct BatchRecord<'a> {
                         schema: &'static str,
@@ -2891,7 +2899,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
                     }
                     print(&BatchRecord {
                         schema: "frankenlife.v6.batch_render.v1",
-                        frames,
+                        frames: records.len(),
                         out_dir: &out_dir.to_string_lossy(),
                     });
                     ExitCode::SUCCESS

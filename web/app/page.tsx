@@ -42,6 +42,7 @@ import { BundlePanels, Residuals, TakeOneAway } from "@/components/v2-sections";
 import { V3ControlStrip, V3FlagshipPanels, V3HardwareAndResiduals, V3Switchboard } from "@/components/v3-sections";
 import { V4CausalStrip, V4FlagshipPanels, V4HardwareAndResiduals, V4Switchboard } from "@/components/v4-sections";
 import { V5CausalStrip, V5FlagshipPanels, V5HardwareAndResiduals, V5Switchboard } from "@/components/v5-sections";
+import { V6CausalStrip, V6FlagshipPanels, V6HardwareAndResiduals, V6Switchboard } from "@/components/v6-sections";
 import {
   branchObservation,
   type Chapter,
@@ -105,6 +106,7 @@ const FIRST_COMMANDS = 4;
 
 /** The hero's index of what the page shows, each a jump to it. */
 const heroChips = [
+  { label: "V6 continuum protoplasm", href: "#ch-v6" },
   { label: "V5 neural biomorphs", href: "#ch-v5" },
   { label: "One brain per organism", href: "#brains" },
   { label: "One shared field", href: "#world" },
@@ -357,7 +359,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Provenance"
             title="What you are [watching]."
-            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1, V4 & V5 pass Gate G4 parity across Reference CPU and GPU backends."
+            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1, V4, V5 & V6 pass Gate G4 parity across Reference CPU and GPU backends."
           >
             <Reveal>
               <FilmFacts />
@@ -740,7 +742,60 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 08 · What it can show ──────────────────────────────────── */}
+        {/* ─── 08 · Version 6 ─────────────────────────────────────────── */}
+        <ChapterBlock chapter={chapter("v6")}>
+          <Section
+            id="v6-worlds"
+            index={index("v6", "v6-worlds")}
+            layout="wide"
+            eyebrow="field-ecology-v6 · 200k–240k ticks · Power-Diagram Voronoi · invasion-proof ESS"
+            title="Deformable [protoplasm], black moats and 391 generations."
+            kicker="Six architectural breakthroughs over V5: exact Power-Diagram weighted-Voronoi deformable cellular rendering (zero ball-and-stick lines), cancellation-free orthogonal M_for exclusion moats, invasion-proof cooperative biofilm multicellularity (97.4%–99.6% somatic births past 240,000 ticks), linear Kleiber size polymorphism (up to 3.07×), semi-implicit Kelvin-Voigt shear viscosity, and a 12-plane coupled 2D viscous fluid medium."
+          >
+            <V6FlagshipPanels />
+          </Section>
+
+          <Section
+            id="v6-physics"
+            index={index("v6", "v6-physics")}
+            layout="wide"
+            eyebrow="Modular continuum switchboard · --ab KEY=VALUE"
+            title="Six continuum [laws], switchable at founding."
+            kicker="Every V6 physical law sits behind a founding --ab switch so moats, dual-layer Steinberg adhesion, Kleiber boulder sizing, shear viscosity, armored predation and 2D fluid coupling can be ablated cleanly on Metal or Reference CPU."
+          >
+            <Reveal>
+              <V6Switchboard />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v6-controls"
+            index={index("v6", "v6-controls")}
+            layout="wide"
+            eyebrow="Paired 240,000-tick Darwinian proof · identical t=0 SHA-256"
+            title="Remove heredity or brain [evolution], watch life collapse."
+            kicker="From the exact same tick-0 Checkpoint v8 digest: removing genetic heredity (fresh-offspring) collapses organisms into static random-color confetti foam (kinship 0.113, 7.1× slower drift); freezing neural weights (fixed-controller) cuts living biomass 9.2×–54.2× and energy capture 23.6×–110×."
+          >
+            <Reveal>
+              <V6CausalStrip />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v6-hardware"
+            index={index("v6", "v6-hardware")}
+            layout="wide"
+            eyebrow="Apple M5 Ultra Metal 3.0 · exact Gate G4 parity · Honest residuals"
+            title="Exact CPU=Metal population parity, and what [still] remains."
+            kicker="100% GPU-resident Metal 3.0 kernels evolve 200,000–240,000 ticks in 11–16 minutes while matching the F64 Reference CPU to exact population counts across all three layouts (465=465, 452=452, 444=444; tot_rel 9.8e-6–1.4e-5)—alongside an unvarnished list of open scientific items."
+          >
+            <Reveal>
+              <V6HardwareAndResiduals />
+            </Reveal>
+          </Section>
+        </ChapterBlock>
+
+        {/* ─── 09 · What it can show ──────────────────────────────────── */}
         <ChapterBlock chapter={chapter("evidence")}>
           <Section
             id="replay"
@@ -992,15 +1047,15 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 09 · Use it ────────────────────────────────────────────── */}
+        {/* ─── 10 · Use it ────────────────────────────────────────────── */}
         <ChapterBlock chapter={chapter("lab")}>
           <Section
             id="worlds"
             index={index("lab", "worlds")}
             layout="wide"
             eyebrow="Presets"
-            title="Twenty-two [worlds] to open."
-            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets and three Version 5 biomorph presets, each a file in presets/."
+            title="Twenty-five [worlds] to open."
+            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets and three Version 6 Continuum Protoplasm presets, each a file in presets/."
           >
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {presets.map((preset, at) => (
@@ -1020,7 +1075,9 @@ export default function Home() {
                                 ? "border-emerald-400/40 bg-emerald-400/15 text-emerald-200"
                                 : preset.kind === "v5"
                                   ? "border-lime-400/50 bg-lime-400/15 text-lime-200"
-                                  : "border-amber-400/30 bg-amber-400/10 text-amber-200",
+                                  : preset.kind === "v6"
+                                    ? "border-violet-400/50 bg-violet-400/15 text-violet-200"
+                                    : "border-amber-400/30 bg-amber-400/10 text-amber-200",
                       )}
                     >
                       {preset.chosen}
@@ -1121,7 +1178,7 @@ export default function Home() {
             <details className="group mt-3 rounded-2xl border border-white/[0.08] bg-black/20">
               <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-5 text-sm font-semibold text-slate-300 hover:text-white [&::-webkit-details-marker]:hidden">
                 <Terminal className="h-4 w-4 text-green-400" aria-hidden="true" />
-                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1, V4 &amp; V5 runs, 4K films
+                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1, V4, V5 &amp; V6 runs, 4K films
                 <span aria-hidden="true" className="ml-auto font-mono text-xs text-slate-500 group-open:rotate-45">
                   +
                 </span>

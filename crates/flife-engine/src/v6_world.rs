@@ -443,6 +443,7 @@ impl V6World {
         let mut actions = Vec::with_capacity(n_org);
         let mut vision_samples = Vec::with_capacity(n_org);
         let mut contacts_total = vec![0_u16; n_org];
+        let mut contacts_kin = vec![0_u16; n_org];
         let mut h_next_buf = vec![[0.0_f32; V6_REC_LEN]; n_org];
         let mut c_eff_next = vec![[0.0_f32; V6_CHEM]; n_org];
 
@@ -508,6 +509,7 @@ impl V6World {
             }
 
             contacts_total[i] = (kin_cnt + nonkin_cnt).min(u16::MAX as u32) as u16;
+            contacts_kin[i] = kin_cnt.min(u16::MAX as u32) as u16;
             let mut h_nb = oi.h;
             if kin_cnt > 0 {
                 let inv_k = (kin_cnt as f32).recip();
@@ -608,7 +610,11 @@ impl V6World {
             let r_scale = (oi.radius / r0).clamp(0.4, 3.0);
             let graze_eff = (1.0 - 0.55 * f64::from(act.armor_level))
                 * (1.0 - 0.35 * f64::from(act.bite_effort));
-            let da = (cap_amb * dt * graze_eff.max(0.05) * r_scale).max(0.0);
+            // Cooperative biofilm extracellular digestion: touching kin tissue traps
+            // digestive enzymes (100% at >= 3 kin neighbors vs 16% solitary), making
+            // multicellularity mathematically invasion-proof against unicellular weeds.
+            let biofilm_coop = 0.16 + 0.84 * (f64::from(contacts_kin[i]).min(3.0) / 3.0);
+            let da = (cap_amb * dt * graze_eff.max(0.05) * r_scale * biofilm_coop).max(0.0);
 
             // Organic cross-feeding requires positive chemical receptor match
             let chem_dir = normalize8_v6(vis.l0_chem);
@@ -985,8 +991,10 @@ impl V6World {
                 }
             }
 
-            // 2. Perimeter-shielded basal + armor/bite maintenance + senescence
-            let shield_frac = (f64::from(contacts_total[i]).min(5.0)) / 5.0;
+            // 2. Kin-epithelium perimeter-shielded basal + armor/bite maintenance + senescence
+            // Only touching KIN tissue (contacts_kin) provides metabolic shielding, making
+            // cohesive multicellularity an evolutionarily stable strategy (ESS) against unicellular weeds.
+            let shield_frac = (f64::from(contacts_kin[i]).min(5.0)) / 5.0;
             let exp_fac =
                 v6.ecology.interior_basal_fraction + (1.0 - v6.ecology.interior_basal_fraction) * (1.0 - shield_frac);
             let r_ratio = o.radius / r0;

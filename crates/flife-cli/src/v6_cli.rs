@@ -17,7 +17,9 @@ use flife_core::v6::V6Config;
 use flife_core::{ConfigIssue, CoreError, RunConfig, ValidatedConfig, validate};
 use flife_engine::v6_world::{V6_FILE_MAGIC, V6Organism, V6World};
 use flife_genome::v6_mutation::V6Genome;
-use flife_manim::v6_protoplasm::{V6CameraStyle, V6RenderStyle, render_v6_rgba8};
+use flife_manim::v6_protoplasm::{
+    V6CameraStyle, V6RenderStyle, render_v6_rgba8, render_v6_rgba8_with_threads,
+};
 use flife_render::v6_projection::{
     V6_EPOCH_MAGIC, V6RenderCell, V6RenderEpoch, v6_organism_rgb,
 };
@@ -113,6 +115,8 @@ pub struct V6EmergenceScorecard {
     pub seed: u64,
     /// Committed simulation tick.
     pub tick: u64,
+    /// Authoritative SHA-256 world state digest when scored from a Checkpoint v8 (`""` on live GPU probes).
+    pub digest: String,
     /// Total live organisms.
     pub population: usize,
 
@@ -165,6 +169,8 @@ pub struct V6EmergenceScorecard {
     pub fluid_rms_speed: f64,
 
     // ── Axis 4: Clonal Layered Anatomy & Division of Labor ──
+    /// Mean within-body genetic kinship `||mean(c_base)||` across bodies `>= 50` (`~0.9+` clonal vs `<0.4` confetti).
+    pub within_body_genetic_kinship: f64,
     /// Mean within-body phenotype dispersion (`c_eff`, armor, bite, radius) for bodies `>= 50`.
     pub within_body_phenotype_std: f64,
     /// Mean radial layering correlation `|corr(contacts, armor/radius/c_eff)|` for bodies `>= 50`.
@@ -623,6 +629,7 @@ fn compute_v6_scorecard(
             model: cfg.model.clone(),
             seed: cfg.seed,
             tick,
+            digest: String::new(),
             population: 0,
             body_count_ge_20: 0,
             body_count_ge_100: 0,
@@ -645,6 +652,7 @@ fn compute_v6_scorecard(
             macro_com_speed: 0.0,
             com_to_cell_speed_ratio: 0.0,
             fluid_rms_speed,
+            within_body_genetic_kinship: 0.0,
             within_body_phenotype_std: 0.0,
             radial_layering_corr: 0.0,
             trophic_niche_entropy: 0.0,
@@ -929,6 +937,7 @@ fn compute_v6_scorecard(
 
     let mut macro_com_wsum = 0.0_f64;
     let mut macro_com_wt = 0.0_f64;
+    let mut kinship_wsum = 0.0_f64;
     let mut pheno_std_wsum = 0.0_f64;
     let mut layer_corr_wsum = 0.0_f64;
     let mut anat_wt = 0.0_f64;
@@ -972,6 +981,7 @@ fn compute_v6_scorecard(
             let mut bites_v = Vec::with_capacity(sz);
             let mut shifts_v = Vec::with_capacity(sz);
             let mut mean_ce = [0.0_f64; V6_CHEM];
+            let mut mean_cb = [0.0_f64; V6_CHEM];
 
             for &idx in members {
                 let c = &cells[idx];
@@ -1000,6 +1010,7 @@ fn compute_v6_scorecard(
                 shifts_v.push(shift);
                 for ch in 0..V6_CHEM {
                     mean_ce[ch] += f64::from(c.c_eff[ch]);
+                    mean_cb[ch] += f64::from(c.c_base[ch]);
                 }
             }
 
@@ -1011,6 +1022,12 @@ fn compute_v6_scorecard(
             for v in &mut mean_ce {
                 *v /= sf;
             }
+            let mut cb_norm2 = 0.0_f64;
+            for v in &mut mean_cb {
+                *v /= sf;
+                cb_norm2 += *v * *v;
+            }
+            let body_kinship = cb_norm2.sqrt().clamp(0.0, 1.0);
             let mut ce_var = 0.0_f64;
             for &idx in members {
                 let c = &cells[idx];
@@ -1028,6 +1045,7 @@ fn compute_v6_scorecard(
             let corr_epi = pearson_abs(&contacts_v, &shifts_v);
             let rad_layer = corr_armor.max(corr_rad).max(corr_bite).max(corr_epi);
 
+            kinship_wsum += body_kinship * sf;
             pheno_std_wsum += ce_std * sf;
             layer_corr_wsum += rad_layer * sf;
             anat_wt += sf;
@@ -1068,6 +1086,11 @@ fn compute_v6_scorecard(
     let frac_biomass_ge_500 = bio_ge_500 as f64 / n as f64;
     let macro_com_speed = if macro_com_wt > 0.0 {
         macro_com_wsum / macro_com_wt
+    } else {
+        0.0
+    };
+    let within_body_genetic_kinship = if anat_wt > 0.0 {
+        kinship_wsum / anat_wt
     } else {
         0.0
     };
@@ -1161,9 +1184,17 @@ fn compute_v6_scorecard(
     let energy_capture_efficiency = org_energy / (org_energy + field_energy).max(1e-6);
 
     // ── Deterministic 0..100 Scoring per Axis ──
-    // Axis 1: Macro-Organism Scale (log-scale target 500..3000+ cells) + Radius Polymorphism (>= 2.0x)
-    let scale_part = ((biomass_weighted_body_size.max(1.0).ln() - 2.0) / 5.5).clamp(0.0, 1.0);
-    let big_frac_part = (frac_biomass_ge_100 * 0.5 + frac_biomass_ge_500 * 0.5).clamp(0.0, 1.0);
+    // True clonal organisms have high genetic kinship (`||mean(c_base)|| >= 0.80`); random
+    // non-heritable confetti foam (`fresh-offspring`, kinship ~0.25) is explicitly gated down!
+    let kinship_gate = if anat_wt > 0.0 {
+        ((within_body_genetic_kinship - 0.35) / 0.45).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    // Axis 1: Clonal Macro-Organism Scale (log-scale target 500..3000+ cells) + Radius Polymorphism (>= 2.0x)
+    let scale_part = ((biomass_weighted_body_size.max(1.0).ln() - 2.0) / 5.5).clamp(0.0, 1.0) * kinship_gate;
+    let big_frac_part = (frac_biomass_ge_100 * 0.5 + frac_biomass_ge_500 * 0.5).clamp(0.0, 1.0) * kinship_gate;
     let poly_part = ((radius_polymorphism_ratio - 1.15) / 1.35).clamp(0.0, 1.0);
     let axis1_scale_score = (100.0 * (0.45 * scale_part + 0.30 * big_frac_part + 0.25 * poly_part)).clamp(0.0, 100.0);
 
@@ -1181,17 +1212,17 @@ fn compute_v6_scorecard(
     let axis2_moat_contour_score =
         (100.0 * (0.25 * void_part + 0.20 * sharp_part + 0.30 * moat_part + 0.25 * iso_part)).clamp(0.0, 100.0);
 
-    // Axis 3: Viscous Protoplasmic Coherence (alignment >= 0.72) + Active Macro-Locomotion (not static, not jittery)
+    // Axis 3: Viscous Protoplasmic Coherence (alignment >= 0.72) + Active Macro-Locomotion (honest 1.50 speed target)
     let align_part = ((neighbor_velocity_alignment - 0.20) / 0.65).clamp(0.0, 1.0);
-    let com_part = (macro_com_speed / 0.65).clamp(0.0, 1.0);
+    let com_part = (macro_com_speed / 1.50).clamp(0.0, 1.0);
     let ratio_part = (com_to_cell_speed_ratio / 0.75).clamp(0.0, 1.0);
-    let fluid_part = (fluid_rms_speed / 0.25).clamp(0.0, 1.0);
+    let fluid_part = (fluid_rms_speed / 2.00).clamp(0.0, 1.0);
     let axis3_locomotion_score =
-        (100.0 * (0.40 * align_part + 0.25 * com_part + 0.20 * ratio_part + 0.15 * fluid_part)).clamp(0.0, 100.0);
+        (100.0 * (0.35 * align_part + 0.35 * com_part + 0.15 * ratio_part + 0.15 * fluid_part)).clamp(0.0, 100.0);
 
-    // Axis 4: Clonal Layered Anatomy (`radial_layering_corr`) + Within-Body Differentiation + Niche Diversity
-    let layer_part = (radial_layering_corr / 0.35).clamp(0.0, 1.0);
-    let diff_part = (within_body_phenotype_std / 0.35).clamp(0.0, 1.0);
+    // Axis 4: Clonal Layered Anatomy (`kinship_gate` blocks random rainbow confetti from scoring!)
+    let layer_part = (radial_layering_corr / 0.35).clamp(0.0, 1.0) * kinship_gate;
+    let diff_part = (within_body_phenotype_std / 0.35).clamp(0.0, 1.0) * kinship_gate;
     let niche_part = (trophic_niche_entropy / 1.85).clamp(0.0, 1.0);
     let axis4_anatomy_score =
         (100.0 * (0.45 * layer_part + 0.30 * diff_part + 0.25 * niche_part)).clamp(0.0, 100.0);
@@ -1211,6 +1242,9 @@ fn compute_v6_scorecard(
         + 0.13 * axis5_darwinian_score;
 
     let mut flags = Vec::new();
+    if body_count_ge_100 > 0 && within_body_genetic_kinship < 0.65 {
+        flags.push("RANDOM_CONFETTI_FOAM".into());
+    }
     if biomass_weighted_body_size < 150.0 {
         flags.push("SMALL_BODIES".into());
     }
@@ -1249,6 +1283,7 @@ fn compute_v6_scorecard(
         model: cfg.model.clone(),
         seed: cfg.seed,
         tick,
+        digest: String::new(),
         population: n,
         body_count_ge_20,
         body_count_ge_100,
@@ -1271,6 +1306,7 @@ fn compute_v6_scorecard(
         macro_com_speed,
         com_to_cell_speed_ratio,
         fluid_rms_speed,
+        within_body_genetic_kinship,
         within_body_phenotype_std,
         radial_layering_corr,
         trophic_niche_entropy,
@@ -1317,14 +1353,16 @@ pub fn score_v6_cpu_world(world: &V6World) -> V6EmergenceScorecard {
             c_base: o.genome.base_chem,
         })
         .collect();
-    compute_v6_scorecard(
+    let mut sc = compute_v6_scorecard(
         world.validated(),
         world.v6_config(),
         world.tick().get(),
         &world.field.planes,
         &world.field.barrier,
         &cells,
-    )
+    );
+    sc.digest = world.state_digest().to_hex();
+    sc
 }
 
 fn score_v6_metal_snapshot(
@@ -1575,6 +1613,32 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
         let mut last_rep_t = start_tick;
         let mut last_rep_time = Instant::now();
 
+        // Emit opening epoch at start_tick so recorded films satisfy ticks[0] == from.tick
+        if render_every > 0 && (opts.epoch_dir.is_some() || opts.render_dir.is_some()) {
+            let planes0 = gpu.snapshot_field()?;
+            let rcells0 = gpu.snapshot_render_cells()?;
+            let epoch0 = metal_cells_to_epoch(
+                &validated,
+                &v6,
+                start_tick,
+                &planes0,
+                &barrier,
+                &rcells0,
+                &opts.color_mode,
+            );
+            if let Some(dir) = &opts.epoch_dir {
+                let p = dir.join(format!("tick_{start_tick:08}.v6epoch"));
+                std::fs::write(&p, epoch0.encode_bytes()).map_err(|e| CoreError::StateConflict {
+                    operation: "v6 write opening epoch",
+                    detail: format!("{e}"),
+                })?;
+            }
+            if let Some(dir) = &opts.render_dir {
+                let p = dir.join(format!("frame_{start_tick:08}.png"));
+                write_v6_epoch_png(&epoch0, &p, &opts.camera)?;
+            }
+        }
+
         while gpu.tick() < stop_tick {
             let cur_t = gpu.tick();
             let mut next_stop = stop_tick;
@@ -1817,7 +1881,42 @@ pub fn load_v6_epoch_or_ckpt_with_color(
     })
 }
 
-/// Batch-render a directory of `.v6epoch` or `.flv6` files to PNGs and optional MP4 video.
+/// Per-frame metadata written by `--frames-json` during `flife v6 batch-render`.
+#[derive(Debug, Clone, Serialize)]
+pub struct V6FrameRecord {
+    /// Zero-based sequential output frame index (`frame_000000.png`).
+    pub frame: usize,
+    /// Committed simulation tick of this epoch.
+    pub tick: u64,
+    /// Number of live organisms in this frame.
+    pub live: usize,
+    /// Camera center `[cx, cy]` in world units.
+    pub center: [f64; 2],
+    /// Camera zoom magnification (`1.0` = full world).
+    pub zoom: f64,
+}
+
+fn write_v6_epoch_png_threads(
+    epoch: &V6RenderEpoch,
+    out: &Path,
+    camera: &V6CameraStyle,
+    max_threads: usize,
+) -> Result<(), CoreError> {
+    let rgba = render_v6_rgba8_with_threads(epoch, *camera, max_threads);
+    let png = fmn_codec::png::encode_rgba8(
+        camera.width,
+        camera.height,
+        &rgba,
+        CompressionLevel::Fast,
+    );
+    std::fs::write(out, &png).map_err(|e| CoreError::StateConflict {
+        operation: "v6 png write",
+        detail: format!("{e}"),
+    })
+}
+
+/// Batch-render a directory of `.v6epoch` or `.flv6` files to PNGs, optional `--frames-json`,
+/// and optional MP4 video using work-stealing parallel frame workers.
 ///
 /// # Errors
 /// Returns [`CoreError`] on filesystem, decode, render, or `ffmpeg` encoding failure.
@@ -1830,7 +1929,9 @@ pub fn batch_render_v6_epochs_with_camera(
     camera_path: Option<&CameraPath>,
     video: Option<&Path>,
     fps: u32,
-) -> Result<usize, CoreError> {
+    frames_json: Option<&Path>,
+    threads: Option<usize>,
+) -> Result<Vec<V6FrameRecord>, CoreError> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| CoreError::StateConflict {
             operation: "v6 batch read_dir",
@@ -1857,19 +1958,84 @@ pub fn batch_render_v6_epochs_with_camera(
         detail: format!("{e}"),
     })?;
 
-    for (idx, path) in files.iter().enumerate() {
-        let epoch = load_v6_epoch_or_ckpt_with_color(path, color_override)?;
-        let mut cam = *camera;
-        if let Some(cp) = camera_path {
-            let v = cp.at(
-                epoch.tick,
-                [f64::from(epoch.world_width), f64::from(epoch.world_height)],
-            );
-            cam.center = Some(v.center);
-            cam.zoom = v.zoom;
+    let avail = std::thread::available_parallelism()
+        .map_or(8, std::num::NonZeroUsize::get);
+    let total_budget = threads.unwrap_or(avail).clamp(1, avail.max(1));
+    // Parallelize across frames (decoding + Voronoi raster + PNG encode concurrently)
+    let frame_workers = total_budget.min(files.len()).min(12);
+    let inner_threads = (total_budget / frame_workers.max(1)).clamp(1, 8);
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let files_ref = &files;
+
+    let mut worker_results: Vec<Result<Vec<V6FrameRecord>, CoreError>> = Vec::with_capacity(frame_workers);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(frame_workers);
+        for _ in 0..frame_workers {
+            let next_ref = &next_idx;
+            handles.push(scope.spawn(move || -> Result<Vec<V6FrameRecord>, CoreError> {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= files_ref.len() {
+                        break;
+                    }
+                    let path = &files_ref[idx];
+                    let epoch = load_v6_epoch_or_ckpt_with_color(path, color_override)?;
+                    let mut cam = *camera;
+                    let extent = [f64::from(epoch.world_width), f64::from(epoch.world_height)];
+                    let default_center = [0.5 * extent[0], 0.5 * extent[1]];
+                    if let Some(cp) = camera_path {
+                        let v = cp.at(epoch.tick, extent);
+                        cam.center = Some(v.center);
+                        cam.zoom = v.zoom;
+                    }
+                    let out_png = out_dir.join(format!("frame_{idx:06}.png"));
+                    write_v6_epoch_png_threads(&epoch, &out_png, &cam, inner_threads)?;
+                    local.push(V6FrameRecord {
+                        frame: idx,
+                        tick: epoch.tick,
+                        live: epoch.cells.len(),
+                        center: cam.center.unwrap_or(default_center),
+                        zoom: cam.zoom,
+                    });
+                }
+                Ok(local)
+            }));
         }
-        let out_png = out_dir.join(format!("frame_{idx:06}.png"));
-        write_v6_epoch_png(&epoch, &out_png, &cam)?;
+        for h in handles {
+            match h.join() {
+                Ok(r) => worker_results.push(r),
+                Err(_) => worker_results.push(Err(CoreError::StateConflict {
+                    operation: "v6 batch worker",
+                    detail: "render worker panicked".into(),
+                })),
+            }
+        }
+    });
+
+    let mut records = Vec::with_capacity(files.len());
+    for res in worker_results {
+        records.extend(res?);
+    }
+    records.sort_by_key(|r| r.frame);
+
+    if let Some(fj) = frames_json {
+        if let Some(parent) = fj.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| CoreError::StateConflict {
+                operation: "v6 frames_json mkdir",
+                detail: format!("{e}"),
+            })?;
+        }
+        let encoded = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
+            operation: "v6 frames_json serialize",
+            detail: format!("{e}"),
+        })?;
+        std::fs::write(fj, format!("{encoded}\n")).map_err(|e| CoreError::StateConflict {
+            operation: "v6 frames_json write",
+            detail: format!("{e}"),
+        })?;
     }
 
     if let Some(vid) = video {
@@ -1914,5 +2080,5 @@ pub fn batch_render_v6_epochs_with_camera(
         }
     }
 
-    Ok(files.len())
+    Ok(records)
 }

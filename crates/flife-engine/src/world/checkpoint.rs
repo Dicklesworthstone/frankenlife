@@ -11,7 +11,7 @@
 //! | configuration | the canonical configuration TOML and its hash, the slot arrangement, the numerical profile |
 //! | random | the random addressing algorithm and seed; there are no stateful streams |
 //! | topology | the catalog name and each member's hidden widths and parameter count |
-//! | environment | the tick, the resource epoch, and each source's path ordinal and anchor |
+//! | environment | the tick, the resource epoch, source paths, power/chemistry edits and spatial translations |
 //! | lifecycle | the organism and genome identity allocators, the event count and the genome quota |
 //! | field | every plane of the committed field |
 //! | genomes | every live genome: identity, topology, parent, traits and parameters |
@@ -47,8 +47,9 @@ use flife_genome::{Genome, GenomeQuota, Traits, WeightsMut};
 use flife_neural::{ACTION_WIDTH, MAX_ACTION_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Weights};
 
 use super::{
-    Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, SourceOverride, Uptake,
-    Watch, World, initial_source_kernels, initial_sources, organism_total,
+    Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, SourceOverride,
+    SourceTranslation, Uptake, Watch, World, initial_source_kernels, initial_sources,
+    organism_total,
 };
 use crate::ancestry::Ancestry;
 use crate::emission::INITIAL_SECRETORY_READINESS;
@@ -70,6 +71,10 @@ pub const WORLD_V2_CHUNK_VERSION: u16 = 3;
 /// Environment records with persistent source edits. Unedited worlds keep
 /// their original v1/v3 environment record and exact checkpoint bytes.
 const SOURCE_ENVIRONMENT_VERSION: u16 = 4;
+
+/// Environment records with nonzero source-path translations. The v4
+/// source-edit count may be zero; the appended translation count may not.
+const SHIFTED_SOURCE_ENVIRONMENT_VERSION: u16 = 5;
 
 /// The families a world's checkpoint holds, in the order they are written.
 pub const WORLD_CHECKPOINT_CHUNKS: [ChunkFamily; 10] = [
@@ -228,7 +233,9 @@ impl World {
 
         writer.chunk_with(
             ChunkFamily::Environment,
-            if self.source_overrides.is_empty() {
+            if !self.source_translations.is_empty() {
+                SHIFTED_SOURCE_ENVIRONMENT_VERSION
+            } else if self.source_overrides.is_empty() {
                 version
             } else {
                 SOURCE_ENVIRONMENT_VERSION
@@ -252,13 +259,22 @@ impl World {
                         out.f64(kernel.sigma());
                     }
                 }
-                if !self.source_overrides.is_empty() {
+                if !self.source_overrides.is_empty() || !self.source_translations.is_empty() {
                     out.u64(items(self.source_overrides.len()));
                     for source in &self.source_overrides {
                         out.u32(source.source.get());
                         out.f64(source.power);
                         for component in source.direction {
                             out.f64(component);
+                        }
+                    }
+                }
+                if !self.source_translations.is_empty() {
+                    out.u64(items(self.source_translations.len()));
+                    for source in &self.source_translations {
+                        out.u32(source.source.get());
+                        for coordinate in source.offset {
+                            out.f64(coordinate);
                         }
                     }
                 }
@@ -601,10 +617,12 @@ impl World {
         let initial_source_list = initial_sources(&config, &rules)?;
         let source_kernels = initial_source_kernels(&rules, &initial_source_list)?;
         let chunk = reader.chunk(ChunkFamily::Environment)?;
-        let has_source_edits = chunk.version == SOURCE_ENVIRONMENT_VERSION;
+        let has_source_translations = chunk.version == SHIFTED_SOURCE_ENVIRONMENT_VERSION;
+        let has_source_edits =
+            chunk.version == SOURCE_ENVIRONMENT_VERSION || has_source_translations;
         if chunk.version != version && !has_source_edits {
             return Err(refuse(format!(
-                "chunk environment is version {}, expected {version} or {SOURCE_ENVIRONMENT_VERSION}",
+                "chunk environment is version {}, expected {version}, {SOURCE_ENVIRONMENT_VERSION} or {SHIFTED_SOURCE_ENVIRONMENT_VERSION}",
                 chunk.version
             )));
         }
@@ -661,7 +679,7 @@ impl World {
         let mut source_overrides = Vec::new();
         if has_source_edits {
             let count = input.count(sources, 4 + 8 + 8 * flife_field::state::CHANNELS)?;
-            if count == 0 {
+            if count == 0 && !has_source_translations {
                 return Err(refuse(
                     "a source-edit environment must hold at least one edit",
                 ));
@@ -692,6 +710,46 @@ impl World {
                     source: SourceId::new(source),
                     power,
                     direction,
+                });
+                previous = Some(source);
+            }
+        }
+        let mut source_translations = Vec::new();
+        if has_source_translations {
+            let count = input.count(sources, 4 + 2 * 8)?;
+            if count == 0 {
+                return Err(refuse(
+                    "a shifted-source environment must hold at least one translation",
+                ));
+            }
+            source_translations.try_reserve_exact(count).map_err(|_| {
+                CoreError::AllocationFailed {
+                    buffer: "source translations",
+                    bytes: flife_core::memory::bytes_for::<SourceTranslation>(count),
+                }
+            })?;
+            let mut previous = None;
+            for _ in 0..count {
+                let source = input.u32()?;
+                if source >= model.sources.count || previous.is_some_and(|before| source <= before)
+                {
+                    return Err(refuse(
+                        "source translations must name distinct existing sources in identity order",
+                    ));
+                }
+                let offset = [input.f64()?, input.f64()?];
+                let wrapped = rules
+                    .grid
+                    .wrap_position(offset)
+                    .map_err(|error| refuse(format!("source {source}'s translation: {error}")))?;
+                if wrapped.map(f64::to_bits) != offset.map(f64::to_bits) || offset == [0.0; 2] {
+                    return Err(refuse(
+                        "source translations must be nonzero wrapped offsets with canonical zeros",
+                    ));
+                }
+                source_translations.push(SourceTranslation {
+                    source: SourceId::new(source),
+                    offset,
                 });
                 previous = Some(source);
             }
@@ -1192,7 +1250,10 @@ impl World {
             )));
         }
 
-        let ancestry = if reader.families().any(|family| family == ChunkFamily::Ancestry) {
+        let ancestry = if reader
+            .families()
+            .any(|family| family == ChunkFamily::Ancestry)
+        {
             Some(Ancestry::read_checkpoint(
                 reader,
                 &population,
@@ -1214,6 +1275,7 @@ impl World {
             population,
             sources,
             source_overrides,
+            source_translations,
             source_kernels,
             paths,
             identities,

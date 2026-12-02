@@ -726,6 +726,44 @@ fn source_edit_timeline_preserves_replacement_bits() {
     }
 }
 
+#[test]
+fn source_shift_timeline_preserves_signed_displacement_bits() {
+    let shift = Intervention::ShiftSource {
+        source: 3,
+        displacement: [12.5, -0.0],
+    };
+    let encoded = serde_json::to_value(TimelineIntervention::from(&shift)).expect("written");
+    assert_eq!(
+        encoded,
+        serde_json::json!({
+            "kind": "shift-source",
+            "source": 3,
+            "displacement": ["4029000000000000", "8000000000000000"],
+        })
+    );
+    let read: TimelineIntervention = serde_json::from_value(encoded).expect("read");
+    let Intervention::ShiftSource {
+        source,
+        displacement,
+    } = read.intervention().expect("source shift")
+    else {
+        panic!("source shift");
+    };
+    assert_eq!(source, 3);
+    assert_eq!(
+        displacement.map(f64::to_bits),
+        [12.5_f64.to_bits(), (-0.0_f64).to_bits()]
+    );
+    assert!(
+        serde_json::from_value::<TimelineIntervention>(serde_json::json!({
+            "kind": "shift-source",
+            "source": 3,
+            "displacement": ["4029000000000000"],
+        }))
+        .is_err()
+    );
+}
+
 /// A region record says whether it outlines a measurement (plan §14.3):
 /// the measuring tool's disk reads back as itself, a stroke's record is
 /// written as before the measuring tool, with no `measures` field, and an

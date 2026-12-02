@@ -11,6 +11,7 @@
 use std::num::NonZeroUsize;
 
 use flife_core::checkpoint::{CheckpointReader, CheckpointWriter, ChunkFamily};
+use flife_core::ids::SourceId;
 use flife_core::{CoreError, FeatureOverride, Flow, RunConfig, ValidatedConfig, validate};
 use flife_engine::{
     Advance, Arrangement, Intervention, NumericalProfile, Stepped, TickReport,
@@ -72,6 +73,13 @@ fn edited(source: u32, power: f64, component: f64) -> Intervention {
         source,
         power,
         direction,
+    }
+}
+
+const fn shifted(source: u32, displacement: [f64; 2]) -> Intervention {
+    Intervention::ShiftSource {
+        source,
+        displacement,
     }
 }
 
@@ -173,7 +181,10 @@ fn cancelling_or_refusing_an_edit_preserves_the_committed_environment() {
     let mut w = world(&cfg);
     let mut control = world(&cfg);
     let before = checkpoint(&w);
-    match w.advance_with(&[edited(0, 0.0, -1.0)]).expect("prepare") {
+    match w
+        .advance_with(&[edited(0, 0.0, -1.0), shifted(1, [3.0, -2.0])])
+        .expect("prepare")
+    {
         Advance::Ready(candidate) => candidate.cancel(),
         Advance::Paused(shortfall) => panic!("paused: {shortfall:?}"),
     }
@@ -185,6 +196,10 @@ fn cancelling_or_refusing_an_edit_preserves_the_committed_environment() {
         edited(0, f64::INFINITY, 0.0),
         edited(0, 1.0, 2.0),
         edited(0, 1.0, f64::NAN),
+        shifted(4, [0.0, 0.0]),
+        shifted(u32::MAX, [1.0, 1.0]),
+        shifted(0, [f64::NAN, 0.0]),
+        shifted(0, [0.0, f64::INFINITY]),
     ] {
         assert!(matches!(
             w.advance_with(&[invalid]),
@@ -366,6 +381,238 @@ fn malformed_source_settings_cannot_restore_even_with_valid_chunk_hashes() {
         let tampered = writer.finish().expect("seal with valid hashes");
         let reader = CheckpointReader::parse(&tampered, &WORLD_CHECKPOINT_CHUNKS)
             .expect("container verifies");
+        assert!(matches!(
+            World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile")),
+            Err(CoreError::IncompatibleCheckpoint { .. })
+        ));
+    }
+}
+
+#[test]
+fn shifts_translate_moving_deposition_on_the_torus_without_changing_oasis_schedules() {
+    for oases in [false, true] {
+        let cfg = config(0, oases);
+        let mut translated = world(&cfg);
+        let mut control = world(&cfg);
+        let footprint = translated.footprint();
+        let shifts: Vec<_> = (0..4).map(|source| shifted(source, [8.0, -4.0])).collect();
+        for tick in 0..40 {
+            let actual = step(&mut translated, if tick == 0 { &shifts } else { &[] });
+            let expected = step(&mut control, &[]);
+            assert_eq!(actual.closure.flow(Flow::CommandInjection), 0.0);
+            assert_eq!(
+                actual.field_step.injected_declared,
+                expected.field_step.injected_declared
+            );
+            assert_eq!(
+                translated.paths(),
+                control.paths(),
+                "the seeded motion keeps its phase"
+            );
+            assert_eq!(translated.source_kernels(), control.source_kernels());
+            for (a, b) in actual
+                .field_step
+                .deposits
+                .iter()
+                .zip(&expected.field_step.deposits)
+            {
+                assert_eq!((a.source, a.declared), (b.source, b.declared));
+            }
+            // 0.5 world units per cell: +8,-4 is +16,-8 cells. The
+            // independent oracle permutes the control's whole field. Its
+            // tolerance is two F32 ulps of the energy scale, covering only
+            // normalization/reduction rounding at a wrapped stencil edge.
+            for plane in 0..33 {
+                for y in 0..32 {
+                    for x in 0..32 {
+                        let from = y * 32 + x;
+                        let to = ((y + 24) % 32) * 32 + (x + 16) % 32;
+                        let a = f64::from(translated.field().as_slice()[plane * 1024 + to]);
+                        let b = f64::from(control.field().as_slice()[plane * 1024 + from]);
+                        let scale = f64::from(control.field().energy()[from]);
+                        assert!(
+                            (a - b).abs()
+                                <= 2.0 * f64::from(f32::EPSILON) * scale.max(f64::MIN_POSITIVE),
+                            "tick {tick}, plane {plane}, cell {x},{y}: {a} vs {b}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(translated.footprint(), footprint);
+        assert_eq!(
+            translated.source_translation(SourceId::new(0)),
+            Some([8.0, 12.0])
+        );
+        assert_eq!(translated.source_translation(SourceId::new(4)), None);
+    }
+}
+
+#[test]
+fn shifts_compose_in_order_and_periodic_noops_keep_the_original_state() {
+    let cfg = config(0, false);
+    let mut composed = world(&cfg);
+    let mut single = world(&cfg);
+    let report = step(
+        &mut composed,
+        &[
+            shifted(3, [-2.0, 1.0]),
+            shifted(0, [16.0, -32.0]),
+            shifted(3, [5.0, -4.0]),
+        ],
+    );
+    step(&mut single, &[shifted(3, [3.0, 13.0])]);
+    assert_eq!(composed.digest(), single.digest());
+    assert_eq!(checkpoint(&composed), checkpoint(&single));
+    assert_eq!(
+        report
+            .interventions
+            .iter()
+            .map(|entry| entry.position)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert!(
+        report
+            .interventions
+            .iter()
+            .all(|entry| entry.applied == 0.0)
+    );
+    assert_eq!(
+        composed.source_translation(SourceId::new(0)),
+        Some([0.0; 2])
+    );
+
+    let mut noop = world(&cfg);
+    let mut control = world(&cfg);
+    step(
+        &mut noop,
+        &[
+            shifted(1, [48.0, -32.0]),
+            shifted(0, [3.0, 5.0]),
+            shifted(0, [-3.0, -5.0]),
+        ],
+    );
+    step(&mut control, &[]);
+    assert_eq!(noop.digest(), control.digest());
+    assert_eq!(checkpoint(&noop), checkpoint(&control));
+
+    let off: Vec<_> = (0..4).map(|id| edited(id, 0.0, 0.0)).collect();
+    let mut unshifted = world(&cfg);
+    let mut shifted_off = world(&cfg);
+    step(&mut unshifted, &off);
+    let mut shifted_commands = off;
+    shifted_commands.push(shifted(0, [1.0, 0.0]));
+    step(&mut shifted_off, &shifted_commands);
+    assert_eq!(unshifted.field().as_slice(), shifted_off.field().as_slice());
+    assert_ne!(
+        unshifted.digest(),
+        shifted_off.digest(),
+        "future source locations belong to scientific state even while disabled"
+    );
+}
+
+#[test]
+fn shifted_sources_checkpoint_and_crop_with_the_same_future_on_other_workers() {
+    for oases in [false, true] {
+        for edit_power in [false, true] {
+            let cfg = config(16, oases);
+            let mut uninterrupted = world(&cfg);
+            for _ in 0..7 {
+                step(&mut uninterrupted, &[]);
+            }
+            let mut commands = vec![shifted(0, [-3.0, 5.0]), shifted(2, [0.0, 8.0])];
+            if edit_power {
+                commands.push(edited(0, 64.0, 0.5));
+            }
+            step(&mut uninterrupted, &commands);
+            for _ in 0..5 {
+                step(&mut uninterrupted, &[]);
+            }
+            let bytes = checkpoint(&uninterrupted);
+            let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+            assert_eq!(
+                reader
+                    .chunk(ChunkFamily::Environment)
+                    .expect("environment")
+                    .version,
+                5
+            );
+            let mut resumed = restored(&bytes);
+            assert_eq!(checkpoint(&resumed), bytes);
+            assert_eq!(resumed.digest(), uninterrupted.digest());
+            resumed
+                .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+                .expect("workers");
+            let footprint = resumed.footprint();
+            let later = [shifted(0, [3.0, -5.0]), shifted(3, [2.0, -4.0])];
+            step(&mut uninterrupted, &later);
+            step(&mut resumed, &later);
+            assert_eq!(resumed.source_translation(SourceId::new(0)), Some([0.0; 2]));
+            assert_eq!(resumed.footprint(), footprint);
+            for _ in 0..24 {
+                step(&mut uninterrupted, &[]);
+                step(&mut resumed, &[]);
+                assert_eq!(resumed.digest(), uninterrupted.digest());
+            }
+            let (cropped, _) = resumed.cropped([8.0, 8.0], 4.0).expect("crop");
+            assert_eq!(
+                cropped.source_translation(SourceId::new(2)),
+                Some([0.0, 8.0])
+            );
+            assert_eq!(
+                cropped.source_translation(SourceId::new(3)),
+                Some([2.0, 12.0])
+            );
+            assert_eq!(restored(&checkpoint(&cropped)).digest(), cropped.digest());
+        }
+    }
+}
+
+#[test]
+fn malformed_source_translations_are_refused_even_with_valid_chunk_hashes() {
+    let cfg = config(0, false);
+    let mut w = world(&cfg);
+    step(&mut w, &[shifted(0, [1.0, 0.0]), shifted(2, [2.0, 3.0])]);
+    let bytes = checkpoint(&w);
+    let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+    let environment = reader.chunk(ChunkFamily::Environment).expect("environment");
+    // v1 prefix, zero power-edit count, translation count, then two
+    // (source u32, wrapped x f64, wrapped y f64) records.
+    let count = 3 * 8 + 4 * 28 + 8;
+    let entry = count + 8;
+    let mut cases = Vec::new();
+    for (offset, replacement) in [
+        (count, 0_u64.to_le_bytes().to_vec()),
+        (count, 5_u64.to_le_bytes().to_vec()),
+        (entry, 4_u32.to_le_bytes().to_vec()),
+        (entry + 4, f64::NAN.to_le_bytes().to_vec()),
+        (entry + 4, 16.0_f64.to_le_bytes().to_vec()),
+        (entry + 4, 0.0_f64.to_le_bytes().to_vec()),
+        (entry + 12, (-0.0_f64).to_le_bytes().to_vec()),
+        (entry + 20, 0_u32.to_le_bytes().to_vec()),
+    ] {
+        let mut changed = environment.bytes.to_vec();
+        changed[offset..offset + replacement.len()].copy_from_slice(&replacement);
+        cases.push(changed);
+    }
+    cases.push(environment.bytes[..environment.bytes.len() - 1].to_vec());
+    for changed in cases {
+        let mut writer = CheckpointWriter::new(&cfg.config().model);
+        for family in WORLD_CHECKPOINT_CHUNKS {
+            let chunk = reader.chunk(family).expect("chunk");
+            let payload = if family == ChunkFamily::Environment {
+                changed.clone()
+            } else {
+                chunk.bytes.to_vec()
+            };
+            writer
+                .chunk(family, chunk.version, chunk.items, payload, &[])
+                .expect("chunk");
+        }
+        let tampered = writer.finish().expect("valid hashes");
+        let reader =
+            CheckpointReader::parse(&tampered, &WORLD_CHECKPOINT_CHUNKS).expect("valid container");
         assert!(matches!(
             World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile")),
             Err(CoreError::IncompatibleCheckpoint { .. })

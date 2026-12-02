@@ -1508,7 +1508,7 @@ fn materials_are_journaled_checkpointed_and_replayed_like_any_command() {
 /// retain both an already-applied source control and a future replacement,
 /// or reconstruct the first edit from the journal when its checkpoint is lost.
 #[test]
-fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
+fn source_edits_and_shifts_survive_kept_run_checkpoints_and_journal_recovery() {
     let config = ecology("write-ahead-before-apply");
     let with_edits = |run_dir: &Path, ticks| {
         let mut args = run_args(&config, run_dir, ticks, 0);
@@ -1517,6 +1517,10 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
             "100:0:0:0=0".to_owned(),
             "--edit-source".to_owned(),
             "160:0:240:0=0.6,7=-0.0,31=-0.8".to_owned(),
+            "--shift-source".to_owned(),
+            "105:0:8,-4".to_owned(),
+            "--shift-source".to_owned(),
+            "155:1:-2.5,1.25".to_owned(),
         ]);
         args
     };
@@ -1526,7 +1530,7 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
     let end = one(&out, "end");
     assert_eq!(
         end["persisted"]["journal"],
-        json!({"admitted": 6, "outcomes": 6})
+        json!({"admitted": 8, "outcomes": 8})
     );
     assert_ne!(
         end["digest"],
@@ -1548,7 +1552,7 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
             NumericalProfile::reference_f32().expect("profile"),
         )
         .expect("restores");
-        for (id, boundary) in [(5, 100), (6, 160)] {
+        for (id, boundary) in [(5, 100), (6, 160), (7, 105), (8, 155)] {
             assert!(
                 matches!(
                     restored.book.status(CommandId::new(id)),
@@ -1570,7 +1574,7 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
         assert_eq!(status, Some(0), "{err:?}");
         assert_eq!(
             one(&out, "end")["persisted"]["journal"],
-            json!({"admitted": 6, "outcomes": 3})
+            json!({"admitted": 8, "outcomes": if stopped > 105 { 4 } else { 3 }})
         );
         let from_tick = damaged_from.unwrap_or(stopped);
         let from = checkpoint_at(&out, from_tick)["sequence"]
@@ -1619,6 +1623,27 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
             assert_eq!(power.to_bits(), 240.0_f64.to_bits());
             assert_eq!(direction[7].to_bits(), (-0.0_f64).to_bits());
             assert_eq!(direction[31].to_bits(), (-0.8_f64).to_bits());
+            assert_eq!(
+                restored
+                    .book
+                    .command(CommandId::new(8))
+                    .expect("future shift")
+                    .intervention,
+                flife_engine::Intervention::ShiftSource {
+                    source: 1,
+                    displacement: [-2.5, 1.25]
+                },
+            );
+            assert_eq!(
+                restored
+                    .world
+                    .source_translation(flife_core::ids::SourceId::new(0)),
+                Some(if from_tick > 105 {
+                    [8.0, restored.world.config().config().world.height - 4.0]
+                } else {
+                    [0.0; 2]
+                }),
+            );
             if damaged_from.is_some() {
                 fs::write(store.manifest_path(newest), b"damaged")
                     .expect("damages only the test checkpoint");
@@ -1633,7 +1658,7 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
         reaches_the_uninterrupted_state(&out, (&expected.0, &expected.1));
         assert_eq!(
             one(&out, "end")["persisted"]["journal"],
-            json!({"admitted": 6, "outcomes": 6})
+            json!({"admitted": 8, "outcomes": 8})
         );
     }
 }
@@ -1643,11 +1668,43 @@ fn source_edits_survive_kept_run_checkpoints_and_journal_recovery() {
 #[test]
 fn invalid_source_edits_are_refused_before_creating_a_run() {
     let config = ecology("write-ahead-before-apply");
-    for (name, edit, reason) in [
-        ("source-id-refused", "1000:4:1:0=0", "source identity"),
-        ("source-power-refused", "1000:0:-1:0=0", "power"),
-        ("source-infinite-refused", "1000:0:inf:0=0", "power"),
-        ("source-direction-refused", "1000:0:1:0=1,1=1", "direction"),
+    for (name, flag, edit, reason) in [
+        (
+            "source-id-refused",
+            "--edit-source",
+            "1000:4:1:0=0",
+            "source identity",
+        ),
+        (
+            "source-power-refused",
+            "--edit-source",
+            "1000:0:-1:0=0",
+            "power",
+        ),
+        (
+            "source-infinite-refused",
+            "--edit-source",
+            "1000:0:inf:0=0",
+            "power",
+        ),
+        (
+            "source-direction-refused",
+            "--edit-source",
+            "1000:0:1:0=1,1=1",
+            "direction",
+        ),
+        (
+            "source-shift-id-refused",
+            "--shift-source",
+            "1000:4:1,0",
+            "source identity",
+        ),
+        (
+            "source-shift-nan-refused",
+            "--shift-source",
+            "1000:0:0,nan",
+            "source displacement",
+        ),
     ] {
         let dir = fresh(name);
         let (status, out, err) = flife(&[
@@ -1657,7 +1714,7 @@ fn invalid_source_edits_are_refused_before_creating_a_run() {
             "1",
             "--run-dir",
             text(&dir),
-            "--edit-source",
+            flag,
             edit,
         ]);
         assert_eq!(status, Some(2), "{out:?} {err:?}");

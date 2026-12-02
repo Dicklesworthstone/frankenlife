@@ -177,6 +177,13 @@ pub enum CommandIntervention {
         /// All 32 chemical components per unit energy.
         direction: [f64; 32],
     },
+    /// A persistent translation of a source's seeded path on the torus.
+    ShiftSource {
+        /// The source's stable identity.
+        source: u32,
+        /// Signed displacement in world units, x then y.
+        displacement: [f64; 2],
+    },
     /// Organisms removed from a periodic disk.
     RemoveOrganisms {
         /// Disk centre in world units.
@@ -249,6 +256,13 @@ impl From<Intervention> for CommandIntervention {
                 source,
                 power,
                 direction,
+            },
+            Intervention::ShiftSource {
+                source,
+                displacement,
+            } => Self::ShiftSource {
+                source,
+                displacement,
             },
             Intervention::RemoveOrganisms {
                 center,

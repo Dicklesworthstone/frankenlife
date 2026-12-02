@@ -164,6 +164,20 @@ fn recorded(mode: Durability, checkpoint_ticks: &[u64]) -> Recorded {
             amount: 8.0,
         },
     );
+    // Every checkpoint after tick three carries environment v5. Historical
+    // inspection must use that nearest checkpoint, not silently fall back
+    // to founding because it only recognizes older environment versions.
+    admit(
+        &world,
+        &mut book,
+        &mut journal,
+        6,
+        3,
+        Intervention::ShiftSource {
+            source: 1,
+            displacement: [3.5, -2.0],
+        },
+    );
     let mut digests = BTreeMap::new();
     let mut checkpoints = BTreeMap::new();
     for tick in 0..=CONTINUED {
@@ -316,7 +330,7 @@ fn exact_history_and_continued_cursor_preserve_late_commands_and_cancellations()
             } else {
                 assert!(recovered.history_from.is_none());
                 let marks = recovered.journal.expect("journal marks");
-                assert_eq!((marks.admitted, marks.outcomes), (5, 4));
+                assert_eq!((marks.admitted, marks.outcomes), (6, 5));
             }
         }
 
@@ -406,7 +420,7 @@ fn volatile_replay_uses_the_newest_intact_book_and_the_nearest_eligible_world() 
         assert_eq!(recovered.world.digest(), recorded.digests[&target]);
         assert_eq!(recovered.history_from.expect("history").sequence, newest);
         assert_eq!(recovered.from.expect("state").tick, state_tick);
-        assert_eq!(recovered.book.admitted(), 3);
+        assert_eq!(recovered.book.admitted(), 4);
         assert_eq!(
             recovered
                 .skipped

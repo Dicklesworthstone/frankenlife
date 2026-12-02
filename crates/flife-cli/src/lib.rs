@@ -160,7 +160,7 @@ pub use package::{
 pub use persist::{
     CATALOG_FILE, CONFIG_FILE, Checkpoints, CloneIntroduction, HistoricalRun, Injection,
     Introduction, MANIFEST_FILE, Material, Persistence, Recovered, RegionInjection, RegionMaterial,
-    Removal, ResumeCommands, ResumeOptions, STORE_DIR, ScheduledCommand, SourceEdit,
+    Removal, ResumeCommands, ResumeOptions, STORE_DIR, ScheduledCommand, SourceEdit, SourceShift,
     StoreDurability, create, open_session, recover, recover_at, restore_checkpoint, resume,
     resume_with, vacant, write_studio_manifest,
 };

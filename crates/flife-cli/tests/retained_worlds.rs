@@ -16,9 +16,9 @@ use flife_cli::experiment::{RUNS_DIR, RetainedWorld};
 use flife_cli::{
     BranchOptions, CancelToken, CommandState, CommandsOptions, ControllerChoice,
     EXPERIMENT_CATALOG_FILE, EnsembleOptions, EnsembleOutcome, Experiment, ExperimentRecord,
-    InspectOptions, Persistence, REPORT_FILE, ResumeOptions, RunOptions,
-    STORE_DIR, Spec, StoreDurability, Until, branch, commands, found, import_shards, inspect,
-    recover, resume, run_ensemble, run_with,
+    InspectOptions, Persistence, REPORT_FILE, ResumeOptions, RunOptions, STORE_DIR, Spec,
+    StoreDurability, Until, branch, commands, found, import_shards, inspect, recover, resume,
+    run_ensemble, run_with,
 };
 use flife_core::{CoreError, RunConfig, validate};
 use flife_engine::Stepped;
@@ -65,7 +65,10 @@ fn fixture(label: &str, durability: &str, capacity: u32) -> (PathBuf, String) {
     config.execution.command_durability = durability.into();
     config.persistence.retain_recent_checkpoints = 1;
     config.persistence.preserve_pinned_discoveries = true;
-    (root, validate(config).expect("small ecology").canonical_toml())
+    (
+        root,
+        validate(config).expect("small ecology").canonical_toml(),
+    )
 }
 
 fn experiment(base: &str, ticks: u64, protocol: &str, seeds: &[u64]) -> Experiment {
@@ -163,8 +166,10 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
     let mut records = Vec::new();
     let mut parallel = options(true);
     parallel.parallel = NonZeroUsize::new(2).expect("two worlds");
-    run_ensemble(&exp, &kept, &parallel, |record| records.push(record.clone()))
-        .expect("retained ensemble");
+    run_ensemble(&exp, &kept, &parallel, |record| {
+        records.push(record.clone())
+    })
+    .expect("retained ensemble");
     assert_eq!(
         fs::read(ordinary.join(REPORT_FILE)).expect("ordinary report"),
         fs::read(kept.join(REPORT_FILE)).expect("retained report"),
@@ -178,7 +183,10 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
     );
     for row in rows(&ordinary) {
         let manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
-        assert_eq!(manifest["artifacts"].as_array().expect("artifacts").len(), 1);
+        assert_eq!(
+            manifest["artifacts"].as_array().expect("artifacts").len(),
+            1
+        );
     }
     assert_eq!(worlds(&records).len(), 2);
     let kept_rows = rows(&kept);
@@ -194,7 +202,8 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
         assert_eq!(restored.world.digest().to_hex(), artifact.world_digest);
         drop(restored);
 
-        let mut oracle = found(&exp.configuration(0, row.seed).expect("condition")).expect("oracle");
+        let mut oracle =
+            found(&exp.configuration(0, row.seed).expect("condition")).expect("oracle");
         while oracle.tick().get() < HORIZON + 4 {
             let interventions: Vec<_> = exp.conditions[0]
                 .interventions
@@ -239,25 +248,44 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
         let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::ProcessCrash)
             .expect("store");
         assert_eq!(
-            store.verify(artifact.checkpoint).expect("original checkpoint").to_hex(),
+            store
+                .verify(artifact.checkpoint)
+                .expect("original checkpoint")
+                .to_hex(),
             artifact.checkpoint_sha256
         );
     }
 
     let before = fs::read(kept.join(REPORT_FILE)).expect("report before skip");
     let mut skipped = Vec::new();
-    run_ensemble(&exp, &kept, &options(true), |record| skipped.push(record.clone()))
-        .expect("cataloged results verify against original endings");
+    run_ensemble(&exp, &kept, &options(true), |record| {
+        skipped.push(record.clone())
+    })
+    .expect("cataloged results verify against original endings");
     assert_eq!(worlds(&skipped).len(), 2);
-    assert!(!skipped.iter().any(|record| matches!(record, ExperimentRecord::ExperimentRun { .. })));
-    assert_eq!(fs::read(kept.join(REPORT_FILE)).expect("report after skip"), before);
+    assert!(
+        !skipped
+            .iter()
+            .any(|record| matches!(record, ExperimentRecord::ExperimentRun { .. }))
+    );
+    assert_eq!(
+        fs::read(kept.join(REPORT_FILE)).expect("report after skip"),
+        before
+    );
     let encoded = serde_json::to_value(
-        skipped.iter().find(|record| matches!(record, ExperimentRecord::ExperimentWorld { .. }))
+        skipped
+            .iter()
+            .find(|record| matches!(record, ExperimentRecord::ExperimentWorld { .. }))
             .expect("discoverable result"),
     )
     .expect("machine record");
     assert_eq!(encoded["record"], "experiment-world");
-    assert!(encoded["world"]["path"].as_str().expect("relative path").starts_with("runs/"));
+    assert!(
+        encoded["world"]["path"]
+            .as_str()
+            .expect("relative path")
+            .starts_with("runs/")
+    );
 }
 
 #[test]
@@ -271,8 +299,10 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
         let exp = experiment(&base, HORIZON, ENERGY, &[13]);
         let out = root.join("experiment");
         let mut emitted = Vec::new();
-        run_ensemble(&exp, &out, &options(true), |record| emitted.push(record.clone()))
-            .expect("retained capacity stop");
+        run_ensemble(&exp, &out, &options(true), |record| {
+            emitted.push(record.clone())
+        })
+        .expect("retained capacity stop");
         let row = rows(&out).pop().expect("one result");
         assert_eq!(row.status, "capacity-paused");
         let artifact = worlds(&emitted).pop().expect("usable stopped world");
@@ -280,7 +310,10 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
         let run_dir = out.join(&artifact.path);
         let pending = commands(
             &run_dir,
-            &CommandsOptions { pending: true, ..CommandsOptions::default() },
+            &CommandsOptions {
+                pending: true,
+                ..CommandsOptions::default()
+            },
         )
         .expect("pending interventions");
         assert_eq!(pending.commands.len(), 1);
@@ -288,9 +321,15 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
         assert!(matches!(pending.commands[0].status, CommandState::Pending));
 
         let mut oracle = found(&exp.configuration(0, 13).expect("condition")).expect("oracle");
-        assert!(matches!(oracle.step().expect("first tick"), Stepped::Published(_)));
+        assert!(matches!(
+            oracle.step().expect("first tick"),
+            Stepped::Published(_)
+        ));
         let before = oracle.digest();
-        assert!(matches!(oracle.step().expect("birth tick"), Stepped::Paused(_)));
+        assert!(matches!(
+            oracle.step().expect("birth tick"),
+            Stepped::Paused(_)
+        ));
         assert_eq!(oracle.digest(), before);
         assert_eq!(artifact.world_digest, before.to_hex());
 
@@ -306,10 +345,12 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
             },
         )
         .expect("branch capacity result");
-        let inherited = commands(&child, &CommandsOptions::default()).expect("inherited future pulse");
+        let inherited =
+            commands(&child, &CommandsOptions::default()).expect("inherited future pulse");
         assert_eq!(inherited.commands[0].status, CommandState::Pending);
         assert_eq!(inherited.commands[0].effective_tick, 3);
-        let retried = resume(&run_dir, &resume_options(HORIZON), |_| {}).expect("retry paused world");
+        let retried =
+            resume(&run_dir, &resume_options(HORIZON), |_| {}).expect("retry paused world");
         assert_eq!(retried.closed.world.digest(), before);
         assert!(!retried.closed.book.is_closed());
         let pending_again = commands(&run_dir, &CommandsOptions::default()).expect("future pulse");
@@ -323,15 +364,21 @@ fn an_uncataloged_attempt_is_preserved_and_retry_keeps_a_new_complete_world() {
     let exp = experiment(&base, HORIZON, ENERGY, &[5]);
     let out = root.join("experiment");
     fs::create_dir_all(&out).expect("experiment directory");
-    drop(ExperimentCatalog::open(
-        &out.join(EXPERIMENT_CATALOG_FILE),
-        &exp.identity().to_hex(),
-        exp.design(),
-    ).expect("empty matching catalog"));
+    drop(
+        ExperimentCatalog::open(
+            &out.join(EXPERIMENT_CATALOG_FILE),
+            &exp.identity().to_hex(),
+            exp.design(),
+        )
+        .expect("empty matching catalog"),
+    );
     // Reproduce a crash after checkpoint publication but before catalog commit.
     let first = out.join(RUNS_DIR).join("world-000001-000001");
     let config = exp.configuration(0, 5).expect("condition");
-    let persistence = Persistence { checkpoint_every: 0, ..Persistence::new(&first, &config) };
+    let persistence = Persistence {
+        checkpoint_every: 0,
+        ..Persistence::new(&first, &config)
+    };
     run_with(
         &config,
         run_options(HORIZON),
@@ -340,16 +387,24 @@ fn an_uncataloged_attempt_is_preserved_and_retry_keeps_a_new_complete_world() {
         |_| {},
     )
     .expect("uncataloged completed attempt");
-    let original = inspect(&first, InspectOptions::default()).expect("old attempt").inspected;
+    let original = inspect(&first, InspectOptions::default())
+        .expect("old attempt")
+        .inspected;
     let mut records = Vec::new();
-    run_ensemble(&exp, &out, &options(true), |record| records.push(record.clone()))
-        .expect("fresh retry");
+    run_ensemble(&exp, &out, &options(true), |record| {
+        records.push(record.clone())
+    })
+    .expect("fresh retry");
     let artifact = worlds(&records).pop().expect("retry's world");
     assert_eq!(artifact.path, "runs/world-000001-000002");
     assert_eq!(artifact.world_digest, original.digest);
     let unchanged = inspect(&first, InspectOptions::default()).expect("old attempt preserved");
     assert_eq!(unchanged.inspected, original);
-    assert_eq!(rows(&out).len(), 1, "only the completed cataloged attempt is reported");
+    assert_eq!(
+        rows(&out).len(),
+        1,
+        "only the completed cataloged attempt is reported"
+    );
 }
 
 #[test]
@@ -360,8 +415,8 @@ fn missing_or_changed_retained_checkpoints_are_not_silently_skipped() {
     run_ensemble(&exp, &out, &options(true), |_| {}).expect("retained ensemble");
     let artifact = manifest_world(&rows(&out)[0]);
     let run_dir = out.join(&artifact.path);
-    let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::ProcessCrash)
-        .expect("store");
+    let store =
+        ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::ProcessCrash).expect("store");
     let manifest = store.manifest_path(artifact.checkpoint);
     drop(store);
     fs::write(manifest, b"corrupted retained checkpoint").expect("damage fixture");
@@ -369,14 +424,24 @@ fn missing_or_changed_retained_checkpoints_are_not_silently_skipped() {
     let mut report_only = options(false);
     report_only.report_only = true;
     assert!(run_ensemble(&exp, &out, &report_only, |_| {}).is_err());
-    assert_eq!(fs::read(out.join(REPORT_FILE)).expect("prior report retained"), before);
-    assert_eq!(rows(&out).len(), 1, "a broken artifact never reruns or replaces its result");
+    assert_eq!(
+        fs::read(out.join(REPORT_FILE)).expect("prior report retained"),
+        before
+    );
+    assert_eq!(
+        rows(&out).len(),
+        1,
+        "a broken artifact never reruns or replaces its result"
+    );
 
     let ordinary = root.join("ordinary");
     run_ensemble(&exp, &ordinary, &options(false), |_| {}).expect("unretained result");
     assert!(matches!(
         run_ensemble(&exp, &ordinary, &options(true), |_| {}),
-        Err(CoreError::StateConflict { operation: "retain experiment world", .. })
+        Err(CoreError::StateConflict {
+            operation: "retain experiment world",
+            ..
+        })
     ));
     assert!(!ordinary.join(RUNS_DIR).join("world-000001-000001").exists());
 }
@@ -387,7 +452,9 @@ fn cancellation_never_catalogs_a_partial_world_and_retry_does_not_overwrite_it()
     let exp = experiment(&base, 1_000_000, ENERGY, &[19]);
     let out = root.join("experiment");
     for attempt in 1..=2 {
-        let attempted = out.join(RUNS_DIR).join(format!("world-000001-{attempt:06}"));
+        let attempted = out
+            .join(RUNS_DIR)
+            .join(format!("world-000001-{attempt:06}"));
         let cancel = CancelToken::new();
         let watcher_cancel = cancel.clone();
         let config_path = attempted.join("config.toml");
@@ -405,12 +472,21 @@ fn cancellation_never_catalogs_a_partial_world_and_retry_does_not_overwrite_it()
         let mut records = Vec::new();
         let outcome = run_ensemble(&exp, &out, &opts, |record| records.push(record.clone()))
             .expect("cooperatively interrupted ensemble");
-        assert!(watcher.join().expect("cancellation observer"), "job really started");
-        assert!(matches!(outcome, EnsembleOutcome::Cancelled { cataloged: 0, .. }));
+        assert!(
+            watcher.join().expect("cancellation observer"),
+            "job really started"
+        );
+        assert!(matches!(
+            outcome,
+            EnsembleOutcome::Cancelled { cataloged: 0, .. }
+        ));
         assert!(worlds(&records).is_empty());
         assert!(rows(&out).is_empty());
         assert!(!out.join(REPORT_FILE).exists());
-        assert!(attempted.join("config.toml").is_file(), "partial attempt remains untouched");
+        assert!(
+            attempted.join("config.toml").is_file(),
+            "partial attempt remains untouched"
+        );
     }
 }
 
@@ -425,7 +501,10 @@ fn shard_import_refuses_to_claim_worlds_it_cannot_copy() {
         import_shards(&exp, &destination, &[source]),
         Err(CoreError::MissingCapability { .. })
     ));
-    assert!(rows(&destination).is_empty(), "no dangling retained-world reference is imported");
+    assert!(
+        rows(&destination).is_empty(),
+        "no dangling retained-world reference is imported"
+    );
 }
 
 #[test]
@@ -446,17 +525,27 @@ name = "unpinned"
     assert!(!before.config().persistence.preserve_pinned_discoveries);
     let out = root.join("retained");
     let mut records = Vec::new();
-    let error = run_ensemble(&exp, &out, &options(true), |record| records.push(record.clone()))
-        .expect_err("a later unpinned condition must be rejected before any job");
+    let error = run_ensemble(&exp, &out, &options(true), |record| {
+        records.push(record.clone())
+    })
+    .expect_err("a later unpinned condition must be rejected before any job");
     assert!(matches!(
         error,
-        CoreError::StateConflict { operation: "retain experiment world", .. }
+        CoreError::StateConflict {
+            operation: "retain experiment world",
+            ..
+        }
     ));
     assert!(records.is_empty());
-    assert!(!out.exists(), "preflight must not publish an earlier condition");
+    assert!(
+        !out.exists(),
+        "preflight must not publish an earlier condition"
+    );
     assert_eq!(
         before.config_hash(),
-        exp.configuration(1, 3).expect("unchanged policy").config_hash()
+        exp.configuration(1, 3)
+            .expect("unchanged policy")
+            .config_hash()
     );
 
     // The storage restriction belongs to retention, not to the scientific
@@ -464,10 +553,8 @@ name = "unpinned"
     let ordinary = root.join("ordinary");
     run_ensemble(&exp, &ordinary, &options(false), |_| {}).expect("ordinary ensemble");
     assert_eq!(rows(&ordinary).len(), 2);
-    assert!(
-        rows(&ordinary).iter().all(|row| {
-            let manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
-            manifest["artifacts"].as_array().expect("artifacts").len() == 1
-        })
-    );
+    assert!(rows(&ordinary).iter().all(|row| {
+        let manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        manifest["artifacts"].as_array().expect("artifacts").len() == 1
+    }));
 }

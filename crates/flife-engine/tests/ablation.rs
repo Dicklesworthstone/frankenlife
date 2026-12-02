@@ -47,9 +47,9 @@ use flife_core::model::{
     FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V1_CHEMISTRY_ONLY, FIELD_ECOLOGY_V1_CONTACT,
     FIELD_ECOLOGY_V1_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FROZEN_DECISIONS,
     FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
-    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
-    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
+    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
 };
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream};
 use flife_core::{FeatureOverride, Flow, RunConfig, ValidatedConfig, validate};
@@ -1345,9 +1345,16 @@ fn shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets()
             assert_eq!(permuted.refused, normal.refused);
             assert_eq!(permuted.rejected, normal.rejected);
             assert_eq!(permuted.evaluated, normal.evaluated);
-            assert_eq!(permuted.closure, normal.closure, "all energy budgets are matched");
+            assert_eq!(
+                permuted.closure, normal.closure,
+                "all energy budgets are matched"
+            );
             assert_eq!(shuffled.field().as_slice(), baseline.field().as_slice());
-            assert_eq!(shuffled.held_bytes(), baseline.held_bytes(), "same resident charges");
+            assert_eq!(
+                shuffled.held_bytes(),
+                baseline.held_bytes(),
+                "same resident charges"
+            );
 
             // The oracle uses FrankenNumPy's full Philox block rather than
             // the production word-0 path, and spells out the integer choice.
@@ -1371,16 +1378,28 @@ fn shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets()
             for (i, birth) in permuted.births.iter().enumerate() {
                 let original = &normal.births[i];
                 let donor = &normal.births[donor_at[i]];
-                let actual = shuffled.population().genome(birth.child).expect("child genome");
-                let expected = baseline.population().genome(donor.child).expect("donor genome");
+                let actual = shuffled
+                    .population()
+                    .genome(birth.child)
+                    .expect("child genome");
+                let expected = baseline
+                    .population()
+                    .genome(donor.child)
+                    .expect("donor genome");
                 assert_eq!(birth.child, original.child);
                 assert_eq!(birth.parent, original.parent);
                 assert_eq!(birth.genome, donor.genome);
                 assert_eq!(birth.inherited_from, Some(donor.parent));
                 assert_eq!(birth.topology, actual.topology());
                 assert_eq!(birth.record, donor.record);
-                assert_eq!(actual, expected, "every sealed genome bit and trait moves together");
-                assert!(moved_genomes.insert(actual.id()), "a genome cannot be copied");
+                assert_eq!(
+                    actual, expected,
+                    "every sealed genome bit and trait moves together"
+                );
+                assert!(
+                    moved_genomes.insert(actual.id()),
+                    "a genome cannot be copied"
+                );
 
                 let child = shuffled.population().get(birth.child).expect("child");
                 let mut physical_birth = baseline.population().get(birth.child).expect("birth");
@@ -1411,7 +1430,6 @@ fn shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets()
     }
 }
 
-
 /// Genomic donors can have different hidden topologies. Non-genetic state
 /// remains attached to the physical birth, and the existing checkpoint
 /// mapping must preserve unequal organism/genome IDs and donor ancestry.
@@ -1441,36 +1459,57 @@ fn shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_c
         let mut cross_topology_donors = 0;
         let mut forced_off_phase = 0;
         for tick in 1..=65_u64 {
-            let previous: BTreeMap<_, _> = world
-                .population()
-                .iter()
-                .map(|o| (o.id, o.held))
-                .collect();
+            let previous: BTreeMap<_, _> =
+                world.population().iter().map(|o| (o.id, o.held)).collect();
             if tick == 17 {
                 let before = world.digest();
                 let Advance::Ready(candidate) = world.advance().expect("prepare births") else {
                     panic!("unexpected pause");
                 };
                 candidate.cancel();
-                assert_eq!(world.digest(), before, "discard the entire shuffled candidate");
+                assert_eq!(
+                    world.digest(),
+                    before,
+                    "discard the entire shuffled candidate"
+                );
             }
             let report = publish(&mut world);
             let other = publish(&mut parallel);
-            assert_eq!(report.births, other.births, "birth provenance at tick {tick}");
-            assert_eq!(world.digest(), parallel.digest(), "layout/workers at tick {tick}");
+            assert_eq!(
+                report.births, other.births,
+                "birth provenance at tick {tick}"
+            );
+            assert_eq!(
+                world.digest(),
+                parallel.digest(),
+                "layout/workers at tick {tick}"
+            );
             if let Some(restored) = resumed.as_mut() {
                 let after = publish(restored);
-                assert_eq!(report.births, after.births, "resumed provenance at tick {tick}");
-                assert_eq!(world.digest(), restored.digest(), "checkpoint at tick {tick}");
+                assert_eq!(
+                    report.births, after.births,
+                    "resumed provenance at tick {tick}"
+                );
+                assert_eq!(
+                    world.digest(),
+                    restored.digest(),
+                    "checkpoint at tick {tick}"
+                );
             }
 
             for birth in &report.births {
                 births += 1;
                 let child = world.population().get(birth.child).expect("child");
-                let genome = world.population().genome(birth.child).expect("child genome");
+                let genome = world
+                    .population()
+                    .genome(birth.child)
+                    .expect("child genome");
                 let donor_id = birth.inherited_from.expect("inherited genome donor");
                 let donor = world.population().genome(donor_id).expect("donor genome");
-                let parent = world.population().genome(birth.parent).expect("parent genome");
+                let parent = world
+                    .population()
+                    .genome(birth.parent)
+                    .expect("parent genome");
                 assert_eq!(genome.parent(), Some(donor.id()));
                 assert_eq!(birth.genome, genome.id());
                 assert_eq!(birth.topology, genome.topology());
@@ -1481,14 +1520,21 @@ fn shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_c
                     assert_eq!(donor.topology(), genome.topology());
                 }
                 if report.births.len() > 1 {
-                    assert_ne!(donor_id, birth.parent, "multi-birth cohorts have no self-donors");
+                    assert_ne!(
+                        donor_id, birth.parent,
+                        "multi-birth cohorts have no self-donors"
+                    );
                 } else {
                     assert_eq!(donor_id, birth.parent, "a singleton stays inherited");
                 }
                 cross_topology_donors += usize::from(donor.topology() != parent.topology());
                 assert_eq!(child.parent, Some(birth.parent));
                 assert_eq!(child.held.outputs(), None, "never inherit action outputs");
-                assert_eq!(child.held.evaluated_at(), None, "first evaluation remains due");
+                assert_eq!(
+                    child.held.evaluated_at(),
+                    None,
+                    "first evaluation remains due"
+                );
                 let expected_state = if model == FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE {
                     4
                 } else {
@@ -1510,11 +1556,16 @@ fn shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_c
             // Checkpoint their first newborn cohort before it evaluates.
             if tick == 17 {
                 assert!(report.births.len() > 1, "exercise a real permutation");
-                assert!(report.births.iter().any(|birth| {
-                    birth.child.get() != birth.genome.get()
-                }));
+                assert!(
+                    report
+                        .births
+                        .iter()
+                        .any(|birth| { birth.child.get() != birth.genome.get() })
+                );
                 let mut writer = CheckpointWriter::new(model);
-                world.write_checkpoint(&mut writer).expect("write checkpoint");
+                world
+                    .write_checkpoint(&mut writer)
+                    .expect("write checkpoint");
                 let bytes = writer.finish().expect("finish checkpoint");
                 let reader =
                     CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parse");
@@ -1532,8 +1583,14 @@ fn shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_c
             }
         }
         assert!(births > 48, "exercise later generations");
-        assert!(cross_topology_donors > 0, "donor topology must differ from reproductive parent");
-        assert!(forced_off_phase > 0, "newborn activation is independent of its stable phase");
+        assert!(
+            cross_topology_donors > 0,
+            "donor topology must differ from reproductive parent"
+        );
+        assert!(
+            forced_off_phase > 0,
+            "newborn activation is independent of its stable phase"
+        );
     }
 }
 
@@ -1567,7 +1624,11 @@ fn shuffled_inheritance_does_not_change_capacity_pause_or_retry() {
             }
             previous = Some(actual);
             assert_eq!(shuffled.digest(), before);
-            assert_eq!(shuffled.held_bytes(), held_before, "no retained mutation allocation");
+            assert_eq!(
+                shuffled.held_bytes(),
+                held_before,
+                "no retained mutation allocation"
+            );
         }
     }
 }

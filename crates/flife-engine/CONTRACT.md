@@ -89,6 +89,18 @@ preparation without stopping the run. The preflight reserves at most one committ
 per source. `tests/source_edit.rs` covers power and composition, cancellation and invalid input, ordering,
 oasis semantics, checkpoint continuation across workers, crops, and malformed reconstruction data.
 
+Source relocation (§14.3, §15.3): `Intervention::ShiftSource { source, displacement }` adds a finite signed
+world-unit displacement to a source's current and future seeded path on the torus. Its first affected sample
+is the normal midpoint of the step beginning at the command's boundary. The seeded path, speed, direction
+phase, chemistry, power schedule and Gaussian support stay unchanged; existing field material is not moved.
+Each displacement wraps before composition, in sealed command order. The shift itself transfers no energy;
+the usual source-power ledger accounts for every later deposit. Sparse, source-ordered nonzero offsets are
+candidate-staged, memory-budgeted, included in the scientific digest even when a source is disabled, and
+preserved by checkpoints and crops. Whole-period and exact inverse shifts omit zero offsets and retain the
+unedited state encoding. `World::paths` exposes the seeded paths and `World::source_translation` their
+separate cumulative offsets. `tests/source_edit.rs` covers translated field stencils across torus boundaries,
+moving-segment transitions, V2 oasis schedules, cancellation, composition, worker replay and malformed offsets.
+
 FL-016 (`flife-gh0`) writes and restores the whole world as ten checkpoint chunks (plan §16.1, §16.3, INV-14,
 Appendix B.2, C.13).
 
@@ -586,6 +598,10 @@ each runs and owns the field.
   An environment with explicit source edits uses chunk version 4: the existing v1/v3 environment prefix,
   followed by the count and source ID, power and 32 direction components of each edit in ascending source
   order. Restoration checks identities, order, count, finite nonnegative powers and admissible directions.
+  A nonzero spatial translation uses environment version 5: the same prefix and power-edit count (possibly
+  zero), followed by a nonempty count of `(source u32, wrapped x f64, wrapped y f64)` in source order.
+  Duplicate or unknown identities, nonfinite/unwrapped offsets, negative zeros and zero-vector entries are
+  refused. Versions 1, 3 and 4 continue to load unchanged.
   Worlds without source edits retain their original environment versions, checkpoint bytes and digests.
 - No generator state is saved because there is none: every random word is addressed by seed, stream and
   counter (FL-010), so the seed and the tick determine every later draw. `SeededPath::resume` rebuilds a seeded

@@ -67,7 +67,8 @@ impl Command {
     /// radius and total amount; `inject-material-region`, the same region
     /// and amount followed by its 32 direction components;
     /// `edit-source`, the zero-based source index, power and 32 direction
-    /// components;
+    /// components; `shift-source`, the zero-based source index and the
+    /// two signed world-coordinate displacements;
     /// `remove-organisms`, the centre, the radius and the
     /// NUL-terminated disposition name; or
     /// `introduce-organisms`, the cell, the count and the energy; or
@@ -153,6 +154,16 @@ impl Command {
                 bytes.extend_from_slice(&power.to_bits().to_le_bytes());
                 for component in direction {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::ShiftSource {
+                source,
+                displacement,
+            } => {
+                bytes.extend_from_slice(b"shift-source\0");
+                bytes.extend_from_slice(&source.to_le_bytes());
+                for coordinate in displacement {
+                    bytes.extend_from_slice(&coordinate.to_bits().to_le_bytes());
                 }
             }
             Intervention::RemoveOrganisms {
@@ -277,6 +288,10 @@ impl Command {
                     direction,
                 }
             }
+            b"shift-source" => Intervention::ShiftSource {
+                source: input.u32()?,
+                displacement: [input.f64()?, input.f64()?],
+            },
             b"remove-organisms" => {
                 let center = [input.f64()?, input.f64()?];
                 let radius = input.f64()?;

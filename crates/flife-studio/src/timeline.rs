@@ -226,6 +226,13 @@ pub enum TimelineIntervention {
         /// The replacement composition, [`MATERIAL_CHANNELS`] components.
         direction: Vec<Exact>,
     },
+    /// [`Intervention::ShiftSource`].
+    ShiftSource {
+        /// The stable zero-based source index.
+        source: u32,
+        /// Signed displacement in world units, x then y.
+        displacement: [Exact; 2],
+    },
     /// [`Intervention::RemoveOrganisms`].
     RemoveOrganisms {
         /// The centre.
@@ -301,6 +308,13 @@ impl From<&Intervention> for TimelineIntervention {
                 source,
                 power: Exact(power),
                 direction: direction.iter().copied().map(Exact).collect(),
+            },
+            Intervention::ShiftSource {
+                source,
+                displacement,
+            } => Self::ShiftSource {
+                source,
+                displacement: displacement.map(Exact),
             },
             Intervention::RemoveOrganisms {
                 center,
@@ -424,6 +438,13 @@ impl TimelineIntervention {
                     direction,
                 }
             }
+            Self::ShiftSource {
+                source,
+                displacement,
+            } => Intervention::ShiftSource {
+                source: *source,
+                displacement: displacement.map(|coordinate| coordinate.0),
+            },
             Self::RemoveOrganisms {
                 center,
                 radius,

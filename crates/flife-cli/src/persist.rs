@@ -354,6 +354,44 @@ impl FromStr for SourceEdit {
     }
 }
 
+/// A persistent source-path translation, written `TICK:SOURCE:DX,DY`.
+/// Displacements are signed world units and compose on the torus in
+/// command order. The first affected deposition is the midpoint of the
+/// step starting at `tick`; motion, chemistry and power stay unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceShift {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The stable zero-based source index.
+    pub source: u32,
+    /// Signed world-unit displacement, x then y.
+    pub displacement: [f64; 2],
+}
+
+impl FromStr for SourceShift {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("`{text}` is not TICK:SOURCE:DX,DY (zero-based source)");
+        let mut parts = text.split(':');
+        let (Some(tick), Some(source), Some(displacement), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad());
+        };
+        let (x, y) = displacement.split_once(',').ok_or_else(bad)?;
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            source: source.trim().parse().map_err(|_| bad())?,
+            displacement: [
+                x.trim().parse().map_err(|_| bad())?,
+                y.trim().parse().map_err(|_| bad())?,
+            ],
+        })
+    }
+}
+
 /// Parse each explicitly named channel once. Semantic limits are checked
 /// against the world at command admission, just as for numeric CLI fields.
 fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
@@ -555,6 +593,9 @@ pub enum ScheduledCommand {
     /// Replace one source's power and composition at a tick boundary.
     #[serde(rename = "edit-source")]
     EditSource(SourceEdit),
+    /// Translate one source's moving path, preserving its other settings.
+    #[serde(rename = "shift-source")]
+    ShiftSource(SourceShift),
     /// Organisms out of a disk.
     #[serde(rename = "remove-organisms")]
     Remove(Removal),
@@ -576,6 +617,7 @@ impl ScheduledCommand {
             Self::InjectRegion(region) => region.tick,
             Self::MaterialRegion(region) => region.tick,
             Self::EditSource(edit) => edit.tick,
+            Self::ShiftSource(shift) => shift.tick,
             Self::Remove(removal) => removal.tick,
             Self::Introduce(introduction) => introduction.tick,
             Self::IntroduceClones(introduction) => introduction.tick,
@@ -630,6 +672,14 @@ impl ScheduledCommand {
                 source,
                 power,
                 direction,
+            },
+            Self::ShiftSource(SourceShift {
+                source,
+                displacement,
+                ..
+            }) => Intervention::ShiftSource {
+                source,
+                displacement,
             },
             Self::Remove(Removal {
                 center,
@@ -755,6 +805,12 @@ impl From<RegionMaterial> for ScheduledCommand {
 impl From<SourceEdit> for ScheduledCommand {
     fn from(edit: SourceEdit) -> Self {
         Self::EditSource(edit)
+    }
+}
+
+impl From<SourceShift> for ScheduledCommand {
+    fn from(shift: SourceShift) -> Self {
+        Self::ShiftSource(shift)
     }
 }
 
@@ -1295,7 +1351,7 @@ fn restorable_before(
     )?;
     if let Some(at) = not_after {
         let environment = reader.chunk(ChunkFamily::Environment)?;
-        if !matches!(environment.version, 1 | 3 | 4) {
+        if !matches!(environment.version, 1 | 3..=5) {
             return Err(CoreError::IncompatibleCheckpoint {
                 reason: format!(
                     "historical replay does not support environment version {}",
@@ -2559,7 +2615,7 @@ pub fn resume_with(
 mod tests {
     use super::{
         CloneIntroduction, Injection, Introduction, Material, RegionInjection, RegionMaterial,
-        Removal, ScheduledCommand, SourceEdit,
+        Removal, ScheduledCommand, SourceEdit, SourceShift,
     };
     use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
 
@@ -2705,6 +2761,44 @@ mod tests {
             "1:0:bad:0=0",
         ] {
             assert!(bad.parse::<SourceEdit>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn source_shifts_parse_and_serialize_exact_signed_displacements() {
+        let shift: SourceShift = " 40 : 3 : -12.5 , -0.0 ".parse().expect("source shift");
+        assert_eq!((shift.tick, shift.source), (40, 3));
+        assert_eq!(
+            shift.displacement.map(f64::to_bits),
+            [(-12.5_f64).to_bits(), (-0.0_f64).to_bits()]
+        );
+        let scheduled = ScheduledCommand::from(shift);
+        assert_eq!(scheduled.tick(), 40);
+        assert_eq!(
+            scheduled.intervention(),
+            Intervention::ShiftSource {
+                source: 3,
+                displacement: [-12.5, -0.0],
+            }
+        );
+        let encoded = serde_json::to_value(scheduled).expect("encode");
+        assert_eq!(encoded["kind"], "shift-source");
+        let decoded: ScheduledCommand = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(
+            super::commands(&[decoded])[0].canonical_bytes(),
+            super::commands(&[scheduled])[0].canonical_bytes()
+        );
+        for bad in [
+            "",
+            "1:0:2",
+            "1:0:2,3:extra",
+            "1:0:2,3,4",
+            "1:-1:2,3",
+            "-1:0:2,3",
+            "1:4294967296:2,3",
+            "1:0:no,3",
+        ] {
+            assert!(bad.parse::<SourceShift>().is_err(), "{bad}");
         }
     }
 

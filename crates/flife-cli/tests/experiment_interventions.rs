@@ -107,6 +107,12 @@ direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+[[conditions.interventions]]
+kind = "shift-source"
+tick = 4
+source = 1
+displacement = [3.5, -2.0]
 "#;
 
 const REGION: &str = r#"
@@ -279,6 +285,13 @@ fn reference(config: &ValidatedConfig, condition: &str) -> (String, Vec<Value>) 
                     source: 0,
                     power: 0.0,
                     direction,
+                },
+            ),
+            (
+                4,
+                Intervention::ShiftSource {
+                    source: 1,
+                    displacement: [3.5, -2.0],
                 },
             ),
         ],
@@ -596,6 +609,8 @@ fn invalid_protocols_are_rejected_before_any_run_directory_is_created() {
         "[[conditions.interventions]]\nkind = \"inject-energy\"\ntick = 0\ncell = [16, 0]\namount = 1.0".into(),
         format!("[[conditions.interventions]]\nkind = \"inject-material\"\ntick = 0\ncell = [0, 0]\namount = 1.0\ndirection = {direction}"),
         format!("[[conditions.interventions]]\nkind = \"edit-source\"\ntick = 0\nsource = 2\npower = 0.0\ndirection = [{}]", vec!["0.0"; 32].join(", ")),
+        "[[conditions.interventions]]\nkind = \"shift-source\"\ntick = 0\nsource = 2\ndisplacement = [1.0, 0.0]".into(),
+        "[[conditions.interventions]]\nkind = \"shift-source\"\ntick = 0\nsource = 0\ndisplacement = [1.0, inf]".into(),
         "[[conditions.interventions]]\nkind = \"introduce-organisms\"\ntick = 0\ncell = [0, 0]\ncount = 0\nenergy = 1.0".into(),
         format!("{REGION}{REGION}\n[conditions.set]\n\"execution.command_queue_capacity\" = 1"),
     ];

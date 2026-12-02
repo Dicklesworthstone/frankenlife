@@ -22,8 +22,8 @@ use flife_cli::{
     ControllerChoice, DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome,
     EnsembleStage, Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look,
     Material, Particles, Persistence, RegionInjection, RegionMaterial, Removal, ResumeCommands,
-    ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, Stop,
-    StoreDurability, Style, TransplantOptions, Until, Validation,
+    ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, SourceShift,
+    Stop, StoreDurability, Style, TransplantOptions, Until, Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -123,9 +123,14 @@ struct RegionBrushFlags {
     /// each endowed with ENERGY. DONOR is resolved at committed TICK; an
     /// absent donor or insufficient capacity introduces none. Each clone
     /// has a fresh identity, lineage and controller state. Repeatable;
-    /// numbered after all other intervention groups.
+    /// numbered after source-edit commands.
     #[arg(long = "clone", value_name = "TICK:DONOR:X,Y:COUNT:ENERGY")]
     clones: Vec<CloneIntroduction>,
+    /// Translate zero-based SOURCE's trajectory by DX,DY world units at
+    /// TICK, wrapping around the world. Keeps its motion phase, power and
+    /// chemistry. Repeatable; numbered after clone commands.
+    #[arg(long = "shift-source", value_name = "TICK:SOURCE:DX,DY")]
+    source_shifts: Vec<SourceShift>,
 }
 
 impl RegionBrushFlags {
@@ -146,6 +151,12 @@ impl RegionBrushFlags {
             &self.source_edits,
         );
         commands.extend(self.clones.iter().copied().map(ScheduledCommand::from));
+        commands.extend(
+            self.source_shifts
+                .iter()
+                .copied()
+                .map(ScheduledCommand::from),
+        );
         commands
     }
 }
@@ -1675,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn clone_flags_work_on_run_branch_resume_and_step_without_renumbering_older_commands() {
+    fn clone_and_shift_flags_preserve_existing_command_order_on_run_branch_resume_and_step() {
         for mut argv in [
             vec!["flife", "run", "config.toml"],
             vec!["flife", "branch", "parent", "child"],
@@ -1683,6 +1694,8 @@ mod tests {
             vec!["flife", "step", "run"],
         ] {
             argv.extend([
+                "--shift-source",
+                "9:0:-4,8",
                 "--clone",
                 "4:1:2,3:4:1.5",
                 "--inject",
@@ -1715,7 +1728,7 @@ mod tests {
                 }
                 _ => panic!("run, branch, resume or step"),
             };
-            assert_eq!(commands.len(), 4);
+            assert_eq!(commands.len(), 5);
             assert!(matches!(commands[0], ScheduledCommand::Inject(_)));
             assert!(matches!(commands[1], ScheduledCommand::EditSource(_)));
             assert!(matches!(
@@ -1734,6 +1747,14 @@ mod tests {
                     ..
                 })
             ));
+            assert_eq!(
+                commands[4],
+                ScheduledCommand::ShiftSource(SourceShift {
+                    tick: 9,
+                    source: 0,
+                    displacement: [-4.0, 8.0],
+                })
+            );
         }
     }
 

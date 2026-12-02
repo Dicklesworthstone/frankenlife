@@ -144,9 +144,17 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     controls and pending edits survive checkpoints and journal replay. `tests/resume.rs` exercises both a
     held applied control and damaged-checkpoint replay; `tests/branch.rs` checks exact boundary timing,
     isolation, and refusal without creating an output directory.
+  - `--shift-source TICK:SOURCE:DX,DY`, repeatable on `run`, `branch`, `resume` and `step`, translates a source's
+    current and future seeded path by signed world units on the torus. The first affected deposition is the
+    midpoint of the step beginning at TICK. Shifts compose in command order, preserve source power/chemistry,
+    moving-path phase and V2 oasis schedules, and report zero energy moved themselves. The command group is
+    appended after clones, preserving every earlier CLI identity. Unknown sources and nonfinite displacements
+    are refused before creating a run/branch or accepting a resume batch. Applied offsets and future commands
+    survive checkpoint recovery, historical inspection and branching (`tests/resume.rs`, `tests/history.rs`,
+    `tests/branch.rs`).
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
-  It also accepts the founding command's eight intervention flags: `--inject`, `--inject-material`, `--remove`,
-  `--introduce`, `--inject-region`, `--inject-material-region`, `--edit-source`, and `--clone`. Targets are absolute
+  It also accepts the founding command's intervention flags: `--inject`, `--inject-material`, `--remove`,
+  `--introduce`, `--inject-region`, `--inject-material-region`, `--edit-source`, `--clone`, and `--shift-source`. Targets are absolute
   committed boundaries. A new command may target the current boundary when it is still open, or a future one.
   The complete requested batch is validated against the journal-replayed world before accepting any new command
   or cancellation. Invalid invocations suspend the saved owner before releasing its final client handle, so a
@@ -177,6 +185,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   numbers the legacy groups. `listed_with_regions` appends `InjectRegion(RegionInjection)` and
   `MaterialRegion(RegionMaterial)` in the command line's order. `listed_with_sources` takes those groups
   followed by `SourceEdit`s, appending `EditSource(SourceEdit)` commands without changing existing identities.
+  `ShiftSource(SourceShift)` carries `tick`, `source` and `displacement = [dx, dy]`; its text parser accepts
+  `TICK:SOURCE:DX,DY` and its serialized kind is `shift-source`.
 - `flife commands DIR [--id ID ...] [--pending]` reports `frankenlife.commands.v1` from the same recovered state
   a resume opens, verifying recorded journal outcomes without opening a session or publishing new history.
   The header identifies the current session, configuration, replayed tick, source checkpoint, skipped checkpoints,
@@ -239,10 +249,11 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `[[conditions]]`: `name`, optional `ablation` (one of `ABLATIONS`), optional `[conditions.set]`, which replaces
     `[set]` key by key;
   - ordered `[[conditions.interventions]]` tables: `kind`, `tick` and the existing scheduled-command payload.
-    Kinds are `inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`, `edit-source`,
+    Kinds are `inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`, `edit-source`, `shift-source`,
     `remove-organisms`, `introduce-organisms`, and `introduce-clones`. Cell payloads use `cell = [x, y]`;
     regions use `center = [x, y]` and `radius` in world units; material and source `direction` arrays name all
-    32 channels. Removal uses `disposition = "remove" | "dissipate" | "recycle"`; introductions use `count` and
+    32 channels; source translations use `source` and signed `displacement = [dx, dy]`. Removal uses
+    `disposition = "remove" | "dissipate" | "recycle"`; introductions use `count` and
     per-organism `energy`, with a stable integer `donor` for clones. Declaration order assigns command identities
     1, 2, ... and orders commands sharing a boundary; the list need not be chronological. Boundary `t` changes
     publication `t + 1`, so each tick is below the experiment horizon. Missing lists mean no interventions;

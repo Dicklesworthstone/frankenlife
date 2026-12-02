@@ -214,6 +214,7 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
         if matches!(
             command.intervention,
             flife_engine::Intervention::EditSource { .. }
+                | flife_engine::Intervention::ShiftSource { .. }
         ) {
             world.check_intervention(&command.intervention)?;
         }

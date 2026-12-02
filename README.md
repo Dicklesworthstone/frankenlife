@@ -669,6 +669,14 @@ chosen boundary. For example, `--edit-source 100:0:0:0=0` disables source 0; a l
 Unspecified chemistry channels are zero. Source paths and support remain fixed, edits survive checkpoints and
 branches, and explicit power overrides that source's oasis schedule. Both changes are ordinary recorded commands.
 
+Use `--shift-source TICK:SOURCE:DX,DY` to move a source's current and future trajectory by signed world units.
+For example, `flife branch runs/colony runs/moved-food --at 400 --shift-source '400:0:32,-16'` starts a
+resource-location experiment from the exact saved population. The source wraps around the world and keeps its
+seeded speed, motion phase, power, chemistry and oasis schedule. Its first shifted deposit occurs during the
+step from tick 400 to 401; existing field material stays where it was. Shifts compose in command order and
+survive checkpoint, branch and journal replay. The flag works on `run`, `branch`, `resume` and `step`;
+experiment protocols accept `kind = "shift-source"`, `tick`, `source` and `displacement = [dx, dy]`.
+
 G arms the measuring tool instead (plan §14.3's temporary measurement region; G again, or a brush key, puts it
 away). A click places the disk a removal click there would take, and a drag draws one, outlined in cyan. Nothing
 changes: the session reports what the disk holds at its committed tick, exactly the organisms a removal of it

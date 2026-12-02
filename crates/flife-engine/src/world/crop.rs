@@ -235,6 +235,7 @@ impl World {
                 population,
                 sources,
                 source_overrides: self.source_overrides.clone(),
+                source_translations: self.source_translations.clone(),
                 source_kernels,
                 paths: self.paths.clone(),
                 identities: self.identities.clone(),

@@ -43,6 +43,11 @@
 //! deposits account for the edited power through the ordinary source ledger.
 //! `World::check_intervention` also validates the source identity against the
 //! world, because a field grid alone does not describe its source population.
+//! `ShiftSource` translates a source's entire moving path on the torus from
+//! this boundary onward. Its signed world-unit displacement composes with
+//! earlier shifts in sealed order. The first affected sample is the normal
+//! midpoint of tick `n`; path speed, phase, power, chemistry and support stay
+//! unchanged, and no existing field material moves with the source.
 //!
 //! `RemoveOrganisms` takes out every organism whose committed position lies
 //! in a disk on the torus: within `radius` of `center` by the minimum-image
@@ -177,6 +182,16 @@ pub enum Intervention {
         /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
     },
+    /// Translate an existing source's current and future moving path on
+    /// the torus, beginning with this tick's midpoint deposition. Repeated
+    /// shifts compose in sealed order. No energy is transferred by a shift.
+    ShiftSource {
+        /// Stable zero-based identity in `0..sources.count`.
+        source: u32,
+        /// Finite signed world-unit displacement, x then y; each coordinate
+        /// wraps by its world side before composition with the prior offset.
+        displacement: [f64; 2],
+    },
     /// Every organism within `radius` world units of `center` on the torus
     /// dies at the boundary, removed with `disposition`.
     RemoveOrganisms {
@@ -229,7 +244,8 @@ impl Intervention {
     /// not finite, not strictly positive, or above half the shorter world
     /// side; for an introduction of no organisms or more than
     /// [`MAXIMUM_INTRODUCTION`], or an endowment refused as an amount is;
-    /// for a source edit with a nonfinite or negative power. Source identity
+    /// for a source edit with a nonfinite or negative power or a shift with
+    /// a nonfinite displacement. Source identity
     /// is checked separately by [`crate::World::check_intervention`].
     pub fn check(&self, grid: &FieldGrid) -> Result<(), CoreError> {
         match *self {
@@ -272,6 +288,16 @@ impl Intervention {
                     });
                 }
                 check_direction(direction)
+            }
+            Self::ShiftSource { displacement, .. } => {
+                if displacement.iter().all(|coordinate| coordinate.is_finite()) {
+                    Ok(())
+                } else {
+                    Err(CoreError::NumericalInvalid {
+                        quantity: "source displacement",
+                        detail: format!("{displacement:?} is not a finite world-unit displacement"),
+                    })
+                }
             }
             Self::RemoveOrganisms { center, radius, .. } => {
                 let (width, height) = (grid.world_width(), grid.world_height());
@@ -334,7 +360,9 @@ impl Intervention {
             | Self::InjectMaterial { amount, .. }
             | Self::InjectEnergyRegion { amount, .. }
             | Self::InjectMaterialRegion { amount, .. } => amount,
-            Self::EditSource { .. } | Self::RemoveOrganisms { .. } => 0.0,
+            Self::EditSource { .. } | Self::ShiftSource { .. } | Self::RemoveOrganisms { .. } => {
+                0.0
+            }
             Self::IntroduceOrganisms { count, energy, .. }
             | Self::IntroduceClones { count, energy, .. } => f64::from(count) * energy,
         }
@@ -353,6 +381,7 @@ impl Intervention {
             | Self::InjectEnergyRegion { .. }
             | Self::InjectMaterialRegion { .. }
             | Self::EditSource { .. }
+            | Self::ShiftSource { .. }
             | Self::IntroduceOrganisms { .. }
             | Self::IntroduceClones { .. } => Ok(false),
             Self::RemoveOrganisms { center, radius, .. } => {
@@ -508,6 +537,7 @@ pub(crate) fn apply(
         if matches!(
             intervention,
             Intervention::EditSource { .. }
+                | Intervention::ShiftSource { .. }
                 | Intervention::RemoveOrganisms { .. }
                 | Intervention::IntroduceOrganisms { .. }
                 | Intervention::IntroduceClones { .. }
@@ -534,6 +564,7 @@ pub(crate) fn apply(
                 ref direction,
             } => inject_region(field, center, radius, amount, Some(direction))?,
             Intervention::EditSource { .. }
+            | Intervention::ShiftSource { .. }
             | Intervention::RemoveOrganisms { .. }
             | Intervention::IntroduceOrganisms { .. }
             | Intervention::IntroduceClones { .. } => {

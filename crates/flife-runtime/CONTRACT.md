@@ -25,13 +25,16 @@ inherits every command and outcome, records the fork, and from then on admits on
   `IntroduceOrganisms { cell, count, energy }`, seeded introduction: `count` founder-drawn organisms, each endowed
   with `energy`, entering one cell at the end of the tick. The canonical record's payload opens with its
   NUL-terminated tag (`inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`,
-  `edit-source`, `remove-organisms` or `introduce-organisms`); a removal's
+  `edit-source`, `shift-source`, `remove-organisms` or `introduce-organisms`); a removal's
   disposition is its NUL-terminated name; a material record carries the 32 direction components' bits in channel
   order after the amount; an introduction carries the cell, the count (`u32`) and the energy's bits. An energy
   injection's record is byte for byte FL-014's, and every earlier record decodes unchanged.
   Region payloads carry the exact world-space centre, radius and total energy, then the 32 direction components
   for material. `EditSource { source, power, direction }` carries an existing zero-based source ID (`u32`),
   replacement power (`f64` bits) and 32 direction components (`f64` bits); its own applied energy is zero.
+  `ShiftSource { source, displacement }` carries the source ID (`u32`) and two signed world-unit
+  displacements (`f64` bits), with zero applied energy. Canonical records preserve the submitted bits,
+  including signed zero; the engine wraps the cumulative spatial state when it applies the command.
 - Control requests: pause, resume, run until a tick, step, cancel, status, inspect, close and suspend (FL-037);
   checkpoint and durable outcome (FL-036); inspect one organism (FL-021); hold a tick and release it (FL-024).
 - For `open_journaled` (FL-036): a `JournalWriter` started over a `Journal` implementation, and the
@@ -525,8 +528,9 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   replay (`tests/region_brush.rs`). Studio's E/M drag gestures emit these same region commands.
   Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
-  payloads alongside `EditSource`, which durably replaces source power and chemistry (`tests/source_admission.rs`,
-  `tests/source_command_codec.rs`). Session admission validates source identities before journal enqueue, including
+  payloads alongside `EditSource`, which durably replaces source power and chemistry, and `ShiftSource`, which
+  translates a moving source on the torus (`tests/source_admission.rs`, `tests/source_command_codec.rs`,
+  `tests/journal_replay.rs`). Session admission validates source identities before journal enqueue, including
   while a prepared candidate borrows the world. Exact retries and conflicts retain their admission precedence.
   Checkpoint restore and journal replay validate future source commands before changing recovery state. Direct
   `CommandBook` callers also call `World::check_intervention` before admission.

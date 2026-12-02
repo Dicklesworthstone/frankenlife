@@ -250,14 +250,12 @@ fn ablation_set_for_model(
         ("frozen-decisions", "field-ecology-v2" | "field-ecology-v2-frozen-decisions") => {
             &[("model", "\"field-ecology-v2-frozen-decisions\"")]
         }
-        (
-            "shuffled-inheritance",
-            "field-ecology-v1" | "field-ecology-v1-shuffled-inheritance",
-        ) => ablation.set,
-        (
-            "shuffled-inheritance",
-            "field-ecology-v2" | "field-ecology-v2-shuffled-inheritance",
-        ) => &[("model", "\"field-ecology-v2-shuffled-inheritance\"")],
+        ("shuffled-inheritance", "field-ecology-v1" | "field-ecology-v1-shuffled-inheritance") => {
+            ablation.set
+        }
+        ("shuffled-inheritance", "field-ecology-v2" | "field-ecology-v2-shuffled-inheritance") => {
+            &[("model", "\"field-ecology-v2-shuffled-inheritance\"")]
+        }
         ("fixed-controller", "field-ecology-v2" | "field-ecology-v2-fixed-controller") => {
             &[("model", "\"field-ecology-v2-fixed-controller\"")]
         }
@@ -270,10 +268,7 @@ fn ablation_set_for_model(
                 ),
             ));
         }
-        (
-            "chemistry-only" | "fresh-offspring" | "frozen-decisions" | "shuffled-inheritance",
-            _,
-        ) => {
+        ("chemistry-only" | "fresh-offspring" | "frozen-decisions" | "shuffled-inheritance", _) => {
             return Err(spec_error(
                 "ablation",
                 format!(
@@ -774,7 +769,8 @@ impl Experiment {
             intervention
                 .check(&grid)
                 .map_err(|error| spec_error(&path, error.to_string()))?;
-            if let Intervention::EditSource { source, .. } = intervention
+            if let Intervention::EditSource { source, .. }
+            | Intervention::ShiftSource { source, .. } = intervention
                 && source >= config.config().sources.count
             {
                 return Err(spec_error(
@@ -1889,10 +1885,15 @@ fn retained_attempt(runs: &Path, ordinal: u64) -> Result<PathBuf, CoreError> {
 fn retained_from_manifest(row: &CatalogedRun) -> Result<Option<RetainedWorld>, CoreError> {
     let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
         .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
-    let Some(artifacts) = manifest.get("artifacts").and_then(serde_json::Value::as_array) else {
+    let Some(artifacts) = manifest
+        .get("artifacts")
+        .and_then(serde_json::Value::as_array)
+    else {
         return Ok(None);
     };
-    let mut worlds = artifacts.iter().filter(|artifact| artifact["kind"] == "world");
+    let mut worlds = artifacts
+        .iter()
+        .filter(|artifact| artifact["kind"] == "world");
     let Some(artifact) = worlds.next() else {
         return Ok(None);
     };
@@ -1990,7 +1991,9 @@ fn retain_finished(
         return Ok(None);
     }
     if finished.closed.book.is_closed() {
-        return Err(retained_conflict("the completed world has a closed command book"));
+        return Err(retained_conflict(
+            "the completed world has a closed command book",
+        ));
     }
     let world = &finished.closed.world;
     let book = &finished.closed.book;
@@ -2006,7 +2009,9 @@ fn retain_finished(
     let mut store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
     let digest = store.verify(checkpoint.sequence)?;
     if digest != checkpoint.digest {
-        return Err(retained_conflict("the final checkpoint disagrees with its index"));
+        return Err(retained_conflict(
+            "the final checkpoint disagrees with its index",
+        ));
     }
     store.pin(checkpoint.sequence, &job_id)?;
     let name = run_dir
@@ -3051,9 +3056,15 @@ pub fn run_ensemble(
     // before opening the destination or starting jobs, including conditions
     // that may later be selected for held-out runs.
     if options.retain_worlds {
-        let seed = experiment.spec.seeds.discovery.first().copied().ok_or_else(|| {
-            spec_error("seeds.discovery", "at least one discovery seed is required")
-        })?;
+        let seed = experiment
+            .spec
+            .seeds
+            .discovery
+            .first()
+            .copied()
+            .ok_or_else(|| {
+                spec_error("seeds.discovery", "at least one discovery seed is required")
+            })?;
         for (index, condition) in experiment.conditions.iter().enumerate() {
             let config = experiment.configuration(index, seed)?;
             if !config.config().persistence.preserve_pinned_discoveries {
@@ -3792,8 +3803,8 @@ fn run_one_cancellable(
         host,
     );
     if let Some(world) = &retained {
-        let mut artifact = serde_json::to_value(world)
-            .map_err(|error| retained_conflict(error.to_string()))?;
+        let mut artifact =
+            serde_json::to_value(world).map_err(|error| retained_conflict(error.to_string()))?;
         artifact["kind"] = serde_json::json!("world");
         manifest["artifacts"]
             .as_array_mut()

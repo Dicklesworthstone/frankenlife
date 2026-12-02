@@ -731,8 +731,11 @@ fn the_tracker_follows_shuffled_inheritance_and_fresh_offspring() {
                     && donor != birth.parent
                 {
                     shuffled += 1;
-                    let donor_topology =
-                        world.population().genome(donor).expect("the donor").topology();
+                    let donor_topology = world
+                        .population()
+                        .genome(donor)
+                        .expect("the donor")
+                        .topology();
                     let parent_topology = world
                         .population()
                         .genome(birth.parent)

@@ -913,6 +913,75 @@ fn source_edits_are_branch_local_and_apply_at_the_requested_boundary() {
     );
 }
 
+#[test]
+fn source_shifts_are_pending_at_the_fork_and_change_only_the_treated_branch() {
+    let config = ecology("write-ahead-before-apply");
+    let parent = fresh("source-shift-parent");
+    run(&config, &parent, FORK);
+    let parent_history = journal(&parent, flife_cli::RUN_SESSION, config_hash(&config));
+    let control = fresh("source-shift-control");
+    let control_record = branch(&parent, &control, FORK, &[]);
+    let treated = fresh("source-shift-treated");
+    let made = branch(&parent, &treated, FORK, &["--shift-source", "125:0:8,-4"]);
+    assert_eq!(made["commands"], json!([5]));
+    let history = journal(&treated, session_of(&made), config_hash(&config));
+    assert_eq!(history.accepted.len(), 5);
+    assert_eq!(
+        history
+            .accepted
+            .last()
+            .expect("source shift")
+            .0
+            .intervention,
+        Intervention::ShiftSource {
+            source: 0,
+            displacement: [8.0, -4.0]
+        }
+    );
+    assert_eq!(
+        history.outcomes, parent_history.outcomes,
+        "the future shift is still pending"
+    );
+    assert_eq!(
+        reached(&resume(&control, 125), 125),
+        reached(&resume(&treated, 125), 125),
+        "a pending translation changes no earlier boundary",
+    );
+    assert_ne!(
+        reached(&resume(&control, 126), 126),
+        reached(&resume(&treated, 126), 126),
+        "the first translated deposition is in the requested step",
+    );
+    assert_eq!(
+        journal(&control, session_of(&control_record), config_hash(&config))
+            .accepted
+            .len(),
+        4
+    );
+    let refused = fresh("source-shift-unknown");
+    let (status, out, err) = flife(&[
+        "branch",
+        text(&parent),
+        text(&refused),
+        "--at",
+        &FORK.to_string(),
+        "--shift-source",
+        "1000:4:1,0",
+    ]);
+    assert_eq!(status, Some(2), "{out:?} {err:?}");
+    assert!(!refused.exists());
+    assert!(out.is_empty());
+    assert!(
+        err[0]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("source identity"))
+    );
+    assert_eq!(
+        journal(&parent, flife_cli::RUN_SESSION, config_hash(&config)),
+        parent_history
+    );
+}
+
 /// Both region brush kinds are branch-local commands. They preserve the
 /// control trajectory through their target boundary and change it after.
 #[test]

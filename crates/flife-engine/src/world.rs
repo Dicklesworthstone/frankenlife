@@ -82,10 +82,9 @@ use flife_core::model::{
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
     FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE,
-    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
-    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
-    FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
+    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
+    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
 };
 use flife_core::numerics::sin_cos_turns;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
@@ -376,6 +375,14 @@ struct SourceOverride {
     direction: [f64; CHANNELS],
 }
 
+/// A nonzero periodic offset from a source's unmodified seeded path.
+/// Entries are ordered by source identity; both coordinates are wrapped.
+#[derive(Debug, Clone, Copy)]
+struct SourceTranslation {
+    source: SourceId,
+    offset: [f64; 2],
+}
+
 #[derive(Debug)]
 struct Staged {
     tick: Tick,
@@ -388,6 +395,7 @@ struct Staged {
     identities: Identities,
     paths: Vec<SeededPath>,
     source_overrides: Option<Vec<SourceOverride>>,
+    source_translations: Option<Vec<SourceTranslation>>,
     /// The watched organism's observation in this step, if it observed.
     sensed: Option<Sensed>,
     /// Its pre-evaluation recurrent internal state on this step, if any.
@@ -471,6 +479,9 @@ impl Candidate<'_> {
         world.paths = staged.paths;
         if let Some(overrides) = staged.source_overrides {
             world.source_overrides = overrides;
+        }
+        if let Some(translations) = staged.source_translations {
+            world.source_translations = translations;
         }
         world.tick = staged.tick;
         world.epoch = staged.epoch;
@@ -711,7 +722,10 @@ impl ModelVariant {
     /// admitted newborns without changing their reproductive budgets.
     #[must_use]
     pub const fn shuffles_inheritance(self) -> bool {
-        matches!(self, Self::ShuffledInheritance | Self::V2ShuffledInheritance)
+        matches!(
+            self,
+            Self::ShuffledInheritance | Self::V2ShuffledInheritance
+        )
     }
 
     /// Whether survivors are displaced by soft-disk contact.
@@ -1480,6 +1494,8 @@ pub struct World {
     /// Explicit source edits in increasing identity order. Worlds without
     /// edits retain their original digest and checkpoint bytes.
     source_overrides: Vec<SourceOverride>,
+    /// Sparse spatial interventions, independent of power/chemistry edits.
+    source_translations: Vec<SourceTranslation>,
     /// Per-source heterogeneous Gaussian kernels (`V2-02`, `oases`); empty
     /// (0 bytes) on `v1` or when `oases` is disabled.
     source_kernels: Vec<SourceKernel>,
@@ -1611,6 +1627,7 @@ impl World {
             population,
             sources,
             source_overrides: Vec::new(),
+            source_translations: Vec::new(),
             source_kernels,
             paths,
             identities,
@@ -2354,12 +2371,15 @@ impl World {
                 self.state_bytes(self.population.bound_bytes(self.rules.catalog.len())),
                 bytes_for::<SourceOverride>(self.sources.len())
                     .saturating_sub(capacity_bytes(&self.source_overrides)),
+                bytes_for::<SourceTranslation>(self.sources.len())
+                    .saturating_sub(capacity_bytes(&self.source_translations)),
             ]),
             field: self.field_bytes(),
             scratch: self.scratch_bytes(),
             staging: total([
                 (organisms as u64).saturating_mul(STAGING_PER_ORGANISM),
                 bytes_for::<SourceOverride>(self.sources.len()),
+                bytes_for::<SourceTranslation>(self.sources.len()),
             ]),
         }
     }
@@ -2411,6 +2431,7 @@ impl World {
             population,
             capacity_bytes(&self.sources),
             capacity_bytes(&self.source_overrides),
+            capacity_bytes(&self.source_translations),
             capacity_bytes(&self.source_kernels),
             capacity_bytes(&self.paths),
             // Reserved whole when tracing begins (FL-021).
@@ -2509,10 +2530,30 @@ impl World {
         )
     }
 
-    /// The source paths at the committed tick's segments.
+    /// The seeded source paths at the committed tick's segments, before
+    /// any persistent [`World::source_translation`].
     #[must_use]
     pub fn paths(&self) -> &[SeededPath] {
         &self.paths
+    }
+
+    /// A source's cumulative path translation, wrapped into the world.
+    /// An existing source with no displacement returns `[0, 0]`; an
+    /// identity outside this world's source population returns `None`.
+    #[must_use]
+    pub fn source_translation(&self, source: SourceId) -> Option<[f64; 2]> {
+        if usize::try_from(source.get()).ok()? >= self.sources.len() {
+            return None;
+        }
+        Some(
+            match self
+                .source_translations
+                .binary_search_by_key(&source, |entry| entry.source)
+            {
+                Ok(index) => self.source_translations[index].offset,
+                Err(_) => [0.0; 2],
+            },
+        )
     }
 
     /// Per-source heterogeneous kernels (`V2-02` `oases`), empty when disabled.
@@ -3034,6 +3075,19 @@ impl World {
                 }
             }
         }
+        if !self.source_translations.is_empty() {
+            buf.extend_from_slice(b"frankenlife.source-translations.v1\0");
+            buf.extend_from_slice(&(self.source_translations.len() as u64).to_le_bytes());
+            for source in &self.source_translations {
+                buf.extend_from_slice(&source.source.get().to_le_bytes());
+                for coordinate in source.offset {
+                    buf.extend_from_slice(&coordinate.to_bits().to_le_bytes());
+                }
+                if buf.len() >= 4096 {
+                    flush(&mut stream, &mut buf);
+                }
+            }
+        }
         for value in [holdings.field(), holdings.organisms()] {
             buf.extend_from_slice(&value.to_bits().to_le_bytes());
         }
@@ -3062,7 +3116,8 @@ impl World {
     /// when an edit names a source outside `0..sources.count`.
     pub fn check_intervention(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(self.field.current().grid())?;
-        if let Intervention::EditSource { source, .. } = intervention
+        if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =
+            intervention
             && usize::try_from(*source).unwrap_or(usize::MAX) >= self.sources.len()
         {
             return Err(CoreError::NumericalInvalid {
@@ -3151,6 +3206,7 @@ impl World {
             population,
             sources,
             source_overrides,
+            source_translations,
             source_kernels,
             paths,
             identities,
@@ -3310,6 +3366,17 @@ impl World {
         let effective_overrides = next_source_overrides
             .as_deref()
             .unwrap_or(source_overrides.as_slice());
+        let next_source_translations = stage_source_shifts(
+            source_translations,
+            sources.len(),
+            &rules.grid,
+            interventions,
+            from,
+            &mut applied,
+        )?;
+        let effective_translations = next_source_translations
+            .as_deref()
+            .unwrap_or(source_translations.as_slice());
         let mut next_paths = paths.clone();
         sampled.clear();
         for (path, source) in next_paths.iter_mut().zip(sources.iter()) {
@@ -3323,6 +3390,20 @@ impl World {
                 })?;
             let u = segment.mid_tick(from.get() - start)?;
             sampled.push(source.moved_to(segment.position(&rules.grid, u)?)?);
+        }
+        for translation in effective_translations {
+            let index = usize::try_from(translation.source.get()).unwrap_or(usize::MAX);
+            let source = sampled
+                .get_mut(index)
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "sample shifted source",
+                    detail: format!("missing source {}", translation.source.get()),
+                })?;
+            *source = source.moved_to(translate_source_position(
+                &rules.grid,
+                source.center(),
+                translation.offset,
+            )?)?;
         }
         if let Some(oases) = rules.v2.oases() {
             oases.apply_powers(from, step, rules.base_source_power, sampled, oasis_powers)?;
@@ -4747,6 +4828,7 @@ impl World {
             identities: next_identities,
             paths: next_paths,
             source_overrides: next_source_overrides,
+            source_translations: next_source_translations,
             sensed,
             sensed_state,
             sensed_trail,
@@ -4798,6 +4880,90 @@ fn stage_source_edits(
         match next.binary_search_by_key(&source, |entry| entry.source.get()) {
             Ok(index) => next[index] = entry,
             Err(index) => next.insert(index, entry),
+        }
+        applied.push(AppliedIntervention {
+            tick,
+            position,
+            intervention: *intervention,
+            applied: 0.0,
+            removed: 0,
+            introduced: 0,
+        });
+    }
+    Ok(Some(next))
+}
+
+/// Translate two wrapped coordinates, preserving ordinary add-then-wrap
+/// arithmetic. The alternate sum only handles extreme finite world sides
+/// whose two wrapped coordinates would overflow before wrapping.
+fn translate_source_position(
+    grid: &FieldGrid,
+    position: [f64; 2],
+    offset: [f64; 2],
+) -> Result<[f64; 2], CoreError> {
+    let mut translated = [0.0; 2];
+    for (axis, length) in [grid.world_width(), grid.world_height()]
+        .into_iter()
+        .enumerate()
+    {
+        let sum = position[axis] + offset[axis];
+        translated[axis] = if sum.is_finite() {
+            sum
+        } else {
+            (position[axis] - length) + offset[axis]
+        };
+    }
+    grid.wrap_position(translated)
+}
+
+/// Only spatial commands allocate a candidate offset table. Empty offsets
+/// are omitted, so a whole-period shift leaves the scientific state alone.
+fn stage_source_shifts(
+    current: &[SourceTranslation],
+    source_count: usize,
+    grid: &FieldGrid,
+    interventions: &[Intervention],
+    tick: Tick,
+    applied: &mut Vec<AppliedIntervention>,
+) -> Result<Option<Vec<SourceTranslation>>, CoreError> {
+    if !interventions
+        .iter()
+        .any(|entry| matches!(entry, Intervention::ShiftSource { .. }))
+    {
+        return Ok(None);
+    }
+    let mut next = Vec::new();
+    next.try_reserve_exact(source_count)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "source translations",
+            bytes: bytes_for::<SourceTranslation>(source_count),
+        })?;
+    next.extend_from_slice(current);
+    for (position, intervention) in interventions.iter().enumerate() {
+        let Intervention::ShiftSource {
+            source,
+            displacement,
+        } = *intervention
+        else {
+            continue;
+        };
+        let at = next.binary_search_by_key(&source, |entry| entry.source.get());
+        let previous = match at {
+            Ok(index) => next[index].offset,
+            Err(_) => [0.0; 2],
+        };
+        let offset = translate_source_position(grid, previous, grid.wrap_position(displacement)?)?;
+        let entry = SourceTranslation {
+            source: SourceId::new(source),
+            offset,
+        };
+        match (at, offset == [0.0; 2]) {
+            (Ok(index), true) => {
+                next.remove(index);
+            }
+            (Ok(index), false) => next[index] = entry,
+            (Err(index), false) => next.insert(index, entry),
+            (Err(_), true) => {}
         }
         applied.push(AppliedIntervention {
             tick,

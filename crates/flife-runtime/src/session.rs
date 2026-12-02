@@ -1211,8 +1211,8 @@ impl Durable {
 }
 
 /// Immutable admission constraints remain available while a candidate
-/// borrows the world. Source edits change power/composition, never source
-/// identities or their count.
+/// borrows the world. Source edits change power, composition or location,
+/// never source identities or their count.
 #[derive(Debug)]
 struct AdmissionRules {
     grid: FieldGrid,
@@ -1222,7 +1222,8 @@ struct AdmissionRules {
 impl AdmissionRules {
     fn check(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(&self.grid)?;
-        if let Intervention::EditSource { source, .. } = intervention
+        if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =
+            intervention
             && *source >= self.sources
         {
             return Err(CoreError::NumericalInvalid {

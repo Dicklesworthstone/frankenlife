@@ -51,6 +51,10 @@ resumed Studio records too: its header names where the session started (`Timelin
 absolute path, the checkpoint restored and the tick opened at), the Studio pins that checkpoint for the timeline,
 and `replay` restores it (`flife_cli::restore_checkpoint`) instead of founding, then steps it to the tick opened
 at with the commands the book applied.
+`TimelineIntervention::ShiftSource` records the stable source identity and both signed displacement components
+as exact hexadecimal F64 bits, so source relocation supplied through the command API or a resumed run replays
+at the same boundary (`tests/timeline.rs::source_shift_timeline_preserves_signed_displacement_bits`). Source
+relocation has no dedicated Studio gesture; the existing CLI and session command APIs supply it.
 FL-024 (`flife-xut`, part) keeps a session in a run directory (`StudioOptions::run`, the binary's `--run DIR`;
 `Keeping`, §14.1's durable checkpoint tick, §16.3): the configuration, the command journal and checkpoints, kept by
 `flife-cli`'s own run-directory library, so `flife resume`, `flife branch` and `flife inspect` take it, and the

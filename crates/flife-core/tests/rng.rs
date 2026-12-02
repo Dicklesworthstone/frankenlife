@@ -230,11 +230,17 @@ fn inheritance_shuffle_draws_are_isolated_from_birth_decisions_and_positions() {
         assert_ne!(rng.block(original), shuffled_block);
     }
     assert_ne!(
-        rng.block(Address { entity: 8, ..shuffled }),
+        rng.block(Address {
+            entity: 8,
+            ..shuffled
+        }),
         shuffled_block
     );
     assert_ne!(
-        rng.block(Address { ordinal: 1235, ..shuffled }),
+        rng.block(Address {
+            ordinal: 1235,
+            ..shuffled
+        }),
         shuffled_block
     );
 }

@@ -1062,7 +1062,9 @@ ablation = "fresh-offspring"
         let control = experiment.configuration(0, 1).expect("the contact control");
         assert!(control.config().contact.is_some());
         for (index, ablation) in [(1, "chemistry-only"), (2, "fresh-offspring")] {
-            let actual = experiment.configuration(index, 1).expect("the ablated world");
+            let actual = experiment
+                .configuration(index, 1)
+                .expect("the ablated world");
             let mut expected = control.config().clone();
             expected.model = format!("{model}-{ablation}");
             assert_eq!(actual.config(), &expected, "{model}: {ablation}");

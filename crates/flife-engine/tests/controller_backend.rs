@@ -654,7 +654,10 @@ fn an_overlapped_backend_panic_recovers_from_the_original_observation_field() {
 /// overwrite or accidentally freeze the newly computed recurrent state.
 #[test]
 fn frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs() {
-    for model in [FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_FROZEN_DECISIONS] {
+    for model in [
+        FIELD_ECOLOGY_V1_FROZEN_DECISIONS,
+        FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    ] {
         let mut cfg = config().config().clone();
         cfg.model = model.to_owned();
         cfg.population.maximum_count = 1024;
@@ -674,7 +677,9 @@ fn frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs(
         for flat in [false, true] {
             let mut reference = found(&cfg);
             let mut batched = found(&cfg);
-            reference.set_cpu_workers(NonZeroUsize::MIN).expect("one worker");
+            reference
+                .set_cpu_workers(NonZeroUsize::MIN)
+                .expect("one worker");
             batched
                 .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
                 .expect("four workers");
@@ -700,7 +705,9 @@ fn frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs(
 
         let mut reference = found(&cfg);
         let mut malformed = found(&cfg);
-        reference.set_cpu_workers(NonZeroUsize::MIN).expect("one worker");
+        reference
+            .set_cpu_workers(NonZeroUsize::MIN)
+            .expect("one worker");
         malformed
             .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
             .expect("four workers");
@@ -710,9 +717,18 @@ fn frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs(
         })));
         assert_eq!(race(&mut reference, &mut malformed, 8).0, None, "{model}");
         let report = malformed.controller_report();
-        assert!(report.batched > 0, "the initial actions came from a successful batch");
-        assert_eq!(report.reference_ticks, 1, "invalid discarded actions still recover");
-        assert!(report.failure.is_some(), "frozen decisions must not hide backend faults");
+        assert!(
+            report.batched > 0,
+            "the initial actions came from a successful batch"
+        );
+        assert_eq!(
+            report.reference_ticks, 1,
+            "invalid discarded actions still recover"
+        );
+        assert!(
+            report.failure.is_some(),
+            "frozen decisions must not hide backend faults"
+        );
     }
 }
 
@@ -726,7 +742,9 @@ fn frozen_decisions_spatial_overlap_and_recovery_match_reference() {
     let cfg = validate(cfg).expect("large frozen config");
     let mut reference = found(&cfg);
     let mut overlapped = found(&cfg);
-    reference.set_cpu_workers(NonZeroUsize::MIN).expect("one worker");
+    reference
+        .set_cpu_workers(NonZeroUsize::MIN)
+        .expect("one worker");
     overlapped
         .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
         .expect("four workers");

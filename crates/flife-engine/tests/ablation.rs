@@ -186,7 +186,10 @@ fn the_model_key_names_each_variant_and_refuses_others() {
             FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
             ModelVariant::FreshOffspring,
         ),
-        (FIELD_ECOLOGY_V1_FROZEN_DECISIONS, ModelVariant::FrozenDecisions),
+        (
+            FIELD_ECOLOGY_V1_FROZEN_DECISIONS,
+            ModelVariant::FrozenDecisions,
+        ),
         (FIELD_ECOLOGY_V1_UNGATED_MOTION, ModelVariant::UngatedMotion),
         (FIELD_ECOLOGY_V2, ModelVariant::V2),
         (
@@ -989,7 +992,9 @@ fn frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations() 
                         .iter()
                         .map(|v| v.to_bits())
                         .collect();
-                    let initial = first_actions.entry(organism.id).or_insert_with(|| bits.clone());
+                    let initial = first_actions
+                        .entry(organism.id)
+                        .or_insert_with(|| bits.clone());
                     assert_eq!(
                         bits.as_slice(),
                         initial.as_slice(),
@@ -998,7 +1003,10 @@ fn frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations() 
                     if tick == 1 || u64::from(organism.phase) == tick % u64::from(interval) {
                         assert_eq!(organism.held.evaluated_at().map(|at| at.get()), Some(tick));
                     }
-                    let other = baseline.population().get(organism.id).expect("baseline founder");
+                    let other = baseline
+                        .population()
+                        .get(organism.id)
+                        .expect("baseline founder");
                     let other_bits: Vec<_> = other
                         .held
                         .outputs()
@@ -1025,12 +1033,21 @@ fn frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations() 
                 if tick == 1 {
                     first_decoded = snapshot.decoded;
                 } else {
-                    assert_eq!(snapshot.decoded, first_decoded, "selected actions stay frozen");
+                    assert_eq!(
+                        snapshot.decoded, first_decoded,
+                        "selected actions stay frozen"
+                    );
                 }
                 assert_eq!(frozen.digest(), digest, "inspection is read-only");
             }
-            assert!(evaluations > first_actions.len(), "controllers must keep evaluating");
-            assert!(baseline_changed, "{baseline_model} must react to changed observations");
+            assert!(
+                evaluations > first_actions.len(),
+                "controllers must keep evaluating"
+            );
+            assert!(
+                baseline_changed,
+                "{baseline_model} must react to changed observations"
+            );
         }
     }
 }
@@ -1063,7 +1080,10 @@ fn frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay
             ],
             tail,
         );
-        let mut cfg = ValidatedConfig::from_toml(&text).expect("config").config().clone();
+        let mut cfg = ValidatedConfig::from_toml(&text)
+            .expect("config")
+            .config()
+            .clone();
         if model == FIELD_ECOLOGY_V1_FROZEN_DECISIONS {
             cfg.controller.family = "independent-recurrent-mlp-v1".to_owned();
             cfg.controller.recurrent_state_width = Some(4);
@@ -1088,22 +1108,27 @@ fn frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay
         let mut independent_child_actions = 0;
         let mut mutated_children = 0;
         for tick in 1..=192_u64 {
-            let previous: BTreeMap<_, _> = world
-                .population()
-                .iter()
-                .map(|o| (o.id, o.held))
-                .collect();
+            let previous: BTreeMap<_, _> =
+                world.population().iter().map(|o| (o.id, o.held)).collect();
             if tick == 31 {
                 let before = world.digest();
                 let Advance::Ready(candidate) = world.advance().expect("prepare") else {
                     panic!("unexpected pause");
                 };
                 candidate.cancel();
-                assert_eq!(world.digest(), before, "cancel retains frozen actions and state");
+                assert_eq!(
+                    world.digest(),
+                    before,
+                    "cancel retains frozen actions and state"
+                );
             }
             let report = publish(&mut world);
             publish(&mut compact);
-            assert_eq!(world.digest(), compact.digest(), "layout/workers at tick {tick}");
+            assert_eq!(
+                world.digest(),
+                compact.digest(),
+                "layout/workers at tick {tick}"
+            );
             if let Some(snapshot) = world.organism_snapshot(watched).expect("recurrent trace") {
                 assert_eq!(
                     snapshot.activations.as_ref().map(|trace| trace.tick),
@@ -1112,25 +1137,52 @@ fn frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay
             }
             if let Some(restored) = resumed.as_mut() {
                 publish(restored);
-                assert_eq!(world.digest(), restored.digest(), "checkpoint at tick {tick}");
+                assert_eq!(
+                    world.digest(),
+                    restored.digest(),
+                    "checkpoint at tick {tick}"
+                );
             }
 
             for birth in &report.births {
                 births += 1;
                 let child = world.population().get(birth.child).expect("child");
-                assert_eq!(child.held.outputs(), None, "a child never inherits held actions");
-                assert_eq!(child.held.evaluated_at(), None, "first evaluation stays due");
-                let child_genome = world.population().genome(birth.child).expect("child genome");
-                let parent_genome = world.population().genome(birth.parent).expect("parent genome");
-                if !child_genome.parameters().iter().map(f32::to_bits).eq(
-                    parent_genome.parameters().iter().map(f32::to_bits),
-                ) {
+                assert_eq!(
+                    child.held.outputs(),
+                    None,
+                    "a child never inherits held actions"
+                );
+                assert_eq!(
+                    child.held.evaluated_at(),
+                    None,
+                    "first evaluation stays due"
+                );
+                let child_genome = world
+                    .population()
+                    .genome(birth.child)
+                    .expect("child genome");
+                let parent_genome = world
+                    .population()
+                    .genome(birth.parent)
+                    .expect("parent genome");
+                if !child_genome
+                    .parameters()
+                    .iter()
+                    .map(f32::to_bits)
+                    .eq(parent_genome.parameters().iter().map(f32::to_bits))
+                {
                     mutated_children += 1;
                 }
             }
             for organism in world.population().iter() {
-                if previous.get(&organism.id).is_some_and(|held| !held.is_valid()) {
-                    assert!(organism.held.is_valid(), "every invalid survivor must evaluate");
+                if previous
+                    .get(&organism.id)
+                    .is_some_and(|held| !held.is_valid())
+                {
+                    assert!(
+                        organism.held.is_valid(),
+                        "every invalid survivor must evaluate"
+                    );
                 }
                 let Some(outputs) = organism.held.outputs() else {
                     continue;
@@ -1172,7 +1224,9 @@ fn frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay
 
             if tick == 63 {
                 let mut writer = CheckpointWriter::new(&cfg.config().model);
-                world.write_checkpoint(&mut writer).expect("write checkpoint");
+                world
+                    .write_checkpoint(&mut writer)
+                    .expect("write checkpoint");
                 let bytes = writer.finish().expect("finish checkpoint");
                 let reader =
                     CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parse");
@@ -1182,9 +1236,21 @@ fn frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay
                 resumed = Some(restored);
             }
         }
-        assert!(births > 0 && forced_newborns > 0, "exercise newborns off their phase");
-        assert!(independent_child_actions > 0, "children must obtain their own actions");
-        assert!(mutated_children > 0, "frozen decisions must preserve genetic evolution");
-        assert!(state_changes > 0 && held_ticks > 0, "state must evolve only when due");
+        assert!(
+            births > 0 && forced_newborns > 0,
+            "exercise newborns off their phase"
+        );
+        assert!(
+            independent_child_actions > 0,
+            "children must obtain their own actions"
+        );
+        assert!(
+            mutated_children > 0,
+            "frozen decisions must preserve genetic evolution"
+        );
+        assert!(
+            state_changes > 0 && held_ticks > 0,
+            "state must evolve only when due"
+        );
     }
 }

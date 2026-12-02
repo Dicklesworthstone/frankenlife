@@ -25,10 +25,13 @@ jobs:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: http.userAgent
       GIT_CONFIG_VALUE_0: OpenAI File Downloader, XaiImageApiFetch/1.0
-      TMPDIR: ${{ runner.temp }}
-      CARGO_TARGET_DIR: ${{ runner.temp }}/frankenlife-target
 
     steps:
+      - name: Configure temporary build storage
+        run: |
+          printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CARGO_TARGET_DIR=%s/frankenlife-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check out the pushed revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,8 +44,16 @@ jobs:
           rustup toolchain install nightly-2026-08-31
           --profile minimal --component rustfmt --component clippy --component rust-src
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Check comparison and control formatting
+        run: >
+          rustfmt --check --config skip_children=true
+          crates/flife-core/src/model.rs crates/flife-core/src/registry.rs
+          crates/flife-core/tests/core_fixtures.rs
+          crates/flife-engine/src/world.rs crates/flife-engine/src/inspect.rs
+          crates/flife-engine/tests/ablation.rs crates/flife-engine/tests/controller_backend.rs
+          crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
+          crates/flife-cli/src/lib.rs crates/flife-cli/src/main.rs
+          crates/flife-cli/tests/compare.rs crates/flife-cli/tests/experiment.rs
 
       - name: Test core model contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

@@ -186,14 +186,10 @@ fn ablation_set_for_model(
     base_model: &str,
 ) -> Result<&'static [(&'static str, &'static str)], CoreError> {
     Ok(match (ablation.name, base_model) {
-        (
-            "chemistry-only",
-            "field-ecology-v1" | "field-ecology-v1-chemistry-only",
-        )
-        | (
-            "fresh-offspring",
-            "field-ecology-v1" | "field-ecology-v1-fresh-offspring",
-        ) => ablation.set,
+        ("chemistry-only", "field-ecology-v1" | "field-ecology-v1-chemistry-only")
+        | ("fresh-offspring", "field-ecology-v1" | "field-ecology-v1-fresh-offspring") => {
+            ablation.set
+        }
         (
             "chemistry-only",
             "field-ecology-v1-contact" | "field-ecology-v1-contact-chemistry-only",
@@ -206,32 +202,41 @@ fn ablation_set_for_model(
             "chemistry-only",
             "field-ecology-v1-contact-inhibition"
             | "field-ecology-v1-contact-inhibition-chemistry-only",
-        ) => &[("model", "\"field-ecology-v1-contact-inhibition-chemistry-only\"")],
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-inhibition-chemistry-only\"",
+        )],
         (
             "fresh-offspring",
             "field-ecology-v1-contact-inhibition"
             | "field-ecology-v1-contact-inhibition-fresh-offspring",
-        ) => &[("model", "\"field-ecology-v1-contact-inhibition-fresh-offspring\"")],
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-inhibition-fresh-offspring\"",
+        )],
         (
             "chemistry-only",
-            "field-ecology-v1-contact-sorting"
-            | "field-ecology-v1-contact-sorting-chemistry-only",
-        ) => &[("model", "\"field-ecology-v1-contact-sorting-chemistry-only\"")],
+            "field-ecology-v1-contact-sorting" | "field-ecology-v1-contact-sorting-chemistry-only",
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-sorting-chemistry-only\"",
+        )],
         (
             "fresh-offspring",
-            "field-ecology-v1-contact-sorting"
-            | "field-ecology-v1-contact-sorting-fresh-offspring",
-        ) => &[("model", "\"field-ecology-v1-contact-sorting-fresh-offspring\"")],
+            "field-ecology-v1-contact-sorting" | "field-ecology-v1-contact-sorting-fresh-offspring",
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-sorting-fresh-offspring\"",
+        )],
         ("chemistry-only", "field-ecology-v2" | "field-ecology-v2-chemistry-only") => {
             &[("model", "\"field-ecology-v2-chemistry-only\"")]
         }
         ("fresh-offspring", "field-ecology-v2" | "field-ecology-v2-fresh-offspring") => {
             &[("model", "\"field-ecology-v2-fresh-offspring\"")]
         }
-        (
-            "frozen-decisions",
-            "field-ecology-v1" | "field-ecology-v1-frozen-decisions",
-        ) => ablation.set,
+        ("frozen-decisions", "field-ecology-v1" | "field-ecology-v1-frozen-decisions") => {
+            ablation.set
+        }
         ("frozen-decisions", "field-ecology-v2" | "field-ecology-v2-frozen-decisions") => {
             &[("model", "\"field-ecology-v2-frozen-decisions\"")]
         }

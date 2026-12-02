@@ -305,9 +305,9 @@ impl V6FieldState {
             }
             self.planes[..10 * n].copy_from_slice(&self.scratch[..10 * n]);
             // Guard against -0.0 or tiny sub-ULP rounding on nonnegative energy planes
-            for i in 0..2 * n {
-                if self.planes[i] < 0.0 {
-                    self.planes[i] = 0.0;
+            for v in self.planes.iter_mut().take(2 * n) {
+                if *v < 0.0 {
+                    *v = 0.0;
                 }
             }
         }
@@ -701,12 +701,12 @@ impl V6FieldState {
         out.l1_e_grad = [l1_ea_gx + l1_eo_gx, l1_ea_gy + l1_eo_gy];
         let mut l1_cgx = 0.0_f32;
         let mut l1_cgy = 0.0_f32;
-        for c in 0..V6_CHEM {
+        for (c, &aff) in affinity.iter().enumerate().take(V6_CHEM) {
             let base = (2 + c) * n1;
             let (_, gx, gy) =
                 self.sample_plane_val_grad(&self.mip_l1[base..base + n1], w1, h1, wx, wy);
-            l1_cgx += affinity[c] * gx;
-            l1_cgy += affinity[c] * gy;
+            l1_cgx += aff * gx;
+            l1_cgy += aff * gy;
         }
         out.l1_chem_grad = [l1_cgx, l1_cgy];
 
@@ -725,13 +725,13 @@ impl V6FieldState {
         let mut l2_cv = 0.0_f32;
         let mut l2_cgx = 0.0_f32;
         let mut l2_cgy = 0.0_f32;
-        for c in 0..V6_CHEM {
+        for (c, &aff) in affinity.iter().enumerate().take(V6_CHEM) {
             let base = (2 + c) * n2;
             let (v, gx, gy) =
                 self.sample_plane_val_grad(&self.mip_l2[base..base + n2], w2, h2, wx, wy);
-            l2_cv += affinity[c] * v;
-            l2_cgx += affinity[c] * gx;
-            l2_cgy += affinity[c] * gy;
+            l2_cv += aff * v;
+            l2_cgx += aff * gx;
+            l2_cgy += aff * gy;
         }
         out.l2_chem_compat = l2_cv;
         out.l2_chem_grad = [l2_cgx, l2_cgy];

@@ -625,6 +625,14 @@ enum Command {
         #[command(subcommand)]
         action: V5Action,
     },
+    /// First-principles `field-ecology-v6` ("Continuum Protoplasm") engine: soft variable-radius
+    /// Steinberg/viscoelastic tissues, 12-plane viscous fluid & 8-channel chemical warfare/moats,
+    /// conserved `E_organic` cross-feeding, 40->H->28 F16 controllers, Checkpoint v8 (`FLV6FILE`),
+    /// Apple Silicon Metal 3.0 execution, Power-Diagram Voronoi rendering, and 5-axis Darwinian scoring.
+    V6 {
+        #[command(subcommand)]
+        action: V6Action,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1062,6 +1070,136 @@ enum V5Action {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum V6Action {
+    /// Initialize a sealed Checkpoint v8 (`FLV6FILE`) from a `v6` preset with optional overrides.
+    InitCkpt {
+        preset: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        world: Option<f64>,
+        #[arg(long)]
+        layout: Option<String>,
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Run `field-ecology-v6` on Apple Silicon Metal 3.0 (`metal`, default) or Reference CPU (`cpu`).
+    Run {
+        input: PathBuf,
+        #[arg(long, default_value = "metal")]
+        backend: String,
+        #[arg(long, default_value_t = 1000)]
+        ticks: u64,
+        #[arg(long, default_value_t = 200)]
+        every: u64,
+        #[arg(long)]
+        out_ckpt: Option<PathBuf>,
+        #[arg(long)]
+        ckpt_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        ckpt_every: u64,
+        #[arg(long)]
+        epoch_dir: Option<PathBuf>,
+        #[arg(long)]
+        render_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        render_every: u64,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "protoplasm")]
+        style: String,
+        #[arg(long, default_value = "expressed")]
+        color: String,
+        #[arg(long, default_value_t = 0.35)]
+        overlay_alpha: f32,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        pop: Option<u32>,
+        #[arg(long)]
+        max_pop: Option<u32>,
+        #[arg(long)]
+        grid: Option<u32>,
+        #[arg(long)]
+        world: Option<f64>,
+        #[arg(long)]
+        layout: Option<String>,
+        #[arg(long = "ab", value_name = "KEY=VALUE")]
+        ab: Vec<String>,
+    },
+    /// Compute the deterministic 5-Axis Emergence & Darwinian Scorecard for a Checkpoint v8.
+    Score {
+        ckpt: PathBuf,
+    },
+    /// Render one `.v6epoch` or Checkpoint v8 (`FLV6FILE`) to a Power-Diagram protoplasmic or diagnostic PNG.
+    RenderEpoch {
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "protoplasm")]
+        style: String,
+        #[arg(long, default_value_t = 0.35)]
+        overlay_alpha: f32,
+        #[arg(long)]
+        color: Option<String>,
+    },
+    /// Batch-render a directory of `.v6epoch` or `.flv6` files to PNGs and optional MP4.
+    BatchRender {
+        in_dir: PathBuf,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long)]
+        video: Option<PathBuf>,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f64,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value = "protoplasm")]
+        style: String,
+        #[arg(long, default_value_t = 0.35)]
+        overlay_alpha: f32,
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long)]
+        camera: Option<PathBuf>,
+    },
+}
+
 #[derive(Debug, clap::Args)]
 struct CheckpointFlags {
     /// With a run directory, publish a checkpoint at every multiple of
@@ -1245,6 +1383,7 @@ fn main() -> ExitCode {
         Command::V3 { action } => run_v3_action(action),
         Command::V4 { action } => run_v4_action(action),
         Command::V5 { action } => run_v5_action(action),
+        Command::V6 { action } => run_v6_action(action),
         Command::Run {
             config,
             ticks,
@@ -2486,6 +2625,280 @@ fn run_v5_action(action: V5Action) -> ExitCode {
             }
             Err(error) => fail(error.kind(), error.to_string()),
         },
+    }
+}
+
+fn run_v6_action(action: V6Action) -> ExitCode {
+    use flife_cli::v3_cli::parse_center_xy;
+    use flife_cli::v6_cli::{
+        V6InitOverrides, V6RunOptions, batch_render_v6_epochs_with_camera, init_v6_checkpoint,
+        load_v6_epoch_or_ckpt_with_color, parse_v6_style, run_v6_world, score_v6_checkpoint,
+        write_v6_epoch_png,
+    };
+    use flife_manim::v6_protoplasm::V6CameraStyle;
+
+    match action {
+        V6Action::InitCkpt {
+            preset,
+            out,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            world,
+            layout,
+            ab,
+        } => {
+            let overrides = V6InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                world_size: world,
+                layout,
+                ab_switches: ab,
+            };
+            match init_v6_checkpoint(&preset, &out, &overrides) {
+                Ok((tick, population, digest)) => {
+                    #[derive(Serialize)]
+                    struct InitRecord<'a> {
+                        schema: &'static str,
+                        out: &'a str,
+                        tick: u64,
+                        population: usize,
+                        digest: String,
+                    }
+                    print(&InitRecord {
+                        schema: "frankenlife.v6.init_ckpt.v1",
+                        out: &out.to_string_lossy(),
+                        tick,
+                        population,
+                        digest,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V6Action::Run {
+            input,
+            backend,
+            ticks,
+            every,
+            out_ckpt,
+            ckpt_dir,
+            ckpt_every,
+            epoch_dir,
+            render_dir,
+            render_every,
+            size,
+            zoom,
+            center,
+            style,
+            color,
+            overlay_alpha,
+            model,
+            seed,
+            pop,
+            max_pop,
+            grid,
+            world,
+            layout,
+            ab,
+        } => {
+            let render_style = match parse_v6_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let overrides = V6InitOverrides {
+                model,
+                seed,
+                initial_count: pop,
+                maximum_count: max_pop,
+                grid_size: grid,
+                world_size: world,
+                layout,
+                ab_switches: ab,
+            };
+            let opts = V6RunOptions {
+                backend,
+                ticks,
+                every,
+                out_ckpt,
+                ckpt_dir,
+                ckpt_every,
+                epoch_dir,
+                render_dir,
+                render_every,
+                color_mode: color,
+                camera: V6CameraStyle {
+                    width: size,
+                    height: size,
+                    center: parsed_center,
+                    zoom,
+                    style: render_style,
+                    show_barriers: true,
+                    field_overlay_alpha: overlay_alpha,
+                },
+            };
+            match run_v6_world(&input, &overrides, &opts, print) {
+                Ok(digest) => {
+                    #[derive(Serialize)]
+                    struct DoneRecord {
+                        schema: &'static str,
+                        digest: String,
+                    }
+                    print(&DoneRecord {
+                        schema: "frankenlife.v6.done.v1",
+                        digest,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V6Action::Score { ckpt } => match score_v6_checkpoint(&ckpt) {
+            Ok(report) => {
+                print(&report);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
+        V6Action::RenderEpoch {
+            input,
+            out,
+            size,
+            width,
+            height,
+            zoom,
+            center,
+            style,
+            overlay_alpha,
+            color,
+        } => {
+            let render_style = match parse_v6_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let epoch = match load_v6_epoch_or_ckpt_with_color(&input, color.as_deref()) {
+                Ok(e) => e,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V6CameraStyle {
+                width: width.unwrap_or(size),
+                height: height.unwrap_or(size),
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                show_barriers: true,
+                field_overlay_alpha: overlay_alpha,
+            };
+            match write_v6_epoch_png(&epoch, &out, &camera) {
+                Ok(()) => {
+                    #[derive(Serialize)]
+                    struct FrameRecord<'a> {
+                        schema: &'static str,
+                        tick: u64,
+                        out: &'a str,
+                        width: u32,
+                        height: u32,
+                    }
+                    print(&FrameRecord {
+                        schema: "frankenlife.v6.render_epoch.v1",
+                        tick: epoch.tick,
+                        out: &out.to_string_lossy(),
+                        width: camera.width,
+                        height: camera.height,
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        V6Action::BatchRender {
+            in_dir,
+            out_dir,
+            video,
+            fps,
+            size,
+            width,
+            height,
+            zoom,
+            center,
+            style,
+            overlay_alpha,
+            color,
+            camera: camera_path_file,
+        } => {
+            let render_style = match parse_v6_style(&style) {
+                Ok(s) => s,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let parsed_center = match center.as_deref().map(parse_center_xy).transpose() {
+                Ok(c) => c,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let loaded_path = match camera_path_file
+                .as_deref()
+                .map(|p| {
+                    let raw = std::fs::read_to_string(p).map_err(|e| {
+                        flife_core::CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                            path: p.display().to_string(),
+                            problem: format!("failed to read camera path: {e}"),
+                        }])
+                    })?;
+                    flife_cli::camera::CameraPath::from_json(&raw)
+                })
+                .transpose()
+            {
+                Ok(cp) => cp,
+                Err(error) => return fail(error.kind(), error.to_string()),
+            };
+            let camera = V6CameraStyle {
+                width: width.unwrap_or(size),
+                height: height.unwrap_or(size),
+                center: parsed_center,
+                zoom,
+                style: render_style,
+                show_barriers: true,
+                field_overlay_alpha: overlay_alpha,
+            };
+            match batch_render_v6_epochs_with_camera(
+                &in_dir,
+                &out_dir,
+                &camera,
+                color.as_deref(),
+                loaded_path.as_ref(),
+                video.as_deref(),
+                fps,
+            ) {
+                Ok(frames) => {
+                    #[derive(Serialize)]
+                    struct BatchRecord<'a> {
+                        schema: &'static str,
+                        frames: usize,
+                        out_dir: &'a str,
+                    }
+                    print(&BatchRecord {
+                        schema: "frankenlife.v6.batch_render.v1",
+                        frames,
+                        out_dir: &out_dir.to_string_lossy(),
+                    });
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
     }
 }
 

@@ -541,12 +541,8 @@ impl V6World {
             inputs[5] = rot_lat(oi.vel[0] as f32, oi.vel[1] as f32) / v6.fluid.max_speed as f32;
             inputs[6] = (oi.last_de * 4.0).tanh();
             inputs[7] = tox_stress;
-            for c in 0..V6_REC_LEN {
-                inputs[8 + c] = oi.h[c];
-            }
-            for c in 0..4 {
-                inputs[16 + c] = h_nb[c];
-            }
+            inputs[8..(8 + V6_REC_LEN)].copy_from_slice(&oi.h[..V6_REC_LEN]);
+            inputs[16..20].copy_from_slice(&h_nb[..4]);
             inputs[20] = (rot_fwd(kin_gx as f32, kin_gy as f32) * 0.35).tanh();
             inputs[21] = (rot_lat(kin_gx as f32, kin_gy as f32) * 0.35).tanh();
             inputs[22] = (nonkin_cnt as f32 * 0.35).tanh();
@@ -684,6 +680,7 @@ impl V6World {
 
         // ── Phase 3: Pairwise Tissue Forces + Two-Pass INV-05 Vascular & Engulfment ──
         let mut f_pair = vec![[0.0_f64; 2]; n_org];
+        let mut visc_v = vec![[0.0_f64; 3]; n_org]; // [vx_sum, vy_sum, w_sum]
         let mut vasc_out_dem = vec![0.0_f64; n_org];
         let mut pred_out_dem = vec![0.0_f64; n_org];
 
@@ -712,6 +709,9 @@ impl V6World {
 
             let mut fx = 0.0_f64;
             let mut fy = 0.0_f64;
+            let mut vvx = 0.0_f64;
+            let mut vvy = 0.0_f64;
+            let mut vw = 0.0_f64;
             let mut v_dem = 0.0_f64;
             let mut p_dem = 0.0_f64;
 
@@ -758,14 +758,17 @@ impl V6World {
                                     fy += frep * uy;
                                 }
 
-                                // 2. First-shell Steinberg differential adhesion (Newton 3rd law)
+                                // 2. First-shell Dual-Layer Steinberg differential adhesion (Newton 3rd law)
+                                // Genetic kin (base_chem) keeps differentiated layers firmly bound together,
+                                // while expressed_chem drives concentric Steinberg layer sorting.
+                                let q_mhc = dot8_v6(oi.genome.base_chem, oj.genome.base_chem);
                                 if adh_on && d >= rij && d < max_r {
                                     let act_j = &actions[j];
                                     let s = (d - rij) / (rij * (adh_mult - 1.0)).max(1e-6);
                                     let w_adh = 4.0 * s * (1.0 - s);
                                     let q_eff =
                                         f64::from(dot8_v6(oi.expressed_chem, oj.expressed_chem));
-                                    let same = q_eff.max(0.0);
+                                    let same = (0.70 * f64::from(q_mhc) + 0.30 * q_eff).max(0.0);
                                     let kin_part = 0.5
                                         * (f64::from(act_i.adhesion_kin)
                                             + f64::from(act_j.adhesion_kin))
@@ -781,16 +784,16 @@ impl V6World {
                                     fy += fadh * uy;
                                 }
 
-                                // 3. Kelvin-Voigt viscoelastic shear coupling (Newton 3rd law)
-                                let visc_r = 1.25 * rij;
+                                // 3. Unconditionally stable Kelvin-Voigt viscoelastic shear velocity accumulator
+                                let visc_r = 1.35 * rij;
                                 if g_visc > 0.0 && d < visc_r {
                                     let wv = 1.0 - d / visc_r;
-                                    fx += g_visc * wv * (oj.vel[0] - oi.vel[0]);
-                                    fy += g_visc * wv * (oj.vel[1] - oi.vel[1]);
+                                    vvx += wv * oj.vel[0];
+                                    vvy += wv * oj.vel[1];
+                                    vw += wv;
                                 }
 
                                 // 4. Vascular gap-junction ATP outflow demand
-                                let q_mhc = dot8_v6(oi.genome.base_chem, oj.genome.base_chem);
                                 if atp_cond > 0.0 && d < 1.32 * rij && q_mhc > 0.25 && oi.energy > oj.energy {
                                     v_dem += 0.5 * atp_cond * dt * (oi.energy - oj.energy);
                                 }
@@ -815,6 +818,7 @@ impl V6World {
             }
 
             f_pair[i] = [fx, fy];
+            visc_v[i] = [vvx, vvy, vw];
             vasc_out_dem[i] = v_dem;
             pred_out_dem[i] = p_dem;
         }
@@ -948,10 +952,16 @@ impl V6World {
             let act = actions[i];
             let vis = vision_samples[i];
 
-            // 1. Hostile chemical warfare toxicity
+            // 1. Hostile chemical warfare toxicity (0.30 * ||M|| - a.M penalizes orthogonal/hostile rivals)
             if v6.fluid.chem_enabled && v6.fluid.chem_toxicity_rate > 0.0 {
+                let m_mag = vis
+                    .l0_chem
+                    .iter()
+                    .map(|&x| f64::from(x) * f64::from(x))
+                    .sum::<f64>()
+                    .sqrt();
                 let compat = f64::from(dot8_v6(o.genome.affinity, vis.l0_chem));
-                let excess = (-compat - v6.fluid.chem_toxicity_threshold).max(0.0);
+                let excess = (0.30 * m_mag - compat - v6.fluid.chem_toxicity_threshold).max(0.0);
                 if excess > 0.0 {
                     let tox_req = v6.fluid.chem_toxicity_rate
                         * dt
@@ -1054,19 +1064,31 @@ impl V6World {
                     }
                 }
 
-                // Long-range chemomechanical force along grad(affinity . M) -> carves moats & drives cross-feeders!
+                // Long-range chemomechanical moat force: grad(a . M) - 0.42 * grad(||M||)
+                // Self & evolved cross-feeders feel attraction; orthogonal/foreign rivals get pushed
+                // radially out of the organism's chemical halo, carving wide black exclusion moats!
                 let mut fcx = 0.0_f64;
                 let mut fcy = 0.0_f64;
                 if chem_force_k > 0.0 {
                     let mut gx_a = 0.0_f64;
                     let mut gy_a = 0.0_f64;
+                    let mut m2 = 0.0_f64;
+                    let mut mgx = 0.0_f64;
+                    let mut mgy = 0.0_f64;
                     for c in 0..V6_CHEM {
                         let a = f64::from(o.genome.affinity[c]);
-                        gx_a += a * f64::from(vis.l0_chem_gx[c]);
-                        gy_a += a * f64::from(vis.l0_chem_gy[c]);
+                        let mv = f64::from(vis.l0_chem[c]);
+                        let gx = f64::from(vis.l0_chem_gx[c]);
+                        let gy = f64::from(vis.l0_chem_gy[c]);
+                        gx_a += a * gx;
+                        gy_a += a * gy;
+                        m2 += mv * mv;
+                        mgx += mv * gx;
+                        mgy += mv * gy;
                     }
-                    fcx = chem_force_k * gx_a;
-                    fcy = chem_force_k * gy_a;
+                    let inv_m = (m2 + 0.01).sqrt().recip();
+                    fcx = chem_force_k * (gx_a - 0.42 * mgx * inv_m);
+                    fcy = chem_force_k * (gy_a - 0.42 * mgy * inv_m);
                     let fcm = (fcx * fcx + fcy * fcy).sqrt();
                     let cap_fc = 2.5 * max_acc;
                     if fcm > cap_fc {
@@ -1090,6 +1112,18 @@ impl V6World {
                 let ay = f_pair[i][1] + ay_act + fcy + v6.fluid.gravity;
                 let mut vx = ux + (o.vel[0] - ux + ax * dt) * drag_keep;
                 let mut vy = uy + (o.vel[1] - uy + ay * dt) * drag_keep;
+
+                // Unconditionally stable exponential Kelvin-Voigt viscoelastic shear coupling
+                // relaxes touching tissue velocities together with zero checkerboard oscillation!
+                let vw = visc_v[i][2];
+                if g_visc > 0.0 && vw > 1e-6 {
+                    let blend = 1.0 - (-g_visc * vw * dt).exp();
+                    let nb_vx = visc_v[i][0] / vw;
+                    let nb_vy = visc_v[i][1] / vw;
+                    vx += (nb_vx - vx) * blend;
+                    vy += (nb_vy - vy) * blend;
+                }
+
                 let spd = (vx * vx + vy * vy).sqrt();
                 if spd > max_spd {
                     vx *= max_spd / spd;
@@ -1580,9 +1614,9 @@ fn deposit_chem_only(
             continue;
         }
         let scale = amp * w;
-        for c in 0..V6_CHEM {
+        for (c, &dc) in dir.iter().enumerate().take(V6_CHEM) {
             let idx = (V6_PLANE_CHEM0 + c) * n + cell;
-            field.planes[idx] = (field.planes[idx] + scale * dir[c]).clamp(-64.0, 64.0);
+            field.planes[idx] = (field.planes[idx] + scale * dc).clamp(-64.0, 64.0);
         }
     }
 }
@@ -1602,9 +1636,9 @@ fn deposit_organic_and_chem(
         let add_e = (energy * f64::from(w)) as f32;
         field.planes[V6_PLANE_E_ORG * n + cell] += add_e;
         let scale = chem_amp * w;
-        for c in 0..V6_CHEM {
+        for (c, &dc) in dir.iter().enumerate().take(V6_CHEM) {
             let idx = (V6_PLANE_CHEM0 + c) * n + cell;
-            field.planes[idx] = (field.planes[idx] + scale * dir[c]).clamp(-64.0, 64.0);
+            field.planes[idx] = (field.planes[idx] + scale * dc).clamp(-64.0, 64.0);
         }
     }
 }
@@ -1647,6 +1681,7 @@ fn wrap_angle(a: f64) -> f64 {
 
 /// Pairwise Newton's-3rd-law diagnostic helper (for unit tests).
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn v6_pair_force_test(
     d: f64,
     r_i: f64,

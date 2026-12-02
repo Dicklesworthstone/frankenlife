@@ -81,8 +81,8 @@ pub fn founder_v6_genome(
         let blk = rng.block(addr(Stream::Founders, id, 0, trait_lane, 10 + p));
         let (g0, g1) = box_muller_pair(half_open_unit(blk[0]), half_open_unit(blk[1]));
         let idx = (p * 2) as usize;
-        raw_a[idx] = base_chem[idx] * 0.55 + g0 * 0.75;
-        raw_a[idx + 1] = base_chem[idx + 1] * 0.55 + g1 * 0.75;
+        raw_a[idx] = base_chem[idx] * 0.85 + g0 * 0.35;
+        raw_a[idx + 1] = base_chem[idx + 1] * 0.85 + g1 * 0.35;
     }
     let affinity = normalize8_v6(raw_a);
 
@@ -174,16 +174,18 @@ pub fn mutate_v6_child(
 
     let mut base_chem = parent.base_chem;
     let mut affinity = parent.affinity;
+    let chem_step = if is_interior { 0.05_f32 } else { 0.45_f32 };
+    let aff_step = if is_interior { 0.15_f32 } else { 0.65_f32 };
     if t_std > 0.0 {
         for p in 0..4_u32 {
             let blk = rng.block(addr(Stream::Mutation, child_id, birth_tick, trait_lane, 1 + p));
             let (g0, g1) = box_muller_pair(half_open_unit(blk[0]), half_open_unit(blk[1]));
             let (g2, g3) = box_muller_pair(half_open_unit(blk[2]), half_open_unit(blk[3]));
             let idx = (p * 2) as usize;
-            base_chem[idx] += g0 * t_std * 0.45;
-            base_chem[idx + 1] += g1 * t_std * 0.45;
-            affinity[idx] += g2 * t_std * 0.65;
-            affinity[idx + 1] += g3 * t_std * 0.65;
+            base_chem[idx] += g0 * t_std * chem_step;
+            base_chem[idx + 1] += g1 * t_std * chem_step;
+            affinity[idx] += g2 * t_std * aff_step;
+            affinity[idx + 1] += g3 * t_std * aff_step;
         }
         base_chem = normalize8_v6(base_chem);
         affinity = normalize8_v6(affinity);

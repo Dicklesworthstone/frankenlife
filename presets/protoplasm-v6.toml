@@ -1,0 +1,272 @@
+schema = "frankenlife.config.v1"
+name = "protoplasm-v6"
+model = "field-ecology-v6"
+seed = 20260601
+
+[world]
+width = 512.0
+height = 512.0
+grid_width = 256
+grid_height = 256
+boundary = "periodic"
+moment_channels = 8
+field_dtype = "f32"
+tick_numerator = 1
+tick_denominator = 20
+transport_scheme = "positive-five-point-v1"
+diffusion = 2.5
+decay_per_second = 0.025
+stability_policy = "subcycle"
+exchange_kernel = "grid-cic-v1"
+tiny_energy_policy = "dissipate-and-record"
+tiny_energy_threshold = 1.0e-12
+
+[population]
+initial_count = 24000
+maximum_count = 160000
+initial_energy = 12.0
+initial_velocity = "zero"
+initial_positions = "uniform"
+capacity_policy = "pause-before-commit"
+automatic_reseed = false
+
+[field_initialization]
+energy_per_cell = 0.55
+composition = "zero"
+
+[sources]
+count = 0
+power_per_source = 1.0
+sigma_world_units = 16.0
+spatial_normalization = "fixed-total-power"
+kernel = "normalized-truncated-minimum-image-gaussian-v1"
+kernel_cutoff_sigma = 3.0
+chemical_directions = "seeded-unit-vectors"
+chemical_direction_policy = "fixed-per-source"
+path = "seeded-smooth-torus-v1"
+path_speed = 0.0
+path_direction_interval_seconds = 30.0
+
+[chemistry]
+family = "bounded-affinity-v1"
+heritable_traits = ["affinity_direction", "motion_response", "sensing_scale"]
+maximum_efficiency = 0.85
+affinity_norm_limit = 1.0
+affinity_gain = 4.0
+discrimination_threshold = 0.05
+uptake_capacity_per_second = 2.6
+uptake_half_saturation_density = 0.80
+toxicity_sensitivity = 0.95
+chemistry_evaluation = "per-granted-cell-packet"
+motion_response_norm_limit = 16.0
+maximum_acceleration = 20.0
+drag_per_second = 1.6
+maximum_speed = 20.0
+
+[sensors]
+schema = "protoplasm-multiscale-40-v6"
+normalization = "fixed-local-scales-v1"
+energy_density_scale = 0.8
+gradient_length_scale_world_units = 4.0
+composition_energy_floor_density = 0.01
+internal_energy_scale = 8.0
+age_scale_seconds = 200.0
+velocity_scale = 8.0
+energy_change_scale_per_second = 2.0
+initial_scale_world_units = 2.0
+minimum_scale_world_units = 2.0
+maximum_scale_world_units = 32.0
+pyramid_filter = "positive-box-v1"
+pyramid_scale_blend = "log-linear-v1"
+
+[controller]
+family = "independent-protoplasm-mlp-v6"
+input_width = 40
+hidden_widths = [24]
+output_width = 28
+recurrent_state_width = 8
+hidden_activation = "tanh"
+output_activation = "linear"
+canonical_weight_dtype = "f16"
+accumulation_dtype = "f32"
+evaluation_interval_ticks = 1
+phase_policy = "stable-identity"
+autograd = false
+initializer = "fan-in-scaled-symmetric-v1"
+maximum_absolute_parameter = 16.0
+
+[architecture_mutation]
+enabled = false
+catalog = "protoplasm-40-28-catalog-v6"
+maximum_parameters = 8192
+probability_per_birth = 0.0
+inheritance_map = "overlap-plus-zero-output-v1"
+depth_change_map = "prefix-and-identity-bridge-v1"
+target_selection = "uniform-other-catalog-member"
+
+[mutation]
+rng = "fnp-philox-semantic-v1"
+weight_probability = 0.005
+weight_standard_deviation = 0.08
+replacement_probability = 0.0
+chemistry_standard_deviation = 0.025
+sensing_log_scale_standard_deviation = 0.0
+reject_effective_noop = true
+maximum_candidate_proposals_per_birth = 8
+exhausted_proposals_policy = "reject-birth-no-charge"
+meta_evolution = false
+
+[costs]
+basal_energy_per_second = 0.34
+sensor_energy_per_second_at_unit_scale = 0.0
+sensor_unit_scale_world_units = 1.0
+sensor_scale_cost_exponent = 1.0
+neural_energy_per_parameter_evaluation = 1.0e-7
+motion_energy_per_speed_squared_second = 0.01
+birth_energy = 1.2
+
+[emission]
+gate_threshold = 0.55
+maximum_fractional_rate_per_second = 0.35
+transfer_efficiency = 0.90
+direction_zero_threshold = 1.0e-6
+zero_direction_policy = "no-emission-no-charge"
+position = "post-motion"
+visibility = "next-tick"
+
+[reproduction]
+maximum_attempt_rate_per_second = 1.2
+minimum_parent_energy_before_attempt = 13.0
+minimum_child_energy = 3.5
+minimum_parent_energy_after_split = 4.0
+minimum_child_fraction = 0.38
+maximum_child_fraction = 0.52
+cooldown_seconds = 1.5
+child_position_offset_radius = 1.2
+newborn_activation = "next-tick"
+
+[death]
+residual_energy_recycle_fraction = 1.0
+corpse_direction = "genetic-affinity"
+numerical_fault_policy = "stop-and-preserve"
+
+[execution]
+backend = "cpu-reference"
+determinism = "qualified-reference"
+math_mode = "specified"
+cpu_workers = 8
+command_queue_capacity = 256
+control_queue_capacity = 16
+command_durability = "volatile-in-memory"
+render_queue_capacity = 3
+maximum_logical_genome_bytes = 4294967296
+maximum_allocated_genome_bytes = 4294967296
+maximum_total_bytes = 8589934592
+checkpoint_retained_bytes = 268435456
+observer_pressure_policy = "drop-observer-or-pause-unchanged-world"
+
+[presentation]
+engine = "franken-manim"
+width = 2160
+height = 2160
+frames_per_second = 60
+color_mapping = "protoplasm-v6"
+background = "#000000"
+point_radius_pixels = 1.0
+bloom_enabled = false
+bloom_strength = 0.0
+trails_enabled = false
+interpolation = "committed-states-one-epoch-late"
+show_clock_telemetry = true
+
+[recording]
+enabled = false
+clock = "simulation-time"
+include_provenance = true
+
+[persistence]
+catalog = "frankensqlite"
+checkpoint_mode = "pause-and-stream"
+checkpoint_interval_simulation_seconds = 60.0
+retain_recent_checkpoints = 4
+preserve_pinned_discoveries = true
+metrics_interval_ticks = 200
+
+[v6.tissue]
+base_radius = 0.80
+min_radius_mult = 0.55
+max_radius_mult = 2.65
+radius_growth_rate = 0.35
+struct_energy_base = 1.6
+repulsion_stiffness = 32.0
+adhesion_enabled = true
+adhesion_kin_strength = 26.0
+adhesion_hetero_strength = 5.0
+adhesion_range_mult = 1.55
+viscoelastic_damping = 14.0
+atp_conductance = 7.0
+max_transfer_fraction = 0.32
+h_diffusion = 0.18
+h_update_rate = 0.18
+epi_modulation_strength = 0.65
+asymmetric_division_kick = 0.38
+
+[v6.fluid]
+layout = "open"
+chamber_count_x = 2
+chamber_count_y = 2
+wall_thickness_cells = 3
+slit_width_cells = 14
+fluid_enabled = true
+fluid_viscosity = 3.2
+fluid_damping = 0.30
+fluid_coupling = 0.75
+field_advection = 1.0
+drag_rate = 3.0
+max_acceleration = 6.5
+max_speed = 4.6
+turn_rate_limit = 3.0
+active_work_cost = 0.05
+gravity = 0.0
+chem_enabled = true
+chem_diffusion = 6.0
+chem_decay_per_second = 0.065
+chem_force_strength = 16.0
+chem_toxicity_rate = 1.10
+chem_toxicity_threshold = 0.18
+metabolic_shed_rate = 1.15
+active_emit_energy_rate = 0.48
+emit_signal_per_energy = 2.4
+far_vision_enabled = true
+
+[v6.ecology]
+resource_mode = "broad-plumes"
+power_per_area = 0.036
+plume_count = 3
+plume_radius = 120.0
+plume_speed = 0.45
+background_fraction = 0.35
+canopy_shading = 0.50
+organic_decay_per_second = 0.012
+organic_uptake_multiplier = 1.90
+interior_basal_fraction = 0.14
+predation_enabled = true
+bite_rate_per_second = 2.6
+kin_mismatch_threshold = 0.35
+predation_efficiency = 0.74
+armor_damage_reduction = 0.80
+armor_maintenance_per_second = 0.05
+bite_maintenance_per_second = 0.15
+senescence_scale_seconds = 900.0
+senescence_max_multiplier = 3.0
+somatic_weight_probability = 0.0012
+germline_weight_probability = 0.0065
+weight_std = 0.085
+macro_mutation_probability = 0.045
+trait_std = 0.032
+
+[v6.visual]
+style = "protoplasm"
+color_mode = "expressed"
+show_barriers = true
+field_overlay_alpha = 0.35

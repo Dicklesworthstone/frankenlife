@@ -14,7 +14,12 @@
     button, input::file-selector-button { padding: .45rem .9rem; border: 1px solid #496051; border-radius: .5rem; color: inherit; background: #183224; cursor: pointer; }
     button:disabled { opacity: .55; cursor: default; } input[type=range] { width: 100%; accent-color: #76e39b; }
     .frame { background: #040705; margin: 1rem 0; min-height: 7rem; display: grid; place-items: center; }
-    .frame img { display: block; max-width: 100%; max-height: 65vh; }
+    #picture { max-width: 100%; min-width: 0; overflow: hidden; }
+    #picture img { display: block; max-width: 100%; max-height: 65vh; transform-origin: top left; user-select: none; }
+    #picture.zoomed { cursor: grab; touch-action: none; }
+    #picture.zoomed:active { cursor: grabbing; }
+    #picture:focus-visible { outline: 2px solid #76e39b; }
+    .controls { align-items: center; }
     .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
     output { display: block; margin: .8rem 0; } dt { font-size: .85rem; } dd { margin: 0; overflow-wrap: anywhere; }
     dl { display: flex; flex-wrap: wrap; gap: .6rem 2rem; font-variant-numeric: tabular-nums; }
@@ -33,7 +38,16 @@
     <section hidden id="recording">
       <h2 id="name"></h2>
       <p id="summary"></p>
-      <div class="frame" id="picture"></div>
+      <div class="frame">
+        <div id="picture" tabindex="0" role="region" aria-label="Recorded frame viewer" aria-describedby="pan-hint"></div>
+      </div>
+      <div class="controls" role="group" aria-label="Frame magnification">
+        <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <span id="magnification" aria-live="polite">1×</span>
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="fit">Fit frame</button>
+      </div>
+      <p id="pan-hint">Zoom in to inspect a frame. Drag the image or focus it and use the arrow keys to pan.</p>
       <label>Recorded frame <input id="seek" type="range" min="0" value="0" step="1"></label>
       <div class="controls">
         <button type="button" id="previous">Previous frame</button>

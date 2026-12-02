@@ -41,3 +41,11 @@ test("refuses bytes changed since export and non-PNG data even under a matching 
   await assert.rejects(verifiedPng(frame, damaged), /SHA-256/);
   await assert.rejects(verifiedPng({ ...frame, sha256: hash("other bytes") }, damaged), /not a PNG/);
 });
+
+test("inspection zoom bounds the viewport on all image edges and fit restores the full frame", () => {
+  assert.deepEqual(viewer.inspectionView(0, 1, 0), { zoom: 1, x: 0.5, y: 0.5 });
+  assert.deepEqual(viewer.inspectionView(16, -1, 2), { zoom: 8, x: 1 / 16, y: 15 / 16 });
+  const focused = viewer.inspectionView(4, 0.8, 0.25);
+  assert.deepEqual(focused, { zoom: 4, x: 0.8, y: 0.25 });
+  assert.deepEqual(viewer.inspectionView(2, focused.x, focused.y), { zoom: 2, x: 0.75, y: 0.25 });
+});

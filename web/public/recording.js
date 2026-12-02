@@ -50,12 +50,67 @@ async function verifiedPng(frame, file) {
   return new Blob([bytes], { type: "image/png" });
 }
 
+// The inspection center is a fraction of the decoded frame, independent of
+// display size or capture camera. Keep the entire viewport over recorded pixels.
+const MAX_ZOOM = 8;
+function inspectionView(zoom, x = 0.5, y = 0.5) {
+  zoom = Math.min(MAX_ZOOM, Math.max(1, zoom));
+  const half = 0.5 / zoom;
+  const clamp = (center) => Math.min(1 - half, Math.max(half, center));
+  return { zoom, x: clamp(x), y: clamp(y) };
+}
+
 function startViewer() {
   const byId = (id) => document.getElementById(id);
   const folder = byId("folder"), seek = byId("seek"), play = byId("play");
   const picture = byId("picture"), readout = byId("readout"), status = byId("status");
   let recording, displayedUrl, index = 0;
   let version = 0, loading = false, timer, playing = false, playOrigin = 0;
+
+  let view = inspectionView(1), drag;
+
+  function showView(next) {
+    view = next;
+    const { zoom, x, y } = view;
+    const image = picture.firstElementChild;
+    if (image) {
+      image.style.transform = `translate(${(0.5 - x * zoom) * 100}%, ${(0.5 - y * zoom) * 100}%) scale(${zoom})`;
+    }
+    picture.classList.toggle("zoomed", zoom > 1);
+    byId("magnification").textContent = zoom + "×";
+    byId("zoom-in").disabled = zoom === MAX_ZOOM;
+    byId("zoom-out").disabled = byId("fit").disabled = zoom === 1;
+  }
+
+  function pan(dx, dy) {
+    showView(inspectionView(view.zoom, view.x + dx / view.zoom, view.y + dy / view.zoom));
+  }
+
+  byId("zoom-in").onclick = () => showView(inspectionView(view.zoom * 2, view.x, view.y));
+  byId("zoom-out").onclick = () => showView(inspectionView(view.zoom / 2, view.x, view.y));
+  byId("fit").onclick = () => showView(inspectionView(1));
+  picture.onkeydown = (event) => {
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (direction && view.zoom > 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      pan(direction[0] / 4, direction[1] / 4);
+    }
+  };
+  picture.onpointerdown = (event) => {
+    if (view.zoom === 1 || !event.isPrimary || event.button !== 0) return;
+    picture.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  };
+  picture.onpointermove = (event) => {
+    if (drag?.id !== event.pointerId) return;
+    const bounds = picture.getBoundingClientRect();
+    if (bounds.width && bounds.height) {
+      pan((drag.x - event.clientX) / bounds.width, (drag.y - event.clientY) / bounds.height);
+    }
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+  };
+  picture.onlostpointercapture = () => { drag = undefined; };
 
   function describe(list, pairs) {
     list.replaceChildren();
@@ -98,12 +153,14 @@ function startViewer() {
           if (request !== version) continue;
           url = URL.createObjectURL(blob);
           const image = new Image();
+          image.draggable = false;
           image.alt = "Recorded world at tick " + frame.tick;
           image.src = url;
           await image.decode();
           if (request !== version) continue;
           clearFrame();
           picture.append(image);
+          showView(view);
           displayedUrl = url;
           url = undefined;
           describe(readout, [
@@ -151,6 +208,8 @@ function startViewer() {
     pause();
     clearFrame();
     recording = undefined;
+    drag = undefined;
+    showView(inspectionView(1));
     byId("recording").hidden = true;
     status.textContent = "Opening recording…";
     try {
@@ -189,4 +248,4 @@ function startViewer() {
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView };

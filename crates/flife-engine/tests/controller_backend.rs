@@ -770,3 +770,139 @@ fn frozen_decisions_spatial_overlap_and_recovery_match_reference() {
     assert_eq!(report.reference_ticks, 1);
     assert!(report.failure.is_some());
 }
+
+/// Fail at a caller-thread boundary, including readback after the overlapped
+/// grant debit. Querying the backend after its panic is itself a test failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanicSite {
+    Legacy,
+    Flat,
+    Stage,
+    Collect,
+}
+
+#[derive(Debug)]
+struct PanickingBatch {
+    site: PanicSite,
+    poisoned: bool,
+}
+
+impl PanickingBatch {
+    #[expect(
+        clippy::panic,
+        reason = "inject an unwinding backend at the selected port"
+    )]
+    fn fail(&mut self, site: PanicSite) -> ! {
+        assert_eq!(self.site, site, "wrong controller dispatch");
+        self.poisoned = true;
+        panic!("injected {site:?} panic")
+    }
+}
+
+impl ControllerBackend for PanickingBatch {
+    fn describe(&self) -> String {
+        format!("fault injection at {:?}", self.site)
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        assert!(!self.poisoned, "queried a failed backend");
+        0
+    }
+
+    fn forget(&mut self) {}
+
+    fn supports_flat_f32(&self) -> bool {
+        self.site != PanicSite::Legacy
+    }
+
+    fn prefers_cpu_overlap(&self) -> bool {
+        matches!(self.site, PanicSite::Stage | PanicSite::Collect)
+    }
+
+    fn evaluate(
+        &mut self,
+        _: &[ControllerJob<'_>],
+        outputs: &mut Vec<Option<RawOutputs>>,
+    ) -> Result<(), CoreError> {
+        outputs.push(None);
+        self.fail(PanicSite::Legacy)
+    }
+
+    fn evaluate_flat_f32(
+        &mut self,
+        _: &[FlatControllerJob<'_>],
+        _: usize,
+        _: &[f32],
+        _: &[u8],
+        outputs: &mut FlatOutputs,
+    ) -> Result<(), CoreError> {
+        outputs.values.push(999.0);
+        self.fail(PanicSite::Flat)
+    }
+
+    fn stage_flat_f32(
+        &mut self,
+        _: &[FlatControllerJob<'_>],
+        _: usize,
+        _: &[f32],
+        _: &[u8],
+        _: &mut FlatOutputs,
+    ) -> Result<bool, CoreError> {
+        if self.site == PanicSite::Stage {
+            self.fail(PanicSite::Stage);
+        }
+        Ok(true)
+    }
+
+    fn submit_staged_flat_f32(
+        &mut self,
+        _: &[FlatControllerJob<'_>],
+        _: usize,
+        _: &[f32],
+    ) -> Result<bool, CoreError> {
+        Ok(true)
+    }
+
+    fn collect_staged_flat_f32(
+        &mut self,
+        _: &[FlatControllerJob<'_>],
+        _: usize,
+        outputs: &mut FlatOutputs,
+    ) -> Result<(), CoreError> {
+        outputs.values.push(999.0);
+        self.fail(PanicSite::Collect)
+    }
+}
+
+#[test]
+fn caller_thread_controller_panics_retire_the_backend_and_preserve_world_history() {
+    let small = config();
+    let spatial = large_spatial_config();
+    for (site, cfg, workers) in [
+        (PanicSite::Legacy, &small, 1),
+        (PanicSite::Flat, &small, 1),
+        (PanicSite::Stage, &small, 2),
+        (PanicSite::Collect, &small, 2),
+        (PanicSite::Stage, &spatial, 4),
+        (PanicSite::Collect, &spatial, 4),
+    ] {
+        let mut reference = found(cfg);
+        let mut batched = found(cfg);
+        batched
+            .set_cpu_workers(NonZeroUsize::new(workers).expect("nonzero"))
+            .expect("workers");
+        batched.set_controller_backend(Some(Box::new(PanickingBatch {
+            site,
+            poisoned: false,
+        })));
+        assert_eq!(race(&mut reference, &mut batched, 2).0, None, "{site:?}");
+        let report = batched.controller_report();
+        assert_eq!(report.reference_ticks, 1, "{site:?}");
+        assert!(
+            report
+                .failure
+                .as_ref()
+                .is_some_and(|s| s.contains("controller backend panicked"))
+        );
+    }
+}

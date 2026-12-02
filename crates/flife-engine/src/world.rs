@@ -9390,6 +9390,79 @@ fn decide_all(
     Ok(tiles.iter().map(|t| t.evaluated).sum())
 }
 
+/// The backend owns only its device state and batch scratch. On unwind the
+/// caller discards both the backend and its outputs before using the reference.
+fn controller_call<T>(
+    unusable: &mut bool,
+    operation: &'static str,
+    f: impl FnOnce() -> Result<T, CoreError>,
+) -> Result<T, CoreError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| {
+        *unusable = true;
+        CoreError::StateConflict {
+            operation,
+            detail: "controller backend panicked".to_owned(),
+        }
+    })?
+}
+
+/// Keep the device failure separate from a failure of the concurrent CPU
+/// phases. Only the former may be retried against the captured observations.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrowed flat controller ABI and independent overlap work"
+)]
+fn overlapped_controller_batch(
+    unusable: &mut bool,
+    device: &mut dyn ControllerBackend,
+    jobs: &[FlatControllerJob<'_>],
+    input_width: usize,
+    inputs: &[f32],
+    finite: &[u8],
+    outputs: &mut FlatOutputs,
+    workers: usize,
+    on_cpu: impl FnOnce(usize),
+) -> Result<Result<(), CoreError>, CoreError> {
+    let staged = match controller_call(unusable, "stage flat controllers", || {
+        device.stage_flat_f32(jobs, input_width, inputs, finite, outputs)
+    }) {
+        Ok(staged) => staged,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (collect, ()) = flife_core::pool::overlap_off_cpu(
+        workers,
+        "overlap controllers and uptake",
+        || {
+            controller_call(unusable, "execute flat controllers", || {
+                if !staged {
+                    device.evaluate_flat_f32(jobs, input_width, inputs, finite, outputs)?;
+                    return Ok(false);
+                }
+                if !device.overlaps_staged_finish()
+                    && device.submit_staged_flat_f32(jobs, input_width, inputs)?
+                {
+                    return Ok(true);
+                }
+                device.finish_staged_flat_f32(jobs, input_width, inputs, outputs)?;
+                Ok(false)
+            })
+        },
+        on_cpu,
+    )
+    .inspect_err(|_| {
+        // Submission may have completed before the CPU phase failed. The
+        // backend cannot serve a retry with that batch still pending.
+        *unusable = true;
+    })?;
+    Ok(match collect {
+        Ok(true) => controller_call(unusable, "collect staged controllers", || {
+            device.collect_staged_flat_f32(jobs, input_width, outputs)
+        }),
+        Ok(false) => Ok(()),
+        Err(error) => Err(error),
+    })
+}
+
 /// How the batched path ended.
 enum Batched {
     /// Every decision is made: `batched` evaluations came from the backend
@@ -9407,8 +9480,8 @@ enum Batched {
         failure: CoreError,
         evaluated: usize,
     },
-    /// A reference-reproduced error in canonical ascending identity order
-    /// after overlapped `apply_grants_on` had already debited `observed`.
+    /// Reference replay failed after debit, or a concurrent CPU phase failed
+    /// with an unknown partial state. Discard the candidate in either case.
     Fatal(CoreError),
     /// The backend failed.
     Device(CoreError),
@@ -9820,6 +9893,7 @@ fn decide_with(
             lanes,
         );
     };
+    let mut unusable = false;
     let decided = if device.supports_flat_f32() {
         decide_batched_flat_f32(
             rules,
@@ -9835,6 +9909,7 @@ fn decide_with(
             row_to_spatial,
             spatial_tile_offsets,
             lanes,
+            &mut unusable,
             device,
             flat_inputs_f32,
             flat_inputs_finite,
@@ -9855,11 +9930,20 @@ fn decide_with(
             ticks,
             decisions,
             lanes,
+            &mut unusable,
             device,
             outputs,
         )
     };
-    report.resident_peak_bytes = report.resident_peak_bytes.max(device.resident_bytes());
+    if unusable {
+        // A panicked or still-pending backend must not receive another call.
+        *backend = None;
+        if let Ok(Batched::Fatal(error)) = &decided {
+            report.failure = Some(error.to_string());
+        }
+    } else {
+        report.resident_peak_bytes = report.resident_peak_bytes.max(device.resident_bytes());
+    }
     match decided {
         Ok(Batched::Done {
             batched,
@@ -10654,6 +10738,7 @@ fn decide_batched_flat_f32(
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
     lanes: &mut [DecisionLane],
+    unusable: &mut bool,
     device: &mut dyn ControllerBackend,
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
@@ -10898,102 +10983,46 @@ fn decide_batched_flat_f32(
                 && worker_budget >= 2
                 && let Some(ov) = overlap
             {
-                let flat_jobs_ref: &[FlatControllerJob<'_>] = &flat_jobs;
-                let flat_in_f32_ref: &[f32] = flat_inputs_f32;
-                let flat_in_fin_ref: &[u8] = flat_inputs_finite;
-                match device.stage_flat_f32(
-                    flat_jobs_ref,
-                    input_width,
-                    flat_in_f32_ref,
-                    flat_in_fin_ref,
-                    flat_outputs,
-                ) {
-                    Ok(staged) => {
-                        let decisions_ref: &[Decision] = decisions.as_slice();
-                        let overlapped = flife_core::pool::overlap_off_cpu(
-                            worker_budget,
-                            "overlap controllers and phase 5-6",
-                            || {
-                                if staged {
-                                    if device.overlaps_staged_finish() {
-                                        device
-                                            .finish_staged_flat_f32(
-                                                flat_jobs_ref,
-                                                input_width,
-                                                flat_in_f32_ref,
-                                                flat_outputs,
-                                            )
-                                            .map(|()| false)
-                                    } else {
-                                        match device.submit_staged_flat_f32(
-                                            flat_jobs_ref,
-                                            input_width,
-                                            flat_in_f32_ref,
-                                        ) {
-                                            Ok(true) => Ok(true),
-                                            Ok(false) => device
-                                                .finish_staged_flat_f32(
-                                                    flat_jobs_ref,
-                                                    input_width,
-                                                    flat_in_f32_ref,
-                                                    flat_outputs,
-                                                )
-                                                .map(|()| false),
-                                            Err(error) => Err(error),
-                                        }
-                                    }
-                                } else {
-                                    device
-                                        .evaluate_flat_f32(
-                                            flat_jobs_ref,
-                                            input_width,
-                                            flat_in_f32_ref,
-                                            flat_in_fin_ref,
-                                            flat_outputs,
-                                        )
-                                        .map(|()| false)
-                                }
-                            },
-                            |cpu_workers| {
-                                run_overlapped_phase56(
-                                    rules,
-                                    population,
-                                    observed,
-                                    rows,
-                                    decisions_ref,
-                                    spatial_rows,
-                                    row_to_spatial,
-                                    spatial_tile_offsets,
-                                    lanes,
-                                    cpu_workers,
-                                    ov,
-                                );
-                            },
-                        );
-                        grants_applied = ov.grants_applied;
-                        // A caught backend panic can arrive after the CPU
-                        // phases debited the field. Preserve that fact before
-                        // routing the error through saved-input recovery.
-                        match overlapped {
-                            Ok((Ok(true), ())) => device.collect_staged_flat_f32(
-                                flat_jobs_ref,
-                                input_width,
-                                flat_outputs,
-                            ),
-                            Ok((Ok(false), ())) => Ok(()),
-                            Ok((Err(error), ())) | Err(error) => Err(error),
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
-            } else {
-                device.evaluate_flat_f32(
+                let overlap_result = overlapped_controller_batch(
+                    unusable,
+                    device,
                     &flat_jobs,
                     input_width,
                     flat_inputs_f32,
                     flat_inputs_finite,
                     flat_outputs,
-                )
+                    worker_budget,
+                    |cpu_workers| {
+                        run_overlapped_phase56(
+                            rules,
+                            population,
+                            observed,
+                            rows,
+                            decisions.as_slice(),
+                            spatial_rows,
+                            row_to_spatial,
+                            spatial_tile_offsets,
+                            lanes,
+                            cpu_workers,
+                            ov,
+                        );
+                    },
+                );
+                grants_applied = ov.grants_applied;
+                match overlap_result {
+                    Ok(result) => result,
+                    Err(error) => return Ok(Batched::Fatal(error)),
+                }
+            } else {
+                controller_call(unusable, "evaluate flat controllers", || {
+                    device.evaluate_flat_f32(
+                        &flat_jobs,
+                        input_width,
+                        flat_inputs_f32,
+                        flat_inputs_finite,
+                        flat_outputs,
+                    )
+                })
             };
             if let Err(error) = eval_result {
                 flat_outputs.clear();
@@ -11322,96 +11351,45 @@ fn decide_batched_flat_f32(
             && worker_budget >= 2
             && let Some(ov) = overlap
         {
-            let flat_jobs_ref: &[FlatControllerJob<'_>] = &flat_jobs;
-            let flat_in_f32_ref: &[f32] = flat_inputs_f32;
-            let flat_in_fin_ref: &[u8] = flat_inputs_finite;
-            match device.stage_flat_f32(
-                flat_jobs_ref,
-                input_width,
-                flat_in_f32_ref,
-                flat_in_fin_ref,
-                flat_outputs,
-            ) {
-                Ok(staged) => {
-                    let decisions_ref: &[Decision] = decisions.as_slice();
-                    let (eval_res, ()) = flife_core::pool::overlap_off_cpu(
-                        worker_budget,
-                        "overlap controllers and phase 5",
-                        || {
-                            if staged {
-                                if device.overlaps_staged_finish() {
-                                    device
-                                        .finish_staged_flat_f32(
-                                            flat_jobs_ref,
-                                            input_width,
-                                            flat_in_f32_ref,
-                                            flat_outputs,
-                                        )
-                                        .map(|()| false)
-                                } else {
-                                    match device.submit_staged_flat_f32(
-                                        flat_jobs_ref,
-                                        input_width,
-                                        flat_in_f32_ref,
-                                    ) {
-                                        Ok(true) => Ok(true),
-                                        Ok(false) => device
-                                            .finish_staged_flat_f32(
-                                                flat_jobs_ref,
-                                                input_width,
-                                                flat_in_f32_ref,
-                                                flat_outputs,
-                                            )
-                                            .map(|()| false),
-                                        Err(error) => Err(error),
-                                    }
-                                }
-                            } else {
-                                device
-                                    .evaluate_flat_f32(
-                                        flat_jobs_ref,
-                                        input_width,
-                                        flat_in_f32_ref,
-                                        flat_in_fin_ref,
-                                        flat_outputs,
-                                    )
-                                    .map(|()| false)
-                            }
-                        },
-                        |cpu_workers| {
-                            run_overlapped_phase56(
-                                rules,
-                                population,
-                                observed,
-                                rows,
-                                decisions_ref,
-                                spatial_rows,
-                                row_to_spatial,
-                                spatial_tile_offsets,
-                                lanes,
-                                cpu_workers,
-                                ov,
-                            );
-                        },
-                    )?;
-                    match eval_res {
-                        Ok(true) => {
-                            device.collect_staged_flat_f32(flat_jobs_ref, input_width, flat_outputs)
-                        }
-                        Ok(false) => Ok(()),
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(error),
-            }
-        } else {
-            device.evaluate_flat_f32(
+            let overlap_result = overlapped_controller_batch(
+                unusable,
+                device,
                 &flat_jobs,
                 input_width,
                 flat_inputs_f32,
                 flat_inputs_finite,
                 flat_outputs,
-            )
+                worker_budget,
+                |cpu_workers| {
+                    run_overlapped_phase56(
+                        rules,
+                        population,
+                        observed,
+                        rows,
+                        decisions.as_slice(),
+                        spatial_rows,
+                        row_to_spatial,
+                        spatial_tile_offsets,
+                        lanes,
+                        cpu_workers,
+                        ov,
+                    );
+                },
+            );
+            match overlap_result {
+                Ok(result) => result,
+                Err(error) => return Ok(Batched::Fatal(error)),
+            }
+        } else {
+            controller_call(unusable, "evaluate flat controllers", || {
+                device.evaluate_flat_f32(
+                    &flat_jobs,
+                    input_width,
+                    flat_inputs_f32,
+                    flat_inputs_finite,
+                    flat_outputs,
+                )
+            })
         };
         if let Err(error) = eval_result {
             flat_outputs.clear();
@@ -11538,6 +11516,7 @@ fn decide_batched(
     [from, to]: [Tick; 2],
     decisions: &mut Vec<Decision>,
     lanes: &mut [DecisionLane],
+    unusable: &mut bool,
     device: &mut dyn ControllerBackend,
     outputs: &mut Vec<Option<RawOutputs>>,
 ) -> Result<Batched, CoreError> {
@@ -11821,7 +11800,8 @@ fn decide_batched(
     outputs.clear();
     let mut device_nanoseconds = 0;
     if !jobs.is_empty() {
-        if let Err(error) = device.evaluate(&jobs, outputs) {
+        if let Err(error) = controller_call(unusable, "evaluate controllers", || device.evaluate(&jobs, outputs))
+        {
             return Ok(Batched::Device(error));
         }
         device_nanoseconds = device.last_device_nanoseconds();

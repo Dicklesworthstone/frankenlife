@@ -1,4 +1,4 @@
-//! FL-039: paired branches are compared at the same scientific boundaries,
+//! FL-039: related runs are compared at the same scientific boundaries,
 //! including pending interventions, cancellations, and private continuation.
 
 #![allow(
@@ -305,6 +305,7 @@ fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_save
         let parent = parent(&config);
         let control = fork(&parent, "control", 4, Vec::new());
         let treatment = treatment(&parent);
+        let parent_before = held(&parent, &config);
         let before = (held(&control, &config), held(&treatment, &config));
         let options = CompareOptions {
             at: 4,
@@ -354,6 +355,30 @@ fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_save
         assert_ne!(paired.control.end_digest, paired.treatment.end_digest);
         assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
 
+        // The saved parent is the same control without a redundant branch.
+        // Its retained checkpoint proves the exact origin, and the child's
+        // later cancellation must still replay at its original boundary.
+        let from_parent = compare(&parent, &treatment, &options).expect("parent and child");
+        assert_eq!(from_parent.fork, paired.fork);
+        assert_eq!(from_parent.control.session, RUN_SESSION.get());
+        assert_eq!(from_parent.samples, paired.samples);
+        assert_eq!(from_parent.control.end_digest, paired.control.end_digest);
+        assert_eq!(from_parent.treatment, paired.treatment);
+        let to_parent = compare(&treatment, &parent, &options).expect("child and parent");
+        for (forward, reverse) in from_parent.samples.iter().zip(&to_parent.samples) {
+            assert_eq!(forward.control, reverse.treatment);
+            assert_eq!(forward.treatment, reverse.control);
+            assert_eq!(
+                forward.count_difference.live,
+                -reverse.count_difference.live
+            );
+            assert_eq!(
+                forward.energy_difference.injected,
+                -reverse.energy_difference.injected
+            );
+        }
+        assert_eq!(parent_before, held(&parent, &config));
+
         let repeated = compare(&control, &treatment, &options).expect("repeat");
         assert_eq!(
             serde_json::to_vec(&paired).expect("JSON"),
@@ -384,7 +409,156 @@ fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_save
         let output: Value = serde_json::from_slice(&command.stdout).expect("one JSON record");
         assert_eq!(output, serde_json::to_value(&paired).expect("library JSON"));
         assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
+
+        let command = common::output(
+            ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                .arg("compare")
+                .arg(&parent)
+                .arg(&treatment)
+                .args(["--at", "4", "--until", "13", "--every", "2"]),
+        );
+        assert!(command.status.success(), "{command:?}");
+        let output: Value = serde_json::from_slice(&command.stdout).expect("one JSON record");
+        assert_eq!(
+            output,
+            serde_json::to_value(&from_parent).expect("parent JSON")
+        );
+        assert_eq!(parent_before, held(&parent, &config));
     }
+}
+
+#[test]
+fn cousins_and_deeper_descendants_replay_from_their_own_forks() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    for mode in [Durability::Volatile, Durability::WriteAhead] {
+        let config = config(mode);
+        let parent = parent(&config);
+        let control = fork(&parent, "control", 4, Vec::new());
+        let treatment = treatment(&parent);
+        let later = recover_at(&control, 8).expect("control at later checkpoint");
+        save(&control, &later.world, &later.book);
+        drop(later);
+        let left = fork(&control, "left-grandchild", 8, Vec::new());
+        let right = fork(&treatment, "right-grandchild", 7, Vec::new());
+        let before = (held(&left, &config), held(&right, &config));
+        let options = CompareOptions {
+            at: 8,
+            until: Some(13),
+            every: NonZeroU64::new(2).expect("interval"),
+        };
+        let paired = compare(&left, &right, &options).expect("cousins with a common checkpoint");
+        assert_eq!(paired.fork.parent, RUN_SESSION.get());
+        assert_eq!(paired.fork.tick, 4);
+        assert_eq!(
+            paired.control.checkpoint.as_ref().expect("checkpoint").tick,
+            8
+        );
+        assert_eq!(
+            paired
+                .treatment
+                .checkpoint
+                .as_ref()
+                .expect("checkpoint")
+                .tick,
+            7
+        );
+        let mut direct_control = found(&config).expect("direct control");
+        let mut direct_treatment = found(&config).expect("direct treatment");
+        for sample in &paired.samples {
+            while direct_control.tick().get() < sample.tick {
+                direct_step(&mut direct_control, false);
+                direct_step(&mut direct_treatment, true);
+            }
+            assert_state(sample.control, &direct_control);
+            assert_state(sample.treatment, &direct_treatment);
+        }
+        assert_eq!(paired.control.end_digest, direct_control.digest().to_hex());
+        assert_eq!(
+            paired.treatment.end_digest,
+            direct_treatment.digest().to_hex()
+        );
+        let ancestor = compare(&parent, &right, &options).expect("ancestor and grandchild");
+        assert_eq!(ancestor.samples, paired.samples);
+        assert_eq!(ancestor.fork, paired.fork);
+        let direct_parent = compare(&treatment, &right, &options).expect("nested parent and child");
+        assert_eq!(direct_parent.fork.tick, 7);
+        assert!(
+            direct_parent
+                .samples
+                .iter()
+                .all(|sample| sample.control == sample.treatment)
+        );
+        assert!(matches!(
+            compare(&left, &right, &CompareOptions { at: 7, ..options }),
+            Err(CoreError::StateConflict { .. })
+        ));
+        assert!(matches!(
+            compare(&parent, &right, &CompareOptions { at: 6, ..options }),
+            Err(CoreError::StateConflict { .. })
+        ));
+        assert_eq!(before, (held(&left, &config), held(&right, &config)));
+    }
+}
+
+#[test]
+fn an_ancestor_needs_the_exact_intact_checkpoint_not_only_a_session_id_or_index_row() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = config(Durability::Volatile);
+    let parent = parent(&config);
+    let child = fork(&parent, "child", 4, Vec::new());
+    let sibling = fork(&parent, "sibling", 4, Vec::new());
+    let options = CompareOptions {
+        at: 4,
+        ..CompareOptions::default()
+    };
+
+    // Independent roots reuse RUN_SESSION and this one even has the same
+    // configuration and checkpoint tick, but a different command closure.
+    let unrelated = fresh("unrelated-root");
+    create(&unrelated, &config).expect("unrelated run");
+    let mut world = found(&config).expect("unrelated world");
+    let limits = SessionConfig::from_config(RUN_SESSION, &config).expect("limits");
+    let mut book = CommandBook::new(RUN_SESSION, config.config_hash(), limits.command_capacity);
+    for _ in 0..4 {
+        let sealed = book.seal(world.tick()).expect("seal");
+        let Stepped::Published(report) = world.step().expect("step") else {
+            panic!("small world must advance");
+        };
+        book.published(&report, &sealed).expect("book");
+    }
+    save(&unrelated, &world, &book);
+    drop(world);
+    assert!(matches!(
+        compare(&unrelated, &child, &options),
+        Err(CoreError::StateConflict { .. })
+    ));
+
+    compare(&parent, &child, &options).expect("intact exact parent checkpoint");
+    let mut journal = CommandJournal::open(&parent.join(CATALOG_FILE)).expect("catalog");
+    journal
+        .open_run(RUN_SESSION, config.config_hash())
+        .expect("bind parent");
+    let checkpoint = journal
+        .checkpoints()
+        .expect("index")
+        .into_iter()
+        .find(|checkpoint| checkpoint.tick == Tick::new(4))
+        .expect("fork checkpoint");
+    drop(journal);
+    let store = common::open_store(parent.join(STORE_DIR), StoreDurability::ProcessCrash)
+        .expect("parent store");
+    fs::write(
+        store.manifest_path(checkpoint.sequence),
+        b"damaged checkpoint",
+    )
+    .expect("damage parent fixture without changing the index");
+    drop(store);
+    assert!(matches!(
+        compare(&parent, &child, &options),
+        Err(CoreError::StateConflict { .. })
+    ));
+    // Both branches still carry the exact common fork and their own state.
+    compare(&child, &sibling, &options).expect("siblings survive loss of the parent checkpoint");
 }
 
 #[test]
@@ -403,7 +577,7 @@ fn branch_comparisons_require_a_common_fork_and_valid_bounded_interval() {
     assert_eq!(equal.samples.len(), 1);
     assert_eq!(equal.samples[0].control, equal.samples[0].treatment);
     assert_eq!(equal.control.end_digest, equal.treatment.end_digest);
-    for (control, treatment) in [(&left, &left), (&parent, &right), (&left, &later)] {
+    for (control, treatment) in [(&left, &left), (&left, &later)] {
         assert!(matches!(
             compare(control, treatment, &one),
             Err(CoreError::StateConflict { .. })

@@ -16,7 +16,7 @@ FL-039 (`flife-05q`) adds `flife branch` (plan §14.4, §15.3, §16.3, §16.7, B
 directory that starts from a durable checkpoint of another run directory, as a new session. A control branch has no
 commands of its own; an intervention branch schedules its own. Each branch shares the parent's immutable chunk files
 and keeps its own command history, and runs on with `flife resume` independently of its parent and its siblings.
-`flife compare`, in `compare`, reconstructs sibling branches at aligned committed boundaries and reports paired
+`flife compare`, in `compare`, reconstructs related runs at aligned committed boundaries and reports paired
 population, controller and energy measurements without changing their saved scientific state or command histories.
 
 FL-040 (`flife-aex`) adds incremental metrics and lineage summaries (plan §15.2, §7.7, §16.8), in `metrics`. A run
@@ -201,10 +201,15 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
 - FL-039: `flife compare CONTROL TREATMENT --at T [--until U] [--every K]` emits one
   `frankenlife.branch-comparison.v1` JSON record. In the library:
   `compare(control, treatment, &CompareOptions { at, until, every })`.
-  - The directories must identify distinct sibling sessions with identical full fork lineage and canonical
-    configuration. Their common fork checkpoint, including its digest, is reported. A parent/child pair,
-    different forks, the same session twice, targets before the fork and reversed intervals are refused.
+  - The directories must identify distinct sessions with the same canonical configuration and verified common
+    checkpoint ancestry. Siblings and cousins need an exact shared fork record in their lineage prefix. An
+    ancestor/descendant pair needs the ancestor's full lineage as a prefix plus its session at the next fork,
+    and that fork's exact checkpoint must remain indexed and verify in the ancestor's store. Session IDs alone
+    are insufficient: independent roots reuse the same ID. The deepest verified common checkpoint is reported;
+    a cousin pair's selected sessions may have forked later at different ticks. Different root checkpoints with
+    only a matching parent ID, the same session twice, and reversed intervals are refused.
   - `--at` is required; omitting `--until` compares that one boundary. `--every` is positive and defaults to 1.
+    T must be at or after both selected sessions' own forks, even when their common ancestor is older.
     Samples start at T, then advance by K ticks, and always include U. No scientific tick is skipped during replay.
     Overflow and more than 4,096 samples are refused before opening a run.
   - Each branch uses exact historical recovery, preserving recorded interventions, cancellations, damaged-checkpoint
@@ -1813,8 +1818,9 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - A lineage selection is recorded, not drawn: its thumbnail is the whole world, unframed and unhighlighted.
 - FL-039 gaps:
   - §14.4's aligned paired measurements are available through `flife compare`; synchronized side-by-side Studio
-    views are not implemented here. Comparison currently requires sibling branches, not parent/child or cousin
-    histories. Experiment reports (FL-041) provide seed-ensemble statistics for runs founded afresh per seed.
+    views are not implemented here. Parent/descendant comparison needs the exact parent checkpoint still intact;
+    cousins need a shared exact fork record. Two forks at different checkpoints of one root do not establish
+    that ancestry from session IDs alone. Experiment reports (FL-041) provide seed-ensemble statistics for runs founded afresh per seed.
     Nothing assumes common random numbers stay coupled after the branches' births differ.
   - A branch runs the parent's configuration. Changing parameters at a fork (an intervention that is not a
     command) is not supported.

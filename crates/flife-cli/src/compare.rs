@@ -1,4 +1,4 @@
-//! Read-only, simulation-time-aligned comparisons of sibling branches
+//! Read-only, simulation-time-aligned comparisons of related runs
 //! (FL-039; plan §14.4, §15.3). Each side is reconstructed independently
 //! from its retained command history. Only compact measurements survive
 //! between sides: comparing two worlds never holds two genome banks.
@@ -15,11 +15,15 @@ use flife_core::ids::SessionId;
 use flife_core::{CoreError, Sha256Digest, Tick};
 use flife_engine::World;
 use flife_runtime::Fork;
+use flife_store::{ChunkStore, CommandJournal};
 use serde::Serialize;
 
 use crate::branch::ForkRecord;
 use crate::inspect::InspectedCheckpoint;
-use crate::persist::{read_config, recover_at, run_identity};
+use crate::persist::{
+    CATALOG_FILE, STORE_DIR, StoreDurability, on_plain_thread, read_config, recover_at,
+    run_identity,
+};
 use crate::run::{CheckpointAt, JournalMarks, SkippedCheckpoint};
 
 /// The branch comparison record's schema.
@@ -31,7 +35,7 @@ pub const MAX_COMPARISON_SAMPLES: u64 = 4096;
 /// Exact committed boundaries to compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompareOptions {
-    /// First committed tick, at or after the shared fork.
+    /// First committed tick, at or after both selected sessions' forks.
     pub at: u64,
     /// Last committed tick, included even when not on the sample interval.
     /// `None` compares only `at`.
@@ -164,7 +168,7 @@ pub struct ComparisonSample {
 /// The state and history actually used for one side of a comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ComparisonSource {
-    /// The branch's session identity.
+    /// The run's session identity.
     pub session: u64,
     /// State checkpoint restored before replay.
     pub checkpoint: Option<InspectedCheckpoint>,
@@ -180,7 +184,7 @@ pub struct ComparisonSource {
     pub end_digest: String,
 }
 
-/// Deterministic paired measurements of sibling branches. Paths, host and
+/// Deterministic paired measurements of related runs. Paths, host and
 /// wall time are excluded; no saved checkpoint or command is changed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Comparison {
@@ -188,13 +192,14 @@ pub struct Comparison {
     pub record: &'static str,
     /// [`COMPARISON_SCHEMA`].
     pub schema: &'static str,
-    /// The branches' common canonical configuration hash.
+    /// The runs' common canonical configuration hash.
     pub config_hash: String,
     /// The shared scientific model.
     pub model: String,
     /// Simulation seconds per tick as an exact rational.
     pub timestep: [u64; 2],
-    /// The common parent checkpoint, independently retained in both lineages.
+    /// A common ancestor checkpoint: recorded in both lineages, or verified
+    /// in the ancestor run's own store for an ancestor/descendant pair.
     pub fork: ForkRecord,
     /// First sample tick.
     pub at: u64,
@@ -247,6 +252,99 @@ fn reserve<T>(values: &mut Vec<T>, count: usize) -> Result<(), CoreError> {
             buffer: "branch comparison observations",
             bytes: (count as u64).saturating_mul(size_of::<T>() as u64),
         })
+}
+
+/// Session IDs alone are not provenance: independently founded runs all
+/// use `RUN_SESSION`. An ancestor must still hold the exact checkpoint its
+/// descendant records, not merely a checkpoint at the same tick. Verify
+/// the container's bytes without restoring or holding another genome bank.
+fn verify_ancestor(
+    run_dir: &Path,
+    revision: Sha256Digest,
+    session: SessionId,
+    lineage: &[Fork],
+    fork: Fork,
+) -> Result<(), CoreError> {
+    let store_path = run_dir.join(STORE_DIR);
+    if !store_path.is_dir() {
+        return Err(refused("the ancestor has no saved checkpoint store"));
+    }
+    let store = ChunkStore::open(store_path, StoreDurability::ProcessCrash)?;
+    let (actual_session, actual_lineage) = run_identity(run_dir, revision)?;
+    if actual_session != session || actual_lineage != lineage {
+        return Err(refused(
+            "the ancestor's identity changed while verifying the shared checkpoint",
+        ));
+    }
+    let catalog = run_dir.join(CATALOG_FILE);
+    let checkpoints = on_plain_thread("read the ancestor's checkpoint index", || {
+        let mut journal = CommandJournal::open(&catalog)?;
+        journal.open_run(session, revision)?;
+        journal.checkpoints()
+    })?;
+    for checkpoint in checkpoints {
+        if checkpoint.tick == fork.tick
+            && checkpoint.digest == fork.checkpoint
+            && store.verify(checkpoint.sequence).ok() == Some(fork.checkpoint)
+        {
+            return Ok(());
+        }
+    }
+    Err(refused(format!(
+        "the ancestor no longer holds a verified shared checkpoint {} at tick {}",
+        fork.checkpoint.to_hex(),
+        fork.tick.get()
+    )))
+}
+
+fn common_fork(
+    control: &Path,
+    treatment: &Path,
+    revision: Sha256Digest,
+    control_session: SessionId,
+    treatment_session: SessionId,
+    control_lineage: &[Fork],
+    treatment_lineage: &[Fork],
+) -> Result<Fork, CoreError> {
+    if control_session == treatment_session {
+        return Err(refused("comparison requires distinct sessions"));
+    }
+    let shared = control_lineage
+        .iter()
+        .zip(treatment_lineage)
+        .take_while(|(left, right)| left == right)
+        .count();
+    // A complete lineage prefix plus the next parent identifies a possible
+    // ancestor. The exact retained checkpoint establishes that relationship.
+    if shared == control_lineage.len()
+        && let Some(&fork) = treatment_lineage.get(shared)
+        && fork.parent == control_session
+    {
+        verify_ancestor(control, revision, control_session, control_lineage, fork)?;
+        return Ok(fork);
+    }
+    if shared == treatment_lineage.len()
+        && let Some(&fork) = control_lineage.get(shared)
+        && fork.parent == treatment_session
+    {
+        verify_ancestor(
+            treatment,
+            revision,
+            treatment_session,
+            treatment_lineage,
+            fork,
+        )?;
+        return Ok(fork);
+    }
+    // Siblings and cousins share an exact ancestor checkpoint, even when
+    // they subsequently fork at different ticks. Different checkpoints of
+    // one parent ID alone are insufficient evidence of a common history.
+    if let Some(fork) = shared.checked_sub(1).and_then(|i| control_lineage.get(i)) {
+        return Ok(*fork);
+    }
+    Err(refused(
+        "comparison requires a verified ancestor checkpoint or a common recorded fork",
+    ))
 }
 
 fn measure(world: &World, lineages: &mut Vec<u64>) -> Result<ComparisonState, CoreError> {
@@ -358,10 +456,12 @@ fn collect(
     ))
 }
 
-/// Compare two independently named branches of the same parent checkpoint
-/// at exact simulation ticks. Recorded interventions and cancellations are
-/// replayed at their original boundaries. A requested interval beyond the
-/// saved history continues each branch's known pending commands privately.
+/// Compare sibling or cousin branches, or an ancestor run and its descendant,
+/// at exact simulation ticks. Cousins must share an exact recorded fork; an
+/// ancestor must retain the verified checkpoint its descendant names. Recorded
+/// interventions and cancellations are replayed at their original boundaries.
+/// A requested interval beyond the saved history continues each run's known
+/// pending commands privately.
 ///
 /// The first world is released before loading the second. Saved run files
 /// are unchanged. An active writer, incompatible histories, a capacity pause
@@ -370,7 +470,7 @@ fn collect(
 ///
 /// # Errors
 /// Recovery and replay errors; different configurations, sessions that are
-/// not distinct sibling branches, a target before the fork, a reversed
+/// not provably related and distinct, a target before either session's fork, a reversed
 /// interval, more than [`MAX_COMPARISON_SAMPLES`] rows, or insufficient memory.
 pub fn compare(
     control: &Path,
@@ -386,19 +486,26 @@ pub fn compare(
     }
     let (control_session, lineage) = run_identity(control, revision)?;
     let (treatment_session, treatment_lineage) = run_identity(treatment, revision)?;
-    let Some(fork) = lineage.last() else {
-        return Err(refused("the control is not a checkpoint branch"));
-    };
-    if control_session == treatment_session || lineage != treatment_lineage {
-        return Err(refused(
-            "comparison requires distinct sibling branches of one checkpoint",
-        ));
-    }
-    if options.at < fork.tick.get() {
+    let fork = common_fork(
+        control,
+        treatment,
+        revision,
+        control_session,
+        treatment_session,
+        &lineage,
+        &treatment_lineage,
+    )?;
+    let earliest = lineage
+        .last()
+        .into_iter()
+        .chain(treatment_lineage.last())
+        .map(|fork| fork.tick.get())
+        .max()
+        .unwrap_or(fork.tick.get());
+    if options.at < earliest {
         return Err(refused(format!(
-            "tick {} precedes the shared fork at tick {}",
+            "tick {} precedes a selected session's fork at tick {earliest}",
             options.at,
-            fork.tick.get()
         )));
     }
     let (control_source, control_states) = collect(
@@ -415,7 +522,7 @@ pub fn compare(
         count,
         revision,
         treatment_session,
-        &lineage,
+        &treatment_lineage,
     )?;
     let until = options.until.unwrap_or(options.at);
     let mut tick = options.at;

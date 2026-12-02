@@ -433,14 +433,16 @@ enum Command {
         #[arg(long, default_value = "power-loss", value_parser = parse_durability)]
         checkpoint_durability: StoreDurability,
     },
-    /// Compare sibling branches at aligned committed ticks without changing
-    /// either saved run. Differences are treatment minus control.
+    /// Compare related runs at aligned committed ticks without changing either
+    /// saved run: siblings, cousins sharing a recorded fork, or an ancestor
+    /// retaining its descendant's exact fork checkpoint. Differences are
+    /// treatment minus control.
     Compare {
-        /// The control branch's run directory.
+        /// The control run directory.
         control: PathBuf,
-        /// The treatment branch's run directory, sharing the control's fork.
+        /// The treatment run directory, with verified common checkpoint ancestry.
         treatment: PathBuf,
-        /// First committed tick to compare, at or after the shared fork.
+        /// First committed tick to compare, at or after both sessions' forks.
         #[arg(long)]
         at: u64,
         /// Final committed tick, included even between sampling intervals.

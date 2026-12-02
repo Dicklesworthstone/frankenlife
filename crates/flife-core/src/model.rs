@@ -146,6 +146,19 @@ pub const FIELD_ECOLOGY_V4_FRESH_OFFSPRING: &str = "field-ecology-v4-fresh-offsp
 /// baseline chemistry and epigenetic kick mutate normally.
 pub const FIELD_ECOLOGY_V4_FIXED_CONTROLLER: &str = "field-ecology-v4-fixed-controller";
 
+/// First-principles neural biomorphogenesis & ecological field-physics biosphere (`field-ecology-v5`).
+pub const FIELD_ECOLOGY_V5: &str = "field-ecology-v5";
+
+/// [`FIELD_ECOLOGY_V5`] with all-zero raw controller outputs (mechanics/chemistry-only control).
+pub const FIELD_ECOLOGY_V5_CHEMISTRY_ONLY: &str = "field-ecology-v5-chemistry-only";
+
+/// [`FIELD_ECOLOGY_V5`] with founder-drawn newborn genomes (inheritance control).
+pub const FIELD_ECOLOGY_V5_FRESH_OFFSPRING: &str = "field-ecology-v5-fresh-offspring";
+
+/// [`FIELD_ECOLOGY_V5`] with fixed controller weights across births while
+/// baseline chemistry and morphological traits mutate normally (neural agency control).
+pub const FIELD_ECOLOGY_V5_FIXED_CONTROLLER: &str = "field-ecology-v5-fixed-controller";
+
 /// Whether `model` names one of the four `field-ecology-v2*` models.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
@@ -181,6 +194,40 @@ pub fn is_v4_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V4_FIXED_CONTROLLER
     )
 }
+
+/// Whether `model` names one of the four `field-ecology-v5*` models.
+#[must_use]
+pub fn is_v5_model(model: &str) -> bool {
+    matches!(
+        model,
+        FIELD_ECOLOGY_V5
+            | FIELD_ECOLOGY_V5_CHEMISTRY_ONLY
+            | FIELD_ECOLOGY_V5_FRESH_OFFSPRING
+            | FIELD_ECOLOGY_V5_FIXED_CONTROLLER
+    )
+}
+
+/// Diffusible chemical signal channels in `field-ecology-v5` (`4`, SIMD `float4`-aligned).
+pub const V5_CHEM_CHANNELS: u32 = 4;
+
+/// Total planar F32 field planes in `V5FieldState`:
+/// `1` conserved energy + `4` chemical signal channels + `1` barrier mask = `6` planes.
+pub const V5_FIELD_PLANES: u32 = 6;
+
+/// Maximum persistent topological bond slots per cell in `field-ecology-v5` (`4`).
+pub const V5_MAX_BONDS: u32 = 4;
+
+/// Total 4-aligned SO(2)/SO(4)-invariant multi-scale sensor inputs in `field-ecology-v5` (`36`).
+pub const V5_SENSOR_WIDTH: u32 = 36;
+
+/// Per-organism recurrent bioelectric/epigenetic state width in `field-ecology-v5` (`4`).
+pub const V5_RECURRENT_WIDTH: u32 = 4;
+
+/// Total 4-aligned linear controller output width in `field-ecology-v5` (`16`).
+pub const V5_ACTION_WIDTH: u32 = 16;
+
+/// Epigenetic regulatory matrix `E_reg` weights (`4 x 4 = 16`) at tail of V5 genome.
+pub const V5_EREG_PARAMS: u32 = 16;
 
 /// Conserved chemical moment channels in `field-ecology-v4` (`4`, SIMD `float4`-aligned).
 pub const V4_MOMENT_CHANNELS: u32 = 4;
@@ -350,6 +397,26 @@ pub fn v4_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
         .checked_add(u64::from(V4_EREG_PARAMS))
         .ok_or(CoreError::Overflow {
             quantity: "v4 parameter count",
+        })
+}
+
+/// Parameters, weights plus biases plus trailing `4 x 4` epigenetic matrix `E_reg`,
+/// of a `field-ecology-v5` cellular recurrent controller `36 -> h -> 16` + `E_reg[4x4]`.
+///
+/// Exact count: `(36 + 1) * h + (h + 1) * 16 + 16`.
+/// - `h = 16` -> `880` F16 parameters (`1,760` bytes/cell).
+/// - `h = 24` -> `1,304` F16 parameters (`2,608` bytes/cell).
+/// - `h = 32` -> `1,728` F16 parameters (`3,456` bytes/cell).
+///
+/// # Errors
+/// [`CoreError::NumericalInvalid`] for zero `h`;
+/// [`CoreError::Overflow`] past `u64::MAX`.
+pub fn v5_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
+    let dense = dense_parameter_count(V5_SENSOR_WIDTH, &[h], V5_ACTION_WIDTH)?;
+    dense
+        .checked_add(u64::from(V5_EREG_PARAMS))
+        .ok_or(CoreError::Overflow {
+            quantity: "v5 parameter count",
         })
 }
 

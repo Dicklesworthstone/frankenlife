@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cellular;
+pub mod v5_darkfield;
 mod cloud;
 mod density;
 mod field;

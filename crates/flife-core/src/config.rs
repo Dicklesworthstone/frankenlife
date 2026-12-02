@@ -13,6 +13,7 @@ use crate::error::{ConfigIssue, CoreError};
 use crate::v2::{V2Abi, V2Config, V2Feature};
 use crate::v3::{V3Abi, V3Config, V3Feature};
 use crate::v4::{V4Abi, V4Config, V4Feature};
+use crate::v5::{V5Abi, V5Config, V5Feature};
 
 /// The configuration schema this build reads.
 pub const CONFIG_SCHEMA: &str = "frankenlife.config.v1";
@@ -86,6 +87,11 @@ pub struct RunConfig {
     /// remain 100% byte-identical.
     #[serde(default)]
     pub v4: Option<V4Config>,
+    /// `[v5]`: modular feature configuration for `field-ecology-v5*` models.
+    /// Refused on all `v1*`..`v4*` models; omitted from `schema::fields` when
+    /// `None` so all earlier canonical TOML hashes remain 100% byte-identical.
+    #[serde(default)]
+    pub v5: Option<V5Config>,
 }
 
 /// `[contact]` (plan §5.4): the contact models' body and its adhesion.
@@ -156,6 +162,9 @@ impl RunConfig {
     /// Whether this configuration satisfies `INV-08` (purely field-mediated interaction).
     #[must_use]
     pub fn inv08_pure_field(&self) -> bool {
+        if let Some(v5) = &self.v5 {
+            return v5.inv08_pure_field() && self.contact.is_none();
+        }
         if let Some(v4) = &self.v4 {
             return v4.inv08_pure_field() && self.contact.is_none();
         }
@@ -213,6 +222,25 @@ impl RunConfig {
     #[must_use]
     pub fn v4_feature_bitmask(&self) -> u64 {
         self.v4.as_ref().map_or(0, V4Config::feature_bitmask)
+    }
+
+    /// Effective 4-aligned pure-scientific ABI for `field-ecology-v5*` models,
+    /// or `None` on earlier models.
+    #[must_use]
+    pub fn v5_abi(&self) -> Option<V5Abi> {
+        self.v5.as_ref().map(V5Config::abi)
+    }
+
+    /// Whether `feature` is active on a `field-ecology-v5*` configuration.
+    #[must_use]
+    pub fn is_v5_feature_enabled(&self, feature: V5Feature) -> bool {
+        self.v5.as_ref().is_some_and(|v5| v5.is_enabled(feature))
+    }
+
+    /// Bitmask of active v5 features (`0` for all earlier configs).
+    #[must_use]
+    pub fn v5_feature_bitmask(&self) -> u64 {
+        self.v5.as_ref().map_or(0, V5Config::feature_bitmask)
     }
 }
 

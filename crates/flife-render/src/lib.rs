@@ -23,6 +23,7 @@ pub mod feed;
 pub mod pairing;
 pub mod v3_projection;
 pub mod v4_projection;
+pub mod v5_projection;
 
 pub use epoch::{
     AFFINITY_AXES, AffinityProjection, Bounds, CELL_STATE_STEPS, COMPONENT_STEPS, Dtype, Epoch,

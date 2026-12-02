@@ -121,7 +121,7 @@ fn scope_of(section: &str, key: &str) -> Scope {
         ("", _) => Scope::Run,
         ("execution", "determinism" | "math_mode") => Scope::Numerics,
         ("execution", _) => Scope::Execution,
-        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual", _) => {
+        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual", _) => {
             Scope::Presentation
         }
         _ => Scope::Model,
@@ -1922,6 +1922,103 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.float("v4.visual", "voronoi_min_radius_px", vis.voronoi_min_radius_px, U::Dimensionless, Positive);
         r.float("v4.visual", "voronoi_sharpness", vis.voronoi_sharpness, U::Dimensionless, Positive);
         r.boolean("v4.visual", "show_barriers", vis.show_barriers);
+    }
+
+    if let Some(v5) = &config.v5 {
+        let mech = &v5.mechanics;
+        r.float("v5.mechanics", "cell_radius", mech.cell_radius, U::WorldLength, Positive);
+        r.float("v5.mechanics", "drag_parallel", mech.drag_parallel, U::PerSimulationSecond, NonNegative);
+        r.float("v5.mechanics", "anisotropic_drag_ratio", mech.anisotropic_drag_ratio, U::Dimensionless, Positive);
+        r.float("v5.mechanics", "max_acceleration", mech.max_acceleration, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v5.mechanics", "max_speed", mech.max_speed, U::WorldLengthPerSecond, Positive);
+        r.float("v5.mechanics", "turn_rate_limit", mech.turn_rate_limit, U::PerSimulationSecond, NonNegative);
+        r.float("v5.mechanics", "hard_core_stiffness", mech.hard_core_stiffness, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v5.mechanics", "active_work_cost", mech.active_work_cost, U::EnergyPerSecond, NonNegative);
+        r.float("v5.mechanics", "gravity", mech.gravity, U::WorldLengthPerSecondSquared, NonNegative);
+
+        let b = &v5.bonds;
+        r.boolean("v5.bonds", "enabled", b.enabled);
+        r.int("v5.bonds", "max_valence", b.max_valence, U::Count, AtLeastOne);
+        r.float("v5.bonds", "rest_length_diameters", b.rest_length_diameters, U::Dimensionless, Positive);
+        r.float("v5.bonds", "break_length_diameters", b.break_length_diameters, U::Dimensionless, Positive);
+        r.float("v5.bonds", "contact_bond_range_diameters", b.contact_bond_range_diameters, U::Dimensionless, Positive);
+        r.float("v5.bonds", "stretch_stiffness", b.stretch_stiffness, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v5.bonds", "damping", b.damping, U::PerSimulationSecond, NonNegative);
+        r.float("v5.bonds", "bend_stiffness", b.bend_stiffness, U::WorldLengthPerSecondSquared, NonNegative);
+        r.float("v5.bonds", "muscle_stretch_amp", b.muscle_stretch_amp, U::Dimensionless, NonNegative);
+        r.float("v5.bonds", "muscle_bend_amp", b.muscle_bend_amp, U::Dimensionless, NonNegative);
+        r.float("v5.bonds", "kin_bond_threshold", b.kin_bond_threshold, U::Dimensionless, FloatBound::Finite);
+        r.float("v5.bonds", "birth_bond_bias", b.birth_bond_bias, U::Dimensionless, FloatBound::Finite);
+
+        let vasc = &v5.vascular;
+        r.boolean("v5.vascular", "enabled", vasc.enabled);
+        r.float("v5.vascular", "atp_conductance", vasc.atp_conductance, U::PerSimulationSecond, NonNegative);
+        r.float("v5.vascular", "max_transfer_fraction", vasc.max_transfer_fraction, U::Dimensionless, UnitPositive);
+        r.float("v5.vascular", "conduction_loss_fraction", vasc.conduction_loss_fraction, U::Dimensionless, UnitClosed);
+        r.float("v5.vascular", "bioelectric_coupling", vasc.bioelectric_coupling, U::Dimensionless, NonNegative);
+        r.float("v5.vascular", "bioelectric_diffusion", vasc.bioelectric_diffusion, U::Dimensionless, UnitClosed);
+
+        let eco = &v5.ecology;
+        r.boolean("v5.ecology", "predation_enabled", eco.predation_enabled);
+        r.float("v5.ecology", "bite_range_diameters", eco.bite_range_diameters, U::Dimensionless, Positive);
+        r.float("v5.ecology", "bite_rate_per_second", eco.bite_rate_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v5.ecology", "kin_mismatch_threshold", eco.kin_mismatch_threshold, U::Dimensionless, UnitClosed);
+        r.float("v5.ecology", "predation_efficiency", eco.predation_efficiency, U::Dimensionless, UnitClosed);
+        r.float("v5.ecology", "detritus_fraction", eco.detritus_fraction, U::Dimensionless, UnitClosed);
+        r.float("v5.ecology", "armor_damage_reduction", eco.armor_damage_reduction, U::Dimensionless, UnitClosed);
+        r.float("v5.ecology", "armor_maintenance_per_second", eco.armor_maintenance_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v5.ecology", "bite_maintenance_per_second", eco.bite_maintenance_per_second, U::EnergyPerSecond, NonNegative);
+        r.float("v5.ecology", "structural_biomass_energy", eco.structural_biomass_energy, U::Energy, NonNegative);
+        r.float("v5.ecology", "bond_homeostasis_discount", eco.bond_homeostasis_discount, U::Dimensionless, UnitClosed);
+        r.float("v5.ecology", "senescence_scale_seconds", eco.senescence_scale_seconds, U::SimulationSeconds, NonNegative);
+        r.float("v5.ecology", "senescence_max_multiplier", eco.senescence_max_multiplier, U::Dimensionless, NonNegative);
+
+        let vis = &v5.vision;
+        r.boolean("v5.vision", "enabled", vis.enabled);
+        r.boolean("v5.vision", "far_vision_enabled", vis.far_vision_enabled);
+        r.float("v5.vision", "chem_diffusion", vis.chem_diffusion, U::Diffusion, NonNegative);
+        r.float("v5.vision", "chem_decay_per_second", vis.chem_decay_per_second, U::PerSimulationSecond, NonNegative);
+        r.float("v5.vision", "metabolic_shed_rate", vis.metabolic_shed_rate, U::Dimensionless, NonNegative);
+        r.float("v5.vision", "active_emit_rate", vis.active_emit_rate, U::PerSimulationSecond, NonNegative);
+        r.float("v5.vision", "active_emit_cost", vis.active_emit_cost, U::Energy, NonNegative);
+        r.float("v5.vision", "epi_state_rate", vis.epi_state_rate, U::Dimensionless, UnitPositive);
+        r.float("v5.vision", "epi_modulation_strength", vis.epi_modulation_strength, U::Dimensionless, NonNegative);
+        r.float("v5.vision", "asymmetric_division_kick", vis.asymmetric_division_kick, U::Dimensionless, NonNegative);
+
+        let res = &v5.resources;
+        r.boolean("v5.resources", "enabled", res.enabled);
+        r.text("v5.resources", "mode", &res.mode);
+        r.float("v5.resources", "power_per_area", res.power_per_area, U::EnergyPerSecond, NonNegative);
+        r.int("v5.resources", "pocket_count", res.pocket_count, U::Count, Any);
+        r.float("v5.resources", "pocket_radius", res.pocket_radius, U::WorldLength, Positive);
+        r.float("v5.resources", "pocket_speed", res.pocket_speed, U::WorldLengthPerSecond, NonNegative);
+        r.float("v5.resources", "pocket_period_seconds", res.pocket_period_seconds, U::SimulationSeconds, NonNegative);
+        r.float("v5.resources", "background_fraction", res.background_fraction, U::Dimensionless, UnitClosed);
+        r.float("v5.resources", "canopy_shading", res.canopy_shading, U::Dimensionless, NonNegative);
+
+        let env = &v5.environment;
+        r.boolean("v5.environment", "enabled", env.enabled);
+        r.text("v5.environment", "layout", &env.layout);
+        r.int("v5.environment", "chamber_count_x", env.chamber_count_x, U::Count, AtLeastOne);
+        r.int("v5.environment", "chamber_count_y", env.chamber_count_y, U::Count, AtLeastOne);
+        r.int("v5.environment", "wall_thickness_cells", env.wall_thickness_cells, U::Count, AtLeastOne);
+        r.int("v5.environment", "slit_width_cells", env.slit_width_cells, U::Count, Any);
+        r.float("v5.environment", "wall_restitution", env.wall_restitution, U::Dimensionless, UnitClosed);
+
+        let mu = &v5.mutation;
+        r.float("v5.mutation", "somatic_weight_probability", mu.somatic_weight_probability, U::Probability, UnitClosed);
+        r.float("v5.mutation", "germline_weight_probability", mu.germline_weight_probability, U::Probability, UnitClosed);
+        r.float("v5.mutation", "weight_std", mu.weight_std, U::Dimensionless, NonNegative);
+        r.float("v5.mutation", "macro_mutation_probability", mu.macro_mutation_probability, U::Probability, UnitClosed);
+        r.float("v5.mutation", "trait_std", mu.trait_std, U::Dimensionless, NonNegative);
+        r.float("v5.mutation", "ereg_probability", mu.ereg_probability, U::Probability, UnitClosed);
+
+        let visual = &v5.visual;
+        r.text("v5.visual", "style", &visual.style);
+        r.text("v5.visual", "color_mode", &visual.color_mode);
+        r.float("v5.visual", "cell_radius_world_units", visual.cell_radius_world_units, U::WorldLength, Positive);
+        r.boolean("v5.visual", "show_bonds", visual.show_bonds);
+        r.boolean("v5.visual", "show_barriers", visual.show_barriers);
     }
 
     r.0

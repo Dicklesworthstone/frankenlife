@@ -56,6 +56,7 @@ jobs:
           crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
           crates/flife-cli/src/lib.rs crates/flife-cli/src/main.rs
           crates/flife-cli/tests/compare.rs crates/flife-cli/tests/experiment.rs
+          crates/flife-cli/tests/retained_worlds.rs
 
       - name: Test core model contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -73,7 +74,7 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-cli --test compare --test experiment --test v2_toggles
+          -p flife-cli --test compare --test experiment --test v2_toggles --test retained_worlds
 
       - name: Lint libraries and the exercised targets
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -81,4 +82,4 @@ jobs:
           cargo clippy -Z git=shallow-deps --locked
           -p flife-core -p flife-engine -p flife-cli
           --lib --bin flife --test core_fixtures --test ablation --test controller_backend
-          --test compare --test experiment --test v2_toggles -- -D warnings
+          --test compare --test experiment --test v2_toggles --test retained_worlds -- -D warnings

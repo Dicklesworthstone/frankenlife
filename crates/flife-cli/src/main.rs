@@ -494,6 +494,14 @@ enum Command {
         /// runs without executing missing jobs (refuses if any run is missing).
         #[arg(long)]
         report_only: bool,
+        /// Keep each completed world's final checkpoint in a normal run
+        /// directory for inspect, resume, branch, render and discover. Paths
+        /// are printed as experiment-world records. Incomplete jobs restart
+        /// from founding on retry; existing attempts are never overwritten.
+        /// Requires persistence.preserve_pinned_discoveries=true in every
+        /// condition so later continuation keeps the experiment checkpoint.
+        #[arg(long)]
+        retain_worlds: bool,
         #[command(flatten)]
         features: FeatureFlags,
     },
@@ -1185,6 +1193,7 @@ fn main() -> ExitCode {
             stage,
             imports,
             report_only,
+            retain_worlds,
             features: _,
         } => {
             let experiment = match Experiment::load_with_overrides(&spec, &overrides) {
@@ -1203,6 +1212,7 @@ fn main() -> ExitCode {
                         stage,
                         imports,
                         report_only,
+                        retain_worlds,
                         cancel: Some(cancel),
                     },
                     print,
@@ -1612,6 +1622,21 @@ mod tests {
         matches
             .subcommand()
             .map_or_else(Vec::new, |(_, sub)| ordered_overrides(sub))
+    }
+
+    #[test]
+    fn experiment_world_retention_is_explicitly_opt_in() {
+        for (flag, expected) in [(None, false), (Some("--retain-worlds"), true)] {
+            let mut argv = vec!["flife", "experiment", "design.toml", "--out", "results"];
+            if let Some(flag) = flag {
+                argv.push(flag);
+            }
+            let parsed = Cli::try_parse_from(argv).expect("experiment command");
+            assert!(matches!(
+                parsed.command,
+                Some(Command::Experiment { retain_worlds, .. }) if retain_worlds == expected
+            ));
+        }
     }
 
     #[test]

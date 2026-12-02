@@ -56,14 +56,17 @@ use flife_core::{
 };
 use flife_engine::{Intervention, World};
 use flife_field::FieldGrid;
-use flife_runtime::CommandBook;
-use flife_store::{CatalogedRun, ExperimentCatalog};
+use flife_runtime::{CommandBook, Journal};
+use flife_store::{CatalogedRun, ChunkStore, CommandJournal, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandState;
 use crate::metrics::Metrics;
 use crate::observe::{Survey, Tally};
-use crate::persist::ScheduledCommand;
+use crate::persist::{
+    CATALOG_FILE, Persistence, STORE_DIR, ScheduledCommand, StoreDurability, on_plain_thread,
+    read_config, run_identity,
+};
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
@@ -1810,6 +1813,191 @@ impl FromStr for EnsembleStage {
     }
 }
 
+/// A completed experiment world's normal run directory and exact final
+/// checkpoint. The path is relative to the experiment directory. Continuing
+/// that run does not change which checkpoint the experiment result references.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RetainedWorld {
+    /// Relative path of the ordinary run directory.
+    pub path: String,
+    /// Sequence in that run's chunk store.
+    pub checkpoint: u64,
+    /// The committed tick of the experiment result.
+    pub tick: u64,
+    /// SHA-256 of the exact resumable checkpoint container.
+    pub checkpoint_sha256: String,
+    /// Scientific world digest at that boundary.
+    pub world_digest: String,
+}
+
+fn retained_conflict(detail: impl Into<String>) -> CoreError {
+    CoreError::StateConflict {
+        operation: "retain experiment world",
+        detail: detail.into(),
+    }
+}
+
+/// A fresh attempt is a new directory, including after a process crash. An
+/// interrupted experiment has no complete observer tally to resume, so reusing
+/// its partial world would silently change the reported scientific measures.
+fn retained_attempt(runs: &Path, ordinal: u64) -> Result<PathBuf, CoreError> {
+    let mut attempt = 1_u64;
+    loop {
+        let path = runs.join(format!("world-{ordinal:06}-{attempt:06}"));
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(path),
+            Err(error) => {
+                return Err(RecordFile::storage_error(
+                    &path,
+                    "inspect retained world attempt",
+                    &error,
+                ));
+            }
+            Ok(_) => {
+                attempt = attempt.checked_add(1).ok_or(CoreError::Overflow {
+                    quantity: "retained world attempt",
+                })?;
+            }
+        }
+    }
+}
+
+fn retained_from_manifest(row: &CatalogedRun) -> Result<Option<RetainedWorld>, CoreError> {
+    let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+        .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
+    let Some(artifacts) = manifest.get("artifacts").and_then(serde_json::Value::as_array) else {
+        return Ok(None);
+    };
+    let mut worlds = artifacts.iter().filter(|artifact| artifact["kind"] == "world");
+    let Some(artifact) = worlds.next() else {
+        return Ok(None);
+    };
+    if worlds.next().is_some() {
+        return Err(retained_conflict(format!(
+            "run {} declares more than one retained world",
+            row.ordinal
+        )));
+    }
+    let world: RetainedWorld = serde_json::from_value(artifact.clone())
+        .map_err(|error| retained_conflict(format!("run {} world: {error}", row.ordinal)))?;
+    let prefix = format!("{RUNS_DIR}/world-{:06}-", row.ordinal);
+    let attempt = world
+        .path
+        .strip_prefix(&prefix)
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|attempt| *attempt > 0);
+    if attempt.is_none_or(|attempt| world.path != format!("{prefix}{attempt:06}")) {
+        return Err(retained_conflict(format!(
+            "run {} has an invalid retained-world path {}",
+            row.ordinal, world.path
+        )));
+    }
+    let result: RunResult = serde_json::from_str(&row.result)
+        .map_err(|error| retained_conflict(format!("run {} result: {error}", row.ordinal)))?;
+    if result.tick != world.tick || result.digest.as_ref() != Some(&world.world_digest) {
+        return Err(retained_conflict(format!(
+            "run {} retained world disagrees with its cataloged result",
+            row.ordinal
+        )));
+    }
+    Ok(Some(world))
+}
+
+/// Verify a content-addressed reference, without restoring another genome bank
+/// or substituting the run's latest checkpoint for the experiment's original.
+fn verify_retained_world(
+    directory: &Path,
+    row: &CatalogedRun,
+    world: &RetainedWorld,
+) -> Result<(), CoreError> {
+    let run_dir = directory.join(&world.path);
+    if !std::fs::symlink_metadata(&run_dir).is_ok_and(|metadata| metadata.is_dir())
+        || !std::fs::symlink_metadata(run_dir.join(STORE_DIR))
+            .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(retained_conflict(format!(
+            "run {} retained world is missing or is not a directory: {}",
+            row.ordinal,
+            run_dir.display()
+        )));
+    }
+    let config = read_config(&run_dir)?;
+    if config.config_hash().to_hex() != row.config_hash {
+        return Err(retained_conflict(format!(
+            "run {} retained world has another configuration",
+            row.ordinal
+        )));
+    }
+    let (session, _) = run_identity(&run_dir, config.config_hash())?;
+    let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
+    let digest = store.verify(world.checkpoint)?;
+    if digest.to_hex() != world.checkpoint_sha256 {
+        return Err(retained_conflict(format!(
+            "run {} retained checkpoint {} changed",
+            row.ordinal, world.checkpoint
+        )));
+    }
+    let indexed = on_plain_thread("verify retained world index", || {
+        let mut journal = CommandJournal::open(&run_dir.join(CATALOG_FILE))?;
+        journal.open_run(session, config.config_hash())?;
+        journal.checkpoints()
+    })?;
+    if !indexed.iter().any(|checkpoint| {
+        checkpoint.sequence == world.checkpoint
+            && checkpoint.tick.get() == world.tick
+            && checkpoint.digest == digest
+    }) {
+        return Err(retained_conflict(format!(
+            "run {} retained checkpoint is absent from its run catalog",
+            row.ordinal
+        )));
+    }
+    Ok(())
+}
+
+fn retain_finished(
+    finished: &Finished,
+    run_dir: &Path,
+    job_id: Sha256Digest,
+) -> Result<Option<RetainedWorld>, CoreError> {
+    // Stop-and-preserve faults deliberately do not checkpoint a new final
+    // state. Keep their error result, but never advertise a resumable ending.
+    if matches!(&finished.stop, Stop::Failed { stopped: true, .. }) {
+        return Ok(None);
+    }
+    if finished.closed.book.is_closed() {
+        return Err(retained_conflict("the completed world has a closed command book"));
+    }
+    let world = &finished.closed.world;
+    let book = &finished.closed.book;
+    let checkpoints = on_plain_thread("read retained world checkpoint", || {
+        let mut journal = CommandJournal::open(&run_dir.join(CATALOG_FILE))?;
+        journal.open_run(book.session(), book.revision())?;
+        journal.checkpoints()
+    })?;
+    let checkpoint = checkpoints
+        .last()
+        .filter(|checkpoint| checkpoint.tick == world.tick())
+        .ok_or_else(|| retained_conflict("the completed world has no final checkpoint"))?;
+    let mut store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
+    let digest = store.verify(checkpoint.sequence)?;
+    if digest != checkpoint.digest {
+        return Err(retained_conflict("the final checkpoint disagrees with its index"));
+    }
+    store.pin(checkpoint.sequence, &job_id)?;
+    let name = run_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| retained_conflict("the retained-world directory has no UTF-8 name"))?;
+    Ok(Some(RetainedWorld {
+        path: format!("{RUNS_DIR}/{name}"),
+        checkpoint: checkpoint.sequence,
+        tick: world.tick().get(),
+        checkpoint_sha256: digest.to_hex(),
+        world_digest: world.digest().to_hex(),
+    }))
+}
+
 /// Execution options for [`run_ensemble`] (FL-057, plan §20.4).
 #[derive(Debug, Clone)]
 pub struct EnsembleOptions {
@@ -1829,6 +2017,10 @@ pub struct EnsembleOptions {
     /// Assemble `report.json` strictly from cataloged/imported runs without
     /// executing missing jobs (refuses if any planned run is missing).
     pub report_only: bool,
+    /// Preserve completed worlds as ordinary run directories for inspection,
+    /// branching, discoveries and continuation. Interrupted jobs still restart
+    /// from founding; their unadvertised attempts are never overwritten.
+    pub retain_worlds: bool,
     /// Optional cooperative cancellation signal.
     pub cancel: Option<CancelToken>,
 }
@@ -1843,6 +2035,7 @@ impl Default for EnsembleOptions {
             stage: EnsembleStage::All,
             imports: Vec::new(),
             report_only: false,
+            retain_worlds: false,
             cancel: None,
         }
     }
@@ -1913,6 +2106,16 @@ pub enum ExperimentRecord {
         schema: &'static str,
         /// Counts of shards, newly imported runs, and idempotent skips.
         summary: ImportSummary,
+    },
+    /// A cataloged job's final world, verified at its original checkpoint even
+    /// if that run directory has subsequently been continued.
+    ExperimentWorld {
+        /// [`EXPERIMENT_SCHEMA`].
+        schema: &'static str,
+        /// The job's ordinal.
+        ordinal: u64,
+        /// Its normal run directory and the exact retained checkpoint.
+        world: RetainedWorld,
     },
     /// A run ended and was cataloged.
     ExperimentRun {
@@ -2441,6 +2644,17 @@ fn verify_import_row<'a>(
             "manifest result disagrees with cataloged result".to_owned(),
         ));
     }
+    // Records-only imports must not claim a world whose writable journal and
+    // checkpoint closure they did not copy. Ordinary shard imports are unchanged.
+    if retained_from_manifest(row)?.is_some() {
+        return Err(CoreError::MissingCapability {
+            capability: format!(
+                "importing retained experiment worlds from {}; use the source experiment's \
+                 run directory for inspect, resume, branch and discover",
+                shard_dir.display()
+            ),
+        });
+    }
     let artifact_sha = manifest_val
         .get("artifacts")
         .and_then(serde_json::Value::as_array)
@@ -2809,6 +3023,25 @@ pub fn run_ensemble(
             detail: "`--report-only` requires `--stage all` without `--shard`".to_owned(),
         });
     }
+    // Seeds never change persistence policy. Check every resolved condition
+    // before opening the destination or starting jobs, including conditions
+    // that may later be selected for held-out runs.
+    if options.retain_worlds {
+        let seed = experiment.spec.seeds.discovery.first().copied().ok_or_else(|| {
+            spec_error("seeds.discovery", "at least one discovery seed is required")
+        })?;
+        for (index, condition) in experiment.conditions.iter().enumerate() {
+            let config = experiment.configuration(index, seed)?;
+            if !config.config().persistence.preserve_pinned_discoveries {
+                return Err(retained_conflict(format!(
+                    "condition {} sets persistence.preserve_pinned_discoveries=false; \
+                     --retain-worlds requires true so later continuation preserves the \
+                     experiment's exact final checkpoint",
+                    condition.name
+                )));
+            }
+        }
+    }
     let (runs_dir, mut catalog) = open_experiment_dir(experiment, directory)?;
 
     let mut import_summary: Option<ImportSummary> = None;
@@ -2821,6 +3054,28 @@ pub fn run_ensemble(
             &options.imports,
         )?;
         import_summary = Some(summary);
+    }
+
+    // A skipped job's artifact is still part of its completed result. Verify
+    // the exact pinned checkpoint even if the run has since been continued.
+    let mut retained = Vec::new();
+    for row in catalog.runs()? {
+        match retained_from_manifest(&row)? {
+            Some(world) => {
+                verify_retained_world(directory, &row, &world)?;
+                retained.push((row.ordinal, world));
+            }
+            None if options.retain_worlds
+                && matches!(row.status.as_str(), "reached" | "capacity-paused") =>
+            {
+                return Err(retained_conflict(format!(
+                    "cataloged run {} was completed without a retained world; \
+                     use --retain-worlds with a new experiment directory to recreate it",
+                    row.ordinal
+                )));
+            }
+            None => {}
+        }
     }
 
     emit(&ExperimentRecord::ExperimentStart {
@@ -2838,6 +3093,14 @@ pub fn run_ensemble(
         emit(&ExperimentRecord::ExperimentImport {
             schema: EXPERIMENT_SCHEMA,
             summary,
+        });
+    }
+
+    for (ordinal, world) in retained {
+        emit(&ExperimentRecord::ExperimentWorld {
+            schema: EXPERIMENT_SCHEMA,
+            ordinal,
+            world,
         });
     }
 
@@ -3170,9 +3433,17 @@ fn run_stage_supervised(
                 run_opts,
                 host,
                 Some(Arc::clone(&cancel_arc)),
+                options.retain_worlds,
             )? {
                 Some(ran) => {
                     catalog.record(&ran.row)?;
+                    if let Some(world) = ran.world {
+                        emit(&ExperimentRecord::ExperimentWorld {
+                            schema: EXPERIMENT_SCHEMA,
+                            ordinal: ran.row.ordinal,
+                            world,
+                        });
+                    }
                     emit(&ExperimentRecord::ExperimentRun {
                         schema: EXPERIMENT_SCHEMA,
                         ordinal: run.ordinal,
@@ -3248,6 +3519,7 @@ fn run_stage_supervised(
                         run_opts,
                         host,
                         Some(Arc::clone(&cancel_worker)),
+                        options.retain_worlds,
                     ) {
                         Ok(Some(ran)) => WorkerMsg::Completed(Box::new(ran)),
                         Ok(None) => {
@@ -3281,6 +3553,13 @@ fn run_stage_supervised(
                             cancel_arc.store(true, Ordering::Release);
                             fatal = Some(error);
                             continue;
+                        }
+                        if let Some(world) = ran.world {
+                            emit(&ExperimentRecord::ExperimentWorld {
+                                schema: EXPERIMENT_SCHEMA,
+                                ordinal: ran.row.ordinal,
+                                world,
+                            });
                         }
                         emit(&ExperimentRecord::ExperimentRun {
                             schema: EXPERIMENT_SCHEMA,
@@ -3332,6 +3611,7 @@ struct Ran {
     split: &'static str,
     result: RunResult,
     wall_seconds: f64,
+    world: Option<RetainedWorld>,
 }
 
 /// Run one planned run and stream its records; the caller catalogs it only
@@ -3344,6 +3624,7 @@ fn run_one_cancellable(
     options: ExperimentOptions,
     host: &Host,
     cancel: Option<Arc<AtomicBool>>,
+    retain_worlds: bool,
 ) -> Result<Option<Ran>, CoreError> {
     if cancel
         .as_ref()
@@ -3372,6 +3653,18 @@ fn run_one_cancellable(
     let last_sink = Arc::clone(&last_metrics);
     let clock = Instant::now();
     let config = experiment.configuration(planned.condition, planned.seed);
+    let persistence = if retain_worlds {
+        match config.as_ref() {
+            Ok(config) => Some(Persistence {
+                checkpoint_every: 0,
+                mode: crate::checkpointing::CheckpointMode::PauseAndStream,
+                ..Persistence::new(retained_attempt(runs_dir, planned.ordinal)?, config)
+            }),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let finished = config.as_ref().map_err(Clone::clone).and_then(|config| {
         crate::run::run_with_cancel(
             config,
@@ -3384,7 +3677,7 @@ fn run_one_cancellable(
                 trace_ancestry: false,
             },
             &condition.interventions,
-            None,
+            persistence.as_ref(),
             Some(cancel),
             move |record| {
                 if let Record::Metrics(metrics) = record {
@@ -3409,7 +3702,6 @@ fn run_one_cancellable(
     if matches!(&finished, Err(CoreError::Cancelled { .. })) {
         return Ok(None);
     }
-    let wall_seconds = clock.elapsed().as_secs_f64();
     let result = match &finished {
         Ok(finished) => match RunResult::of(
             finished,
@@ -3423,6 +3715,22 @@ fn run_one_cancellable(
         },
         Err(error) => RunResult::error(error),
     };
+    // End-state diagnostics can fail even after the driver saved a world.
+    // An error result has no scientific ending and must not claim that world.
+    let retained = match (&finished, &persistence) {
+        (Ok(finished), Some(persistence)) if result.digest.is_some() => retain_finished(
+            finished,
+            &persistence.run_dir,
+            experiment.job_id(
+                planned.ordinal,
+                &condition.name,
+                planned.split,
+                planned.seed,
+            ),
+        )?,
+        _ => None,
+    };
+    let wall_seconds = clock.elapsed().as_secs_f64();
     if let Err(error) = &finished {
         let line = serde_json::json!({
             "schema": crate::ERROR_SCHEMA,
@@ -3437,7 +3745,7 @@ fn run_one_cancellable(
     let controllers = finished
         .as_ref()
         .map(|finished| ControllerSummary::of(&finished.closed.world));
-    let manifest = manifest(
+    let mut manifest = manifest(
         Placement {
             experiment,
             ordinal: planned.ordinal,
@@ -3459,6 +3767,15 @@ fn run_one_cancellable(
         },
         host,
     );
+    if let Some(world) = &retained {
+        let mut artifact = serde_json::to_value(world)
+            .map_err(|error| retained_conflict(error.to_string()))?;
+        artifact["kind"] = serde_json::json!("world");
+        manifest["artifacts"]
+            .as_array_mut()
+            .ok_or_else(|| retained_conflict("the run manifest has no artifact list"))?
+            .push(artifact);
+    }
     Ok(Some(Ran {
         row: CatalogedRun {
             ordinal: planned.ordinal,
@@ -3477,6 +3794,7 @@ fn run_one_cancellable(
         split: planned.split,
         result,
         wall_seconds,
+        world: retained,
     }))
 }
 

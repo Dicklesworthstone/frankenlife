@@ -262,6 +262,42 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - In the library: `Experiment::load(path)` or `Experiment::new(spec, base_text)`, then `experiment(&experiment,
     dir, ExperimentOptions { cpu_workers, controllers }, emit)`. `Experiment::configuration(condition, seed)` gives
     any planned run's validated configuration.
+- Retained experiment worlds (plan §14.5, §15.5, §20.4): `flife experiment SPEC --out DIR --retain-worlds`
+  (`EnsembleOptions.retain_worlds`) keeps each completed job as a normal saved run under
+  `DIR/runs/world-NNNNNN-AAAAAA/`: the job ordinal and a fresh attempt number. The default is false;
+  ordinary ensembles keep their existing records-only storage and scientific reports.
+  - Every effective condition must set `persistence.preserve_pinned_discoveries = true`. The runner checks
+    all conditions before opening the output directory or starting jobs. It refuses an incompatible
+    policy explicitly and never silently changes a configuration or its identity.
+  - Each retained job uses the existing run-directory persistence path, memory admission, durable command
+    journal and final pause-and-stream checkpoint. There are no periodic experiment checkpoints by
+    default. Publication uses the normal power-loss durability mode. Reached and capacity-paused endings
+    suspend an open command book, preserving pending future interventions in both command durability
+    modes. Write-ahead-before-apply conditions therefore have the required storage with this option.
+  - `inspect`, `resume`, `branch`, `render` and `discover` accept the emitted run directory. The exact
+    final checkpoint is pinned by the experiment job identity; continuing the run cannot change which
+    original checkpoint the experiment result names. Faults whose stop-and-preserve policy skips a final
+    checkpoint, and errors while computing final scientific measures, claim no retained ending.
+  - Each completed catalog manifest adds a `kind: "world"` artifact with the relative `path`, exact
+    `checkpoint` sequence, `tick`, `checkpoint_sha256` and `world_digest`. An `experiment-world` output
+    record exposes the same reference and job `ordinal` after the job is cataloged. Repeated invocations
+    and `--report-only` emit the verified references again, making worlds directly discoverable without
+    parsing the catalog. The scientific report and experiment identity are unchanged.
+  - Before skipping a retained result or assembling its report, the runner checks the saved configuration,
+    the exact original checkpoint's content hash, its tick and the run catalog's checkpoint index. It never
+    substitutes a later resumed tip. Missing or changed original artifacts are errors; the existing report
+    is not replaced. Normal retention preserves the job pin even with a one-checkpoint recent window.
+  - Cancellation does not publish a completed world reference or catalog row for an interrupted job. A
+    crash or retry preserves any old attempt directory and starts the entire uncataloged job from founding
+    in a new attempt. Mid-job resumption of the full metrics history is not implemented. Already completed
+    records-only jobs cannot be retrofitted by adding the flag; use a new experiment output directory.
+  - Shard import currently refuses retained-world manifests before copying or cataloging those results:
+    the ordinary records import does not transport a normal run's complete mutable journal and chunk
+    closure. Ordinary records-only shard imports remain supported. Retained worlds can still be created
+    on a shard and opened directly in that shard's directory.
+  - `tests/retained_worlds.rs` exercises real inspect/branch/continuation, original-checkpoint retention,
+    parallel/default report parity, capacity-paused pending commands in both durability modes, preserved
+    interrupted attempts, cancellation, corrupt references, explicit pin-policy refusal and import refusal.
 - `flife analyze DIR DIR...` (plan §14.6, §15.2–§15.5; bead flife-t9t) reads two or more experiment directories'
   catalogs (`ExperimentCatalog::read`, FrankenSQLite's read-only open: nothing is created or written, nothing
   runs) and prints one
@@ -1928,9 +1964,11 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
 - Deaths recycle energy only on explicit removal, which is not a command yet (FL-022). In the preset every death is
   exhaustion.
 - FL-041 gaps:
-  - Runs execute one after another in one process, each without a run directory: no checkpoints, no journal, so
-    `write-ahead-before-apply` conditions are refused (and cataloged as such), and a killed run restarts from its
-    founding. Runs on several hosts or processes are not supported.
+  - By default jobs have no run directory or checkpoints, so `write-ahead-before-apply` conditions are refused
+    and cataloged as such. `--retain-worlds` supplies normal persistence and retains final worlds for follow-up.
+    An interrupted uncataloged job still restarts from founding; mid-job resumption of its complete metrics is
+    not implemented. Retained-world shard import is explicitly unavailable; ordinary distributed records and
+    report imports remain supported.
   - §21.6's shuffled-inheritance and shuffled-controller variants are not implemented. `frozen-decisions`
     freezes action outputs within each lifetime; it does not freeze recurrent physiology, inherited weights, or
     chemistry-driven motion. `chemistry-only` decodes every action from zero (σ(0) everywhere), and

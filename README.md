@@ -139,6 +139,13 @@ selection rule sees only the discovery runs. The report is the same bytes at any
 a continuation. Run records stream through a fixed 64 KiB buffer with incremental SHA-256, so the
 recording buffer does not grow with simulation duration. A complete file is synced and published before
 its catalog row; serialization or storage errors stop the job without cataloging a false result.
+Add `--retain-worlds` to keep each completed experiment population as an ordinary saved run for
+`inspect`, `resume`, `branch`, `render` and `discover`. The command emits an `experiment-world` record with its
+relative run directory and exact final checkpoint. That checkpoint is pinned so continuing the population does
+not replace the experiment's original result. Retention is opt-in and requires
+`persistence.preserve_pinned_discoveries = true`; default reports and records-only storage are unchanged.
+Interrupted jobs restart from founding in a new attempt directory, preserving partial attempts. Importing shards
+with retained worlds is explicitly unavailable; ordinary record/report imports remain supported.
 `frozen-decisions` tests responses to changing inputs: each organism keeps the raw action outputs from its
 first evaluation for its lifetime. Controllers still evaluate and pay their normal costs; recurrent state keeps
 evolving, and every newborn gets its own first evaluation. Use `ablation = "frozen-decisions"` on a condition

@@ -92,10 +92,14 @@ oasis semantics, checkpoint continuation across workers, crops, and malformed re
 FL-016 (`flife-gh0`) writes and restores the whole world as ten checkpoint chunks (plan §16.1, §16.3, INV-14,
 Appendix B.2, C.13).
 
-FL-041 (`flife-rln`) adds two ablation models (plan §15.3, §21.6), each `field-ecology-v1` with one rule changed
-and its own registered model name, so an ablated run never shares a model identity with the baseline:
-`field-ecology-v1-chemistry-only` (decisions decode from an all-zero output) and `field-ecology-v1-fresh-offspring`
-(a newborn's genome is the one a founder would have at its identity).
+FL-041 (`flife-rln`) supplies ablation models (plan §15.3, §21.6), each with one rule changed and its own
+registered model name, so an ablated run never shares a model identity with the baseline:
+`field-ecology-v1-chemistry-only` (decisions decode from an all-zero output), `field-ecology-v1-fresh-offspring`
+(a newborn's genome is the one a founder would have at its identity), and `field-ecology-v1-frozen-decisions`
+(each organism holds the raw actions from its own first evaluation for life). The corresponding
+`field-ecology-v2-*` models preserve the selected v2 feature configuration. The existing v2 `fixed-controller`
+control holds controller weights across inheritance; it is distinct from `frozen-decisions`, which permits
+ordinary genetic mutation and holds only the selected raw actions within each lifetime.
 
 `field-ecology-v1-ungated-motion` is a motion variant under the same rule (plan §5.4): the chemical response's gain
 `g_u` is exactly 1 instead of the tick's uptake ratio, so an organism that absorbed nothing still follows the field.
@@ -127,8 +131,8 @@ each runs and owns the field.
 - FL-013: a whole validated configuration; the `Arrangement`; a `NumericalProfile` (the ledger's
   `ResidualBudget` and the field's `ConeTolerance`). `NumericalProfile::reference_f32` is §21.4's initial F32 gate:
   `1e-5` per tick and cumulatively, and `1e-5` of a cell's energy for the cone, each above the smallest normal F32.
-- FL-041: the configuration's `model`, read by `ModelVariant::of`: `field-ecology-v1`, or one of the two
-  ablation models.
+- FL-041: the configuration's registered `model`, read by `ModelVariant::of`, including v1/v2 baselines and
+  their supported ablation models.
 
 **Outputs.**
 - `Chemistry::efficiency`: `η(z) = η_max tanh(k a·z − b)`.
@@ -616,6 +620,20 @@ each runs and owns the field.
   settle backend never settles it: `motion_constants` refuses it (`MissingCapability`) before any dispatch, because
   the port's motion applies the uptake ratio and the host takes its velocities without recomputing them. The tick
   runs on the reference and the backend is dropped.
+- `field-ecology-v1-frozen-decisions` and `field-ecology-v2-frozen-decisions`: the complete raw action slice
+  from each organism's first controller evaluation is retained bit for bit for the rest of its lifetime.
+  Every due evaluation still runs and validates its actual result, updates the held evaluation tick, pays the
+  normal controller/sensor costs, and evolves recurrent state from the current inputs. Invalid backend output
+  still triggers reference recovery before any frozen actions are selected. This preserves the multirate
+  schedule and backend work as controls for H2; it does not claim that a frozen population has constant physical
+  motion, emission amounts or reproduction outcomes, which still depend on the current field, energy, physics
+  and semantic random draws. V2 recurrent state may still affect epigenetic traits under its selected features.
+  A newborn may inherit epigenetic state but never inherits a parent's held actions: its invalid output forces
+  its own first evaluation, even off phase. Ordinary genome mutation remains enabled. Existing held-output
+  checkpoint chunks already close over both the first action bits and the latest recurrent state; no new RNG
+  namespace, allocation or checkpoint version is needed. A watched snapshot traces the latest actual evaluation
+  while `decoded` reports the frozen selected actions. V2 correlation diagnostics continue measuring those
+  selected actions across the population; different founders can have different frozen actions.
 - The founding is the same under every model: the model name changes no founder.
 
 **Invariants — the footprint (FL-043; §7.5, §19.4).**
@@ -997,9 +1015,9 @@ FL-022.
 Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-cli`'s) are listed in
 `flife-cli`'s contract under FL-022.
 
-`tests/ablation.rs` (3 tests, FL-041), on the 32 × 32 Appendix A ecology:
-- `the_model_key_names_each_variant_and_refuses_others`: each name maps to its variant and validates; another name
-  (`field-ecology-v2`, `field-ecology-v1-shuffled`) is refused.
+`tests/ablation.rs` (FL-041), on the 32 × 32 Appendix A ecology:
+- `the_model_key_names_each_variant_and_refuses_others`: each registered v1/v2 name maps to its variant and
+  validates; unknown names (`field-ecology-v99`, `field-ecology-v1-shuffled`) are refused.
 - `a_chemistry_only_world_pays_the_same_evaluations_and_decides_from_zero`: the same founders as the baseline; on
   the first tick the same evaluations and the same cost flows bit for bit; over 240 ticks no organism emits (the
   baseline does) and every birth's child share is 1/2 within 1e-12, where the baseline's vary.
@@ -1007,6 +1025,16 @@ Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-c
   parameter bits and traits, `flife_genome::founder` at its identity, with an empty mutation record; under
   `field-ecology-v1` none does. Under 1/4 of the parameters a fresh child shares with its parent are identical,
   against over 9/10 when inherited.
+
+- `frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations`: v1 and v2's widened motor ABI,
+  at evaluation intervals 1 and 4, retain first action bits while baseline actions change; scheduled evaluations
+  and controller/sensor/maintenance costs match the baseline, and watched snapshots remain inspectable.
+- `frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay`: v1 recurrent and v2
+  epigenetic worlds preserve lifetime actions while recurrent state evolves, offspring genomes mutate and
+  newborns evaluate independently off phase. A 192-tick run agrees across arrangements, one/four workers,
+  candidate cancellation and an off-phase checkpoint restored at tick 63.
+
+These establish the controls' mechanics and reproducibility, not ecological evidence for or against H2.
 
 `tests/footprint.rs` (2 tests, FL-043), on the preset at 512 founders:
 - `a_founded_world_holds_its_footprint_and_stepping_never_grows_it`: at founding the allocated fields and scratch
@@ -1030,7 +1058,12 @@ Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-c
 
 `tests/controller_backend.rs`'s `installing_a_backend_reserves_exactly_its_batched_bytes`: installing a backend
 adds exactly `batched_bytes()` to the scratch and nothing to the state or fields, 60 ticks grow nothing, and
-removing it returns the scratch to its bytes before.
+removing it returns the scratch to its bytes before. Its
+`frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs` compares legacy and flat-F32
+batches with the scalar oracle, including deferred evaluations and v2 motor/recurrent outputs; a nonfinite
+second batch must be reported and recovered even though its actions would be discarded.
+`frozen_decisions_spatial_overlap_and_recovery_match_reference` covers the large-world spatial pipeline and
+recovery after the observation field has been debited.
 
 `tests/inspect.rs` (5 tests, FL-021), on the 32 x 32 Appendix A world with FL-013's small ecology, which breeds.
 The oracle reads the same world through `Population::get`, `Population::genome`, the configuration's topology

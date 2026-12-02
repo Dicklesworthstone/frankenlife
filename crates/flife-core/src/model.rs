@@ -13,6 +13,13 @@ pub const FIELD_ECOLOGY_V1: &str = "field-ecology-v1";
 /// depend on what it senses or on its controller.
 pub const FIELD_ECOLOGY_V1_CHEMISTRY_ONLY: &str = "field-ecology-v1-chemistry-only";
 
+/// `field-ecology-v1` with each organism's first evaluated raw actions held
+/// for its lifetime (plan §15.3, H2; FL-041). Controllers still evaluate and
+/// pay their normal costs at the configured cadence, and recurrent state
+/// still evolves. Only the action outputs are frozen; every newborn starts
+/// without held actions and obtains its own on its forced first evaluation.
+pub const FIELD_ECOLOGY_V1_FROZEN_DECISIONS: &str = "field-ecology-v1-frozen-decisions";
+
 /// `field-ecology-v1` with one rule changed, for the inheritance control
 /// (plan §15.3 "freshly randomized offspring", §21.6; FL-041): a newborn's
 /// genome is drawn as a founder's would be at the newborn's own organism
@@ -105,7 +112,11 @@ pub const FIELD_ECOLOGY_V2_FRESH_OFFSPRING: &str = "field-ecology-v2-fresh-offsp
 /// while chemistry, motion, sensing, and v2 heritable traits mutate normally.
 pub const FIELD_ECOLOGY_V2_FIXED_CONTROLLER: &str = "field-ecology-v2-fixed-controller";
 
-/// Whether `model` names one of the four `field-ecology-v2*` models.
+/// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_FROZEN_DECISIONS`]'s rule:
+/// the first evaluated actions stay fixed while recurrent state evolves.
+pub const FIELD_ECOLOGY_V2_FROZEN_DECISIONS: &str = "field-ecology-v2-frozen-decisions";
+
+/// Whether `model` names a registered `field-ecology-v2*` model.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
     matches!(
@@ -114,6 +125,7 @@ pub fn is_v2_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V2_CHEMISTRY_ONLY
             | FIELD_ECOLOGY_V2_FRESH_OFFSPRING
             | FIELD_ECOLOGY_V2_FIXED_CONTROLLER
+            | FIELD_ECOLOGY_V2_FROZEN_DECISIONS
     )
 }
 

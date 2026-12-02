@@ -1,0 +1,70 @@
+name: Scientific controls
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scientific-controls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CARGO_HTTP_USER_AGENT: OpenAI File Downloader, XaiImageApiFetch/1.0
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: http.userAgent
+      GIT_CONFIG_VALUE_0: OpenAI File Downloader, XaiImageApiFetch/1.0
+      TMPDIR: ${{ runner.temp }}
+      CARGO_TARGET_DIR: ${{ runner.temp }}/frankenlife-target
+
+    steps:
+      - name: Check out the pushed revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        id: toolchain
+        run: >
+          rustup toolchain install nightly-2026-08-31
+          --profile minimal --component rustfmt --component clippy --component rust-src
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test core model contracts
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-core --test core_fixtures
+
+      - name: Test engine decisions and backend recovery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-engine --test ablation --test controller_backend
+
+      - name: Test laboratory comparisons and experiments
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-cli --test compare --test experiment --test v2_toggles
+
+      - name: Lint the affected crates
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps clippy --locked
+          -p flife-core -p flife-engine -p flife-cli
+          --all-targets -- -D warnings

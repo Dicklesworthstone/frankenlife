@@ -131,7 +131,7 @@ into a tracker that checks every identity as it goes, and prints a record every 
 births, deaths, lifespans, mutation acceptance, energy flows, uptake contention, the architecture distribution and
 lineage diversity. Motility, clustering and resource concentration are sampled from the render epoch, and the
 start record declares which figures are which.
-FL-041 runs experiments: `flife experiment SPEC --out DIR` runs a control and its conditions (six named ablations,
+FL-041 runs experiments: `flife experiment SPEC --out DIR` runs a control and its conditions (seven named ablations,
 overrides, a parameter sweep) over discovery and held-out seeds. It catalogs every run in FrankenSQLite whether it
 reached its tick, died out, paused or was refused, keeps each run's records and Appendix B.1 manifest, and reports
 each condition against the control as an effect over k of n paired seeds with an exact sign-flip p-value. A
@@ -139,6 +139,13 @@ selection rule sees only the discovery runs. The report is the same bytes at any
 a continuation. Run records stream through a fixed 64 KiB buffer with incremental SHA-256, so the
 recording buffer does not grow with simulation duration. A complete file is synced and published before
 its catalog row; serialization or storage errors stop the job without cataloging a false result.
+`frozen-decisions` tests responses to changing inputs: each organism keeps the raw action outputs from its
+first evaluation for its lifetime. Controllers still evaluate and pay their normal costs; recurrent state keeps
+evolving, and every newborn gets its own first evaluation. Use `ablation = "frozen-decisions"` on a condition
+with a `field-ecology-v1` or `field-ecology-v2` base. This differs from `fixed-controller`, which keeps inherited
+weights fixed while decisions continue to respond. Contact, inhibition and sorting models retain their
+mechanics when selecting the existing `chemistry-only` or `fresh-offspring` controls. Unsupported combinations
+are refused explicitly, including fixed inheritance on models that draw fresh founder genomes for offspring.
 Conditions can also declare ordered `[[conditions.interventions]]` tables to schedule injuries, field energy or
 material, source chemistry changes, founder introductions, and chosen-genome clones. Each table names `kind`,
 `tick` and its payload. Protocols run through the same session commands as the CLI, are validated before any
@@ -856,7 +863,8 @@ An older checkpoint without a trace, including reconstruction from founding when
 reports ancestry as unavailable. Missing organisms are refused before output. At most 256 selected ancestry
 queries are admitted at once; inspection never begins a trace or changes the saved run.
 
-Compare sibling branches at matching committed ticks, including their recorded interventions and cancellations.
+Compare a saved run with its intervention descendant, or compare sibling or cousin branches, at matching
+committed ticks, including their recorded interventions and cancellations.
 The comparison can privately continue both branches beyond their last saved state; it changes no saved
 checkpoint, command outcome or manifest. Counts and energy flows are reported for both sides, with exact signed
 count differences and treatment-minus-control energy differences. The JSON also identifies the shared fork,
@@ -864,12 +872,13 @@ reconstruction checkpoints and start/end scientific digests.
 
 ```bash
 # Continue the saved-run example above, whose latest checkpoint is at tick 400.
-flife branch runs/colony runs/control --at 400 --name control
 flife branch runs/colony runs/treatment --at 400 --name treatment --inject-region '400:64,64:8:10'
-flife compare runs/control runs/treatment --at 400 --until 512 --every 16
+flife compare runs/colony runs/treatment --at 400 --until 512 --every 16
 ```
 
-Both branches must share the same configuration and fork checkpoint. The final tick is always sampled;
+Both runs must share the same configuration and verified checkpoint ancestry. A parent must retain the exact
+checkpoint its descendant names; siblings and cousins carry their common fork in their recorded lineage.
+Start at or after both selected sessions' own forks. The final tick is always sampled;
 increase `--every` for trajectories that would exceed 4,096 samples. A paired trajectory describes this
 branch experiment; seed-ensemble effect estimates remain the job of `experiment` and `analyze`.
 

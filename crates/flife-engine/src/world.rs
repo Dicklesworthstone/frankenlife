@@ -81,8 +81,9 @@ use flife_core::model::{
     FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
-    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
+    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
 };
 use flife_core::numerics::sin_cos_turns;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
@@ -540,6 +541,10 @@ pub enum ModelVariant {
     /// charged as in the baseline, and their actions decoded from an
     /// all-zero raw output.
     ChemistryOnly,
+    /// `field-ecology-v1-frozen-decisions`: keep each organism's first raw
+    /// actions while evaluating, charging, and updating recurrent state at
+    /// the normal cadence.
+    FrozenDecisions,
     /// `field-ecology-v1-fresh-offspring`: a newborn's genome is a
     /// founder's genome drawn at its own identity.
     FreshOffspring,
@@ -586,6 +591,9 @@ pub enum ModelVariant {
     /// `field-ecology-v2-fixed-controller`: v2 with controller weights and
     /// topology frozen across inheritance while traits still mutate.
     V2FixedController,
+    /// `field-ecology-v2-frozen-decisions`: v2 with each organism's first
+    /// raw actions held for life; recurrent state still evolves normally.
+    V2FrozenDecisions,
 }
 
 impl ModelVariant {
@@ -597,6 +605,7 @@ impl ModelVariant {
         match model {
             FIELD_ECOLOGY_V1 => Ok(Self::Baseline),
             FIELD_ECOLOGY_V1_CHEMISTRY_ONLY => Ok(Self::ChemistryOnly),
+            FIELD_ECOLOGY_V1_FROZEN_DECISIONS => Ok(Self::FrozenDecisions),
             FIELD_ECOLOGY_V1_FRESH_OFFSPRING => Ok(Self::FreshOffspring),
             FIELD_ECOLOGY_V1_UNGATED_MOTION => Ok(Self::UngatedMotion),
             FIELD_ECOLOGY_V1_CONTACT => Ok(Self::Contact),
@@ -614,6 +623,7 @@ impl ModelVariant {
             FIELD_ECOLOGY_V2_CHEMISTRY_ONLY => Ok(Self::V2ChemistryOnly),
             FIELD_ECOLOGY_V2_FRESH_OFFSPRING => Ok(Self::V2FreshOffspring),
             FIELD_ECOLOGY_V2_FIXED_CONTROLLER => Ok(Self::V2FixedController),
+            FIELD_ECOLOGY_V2_FROZEN_DECISIONS => Ok(Self::V2FrozenDecisions),
             other => Err(CoreError::UnknownAlgorithm {
                 role: "model",
                 name: other.to_owned(),
@@ -628,7 +638,11 @@ impl ModelVariant {
     pub const fn is_v2(self) -> bool {
         matches!(
             self,
-            Self::V2 | Self::V2ChemistryOnly | Self::V2FreshOffspring | Self::V2FixedController
+            Self::V2
+                | Self::V2ChemistryOnly
+                | Self::V2FreshOffspring
+                | Self::V2FixedController
+                | Self::V2FrozenDecisions
         )
     }
 
@@ -637,6 +651,14 @@ impl ModelVariant {
     #[must_use]
     pub const fn fixed_controller(self) -> bool {
         matches!(self, Self::V2FixedController)
+    }
+
+    /// Whether each organism holds its first evaluated actions for its
+    /// lifetime while normal evaluations, costs, and recurrent state updates
+    /// continue. This freezes decisions, not inherited controller weights.
+    #[must_use]
+    pub const fn freezes_decisions(self) -> bool {
+        matches!(self, Self::FrozenDecisions | Self::V2FrozenDecisions)
     }
 
     /// Whether actions decode from an all-zero raw output (the
@@ -2714,7 +2736,11 @@ impl World {
                 } else {
                     true
                 };
-                if !outputs_match || !state_matches {
+                // Frozen-decision worlds still compute this evaluation and
+                // evolve its recurrent state, but deliberately keep their
+                // first action outputs. The trace describes the computation,
+                // whereas `decoded` below describes the selected actions.
+                if (!outputs_match && !self.rules.variant.freezes_decisions()) || !state_matches {
                     return Err(CoreError::StateConflict {
                         operation: "inspect organism",
                         detail: format!(
@@ -6671,6 +6697,34 @@ fn finish(
     finish_from_gradients(rules, organism, held, evaluated, observation.gradients)
 }
 
+/// Apply the frozen-decisions control only after the computed outputs and
+/// recurrent state have been validated. Invalid backend output must still
+/// trigger reference recovery, even when its action prefix will be ignored.
+/// The new evaluation tick and recurrent state are kept; only valid prior
+/// actions survive, so a newborn's first evaluation always supplies its own.
+fn retain_frozen_actions(
+    rules: &Rules,
+    organism: &Organism,
+    to: Tick,
+    held: &mut HeldOutput,
+) -> Result<(), CoreError> {
+    if rules.variant.freezes_decisions()
+        && let Some(outputs) = organism.held.outputs()
+    {
+        if rules.recurrent_state_width == 0 {
+            held.write_evaluated_slice(to, outputs)?;
+        } else {
+            let state = held.recurrent_state_array();
+            held.write_evaluated_recurrent_slice(
+                to,
+                outputs,
+                &state[..rules.recurrent_state_width],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Populate optional v2 non-recurrent sensor slots (`dual-carrier-trails`,
 /// `hippo-crowding` `c_den`, `notch-delta` `h̄_0`) into `expanded` beyond the
 /// 104 baseline sensor entries.
@@ -6739,7 +6793,7 @@ fn evaluate_reference_held(
         );
         &expanded_obs[..obs_width]
     };
-    if state_width > 0 {
+    let mut held = if state_width > 0 {
         let prev_state = organism.held.recurrent_state_array();
         let mut next_state = [0.0_f32; MAXIMUM_RECURRENT_STATE_WIDTH];
         let raw = eval.evaluate_recurrent_slice(
@@ -6754,11 +6808,13 @@ fn evaluate_reference_held(
             organism.last_neighbor_h0,
             &mut next_state[..state_width],
         );
-        HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])
+        HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])?
     } else {
         let raw = eval.evaluate_raw(sensor_slice, controller)?;
-        HeldOutput::evaluated_slice(to, raw.as_slice())
-    }
+        HeldOutput::evaluated_slice(to, raw.as_slice())?
+    };
+    retain_frozen_actions(rules, organism, to, &mut held)?;
+    Ok(held)
 }
 
 /// Evaluate one deferred flat-F32 controller job on the scalar reference,
@@ -6777,7 +6833,9 @@ fn evaluate_reference_held_from_f32(
     let state_width = rules.recurrent_state_width;
     if state_width == 0 {
         let raw = eval.evaluate_raw_f32_inputs(&inputs_f32[..obs_width], controller)?;
-        return HeldOutput::evaluated_slice(to, raw.as_slice());
+        let mut held = HeldOutput::evaluated_slice(to, raw.as_slice())?;
+        retain_frozen_actions(rules, organism, to, &mut held)?;
+        return Ok(held);
     }
     let mut wide_obs = [0.0_f64; MAX_SENSOR_WIDTH];
     for (dst, &src) in wide_obs[..obs_width].iter_mut().zip(inputs_f32) {
@@ -6797,7 +6855,10 @@ fn evaluate_reference_held_from_f32(
         organism.last_neighbor_h0,
         &mut next_state[..state_width],
     );
-    HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])
+    let mut held =
+        HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])?;
+    retain_frozen_actions(rules, organism, to, &mut held)?;
+    Ok(held)
 }
 
 /// Write one backend's raw F32 slice directly into `out`, avoiding a 280-byte
@@ -6842,10 +6903,11 @@ fn held_from_raw_slice_into(
             organism.last_neighbor_h0,
             &mut next_state[..state_width],
         );
-        out.write_evaluated_recurrent_slice(to, action_slice, &next_state[..state_width])
+        out.write_evaluated_recurrent_slice(to, action_slice, &next_state[..state_width])?;
     } else {
-        out.write_evaluated_slice(to, action_slice)
+        out.write_evaluated_slice(to, action_slice)?;
     }
+    retain_frozen_actions(rules, organism, to, out)
 }
 
 /// Build `HeldOutput` from one backend's raw F32 slice, applying the canonical

@@ -11,7 +11,7 @@
 //!   directory from a checkpoint of another, as a new session that
 //!   inherits its commands and shares its stored chunks; each branch then
 //!   resumes on its own.
-//! - [`mod@compare`]: paired observations of sibling branches (FL-039).
+//! - [`mod@compare`]: paired observations of related runs (FL-039).
 //!   [`compare()`] reconstructs both histories at aligned committed ticks
 //!   and reports exact count and energy differences without changing the
 //!   saved runs.

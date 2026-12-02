@@ -210,6 +210,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     },
     AlgorithmEntry {
         status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations",
+        },
+        ..entry(
+            "field-ecology-v1-frozen-decisions",
+            Role::Model,
+            "§15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
             evidence: "test:flife-engine::tests/ablation.rs::an_ungated_motion_world_moves_an_organism_that_absorbed_nothing",
         },
         ..entry(
@@ -350,6 +361,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             Role::Model,
             "V2-EPIC, §15.3, §21.6",
             "V2-01",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay",
+        },
+        ..entry(
+            "field-ecology-v2-frozen-decisions",
+            Role::Model,
+            "V2-EPIC, §15.3, H2",
+            "FL-041",
         )
     },
     AlgorithmEntry {

@@ -6,7 +6,10 @@
 
 use std::num::NonZeroUsize;
 
-use flife_core::{CoreError, RunConfig, ValidatedConfig, validate};
+use flife_core::model::{FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_FROZEN_DECISIONS};
+use flife_core::{
+    CoreError, FeatureOverride, RunConfig, ValidatedConfig, apply_feature_overrides, validate,
+};
 use flife_engine::{Advance, Arrangement, NumericalProfile, Stepped, World};
 use flife_neural::{
     ControllerBackend, ControllerJob, ControllerScratch, FlatControllerJob, FlatOutputs, RawOutputs,
@@ -644,4 +647,100 @@ fn an_overlapped_backend_panic_recovers_from_the_original_observation_field() {
         report.failure.is_some(),
         "the backend panic must be reported"
     );
+}
+
+/// Exercise both controller ports with held actions already present. V2 adds
+/// motor actions and an epigenetic state tail, so retaining actions must not
+/// overwrite or accidentally freeze the newly computed recurrent state.
+#[test]
+fn frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs() {
+    for model in [FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_FROZEN_DECISIONS] {
+        let mut cfg = config().config().clone();
+        cfg.model = model.to_owned();
+        cfg.population.maximum_count = 1024;
+        cfg.controller.hidden_widths = vec![8];
+        cfg.controller.evaluation_interval_ticks = 4;
+        if model == FIELD_ECOLOGY_V2_FROZEN_DECISIONS {
+            apply_feature_overrides(
+                &mut cfg,
+                &[
+                    FeatureOverride::V1Compat,
+                    FeatureOverride::Enable("so2-motor,epigenetic-recurrence".to_owned()),
+                ],
+            )
+            .expect("v2 dynamic controller");
+        }
+        let cfg = validate(cfg).expect("frozen config");
+        for flat in [false, true] {
+            let mut reference = found(&cfg);
+            let mut batched = found(&cfg);
+            reference.set_cpu_workers(NonZeroUsize::MIN).expect("one worker");
+            batched
+                .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+                .expect("four workers");
+            let backend: Box<dyn ControllerBackend> = if flat {
+                Box::new(FlatReferenceBatch {
+                    defer_every: 7,
+                    ..FlatReferenceBatch::default()
+                })
+            } else {
+                Box::new(ReferenceBatch {
+                    defer_every: 7,
+                    ..ReferenceBatch::default()
+                })
+            };
+            batched.set_controller_backend(Some(backend));
+            let (difference, evaluated, _) = race(&mut reference, &mut batched, 24);
+            assert_eq!(difference, None, "{model}, flat={flat}");
+            let report = batched.controller_report();
+            assert_eq!(report.failure, None);
+            assert_eq!(report.batched + report.deferred, evaluated);
+            assert!(report.batched > 0 && report.deferred > 0);
+        }
+
+        let mut reference = found(&cfg);
+        let mut malformed = found(&cfg);
+        reference.set_cpu_workers(NonZeroUsize::MIN).expect("one worker");
+        malformed
+            .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+            .expect("four workers");
+        malformed.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
+            nonfinite_on_call: Some((2, f32::NAN)),
+            ..OverlappedFlatReferenceBatch::default()
+        })));
+        assert_eq!(race(&mut reference, &mut malformed, 8).0, None, "{model}");
+        let report = malformed.controller_report();
+        assert!(report.batched > 0, "the initial actions came from a successful batch");
+        assert_eq!(report.reference_ticks, 1, "invalid discarded actions still recover");
+        assert!(report.failure.is_some(), "frozen decisions must not hide backend faults");
+    }
+}
+
+/// The large-world fused spatial path also writes held outputs. Verify its
+/// overlap and recovery after an early field debit against a scalar oracle.
+#[test]
+fn frozen_decisions_spatial_overlap_and_recovery_match_reference() {
+    let mut cfg = large_spatial_config().config().clone();
+    cfg.model = FIELD_ECOLOGY_V1_FROZEN_DECISIONS.to_owned();
+    cfg.controller.hidden_widths = vec![8];
+    let cfg = validate(cfg).expect("large frozen config");
+    let mut reference = found(&cfg);
+    let mut overlapped = found(&cfg);
+    reference.set_cpu_workers(NonZeroUsize::MIN).expect("one worker");
+    overlapped
+        .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+        .expect("four workers");
+    overlapped.set_controller_backend(Some(Box::new(OverlappedFlatReferenceBatch {
+        inner: FlatReferenceBatch {
+            defer_every: 17,
+            ..FlatReferenceBatch::default()
+        },
+        nonfinite_on_call: Some((2, f32::NAN)),
+        ..OverlappedFlatReferenceBatch::default()
+    })));
+    assert_eq!(race(&mut reference, &mut overlapped, 4).0, None);
+    let report = overlapped.controller_report();
+    assert!(report.batched > 0 && report.deferred > 0);
+    assert_eq!(report.reference_ticks, 1);
+    assert!(report.failure.is_some());
 }

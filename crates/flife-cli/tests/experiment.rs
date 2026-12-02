@@ -908,6 +908,81 @@ discovery = [5]
 }
 
 #[test]
+fn frozen_decision_controls_keep_the_model_family_and_reproduce_across_workers() {
+    for model in ["field-ecology-v1", "field-ecology-v2"] {
+        let root = scratch(&format!("frozen-{model}"));
+        let specification = write_spec(
+            &root,
+            r#"
+name = "responsive-decisions"
+hypothesis = "H2: responses to changing inputs matter beyond the first decisions"
+ticks = 32
+metrics_every = 8
+control = "control"
+selection = "Every seed and condition is retained."
+
+[seeds]
+discovery = [5]
+"#,
+            r#"
+[[conditions]]
+name = "control"
+
+[[conditions]]
+name = "frozen"
+ablation = "frozen-decisions"
+"#,
+        );
+        fs::write(
+            root.join("base.toml"),
+            appendix_a().replacen(
+                "model = \"field-ecology-v1\"",
+                &format!("model = \"{model}\""),
+                1,
+            ),
+        )
+        .expect("writes the chosen model family");
+        let experiment = Experiment::load(&specification).expect("control is registered");
+        let control = experiment.configuration(0, 5).expect("control");
+        let frozen = experiment.configuration(1, 5).expect("frozen");
+        assert_eq!(control.config().model, model);
+        assert_eq!(frozen.config().model, format!("{model}-frozen-decisions"));
+        assert_eq!(control.v2_feature_bitmask(), frozen.v2_feature_bitmask());
+        assert_eq!(control.config().controller, frozen.config().controller);
+        assert_eq!(control.config().costs, frozen.config().costs);
+        assert_eq!(control.config().mutation, frozen.config().mutation);
+
+        let first = run(
+            &specification,
+            &root.join("one-worker"),
+            1,
+            ControllerChoice::Cpu,
+        );
+        let parallel = run(
+            &specification,
+            &root.join("four-workers"),
+            4,
+            ControllerChoice::Cpu,
+        );
+        assert_eq!(first, parallel, "{model}: worker-neutral experiment report");
+        assert_eq!(first.runs.len(), 2);
+        assert!(first.runs.iter().all(|run| run.result.status == "reached"));
+        let normal = first
+            .runs
+            .iter()
+            .find(|run| run.condition == "control")
+            .expect("baseline result");
+        let held = first
+            .runs
+            .iter()
+            .find(|run| run.condition == "frozen")
+            .expect("frozen result");
+        assert!(normal.result.digest.is_some() && held.result.digest.is_some());
+        assert_ne!(normal.result.digest, held.result.digest, "{model}");
+    }
+}
+
+#[test]
 fn a_run_is_measured_by_its_last_metrics_record_only_at_its_end() {
     let text = format!(
         "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n{EMISSION_CONDITIONS}"
@@ -1004,6 +1079,8 @@ ablation = "fresh-offspring"
 fn ablations_refuse_to_silently_replace_other_model_rules() {
     for (model, ablation) in [
         ("field-ecology-v1-ungated-motion", "chemistry-only"),
+        ("field-ecology-v1-ungated-motion", "frozen-decisions"),
+        ("field-ecology-v2-fixed-controller", "frozen-decisions"),
         ("field-ecology-v1-ungated-motion", "fresh-offspring"),
         ("field-ecology-v1-chemistry-only", "fresh-offspring"),
         ("field-ecology-v1-fresh-offspring", "chemistry-only"),

@@ -30,7 +30,7 @@ This directory implements the reproducible Stage-2 campaign for `V2-17`, exercis
 | `no-notch-delta` | Lateral inhibition coupling (`V2-12`) | `--disable notch-delta` | smoke, full |
 | `no-trophallaxis` | Kin energy sharing (`V2-13`) | `--disable trophallaxis` | smoke, full |
 | `v1-compat` | Full v1 baseline (`INV-14`) | `--v1-compat` | smoke, full |
-| `fixed-controller` | Zero-agency neural control (`H2`) | `model = "field-ecology-v2-fixed-controller"` | smoke, full |
+| `fixed-controller` | Fixed inherited controller weights; decisions still respond | `model = "field-ecology-v2-fixed-controller"` | smoke, full |
 | `no-cadherin-4d` | Decoupled 4-D adhesion tag (`V2-13`) | `--disable cadherin-4d` | full |
 | `no-lysis-recycling` | Viability-floor corpse lysis (`V2-11`) | `--disable lysis-recycling` | full |
 | `no-symplectic-waste` | Obligate byproduct recycling (`V2-11`) | `--disable symplectic-waste` | full |
@@ -47,7 +47,7 @@ This directory implements the reproducible Stage-2 campaign for `V2-17`, exercis
 | `no-vascular-field` | Murray/Physarum flux-reinforced arteries (`V2-14`) | `--disable vascular-field` | smoke, full |
 | `no-dual-carrier-trails` | Carrier-1 persistent pheromone trails (`V2-15`) | `--disable dual-carrier-trails` | smoke, full |
 | `v1-compat` | Full v1 baseline (`INV-14`) | `--v1-compat` | smoke, full |
-| `fixed-controller` | Zero-agency neural control (`H2`) | `model = "field-ecology-v2-fixed-controller"` | smoke, full |
+| `fixed-controller` | Fixed inherited controller weights; decisions still respond | `model = "field-ecology-v2-fixed-controller"` | smoke, full |
 | `no-excitable-relay` | Vesicle-readiness pulse relay (`V2-04`) | `--disable excitable-relay` | full |
 | `no-oases` | Ephemeral oasis bloom landscape (`V2-02`) | `--disable oases` | full |
 | `no-so2-motor` | SO(2)-equivariant chemotaxis/propulsion (`V2-05`) | `--disable so2-motor` | full |

@@ -20,7 +20,11 @@
 //!   capacity the baseline's organisms stay put and the variant's move by
 //!   exactly that step.
 //!
-//! Each is compared with `field-ecology-v1` from the same founding, so a
+//! - The v1/v2 `frozen-decisions` controls retain each organism's first raw
+//!   actions while still evaluating, charging and evolving recurrent state
+//!   on its normal cadence. Newborns obtain their own first actions.
+//!
+//! Each is compared with its baseline from the same founding, so a
 //! test that would also pass on the baseline proves nothing: each has a
 //! baseline counterpart that must differ.
 
@@ -31,20 +35,22 @@
 )]
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use flife_core::checkpoint::{CheckpointReader, CheckpointWriter};
 use flife_core::config::ChemistryConfig;
 use flife_core::model::{
     FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V1_CHEMISTRY_ONLY, FIELD_ECOLOGY_V1_CONTACT,
-    FIELD_ECOLOGY_V1_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
-    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V1_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
+    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
 };
 use flife_core::rng::SemanticRng;
-use flife_core::{FeatureOverride, Flow, ValidatedConfig};
+use flife_core::{FeatureOverride, Flow, ValidatedConfig, validate};
 use flife_engine::{
-    Arrangement, ModelVariant, NumericalProfile, Stepped, TickReport, WORLD_CHECKPOINT_CHUNKS,
-    World,
+    Advance, Arrangement, ModelVariant, NumericalProfile, Stepped, TickReport,
+    WORLD_CHECKPOINT_CHUNKS, World,
 };
 use flife_genome::{GenomeQuota, TopologyCatalog, TraitLimits, founder, initial_scale};
 
@@ -180,6 +186,7 @@ fn the_model_key_names_each_variant_and_refuses_others() {
             FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
             ModelVariant::FreshOffspring,
         ),
+        (FIELD_ECOLOGY_V1_FROZEN_DECISIONS, ModelVariant::FrozenDecisions),
         (FIELD_ECOLOGY_V1_UNGATED_MOTION, ModelVariant::UngatedMotion),
         (FIELD_ECOLOGY_V2, ModelVariant::V2),
         (
@@ -193,6 +200,10 @@ fn the_model_key_names_each_variant_and_refuses_others() {
         (
             FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
             ModelVariant::V2FixedController,
+        ),
+        (
+            FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+            ModelVariant::V2FrozenDecisions,
         ),
     ] {
         assert_eq!(ModelVariant::of(name), Ok(variant));
@@ -903,4 +914,277 @@ fn e2e_v2_fixed_controller_control_mutates_traits_not_weights() {
         world.digest(),
         "v3 checkpoint resume must reproduce tick-512 WorldDigest bit-for-bit"
     );
+}
+
+/// Frozen decisions cut sensor-to-action adaptation without removing the
+/// controller's scheduled work or maintenance bill. Exercise the wider v2
+/// motor ABI as well as v1, and both single-rate and multirate evaluation.
+#[test]
+fn frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations() {
+    for (baseline_model, frozen_model, tail) in [
+        (FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V1_FROZEN_DECISIONS, ""),
+        (
+            FIELD_ECOLOGY_V2,
+            FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+            "\n[v2]\nprofile = \"minimal\"\n[v2.motor]\nenabled = true\n",
+        ),
+    ] {
+        for interval in [1_u32, 4] {
+            let text = ecology_toml(
+                baseline_model,
+                &[
+                    ("controller", "hidden_widths", "[8]"),
+                    ("population", "initial_energy", "100.0"),
+                    ("reproduction", "maximum_attempt_rate_per_second", "0.0"),
+                ],
+                tail,
+            );
+            let mut cfg = ValidatedConfig::from_toml(&text)
+                .expect("baseline config")
+                .config()
+                .clone();
+            cfg.controller.evaluation_interval_ticks = interval;
+            cfg.execution.cpu_workers = 1;
+            let baseline_cfg = validate(cfg.clone()).expect("baseline validates");
+            cfg.model = frozen_model.to_owned();
+            let frozen_cfg = validate(cfg).expect("frozen control validates");
+            let mut baseline = found(&baseline_cfg);
+            let mut frozen = found(&frozen_cfg);
+            assert_eq!(genomes(&baseline), genomes(&frozen));
+            let watched = frozen.population().iter().next().expect("founder").id;
+            frozen.watch(Some(watched));
+
+            let mut first_actions = BTreeMap::new();
+            let mut first_decoded = None;
+            let mut baseline_changed = false;
+            let mut evaluations = 0;
+            for tick in 1..=24_u64 {
+                let expected_evaluations = frozen
+                    .population()
+                    .iter()
+                    .filter(|o| {
+                        !o.held.is_valid() || u64::from(o.phase) == tick % u64::from(interval)
+                    })
+                    .count();
+                let base_report = publish(&mut baseline);
+                let frozen_report = publish(&mut frozen);
+                assert_eq!(frozen_report.evaluated, expected_evaluations);
+                assert_eq!(base_report.evaluated, frozen_report.evaluated);
+                assert!(base_report.births.is_empty() && frozen_report.births.is_empty());
+                assert!(base_report.deaths.is_empty() && frozen_report.deaths.is_empty());
+                evaluations += frozen_report.evaluated;
+                for flow in [Flow::ControllerCost, Flow::SensorCost, Flow::Maintenance] {
+                    assert_eq!(
+                        base_report.closure.flow(flow).to_bits(),
+                        frozen_report.closure.flow(flow).to_bits(),
+                        "{frozen_model}, interval={interval}, tick={tick}: {flow:?}"
+                    );
+                }
+
+                for organism in frozen.population().iter() {
+                    let bits: Vec<_> = organism
+                        .held
+                        .outputs()
+                        .expect("every founder evaluated")
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect();
+                    let initial = first_actions.entry(organism.id).or_insert_with(|| bits.clone());
+                    assert_eq!(
+                        bits.as_slice(),
+                        initial.as_slice(),
+                        "frozen actions changed at tick {tick}"
+                    );
+                    if tick == 1 || u64::from(organism.phase) == tick % u64::from(interval) {
+                        assert_eq!(organism.held.evaluated_at().map(|at| at.get()), Some(tick));
+                    }
+                    let other = baseline.population().get(organism.id).expect("baseline founder");
+                    let other_bits: Vec<_> = other
+                        .held
+                        .outputs()
+                        .expect("baseline evaluated")
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect();
+                    if tick == 1 {
+                        assert_eq!(other_bits, bits, "first actions must match the baseline");
+                    } else {
+                        baseline_changed |= other_bits != bits;
+                    }
+                }
+
+                let digest = frozen.digest();
+                let snapshot = frozen
+                    .organism_snapshot(watched)
+                    .expect("latest computed trace remains inspectable")
+                    .expect("watched founder survives");
+                assert_eq!(
+                    snapshot.activations.as_ref().map(|trace| trace.tick),
+                    snapshot.organism.held.evaluated_at()
+                );
+                if tick == 1 {
+                    first_decoded = snapshot.decoded;
+                } else {
+                    assert_eq!(snapshot.decoded, first_decoded, "selected actions stay frozen");
+                }
+                assert_eq!(frozen.digest(), digest, "inspection is read-only");
+            }
+            assert!(evaluations > first_actions.len(), "controllers must keep evaluating");
+            assert!(baseline_changed, "{baseline_model} must react to changed observations");
+        }
+    }
+}
+
+/// Frozen actions share the existing held-output checkpoint closure. The
+/// evolving state, ordinary genetic mutation, forced newborn evaluation and
+/// cancellation/replay rules must all remain active.
+#[test]
+fn frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay() {
+    for (model, tail) in [
+        (FIELD_ECOLOGY_V1_FROZEN_DECISIONS, ""),
+        (
+            FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+            "\n[v2]\nprofile = \"minimal\"\n\
+             [v2.differentiation]\nenabled = true\nstate_width = 4\n\
+             state_inheritance = \"asymmetric-stem-v1\"\n",
+        ),
+    ] {
+        let text = ecology_toml(
+            model,
+            &[
+                ("controller", "hidden_widths", "[8]"),
+                ("controller", "evaluation_interval_ticks", "4"),
+                ("population", "initial_count", "128"),
+                ("population", "maximum_count", "512"),
+                ("population", "initial_energy", "6.0"),
+                ("reproduction", "maximum_attempt_rate_per_second", "8.0"),
+                ("reproduction", "cooldown_seconds", "0.125"),
+                ("execution", "cpu_workers", "1"),
+            ],
+            tail,
+        );
+        let mut cfg = ValidatedConfig::from_toml(&text).expect("config").config().clone();
+        if model == FIELD_ECOLOGY_V1_FROZEN_DECISIONS {
+            cfg.controller.family = "independent-recurrent-mlp-v1".to_owned();
+            cfg.controller.recurrent_state_width = Some(4);
+            cfg.architecture_mutation.catalog = "recurrent-104-36-catalog-v1".to_owned();
+        }
+        let cfg = validate(cfg).expect("recurrent frozen config");
+        let profile = NumericalProfile::reference_f32().expect("profile");
+        let mut world = World::found(&cfg, Arrangement::FreeList, profile).expect("free list");
+        let watched = world.population().iter().next().expect("founder").id;
+        world.watch(Some(watched));
+        let mut compact = World::found(&cfg, Arrangement::Compact, profile).expect("compact");
+        compact
+            .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+            .expect("four workers");
+
+        let mut first_actions = BTreeMap::new();
+        let mut resumed = None;
+        let mut births = 0;
+        let mut state_changes = 0;
+        let mut held_ticks = 0;
+        let mut forced_newborns = 0;
+        let mut independent_child_actions = 0;
+        let mut mutated_children = 0;
+        for tick in 1..=192_u64 {
+            let previous: BTreeMap<_, _> = world
+                .population()
+                .iter()
+                .map(|o| (o.id, o.held))
+                .collect();
+            if tick == 31 {
+                let before = world.digest();
+                let Advance::Ready(candidate) = world.advance().expect("prepare") else {
+                    panic!("unexpected pause");
+                };
+                candidate.cancel();
+                assert_eq!(world.digest(), before, "cancel retains frozen actions and state");
+            }
+            let report = publish(&mut world);
+            publish(&mut compact);
+            assert_eq!(world.digest(), compact.digest(), "layout/workers at tick {tick}");
+            if let Some(snapshot) = world.organism_snapshot(watched).expect("recurrent trace") {
+                assert_eq!(
+                    snapshot.activations.as_ref().map(|trace| trace.tick),
+                    snapshot.organism.held.evaluated_at()
+                );
+            }
+            if let Some(restored) = resumed.as_mut() {
+                publish(restored);
+                assert_eq!(world.digest(), restored.digest(), "checkpoint at tick {tick}");
+            }
+
+            for birth in &report.births {
+                births += 1;
+                let child = world.population().get(birth.child).expect("child");
+                assert_eq!(child.held.outputs(), None, "a child never inherits held actions");
+                assert_eq!(child.held.evaluated_at(), None, "first evaluation stays due");
+                let child_genome = world.population().genome(birth.child).expect("child genome");
+                let parent_genome = world.population().genome(birth.parent).expect("parent genome");
+                if !child_genome.parameters().iter().map(f32::to_bits).eq(
+                    parent_genome.parameters().iter().map(f32::to_bits),
+                ) {
+                    mutated_children += 1;
+                }
+            }
+            for organism in world.population().iter() {
+                if previous.get(&organism.id).is_some_and(|held| !held.is_valid()) {
+                    assert!(organism.held.is_valid(), "every invalid survivor must evaluate");
+                }
+                let Some(outputs) = organism.held.outputs() else {
+                    continue;
+                };
+                let bits: Vec<_> = outputs.iter().map(|v| v.to_bits()).collect();
+                if let Some(first) = first_actions.get(&organism.id) {
+                    assert_eq!(&bits, first, "lifetime actions at tick {tick}");
+                } else {
+                    if let Some(parent) = organism.parent
+                        && let Some(parent_actions) = first_actions.get(&parent)
+                        && &bits != parent_actions
+                    {
+                        independent_child_actions += 1;
+                    }
+                    first_actions.insert(organism.id, bits);
+                }
+                let Some(before) = previous.get(&organism.id) else {
+                    continue;
+                };
+                if !before.is_valid() {
+                    assert_eq!(organism.held.evaluated_at().map(|at| at.get()), Some(tick));
+                    if organism.parent.is_some() && u64::from(organism.phase) != tick % 4 {
+                        forced_newborns += 1;
+                    }
+                } else if before.evaluated_at() == organism.held.evaluated_at() {
+                    assert_eq!(before, &organism.held, "off-phase state is held exactly");
+                    held_ticks += 1;
+                } else {
+                    assert_eq!(organism.held.evaluated_at().map(|at| at.get()), Some(tick));
+                    let same_state = before
+                        .recurrent_state()
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .eq(organism.held.recurrent_state().iter().map(|v| v.to_bits()));
+                    state_changes += usize::from(!same_state);
+                }
+                assert_eq!(organism.held.recurrent_state().len(), 4);
+            }
+
+            if tick == 63 {
+                let mut writer = CheckpointWriter::new(&cfg.config().model);
+                world.write_checkpoint(&mut writer).expect("write checkpoint");
+                let bytes = writer.finish().expect("finish checkpoint");
+                let reader =
+                    CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parse");
+                let restored = World::read_checkpoint(&reader, profile).expect("restore");
+                assert_eq!(restored.config().config().model, model);
+                assert_eq!(restored.digest(), world.digest());
+                resumed = Some(restored);
+            }
+        }
+        assert!(births > 0 && forced_newborns > 0, "exercise newborns off their phase");
+        assert!(independent_child_actions > 0, "children must obtain their own actions");
+        assert!(mutated_children > 0, "frozen decisions must preserve genetic evolution");
+        assert!(state_changes > 0 && held_ticks > 0, "state must evolve only when due");
+    }
 }

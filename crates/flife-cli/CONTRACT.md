@@ -252,8 +252,13 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - The named ablations (`ABLATIONS`, each a fixed set of validated keys): `no-emission` (emission rate 0),
     `fixed-topology` (architecture mutation off), `no-complexity-cost` (neural cost per parameter evaluation 0),
     `fixed-controller` (weight and replacement probabilities 0 and architecture mutation off; traits still mutate),
-    `chemistry-only` (model `field-ecology-v1-chemistry-only`) and `fresh-offspring` (model
-    `field-ecology-v1-fresh-offspring`); the two models are `flife-engine`'s.
+    `chemistry-only` (zero selected actions), `fresh-offspring` (founder-drawn newborn genomes), and
+    `frozen-decisions` (each organism's first evaluated raw actions held for life, with normal evaluations,
+    modeled costs, recurrent updates and newborn first evaluations). Model-changing controls use registered
+    `flife-engine` identities. Chemistry-only and fresh-offspring preserve the v1 contact, inhibition and
+    sorting families; frozen-decisions supports v1 and v2. Unsupported combinations are refused before any run,
+    including fixed-controller on fresh-offspring even when selected through a model override. Configuration-only
+    controls retain other existing model rules. The declaration and configuration hash record every override.
   - In the library: `Experiment::load(path)` or `Experiment::new(spec, base_text)`, then `experiment(&experiment,
     dir, ExperimentOptions { cpu_workers, controllers }, emit)`. `Experiment::configuration(condition, seed)` gives
     any planned run's validated configuration.
@@ -1534,7 +1539,7 @@ FL-037's 32 × 32 ecology from the plan's own Appendix A:
   final_live`. The pick is the condition with the higher discovery mean, the candidates' means and run counts are
   the discovery runs', and only the control and the pick run on the held-out seeds, with one held-out comparison.
   Continuing the finished experiment runs nothing and gives the same selection and the same report bytes.
-- `every_named_ablation_changes_what_it_names`. All six ablations against a control with architecture mutation at
+- `every_named_ablation_changes_what_it_names`. All named ablations against a control with architecture mutation at
   half of births, 240 ticks, from each run's own records: no emission paid; no topology change but parameters
   still mutated; a controller-cost flow under 1e-9 of the control's (rounding residue, below); no mutated
   parameter or topology change, births still happen and live parent–child pairs are bit-identical; no emitter-tick
@@ -1820,7 +1825,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - §14.4's aligned paired measurements are available through `flife compare`; synchronized side-by-side Studio
     views are not implemented here. Parent/descendant comparison needs the exact parent checkpoint still intact;
     cousins need a shared exact fork record. Two forks at different checkpoints of one root do not establish
-    that ancestry from session IDs alone. Experiment reports (FL-041) provide seed-ensemble statistics for runs founded afresh per seed.
+    that ancestry from session IDs alone. Experiment reports (FL-041) provide seed-ensemble statistics for runs
+    founded afresh per seed.
     Nothing assumes common random numbers stay coupled after the branches' births differ.
   - A branch runs the parent's configuration. Changing parameters at a fork (an intervention that is not a
     command) is not supported.
@@ -1925,8 +1931,10 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - Runs execute one after another in one process, each without a run directory: no checkpoints, no journal, so
     `write-ahead-before-apply` conditions are refused (and cataloged as such), and a killed run restarts from its
     founding. Runs on several hosts or processes are not supported.
-  - §21.6's shuffled-inheritance and shuffled- or frozen-controller variants are not implemented; `chemistry-only`
-    decodes every action from zero (σ(0) everywhere), and `fresh-offspring` gives each newborn its founder genome.
+  - §21.6's shuffled-inheritance and shuffled-controller variants are not implemented. `frozen-decisions`
+    freezes action outputs within each lifetime; it does not freeze recurrent physiology, inherited weights, or
+    chemistry-driven motion. `chemistry-only` decodes every action from zero (σ(0) everywhere), and
+    `fresh-offspring` gives each newborn its founder genome.
   - `no-emission` sets the emission rate to 0, so gates still open (emitter-ticks are counted) but nothing is paid
     or deposited. A gate threshold of 1.0 passes configuration validation but `ActionDecoding::new` refuses it at
     founding ("out of range"); that inconsistency predates FL-041 and is why the ablation uses the rate.

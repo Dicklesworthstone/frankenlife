@@ -10,8 +10,8 @@ use flife_core::config::ContactConfig;
 use flife_core::ids::{Generation, IdSequence, OrganismId, SequentialId};
 use flife_core::model::{
     FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
-    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING, dense_parameter_count,
-    genome_bank_bytes,
+    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, dense_parameter_count, genome_bank_bytes,
 };
 use flife_core::registry::{self, REGISTRY, Role, Status};
 use flife_core::schema::{self, Kind};
@@ -1077,12 +1077,13 @@ fn v2_feature_registry_auto_profile_and_validation() {
     );
     assert_eq!(V2Feature::expand_slug_or_alias("nonexistent-slug"), None);
 
-    // 2. All 4 v2 model strings are registered and validate cleanly.
+    // 2. The v2 model and every registered v2 control validate cleanly.
     for model in [
         FIELD_ECOLOGY_V2,
         FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
         FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
         FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+        FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
     ] {
         let mut cfg = starter();
         cfg.model = model.to_owned();

@@ -142,6 +142,13 @@ pub const ABLATIONS: &[Ablation] = &[
         ],
     },
     Ablation {
+        name: "frozen-decisions",
+        question: "Do decisions responding to changing inputs matter? (§15.3, H2): each organism \
+                   holds its first evaluated raw actions for life; evaluations, costs, recurrent \
+                   state and newborn first evaluations continue normally",
+        set: &[("model", "\"field-ecology-v1-frozen-decisions\"")],
+    },
+    Ablation {
         name: "chemistry-only",
         question: "Do neural decisions matter? (§15.3, H2): controllers are evaluated and \
                    charged as before, but actions decode from an all-zero output",
@@ -221,6 +228,13 @@ fn ablation_set_for_model(
         ("fresh-offspring", "field-ecology-v2" | "field-ecology-v2-fresh-offspring") => {
             &[("model", "\"field-ecology-v2-fresh-offspring\"")]
         }
+        (
+            "frozen-decisions",
+            "field-ecology-v1" | "field-ecology-v1-frozen-decisions",
+        ) => ablation.set,
+        ("frozen-decisions", "field-ecology-v2" | "field-ecology-v2-frozen-decisions") => {
+            &[("model", "\"field-ecology-v2-frozen-decisions\"")]
+        }
         ("fixed-controller", "field-ecology-v2" | "field-ecology-v2-fixed-controller") => {
             &[("model", "\"field-ecology-v2-fixed-controller\"")]
         }
@@ -233,7 +247,7 @@ fn ablation_set_for_model(
                 ),
             ));
         }
-        ("chemistry-only" | "fresh-offspring", _) => {
+        ("chemistry-only" | "fresh-offspring" | "frozen-decisions", _) => {
             return Err(spec_error(
                 "ablation",
                 format!(

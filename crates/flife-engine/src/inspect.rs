@@ -18,12 +18,14 @@
 //! ([`World::watch`](crate::World::watch)): each step records that
 //! organism's raw sample and encoded observation, exactly as its decision
 //! read them, and publishing the step makes the record visible. A snapshot
-//! carries the newest one as [`Sensed`], and, when its held output came from
-//! an observation the world recorded, the hidden [`Activations`] that
-//! evaluation produced: the reference controller evaluated again on those
-//! inputs, which reproduces the held output bit for bit or the snapshot is
-//! refused. Watching costs one organism's sample a step and changes no
-//! result of a run.
+//! carries the newest one as [`Sensed`], and, when the world recorded its
+//! latest evaluation's observation, the hidden [`Activations`] that
+//! evaluation produced. The reference controller evaluated again on those
+//! inputs must reproduce the held output and recurrent state bit for bit.
+//! The frozen-decisions control keeps its first actions instead, so only
+//! recurrent state must match there: activations describe the latest actual
+//! computation and `decoded` describes the frozen selected actions. Watching
+//! costs one organism's sample a step and changes no result of a run.
 //!
 //! The watch also keeps what the organism's budget stages paid and received
 //! in each of its last [`RECENT_STEPS`] published steps, as
@@ -99,9 +101,10 @@ pub struct OrganismSnapshot {
     /// The newest observation the world recorded for it while watching it,
     /// at or before `tick`; `None` before its first watched step.
     pub sensed: Option<Sensed>,
-    /// The hidden activations of the evaluation its held output came from,
-    /// when the world recorded that evaluation's observation; `None`
-    /// otherwise.
+    /// The hidden activations of its latest controller evaluation, when the
+    /// world recorded that observation; `None` otherwise. Under
+    /// frozen-decisions these describe the computation whose action outputs
+    /// were discarded, not the first evaluation whose actions remain held.
     pub activations: Option<Activations>,
     /// What its budget stages paid and received in each step the world
     /// recorded while watching it, oldest first: at most [`RECENT_STEPS`],
@@ -311,8 +314,8 @@ impl ControllerWeights {
 /// The hidden activations of one evaluation (plan §14.2's Brain).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activations {
-    /// The tick the evaluation's output is held from: one after the
-    /// observation's.
+    /// The evaluation tick: one after the observation's. Frozen-decisions
+    /// keeps earlier actions, while this evaluation still updates state.
     pub tick: Tick,
     /// Each hidden layer's activations, in evaluation order.
     pub hidden: Vec<Vec<f32>>,

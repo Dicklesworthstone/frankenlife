@@ -8,7 +8,7 @@ import { filmNotes } from "@/lib/content";
 import { type FilmManifest, films } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
-export type FilmVersionId = "v4" | "v3" | "v2" | "v1";
+export type FilmVersionId = "v5" | "v4" | "v3" | "v2" | "v1";
 
 export type FilmVersionMeta = {
   id: FilmVersionId;
@@ -19,6 +19,13 @@ export type FilmVersionMeta = {
 };
 
 export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
+  {
+    id: "v5",
+    badge: "V5",
+    label: "Biomorphs",
+    accent: "border-lime-400/70 bg-lime-500/15 text-white shadow-[0_0_24px_-12px_rgba(163,230,53,0.95)]",
+    dot: "bg-lime-400",
+  },
   {
     id: "v4",
     badge: "V4",
@@ -49,16 +56,17 @@ export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
   },
 ];
 
-/** Map any committed film manifest to its engine version bucket (`v4`..`v1`). */
+/** Map any committed film manifest to its engine version bucket (`v5`..`v1`). */
 export function versionOfFilm(entry: FilmManifest): FilmVersionId {
   const model = entry.world.model ?? "";
+  if (model.includes("v5") || entry.id.startsWith("v5-")) return "v5";
   if (model.includes("v4") || entry.id.startsWith("v4-")) return "v4";
   if (model.includes("v3") || entry.id.startsWith("v3-")) return "v3";
   if (model.includes("v2") || Boolean(filmNotes[entry.id]?.mechanism)) return "v2";
   return "v1";
 }
 
-/** Group `manifests` by version in canonical `V4 -> V3 -> V2 -> V1` order, omitting empty versions. */
+/** Group `manifests` by version in canonical `V5 -> V4 -> V3 -> V2 -> V1` order, omitting empty versions. */
 export function groupFilmsByVersion(
   manifests: readonly FilmManifest[] = films,
 ): { meta: FilmVersionMeta; films: FilmManifest[] }[] {
@@ -161,11 +169,11 @@ export function FilmReel({
     <div className={className}>
       {films.length > 1 ? (
         <div className="mb-3 space-y-2 px-1 lg:mb-4">
-          {/* Tier 1: Always-visible Engine Version switcher (V4, V3, V2, V1) */}
+          {/* Tier 1: Always-visible Engine Version switcher (V5, V4, V3, V2, V1) */}
           <div
             role="group"
             aria-label="Choose simulation version"
-            className="grid grid-cols-4 gap-1.5"
+            className="grid grid-cols-3 gap-1.5 sm:grid-cols-5"
           >
             {groups.map(({ meta, films: versionFilms }, at) => {
               const on = meta.id === activeVersion;

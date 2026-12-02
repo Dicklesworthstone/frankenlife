@@ -15,9 +15,15 @@ import v3Membranes from "./v3-membranes.json";
 import v4Chambers from "./v4-chambers.json";
 import v4Genesis from "./v4-genesis.json";
 import v4Predation from "./v4-predation.json";
+import v5Chambers from "./v5-chambers.json";
+import v5Genesis from "./v5-genesis.json";
+import v5Pelagic from "./v5-pelagic.json";
 
-// A JSON import types each array as a list, not a pair; scripts/media.ts, media-v3.ts & media-v4.ts write the FilmManifest shape.
+// A JSON import types each array as a list, not a pair; scripts/media.ts, media-v3.ts, media-v4.ts & media-v5.ts write the FilmManifest shape.
 export const FILM_MANIFESTS = [
+  v5Genesis,
+  v5Pelagic,
+  v5Chambers,
   v4Genesis,
   v4Predation,
   v4Chambers,

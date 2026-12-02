@@ -42,18 +42,23 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
   const crf = crfOf(video.encode);
   const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
   const isV4 = world.model?.startsWith("field-ecology-v4") ?? false;
+  const isV5 = world.model?.startsWith("field-ecology-v5") ?? false;
   const reproduce = [
     "# flife is `cargo run --release -p flife-cli --` in the repository",
-    isV4
-      ? `flife v4 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`
-      : isV3
-        ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
-        : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
-    (isV4
-      ? render.command.replace("EPOCHS", "epochs_v4")
-      : isV3
-        ? render.command.replace("RUN", "run.v4")
-        : render.command
+    isV5
+      ? `flife v5 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.fl5`
+      : isV4
+        ? `flife v4 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`
+        : isV3
+          ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
+          : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
+    (isV5
+      ? render.command.replace("EPOCHS", "epochs_v5")
+      : isV4
+        ? render.command.replace("EPOCHS", "epochs_v4")
+        : isV3
+          ? render.command.replace("RUN", "run.v4")
+          : render.command
     ).replace("FRAMES", "frames"),
     ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
   ];
@@ -127,7 +132,14 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
           <code>{reproduce.join("\n")}</code>
         </pre>
         <p className="px-4 pb-4 text-xs leading-relaxed text-slate-400">
-          {isV4 ? (
+          {isV5 ? (
+            <>
+              The 100,000-tick Checkpoint v7 (<code>FLV5CK07</code>) and filmed 3,600-tick window ran end-to-end on
+              Apple M5 Ultra Metal ({render.controllers}, 420–685 ticks/s); Reference CPU (F64) and Apple Metal pass
+              Gate G4 parity (3.5e-5–4.5e-5 energy parity across open, benthic &amp; chamber layouts, 100% bond
+              symmetry, 0 capacity-refused births).
+            </>
+          ) : isV4 ? (
             <>
               The 100,000-tick Checkpoint v6 (<code>FLV4CK06</code>) evolved on NVIDIA RTX 4090 CUDA and the filmed
               4,500-tick window ran on Apple M5 Ultra Metal ({render.controllers}); Reference CPU, Apple Metal and RTX

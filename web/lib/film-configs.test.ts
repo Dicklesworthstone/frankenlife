@@ -47,7 +47,8 @@ describe("film configurations", () => {
       if (
         !film.world.preset &&
         !film.world.model?.startsWith("field-ecology-v3") &&
-        !film.world.model?.startsWith("field-ecology-v4")
+        !film.world.model?.startsWith("field-ecology-v4") &&
+        !film.world.model?.startsWith("field-ecology-v5")
       ) {
         expect(TABLE[filmNotes[film.id]?.mechanism ?? ""]).toBeDefined();
       }
@@ -91,12 +92,15 @@ describe("film configurations", () => {
     }
   });
 
-  test("confluent v1/v2 films hold the 262,144 ceiling while v3 and v4 films self-regulate below their cap", () => {
+  test("confluent v1/v2 films hold the 262,144 ceiling while v3, v4 and v5 films self-regulate below their cap", () => {
     expect(films.filter((film) => filmNotes[film.id]?.mechanism).length).toBe(2);
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v3")).length).toBe(2);
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v4")).length).toBe(3);
+    expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v5")).length).toBe(3);
     for (const film of films) {
-      if (film.world.model?.startsWith("field-ecology-v4")) {
+      if (film.world.model?.startsWith("field-ecology-v5")) {
+        expect(film.world.live.every((count) => count > 90_000 && count < 262_144)).toBe(true);
+      } else if (film.world.model?.startsWith("field-ecology-v4")) {
         expect(film.world.live.every((count) => count > 50_000 && count < 524_288)).toBe(true);
       } else if (film.world.model?.startsWith("field-ecology-v3")) {
         expect(film.world.live.every((count) => count > 100_000 && count < 400_000)).toBe(true);

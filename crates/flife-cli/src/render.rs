@@ -530,27 +530,28 @@ fn draw(
                 let rgba = view.render_rgba8(options.render_threads.get())?;
                 let path = options.out.join(format!("frame-{frames:06}.png"));
                 if encoding.len() >= encoders {
-                    finish(encoding.pop_front())?;
+                    finish(encoding.pop_front(), &mut emit)?;
                 }
                 let [width, height] = options.size;
-                let target = path.clone();
+                let tick = world.tick().get();
+                let frame = frames;
                 encoding.push_back(scope.spawn(move || {
                     let png =
                         fmn_codec::png::encode_rgba8(width, height, &rgba, CompressionLevel::Fast);
-                    std::fs::write(&target, png)
-                        .map_err(|error| io("write a frame", &target, &error))
+                    std::fs::write(&path, png)
+                        .map_err(|error| io("write a frame", &path, &error))?;
+                    Ok(RenderRecord::Frame {
+                        schema: RENDER_SCHEMA,
+                        frame,
+                        tick,
+                        live,
+                        mean_speed,
+                        top_speed,
+                        view: shown,
+                        path: path.display().to_string(),
+                        render_seconds: started.elapsed().as_secs_f64(),
+                    })
                 }));
-                emit(&RenderRecord::Frame {
-                    schema: RENDER_SCHEMA,
-                    frame: frames,
-                    tick: world.tick().get(),
-                    live,
-                    mean_speed,
-                    top_speed,
-                    view: shown,
-                    path: path.display().to_string(),
-                    render_seconds: started.elapsed().as_secs_f64(),
-                });
                 frames += 1;
             }
             if tick < options.ticks {
@@ -558,13 +559,13 @@ fn draw(
             }
         }
         while let Some(handle) = encoding.pop_front() {
-            finish(Some(handle))?;
+            finish(Some(handle), &mut emit)?;
         }
         Ok(())
     })?;
     let video = match &options.video {
         Some(video) => {
-            encode(&options.out, video, options.fps)?;
+            encode(&options.out, video, options.fps, frames)?;
             Some(video.display().to_string())
         }
         None => None,
@@ -680,17 +681,17 @@ fn admit(
 
 /// Wait for one frame's encoder and pass on its result.
 fn finish(
-    handle: Option<std::thread::ScopedJoinHandle<'_, Result<(), CoreError>>>,
+    handle: Option<std::thread::ScopedJoinHandle<'_, Result<RenderRecord, CoreError>>>,
+    emit: &mut impl FnMut(&RenderRecord),
 ) -> Result<(), CoreError> {
-    match handle {
-        Some(handle) => handle.join().unwrap_or_else(|_| {
-            Err(CoreError::StateConflict {
-                operation: "encode a frame",
-                detail: "a frame encoder panicked".to_owned(),
-            })
-        }),
-        None => Ok(()),
+    if let Some(handle) = handle {
+        let record = handle.join().map_err(|_| CoreError::StateConflict {
+            operation: "encode a frame",
+            detail: "a frame encoder panicked".to_owned(),
+        })??;
+        emit(&record);
     }
+    Ok(())
 }
 
 /// The mean and largest of `velocities`' magnitudes; zeros when empty.
@@ -751,13 +752,15 @@ pub fn video_encoder() -> Result<String, CoreError> {
 
 /// Encode `frames/frame-%06d.png` into an H.264 MP4 with `ffmpeg`
 /// ([`PNG_TO_H264`]).
-fn encode(frames: &Path, video: &Path, fps: u32) -> Result<(), CoreError> {
+fn encode(frames: &Path, video: &Path, fps: u32, count: u64) -> Result<(), CoreError> {
     let mut command = std::process::Command::new("ffmpeg");
     command
         .args(["-y", "-loglevel", "error", "-framerate"])
         .arg(fps.max(1).to_string())
         .arg("-i")
         .arg(frames.join("frame-%06d.png"))
+        .arg("-frames:v")
+        .arg(count.to_string())
         .args(PNG_TO_H264)
         .arg(video);
     run_encoder(&mut command)

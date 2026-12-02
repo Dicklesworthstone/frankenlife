@@ -538,7 +538,19 @@ fn a_video_holds_the_frames_in_bt709_limited_range_and_says_so() {
         camera: None,
     };
     let mut records = Vec::new();
-    render(&config, &options, |record| records.push(record.clone())).expect("renders");
+    render(&config, &options, |record| {
+        if let RenderRecord::Frame { frame, path, .. } = record {
+            let bytes = std::fs::read(path).expect("a reported frame is already readable");
+            decode(&bytes, &PngLimits::default()).expect("the reported PNG is complete");
+            if *frame == 2 {
+                // A longer earlier render can leave a valid next frame in this directory.
+                std::fs::copy(path, options.out.join("frame-000003.png"))
+                    .expect("a trailing frame");
+            }
+        }
+        records.push(record.clone());
+    })
+    .expect("renders");
     let paths: Vec<String> = records
         .iter()
         .filter_map(|record| match record {

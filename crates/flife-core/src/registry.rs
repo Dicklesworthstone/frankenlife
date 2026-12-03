@@ -721,7 +721,13 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V6-01",
     ),
     entry(
-        "excitable-particle-28-v7",
+        "equivariant-particle-nca-32-v7",
+        Role::SensorSchema,
+        "V7-01",
+        "V7-01",
+    ),
+    entry(
+        "excitable-particle-32-v7",
         Role::SensorSchema,
         "V7-01",
         "V7-01",

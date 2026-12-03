@@ -282,11 +282,11 @@ pub const V7_STATE_CHANNELS: u32 = 4;
 /// Dynamic F32 field planes in `V7FieldState`: `E_amb`, `E_org`, `C_0..C_3` (`6`).
 pub const V7_FIELD_PLANES: u32 = 6;
 
-/// Total 4-aligned body-frame directional sensor inputs in `field-ecology-v7` (`28`).
-pub const V7_SENSOR_WIDTH: u32 = 28;
+/// Total 4-aligned body-frame directional sensor inputs in `field-ecology-v7` (`32`).
+pub const V7_SENSOR_WIDTH: u32 = 32;
 
-/// Total 4-aligned linear controller outputs in `field-ecology-v7` (`12`).
-pub const V7_ACTION_WIDTH: u32 = 12;
+/// Total 4-aligned linear controller outputs in `field-ecology-v7` (`16`).
+pub const V7_ACTION_WIDTH: u32 = 16;
 
 /// Entries in each cell's heritable asymmetric `4 x 4` Particle-Life matrix `K` (`16`).
 pub const V7_INTERACT_PARAMS: u32 = 16;
@@ -515,9 +515,9 @@ pub fn v6_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
     dense_parameter_count(V6_SENSOR_WIDTH, &[h], V6_ACTION_WIDTH)
 }
 
-/// Parameters (weights plus biases) of a `field-ecology-v7` excitable controller `28 -> h -> 12`.
-/// - `h = 12` -> `504` F16 parameters (`1,008` bytes/cell).
-/// - `h = 16` -> `668` F16 parameters (`1,336` bytes/cell).
+/// Parameters (weights plus biases) of a `field-ecology-v7` equivariant Particle-NCA controller `32 -> h -> 16`.
+/// - `h = 12` -> `604` F16 parameters (`1,208` bytes/cell).
+/// - `h = 16` -> `784` F16 parameters (`1,568` bytes/cell).
 ///
 /// # Errors
 /// [`CoreError::NumericalInvalid`] for zero `h`;

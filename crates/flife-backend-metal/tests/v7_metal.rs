@@ -88,7 +88,7 @@ drag_per_second = 1.6
 maximum_speed = 20.0
 
 [sensors]
-schema = "excitable-particle-28-v7"
+schema = "equivariant-particle-nca-32-v7"
 normalization = "fixed-local-scales-v1"
 energy_density_scale = 0.8
 gradient_length_scale_world_units = 4.0
@@ -105,9 +105,9 @@ pyramid_scale_blend = "log-linear-v1"
 
 [controller]
 family = "independent-excitable-mlp-v7"
-input_width = 28
+input_width = 32
 hidden_widths = [12]
-output_width = 12
+output_width = 16
 recurrent_state_width = 4
 hidden_activation = "tanh"
 output_activation = "linear"

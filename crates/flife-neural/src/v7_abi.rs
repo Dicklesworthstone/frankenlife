@@ -69,26 +69,34 @@ impl V7BrainShape {
     }
 }
 
-/// Decoded per-cell actions from the `12` linear neural outputs (`C.11`: single activation).
+/// Decoded per-cell actions from the `16` linear neural outputs (`C.11`: single activation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct V7DecodedAction {
-    /// Active forward swimming thrust in `[-1, 1]`.
+    /// Active forward/reverse swimming thrust in `[-1, 1]`.
     pub thrust_fwd: f32,
-    /// Active lateral swimming thrust in `[-1, 1]`.
+    /// Active lateral steering thrust in `[-1, 1]`.
     pub thrust_lat: f32,
-    /// Angular turning torque in `[-1, 1]`.
+    /// Angular turning rate in `[-1, 1]`.
     pub torque: f32,
-    /// Local asymmetric Particle-Life force gain in `[0, 1]`.
-    pub force_gain: f32,
+    /// Exact `SO(2)`-equivariant radial contour-following gain along short morphogens `M_0..M_1`.
+    pub chem_rad_short: f32,
+    /// Exact `SO(2)`-equivariant chiral/orbital glide gain perpendicular to `∇M_short`.
+    pub chem_chi_short: f32,
+    /// Exact `SO(2)`-equivariant radial stand-off gain along long morphogens `M_2..M_3`.
+    pub chem_rad_long: f32,
+    /// Exact `SO(2)`-equivariant macro vortex/orbital glide gain perpendicular to `∇M_long`.
+    pub chem_chi_long: f32,
+    /// Neural-controlled kin contact adhesion (`>0`) or dispersal (`<0`) in `[-1, 1]`.
+    pub adhesion: f32,
+    /// Anisotropic `cos(2φ)` membrane/filament tension (`>0` axial filament, `<0` radial membrane wall).
+    pub aniso_membrane: f32,
     /// Gap-junction ATP sharing gate in `[0, 1]`.
     pub share_gate: f32,
     /// Forward-cone directional predation effort in `[0, 1]`.
     pub bite_gate: f32,
     /// Mitosis propensity gate in `[0, 1]`.
     pub repro_gate: f32,
-    /// Oriented mitosis cleavage angle offset in `[-pi, pi]`.
-    pub divide_angle: f32,
-    /// 4D excitable bioelectric state drive in `[-1, 1]^4`.
+    /// 4D Particle-NCA bioelectric & morphogen state drive in `[-1, 1]^4`.
     pub s_drive: [f32; V7_STATE_LEN],
 }
 
@@ -166,23 +174,27 @@ pub fn eval_v7_controller_f16(
     raw
 }
 
-/// Decode the `12` linear outputs into bounded physical actions (`C.11`: single activation).
+/// Decode the `16` linear outputs into bounded physical actions (`C.11`: single activation).
 #[must_use]
 pub fn decode_v7_action(raw: &[f32; V7_RAW_OUT_LEN]) -> V7DecodedAction {
     V7DecodedAction {
         thrust_fwd: raw[0].clamp(-12.0, 12.0).tanh(),
         thrust_lat: raw[1].clamp(-12.0, 12.0).tanh(),
         torque: raw[2].clamp(-12.0, 12.0).tanh(),
-        force_gain: sigmoid_f32(raw[3]),
-        share_gate: sigmoid_f32(raw[4]),
-        bite_gate: sigmoid_f32(raw[5] - 0.5),
-        repro_gate: sigmoid_f32(raw[6] + 0.5),
-        divide_angle: raw[7].clamp(-12.0, 12.0).tanh() * core::f32::consts::PI,
+        chem_rad_short: raw[3].clamp(-12.0, 12.0).tanh(),
+        chem_chi_short: raw[4].clamp(-12.0, 12.0).tanh(),
+        chem_rad_long: raw[5].clamp(-12.0, 12.0).tanh(),
+        chem_chi_long: raw[6].clamp(-12.0, 12.0).tanh(),
+        adhesion: raw[7].clamp(-12.0, 12.0).tanh(),
+        aniso_membrane: raw[8].clamp(-12.0, 12.0).tanh(),
+        share_gate: sigmoid_f32(raw[9]),
+        bite_gate: sigmoid_f32(raw[10] - 0.5),
+        repro_gate: sigmoid_f32(raw[11] + 0.5),
         s_drive: [
-            raw[8].clamp(-12.0, 12.0).tanh(),
-            raw[9].clamp(-12.0, 12.0).tanh(),
-            raw[10].clamp(-12.0, 12.0).tanh(),
-            raw[11].clamp(-12.0, 12.0).tanh(),
+            raw[12].clamp(-12.0, 12.0).tanh(),
+            raw[13].clamp(-12.0, 12.0).tanh(),
+            raw[14].clamp(-12.0, 12.0).tanh(),
+            raw[15].clamp(-12.0, 12.0).tanh(),
         ],
     }
 }

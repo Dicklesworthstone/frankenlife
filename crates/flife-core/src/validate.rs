@@ -794,11 +794,13 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 ),
             );
         }
-        if sensors.schema != "excitable-particle-28-v7" {
+        if sensors.schema != "equivariant-particle-nca-32-v7"
+            && sensors.schema != "excitable-particle-32-v7"
+        {
             issues.add(
                 "sensors.schema",
                 format!(
-                    "field-ecology-v7 requires sensors.schema = \"excitable-particle-28-v7\", got `{}`",
+                    "field-ecology-v7 requires sensors.schema = \"equivariant-particle-nca-32-v7\", got `{}`",
                     sensors.schema
                 ),
             );
@@ -807,7 +809,7 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
             issues.add(
                 "controller.input_width",
                 format!(
-                    "excitable-particle-28-v7 produces {V7_SENSOR_WIDTH} body-frame inputs, got {}",
+                    "equivariant-particle-nca-32-v7 produces {V7_SENSOR_WIDTH} body-frame inputs, got {}",
                     controller.input_width
                 ),
             );
@@ -1014,10 +1016,13 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 "protoplasm-multiscale-40-v6 belongs only to field-ecology-v6* models",
             );
         }
-        if sensors.schema == "excitable-particle-28-v7" {
+        if matches!(
+            sensors.schema.as_str(),
+            "equivariant-particle-nca-32-v7" | "excitable-particle-32-v7"
+        ) {
             issues.add(
                 "sensors.schema",
-                "excitable-particle-28-v7 belongs only to field-ecology-v7* models",
+                "equivariant-particle-nca-32-v7 belongs only to field-ecology-v7* models",
             );
         }
         let expected_inputs = u64::from(world.moment_channels)

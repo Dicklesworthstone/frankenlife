@@ -266,7 +266,8 @@ pub struct V7MetalWorld {
     queues: Buffer<u32>,
     diff_amb: V7DiffGroup,
     diff_org: V7DiffGroup,
-    diff_scent: V7DiffGroup,
+    diff_scent_short: V7DiffGroup,
+    diff_scent_long: V7DiffGroup,
     render_cache: Option<V7RenderCache>,
 }
 
@@ -410,13 +411,24 @@ impl V7MetalWorld {
         cfg_u_host[17] = (cfg.seed >> 32) as u32;
         cfg_u_host[18] = (initial_tick & 0xffff_ffff) as u32;
         cfg_u_host[19] = (initial_tick >> 32) as u32;
+        let layout_id: u32 = match v7.field.layout.as_str() {
+            "chambers" => 1,
+            "baffles" => 2,
+            _ => 0,
+        };
         cfg_u_host[20] = cooldown_ticks;
+        cfg_u_host[21] = layout_id;
+        cfg_u_host[22] = v7.field.chamber_count_x.max(1);
+        cfg_u_host[23] = v7.field.chamber_count_y.max(1);
+        cfg_u_host[24] = v7.field.wall_thickness_cells.max(1);
+        cfg_u_host[25] = v7.field.slit_width_cells;
 
         let align_alpha = if v7.physics.polarity_alignment > 0.0 {
             1.0 - (-v7.physics.polarity_alignment * dt).exp()
         } else {
             0.0
         };
+        let alpha_v = 1.0 - (-v7.physics.drag_rate * dt).exp();
         let child_frac =
             0.5 * (cfg.reproduction.minimum_child_fraction + cfg.reproduction.maximum_child_fraction);
 
@@ -430,7 +442,7 @@ impl V7MetalWorld {
         cfg_f_host[6] = v7.physics.particle_life_strength as f32;
         cfg_f_host[7] = v7.physics.kin_cohesion_bias as f32;
         cfg_f_host[8] = align_alpha as f32;
-        cfg_f_host[9] = (-v7.physics.drag_rate * dt).exp() as f32;
+        cfg_f_host[9] = alpha_v as f32;
         cfg_f_host[10] = v7.physics.max_acceleration as f32;
         cfg_f_host[11] = v7.physics.max_speed as f32;
         cfg_f_host[12] = v7.physics.turn_rate_limit as f32;
@@ -439,7 +451,7 @@ impl V7MetalWorld {
         cfg_f_host[15] = v7.physics.gravity as f32;
         cfg_f_host[16] = (-v7.field.energy_decay_per_second.max(0.0) * dt).exp() as f32;
         cfg_f_host[17] = (-v7.field.organic_decay_per_second.max(0.0) * dt).exp() as f32;
-        cfg_f_host[18] = (-v7.field.scent_decay_per_second.max(0.0) * dt).exp() as f32;
+        cfg_f_host[18] = (-(v7.field.scent_decay_per_second.max(0.0) * 1.40) * dt).exp() as f32;
         cfg_f_host[19] = (v7.field.scent_emit_rate * dt) as f32;
         cfg_f_host[20] = v7.field.scent_force_strength as f32;
         cfg_f_host[21] = v7.ecology.power_per_area as f32;
@@ -474,6 +486,12 @@ impl V7MetalWorld {
         cfg_f_host[50] = cfg.reproduction.minimum_parent_energy_after_split as f32;
         cfg_f_host[51] = child_frac as f32;
         cfg_f_host[52] = cfg.chemistry.uptake_half_saturation_density.max(1e-4) as f32;
+        cfg_f_host[53] = (-(v7.field.scent_decay_per_second.max(0.0) * 0.45) * dt).exp() as f32;
+        cfg_f_host[54] = v7.physics.adhesion_strength as f32;
+        cfg_f_host[55] = v7.physics.aniso_membrane_strength as f32;
+        cfg_f_host[56] = v7.physics.chem_taxis_speed as f32;
+        cfg_f_host[57] = v7.ecology.surface_crowding_penalty.max(0.0) as f32;
+        cfg_f_host[58] = v7.ecology.halo_toxicity_rate.max(0.0) as f32;
 
         // Pack initial organisms + F16 weights (2 halves per u32)
         let mut h_org = vec![0.0_f32; max_pop * ORG_F32_STRIDE];
@@ -565,11 +583,20 @@ impl V7MetalWorld {
             inv_dx2,
             inv_dy2,
         )?;
-        let diff_scent = build_v7_diff_group(
+        let diff_scent_short = build_v7_diff_group(
             &owner,
             2,
+            4,
+            (v7.field.scent_diffusion * 0.25).max(0.0),
+            dt,
+            inv_dx2,
+            inv_dy2,
+        )?;
+        let diff_scent_long = build_v7_diff_group(
+            &owner,
+            4,
             6,
-            v7.field.scent_diffusion.max(0.0),
+            (v7.field.scent_diffusion * 2.50).max(0.0),
             dt,
             inv_dx2,
             inv_dy2,
@@ -646,7 +673,8 @@ impl V7MetalWorld {
             queues,
             diff_amb,
             diff_org,
-            diff_scent,
+            diff_scent_short,
+            diff_scent_long,
             render_cache: None,
         })
     }
@@ -770,8 +798,13 @@ impl V7MetalWorld {
                 specs.push((&self.pipes.build_bins_density, g_orgs));
             }
 
-            // 2. Positive Neumann 5-point subcycled diffusion (in-place ping-pong via field_tmp)
-            for grp in [&self.diff_amb, &self.diff_org, &self.diff_scent] {
+            // 2. Positive Neumann 5-point subcycled diffusion (two morphogen length scales)
+            for grp in [
+                &self.diff_amb,
+                &self.diff_org,
+                &self.diff_scent_short,
+                &self.diff_scent_long,
+            ] {
                 for s in 0..grp.substeps {
                     let (src, dst) = if s % 2 == 0 {
                         (self.field_cur, self.field_tmp)
@@ -1051,12 +1084,12 @@ impl V7MetalWorld {
         let clamp_y = self.v7.field.layout == "benthic";
         let zoom_safe = zoom.max(0.25);
 
-        // Scale-matched automatic regime switch: crisp darkfield bioluminescence at wide/mid zoom,
-        // soft organic non-plastic Voronoi cells once each cell radius exceeds ~4.8 screen pixels.
+        // Scale-matched automatic regime switch: silky darkfield bioluminescence at 1x-4x wide/macro,
+        // true 3D directional-lit clipped-sphere Voronoi microscopy once cell radius >= 3.2 screen pixels.
         let px_per_wu = (width as f32) / (ww / zoom_safe);
         let resolved_style = match style {
             V7RenderStyle::Auto => {
-                if r0 * px_per_wu >= 4.8 {
+                if r0 * px_per_wu >= 3.2 {
                     V7RenderStyle::OrganicVoronoi
                 } else {
                     V7RenderStyle::Darkfield

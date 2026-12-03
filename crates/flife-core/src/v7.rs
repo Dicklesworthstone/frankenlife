@@ -40,8 +40,8 @@ use crate::model::{
 };
 use crate::schema::Scope;
 
-/// Checkpoint schema version for `field-ecology-v7` (`FLV7CK09`).
-pub const WORLD_V7_CHUNK_VERSION: u32 = 9;
+/// Checkpoint schema version for `field-ecology-v7` (`FLV7CK10`, Low-Re Equivariant Particle-NCA).
+pub const WORLD_V7_CHUNK_VERSION: u32 = 10;
 
 /// Modular `field-ecology-v7` feature flags (6 clean axes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -143,7 +143,7 @@ impl V7Abi {
     }
 }
 
-/// `[v7.physics]`: steric core, asymmetric Particle-Life drive, active swimming, and excitable state.
+/// `[v7.physics]`: overdamped low-Re Stokes flow, anisotropic membrane tension, SO(2) chemotaxis, and excitable state.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[expect(missing_docs, reason = "units and bounds live in crate::schema")]
@@ -154,6 +154,12 @@ pub struct V7PhysicsConfig {
     pub particle_life_enabled: bool,
     pub particle_life_strength: f64,
     pub kin_cohesion_bias: f64,
+    #[serde(default = "default_adhesion_strength")]
+    pub adhesion_strength: f64,
+    #[serde(default = "default_aniso_membrane_strength")]
+    pub aniso_membrane_strength: f64,
+    #[serde(default = "default_chem_taxis_speed")]
+    pub chem_taxis_speed: f64,
     pub polarity_alignment: f64,
     pub drag_rate: f64,
     pub max_acceleration: f64,
@@ -165,21 +171,36 @@ pub struct V7PhysicsConfig {
     pub gravity: f64,
 }
 
+const fn default_adhesion_strength() -> f64 {
+    2.6
+}
+
+const fn default_aniso_membrane_strength() -> f64 {
+    3.2
+}
+
+const fn default_chem_taxis_speed() -> f64 {
+    5.5
+}
+
 impl Default for V7PhysicsConfig {
     fn default() -> Self {
         Self {
-            cell_radius: 0.55,
-            interaction_radius: 2.8,
-            repulsion_stiffness: 140.0,
+            cell_radius: 0.50,
+            interaction_radius: 3.0,
+            repulsion_stiffness: 9.0,
             particle_life_enabled: true,
-            particle_life_strength: 28.0,
-            kin_cohesion_bias: 3.0,
-            polarity_alignment: 1.2,
-            drag_rate: 4.5,
-            max_acceleration: 32.0,
-            max_speed: 14.0,
-            turn_rate_limit: 6.0,
-            active_work_cost: 0.008,
+            particle_life_strength: 2.2,
+            kin_cohesion_bias: 0.0,
+            adhesion_strength: default_adhesion_strength(),
+            aniso_membrane_strength: default_aniso_membrane_strength(),
+            chem_taxis_speed: default_chem_taxis_speed(),
+            polarity_alignment: 4.0,
+            drag_rate: 12.0,
+            max_acceleration: 6.5,
+            max_speed: 9.0,
+            turn_rate_limit: 5.5,
+            active_work_cost: 0.002,
             state_update_rate: 0.35,
             excitable_signaling: true,
             gravity: 0.0,
@@ -256,37 +277,51 @@ pub struct V7EcologyConfig {
     pub interact_k_std: f64,
     pub gene_id_std: f64,
     pub asymmetric_state_kick: f64,
+    #[serde(default = "default_surface_crowding_penalty")]
+    pub surface_crowding_penalty: f64,
+    #[serde(default = "default_halo_toxicity_rate")]
+    pub halo_toxicity_rate: f64,
+}
+
+const fn default_surface_crowding_penalty() -> f64 {
+    0.35
+}
+
+const fn default_halo_toxicity_rate() -> f64 {
+    0.45
 }
 
 impl Default for V7EcologyConfig {
     fn default() -> Self {
         Self {
             resource_mode: "oases".to_owned(),
-            power_per_area: 0.055,
-            source_count: 16,
-            source_radius: 72.0,
-            source_speed: 3.0,
-            oasis_period_seconds: 60.0,
-            background_fraction: 0.05,
-            canopy_shading: 0.65,
-            organic_uptake_multiplier: 2.5,
-            share_conductance: 6.0,
-            max_share_fraction: 0.30,
+            power_per_area: 0.085,
+            source_count: 18,
+            source_radius: 24.0,
+            source_speed: 4.0,
+            oasis_period_seconds: 55.0,
+            background_fraction: 0.02,
+            canopy_shading: 0.55,
+            organic_uptake_multiplier: 2.6,
+            share_conductance: 7.0,
+            max_share_fraction: 0.35,
             predation_enabled: true,
             bite_rate_per_second: 14.0,
-            kin_mismatch_threshold: 0.25,
-            predation_efficiency: 0.78,
-            contact_shield_strength: 0.60,
-            senescence_scale_seconds: 35.0,
+            kin_mismatch_threshold: 0.22,
+            predation_efficiency: 0.84,
+            contact_shield_strength: 0.55,
+            senescence_scale_seconds: 55.0,
             senescence_max_multiplier: 6.0,
-            somatic_weight_probability: 0.002,
-            germline_weight_probability: 0.025,
-            germline_split_probability: 0.15,
-            crossover_probability: 0.12,
-            weight_std: 0.12,
-            interact_k_std: 0.14,
+            somatic_weight_probability: 0.003,
+            germline_weight_probability: 0.055,
+            germline_split_probability: 0.20,
+            crossover_probability: 0.18,
+            weight_std: 0.11,
+            interact_k_std: 0.16,
             gene_id_std: 0.06,
-            asymmetric_state_kick: 0.35,
+            asymmetric_state_kick: 0.30,
+            surface_crowding_penalty: default_surface_crowding_penalty(),
+            halo_toxicity_rate: default_halo_toxicity_rate(),
         }
     }
 }

@@ -28,19 +28,23 @@ pub const V7_PLANE_E_ORG: usize = 1;
 /// First scent channel plane index (`2..6`).
 pub const V7_PLANE_SCENT0: usize = 2;
 
-/// Local + mid-range field sample returned to a `field-ecology-v7` cell.
+/// Local + two-scale morphogen field sample returned to a `field-ecology-v7` cell.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct V7FieldSample {
     /// Local ambient energy density.
     pub e_amb: f32,
     /// Local organic detritus energy density.
     pub e_org: f32,
-    /// Local 4-channel scent vector.
+    /// Local 4-channel morphogen vector (`M_0, M_1` short-range; `M_2, M_3` long-range).
     pub scent: [f32; V7_SCENT],
-    /// Combined energy gradient `(dE/dx, dE/dy)` across local + mid-range span.
+    /// Center-surround radial contrast (Laplacian) of long-range morphogens `M_2, M_3` at ring `r = 6`.
+    pub lap_long: [f32; 2],
+    /// Combined energy gradient `(dE/dx, dE/dy)` across crisp local + mid-range span.
     pub e_grad: [f32; 2],
-    /// Compatible scent gradient `(dS/dx, dS/dy)` projected onto cell's `gene_id` + `state`.
-    pub scent_grad: [f32; 2],
+    /// Short-range morphogen gradient `∇(p_short · M_0..1)` for membrane/organ contour following.
+    pub short_grad: [f32; 2],
+    /// Long-range morphogen gradient `∇(p_long · M_2..3)` for concentric shells & exclusion moats.
+    pub long_grad: [f32; 2],
 }
 
 /// Complete planar F32 field state for `field-ecology-v7`.
@@ -87,7 +91,7 @@ impl V7FieldState {
             quantity: "v7 field cells",
         })?;
         let clamp_y = v7.field.layout == "benthic";
-        let barrier = build_v7_barriers(gw, gh, v7);
+        let barrier = build_v7_barriers(gw, gh, ww, wh, v7);
         let mut planes = vec![0.0_f32; V7_PLANES * n_cells];
         for c in 0..n_cells {
             if barrier[c] == 0 {
@@ -207,9 +211,18 @@ impl V7FieldState {
         (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy
     }
 
-    /// Fast local + mid-range field sensing for one organism (`INV-11` pure read).
+    /// Fast crisp two-scale field sensing for one organism (`INV-11` pure read).
+    ///
+    /// `short_probe` weights `M_0..M_1` (short-range morphogens), `long_probe` weights `M_2..M_3`
+    /// (long-range morphogens / exclusion halos).
     #[must_use]
-    pub fn sample_for_cell(&self, x: f64, y: f64, scent_probe: [f32; V7_SCENT]) -> V7FieldSample {
+    pub fn sample_for_cell(
+        &self,
+        x: f64,
+        y: f64,
+        short_probe: [f32; 2],
+        long_probe: [f32; 2],
+    ) -> V7FieldSample {
         let gx = (x / self.ww).rem_euclid(1.0) * (self.gw as f64) - 0.5;
         let gy = if self.clamp_y {
             (y / self.wh).clamp(0.0, 1.0 - 1e-9) * (self.gh as f64) - 0.5
@@ -224,13 +237,22 @@ impl V7FieldState {
             *slot = self.sample_plane(V7_PLANE_SCENT0 + c, gx, gy);
         }
 
-        // Three-octave centered difference (1.5, 6.0, 18.0 cells) so organisms sense
-        // local curvature, hollow-organ rings (~20 wu), and continental fronts (~70 wu).
+        // Center-surround Laplacian contrast for long-range morphogens M_2, M_3 (ring r = 6 cells)
+        let mut lap_long = [0.0_f32; 2];
+        for k in 0..2 {
+            let p = V7_PLANE_SCENT0 + 2 + k;
+            let ring = 0.25
+                * (self.sample_plane(p, gx + 6.0, gy)
+                    + self.sample_plane(p, gx - 6.0, gy)
+                    + self.sample_plane(p, gx, gy + 6.0)
+                    + self.sample_plane(p, gx, gy - 6.0));
+            lap_long[k] = scent[2 + k] - ring;
+        }
+
+        // Crisp 2-octave energy gradient (1.5 and 6.0 grid cells)
         let mut egx = 0.0_f32;
         let mut egy = 0.0_f32;
-        let mut sgx = 0.0_f32;
-        let mut sgy = 0.0_f32;
-        for &(step, weight) in &[(1.5_f64, 0.45_f32), (6.0_f64, 0.35_f32), (18.0_f64, 0.20_f32)] {
+        for &(step, weight) in &[(1.5_f64, 0.55_f32), (6.0_f64, 0.45_f32)] {
             let inv_span = (2.0 * step) as f32;
             let ex_p = self.sample_plane(V7_PLANE_E_AMB, gx + step, gy)
                 + self.sample_plane(V7_PLANE_E_ORG, gx + step, gy);
@@ -242,27 +264,56 @@ impl V7FieldState {
                 + self.sample_plane(V7_PLANE_E_ORG, gx, gy - step);
             egx += weight * (ex_p - ex_m) / inv_span;
             egy += weight * (ey_p - ey_m) / inv_span;
+        }
 
-            let mut s_xp = 0.0_f32;
-            let mut s_xm = 0.0_f32;
-            let mut s_yp = 0.0_f32;
-            let mut s_ym = 0.0_f32;
-            for (c, &w_p) in scent_probe.iter().enumerate() {
-                s_xp += w_p * self.sample_plane(V7_PLANE_SCENT0 + c, gx + step, gy);
-                s_xm += w_p * self.sample_plane(V7_PLANE_SCENT0 + c, gx - step, gy);
-                s_yp += w_p * self.sample_plane(V7_PLANE_SCENT0 + c, gx, gy + step);
-                s_ym += w_p * self.sample_plane(V7_PLANE_SCENT0 + c, gx, gy - step);
+        // Short-range morphogen gradient (1.5 and 4.0 grid cells -> sharp membranes & organs)
+        let mut sgx = 0.0_f32;
+        let mut sgy = 0.0_f32;
+        for &(step, weight) in &[(1.5_f64, 0.60_f32), (4.0_f64, 0.40_f32)] {
+            let inv_span = (2.0 * step) as f32;
+            let mut xp = 0.0_f32;
+            let mut xm = 0.0_f32;
+            let mut yp = 0.0_f32;
+            let mut ym = 0.0_f32;
+            for (k, &wp) in short_probe.iter().enumerate() {
+                let p = V7_PLANE_SCENT0 + k;
+                xp += wp * self.sample_plane(p, gx + step, gy);
+                xm += wp * self.sample_plane(p, gx - step, gy);
+                yp += wp * self.sample_plane(p, gx, gy + step);
+                ym += wp * self.sample_plane(p, gx, gy - step);
             }
-            sgx += weight * (s_xp - s_xm) / inv_span;
-            sgy += weight * (s_yp - s_ym) / inv_span;
+            sgx += weight * (xp - xm) / inv_span;
+            sgy += weight * (yp - ym) / inv_span;
+        }
+
+        // Long-range morphogen gradient (3.0 and 10.0 grid cells -> concentric shells & moats)
+        let mut lgx = 0.0_f32;
+        let mut lgy = 0.0_f32;
+        for &(step, weight) in &[(3.0_f64, 0.55_f32), (10.0_f64, 0.45_f32)] {
+            let inv_span = (2.0 * step) as f32;
+            let mut xp = 0.0_f32;
+            let mut xm = 0.0_f32;
+            let mut yp = 0.0_f32;
+            let mut ym = 0.0_f32;
+            for (k, &wp) in long_probe.iter().enumerate() {
+                let p = V7_PLANE_SCENT0 + 2 + k;
+                xp += wp * self.sample_plane(p, gx + step, gy);
+                xm += wp * self.sample_plane(p, gx - step, gy);
+                yp += wp * self.sample_plane(p, gx, gy + step);
+                ym += wp * self.sample_plane(p, gx, gy - step);
+            }
+            lgx += weight * (xp - xm) / inv_span;
+            lgy += weight * (yp - ym) / inv_span;
         }
 
         V7FieldSample {
             e_amb,
             e_org,
             scent,
+            lap_long,
             e_grad: [egx, egy],
-            scent_grad: [sgx, sgy],
+            short_grad: [sgx, sgy],
+            long_grad: [lgx, lgy],
         }
     }
 
@@ -311,8 +362,14 @@ impl V7FieldState {
             inv_dx2,
             inv_dy2,
         );
+        // Two physical morphogen length scales:
+        // - M_0, M_1: short-range local morphogens (membranes, polarity, trails)
+        // - M_2, M_3: long-range diffusing morphogens (concentric rings, stand-off shells, moats)
+        let d_short = v7.field.scent_diffusion * 0.25;
+        let d_long = v7.field.scent_diffusion * 2.50;
         for c in 0..V7_SCENT {
             let p = V7_PLANE_SCENT0 + c;
+            let diff_c = if c < 2 { d_short } else { d_long };
             diffuse_plane_neumann(
                 &mut self.planes[p * n..(p + 1) * n],
                 &mut scratch,
@@ -320,17 +377,18 @@ impl V7FieldState {
                 gw,
                 gh,
                 self.clamp_y,
-                v7.field.scent_diffusion,
+                diff_c,
                 dt,
                 inv_dx2,
                 inv_dy2,
             );
         }
 
-        // 2. Exponential decay
+        // 2. Exponential decay (matched to two morphogen scales)
         let k_amb = (-v7.field.energy_decay_per_second * dt).exp() as f32;
         let k_org = (-v7.field.organic_decay_per_second * dt).exp() as f32;
-        let k_scent = (-v7.field.scent_decay_per_second * dt).exp() as f32;
+        let k_scent_short = (-(v7.field.scent_decay_per_second * 1.40) * dt).exp() as f32;
+        let k_scent_long = (-(v7.field.scent_decay_per_second * 0.45) * dt).exp() as f32;
         for c in 0..n {
             if self.barrier[c] != 0 {
                 self.planes[V7_PLANE_E_AMB * n + c] = 0.0;
@@ -344,9 +402,10 @@ impl V7FieldState {
                 (self.planes[V7_PLANE_E_AMB * n + c] * k_amb).max(0.0);
             self.planes[V7_PLANE_E_ORG * n + c] =
                 (self.planes[V7_PLANE_E_ORG * n + c] * k_org).max(0.0);
-            for s in 0..V7_SCENT {
-                self.planes[(V7_PLANE_SCENT0 + s) * n + c] *= k_scent;
-            }
+            self.planes[V7_PLANE_SCENT0 * n + c] *= k_scent_short;
+            self.planes[(V7_PLANE_SCENT0 + 1) * n + c] *= k_scent_short;
+            self.planes[(V7_PLANE_SCENT0 + 2) * n + c] *= k_scent_long;
+            self.planes[(V7_PLANE_SCENT0 + 3) * n + c] *= k_scent_long;
         }
         let e_after_decay = self.total_energy();
         let decayed = (e_before - e_after_decay).max(0.0);
@@ -657,68 +716,176 @@ fn inject_v7_sources(
     actual_injected
 }
 
-/// Construct deterministic static Neumann barrier mask (`0 = open`, `1 = wall`).
+/// Exact analytical signed distance (`sdf <= 0` inside solid wall) and outward unit normal `(nx, ny)`
+/// in continuous world units. Shared verbatim with Metal (`v7_kernels.metal`) so organisms slide
+/// smoothly around curved stone arches and 4K renders have zero grid staircase artifacts.
 #[must_use]
-pub fn build_v7_barriers(gw: usize, gh: usize, v7: &V7Config) -> Vec<u8> {
-    let mut mask = vec![0_u8; gw * gh];
+pub fn v7_barrier_sdf(
+    x: f64,
+    y: f64,
+    ww: f64,
+    wh: f64,
+    gw: usize,
+    gh: usize,
+    v7: &V7Config,
+) -> (f64, f64, f64) {
     match v7.field.layout.as_str() {
-        "chambers" => {
-            let cx = (v7.field.chamber_count_x as usize).max(1);
-            let cy = (v7.field.chamber_count_y as usize).max(1);
-            let thick = (v7.field.wall_thickness_cells as usize).max(1);
-            let slit = v7.field.slit_width_cells as usize;
-            let room_w = (gw / cx).max(1);
-            let room_h = (gh / cy).max(1);
-            for y in 0..gh {
-                let ry = y % room_h;
-                let near_y_wall = ry < thick;
-                let mid_y = (ry as isize - (room_h as isize) / 2).unsigned_abs() * 2 < slit;
-                for x in 0..gw {
-                    let rx = x % room_w;
-                    let near_x_wall = rx < thick;
-                    let mid_x = (rx as isize - (room_w as isize) / 2).unsigned_abs() * 2 < slit;
-                    if (near_x_wall && !mid_y) || (near_y_wall && !mid_x) {
-                        mask[y * gw + x] = 1;
-                    }
-                }
-            }
-        }
         "baffles" => {
-            // Organic curved flow baffles inspired by Fraser's curved habitat dividers:
-            // create sheltered coves, narrow straits, and eddies without rigid box grids!
-            let thick = ((v7.field.wall_thickness_cells as f64).max(1.5)) * 1.1;
+            let dim = ww.min(wh);
+            let cell_w = ww / (gw.max(1) as f64);
+            let half_t = (f64::from(v7.field.wall_thickness_cells).max(1.5) * 0.55) * cell_w;
             let arcs: &[(f64, f64, f64, f64, f64)] = &[
-                // (cx_frac, cy_frac, r_frac, ang_start, ang_end) — cleanly separated curved channels
                 (0.24, 0.28, 0.14, 0.25, 2.35),
                 (0.76, 0.27, 0.15, 2.15, 4.25),
                 (0.50, 0.50, 0.12, 0.65, 2.55),
                 (0.24, 0.76, 0.14, 3.45, 5.45),
                 (0.76, 0.75, 0.14, 4.85, 6.75),
             ];
-            let dim = (gw.min(gh)) as f64;
-            for y in 0..gh {
-                for x in 0..gw {
-                    let fx = (x as f64 + 0.5) / (gw as f64);
-                    let fy = (y as f64 + 0.5) / (gh as f64);
-                    for &(ax, ay, ar, a0, a1) in arcs {
-                        let ddx = fx - ax;
-                        let ddy = fy - ay;
-                        let r = (ddx * ddx + ddy * ddy).sqrt();
-                        if (r - ar).abs() * dim <= thick * 0.5 {
-                            let mut ang = ddy.atan2(ddx);
-                            if ang < 0.0 {
-                                ang += TAU;
-                            }
-                            if (ang >= a0 && ang <= a1) || (ang + TAU >= a0 && ang + TAU <= a1) {
-                                mask[y * gw + x] = 1;
-                                break;
-                            }
-                        }
+            let mut best_d = 1.0e9_f64;
+            let mut best_nx = 0.0_f64;
+            let mut best_ny = 0.0_f64;
+            for &(ax_f, ay_f, ar_f, a0, a1) in arcs {
+                let cx = ax_f * ww;
+                let cy = ay_f * wh;
+                let r_arc = ar_f * dim;
+                let mut dx = x - cx;
+                if dx > 0.5 * ww {
+                    dx -= ww;
+                } else if dx < -0.5 * ww {
+                    dx += ww;
+                }
+                let mut dy = y - cy;
+                if dy > 0.5 * wh {
+                    dy -= wh;
+                } else if dy < -0.5 * wh {
+                    dy += wh;
+                }
+                let a_mid = 0.5 * (a0 + a1);
+                let a_half = 0.5 * (a1 - a0);
+                let cm = a_mid.cos();
+                let sm = a_mid.sin();
+                // Rotate into arc symmetry frame (x-axis = bisector of arc)
+                let lx = dx * cm + dy * sm;
+                let ly = -dx * sm + dy * cm;
+                let sgn = if ly >= 0.0 { 1.0 } else { -1.0 };
+                let ay = ly.abs();
+                let ang = ay.atan2(lx);
+                let (dist_cl, lnx, lny) = if ang <= a_half {
+                    let r = (lx * lx + ly * ly).sqrt();
+                    if r > 1e-9 {
+                        let diff = r - r_arc;
+                        let s = if diff >= 0.0 { 1.0 } else { -1.0 };
+                        (diff.abs(), s * (lx / r), s * (ly / r))
+                    } else {
+                        (r_arc, 1.0, 0.0)
                     }
+                } else {
+                    let ex = r_arc * a_half.cos();
+                    let ey = sgn * r_arc * a_half.sin();
+                    let rx = lx - ex;
+                    let ry = ly - ey;
+                    let r = (rx * rx + ry * ry).sqrt();
+                    if r > 1e-9 {
+                        (r, rx / r, ry / r)
+                    } else {
+                        (0.0, a_half.cos(), sgn * a_half.sin())
+                    }
+                };
+                let sdf = dist_cl - half_t;
+                if sdf < best_d {
+                    best_d = sdf;
+                    best_nx = lnx * cm - lny * sm;
+                    best_ny = lnx * sm + lny * cm;
                 }
             }
+            (best_d, best_nx, best_ny)
         }
-        _ => {}
+        "chambers" => {
+            let cx = (v7.field.chamber_count_x as f64).max(1.0);
+            let cy = (v7.field.chamber_count_y as f64).max(1.0);
+            let cell_x = ww / (gw.max(1) as f64);
+            let cell_y = wh / (gh.max(1) as f64);
+            let half_tx = 0.5 * (f64::from(v7.field.wall_thickness_cells).max(1.0) * cell_x);
+            let half_ty = 0.5 * (f64::from(v7.field.wall_thickness_cells).max(1.0) * cell_y);
+            let slit_x = 0.5 * (f64::from(v7.field.slit_width_cells) * cell_x);
+            let slit_y = 0.5 * (f64::from(v7.field.slit_width_cells) * cell_y);
+            let room_w = ww / cx;
+            let room_h = wh / cy;
+
+            // Local coords inside nearest chamber tile centered at walls rx=0, ry=0
+            let rx_raw = x.rem_euclid(room_w);
+            let ry_raw = y.rem_euclid(room_h);
+            let dx_wall = if rx_raw <= 0.5 * room_w {
+                rx_raw
+            } else {
+                rx_raw - room_w
+            };
+            let dy_wall = if ry_raw <= 0.5 * room_h {
+                ry_raw
+            } else {
+                ry_raw - room_h
+            };
+
+            // Vertical wall along dx_wall = 0, broken by slit at ry_raw = 0.5 * room_h
+            let dist_to_slit_y = (ry_raw - 0.5 * room_h).abs();
+            let (d_vw, nx_v, ny_v) = if dist_to_slit_y >= slit_y {
+                let s = if dx_wall >= 0.0 { 1.0 } else { -1.0 };
+                (dx_wall.abs() - half_tx, s, 0.0)
+            } else {
+                let dy_post = slit_y - dist_to_slit_y;
+                let s_y = if ry_raw >= 0.5 * room_h { -1.0 } else { 1.0 };
+                let r = (dx_wall * dx_wall + dy_post * dy_post).sqrt();
+                if r > 1e-9 {
+                    (r - half_tx, dx_wall / r, s_y * (dy_post / r))
+                } else {
+                    (-half_tx, 1.0, 0.0)
+                }
+            };
+
+            // Horizontal wall along dy_wall = 0, broken by slit at rx_raw = 0.5 * room_w
+            let dist_to_slit_x = (rx_raw - 0.5 * room_w).abs();
+            let (d_hw, nx_h, ny_h) = if dist_to_slit_x >= slit_x {
+                let s = if dy_wall >= 0.0 { 1.0 } else { -1.0 };
+                (dy_wall.abs() - half_ty, 0.0, s)
+            } else {
+                let dx_post = slit_x - dist_to_slit_x;
+                let s_x = if rx_raw >= 0.5 * room_w { -1.0 } else { 1.0 };
+                let r = (dx_post * dx_post + dy_wall * dy_wall).sqrt();
+                if r > 1e-9 {
+                    (r - half_ty, s_x * (dx_post / r), dy_wall / r)
+                } else {
+                    (-half_ty, 0.0, 1.0)
+                }
+            };
+
+            if d_vw <= d_hw {
+                (d_vw, nx_v, ny_v)
+            } else {
+                (d_hw, nx_h, ny_h)
+            }
+        }
+        _ => (1.0e9, 0.0, 0.0),
+    }
+}
+
+/// Construct deterministic static Neumann barrier mask (`0 = open`, `1 = wall`) from `v7_barrier_sdf`.
+#[must_use]
+pub fn build_v7_barriers(gw: usize, gh: usize, ww: f64, wh: f64, v7: &V7Config) -> Vec<u8> {
+    let mut mask = vec![0_u8; gw * gh];
+    if !matches!(v7.field.layout.as_str(), "baffles" | "chambers") {
+        return mask;
+    }
+    let dx = ww / (gw.max(1) as f64);
+    let dy = wh / (gh.max(1) as f64);
+    for y in 0..gh {
+        let py = (y as f64 + 0.5) * dy;
+        for x in 0..gw {
+            let px = (x as f64 + 0.5) * dx;
+            let (sdf, _, _) = v7_barrier_sdf(px, py, ww, wh, gw, gh, v7);
+            if sdf <= 0.0 {
+                mask[y * gw + x] = 1;
+            }
+        }
     }
     mask
 }

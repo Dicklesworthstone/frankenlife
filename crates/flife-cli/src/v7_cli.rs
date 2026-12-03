@@ -453,6 +453,11 @@ fn apply_v7_ab_switch(cfg: &mut RunConfig, key: &str, val: &str) -> Result<(), C
         "particle_life_enabled" | "pl" => v7.physics.particle_life_enabled = parse_bool(val)?,
         "particle_life_strength" | "k_pl" => v7.physics.particle_life_strength = parse_f64(val)?,
         "kin_cohesion_bias" | "kin_bias" => v7.physics.kin_cohesion_bias = parse_f64(val)?,
+        "adhesion_strength" | "adhesion" => v7.physics.adhesion_strength = parse_f64(val)?,
+        "aniso_membrane_strength" | "aniso" => {
+            v7.physics.aniso_membrane_strength = parse_f64(val)?;
+        }
+        "chem_taxis_speed" | "chem_spd" => v7.physics.chem_taxis_speed = parse_f64(val)?,
         "polarity_alignment" | "align" => v7.physics.polarity_alignment = parse_f64(val)?,
         "drag_rate" | "drag" => v7.physics.drag_rate = parse_f64(val)?,
         "max_acceleration" | "max_acc" => v7.physics.max_acceleration = parse_f64(val)?,
@@ -520,6 +525,10 @@ fn apply_v7_ab_switch(cfg: &mut RunConfig, key: &str, val: &str) -> Result<(), C
         "interact_k_std" | "k_std" => v7.ecology.interact_k_std = parse_f64(val)?,
         "gene_id_std" | "g_std" => v7.ecology.gene_id_std = parse_f64(val)?,
         "asymmetric_state_kick" | "kick" => v7.ecology.asymmetric_state_kick = parse_f64(val)?,
+        "surface_crowding_penalty" | "crowd_pen" => {
+            v7.ecology.surface_crowding_penalty = parse_f64(val)?;
+        }
+        "halo_toxicity_rate" | "halo_tox" => v7.ecology.halo_toxicity_rate = parse_f64(val)?,
 
         // Core ecology knobs
         "basal" | "basal_energy_per_second" => cfg.costs.basal_energy_per_second = parse_f64(val)?,

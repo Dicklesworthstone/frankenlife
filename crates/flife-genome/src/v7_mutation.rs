@@ -72,7 +72,7 @@ pub fn founder_v7_genome(
             let row = idx / 4;
             let col = idx % 4;
             let u = (half_open_unit(word) as f32) * 2.0 - 1.0; // [-1, 1]
-            let diag_bias = if row == col { 0.55 } else { 0.0 };
+            let diag_bias = if row == col { 0.15 } else { 0.0 };
             interact_k[idx] = (u * 1.25 + diag_bias).clamp(-2.0, 2.0);
         }
     }
@@ -146,12 +146,11 @@ pub fn mutate_v7_child(
     let mut interact_k = parent.interact_k;
     let mut weights_f16 = parent.weights_f16.clone();
 
+    // True clonal somatic development: within-body somatic divisions preserve exact `gene_id`
+    // and `interact_k` (zero self-cannibalism!), reserving speciation & matrix mutation for
+    // germline spore/bud divisions!
     let (p_w, k_std, g_std) = if is_somatic {
-        (
-            v7.ecology.somatic_weight_probability as f32,
-            (v7.ecology.interact_k_std * 0.20) as f32,
-            (v7.ecology.gene_id_std * 0.15) as f32,
-        )
+        (v7.ecology.somatic_weight_probability as f32, 0.0_f32, 0.0_f32)
     } else {
         (
             v7.ecology.germline_weight_probability as f32,

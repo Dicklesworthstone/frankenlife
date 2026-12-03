@@ -5,12 +5,12 @@ using namespace metal;
 // 100% GPU-resident Apple Silicon Metal 3.0 Kernels + GPU Darkfield & Organic Voronoi Renderer.
 // Exact 1:1 mirror of CPU scalar reference oracle `flife-engine::v7_world`.
 
-constant int V7_PLANES       = 6;  // E_amb, E_org, C_0..C_3
+constant int V7_PLANES       = 6;  // E_amb, E_org, M_0..M_1 (short), M_2..M_3 (long)
 constant int V7_SCENT        = 4;
 constant int V7_STATE_LEN    = 4;
 constant int V7_K_LEN        = 16;
-constant int V7_INPUT_LEN    = 28;
-constant int V7_RAW_OUT_LEN  = 12;
+constant int V7_INPUT_LEN    = 32;
+constant int V7_RAW_OUT_LEN  = 16;
 constant uint V7_MAX_SCAN    = 80u;
 constant uint V7_NO_IDX      = 0xFFFFFFFFu;
 constant float V7_LYSIS_E    = 0.35f;
@@ -54,6 +54,11 @@ constant int CU_SEED_HI    = 17;
 constant int CU_TICK_LO    = 18;
 constant int CU_TICK_HI    = 19;
 constant int CU_COOLDOWN_T = 20;
+constant int CU_LAYOUT_ID  = 21; // 0=open/benthic, 1=chambers, 2=baffles
+constant int CU_CH_X       = 22;
+constant int CU_CH_Y       = 23;
+constant int CU_WALL_THICK = 24;
+constant int CU_SLIT_W     = 25;
 
 // cfg_f (64 floats)
 constant int CF_WORLD_W       = 0;
@@ -65,7 +70,7 @@ constant int CF_K_REP         = 5;
 constant int CF_K_PL          = 6;
 constant int CF_KIN_BIAS      = 7;
 constant int CF_ALIGN_ALPHA   = 8;  // 1 - exp(-polarity_alignment * dt)
-constant int CF_DRAG_KEEP     = 9;  // exp(-drag_rate * dt)
+constant int CF_ALPHA_V       = 9;  // 1 - exp(-drag_rate * dt) (overdamped Stokes-flow glide)
 constant int CF_MAX_ACC       = 10;
 constant int CF_MAX_SPD       = 11;
 constant int CF_TURN_LIM      = 12;
@@ -74,7 +79,7 @@ constant int CF_STATE_RATE    = 14;
 constant int CF_GRAVITY       = 15;
 constant int CF_KEEP_AMB      = 16;
 constant int CF_KEEP_ORG      = 17;
-constant int CF_KEEP_SCENT    = 18;
+constant int CF_KEEP_SCENT_S  = 18;
 constant int CF_SCENT_EMIT    = 19; // scent_emit_rate * dt
 constant int CF_SCENT_FORCE   = 20;
 constant int CF_POWER_AREA    = 21;
@@ -109,6 +114,12 @@ constant int CF_MIN_CHILD_E   = 49;
 constant int CF_MIN_PAR_AFTER = 50;
 constant int CF_CHILD_FRAC    = 51;
 constant int CF_UPTAKE_KM     = 52;
+constant int CF_KEEP_SCENT_L  = 53;
+constant int CF_ADH_STR       = 54;
+constant int CF_ANISO_STR     = 55;
+constant int CF_CHEM_SPD      = 56;
+constant int CF_CROWD_PEN     = 57;
+constant int CF_HALO_TOX      = 58;
 
 // Queues / stats atomic uints (16 uints)
 constant int Q_FREE_TOP   = 0;
@@ -355,57 +366,194 @@ static inline void cic_footprint_v7(
     cells = uint4(c0, c1, c2, c3);
 }
 
-static inline float4 step_pos_barriers_v7(
+// Exact analytical signed distance (`sdf <= 0` inside solid barrier) + outward unit normal (nx, ny)
+// Mirrors Rust `flife_field::v7::v7_barrier_sdf` identically for both laminar wall sliding and 4K stone rendering.
+static inline float3 v7_barrier_sdf_msl(
     float x,
     float y,
-    float vx,
-    float vy,
+    float ww,
+    float wh,
+    const device uint* cfg_u
+) {
+    uint layout = cfg_u[CU_LAYOUT_ID];
+    if (layout == 0u) return float3(1e9f, 0.0f, 0.0f);
+
+    float gw = float(max(cfg_u[CU_GX], 1u));
+    float gh = float(max(cfg_u[CU_GY], 1u));
+    float wall_cells = float(max(cfg_u[CU_WALL_THICK], 1u));
+
+    if (layout == 2u) {
+        // 5 curved stone baffles with rounded capsule endcaps
+        float dim = min(ww, wh);
+        float cell_w = ww / gw;
+        float half_t = max(wall_cells, 1.5f) * 0.55f * cell_w;
+        const float arcs[5][5] = {
+            {0.24f, 0.28f, 0.14f, 0.25f, 2.35f},
+            {0.76f, 0.27f, 0.15f, 2.15f, 4.25f},
+            {0.50f, 0.50f, 0.12f, 0.65f, 2.55f},
+            {0.24f, 0.76f, 0.14f, 3.45f, 5.45f},
+            {0.76f, 0.75f, 0.14f, 4.85f, 6.75f},
+        };
+        float best_d = 1e9f;
+        float2 best_n = float2(0.0f);
+        for (int a = 0; a < 5; ++a) {
+            float cx = arcs[a][0] * ww;
+            float cy = arcs[a][1] * wh;
+            float r_arc = arcs[a][2] * dim;
+            float a0 = arcs[a][3];
+            float a1 = arcs[a][4];
+            float dx = x - cx;
+            if (dx > 0.5f * ww) dx -= ww;
+            else if (dx < -0.5f * ww) dx += ww;
+            float dy = y - cy;
+            if (dy > 0.5f * wh) dy -= wh;
+            else if (dy < -0.5f * wh) dy += wh;
+            float a_mid = 0.5f * (a0 + a1);
+            float a_half = 0.5f * (a1 - a0);
+            float cm = cos(a_mid);
+            float sm = sin(a_mid);
+            float lx = dx * cm + dy * sm;
+            float ly = -dx * sm + dy * cm;
+            float sgn = (ly >= 0.0f) ? 1.0f : -1.0f;
+            float ay = fabs(ly);
+            float ang = atan2(ay, lx);
+            float dist_cl;
+            float2 ln;
+            if (ang <= a_half) {
+                float r = sqrt(lx * lx + ly * ly);
+                if (r > 1e-6f) {
+                    float diff = r - r_arc;
+                    float s = (diff >= 0.0f) ? 1.0f : -1.0f;
+                    dist_cl = fabs(diff);
+                    ln = float2(s * (lx / r), s * (ly / r));
+                } else {
+                    dist_cl = r_arc;
+                    ln = float2(1.0f, 0.0f);
+                }
+            } else {
+                float ex = r_arc * cos(a_half);
+                float ey = sgn * r_arc * sin(a_half);
+                float2 rv = float2(lx - ex, ly - ey);
+                float r = length(rv);
+                if (r > 1e-6f) {
+                    dist_cl = r;
+                    ln = rv * (1.0f / r);
+                } else {
+                    dist_cl = 0.0f;
+                    ln = float2(cos(a_half), sgn * sin(a_half));
+                }
+            }
+            float sdf = dist_cl - half_t;
+            if (sdf < best_d) {
+                best_d = sdf;
+                best_n = float2(ln.x * cm - ln.y * sm, ln.x * sm + ln.y * cm);
+            }
+        }
+        return float3(best_d, best_n.x, best_n.y);
+    }
+
+    // layout == 1: chambers with rounded doorway posts
+    float ch_x = float(max(cfg_u[CU_CH_X], 1u));
+    float ch_y = float(max(cfg_u[CU_CH_Y], 1u));
+    float cell_x = ww / gw;
+    float cell_y = wh / gh;
+    float half_tx = 0.5f * wall_cells * cell_x;
+    float half_ty = 0.5f * wall_cells * cell_y;
+    float slit_x = 0.5f * float(cfg_u[CU_SLIT_W]) * cell_x;
+    float slit_y = 0.5f * float(cfg_u[CU_SLIT_W]) * cell_y;
+    float room_w = ww / ch_x;
+    float room_h = wh / ch_y;
+
+    float rx_raw = wrap_pos(x, room_w);
+    float ry_raw = wrap_pos(y, room_h);
+    float dx_wall = (rx_raw <= 0.5f * room_w) ? rx_raw : (rx_raw - room_w);
+    float dy_wall = (ry_raw <= 0.5f * room_h) ? ry_raw : (ry_raw - room_h);
+
+    float dist_slit_y = fabs(ry_raw - 0.5f * room_h);
+    float d_vw;
+    float2 nv;
+    if (dist_slit_y >= slit_y) {
+        d_vw = fabs(dx_wall) - half_tx;
+        nv = float2((dx_wall >= 0.0f) ? 1.0f : -1.0f, 0.0f);
+    } else {
+        float dy_p = slit_y - dist_slit_y;
+        float sy = (ry_raw >= 0.5f * room_h) ? -1.0f : 1.0f;
+        float r = sqrt(dx_wall * dx_wall + dy_p * dy_p);
+        d_vw = r - half_tx;
+        nv = (r > 1e-6f) ? float2(dx_wall / r, sy * (dy_p / r)) : float2(1.0f, 0.0f);
+    }
+
+    float dist_slit_x = fabs(rx_raw - 0.5f * room_w);
+    float d_hw;
+    float2 nh;
+    if (dist_slit_x >= slit_x) {
+        d_hw = fabs(dy_wall) - half_ty;
+        nh = float2(0.0f, (dy_wall >= 0.0f) ? 1.0f : -1.0f);
+    } else {
+        float dx_p = slit_x - dist_slit_x;
+        float sx = (rx_raw >= 0.5f * room_w) ? -1.0f : 1.0f;
+        float r = sqrt(dx_p * dx_p + dy_wall * dy_wall);
+        d_hw = r - half_ty;
+        nh = (r > 1e-6f) ? float2(sx * (dx_p / r), dy_wall / r) : float2(0.0f, 1.0f);
+    }
+
+    return (d_vw <= d_hw) ? float3(d_vw, nv.x, nv.y) : float3(d_hw, nh.x, nh.y);
+}
+
+static inline float4 step_pos_sdf_v7(
+    float x,
+    float y,
+    float v_step_x,
+    float v_step_y,
+    float vx_glide,
+    float vy_glide,
+    float r0,
     float dt,
     float ww,
     float wh,
     int gw,
     int gh,
     bool clamp_y,
+    const device uint* cfg_u,
     const device uint* barrier
 ) {
     const float eps = 1e-4f;
-    float nx = wrap_pos(x + vx * dt, ww);
+    float nx = wrap_pos(x + v_step_x * dt, ww);
     float ny;
     if (clamp_y) {
-        float raw = y + vy * dt;
+        float raw = y + v_step_y * dt;
         if (raw < eps) {
-            vy = fabs(vy) * 0.5f;
+            vy_glide = max(vy_glide, 0.0f);
             ny = eps;
         } else if (raw > wh - eps) {
-            vy = -fabs(vy) * 0.5f;
+            vy_glide = min(vy_glide, 0.0f);
             ny = wh - eps;
         } else {
             ny = raw;
         }
     } else {
-        ny = wrap_pos(y + vy * dt, wh);
+        ny = wrap_pos(y + v_step_y * dt, wh);
     }
-    int gx = min(max(int(floor((nx / ww) * float(gw))) % gw, 0), gw - 1);
-    int gy = clamp(int(floor((ny / wh) * float(gh))), 0, gh - 1);
-    if (barrier[gy * gw + gx] != 0u) {
-        int gx_old = min(max(int(floor((x / ww) * float(gw))) % gw, 0), gw - 1);
-        int gy_old = clamp(int(floor((y / wh) * float(gh))), 0, gh - 1);
-        bool x_open = (barrier[gy_old * gw + gx] == 0u);
-        bool y_open = (barrier[gy * gw + gx_old] == 0u);
-        if (x_open && !y_open) {
-            ny = y;
-            vy = -vy * 0.4f;
-        } else if (y_open && !x_open) {
+
+    float3 s = v7_barrier_sdf_msl(nx, ny, ww, wh, cfg_u);
+    float clearance = r0 * 0.75f;
+    if (s.x < clearance) {
+        float push = clearance - s.x;
+        nx = wrap_pos(nx + s.y * push, ww);
+        ny = clamp_y ? clamp(ny + s.z * push, eps, wh - eps) : wrap_pos(ny + s.z * push, wh);
+        float vn = vx_glide * s.y + vy_glide * s.z;
+        if (vn < 0.0f) {
+            vx_glide -= vn * s.y;
+            vy_glide -= vn * s.z;
+        }
+        int gx = min(max(int(floor((nx / ww) * float(gw))) % gw, 0), gw - 1);
+        int gy = clamp(int(floor((ny / wh) * float(gh))), 0, gh - 1);
+        if (barrier[gy * gw + gx] != 0u) {
             nx = x;
-            vx = -vx * 0.4f;
-        } else {
-            nx = x;
             ny = y;
-            vx = -vx * 0.4f;
-            vy = -vy * 0.4f;
         }
     }
-    return float4(nx, ny, vx, vy);
+    return float4(nx, ny, vx_glide, vy_glide);
 }
 
 // ─── Kernel 1: Zero per-tick accumulators, bins, density & queues ───────────
@@ -631,10 +779,12 @@ kernel void v7_decay_and_weights(
                 max(field_cur[PLANE_E_AMB * cells + int(tid)] * cfg_f[CF_KEEP_AMB], 0.0f);
             field_cur[PLANE_E_ORG * cells + int(tid)] =
                 max(field_cur[PLANE_E_ORG * cells + int(tid)] * cfg_f[CF_KEEP_ORG], 0.0f);
-            float ks = cfg_f[CF_KEEP_SCENT];
-            for (int s = 0; s < V7_SCENT; ++s) {
-                field_cur[(PLANE_SCENT0 + s) * cells + int(tid)] *= ks;
-            }
+            float ks_s = cfg_f[CF_KEEP_SCENT_S];
+            float ks_l = cfg_f[CF_KEEP_SCENT_L];
+            field_cur[(PLANE_SCENT0 + 0) * cells + int(tid)] *= ks_s;
+            field_cur[(PLANE_SCENT0 + 1) * cells + int(tid)] *= ks_s;
+            field_cur[(PLANE_SCENT0 + 2) * cells + int(tid)] *= ks_l;
+            field_cur[(PLANE_SCENT0 + 3) * cells + int(tid)] *= ks_l;
 
             uint res_mode = cfg_u[CU_RES_MODE];
             uint src_cnt = cfg_u[CU_SRC_CNT];
@@ -796,6 +946,7 @@ kernel void v7_phase1_sense_brain_demand(
     float r0 = cfg_f[CF_R0];
     float r_int = cfg_f[CF_R_INT];
     float r_int2 = r_int * r_int;
+    float r_quad = 2.6f * r0;
     float r_mate2 = (2.8f * r0) * (2.8f * r0);
 
     uint base_o = i * uint(ORG_F4);
@@ -817,6 +968,9 @@ kernel void v7_phase1_sense_brain_demand(
     uint nonkin_cnt = 0u;
     float2 kin_g = float2(0.0f);
     float2 nonkin_g = float2(0.0f);
+    float q_ax_sum = 0.0f;
+    float q_diag_sum = 0.0f;
+    float wq_sum = 0.0f;
     float4 s_sum = float4(0.0f);
     float4 s_grad_fwd = float4(0.0f);
     float w_nb_sum = 0.0f;
@@ -848,7 +1002,7 @@ kernel void v7_phase1_sense_brain_demand(
                         float4 gj = org_cur[jb + 4u];
                         float4 sj = org_cur[jb + 2u];
                         float q_kin = dot(gi, gj);
-                        if (d < 2.6f * r0) {
+                        if (d < 2.2f * r0) {
                             if (q_kin > 0.45f) kin_cnt++;
                             else nonkin_cnt++;
                         }
@@ -859,6 +1013,13 @@ kernel void v7_phase1_sense_brain_demand(
                             best_m = j;
                         }
                         float fwd_proj = u.x * cos_h + u.y * sin_h;
+                        float lat_proj = -u.x * sin_h + u.y * cos_h;
+                        if (d < r_quad) {
+                            float wq = max(1.0f - d / r_quad, 0.0f);
+                            q_ax_sum += wq * (fwd_proj * fwd_proj - lat_proj * lat_proj);
+                            q_diag_sum += wq * (2.0f * fwd_proj * lat_proj);
+                            wq_sum += wq;
+                        }
                         w_nb_sum += w;
                         s_sum += w * sj;
                         s_grad_fwd += (w * fwd_proj) * (sj - st);
@@ -869,10 +1030,12 @@ kernel void v7_phase1_sense_brain_demand(
         }
     }
 
+    float q_ax = clamp(q_ax_sum / (wq_sum + 1.0f), -1.0f, 1.0f);
+    float q_diag = clamp(q_diag_sum / (wq_sum + 1.0f), -1.0f, 1.0f);
     float4 s_nb = (w_nb_sum > 1e-6f) ? (s_sum / w_nb_sum) : st;
-    float4 s_gf = (w_nb_sum > 1e-6f) ? clamp(s_grad_fwd / w_nb_sum, -2.0f, 2.0f) : float4(0.0f);
+    float4 s_gf = (w_nb_sum > 1e-6f) ? clamp(s_grad_fwd / w_nb_sum, -1.0f, 1.0f) : float4(0.0f);
 
-    // 3-octave macro-field sensing (1.5, 6.0, 18.0 grid cells) + asymmetric K^T s morphogen probe
+    // Crisp two-scale morphogen & energy sensing (cell-scale fine + macro rings/moats)
     float gx_f = wrap_pos(pv.x, ww) / ww * float(gw) - 0.5f;
     float gy_f = clamp_y
         ? (clamp(pv.y / wh, 0.0f, 1.0f - 1e-6f) * float(gh) - 0.5f)
@@ -883,19 +1046,34 @@ kernel void v7_phase1_sense_brain_demand(
     float sc1 = sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f, gy_f, gw, gh, clamp_y);
     float sc2 = sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f, gw, gh, clamp_y);
     float sc3 = sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f, gw, gh, clamp_y);
+
+    // Center-surround radial contrast (Laplacian) of long morphogens M_2, M_3 at ring r = 6
+    float lap2 = sc2 - 0.25f * (
+        sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f + 6.0f, gy_f, gw, gh, clamp_y)
+      + sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f - 6.0f, gy_f, gw, gh, clamp_y)
+      + sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f + 6.0f, gw, gh, clamp_y)
+      + sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f - 6.0f, gw, gh, clamp_y)
+    );
+    float lap3 = sc3 - 0.25f * (
+        sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f + 6.0f, gy_f, gw, gh, clamp_y)
+      + sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f - 6.0f, gy_f, gw, gh, clamp_y)
+      + sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f + 6.0f, gw, gh, clamp_y)
+      + sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f - 6.0f, gw, gh, clamp_y)
+    );
+
     float4 k0_s = org_cur[base_o + 5u];
     float4 k1_s = org_cur[base_o + 6u];
     float4 k2_s = org_cur[base_o + 7u];
     float4 k3_s = org_cur[base_o + 8u];
     float4 pref_raw = st.x * k0_s + st.y * k1_s + st.z * k2_s + st.w * k3_s;
-    float4 probe = pref_raw * (1.0f / max(length(pref_raw), 1.0f));
+    float2 p_short = pref_raw.xy * (1.0f / max(length(pref_raw.xy), 0.5f));
+    float2 p_long  = pref_raw.zw * (1.0f / max(length(pref_raw.zw), 0.5f));
 
     float2 e_grad = float2(0.0f);
-    float2 s_grad = float2(0.0f);
-    const float steps[3] = {1.5f, 6.0f, 18.0f};
-    const float wts[3] = {0.45f, 0.35f, 0.20f};
-    for (int sc = 0; sc < 3; ++sc) {
-        float stp = steps[sc];
+    const float e_steps[2] = {1.5f, 6.0f};
+    const float e_wts[2]   = {0.55f, 0.45f};
+    for (int sc = 0; sc < 2; ++sc) {
+        float stp = e_steps[sc];
         float inv_span = 0.5f / stp;
         float ex_p = sample_plane_v7(field_cur, PLANE_E_AMB, gx_f + stp, gy_f, gw, gh, clamp_y)
                    + sample_plane_v7(field_cur, PLANE_E_ORG, gx_f + stp, gy_f, gw, gh, clamp_y);
@@ -905,45 +1083,71 @@ kernel void v7_phase1_sense_brain_demand(
                    + sample_plane_v7(field_cur, PLANE_E_ORG, gx_f, gy_f + stp, gw, gh, clamp_y);
         float ey_m = sample_plane_v7(field_cur, PLANE_E_AMB, gx_f, gy_f - stp, gw, gh, clamp_y)
                    + sample_plane_v7(field_cur, PLANE_E_ORG, gx_f, gy_f - stp, gw, gh, clamp_y);
-        e_grad += wts[sc] * float2(ex_p - ex_m, ey_p - ey_m) * inv_span;
-
-        float sxp = 0.0f, sxm = 0.0f, syp = 0.0f, sym = 0.0f;
-        for (int c = 0; c < V7_SCENT; ++c) {
-            float wp = probe[c];
-            sxp += wp * sample_plane_v7(field_cur, PLANE_SCENT0 + c, gx_f + stp, gy_f, gw, gh, clamp_y);
-            sxm += wp * sample_plane_v7(field_cur, PLANE_SCENT0 + c, gx_f - stp, gy_f, gw, gh, clamp_y);
-            syp += wp * sample_plane_v7(field_cur, PLANE_SCENT0 + c, gx_f, gy_f + stp, gw, gh, clamp_y);
-            sym += wp * sample_plane_v7(field_cur, PLANE_SCENT0 + c, gx_f, gy_f - stp, gw, gh, clamp_y);
-        }
-        s_grad += wts[sc] * float2(sxp - sxm, syp - sym) * inv_span;
+        e_grad += e_wts[sc] * float2(ex_p - ex_m, ey_p - ey_m) * inv_span;
     }
 
-    // 28 body-frame inputs
-    float max_spd = max(cfg_f[CF_MAX_SPD], 1e-3f);
-    float inp[V7_INPUT_LEN];
-    inp[0]  = tanh(he.y / 8.0f);
-    inp[1]  = tanh(float(m1.y) / 600.0f);
-    inp[2]  = tanh(he.z * 4.0f);
-    inp[3]  = tanh(float(kin_cnt + nonkin_cnt) / 8.0f);
-    inp[4]  = st.x; inp[5] = st.y; inp[6] = st.z; inp[7] = st.w;
-    inp[8]  = clamp((pv.z * cos_h + pv.w * sin_h) / max_spd, -1.0f, 1.0f);
-    inp[9]  = clamp((-pv.z * sin_h + pv.w * cos_h) / max_spd, -1.0f, 1.0f);
-    inp[10] = tanh(e_amb * 2.0f);
-    inp[11] = tanh(e_org * 2.0f);
-    inp[12] = tanh((kin_g.x * cos_h + kin_g.y * sin_h) * 0.45f);
-    inp[13] = tanh((-kin_g.x * sin_h + kin_g.y * cos_h) * 0.45f);
-    inp[14] = tanh((nonkin_g.x * cos_h + nonkin_g.y * sin_h) * 0.45f);
-    inp[15] = tanh((-nonkin_g.x * sin_h + nonkin_g.y * cos_h) * 0.45f);
-    inp[16] = s_nb.x; inp[17] = s_nb.y; inp[18] = s_nb.z; inp[19] = s_nb.w;
-    inp[20] = tanh(sc0 * 1.2f + 0.5f * s_gf.x);
-    inp[21] = tanh(sc1 * 1.2f + 0.5f * s_gf.y);
-    inp[22] = tanh(sc2 * 1.2f + 0.5f * s_gf.z);
-    inp[23] = tanh(sc3 * 1.2f + 0.5f * s_gf.w);
+    float2 short_grad = float2(0.0f);
+    const float s_steps[2] = {1.5f, 4.0f};
+    const float s_wts[2]   = {0.60f, 0.40f};
+    for (int sc = 0; sc < 2; ++sc) {
+        float stp = s_steps[sc];
+        float inv_span = 0.5f / stp;
+        float xp = p_short.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 0, gx_f + stp, gy_f, gw, gh, clamp_y)
+                 + p_short.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f + stp, gy_f, gw, gh, clamp_y);
+        float xm = p_short.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 0, gx_f - stp, gy_f, gw, gh, clamp_y)
+                 + p_short.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f - stp, gy_f, gw, gh, clamp_y);
+        float yp = p_short.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 0, gx_f, gy_f + stp, gw, gh, clamp_y)
+                 + p_short.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f, gy_f + stp, gw, gh, clamp_y);
+        float ym = p_short.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 0, gx_f, gy_f - stp, gw, gh, clamp_y)
+                 + p_short.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f, gy_f - stp, gw, gh, clamp_y);
+        short_grad += s_wts[sc] * float2(xp - xm, yp - ym) * inv_span;
+    }
+
+    float2 long_grad = float2(0.0f);
+    const float l_steps[2] = {3.0f, 10.0f};
+    const float l_wts[2]   = {0.55f, 0.45f};
+    for (int sc = 0; sc < 2; ++sc) {
+        float stp = l_steps[sc];
+        float inv_span = 0.5f / stp;
+        float xp = p_long.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f + stp, gy_f, gw, gh, clamp_y)
+                 + p_long.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f + stp, gy_f, gw, gh, clamp_y);
+        float xm = p_long.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f - stp, gy_f, gw, gh, clamp_y)
+                 + p_long.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f - stp, gy_f, gw, gh, clamp_y);
+        float yp = p_long.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f + stp, gw, gh, clamp_y)
+                 + p_long.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f + stp, gw, gh, clamp_y);
+        float ym = p_long.x * sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f - stp, gw, gh, clamp_y)
+                 + p_long.y * sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f - stp, gw, gh, clamp_y);
+        long_grad += l_wts[sc] * float2(xp - xm, yp - ym) * inv_span;
+    }
+
+    // 32 rotationally invariant body-frame inputs
+    float dt = cfg_f[CF_DT];
+    float age_s = float(m1.y) * dt;
     float e_scale = 1.0f / (e_amb + e_org + 0.08f);
-    inp[24] = tanh((e_grad.x * cos_h + e_grad.y * sin_h) * e_scale * 4.0f);
-    inp[25] = tanh((-e_grad.x * sin_h + e_grad.y * cos_h) * e_scale * 4.0f);
-    inp[26] = tanh((s_grad.x * cos_h + s_grad.y * sin_h) * 4.0f);
-    inp[27] = tanh((-s_grad.x * sin_h + s_grad.y * cos_h) * 4.0f);
+    float inp[V7_INPUT_LEN];
+    inp[0]  = tanh(he.y / 6.0f);
+    inp[1]  = tanh(age_s / 80.0f);
+    inp[2]  = tanh(he.z * 4.0f);
+    inp[3]  = tanh(float(kin_cnt + nonkin_cnt) / 6.0f);
+    inp[4]  = st.x; inp[5] = st.y; inp[6] = st.z; inp[7] = st.w;
+    inp[8]  = tanh(e_amb * 2.0f);
+    inp[9]  = tanh(e_org * 2.0f);
+    inp[10] = tanh(sc0 * 1.5f);
+    inp[11] = tanh(sc1 * 1.5f);
+    inp[12] = tanh(sc2 * 1.5f);
+    inp[13] = tanh(sc3 * 1.5f);
+    inp[14] = tanh(lap2 * 2.5f);
+    inp[15] = tanh(lap3 * 2.5f);
+    inp[16] = tanh((e_grad.x * cos_h + e_grad.y * sin_h) * e_scale * 4.0f);
+    inp[17] = tanh((-e_grad.x * sin_h + e_grad.y * cos_h) * e_scale * 4.0f);
+    inp[18] = tanh((kin_g.x * cos_h + kin_g.y * sin_h) * 0.5f);
+    inp[19] = tanh((-kin_g.x * sin_h + kin_g.y * cos_h) * 0.5f);
+    inp[20] = tanh((nonkin_g.x * cos_h + nonkin_g.y * sin_h) * 0.5f);
+    inp[21] = tanh((-nonkin_g.x * sin_h + nonkin_g.y * cos_h) * 0.5f);
+    inp[22] = q_ax;
+    inp[23] = q_diag;
+    inp[24] = s_nb.x; inp[25] = s_nb.y; inp[26] = s_nb.z; inp[27] = s_nb.w;
+    inp[28] = s_gf.x; inp[29] = s_gf.y; inp[30] = s_gf.z; inp[31] = s_gf.w;
 
     float raw[V7_RAW_OUT_LEN];
     if (cfg_u[CU_VARIANT] == 1u) {
@@ -974,31 +1178,54 @@ kernel void v7_phase1_sense_brain_demand(
         }
     }
 
-    // Decode 12 linear actions (C.11)
+    // Decode 16 linear actions (C.11)
     float thrust_fwd = tanh(clamp(raw[0], -12.0f, 12.0f));
     float thrust_lat = tanh(clamp(raw[1], -12.0f, 12.0f));
     float torque     = tanh(clamp(raw[2], -12.0f, 12.0f));
-    float force_gain = sigmoid_f32(raw[3]);
-    float share_gate = sigmoid_f32(raw[4]);
-    float bite_gate  = sigmoid_f32(raw[5] - 0.5f);
-    float repro_gate = sigmoid_f32(raw[6] + 0.5f);
-    float div_angle  = tanh(clamp(raw[7], -12.0f, 12.0f)) * V7_PI;
+    float cr_s       = tanh(clamp(raw[3], -12.0f, 12.0f));
+    float cc_s       = tanh(clamp(raw[4], -12.0f, 12.0f));
+    float cr_l       = tanh(clamp(raw[5], -12.0f, 12.0f));
+    float cc_l       = tanh(clamp(raw[6], -12.0f, 12.0f));
+    float adhesion   = tanh(clamp(raw[7], -12.0f, 12.0f));
+    float aniso_mem  = tanh(clamp(raw[8], -12.0f, 12.0f));
+    float share_gate = sigmoid_f32(raw[9]);
+    float bite_gate  = sigmoid_f32(raw[10] - 0.5f);
+    float repro_gate = sigmoid_f32(raw[11] + 0.5f);
     float4 s_drive   = float4(
-        tanh(clamp(raw[8],  -12.0f, 12.0f)),
-        tanh(clamp(raw[9],  -12.0f, 12.0f)),
-        tanh(clamp(raw[10], -12.0f, 12.0f)),
-        tanh(clamp(raw[11], -12.0f, 12.0f))
+        tanh(clamp(raw[12], -12.0f, 12.0f)),
+        tanh(clamp(raw[13], -12.0f, 12.0f)),
+        tanh(clamp(raw[14], -12.0f, 12.0f)),
+        tanh(clamp(raw[15], -12.0f, 12.0f))
     );
+
+    // Exact SO(2)-equivariant neural field-following + chiral contour glide
+    float sg_n = length(short_grad);
+    float2 gs = (sg_n > 1e-6f) ? (short_grad * (tanh(sg_n * 2.5f) / sg_n)) : float2(0.0f);
+    float lg_n = length(long_grad);
+    float2 gl = (lg_n > 1e-6f) ? (long_grad * (tanh(lg_n * 3.5f) / lg_n)) : float2(0.0f);
+    float chem_spd = cfg_f[CF_CHEM_SPD];
+    float2 v_chem = chem_spd * (
+        0.55f * float2(cr_s * gs.x - cc_s * gs.y, cr_s * gs.y + cc_s * gs.x)
+      + 0.65f * float2(cr_l * gl.x - cc_l * gl.y, cr_l * gl.y + cc_l * gl.x)
+    );
+    float vc_n = length(v_chem);
+    if (vc_n > chem_spd && vc_n > 1e-6f) {
+        v_chem *= (chem_spd / vc_n);
+    }
+
     float s_rate = cfg_f[CF_STATE_RATE];
-    float4 s_target = 0.55f * s_drive + 0.45f * s_nb;
+    float4 s_target = 0.50f * s_drive + 0.50f * s_nb;
     float4 s_next = (cfg_u[CU_EXCITE_EN] != 0u)
         ? clamp(mix(st, s_target, s_rate), -1.0f, 1.0f)
         : st;
 
-    // Phase 2a: Two-pass uptake demand with Michaelis-Menten ambient saturation
-    float dt = cfg_f[CF_DT];
+    // Phase 2a: Two-pass uptake demand with three-regime surface-access + waste damping + halo toxicity
     float cap_amb = cfg_f[CF_UPTAKE_CAP];
     float graze_eff = max(1.0f - 0.50f * bite_gate, 0.25f);
+    uint tot_cnt = kin_cnt + nonkin_cnt;
+    float surf_acc = (tot_cnt == 0u)
+        ? 0.72f
+        : ((tot_cnt <= 3u) ? 1.0f : (1.0f / (1.0f + max(cfg_f[CF_CROWD_PEN], 0.0f) * float(tot_cnt - 3u))));
 
     uint4 fp_cells;
     float4 fp_w;
@@ -1013,10 +1240,16 @@ kernel void v7_phase1_sense_brain_demand(
     float km_amb = max(cfg_f[CF_UPTAKE_KM], 1e-4f);
     float mm_amb = e_amb_loc / (e_amb_loc + km_amb);
     float4 sc_loc = float4(sc0, sc1, sc2, sc3);
+    float compat = dot(gi, sc_loc);
     float sc_norm = length(sc_loc);
-    float match_c = (sc_norm > 1e-4f) ? (dot(gi, sc_loc) / max(sc_norm, 0.35f)) : 0.0f;
-    float niche_eff = clamp(0.45f + 0.70f * match_c, 0.05f, 1.15f);
-    float da = max(cap_amb * dt * graze_eff * niche_eff * mm_amb, 0.0f);
+    float match_c = (sc_norm > 1e-4f) ? (compat / max(sc_norm, 0.35f)) : 0.0f;
+    float niche_eff = clamp(0.68f + 0.42f * match_c, 0.18f, 1.15f);
+    float halo_tox = cfg_f[CF_HALO_TOX];
+    float tox_rate = (halo_tox > 0.0f && compat < -0.25f)
+        ? min(halo_tox * (-compat - 0.25f), 3.5f * halo_tox)
+        : 0.0f;
+
+    float da = max(cap_amb * dt * graze_eff * niche_eff * surf_acc * mm_amb, 0.0f);
     float dorg = max(cap_amb * cfg_f[CF_ORG_UP_MULT] * dt, 0.0f);
     if (fp_w.x > 0.0f) { atomic_add_f32(&dem_amb[fp_cells.x], da * fp_w.x); atomic_add_f32(&dem_org[fp_cells.x], dorg * fp_w.x); }
     if (fp_w.y > 0.0f) { atomic_add_f32(&dem_amb[fp_cells.y], da * fp_w.y); atomic_add_f32(&dem_org[fp_cells.y], dorg * fp_w.y); }
@@ -1025,14 +1258,15 @@ kernel void v7_phase1_sense_brain_demand(
 
     uint pb = i * uint(P1_F4);
     uint pu = i * uint(P1_U4);
-    p1_f4[pb + 0u] = float4(thrust_fwd, thrust_lat, torque, force_gain);
-    p1_f4[pb + 1u] = float4(share_gate, bite_gate, repro_gate, div_angle);
+    p1_f4[pb + 0u] = float4(thrust_fwd, thrust_lat, torque, adhesion);
+    p1_f4[pb + 1u] = float4(share_gate, bite_gate, repro_gate, aniso_mem);
     p1_f4[pb + 2u] = s_next;
-    p1_f4[pb + 3u] = float4(s_grad.x, s_grad.y, da, dorg);
+    p1_f4[pb + 3u] = float4(v_chem.x, v_chem.y, da, dorg);
     p1_f4[pb + 4u] = fp_w;
     p1_f4[pb + 6u] = float4(0.0f, 0.0f, 0.0f, he.y); // pre_tick_e in .w
+    p1_f4[pb + 8u] = float4(tox_rate, 0.0f, 0.0f, 0.0f);
     p1_u4[pu + 0u] = fp_cells;
-    p1_u4[pu + 1u] = uint4(kin_cnt + nonkin_cnt, kin_cnt, best_m, 0u);
+    p1_u4[pu + 1u] = uint4(tot_cnt, kin_cnt, best_m, 0u);
 }
 
 // ─── Kernel 9: Compute cell grant ratios & debit field (INV-04 exact) ───────
@@ -1128,10 +1362,16 @@ kernel void v7_phase3a_pairs(
     float r_int = cfg_f[CF_R_INT];
     float r_int2 = r_int * r_int;
 
-    float k_rep = cfg_f[CF_K_REP];
+    float k_steric = cfg_f[CF_K_REP];
+    float max_steric_spd = max(0.35f * d_core / dt, 0.5f);
     bool pl_on = (cfg_u[CU_PL_EN] != 0u);
     float k_pl = cfg_f[CF_K_PL];
     float kin_bias = cfg_f[CF_KIN_BIAS];
+    float adh_str = cfg_f[CF_ADH_STR];
+    float aniso_str = cfg_f[CF_ANISO_STR];
+    float max_pair_spd = 0.85f * cfg_f[CF_MAX_SPD];
+    float d_contact_max = min(2.2f * d_core, r_int);
+    float d_mid_min = min(1.6f * d_core, 0.8f * r_int);
     float align_a = cfg_f[CF_ALIGN_ALPHA];
     float share_cond = cfg_f[CF_SHARE_COND];
     bool pred_on = (cfg_u[CU_PRED_EN] != 0u);
@@ -1155,15 +1395,18 @@ kernel void v7_phase3a_pairs(
     float4 a1 = p1_f4[pb + 1u];
     uint kin_i = p1_u4[pu + 1u].y;
     float shield_i = shield_str * (min(float(kin_i), 4.0f) * 0.25f);
+    float ch_i = cos(he.x);
+    float sh_i = sin(he.x);
 
     int ix0 = ((int(floor((pv.x / ww) * float(bx))) % bx) + bx) % bx;
     int iy0 = clamp_y
         ? clamp(int(floor((pv.y / wh) * float(by))), 0, by - 1)
         : (((int(floor((pv.y / wh) * float(by))) % by) + by) % by);
 
-    float2 f_rep = float2(0.0f);
-    float2 a_pl = float2(0.0f);
+    float2 v_steric = float2(0.0f);
+    float2 v_pair = float2(0.0f);
     float3 aln = float3(0.0f);
+    float ah_sin = 0.0f;
     float v_dem = 0.0f;
     float p_dem = 0.0f;
 
@@ -1195,46 +1438,64 @@ kernel void v7_phase3a_pairs(
                             u = float2(cos(ang), sin(ang));
                         }
 
-                        if (d < d_core && k_rep > 0.0f) {
+                        // Purely overdamped steric core separation velocity (ZERO rebound boiling!)
+                        if (d < d_core && k_steric > 0.0f) {
                             float ov = max(1.0f - d / d_core, 0.0f);
-                            float extra = (ov > 0.35f) ? (2.5f * (ov - 0.35f) * (ov - 0.35f)) : 0.0f;
-                            f_rep += (-k_rep * (ov * sqrt(ov) + extra)) * u;
+                            v_steric += (-k_steric * ov * (1.0f + 1.5f * ov)) * u;
                         }
 
                         float4 gj = org_cur[jb + 4u];
                         float q_kin = dot(gi, gj);
 
+                        // Two-shell tissue mechanics: tight contact cohesion/aniso + mid-range asymmetric Particle-Life
                         if (pl_on && d >= d_core && d < r_int) {
-                            float sd = (d - d_core) / max(r_int - d_core, 1e-6f);
-                            float w_in = 4.0f * sd * (1.0f - sd);
-                            float4 sj = org_cur[jb + 2u];
-                            float aff = interact_affinity_msl(si, k0, k1, k2, k3, sj);
-                            float adh_mod = 0.15f + 1.70f * a0.w;
-                            float bias = kin_bias * adh_mod * max(q_kin, 0.0f);
-                            float f_mag = w_in * (k_pl * aff + bias);
-                            a_pl += f_mag * u;
-                        }
-
-                        float4 sj_aln = org_cur[jb + 2u];
-                        if (align_a > 0.0f && d < 2.8f * r0 && q_kin > 0.45f && dot(si, sj_aln) > 0.10f) {
-                            float wv = 1.0f - d / (2.8f * r0);
-                            aln.xy += wv * pv_j.zw;
-                            aln.z += wv;
+                            float v_mag = 0.0f;
+                            if (d < d_contact_max && q_kin > 0.35f) {
+                                float sc = (d - d_core) / max(d_contact_max - d_core, 1e-6f);
+                                float w_c = 4.0f * sc * (1.0f - sc);
+                                float cf = u.x * ch_i + u.y * sh_i;
+                                float cos2phi = 2.0f * cf * cf - 1.0f;
+                                float f_kin = (adh_str * a0.w + aniso_str * a1.w * cos2phi + kin_bias) * q_kin;
+                                v_mag += w_c * f_kin;
+                            }
+                            if (d >= d_mid_min) {
+                                float sm = (d - d_mid_min) / max(r_int - d_mid_min, 1e-6f);
+                                float w_m = 4.0f * sm * (1.0f - sm);
+                                float4 sj = org_cur[jb + 2u];
+                                float aff = interact_affinity_msl(si, k0, k1, k2, k3, sj);
+                                v_mag += w_m * k_pl * aff;
+                            }
+                            v_pair += v_mag * u;
                         }
 
                         float4 he_j = org_cur[jb + 1u];
+                        float4 sj_aln = org_cur[jb + 2u];
+                        if (align_a > 0.0f && d < 2.4f * r0 && q_kin > 0.45f) {
+                            float wv = 1.0f - d / (2.4f * r0);
+                            aln.xy += wv * pv_j.zw;
+                            if (dot(si, sj_aln) > 0.15f) {
+                                ah_sin += wv * sin(he_j.x - he.x);
+                            }
+                            aln.z += wv;
+                        }
+
                         if (share_cond > 0.0f && d < 2.6f * r0 && q_kin > 0.45f && he.y > he_j.y) {
                             float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
                             float gate = 0.5f * (a1.x + a1_j.x);
                             v_dem += 0.5f * share_cond * dt * gate * (he.y - he_j.y);
                         }
 
+                        // Cyclic Rock-Paper-Scissors chemical predation on S^3 (prevents monoculture!)
                         float mismatch = 0.5f * (1.0f - q_kin);
                         if (pred_on && d < 2.4f * r0 && mismatch >= mhc_th) {
-                            float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
-                            float facing_j = max(-u.x * cos(he_j.x) - u.y * sin(he_j.x), 0.0f);
-                            float cone = 0.25f + 0.75f * facing_j * facing_j;
-                            p_dem += max(bite_rate * dt * a1_j.y * cone * (1.0f - shield_i), 0.0f);
+                            float rps = (gj.x * gi.y - gj.y * gi.x) + (gj.z * gi.w - gj.w * gi.z);
+                            if (rps > 0.08f) {
+                                float rps_gain = clamp(rps * 2.2f, 0.0f, 1.0f);
+                                float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
+                                float facing_j = max(-u.x * cos(he_j.x) - u.y * sin(he_j.x), 0.0f);
+                                float cone = 0.25f + 0.75f * facing_j * facing_j;
+                                p_dem += max(bite_rate * dt * a1_j.y * cone * rps_gain * (1.0f - shield_i), 0.0f);
+                            }
                         }
                     }
                 }
@@ -1243,6 +1504,11 @@ kernel void v7_phase3a_pairs(
         }
     }
 
+    float r_n = length(v_steric);
+    if (r_n > max_steric_spd && r_n > 1e-6f) v_steric *= (max_steric_spd / r_n);
+    float p_n = length(v_pair);
+    if (p_n > max_pair_spd && p_n > 1e-6f) v_pair *= (max_pair_spd / p_n);
+
     // Strict INV-05 single-spend scales
     float e = max(he.y, 0.0f);
     float cap_v = cfg_f[CF_MAX_SHARE_F] * e;
@@ -1250,10 +1516,12 @@ kernel void v7_phase3a_pairs(
     float avail_p = max(0.98f * e - v_dem * s_sc, 0.0f);
     float p_sc = (avail_p <= 0.0f) ? 0.0f : ((p_dem > avail_p && p_dem > 1e-12f) ? (avail_p / p_dem) : 1.0f);
 
-    p1_f4[pb + 5u] = float4(f_rep.x, f_rep.y, a_pl.x, a_pl.y);
+    p1_f4[pb + 5u] = float4(v_steric.x, v_steric.y, v_pair.x, v_pair.y);
     float pre_e = p1_f4[pb + 6u].w;
     p1_f4[pb + 6u] = float4(aln.x, aln.y, aln.z, pre_e);
     p1_f4[pb + 7u] = float4(v_dem, p_dem, s_sc, p_sc);
+    float tox_prev = p1_f4[pb + 8u].x;
+    p1_f4[pb + 8u] = float4(tox_prev, ah_sin, 0.0f, 0.0f);
 }
 
 // ─── Kernel 11b: Phase 3b — Unconditional exact donor/victim transfer push ──
@@ -1339,18 +1607,22 @@ kernel void v7_phase3b_push(
                         }
                         float mismatch = 0.5f * (1.0f - q_kin);
                         if (p_out > 0.0f && pred_on && d < 2.4f * r0 && mismatch >= mhc_th) {
-                            float2 u;
-                            if (d > 1e-6f) {
-                                u = dd * (1.0f / d);
-                            } else {
-                                float ang = fmod(float(i) * 1.61803398875f, V7_TAU);
-                                u = float2(cos(ang), sin(ang));
+                            float rps = (gj.x * gi.y - gj.y * gi.x) + (gj.z * gi.w - gj.w * gi.z);
+                            if (rps > 0.08f) {
+                                float rps_gain = clamp(rps * 2.2f, 0.0f, 1.0f);
+                                float2 u;
+                                if (d > 1e-6f) {
+                                    u = dd * (1.0f / d);
+                                } else {
+                                    float ang = fmod(float(i) * 1.61803398875f, V7_TAU);
+                                    u = float2(cos(ang), sin(ang));
+                                }
+                                float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
+                                float facing_j = max(-u.x * cos(he_j.x) - u.y * sin(he_j.x), 0.0f);
+                                float cone = 0.25f + 0.75f * facing_j * facing_j;
+                                float raw_bite = max(bite_rate * dt * a1_j.y * cone * rps_gain * (1.0f - shield_i), 0.0f);
+                                pay += pred_eff * raw_bite * tr.w;
                             }
-                            float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
-                            float facing_j = max(-u.x * cos(he_j.x) - u.y * sin(he_j.x), 0.0f);
-                            float cone = 0.25f + 0.75f * facing_j * facing_j;
-                            float raw_bite = max(bite_rate * dt * a1_j.y * cone * (1.0f - shield_i), 0.0f);
-                            pay += pred_eff * raw_bite * tr.w;
                         }
                         if (pay > 0.0f) {
                             atomic_add_f32(&recv_e[j], pay);
@@ -1415,11 +1687,14 @@ kernel void v7_phase4_settle(
 
     float4 a0  = p1_f4[pb + 0u];
     float4 a1  = p1_f4[pb + 1u];
-    float4 sg  = p1_f4[pb + 3u];
+    float4 vc  = p1_f4[pb + 3u]; // v_chem.xy, da, dorg
     float4 fw  = p1_f4[pb + 4u];
-    float4 fp5 = p1_f4[pb + 5u]; // f_rep.xy, a_pl.xy
+    float4 fp5 = p1_f4[pb + 5u]; // v_steric.xy, v_pair.xy
     float4 aln = p1_f4[pb + 6u]; // aln.xyz, pre_tick_e
     float4 tr  = p1_f4[pb + 7u]; // v_dem, p_dem, s_sc, p_sc
+    float4 p8  = p1_f4[pb + 8u];
+    float  tox_rate = p8.x;
+    float  ah_sin   = p8.y;
     uint4 fc   = p1_u4[pu + 0u];
     uint4 cnt  = p1_u4[pu + 1u]; // total, kin, best_mate, 0
 
@@ -1440,64 +1715,67 @@ kernel void v7_phase4_settle(
 
     float energy = max(he.y + de_tx, 0.0f);
 
-    // 2. Turn heading & separate active propulsion from passive adhesion + long-range morphogen taxis
-    float heading = wrap_ang(he.x + a0.z * cfg_f[CF_TURN_LIM] * dt);
+    // 2. Smooth heading turn + gentle kin polarity alignment + neural swim + exact SO(2) field-following
+    float align_a = cfg_f[CF_ALIGN_ALPHA];
+    float h_align = (aln.z > 1e-6f && align_a > 0.0f) ? (0.22f * align_a * (ah_sin / aln.z)) : 0.0f;
+    float heading = wrap_ang(he.x + a0.z * cfg_f[CF_TURN_LIM] * dt + h_align);
     float ch = cos(heading);
     float sh = sin(heading);
-    float max_acc = cfg_f[CF_MAX_ACC];
-    float2 a_act = float2(
-        a0.x * max_acc * 0.72f * ch - a0.y * max_acc * 0.42f * sh,
-        a0.x * max_acc * 0.72f * sh + a0.y * max_acc * 0.42f * ch
+    float swim_spd = cfg_f[CF_MAX_ACC];
+    float2 v_swim = float2(
+        a0.x * swim_spd * ch - a0.y * swim_spd * 0.55f * sh,
+        a0.x * swim_spd * sh + a0.y * swim_spd * 0.55f * ch
     );
-    float a_norm = length(a_act);
-    if (a_norm > max_acc && a_norm > 1e-6f) {
-        a_act *= (max_acc / a_norm);
-    }
-    float sg_n = length(sg.xy);
-    float sg_sc = (sg_n > 1e-6f) ? (tanh(sg_n * 1.5f) / sg_n) : 0.0f;
-    float2 a_pl_vec = fp5.zw + (cfg_f[CF_SCENT_FORCE] * sg_sc) * sg.xy;
-    float pl_cap = 1.6f * max_acc;
-    float pl_norm = length(a_pl_vec);
-    if (pl_norm > pl_cap && pl_norm > 1e-6f) {
-        a_pl_vec *= (pl_cap / pl_norm);
-    }
+    float2 v_act = v_swim + vc.xy;
 
-    // 3. Exposed-surface-area basal thermodynamics + senescence + active work + bite upkeep
+    // 3. Three-regime membrane/homeostasis basal thermodynamics (INV-03 exact)
     float age_s = float(m1.y) * dt;
     float sen_tau = cfg_f[CF_SEN_SCALE];
     float sen_mult = (sen_tau > 1e-5f) ? min(1.0f + (age_s / sen_tau) * (age_s / sen_tau), max(cfg_f[CF_SEN_MAX], 1.0f)) : 1.0f;
-    float c_num = min(float(cnt.x), 6.0f);
-    float exposed_mult = 0.24f + 0.76f * (1.0f - c_num / 6.0f);
-    float total_bill = cfg_f[CF_BASAL_RATE] * exposed_mult * sen_mult * dt
-                     + cfg_f[CF_WORK_COST] * dot(a_act, a_act) * dt
-                     + 0.030f * a1.y * dt;
+    uint k_c = cnt.x;
+    float morph_basal = (k_c == 0u)
+        ? 1.28f
+        : ((k_c <= 3u) ? 0.76f : (0.76f + 0.05f * float(min(k_c - 3u, 4u))));
+    float total_bill = cfg_f[CF_BASAL_RATE] * morph_basal * sen_mult * dt
+                     + cfg_f[CF_WORK_COST] * dot(v_act, v_act) * dt
+                     + 0.030f * a1.y * dt
+                     + tox_rate * dt;
     float paid = min(total_bill, energy);
     energy -= paid;
     float act_sc = (total_bill > 1e-12f) ? clamp(paid / total_bill, 0.0f, 1.0f) : 1.0f;
 
-    // 4. Integrate velocity & position
-    float2 vel = pv.zw + (fp5.xy + a_pl_vec + act_sc * a_act + float2(0.0f, cfg_f[CF_GRAVITY])) * dt;
-    float align_a = cfg_f[CF_ALIGN_ALPHA];
+    // 4. Overdamped Stokes-flow laminar glide (NEVER stores steric rebound -> ZERO boiling!)
+    float max_spd = cfg_f[CF_MAX_SPD];
+    float2 v_target = act_sc * v_act + fp5.zw + float2(0.0f, cfg_f[CF_GRAVITY]);
+    float vt_n = length(v_target);
+    if (vt_n > max_spd && vt_n > 1e-6f) {
+        v_target *= (max_spd / vt_n);
+    }
+    float alpha_v = cfg_f[CF_ALPHA_V];
+    float2 vel = mix(pv.zw, v_target, alpha_v);
     if (aln.z > 1e-6f && align_a > 0.0f) {
         vel += align_a * (aln.xy / aln.z - vel);
     }
-    vel *= cfg_f[CF_DRAG_KEEP];
     float spd = length(vel);
-    float max_spd = cfg_f[CF_MAX_SPD];
     if (spd > max_spd && spd > 1e-6f) {
         vel *= (max_spd / spd);
     }
 
-    float4 pv_new = step_pos_barriers_v7(pv.x, pv.y, vel.x, vel.y, dt, ww, wh, gw, gh, clamp_y, barrier);
+    float4 pv_new = step_pos_sdf_v7(
+        pv.x, pv.y,
+        vel.x + fp5.x, vel.y + fp5.y,
+        vel.x, vel.y,
+        r0, dt, ww, wh, gw, gh, clamp_y, cfg_u, barrier
+    );
 
-    // 5. Deposit non-energy 4-channel scent trace at post-motion position
+    // 5. Deposit 4-channel two-scale morphogen trace (60% live bioelectric state + 40% lineage signature)
     uint4 fc_post;
     float4 fw_post;
     cic_footprint_v7(pv_new.x, pv_new.y, ww, wh, gw, gh, clamp_y, barrier, fc_post, fw_post);
     float scent_emit = cfg_f[CF_SCENT_EMIT];
     if (scent_emit > 0.0f) {
         for (int s = 0; s < V7_SCENT; ++s) {
-            float val = scent_emit * st[s];
+            float val = scent_emit * (0.60f * st[s] + 0.40f * gi[s]);
             uint off = uint(s * cells);
             if (fw_post.x > 0.0f) atomic_add_f32(&acc_scent[off + fc_post.x], val * fw_post.x);
             if (fw_post.y > 0.0f) atomic_add_f32(&acc_scent[off + fc_post.y], val * fw_post.y);
@@ -1545,16 +1823,17 @@ kernel void v7_phase4_settle(
                     uint child_out = atomic_fetch_add_explicit(&queues[Q_NEXT_CNT], 1u, memory_order_relaxed);
                     if (child_out < cfg_u[CU_MAX_POP]) {
                         ulong child_id = alloc_next_id(&queues[Q_NEXT_ID_LO], &queues[Q_NEXT_ID_HI]);
-                        float split_ang = heading + a1.w;
-                        float offset = 1.25f * r0;
-                        float4 cpv = step_pos_barriers_v7(
+                        float split_ang = (a1.w < 0.0f) ? (heading + 0.5f * V7_PI) : heading;
+                        float offset = 1.15f * r0;
+                        float4 cpv = step_pos_sdf_v7(
                             pv_new.x, pv_new.y,
                             (offset * cos(split_ang)) / dt,
                             (offset * sin(split_ang)) / dt,
-                            dt, ww, wh, gw, gh, clamp_y, barrier
+                            pv_new.z, pv_new.w,
+                            r0, dt, ww, wh, gw, gh, clamp_y, cfg_u, barrier
                         );
 
-                        bool is_somatic = (cnt.y >= 2u) && (half_open_f32(blk.w[1]) >= cfg_f[CF_GERM_SPLIT_P]);
+                        bool is_somatic = (cnt.y >= 1u) && (half_open_f32(blk.w[1]) >= cfg_f[CF_GERM_SPLIT_P]);
                         uint variant = cfg_u[CU_VARIANT];
                         int params = int(cfg_u[CU_PARAMS]);
                         int pairs = params >> 1;
@@ -1580,7 +1859,7 @@ kernel void v7_phase4_settle(
                                     (half_open_f32(bk.w[2]) * 2.0f - 1.0f) * 1.25f,
                                     (half_open_f32(bk.w[3]) * 2.0f - 1.0f) * 1.25f
                                 );
-                                rowv[r] += 0.55f;
+                                rowv[r] += 0.15f;
                                 krows[r] = clamp(rowv, -2.0f, 2.0f);
                             }
                             ck0 = krows[0]; ck1 = krows[1]; ck2 = krows[2]; ck3 = krows[3];
@@ -1600,11 +1879,11 @@ kernel void v7_phase4_settle(
                                 write_f16_pair(weights_slab, ch_wbase, pr, v0, v1);
                             }
                         } else {
-                            // Somatic / germline mutation + optional local crossover
+                            // True clonal somatic development: preserve exact gene_id & K inside bodies
                             ulong mseed = seed_base ^ 0x56374D5554410007UL;
                             float p_w = is_somatic ? cfg_f[CF_MUT_SOM_P] : cfg_f[CF_MUT_GERM_P];
-                            float k_std = is_somatic ? (cfg_f[CF_MUT_K_STD] * 0.20f) : cfg_f[CF_MUT_K_STD];
-                            float g_std = is_somatic ? (cfg_f[CF_MUT_G_STD] * 0.15f) : cfg_f[CF_MUT_G_STD];
+                            float k_std = is_somatic ? 0.0f : cfg_f[CF_MUT_K_STD];
+                            float g_std = is_somatic ? 0.0f : cfg_f[CF_MUT_G_STD];
                             float w_std = cfg_f[CF_MUT_W_STD];
                             bool fixed_ctrl = (variant == 3u);
 
@@ -1802,17 +2081,24 @@ static inline float3 v7_organic_color(
         float3 h = 0.5f + 0.5f * cos(ang + float3(0.0f, 2.094f, 4.188f));
         return mix(float3(0.18f, 0.24f, 0.36f), h, clamp(spd * 0.22f, 0.0f, 1.0f));
     }
-    // High-chroma biological darkfield spectrum mapped cleanly from S^3 (gi, st) -> HSV
-    // Preserves crisp emerald, turquoise, coral-magenta, golden-ochre, and electric violet
-    // without averaging mixed components into pastel pink/grey!
-    float4 v = (color_mode == 1u) ? gi : norm4_safe(0.58f * gi + 0.42f * st);
-    float hue = fract((atan2(v.y, v.x) / V7_TAU) + 0.22f * v.z + 1.0f);
-    float sat = clamp(0.78f + 0.20f * v.w, 0.58f, 0.98f);
+    // Lineage-anchored high-chroma biological spectrum:
+    // - Species/clade identity `gi` anchors the recognizable biological color family (no rainbow confetti!)
+    // - Live Particle-NCA bioelectric state `st` smoothly modulates organ hue shift (±0.17), saturation,
+    //   and luminous wave crests so internal organs, membranes, and traveling waves glow crisply!
+    float base_hue = fract((atan2(gi.y, gi.x) / V7_TAU) + 0.18f * gi.z + 1.0f);
+    float hue = base_hue;
+    float sat = clamp(0.80f + 0.16f * gi.w, 0.62f, 0.98f);
+    float wave_lift = 1.0f;
+    if (color_mode == 0u) {
+        float st_shift = 0.16f * (0.55f * st.x - 0.45f * st.y) + 0.07f * st.z;
+        hue = fract(base_hue + st_shift + 1.0f);
+        sat = clamp(0.76f + 0.20f * st.w, 0.56f, 0.98f);
+        wave_lift = 0.78f + 0.32f * clamp(0.5f + 0.5f * st.z, 0.0f, 1.0f);
+    }
     float3 p = abs(fract(float3(hue) + float3(0.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f);
     float3 col = mix(float3(1.0f), clamp(p - 1.0f, 0.0f, 1.0f), sat);
-    // Warm golden-emerald depth modulation from energy (never washes to white!)
-    float e_val = 0.68f + 0.32f * tanh(energy * 0.22f);
-    return col * e_val;
+    float e_val = (0.64f + 0.36f * tanh(energy * 0.25f)) * wave_lift;
+    return clamp(col * e_val, 0.0f, 1.0f);
 }
 
 static inline uint pack_rgba8(float3 rgb) {
@@ -1869,6 +2155,18 @@ kernel void v7_render_clear(
     }
 }
 
+static inline float3 v7_shade_stone_sdf(float3 sdf_n, float px_wu) {
+    // Pixel-exact anti-aliased 3D-beveled dark slate granite stone barrier (ZERO grid staircases!)
+    float d_px = -sdf_n.x / max(px_wu, 1e-4f);
+    float bevel = clamp(1.0f - d_px * 0.20f, 0.0f, 1.0f);
+    float3 n3 = normalize(float3(sdf_n.y * bevel * 0.85f, sdf_n.z * bevel * 0.85f, 0.65f));
+    float3 key = normalize(float3(-0.48f, -0.58f, 0.66f));
+    float diff = max(dot(n3, key), 0.0f);
+    float rim = bevel * 0.18f;
+    float3 base = float3(0.16f, 0.175f, 0.21f);
+    return base * (0.72f + 0.58f * diff) + float3(rim * 0.75f, rim * 0.80f, rim * 0.90f);
+}
+
 kernel void v7_render_darkfield_splat(
     const device uint* cfg_u     [[buffer(0)]],
     const device uint* rcfg_u    [[buffer(1)]],
@@ -1906,17 +2204,22 @@ kernel void v7_render_darkfield_splat(
     float fy = (dd.y / view_h + 0.5f) * float(H);
 
     float px_per_wu = float(W) / view_w;
-    float r_px = clamp(r0 * px_per_wu * 0.88f, 0.55f, 4.2f);
-    int rad = int(ceil(r_px * 1.55f));
+    float r_px = clamp(r0 * px_per_wu * 1.10f, 0.75f, 4.5f);
+    float halo_r = r_px * 2.15f;
+    int rad = int(ceil(halo_r));
     if (fx + float(rad) < 0.0f || fx - float(rad) >= float(W) ||
         fy + float(rad) < 0.0f || fy - float(rad) >= float(H)) {
         return;
     }
 
     float3 col = v7_organic_color(gi, st, he.y, he.w, share, pv.zw, color_mode);
-    // Wide dynamic range WITHOUT zoom dimming: crisp fine plankton at 1x and jewel-bright tissues!
-    float lum = (0.35f + 0.65f * tanh(he.y * 0.24f)) * (0.76f + 0.24f * min(length(st), 1.4f));
-    float inv_2s2 = 1.0f / max(2.0f * (r_px * 0.50f) * (r_px * 0.50f), 0.12f);
+    // High-contrast bioluminescent emission: crisp cell core + silky tissue-continuity halo
+    float lum = (0.48f + 0.62f * tanh(he.y * 0.28f)) * (0.78f + 0.30f * min(length(st), 1.4f));
+    float sig_core = max(r_px * 0.48f, 0.42f);
+    float sig_halo = max(r_px * 1.25f, 0.95f);
+    float inv_core = 0.5f / (sig_core * sig_core);
+    float inv_halo = 0.5f / (sig_halo * sig_halo);
+    float cut2 = halo_r * halo_r;
 
     int x0 = max(int(floor(fx)) - rad, 0);
     int x1 = min(int(floor(fx)) + rad, W - 1);
@@ -1928,8 +2231,8 @@ kernel void v7_render_darkfield_splat(
         for (int px = x0; px <= x1; ++px) {
             float dx = (float(px) + 0.5f) - fx;
             float d2 = dx * dx + dy * dy;
-            if (d2 > (r_px * 1.55f) * (r_px * 1.55f)) continue;
-            float w = exp(-d2 * inv_2s2) * lum;
+            if (d2 > cut2) continue;
+            float w = (exp(-d2 * inv_core) + 0.24f * exp(-d2 * inv_halo)) * lum;
             uint idx = uint((py * W + px) * 4);
             atomic_add_f32(&hdr_buf[idx + 0u], col.x * w);
             atomic_add_f32(&hdr_buf[idx + 1u], col.y * w);
@@ -1948,6 +2251,7 @@ kernel void v7_render_tonemap_darkfield(
     device uint* out_rgba8      [[buffer(5)]],
     uint tid [[thread_position_in_grid]]
 ) {
+    (void)barrier;
     int W = int(rcfg_u[0]);
     int H = int(rcfg_u[1]);
     if (int(tid) >= W * H) return;
@@ -1961,46 +2265,45 @@ kernel void v7_render_tonemap_darkfield(
     );
     float w_sum = as_type<float>(hdr_buf[idx + 3u]);
 
-    // Subtle matte charcoal barrier walls (only if show_barriers == 1)
-    if (rcfg_u[3] != 0u) {
+    float3 bio_rgb = float3(0.0f);
+    if (w_sum > 1e-6f) {
+        float3 avg_col = clamp(hdr_rgb / w_sum, 0.0f, 1.0f);
+        float density = w_sum * exposure;
+        float lum = 1.0f - exp(-density * 1.45f);
+        lum = pow(clamp(lum, 0.0f, 1.0f), 0.72f);
+        // Subtle jewel-core specular lift at dense tissue crests (never washes to white!)
+        float hot = clamp((density - 2.6f) * 0.055f, 0.0f, 0.22f);
+        bio_rgb = mix(avg_col, float3(1.0f, 0.99f, 0.95f), hot) * lum;
+    }
+
+    // Pixel-exact anti-aliased analytical SDF granite barriers (ZERO Atari staircase walls!)
+    if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {
         int px = int(tid) % W;
         int py = int(tid) / W;
         float ww = rcfg_f[4];
         float wh = rcfg_f[5];
         float view_w = ww / rcfg_f[2];
         float view_h = wh / rcfg_f[2];
+        float px_wu = view_w / float(W);
         bool clamp_y = (rcfg_f[7] > 0.5f);
         float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
         float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
         float wy = clamp_y ? clamp(wy_raw, 0.0f, wh - 1e-5f) : wrap_pos(wy_raw, wh);
-        int gw = int(cfg_u[CU_GX]);
-        int gh = int(cfg_u[CU_GY]);
-        int gx = min(int(floor((wx / ww) * float(gw))), gw - 1);
-        int gy = min(int(floor((wy / wh) * float(gh))), gh - 1);
-        if (barrier[gy * gw + gx] != 0u) {
-            out_rgba8[tid] = pack_rgba8(float3(0.24f, 0.25f, 0.28f));
-            return;
+        float3 sdf_n = v7_barrier_sdf_msl(wx, wy, ww, wh, cfg_u);
+        if (sdf_n.x < px_wu) {
+            float cov = smoothstep(px_wu, -px_wu, sdf_n.x);
+            float3 stone = v7_shade_stone_sdf(sdf_n, px_wu);
+            bio_rgb = mix(bio_rgb, stone, cov);
         }
     }
 
-    if (w_sum <= 1e-6f) {
-        out_rgba8[tid] = pack_rgba8(float3(0.0f));
-        return;
-    }
-
-    // Chromaticity-preserving darkfield tonemap: dense 50,000-cell organs stay jewel-saturated
-    // without blowing out to pure white, while sparse plankton stay crisp delicate pinpoints!
-    float3 avg_col = clamp(hdr_rgb / w_sum, 0.0f, 1.0f);
-    float density = w_sum * exposure;
-    float lum = 1.0f - exp(-density * 1.15f);
-    lum = pow(clamp(lum, 0.0f, 1.0f), 0.78f);
-    // Subtle luminous core lift only at extreme multi-cell stack density (never flat white!)
-    float hot = clamp((density - 3.2f) * 0.04f, 0.0f, 0.16f);
-    float3 mapped = mix(avg_col, float3(1.0f, 0.98f, 0.94f), hot) * lum;
-    out_rgba8[tid] = pack_rgba8(mapped);
+    out_rgba8[tid] = pack_rgba8(bio_rgb);
 }
 
-// ─── Organic Non-Plastic Weighted-Voronoi Microscope Kernel (15x - 130x) ────
+// ─── True 3D Clipped-Sphere / Beveled-Voronoi Cellular Microscopy Kernel (4x - 130x) ───
+// Isolated cells render as plump 3D specular spheres; pairs render as split hemispheres;
+// 1D chains/rings render as tightly stacked 3D pillow coins; dense tissues render as
+// 3D-domed beveled Voronoi foam with directional lighting & crevice ambient occlusion!
 kernel void v7_render_organic_voronoi(
     const device uint* cfg_u     [[buffer(0)]],
     const device uint* rcfg_u    [[buffer(1)]],
@@ -2013,6 +2316,7 @@ kernel void v7_render_organic_voronoi(
     device uint* out_rgba8       [[buffer(8)]],
     uint tid [[thread_position_in_grid]]
 ) {
+    (void)barrier;
     int W = int(rcfg_u[0]);
     int H = int(rcfg_u[1]);
     if (int(tid) >= W * H) return;
@@ -2025,6 +2329,7 @@ kernel void v7_render_organic_voronoi(
     bool clamp_y = (rcfg_f[7] > 0.5f);
     float view_w = ww / rcfg_f[2];
     float view_h = wh / rcfg_f[2];
+    float px_wu = view_w / float(W);
     float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
     float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
     if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
@@ -2033,14 +2338,18 @@ kernel void v7_render_organic_voronoi(
     }
     float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
 
-    if (rcfg_u[3] != 0u) {
-        int gw = int(cfg_u[CU_GX]);
-        int gh = int(cfg_u[CU_GY]);
-        int gx = min(int(floor((wx / ww) * float(gw))), gw - 1);
-        int gy = min(int(floor((wy / wh) * float(gh))), gh - 1);
-        if (barrier[gy * gw + gx] != 0u) {
-            out_rgba8[tid] = pack_rgba8(float3(0.14f, 0.15f, 0.17f));
+    // Pixel-exact anti-aliased analytical SDF granite barrier
+    float stone_cov = 0.0f;
+    float3 stone_rgb = float3(0.0f);
+    if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {
+        float3 sdf_n = v7_barrier_sdf_msl(wx, wy, ww, wh, cfg_u);
+        if (sdf_n.x <= -px_wu) {
+            out_rgba8[tid] = pack_rgba8(v7_shade_stone_sdf(sdf_n, px_wu));
             return;
+        }
+        if (sdf_n.x < px_wu) {
+            stone_cov = smoothstep(px_wu, -px_wu, sdf_n.x);
+            stone_rgb = v7_shade_stone_sdf(sdf_n, px_wu);
         }
     }
 
@@ -2049,14 +2358,14 @@ kernel void v7_render_organic_voronoi(
     int ix0 = min(int(floor((wx / ww) * float(bx))), bx - 1);
     int iy0 = min(int(floor((wy / wh) * float(by))), by - 1);
 
+    float r_vis = r0 * 1.18f;
+    float r_vis2 = r_vis * r_vis;
     float best1 = 1e9f;
-    float best2 = 1e9f;
-    float2 best1_dd = float2(0.0f);
-    float2 best2_dd = float2(0.0f);
+    float2 best1_pos = float2(0.0f);
+    float2 rel1 = float2(0.0f);
     uint best_id = V7_NO_IDX;
-    float max_reach = r0 * 1.18f;
-    float max_reach2 = max_reach * max_reach;
 
+    // Pass 1: exact nearest cell center
     for (int dy_b = -1; dy_b <= 1; ++dy_b) {
         int ny = iy0 + dy_b;
         if (clamp_y) {
@@ -2071,29 +2380,58 @@ kernel void v7_render_organic_voronoi(
             while (j != V7_NO_IDX && scanned < 64u) {
                 scanned++;
                 float4 pv = org_cur[j * uint(ORG_F4)];
-                float2 dd = min_image_v7(wx, wy, pv.x, pv.y, ww, wh, clamp_y);
+                float2 dd = min_image_v7(pv.x, pv.y, wx, wy, ww, wh, clamp_y);
                 float d2 = dot(dd, dd);
-                if (d2 < max_reach2) {
-                    float d = sqrt(d2);
-                    if (d < best1) {
-                        best2 = best1;
-                        best2_dd = best1_dd;
-                        best1 = d;
-                        best1_dd = dd;
-                        best_id = j;
-                    } else if (d < best2) {
-                        best2 = d;
-                        best2_dd = dd;
-                    }
+                if (d2 < r_vis2 && d2 < best1 * best1) {
+                    best1 = sqrt(d2);
+                    best1_pos = pv.xy;
+                    rel1 = dd;
+                    best_id = j;
                 }
                 j = org_next[j];
             }
         }
     }
 
-    if (best_id == V7_NO_IDX || best1 > r0 * 1.08f) {
-        out_rgba8[tid] = pack_rgba8(float3(0.0f));
+    if (best_id == V7_NO_IDX || best1 > r_vis) {
+        out_rgba8[tid] = pack_rgba8(mix(float3(0.0f), stone_rgb, stone_cov));
         return;
+    }
+
+    // Pass 2: exact multi-neighbor Voronoi half-plane bisector distance + closest wall normal
+    float min_bis = r_vis * 2.0f;
+    float2 wall_n = float2(0.0f);
+    float max_nb2 = (2.45f * r_vis) * (2.45f * r_vis);
+    for (int dy_b = -1; dy_b <= 1; ++dy_b) {
+        int ny = iy0 + dy_b;
+        if (clamp_y) {
+            if (ny < 0 || ny >= by) continue;
+        } else {
+            ny = (ny + by) % by;
+        }
+        for (int dx_b = -1; dx_b <= 1; ++dx_b) {
+            int nx = (ix0 + dx_b + bx) % bx;
+            uint j = bin_head[uint(ny * bx + nx)];
+            uint scanned = 0u;
+            while (j != V7_NO_IDX && scanned < 64u) {
+                scanned++;
+                if (j != best_id) {
+                    float4 pv_j = org_cur[j * uint(ORG_F4)];
+                    float2 pij = min_image_v7(best1_pos.x, best1_pos.y, pv_j.x, pv_j.y, ww, wh, clamp_y);
+                    float sep2 = dot(pij, pij);
+                    if (sep2 > 1e-6f && sep2 < max_nb2) {
+                        float sep = sqrt(sep2);
+                        float2 nij = pij * (1.0f / sep);
+                        float bis_d = 0.5f * sep - dot(rel1, nij);
+                        if (bis_d < min_bis) {
+                            min_bis = bis_d;
+                            wall_n = nij;
+                        }
+                    }
+                }
+                j = org_next[j];
+            }
+        }
     }
 
     uint ob = best_id * uint(ORG_F4);
@@ -2106,22 +2444,34 @@ kernel void v7_render_organic_voronoi(
 
     float3 col = v7_organic_color(gi, st, he.y, he.w, share, pv.zw, rcfg_u[2]);
 
-    // Exact perpendicular Voronoi bisector distance (uniform crisp organic membranes, zero bowties!)
-    float bis_dist = r0 * 2.0f;
-    if (best2 < 1e8f) {
-        float sep = length(best2_dd - best1_dd);
-        if (sep > 1e-4f) {
-            bis_dist = (best2 * best2 - best1 * best1) / (2.0f * sep);
-        }
-    }
-    float edge_dist = min(r0 * 1.04f - best1, bis_dist);
-    float membrane = smoothstep(0.0f, r0 * 0.14f, edge_dist);
-    float rn = clamp(best1 / (r0 * 1.06f), 0.0f, 1.0f);
-    float dome = 0.48f + 0.56f * sqrt(max(1.0f - rn * rn, 0.0f));
-    float energy_shade = 0.55f + 0.45f * tanh(he.y * 0.24f);
-    float3 rgb = col * (membrane * dome * energy_shade * rcfg_f[3]);
-    float alpha = smoothstep(r0 * 1.06f, r0 * 0.94f, best1);
-    rgb = clamp(rgb * alpha, 0.0f, 1.0f);
+    // True 3D spherical-dome normal + beveled pillow crease at neighbor contact walls!
+    float2 rn_v = rel1 / r_vis;
+    float r2 = clamp(dot(rn_v, rn_v), 0.0f, 0.99f);
+    float3 n_sphere = normalize(float3(rn_v.x, rn_v.y, sqrt(max(1.0f - r2, 0.04f))));
+    float bevel_w = r0 * 0.34f;
+    float bevel_t = clamp(1.0f - min_bis / bevel_w, 0.0f, 1.0f);
+    bevel_t = bevel_t * bevel_t;
+    float3 n_wall = normalize(float3(wall_n.x, wall_n.y, 0.32f));
+    float3 N = normalize(mix(n_sphere, n_wall, bevel_t * 0.78f));
+
+    // Directional 3D key light + cool ambient bounce + crisp Blinn-Phong specular sheen
+    float3 L = normalize(float3(-0.46f, -0.58f, 0.67f));
+    float3 H_vec = normalize(L + float3(0.0f, 0.0f, 1.0f));
+    float diff = max(dot(N, L), 0.0f);
+    float spec = pow(max(dot(N, H_vec), 0.0f), 26.0f);
+    float rim = pow(1.0f - max(N.z, 0.0f), 2.4f);
+
+    // Crevice ambient occlusion right along Voronoi contact planes + soft outer sphere edge
+    float aa = max(px_wu * 1.15f, r0 * 0.04f);
+    float crease_ao = 0.22f + 0.78f * smoothstep(0.0f, max(r0 * 0.16f, aa), min_bis);
+    float outer_cov = smoothstep(r_vis, r_vis - aa * 1.35f, best1);
+    float energy_lift = 0.62f + 0.42f * tanh(he.y * 0.26f);
+
+    float3 lit = col * ((0.22f + 0.88f * diff) * energy_lift * crease_ao)
+               + float3(0.46f, 0.48f, 0.52f) * (spec * crease_ao)
+               - col * (0.24f * rim);
+    float3 rgb = clamp(lit * rcfg_f[3] * outer_cov, 0.0f, 1.0f);
+    rgb = mix(rgb, stone_rgb, stone_cov);
     out_rgba8[tid] = pack_rgba8(rgb);
 }
 
@@ -2148,14 +2498,16 @@ kernel void v7_render_raw_field(
     float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
     float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
     float wy = clamp_y ? clamp(wy_raw, 0.0f, wh - 1e-5f) : wrap_pos(wy_raw, wh);
+    float px_wu = view_w / float(W);
+    if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {
+        float3 sdf_n = v7_barrier_sdf_msl(wx, wy, ww, wh, cfg_u);
+        if (sdf_n.x <= 0.0f) {
+            out_rgba8[tid] = pack_rgba8(v7_shade_stone_sdf(sdf_n, px_wu));
+            return;
+        }
+    }
     int gw = int(cfg_u[CU_GX]);
     int gh = int(cfg_u[CU_GY]);
-    int gx_i = min(int(floor((wx / ww) * float(gw))), gw - 1);
-    int gy_i = min(int(floor((wy / wh) * float(gh))), gh - 1);
-    if (rcfg_u[3] != 0u && barrier[gy_i * gw + gx_i] != 0u) {
-        out_rgba8[tid] = pack_rgba8(float3(0.20f, 0.22f, 0.25f));
-        return;
-    }
     float gx_f = wx / ww * float(gw) - 0.5f;
     float gy_f = wy / wh * float(gh) - 0.5f;
     float3 rgb;

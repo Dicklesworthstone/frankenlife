@@ -1,6 +1,6 @@
 # FrankenLife Version 7 (`field-ecology-v7`) — Flagship Preset 3: Organic Flow Baffles
-# Curved impermeable Neumann flow baffles + drifting resource plumes creating spatial refuges,
-# predator-prey funnels, and rich speciation across isolated channels.
+# Curved impermeable Neumann stone baffles + 8 chemically-typed shifting oases + gentle gravity:
+# multicolored colonies drape over curved arches, pool in stone bowls, and cascade through gaps.
 
 schema = "frankenlife.config.v1"
 name = "baffles-ecosystem-v7"
@@ -8,8 +8,8 @@ model = "field-ecology-v7"
 seed = 77003
 
 [world]
-width = 960.0
-height = 960.0
+width = 860.0
+height = 860.0
 grid_width = 256
 grid_height = 256
 boundary = "periodic"
@@ -26,7 +26,7 @@ tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 220000
+initial_count = 180000
 maximum_count = 520000
 initial_energy = 6.5
 initial_velocity = "zero"
@@ -58,7 +58,7 @@ maximum_efficiency = 0.85
 affinity_norm_limit = 1.0
 affinity_gain = 4.0
 discrimination_threshold = 0.05
-uptake_capacity_per_second = 2.6
+uptake_capacity_per_second = 2.8
 uptake_half_saturation_density = 0.8
 toxicity_sensitivity = 0.9
 chemistry_evaluation = "per-granted-cell-packet"
@@ -121,7 +121,7 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.28
+basal_energy_per_second = 0.72
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
@@ -198,59 +198,59 @@ metrics_interval_ticks = 200
 
 [v7.physics]
 cell_radius = 0.52
-interaction_radius = 3.4
-repulsion_stiffness = 38.0
+interaction_radius = 3.8
+repulsion_stiffness = 560.0
 particle_life_enabled = true
-particle_life_strength = 14.0
-kin_cohesion_bias = 0.35
-polarity_alignment = 1.6
-drag_rate = 1.6
-max_acceleration = 30.0
+particle_life_strength = 16.0
+kin_cohesion_bias = 5.5
+polarity_alignment = 6.5
+drag_rate = 5.5
+max_acceleration = 54.0
 max_speed = 18.0
 turn_rate_limit = 5.5
-active_work_cost = 0.0004
+active_work_cost = 0.00010
 excitable_signaling = true
-state_update_rate = 0.32
-gravity = 0.0
+state_update_rate = 0.42
+gravity = 0.24
 
 [v7.field]
 layout = "baffles"
 chamber_count_x = 2
 chamber_count_y = 2
-wall_thickness_cells = 3
+wall_thickness_cells = 4
 slit_width_cells = 14
-energy_diffusion = 2.0
+energy_diffusion = 42.0
 energy_decay_per_second = 0.025
-organic_decay_per_second = 0.012
-scent_diffusion = 3.6
-scent_decay_per_second = 0.40
-scent_emit_rate = 0.70
-scent_force_strength = 0.85
+organic_decay_per_second = 0.008
+scent_diffusion = 28.0
+scent_decay_per_second = 0.12
+scent_emit_rate = 0.28
+scent_force_strength = 3.8
 
 [v7.ecology]
-resource_mode = "plumes"
-power_per_area = 0.145
-source_count = 10
-source_radius = 58.0
-source_speed = 1.8
-oasis_period_seconds = 140.0
-background_fraction = 0.14
+resource_mode = "oases"
+power_per_area = 0.130
+source_count = 8
+source_radius = 115.0
+source_speed = 2.2
+oasis_period_seconds = 185.0
+background_fraction = 0.05
 canopy_shading = 0.35
 organic_uptake_multiplier = 2.6
-share_conductance = 1.1
-max_share_fraction = 0.26
+share_conductance = 10.0
+max_share_fraction = 0.45
 predation_enabled = true
-bite_rate_per_second = 2.8
-kin_mismatch_threshold = 0.28
-predation_efficiency = 0.75
-contact_shield_strength = 0.65
-senescence_scale_seconds = 240.0
+bite_rate_per_second = 11.5
+kin_mismatch_threshold = 0.24
+predation_efficiency = 0.82
+contact_shield_strength = 0.76
+senescence_scale_seconds = 200.0
 senescence_max_multiplier = 6.0
 somatic_weight_probability = 0.006
 germline_weight_probability = 0.075
 germline_split_probability = 0.24
 crossover_probability = 0.28
 weight_std = 0.09
-interact_k_std = 0.14
-gene_id_std = 0.04
-asymmetric_state_kick = 0.14
+interact_k_std = 0.18
+gene_id_std = 0.08
+asymmetric_state_kick = 0.28

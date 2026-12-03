@@ -551,7 +551,7 @@ fn inject_v7_sources(
                 w_total += w;
                 depth += f64::from(field.density[idx]).max(0.0) * 0.12 + 0.005;
                 // Smooth vertical depth chemistry for pelagic/mesopelagic/benthic niche layering
-                let amp = (0.08 * dt) as f32;
+                let amp = (0.45 * dt) as f32;
                 let yf = y_frac as f32;
                 field.planes[V7_PLANE_SCENT0 * n + idx] += amp * (1.0 - yf * 2.5).max(0.0);
                 field.planes[(V7_PLANE_SCENT0 + 1) * n + idx] +=
@@ -592,7 +592,7 @@ fn inject_v7_sources(
                 open_cells += 1;
                 let px = (x as f64 + 0.5) * dx;
                 let mut s_val = 0.0_f64;
-                let chem_scale = 2.0 * v7.ecology.power_per_area * dt;
+                let chem_scale = 18.0 * v7.ecology.power_per_area * dt;
                 for (s_idx, src) in sources.iter().enumerate() {
                     if src[2] <= 0.0 {
                         continue;

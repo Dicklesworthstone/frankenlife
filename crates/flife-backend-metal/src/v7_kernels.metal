@@ -653,7 +653,7 @@ kernel void v7_decay_and_weights(
                     float inv_2s2 = 0.5f / (sigma * sigma);
                     float cut2 = 9.0f * sigma * sigma;
                     float s_val = 0.0f;
-                    float chem_scale = 2.0f * cfg_f[CF_POWER_AREA] * cfg_f[CF_DT];
+                    float chem_scale = 18.0f * cfg_f[CF_POWER_AREA] * cfg_f[CF_DT];
                     for (uint s = 0u; s < src_cnt && s < 64u; ++s) {
                         float4 sc = sources[s];
                         if (sc.z <= 0.0f) continue;
@@ -759,7 +759,7 @@ kernel void v7_field_inject(
         int gh = int(cfg_u[CU_GY]);
         int y = int(tid) / gw;
         float yf = (float(y) + 0.5f) / float(gh);
-        float amp = 0.08f * cfg_f[CF_DT];
+        float amp = 0.45f * cfg_f[CF_DT];
         field_cur[(PLANE_SCENT0 + 0) * cells + int(tid)] += amp * max(1.0f - yf * 2.5f, 0.0f);
         field_cur[(PLANE_SCENT0 + 1) * cells + int(tid)] += amp * max(1.0f - abs(yf - 0.45f) * 3.0f, 0.0f);
         field_cur[(PLANE_SCENT0 + 2) * cells + int(tid)] += amp * max((yf - 0.55f) * 2.2f, 0.0f);
@@ -1111,9 +1111,11 @@ kernel void v7_phase3a_pairs(
     const device float4* org_cur [[buffer(4)]],
     device float4* p1_f4         [[buffer(5)]],
     const device uint4* p1_u4    [[buffer(6)]],
+    device uint* recv_e          [[buffer(7)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= cfg_u[CU_N_ORGS]) return;
+    recv_e[i] = 0u;
 
     float ww = cfg_f[CF_WORLD_W];
     float wh = cfg_f[CF_WORLD_H];
@@ -1254,35 +1256,29 @@ kernel void v7_phase3a_pairs(
     p1_f4[pb + 7u] = float4(v_dem, p_dem, s_sc, p_sc);
 }
 
-// ─── Kernel 12: Phase 3b + Phase 4 — Settle transfers, move, lyse & divide ──
-kernel void v7_phase4_settle(
-    const device uint* cfg_u         [[buffer(0)]],
-    const device float* cfg_f        [[buffer(1)]],
-    const device uint* barrier       [[buffer(2)]],
-    const device uint* bin_head      [[buffer(3)]],
-    const device uint* org_next      [[buffer(4)]],
-    const device float4* org_cur     [[buffer(5)]],
-    const device uint4* meta_cur     [[buffer(6)]],
-    const device float4* p1_f4       [[buffer(7)]],
-    const device uint4* p1_u4        [[buffer(8)]],
-    device float4* org_nxt           [[buffer(9)]],
-    device uint4* meta_nxt           [[buffer(10)]],
-    device uint* weights_slab        [[buffer(11)]],
-    const device uint* free_slots    [[buffer(12)]],
-    device uint* dead_slots          [[buffer(13)]],
-    device atomic_uint* acc_org      [[buffer(14)]],
-    device atomic_uint* acc_scent    [[buffer(15)]],
-    device atomic_uint* queues       [[buffer(16)]],
+// ─── Kernel 11b: Phase 3b — Unconditional exact donor/victim transfer push ──
+// Iterates the exact same `scanned < V7_MAX_SCAN` list as `v7_phase3a_pairs`, guaranteeing
+// exact `INV-03` / `INV-05` energy conservation even if >V7_MAX_SCAN cells stack in one bin!
+kernel void v7_phase3b_push(
+    const device uint* cfg_u     [[buffer(0)]],
+    const device float* cfg_f    [[buffer(1)]],
+    const device uint* bin_head  [[buffer(2)]],
+    const device uint* org_next  [[buffer(3)]],
+    const device float4* org_cur [[buffer(4)]],
+    const device float4* p1_f4   [[buffer(5)]],
+    const device uint4* p1_u4    [[buffer(6)]],
+    device atomic_uint* recv_e   [[buffer(7)]],
     uint i [[thread_position_in_grid]]
 ) {
-    uint n = cfg_u[CU_N_ORGS];
-    if (i >= n) return;
+    if (i >= cfg_u[CU_N_ORGS]) return;
+    uint pb = i * uint(P1_F4);
+    float4 tr = p1_f4[pb + 7u];
+    float v_out = tr.x * tr.z;
+    float p_out = tr.y * tr.w;
+    if (v_out <= 0.0f && p_out <= 0.0f) return;
 
     float ww = cfg_f[CF_WORLD_W];
     float wh = cfg_f[CF_WORLD_H];
-    int gw = int(cfg_u[CU_GX]);
-    int gh = int(cfg_u[CU_GY]);
-    int cells = gw * gh;
     int bx = int(cfg_u[CU_BX]);
     int by = int(cfg_u[CU_BY]);
     bool clamp_y = (cfg_u[CU_CLAMP_Y] != 0u);
@@ -1290,55 +1286,21 @@ kernel void v7_phase4_settle(
     float r0 = cfg_f[CF_R0];
     float r_int = cfg_f[CF_R_INT];
     float r_int2 = r_int * r_int;
-
-    uint ob = i * uint(ORG_F4);
-    uint mb = i * uint(META_U4);
-    uint pb = i * uint(P1_F4);
-    uint pu = i * uint(P1_U4);
-
-    float4 pv = org_cur[ob + 0u];
-    float4 he = org_cur[ob + 1u];
-    float4 st = org_cur[ob + 2u];
-    float4 ps = org_cur[ob + 3u];
-    float4 gi = org_cur[ob + 4u];
-    float4 k0 = org_cur[ob + 5u];
-    float4 k1 = org_cur[ob + 6u];
-    float4 k2 = org_cur[ob + 7u];
-    float4 k3 = org_cur[ob + 8u];
-    uint4 m0 = meta_cur[mb + 0u];
-    uint4 m1 = meta_cur[mb + 1u];
-    uint4 m2 = meta_cur[mb + 2u];
-
-    float4 a0  = p1_f4[pb + 0u];
-    float4 a1  = p1_f4[pb + 1u];
-    float4 sg  = p1_f4[pb + 3u];
-    float4 fw  = p1_f4[pb + 4u];
-    float4 fp5 = p1_f4[pb + 5u]; // f_rep.xy, a_pl.xy
-    float4 aln = p1_f4[pb + 6u]; // aln.xyz, pre_tick_e
-    float4 tr  = p1_f4[pb + 7u]; // v_dem, p_dem, s_sc, p_sc
-    uint4 fc   = p1_u4[pu + 0u];
-    uint4 cnt  = p1_u4[pu + 1u]; // total, kin, best_mate, 0
-
-    // 1. Apply conservative sharing & predation receipts
-    float v_out = tr.x * tr.z;
-    float p_out = tr.y * tr.w;
-    float de_tx = -v_out - p_out;
-    float pred_eff = cfg_f[CF_PRED_EFF];
-    if (p_out > 0.0f) {
-        float spill = (1.0f - pred_eff) * p_out;
-        if (spill > 0.0f) {
-            if (fw.x > 0.0f) atomic_add_f32(&acc_org[fc.x], spill * fw.x);
-            if (fw.y > 0.0f) atomic_add_f32(&acc_org[fc.y], spill * fw.y);
-            if (fw.z > 0.0f) atomic_add_f32(&acc_org[fc.z], spill * fw.z);
-            if (fw.w > 0.0f) atomic_add_f32(&acc_org[fc.w], spill * fw.w);
-        }
-    }
-
     float share_cond = cfg_f[CF_SHARE_COND];
     bool pred_on = (cfg_u[CU_PRED_EN] != 0u);
     float bite_rate = cfg_f[CF_BITE_RATE];
     float mhc_th = cfg_f[CF_MHC_THRESH];
+    float pred_eff = cfg_f[CF_PRED_EFF];
     float shield_str = cfg_f[CF_SHIELD_STR];
+
+    uint ob = i * uint(ORG_F4);
+    uint pu = i * uint(P1_U4);
+    float4 pv = org_cur[ob + 0u];
+    float4 he = org_cur[ob + 1u];
+    float4 gi = org_cur[ob + 4u];
+    float4 a1 = p1_f4[pb + 1u];
+    uint kin_i = p1_u4[pu + 1u].y;
+    float shield_i = shield_str * (min(float(kin_i), 4.0f) * 0.25f);
 
     int ix0 = ((int(floor((pv.x / ww) * float(bx))) % bx) + bx) % bx;
     int iy0 = clamp_y
@@ -1368,32 +1330,111 @@ kernel void v7_phase4_settle(
                         float4 gj = org_cur[jb + 4u];
                         float q_kin = dot(gi, gj);
                         float4 he_j = org_cur[jb + 1u];
-                        float4 tr_j = p1_f4[j * uint(P1_F4) + 7u];
-                        if (share_cond > 0.0f && d < 2.6f * r0 && q_kin > 0.45f && he_j.y > he.y) {
+                        float pay = 0.0f;
+
+                        if (v_out > 0.0f && share_cond > 0.0f && d < 2.6f * r0 && q_kin > 0.45f && he.y > he_j.y) {
                             float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
                             float gate = 0.5f * (a1.x + a1_j.x);
-                            de_tx += 0.5f * share_cond * dt * gate * (he_j.y - he.y) * tr_j.z;
+                            pay += (0.5f * share_cond * dt * gate * (he.y - he_j.y)) * tr.z;
                         }
                         float mismatch = 0.5f * (1.0f - q_kin);
-                        if (pred_on && d < 2.4f * r0 && mismatch >= mhc_th) {
+                        if (p_out > 0.0f && pred_on && d < 2.4f * r0 && mismatch >= mhc_th) {
                             float2 u;
                             if (d > 1e-6f) {
                                 u = dd * (1.0f / d);
                             } else {
-                                float ang = fmod(float(j) * 1.61803398875f, V7_TAU);
-                                u = float2(-cos(ang), -sin(ang));
+                                float ang = fmod(float(i) * 1.61803398875f, V7_TAU);
+                                u = float2(cos(ang), sin(ang));
                             }
-                            float facing_i = max(u.x * cos(he.x) + u.y * sin(he.x), 0.0f);
-                            float cone = 0.25f + 0.75f * facing_i * facing_i;
-                            uint kin_j = p1_u4[j * uint(P1_U4) + 1u].y;
-                            float shield_j = shield_str * (min(float(kin_j), 4.0f) * 0.25f);
-                            float raw_bite = max(bite_rate * dt * a1.y * cone * (1.0f - shield_j), 0.0f);
-                            de_tx += pred_eff * raw_bite * tr_j.w;
+                            float4 a1_j = p1_f4[j * uint(P1_F4) + 1u];
+                            float facing_j = max(-u.x * cos(he_j.x) - u.y * sin(he_j.x), 0.0f);
+                            float cone = 0.25f + 0.75f * facing_j * facing_j;
+                            float raw_bite = max(bite_rate * dt * a1_j.y * cone * (1.0f - shield_i), 0.0f);
+                            pay += pred_eff * raw_bite * tr.w;
+                        }
+                        if (pay > 0.0f) {
+                            atomic_add_f32(&recv_e[j], pay);
                         }
                     }
                 }
                 j = org_next[j];
             }
+        }
+    }
+}
+
+// ─── Kernel 12: Phase 4 — O(1) transfer settle, move, scent, lyse & divide ──
+kernel void v7_phase4_settle(
+    const device uint* cfg_u         [[buffer(0)]],
+    const device float* cfg_f        [[buffer(1)]],
+    const device uint* barrier       [[buffer(2)]],
+    const device uint* recv_e        [[buffer(3)]],
+    const device float4* org_cur     [[buffer(4)]],
+    const device uint4* meta_cur     [[buffer(5)]],
+    const device float4* p1_f4       [[buffer(6)]],
+    const device uint4* p1_u4        [[buffer(7)]],
+    device float4* org_nxt           [[buffer(8)]],
+    device uint4* meta_nxt           [[buffer(9)]],
+    device uint* weights_slab        [[buffer(10)]],
+    const device uint* free_slots    [[buffer(11)]],
+    device uint* dead_slots          [[buffer(12)]],
+    device atomic_uint* acc_org      [[buffer(13)]],
+    device atomic_uint* acc_scent    [[buffer(14)]],
+    device atomic_uint* queues       [[buffer(15)]],
+    uint i [[thread_position_in_grid]]
+) {
+    uint n = cfg_u[CU_N_ORGS];
+    if (i >= n) return;
+
+    float ww = cfg_f[CF_WORLD_W];
+    float wh = cfg_f[CF_WORLD_H];
+    int gw = int(cfg_u[CU_GX]);
+    int gh = int(cfg_u[CU_GY]);
+    int cells = gw * gh;
+    bool clamp_y = (cfg_u[CU_CLAMP_Y] != 0u);
+    float dt = cfg_f[CF_DT];
+    float r0 = cfg_f[CF_R0];
+
+    uint ob = i * uint(ORG_F4);
+    uint mb = i * uint(META_U4);
+    uint pb = i * uint(P1_F4);
+    uint pu = i * uint(P1_U4);
+
+    float4 pv = org_cur[ob + 0u];
+    float4 he = org_cur[ob + 1u];
+    float4 st = org_cur[ob + 2u];
+    float4 ps = org_cur[ob + 3u];
+    float4 gi = org_cur[ob + 4u];
+    float4 k0 = org_cur[ob + 5u];
+    float4 k1 = org_cur[ob + 6u];
+    float4 k2 = org_cur[ob + 7u];
+    float4 k3 = org_cur[ob + 8u];
+    uint4 m0 = meta_cur[mb + 0u];
+    uint4 m1 = meta_cur[mb + 1u];
+    uint4 m2 = meta_cur[mb + 2u];
+
+    float4 a0  = p1_f4[pb + 0u];
+    float4 a1  = p1_f4[pb + 1u];
+    float4 sg  = p1_f4[pb + 3u];
+    float4 fw  = p1_f4[pb + 4u];
+    float4 fp5 = p1_f4[pb + 5u]; // f_rep.xy, a_pl.xy
+    float4 aln = p1_f4[pb + 6u]; // aln.xyz, pre_tick_e
+    float4 tr  = p1_f4[pb + 7u]; // v_dem, p_dem, s_sc, p_sc
+    uint4 fc   = p1_u4[pu + 0u];
+    uint4 cnt  = p1_u4[pu + 1u]; // total, kin, best_mate, 0
+
+    // 1. Apply exact O(1) conservative sharing & predation receipts pushed by Phase 3b
+    float v_out = tr.x * tr.z;
+    float p_out = tr.y * tr.w;
+    float de_tx = -v_out - p_out + as_type<float>(recv_e[i]);
+    float pred_eff = cfg_f[CF_PRED_EFF];
+    if (p_out > 0.0f) {
+        float spill = (1.0f - pred_eff) * p_out;
+        if (spill > 0.0f) {
+            if (fw.x > 0.0f) atomic_add_f32(&acc_org[fc.x], spill * fw.x);
+            if (fw.y > 0.0f) atomic_add_f32(&acc_org[fc.y], spill * fw.y);
+            if (fw.z > 0.0f) atomic_add_f32(&acc_org[fc.z], spill * fw.z);
+            if (fw.w > 0.0f) atomic_add_f32(&acc_org[fc.w], spill * fw.w);
         }
     }
 

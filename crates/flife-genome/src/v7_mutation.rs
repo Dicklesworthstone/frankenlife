@@ -1,5 +1,5 @@
 //! Deterministic Philox founder seeding, somatic/germline mutation, and local
-//! genetic crossover for `field-ecology-v7` ("Excitable Neural Particle-Tissue").
+//! genetic crossover for `field-ecology-v7` ("Overdamped Equivariant Particle-NCA").
 
 use core::f64::consts::TAU;
 
@@ -10,7 +10,7 @@ use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_un
 use flife_core::v7::V7Config;
 use flife_neural::v7_abi::{V7_INPUT_LEN, V7_K_LEN, V7_STATE_LEN, V7BrainShape, normalize4_v7};
 
-/// Independent heritable genome for one `field-ecology-v7` cell (`~1,056` bytes at `H = 12`).
+/// Independent heritable genome for one `field-ecology-v7` cell (`~1,680` bytes at `H = 16`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct V7Genome {
     /// 4D unit genetic kinship / scent identity `g_i` on `S^3`.

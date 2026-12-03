@@ -440,7 +440,11 @@ fn is_v5_checkpoint(path: &Path) -> bool {
         .is_some_and(|b| b.len() >= 8 && b[..8] == V5_FILE_MAGIC)
 }
 
-fn load_v5_world(input: &Path, overrides: &V5InitOverrides) -> Result<V5World, CoreError> {
+/// Load either a `field-ecology-v5*` TOML preset (with overrides) or a sealed Checkpoint v7 (`.flv5`).
+///
+/// # Errors
+/// Returns [`CoreError`] on read, TOML/config validation, or checkpoint decode errors.
+pub fn load_v5_world(input: &Path, overrides: &V5InitOverrides) -> Result<V5World, CoreError> {
     if is_v5_checkpoint(input) {
         if !overrides.is_empty() {
             return Err(CoreError::InvalidConfig(vec![ConfigIssue {
@@ -457,7 +461,11 @@ fn load_v5_world(input: &Path, overrides: &V5InitOverrides) -> Result<V5World, C
     }
 }
 
-fn world_to_metal(world: &V5World) -> Result<V5MetalWorld, CoreError> {
+/// Upload a `V5World` onto Apple Silicon Metal (`V5MetalWorld`).
+///
+/// # Errors
+/// Returns [`CoreError`] on Metal initialization failure.
+pub fn world_to_metal(world: &V5World) -> Result<V5MetalWorld, CoreError> {
     let metal_orgs: Vec<V5MetalOrganism> = world
         .organisms()
         .iter()

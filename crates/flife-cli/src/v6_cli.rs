@@ -459,7 +459,11 @@ fn apply_v6_ab_switch(cfg: &mut RunConfig, key: &str, val: &str) -> Result<(), C
     Ok(())
 }
 
-fn load_v6_world_from_path(
+/// Load either a `field-ecology-v6*` TOML preset (with overrides) or a sealed Checkpoint v8 (`.flv6`).
+///
+/// # Errors
+/// Returns [`CoreError`] on read, TOML/config validation, or checkpoint decode errors.
+pub fn load_v6_world_from_path(
     input: &Path,
     overrides: &V6InitOverrides,
 ) -> Result<V6World, CoreError> {
@@ -1406,7 +1410,9 @@ pub fn score_v6_checkpoint(ckpt: &Path) -> Result<V6EmergenceScorecard, CoreErro
     Ok(score_v6_cpu_world(&world))
 }
 
-fn cpu_to_metal_orgs(world: &V6World) -> Vec<V6MetalOrganism> {
+/// Convert `V6World` organisms into plain-data [`V6MetalOrganism`] upload rows.
+#[must_use]
+pub fn cpu_to_metal_orgs(world: &V6World) -> Vec<V6MetalOrganism> {
     world
         .organisms()
         .iter()

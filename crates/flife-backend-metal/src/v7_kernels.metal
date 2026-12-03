@@ -1,8 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// FrankenLife Version 7 (`field-ecology-v7` — "Excitable Neural Particle-Tissue")
-// 100% GPU-resident Apple Silicon Metal 3.0 Kernels + GPU Darkfield & Organic Voronoi Renderer.
+// FrankenLife Version 7 (`field-ecology-v7` — "Overdamped Equivariant Particle-NCA")
+// 100% GPU-resident Apple Silicon Metal 3.0 Kernels + GPU Darkfield & 3D Beveled-Voronoi Renderer.
 // Exact 1:1 mirror of CPU scalar reference oracle `flife-engine::v7_world`.
 
 constant int V7_PLANES       = 6;  // E_amb, E_org, M_0..M_1 (short), M_2..M_3 (long)
@@ -134,6 +134,7 @@ constant int Q_REFUSED    = 8;
 constant int Q_RES_WSUM   = 9;
 constant int Q_SHARE_FLOW = 10;
 constant int Q_PRED_FLOW  = 11;
+constant int Q_ID_SEQ     = 12;
 
 // Compact per-organism SoA strides:
 // org_f4: 9 float4s (36 floats = 144 B/cell)
@@ -189,13 +190,20 @@ static inline int try_pop_slot(device atomic_uint* free_top) {
     return -1;
 }
 
-static inline ulong alloc_next_id(device atomic_uint* id_lo, device atomic_uint* id_hi) {
-    uint lo = atomic_fetch_add_explicit(id_lo, 1u, memory_order_relaxed);
-    uint hi = atomic_load_explicit(id_hi, memory_order_relaxed);
-    if (lo == 0xffffffffu) {
-        atomic_fetch_add_explicit(id_hi, 1u, memory_order_relaxed);
-    }
-    return ulong(lo) | (ulong(hi) << 32);
+// Race-free 64-bit monotonic ID allocation: threads fetch a 32-bit intra-tick offset `Q_ID_SEQ`
+// relative to the immutable tick-start `(Q_NEXT_ID_LO, Q_NEXT_ID_HI)`, and single-threaded
+// `v7_finalize_tick` commits the exact 64-bit carry after all births settle (`INV-07`).
+static inline ulong alloc_next_id(device atomic_uint* queues) {
+    ulong base_lo = ulong(atomic_load_explicit(&queues[Q_NEXT_ID_LO], memory_order_relaxed));
+    ulong base_hi = ulong(atomic_load_explicit(&queues[Q_NEXT_ID_HI], memory_order_relaxed));
+    uint seq = atomic_fetch_add_explicit(&queues[Q_ID_SEQ], 1u, memory_order_relaxed);
+    return (base_lo | (base_hi << 32)) + ulong(seq);
+}
+
+static inline float expm1_neg_prob(float x) {
+    if (x <= 0.0f) return 0.0f;
+    if (x < 1e-3f) return x * (1.0f - 0.5f * x + (1.0f / 6.0f) * x * x);
+    return 1.0f - exp(-x);
 }
 
 struct PhiloxBlock {
@@ -608,6 +616,7 @@ kernel void v7_zero_tick(
         queues[Q_DEAD_CNT] = 0u;
         queues[Q_NEXT_CNT] = 0u;
         queues[Q_RES_WSUM] = 0u;
+        queues[Q_ID_SEQ] = 0u;
     }
 }
 
@@ -1843,7 +1852,7 @@ kernel void v7_phase4_settle(
     ulong org_id = ulong(m0.x) | (ulong(m0.y) << 32);
 
     if (cd_next == 0u && energy >= cfg_f[CF_MIN_PAR_ATT]) {
-        float p_haz = 1.0f - exp(-(cfg_f[CF_REPRO_RATE] * a1.z * dt));
+        float p_haz = expm1_neg_prob(cfg_f[CF_REPRO_RATE] * a1.z * dt);
         PhiloxBlock blk = msl_philox4x64_10(
             seed_base ^ 0x5637524550520007UL, STREAM_BIRTH, org_id, next_tick, LANE_POS_0, 0UL
         );
@@ -1857,7 +1866,7 @@ kernel void v7_phase4_settle(
                     uint child_slot = free_slots[pop_idx];
                     uint child_out = atomic_fetch_add_explicit(&queues[Q_NEXT_CNT], 1u, memory_order_relaxed);
                     if (child_out < cfg_u[CU_MAX_POP]) {
-                        ulong child_id = alloc_next_id(&queues[Q_NEXT_ID_LO], &queues[Q_NEXT_ID_HI]);
+                        ulong child_id = alloc_next_id(queues);
                         float split_ang = (a1.w < 0.0f) ? (heading + 0.5f * V7_PI) : heading;
                         float offset = 1.15f * r0;
                         float4 cpv = step_pos_sdf_v7(
@@ -2074,15 +2083,19 @@ kernel void v7_apply_acc(
 
 // ─── Kernel 14: Reclaim dead genome slots & finalize tick counter ───────────
 kernel void v7_reclaim_dead(
-    const device uint* dead_slots [[buffer(0)]],
-    device uint* free_slots       [[buffer(1)]],
-    device atomic_uint* queues    [[buffer(2)]],
+    const device uint* cfg_u      [[buffer(0)]],
+    const device uint* dead_slots [[buffer(1)]],
+    device uint* free_slots       [[buffer(2)]],
+    device atomic_uint* queues    [[buffer(3)]],
     uint tid [[thread_position_in_grid]]
 ) {
-    uint dead_cnt = atomic_load_explicit(&queues[Q_DEAD_CNT], memory_order_relaxed);
+    uint max_pop = cfg_u[CU_MAX_POP];
+    uint dead_cnt = min(atomic_load_explicit(&queues[Q_DEAD_CNT], memory_order_relaxed), max_pop);
     if (tid >= dead_cnt) return;
     uint top = atomic_fetch_add_explicit(&queues[Q_FREE_TOP], 1u, memory_order_relaxed);
-    free_slots[top] = dead_slots[tid];
+    if (top < max_pop) {
+        free_slots[top] = dead_slots[tid];
+    }
 }
 
 kernel void v7_finalize_tick(
@@ -2093,6 +2106,14 @@ kernel void v7_finalize_tick(
     if (tid != 0u) return;
     uint next_n = min(atomic_load_explicit(&queues[Q_NEXT_CNT], memory_order_relaxed), cfg_u[CU_MAX_POP]);
     cfg_u[CU_N_ORGS] = next_n;
+    uint seq = atomic_load_explicit(&queues[Q_ID_SEQ], memory_order_relaxed);
+    if (seq > 0u) {
+        ulong cur_id = ulong(atomic_load_explicit(&queues[Q_NEXT_ID_LO], memory_order_relaxed))
+                     | (ulong(atomic_load_explicit(&queues[Q_NEXT_ID_HI], memory_order_relaxed)) << 32);
+        ulong next_id = cur_id + ulong(seq);
+        atomic_store_explicit(&queues[Q_NEXT_ID_LO], uint(next_id & 0xFFFFFFFFUL), memory_order_relaxed);
+        atomic_store_explicit(&queues[Q_NEXT_ID_HI], uint(next_id >> 32), memory_order_relaxed);
+    }
     uint lo = cfg_u[CU_TICK_LO] + 1u;
     cfg_u[CU_TICK_LO] = lo;
     if (lo == 0u) cfg_u[CU_TICK_HI] += 1u;
@@ -2103,7 +2124,7 @@ kernel void v7_finalize_tick(
 // ═══════════════════════════════════════════════════════════════════════════
 //
 // rcfg_u: [width, height, color_mode (0=bioelectric,1=genome,2=trophic,3=velocity), show_barriers, style (0=auto,1=darkfield,2=voronoi,3=raw_e,4=raw_scent)]
-// rcfg_f: [cam_x, cam_y, zoom, exposure, ww, wh, r0, clamp_y_f]
+// rcfg_f: [cam_x, cam_y, zoom, exposure, ww, wh, r0, clamp_y_f, view_w, view_h, 0, 0]
 
 static inline float3 v7_organic_color(
     float4 gi, float4 st, float energy, float bite, float share, float2 vel, uint color_mode
@@ -2239,13 +2260,13 @@ kernel void v7_render_darkfield_splat(
     uint4 m2  = meta_cur[mb + 2u];
     float share = as_type<float>(m2.z);
 
-    float view_w = ww / zoom;
-    float view_h = wh / zoom;
+    float view_w = rcfg_f[8];
+    float view_h = rcfg_f[9];
     float2 dd = min_image_v7(cam_x, cam_y, pv.x, pv.y, ww, wh, clamp_y);
     float fx = (dd.x / view_w + 0.5f) * float(W);
     float fy = (dd.y / view_h + 0.5f) * float(H);
 
-    float px_per_wu = float(W) / view_w;
+    float px_per_wu = min(float(W) / view_w, float(H) / view_h);
     float r_px = clamp(r0 * px_per_wu * 1.10f, 0.75f, 4.5f);
     float halo_r = r_px * 2.15f;
     int rad = int(ceil(halo_r));
@@ -2318,19 +2339,24 @@ kernel void v7_render_tonemap_darkfield(
         bio_rgb = mix(avg_col, float3(1.0f, 0.99f, 0.95f), hot) * lum;
     }
 
+    int px = int(tid) % W;
+    int py = int(tid) / W;
+    float ww = rcfg_f[4];
+    float wh = rcfg_f[5];
+    float view_w = rcfg_f[8];
+    float view_h = rcfg_f[9];
+    bool clamp_y = (rcfg_f[7] > 0.5f);
+    float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
+    if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
+        out_rgba8[tid] = pack_rgba8(float3(0.0f));
+        return;
+    }
+
     // Pixel-exact anti-aliased analytical SDF granite barriers (ZERO Atari staircase walls!)
     if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {
-        int px = int(tid) % W;
-        int py = int(tid) / W;
-        float ww = rcfg_f[4];
-        float wh = rcfg_f[5];
-        float view_w = ww / rcfg_f[2];
-        float view_h = wh / rcfg_f[2];
-        float px_wu = view_w / float(W);
-        bool clamp_y = (rcfg_f[7] > 0.5f);
+        float px_wu = max(view_w / float(W), view_h / float(H));
         float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
-        float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
-        float wy = clamp_y ? clamp(wy_raw, 0.0f, wh - 1e-5f) : wrap_pos(wy_raw, wh);
+        float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
         float3 sdf_n = v7_barrier_sdf_msl(wx, wy, ww, wh, cfg_u);
         if (sdf_n.x < px_wu) {
             float cov = smoothstep(px_wu, -px_wu, sdf_n.x);
@@ -2369,9 +2395,9 @@ kernel void v7_render_organic_voronoi(
     float wh = rcfg_f[5];
     float r0 = rcfg_f[6];
     bool clamp_y = (rcfg_f[7] > 0.5f);
-    float view_w = ww / rcfg_f[2];
-    float view_h = wh / rcfg_f[2];
-    float px_wu = view_w / float(W);
+    float view_w = rcfg_f[8];
+    float view_h = rcfg_f[9];
+    float px_wu = max(view_w / float(W), view_h / float(H));
     float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
     float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
     if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
@@ -2535,8 +2561,8 @@ kernel void v7_render_raw_field(
     float ww = rcfg_f[4];
     float wh = rcfg_f[5];
     bool clamp_y = (rcfg_f[7] > 0.5f);
-    float view_w = ww / rcfg_f[2];
-    float view_h = wh / rcfg_f[2];
+    float view_w = rcfg_f[8];
+    float view_h = rcfg_f[9];
     float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
     float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
     if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
@@ -2544,7 +2570,7 @@ kernel void v7_render_raw_field(
         return;
     }
     float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
-    float px_wu = view_w / float(W);
+    float px_wu = max(view_w / float(W), view_h / float(H));
     float stone_cov = 0.0f;
     float3 stone_rgb = float3(0.0f);
     if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {

@@ -1,5 +1,5 @@
 //! Gate G4 Apple Metal 3.0 parity, high-scale throughput, and `INV-09` GPU render
-//! tests for `field-ecology-v7` ("Excitable Neural Particle-Tissue").
+//! tests for `field-ecology-v7` ("Overdamped Equivariant Particle-NCA").
 
 use std::time::Instant;
 
@@ -603,4 +603,105 @@ fn v7_metal_multi_tick_explosive_growth_and_source_limit_refusal() {
         res.is_err(),
         "V7MetalWorld::new must refuse source_count > 64 rather than silently truncating"
     );
+}
+
+#[test]
+fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
+    // 1. Cross the exact 2^32 OrganismId boundary inside one batched GPU step: every born
+    // organism must get a strictly unique 64-bit ID (`INV-07`, zero carry race).
+    let mut toml = v7_test_toml(7721, 96.0, 48, 120, 2048, "open", "oases");
+    toml = toml.replace("initial_energy = 10.2", "initial_energy = 24.0");
+    toml = toml.replace("cooldown_seconds = 1.5", "cooldown_seconds = 0.25");
+    toml = toml.replace(
+        "maximum_attempt_rate_per_second = 1.0",
+        "maximum_attempt_rate_per_second = 40.0",
+    );
+    let validated = ValidatedConfig::from_toml(&toml).expect("valid wrap config");
+    let cpu = V7World::new(validated.clone()).expect("cpu init");
+    let m_orgs = to_metal_orgs(cpu.organisms());
+    let start_next_id = u64::from(u32::MAX) - 12;
+    let mut gpu = V7MetalWorld::new(
+        validated,
+        0,
+        start_next_id,
+        &cpu.field.planes,
+        &cpu.field.barrier,
+        &m_orgs,
+    )
+    .expect("metal init near 2^32");
+    gpu.step_n(16).expect("step across 2^32 boundary");
+    let (_, next_id_after, orgs) = gpu.snapshot_full().expect("snapshot after wrap");
+    assert!(
+        next_id_after > u64::from(u32::MAX) + 8,
+        "expected births to cross 2^32 cleanly, next_id={next_id_after}"
+    );
+    let mut seen = std::collections::HashSet::with_capacity(orgs.len());
+    for o in &orgs {
+        assert!(
+            seen.insert(o.id),
+            "INV-07 violated across 2^32 wrap: duplicate organism id {}",
+            o.id
+        );
+    }
+
+    // 2. Widescreen 16:9 viewport render (`render_frame_viewport_rgba8`) with square pixels.
+    let wide_vor = gpu
+        .render_frame_viewport_rgba8(
+            640,
+            360,
+            48.0,
+            48.0,
+            64.0,
+            36.0,
+            V7RenderStyle::OrganicVoronoi,
+            V7ColorMode::Bioelectric,
+            true,
+            1.35,
+        )
+        .expect("widescreen 16:9 voronoi");
+    assert_eq!(wide_vor.len(), 640 * 360 * 4);
+    let lit = wide_vor
+        .chunks_exact(4)
+        .filter(|px| px[0] > 4 || px[1] > 4 || px[2] > 4)
+        .count();
+    assert!(lit > 500, "widescreen voronoi must render lit cells, got {lit}");
+
+    // 3. Benthic (`clamp_y`) out-of-bounds darkfield & voronoi must return pure black void (no wall smear).
+    let benthic_toml = v7_test_toml(7722, 96.0, 48, 64, 512, "benthic", "sunlight");
+    let benthic_val = ValidatedConfig::from_toml(&benthic_toml).expect("valid benthic");
+    let b_cpu = V7World::new(benthic_val.clone()).expect("benthic cpu");
+    let b_orgs = to_metal_orgs(b_cpu.organisms());
+    let mut b_gpu = V7MetalWorld::new(
+        benthic_val,
+        0,
+        b_cpu.next_org_id_raw(),
+        &b_cpu.field.planes,
+        &b_cpu.field.barrier,
+        &b_orgs,
+    )
+    .expect("benthic metal");
+    for style in [V7RenderStyle::Darkfield, V7RenderStyle::OrganicVoronoi] {
+        // Camera centered on y = 0.0 -> top half of frame has wy_raw < 0 (strictly out of bounds).
+        let rgba = b_gpu
+            .render_frame_viewport_rgba8(
+                256,
+                256,
+                48.0,
+                0.0,
+                48.0,
+                48.0,
+                style,
+                V7ColorMode::Bioelectric,
+                true,
+                1.35,
+            )
+            .expect("benthic oob render");
+        let top_row = &rgba[0..256 * 4];
+        assert!(
+            top_row
+                .chunks_exact(4)
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0),
+            "benthic out-of-bounds top row must be pure black void in {style:?}"
+        );
+    }
 }

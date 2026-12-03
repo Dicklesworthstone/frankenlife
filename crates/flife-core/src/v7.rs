@@ -1,34 +1,31 @@
-//! Lean, high-scale `field-ecology-v7` ("Excitable Neural Particle-Tissue")
+//! Lean, high-scale `field-ecology-v7` ("Overdamped Equivariant Particle-NCA")
 //! configuration, ABI, feature registry, and validation.
 //!
-//! `field-ecology-v7` strips away V6's over-prescribed biological rules (no
-//! `biofilm_coop` blob-forcing hack, no `visco = 12` molasses glue, no forced
-//! `M_for = 44` peaceful separation wall, no hardcoded armor/Kleiber clutter)
-//! and puts genuine physical agency back into compact, fast independent neural
-//! networks designed to evolve `400k–1M+` live cells on Apple Silicon Metal 3.0:
+//! `field-ecology-v7` puts genuine physical agency into compact, fast independent
+//! SO(2)-equivariant neural controllers designed to evolve `100k–400k+` live cells
+//! on Apple Silicon Metal 3.0:
 //!
-//! 1. **Asymmetric Neural Particle-Life (`[v7.physics]`):**
-//!    Soft Hertzian steric core (`d < 2 r_0`) plus medium-range asymmetric
-//!    state-to-state attraction/repulsion `s_i^T K_i s_j` (`2 r_0 <= d < R_int`),
+//! 1. **Overdamped Stokes-Flow Tissue & Asymmetric Particle-Life (`[v7.physics]`):**
+//!    Soft steric exclusion (`d < 2 r_0`), cadherin-saturated nematic contact adhesion,
+//!    and mid-range sqrt-normalized asymmetric state-to-state forces `s_i^T K_i s_j`,
 //!    where `K_i` is each cell's heritable `4 x 4` asymmetric matrix and `s_i`
-//!    is its live 4D excitable bioelectric state. Non-reciprocal `K_i != K_i^T`
-//!    makes thin 1-cell membranes, hollow lumens, concentric rings, slender
-//!    filaments, and streaming internal cell rivers physically stable equilibria.
-//! 2. **Directional Excitable Cellular Automaton (`28 -> H -> 12` F16):**
-//!    Compact 4-aligned independent brain (`H = 12` -> `504` F16 params, `~1 KB/cell`)
-//!    sensing body-frame directional neighbor distributions, neighbor signal means,
-//!    forward-minus-back neighbor signal gradients (propagating travelling waves),
-//!    and 2-scale field gradients, outputting thrust, torque, force gain, gap-junction
-//!    sharing, directional forward-cone predation, oriented mitosis, and `s_drive[0..4]`.
+//!    is its live 4D bioelectric state.
+//! 2. **SO(2)-Equivariant Particle-NCA (`32 -> H -> 16` F16):**
+//!    Compact 4-aligned independent brain (`H = 16` -> `800` F16 params + `20` `K_i`/`g_i`)
+//!    sensing body-frame directional neighbor distributions, nematic quadrupole,
+//!    center-surround long morphogen Laplacians, forward-minus-back neighbor signal
+//!    gradients, and 2-scale field gradients, outputting thrust, torque, 4 equivariant
+//!    morphogen taxis gains, adhesion, anisotropic membrane tension, sharing, cyclic
+//!    RPS predation, mitosis, and `s_drive[0..4]`.
 //! 3. **Lean 6-Plane Field & High-Turnover Darwinian Ecology (`[v7.field]`, `[v7.ecology]`):**
-//!    `E_amb`, `E_org`, and `C_0..C_3` with zero lazy ambient buffet, fast
-//!    generational turnover, directional predation with geometric epithelium
-//!    shielding, conservative gap-junction sharing (`INV-01..07`), and somatic /
-//!    germline + local crossover heredity.
-//! 4. **Multi-Scale Darkfield Bioluminescence & Organic Voronoi (`[v7.visual]`):**
-//!    Pure read-only (`INV-09`) GPU-accelerated darkfield microscopy at `1x–12x`
-//!    transitioning smoothly to soft edge-darkened organic Voronoi cells at
-//!    `15x–130x` on `#000000` black.
+//!    `E_amb`, `E_org`, `M_0..M_1` (short-range), and `M_2..M_3` (long-range) with
+//!    analytical SDF stone barriers, fast generational turnover, cyclic RPS predation,
+//!    conservative vascular ATP sharing (`INV-01..07`), and clonal somatic/germline/
+//!    crossover heredity.
+//! 4. **Multi-Scale Darkfield Bioluminescence & 3D Beveled-Voronoi (`[v7.visual]`):**
+//!    Pure read-only (`INV-09`) GPU-accelerated darkfield microscopy at wide zoom
+//!    transitioning automatically to directional-lit 3D specular beveled-Voronoi
+//!    microscopy on `#000000` black.
 
 use serde::Deserialize;
 
@@ -85,7 +82,7 @@ impl V7Feature {
         }
     }
 
-    /// Stable bit position in Checkpoint v9 bitmask.
+    /// Stable bit position in Checkpoint v10 bitmask.
     #[must_use]
     pub const fn bit(self) -> u64 {
         1_u64 << (self as u32)
@@ -390,7 +387,7 @@ impl V7Config {
         }
     }
 
-    /// Stable bitmask of active features for Checkpoint v9 headers.
+    /// Stable bitmask of active features for Checkpoint v10 headers.
     #[must_use]
     pub fn feature_bitmask(&self) -> u64 {
         let mut mask = 0_u64;

@@ -1,5 +1,5 @@
 //! End-to-end integration test for `flife v7`:
-//! - preset validation + Checkpoint v9 init + `--ab KEY=VALUE` switches
+//! - preset validation + Checkpoint v10 init + `--ab KEY=VALUE` switches
 //! - Metal GPU run + deterministic un-gameable scorecard (including lumen detection)
 //! - Head-to-head neutral-arena Darwinian tournament (`early.flv7` vs `late.flv7`)
 //! - Direct GPU PNG rendering (`darkfield` + `organic-voronoi`) & piped MP4 `batch-render`
@@ -90,7 +90,7 @@ fn v7_cli_end_to_end_presets_run_score_tournament_and_gpu_render() {
     assert!(reports >= 1);
     assert!(preview_dir.join("preview_00000200.png").exists());
 
-    // 3. Deterministic scorecard check on Checkpoint v9
+    // 3. Deterministic scorecard check on Checkpoint v10
     let sc = score_v7_checkpoint(&late_ckpt).expect("score late ckpt");
     assert_eq!(sc.tick, 200);
     assert_eq!(sc.population, summary.scorecard.population);
@@ -163,4 +163,49 @@ fn v7_cli_end_to_end_presets_run_score_tournament_and_gpu_render() {
     assert_eq!(frames.len(), 12);
     assert!(mp4.exists() && std::fs::metadata(&mp4).expect("mp4 meta").len() > 2000);
     assert!(fj.exists());
+
+    // 6. Explicit upfront refusals for invalid yuv420p video parameters (never spawn broken ffmpeg)
+    let odd_err = batch_render_v7_video(
+        &late_ckpt,
+        4,
+        1,
+        511,
+        512,
+        30,
+        V7RenderStyle::Darkfield,
+        V7ColorMode::Bioelectric,
+        true,
+        1.35,
+        None,
+        1.0,
+        None,
+        None,
+        Some(&dir.join("bad_odd.mp4")),
+        18,
+        None,
+    )
+    .expect_err("odd yuv420p width must be refused upfront");
+    assert!(odd_err.to_string().contains("even"));
+
+    let fps_err = batch_render_v7_video(
+        &late_ckpt,
+        4,
+        1,
+        512,
+        512,
+        0,
+        V7RenderStyle::Darkfield,
+        V7ColorMode::Bioelectric,
+        true,
+        1.35,
+        None,
+        1.0,
+        None,
+        None,
+        Some(&dir.join("bad_fps.mp4")),
+        18,
+        None,
+    )
+    .expect_err("zero fps must be refused upfront");
+    assert!(fps_err.to_string().contains("fps"));
 }

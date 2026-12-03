@@ -297,7 +297,7 @@ fn v7_inv03_conservation_and_ckpt_v9_roundtrip_across_layouts() {
         }
         assert!(total_births > 0, "expected births on {layout}");
 
-        // Checkpoint v9 roundtrip & bit-exact continuation
+        // Checkpoint v10 roundtrip & bit-exact continuation
         let tmp = std::env::temp_dir().join(format!("test_v7_{layout}_ckpt.flv7"));
         let digest_before = world.state_digest();
         world.save_checkpoint_file(&tmp).expect("save ckpt");

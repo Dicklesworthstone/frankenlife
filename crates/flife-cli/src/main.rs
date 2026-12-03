@@ -633,10 +633,11 @@ enum Command {
         #[command(subcommand)]
         action: V6Action,
     },
-    /// First-principles `field-ecology-v7` ("Excitable Neural Particle-Tissue") engine:
-    /// high-scale (`250k–1M+` cells) asymmetric heritable Particle-Life + 28->H->12 F16 excitable
-    /// controllers, lean 6-plane field with Neumann flow baffles, GPU-native darkfield & organic
-    /// Voronoi rendering, un-gameable hollow-lumen scorecard, and neutral-arena Darwinian tournament.
+    /// First-principles `field-ecology-v7` ("Overdamped Equivariant Particle-NCA") engine:
+    /// high-scale (`100k–400k+` cells) overdamped Stokes tissue + asymmetric heritable
+    /// Particle-Life + 32->H->16 F16 SO(2)-equivariant controllers, 512² 6-plane field with
+    /// analytical SDF granite baffles, GPU-native darkfield & 3D specular beveled-Voronoi
+    /// rendering, un-gameable hollow-lumen scorecard, and neutral-arena Darwinian tournament.
     V7 {
         #[command(subcommand)]
         action: V7Action,

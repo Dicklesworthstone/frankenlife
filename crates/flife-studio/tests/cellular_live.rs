@@ -1,4 +1,4 @@
-//! Headless Metal offscreen integration tests for the live V4 & V3 cellular Studio
+//! Headless Metal offscreen integration tests for the live V7/V6/V5/V4/V3 cellular Studio
 //! viewport (`flife_studio::cellular_live`).
 
 use std::num::NonZeroU32;
@@ -9,8 +9,8 @@ use flife_core::CoreError;
 use flife_manim::Look;
 use flife_studio::Surface;
 use flife_studio::cellular_live::{
-    CellularFieldLayer, CellularKind, CellularStudioOptions, detect_cellular_input,
-    run_cellular_studio,
+    CellularColorMode, CellularFieldLayer, CellularKind, CellularStudioOptions,
+    detect_cellular_input, run_cellular_studio,
 };
 
 fn repo_preset(name: &str) -> PathBuf {
@@ -20,10 +20,18 @@ fn repo_preset(name: &str) -> PathBuf {
 }
 
 #[test]
-fn detect_cellular_input_distinguishes_v7_v4_v3_and_v1() {
+fn detect_cellular_input_distinguishes_v7_through_v3_and_v1() {
     assert_eq!(
         detect_cellular_input(&repo_preset("baffles-ecosystem-v7.toml")).expect("detect v7"),
         Some(CellularKind::V7Config)
+    );
+    assert_eq!(
+        detect_cellular_input(&repo_preset("protoplasm-v6.toml")).expect("detect v6"),
+        Some(CellularKind::V6Config)
+    );
+    assert_eq!(
+        detect_cellular_input(&repo_preset("genesis-v5.toml")).expect("detect v5"),
+        Some(CellularKind::V5Config)
     );
     assert_eq!(
         detect_cellular_input(&repo_preset("genesis-v4.toml")).expect("detect v4"),
@@ -69,6 +77,7 @@ fn cellular_studio_offscreen_runs_live_metal_v4_and_renders_non_empty_frames() {
         ab_switches: vec!["hidden=12".to_owned()],
         preparation_threads: None,
         quiet: true,
+        ..CellularStudioOptions::default()
     };
 
     let report = match run_cellular_studio(&preset, CellularKind::V4Config, &opts) {
@@ -123,6 +132,7 @@ fn cellular_studio_offscreen_runs_live_metal_v3_and_renders_non_empty_frames() {
         ab_switches: Vec::new(),
         preparation_threads: None,
         quiet: true,
+        ..CellularStudioOptions::default()
     };
 
     let report = match run_cellular_studio(&preset, CellularKind::V3Config, &opts) {
@@ -164,6 +174,7 @@ fn cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames() {
         ab_switches: vec!["k_pl=16.0".to_owned()],
         preparation_threads: None,
         quiet: true,
+        ..CellularStudioOptions::default()
     };
 
     let report = match run_cellular_studio(&preset, CellularKind::V7Config, &opts) {
@@ -201,9 +212,13 @@ fn cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames() {
         report.non_black_pixels
     );
 
-    // Also verify GPU-native 3D specular beveled-Voronoi look (`Look::Raw` -> `V7RenderStyle::OrganicVoronoi`)
+    // Also verify GPU-native 3D specular beveled-Voronoi look on a widescreen 16:9 viewport
+    // (`Look::Raw` -> `V7RenderStyle::OrganicVoronoi`, `color_override`, `show_barriers_override`).
     let vor_opts = CellularStudioOptions {
+        size: Some([640, 360]),
         look: Look::Raw,
+        color_override: Some(CellularColorMode::Trophic),
+        show_barriers_override: Some(true),
         offscreen_seconds: Some(0.35),
         ..opts
     };
@@ -218,4 +233,62 @@ fn cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames() {
         "GPU 3D beveled-Voronoi Studio frame must render visible cellular geometry (got {:?})",
         vor_report.non_black_pixels
     );
+}
+
+#[test]
+fn cellular_studio_offscreen_runs_live_metal_v6_and_renders_non_empty_frames() {
+    let preset = repo_preset("protoplasm-v6.toml");
+    let opts = CellularStudioOptions {
+        size: Some([512, 512]),
+        resizable: false,
+        run_on_open: true,
+        controllers: ControllerChoice::Auto,
+        look: Look::Sphere,
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.45),
+        quiet: true,
+        ..CellularStudioOptions::default()
+    };
+    let report = match run_cellular_studio(&preset, CellularKind::V6Config, &opts) {
+        Ok(r) => r,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(err) => panic!("V6 cellular studio offscreen failed: {err}"),
+    };
+    assert_eq!(report.model, "field-ecology-v6");
+    assert_eq!(report.backend, "metal-v6");
+    assert!(report.ticks_committed > 0);
+    assert!(report.frames_drawn > 0);
+    assert!(report.final_population > 0);
+    assert!(report.non_black_pixels.unwrap_or(0) > 1000);
+}
+
+#[test]
+fn cellular_studio_offscreen_runs_live_metal_v5_and_renders_non_empty_frames() {
+    let preset = repo_preset("genesis-v5.toml");
+    let opts = CellularStudioOptions {
+        size: Some([512, 512]),
+        resizable: false,
+        run_on_open: true,
+        controllers: ControllerChoice::Auto,
+        look: Look::Sphere,
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.45),
+        quiet: true,
+        ..CellularStudioOptions::default()
+    };
+    let report = match run_cellular_studio(&preset, CellularKind::V5Config, &opts) {
+        Ok(r) => r,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(err) => panic!("V5 cellular studio offscreen failed: {err}"),
+    };
+    assert_eq!(report.model, "field-ecology-v5");
+    assert_eq!(report.backend, "metal-v5");
+    assert!(report.ticks_committed > 0);
+    assert!(report.frames_drawn > 0);
+    assert!(report.final_population > 0);
+    assert!(report.non_black_pixels.unwrap_or(0) > 1000);
 }

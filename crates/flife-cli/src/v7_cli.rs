@@ -375,16 +375,24 @@ pub fn apply_v7_overrides(
         cfg.world.height = w;
     }
     // Keep legacy sensor scale valid when world_size/grid_size changes
-    let cell_size = (cfg.world.width / f64::from(cfg.world.grid_width))
-        .max(cfg.world.height / f64::from(cfg.world.grid_height));
-    if cfg.sensors.minimum_scale_world_units < cell_size {
-        cfg.sensors.minimum_scale_world_units = (cell_size * 1.1).ceil();
-    }
-    if cfg.sensors.initial_scale_world_units < cfg.sensors.minimum_scale_world_units {
-        cfg.sensors.initial_scale_world_units = cfg.sensors.minimum_scale_world_units;
-    }
-    if cfg.sensors.maximum_scale_world_units < cfg.sensors.initial_scale_world_units {
-        cfg.sensors.maximum_scale_world_units = cfg.sensors.initial_scale_world_units * 4.0;
+    if cfg.world.grid_width > 0
+        && cfg.world.grid_height > 0
+        && cfg.world.width.is_finite()
+        && cfg.world.height.is_finite()
+        && cfg.world.width > 0.0
+        && cfg.world.height > 0.0
+    {
+        let cell_size = (cfg.world.width / f64::from(cfg.world.grid_width))
+            .max(cfg.world.height / f64::from(cfg.world.grid_height));
+        if cfg.sensors.minimum_scale_world_units < cell_size {
+            cfg.sensors.minimum_scale_world_units = (cell_size * 1.1).ceil();
+        }
+        if cfg.sensors.initial_scale_world_units < cfg.sensors.minimum_scale_world_units {
+            cfg.sensors.initial_scale_world_units = cfg.sensors.minimum_scale_world_units;
+        }
+        if cfg.sensors.maximum_scale_world_units < cfg.sensors.initial_scale_world_units {
+            cfg.sensors.maximum_scale_world_units = cfg.sensors.initial_scale_world_units * 4.0;
+        }
     }
 
     let v7 = cfg.v7.as_mut().ok_or_else(|| CoreError::StateConflict {
@@ -638,7 +646,9 @@ fn to_metal_orgs(orgs: &[V7Organism]) -> Vec<V7MetalOrganism> {
         .collect()
 }
 
-fn from_metal_orgs(orgs: Vec<V7MetalOrganism>) -> Vec<V7Organism> {
+/// Convert Metal V7 readback rows back into CPU [`V7Organism`] records for Checkpoint v10 persistence.
+#[must_use]
+pub fn from_metal_orgs(orgs: Vec<V7MetalOrganism>) -> Vec<V7Organism> {
     orgs.into_iter()
         .map(|o| V7Organism {
             id: OrganismId::new(o.id),
@@ -1927,6 +1937,22 @@ pub fn batch_render_v7_video(
             detail: "frames must be >= 1".into(),
         });
     }
+    if video.is_some() {
+        if fps == 0 {
+            return Err(CoreError::InvalidConfig(vec![ConfigIssue {
+                path: "fps".into(),
+                problem: "video fps must be >= 1".into(),
+            }]));
+        }
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(CoreError::InvalidConfig(vec![ConfigIssue {
+                path: "size".into(),
+                problem: format!(
+                    "yuv420p video encoding requires positive even dimensions, got {width}x{height}"
+                ),
+            }]));
+        }
+    }
     let world = V7World::load_checkpoint_file(ckpt)?;
     let cfg = world.validated().config();
     let extent = [cfg.world.width, cfg.world.height];
@@ -1948,7 +1974,18 @@ pub fn batch_render_v7_video(
         })?;
     }
 
-    let mut ffmpeg_child = if let Some(vid) = video {
+    struct FfmpegPipe(Option<std::process::Child>);
+    impl Drop for FfmpegPipe {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                drop(child.stdin.take());
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    let mut ffmpeg_pipe = if let Some(vid) = video {
         if let Some(parent) = vid.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1992,9 +2029,9 @@ pub fn batch_render_v7_video(
                 operation: "v7 ffmpeg spawn",
                 detail: format!("{e}"),
             })?;
-        Some(child)
+        FfmpegPipe(Some(child))
     } else {
-        None
+        FfmpegPipe(None)
     };
 
     let mut records = Vec::with_capacity(frames);
@@ -2028,7 +2065,7 @@ pub fn batch_render_v7_video(
             let out_png = dir.join(format!("frame_{f_idx:06}.png"));
             write_rgba8_png(&out_png, width, height, &rgba)?;
         }
-        if let Some(ref mut child) = ffmpeg_child
+        if let Some(ref mut child) = ffmpeg_pipe.0
             && let Some(ref mut stdin) = child.stdin
         {
             stdin.write_all(&rgba).map_err(|e| CoreError::StateConflict {
@@ -2046,7 +2083,7 @@ pub fn batch_render_v7_video(
         });
     }
 
-    if let Some(mut child) = ffmpeg_child {
+    if let Some(mut child) = ffmpeg_pipe.0.take() {
         drop(child.stdin.take());
         let status = child.wait().map_err(|e| CoreError::StateConflict {
             operation: "v7 ffmpeg wait",

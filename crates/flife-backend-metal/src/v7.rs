@@ -1,5 +1,5 @@
 //! 100% GPU-resident Apple Silicon Metal 3.0 engine & GPU-native renderer for
-//! `field-ecology-v7` ("Excitable Neural Particle-Tissue", `INV-01`..`INV-07`,
+//! `field-ecology-v7` ("Overdamped Equivariant Particle-NCA", `INV-01`..`INV-07`,
 //! `INV-09`..`INV-15`).
 //!
 //! Designed for `200k–1M+` live independent neural organisms on Apple Silicon:
@@ -1004,6 +1004,7 @@ impl V7MetalWorld {
 
                 // 10. Reclaim dead genome slots
                 bindings.push(vec![
+                    self.cfg_u.reads(),
                     self.dead_slots.reads(),
                     self.free_slots.writes(),
                     self.queues.writes(),
@@ -1014,8 +1015,8 @@ impl V7MetalWorld {
                 std::mem::swap(&mut cur_meta, &mut nxt_meta);
             }
 
-            // 11. Advance GPU population & tick inside `cfg_u`
-            bindings.push(vec![self.cfg_u.writes(), self.queues.reads()]);
+            // 11. Advance GPU population, monotonic 64-bit ID base & tick inside `cfg_u`/`queues`
+            bindings.push(vec![self.cfg_u.writes(), self.queues.writes()]);
             specs.push((&self.pipes.finalize_tick, Grid::linear(1, 1)));
         }
 
@@ -1047,6 +1048,10 @@ impl V7MetalWorld {
     /// Render the committed GPU world directly into an `RGBA8` frame (`width * height * 4` bytes)
     /// without reading back organisms or mutating any committed scientific state (`INV-09` pure).
     ///
+    /// Uses isotropic world-span zoom (`view_w = world_w / zoom`, `view_h = world_h / zoom`).
+    /// For arbitrary widescreen Studio windows with square pixels, call
+    /// [`Self::render_frame_viewport_rgba8`].
+    ///
     /// # Errors
     /// Returns [`CoreError`] on invalid dimensions or Metal dispatch/readback failure.
     #[expect(
@@ -1065,10 +1070,63 @@ impl V7MetalWorld {
         show_barriers: bool,
         exposure: f32,
     ) -> Result<Vec<u8>, CoreError> {
+        let cfg = self.config.config();
+        let zoom_safe = if zoom.is_finite() {
+            zoom.max(0.25)
+        } else {
+            1.0
+        };
+        let view_w = (cfg.world.width as f32) / zoom_safe;
+        let view_h = (cfg.world.height as f32) / zoom_safe;
+        self.render_frame_viewport_rgba8(
+            width,
+            height,
+            cam_x,
+            cam_y,
+            view_w,
+            view_h,
+            style,
+            color_mode,
+            show_barriers,
+            exposure,
+        )
+    }
+
+    /// Render the committed GPU world directly into an `RGBA8` frame covering an explicit
+    /// `(view_w, view_h)` world rectangle centered at `(cam_x, cam_y)` (`INV-09` pure).
+    ///
+    /// Passing `view_w / width == view_h / height` guarantees square, unstretched 3D beveled-Voronoi
+    /// cells edge-to-edge across widescreen Studio viewports and non-square worlds.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on invalid dimensions/viewport span or Metal dispatch/readback failure.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "camera, viewport span, style, color mode, barrier visibility, and HDR exposure stay explicit"
+    )]
+    pub fn render_frame_viewport_rgba8(
+        &mut self,
+        width: u32,
+        height: u32,
+        cam_x: f32,
+        cam_y: f32,
+        view_w: f32,
+        view_h: f32,
+        style: V7RenderStyle,
+        color_mode: V7ColorMode,
+        show_barriers: bool,
+        exposure: f32,
+    ) -> Result<Vec<u8>, CoreError> {
         if width == 0 || height == 0 {
             return Err(CoreError::LayoutMismatch {
                 buffer: "v7 render frame",
                 detail: "render width and height must be positive".to_owned(),
+            });
+        }
+        if !(view_w.is_finite() && view_w > 0.0 && view_h.is_finite() && view_h > 0.0) {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "v7 render viewport",
+                detail: format!("viewport span ({view_w}, {view_h}) must be finite and positive"),
             });
         }
         let pixels = (width as usize)
@@ -1083,7 +1141,7 @@ impl V7MetalWorld {
         };
         if needs_alloc {
             let rcfg_u = self.owner.zeroed::<u32>(8)?;
-            let rcfg_f = self.owner.zeroed::<f32>(8)?;
+            let rcfg_f = self.owner.zeroed::<f32>(12)?;
             let hdr_buf = self.owner.zeroed::<u32>(pixels * 4)?;
             let out_rgba8 = self.owner.zeroed::<u32>(pixels)?;
             self.render_cache = Some(V7RenderCache {
@@ -1099,7 +1157,7 @@ impl V7MetalWorld {
             .render_cache
             .as_ref()
             .ok_or_else(|| CoreError::StateConflict {
-                operation: "V7MetalWorld::render_frame_rgba8",
+                operation: "V7MetalWorld::render_frame_viewport_rgba8",
                 detail: "render cache missing after initialization".into(),
             })?;
 
@@ -1108,11 +1166,11 @@ impl V7MetalWorld {
         let wh = cfg.world.height as f32;
         let r0 = self.v7.physics.cell_radius as f32;
         let clamp_y = self.v7.field.layout == "benthic";
-        let zoom_safe = zoom.max(0.25);
+        let eff_zoom = (ww / view_w).min(wh / view_h).max(0.25);
 
         // Scale-matched automatic regime switch: silky darkfield bioluminescence at 1x-4x wide/macro,
         // true 3D directional-lit clipped-sphere Voronoi microscopy once cell radius >= 3.2 screen pixels.
-        let px_per_wu = (width as f32) / (ww / zoom_safe);
+        let px_per_wu = ((width as f32) / view_w).min((height as f32) / view_h);
         let resolved_style = match style {
             V7RenderStyle::Auto => {
                 if r0 * px_per_wu >= 3.2 {
@@ -1141,15 +1199,19 @@ impl V7MetalWorld {
             0,
             0,
         ];
-        let rcfg_f_host: [f32; 8] = [
+        let rcfg_f_host: [f32; 12] = [
             cam_x,
             cam_y,
-            zoom_safe,
+            eff_zoom,
             exposure.max(0.05),
             ww,
             wh,
             r0,
             if clamp_y { 1.0 } else { 0.0 },
+            view_w,
+            view_h,
+            0.0,
+            0.0,
         ];
         self.owner.write_slice(cache.rcfg_u, 0, &rcfg_u_host)?;
         self.owner.write_slice(cache.rcfg_f, 0, &rcfg_f_host)?;

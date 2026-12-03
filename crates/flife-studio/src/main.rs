@@ -279,7 +279,7 @@ struct Cli {
     )]
     list_features: bool,
     /// Repeatable modular A/B switches (`KEY=VALUE`) when opening a
-    /// `field-ecology-v4` or `field-ecology-v3` preset (refused on sealed checkpoints, `INV-14`).
+    /// `field-ecology-v7`, `v6`, `v5`, `v4`, or `v3` preset (refused on sealed checkpoints, `INV-14`).
     #[arg(long = "ab", value_name = "KEY=VALUE", conflicts_with = "resume")]
     ab: Vec<String>,
 }
@@ -1179,17 +1179,90 @@ fn main() -> ExitCode {
     {
         match flife_studio::cellular_live::detect_cellular_input(path) {
             Ok(Some(kind)) => {
+                if cli.run.is_some() {
+                    return fail(
+                        "missing-capability",
+                        "`--run DIR` is only supported on V1/V2 Studio sessions; press `S` in live V7 Studio or use `flife v7 run --out-ckpt` for V7 checkpoints"
+                            .to_owned(),
+                        2,
+                    );
+                }
+                if cli.timeline.is_some() || cli.export.is_some() {
+                    return fail(
+                        "missing-capability",
+                        "`--timeline`/`--export` is only supported on V1/V2 Studio sessions; use `flife v7 batch-render` (or `v6`/`v5`/`v4`/`v3` render commands) for cellular video export"
+                            .to_owned(),
+                        2,
+                    );
+                }
+                if !cli.disable.is_empty() || !cli.enable.is_empty() || cli.v1_compat > 0 {
+                    return fail(
+                        "usage",
+                        "`--enable`/`--disable`/`--v1-compat` are `field-ecology-v2` flags; use `--ab KEY=VALUE` on V3–V7 presets"
+                            .to_owned(),
+                        2,
+                    );
+                }
+                if cli.density || cli.offscreen_zooms {
+                    return fail(
+                        "missing-capability",
+                        "`--density` and `--offscreen-zooms` are only supported on V1/V2 Studio sessions"
+                            .to_owned(),
+                        2,
+                    );
+                }
                 let look = if matches.value_source("look") == Some(clap::parser::ValueSource::CommandLine) {
                     cli.look
                 } else {
                     Look::Sphere
                 };
+                let color_override = cli.color.map(|c| match c {
+                    ColorMapping::Affinity => flife_studio::cellular_live::CellularColorMode::Genome,
+                    ColorMapping::Lineage | ColorMapping::Motion | ColorMapping::LineageEnergy => {
+                        flife_studio::cellular_live::CellularColorMode::Lineage
+                    }
+                    ColorMapping::Energy | ColorMapping::Generation | ColorMapping::Topology => {
+                        flife_studio::cellular_live::CellularColorMode::Trophic
+                    }
+                    ColorMapping::CellState | ColorMapping::Polarity => {
+                        flife_studio::cellular_live::CellularColorMode::Expressed
+                    }
+                });
+                let field_layer_override = if cli.no_field {
+                    Some(flife_studio::cellular_live::CellularFieldLayer::BarriersOnly)
+                } else if matches.value_source("field_mapping")
+                    == Some(clap::parser::ValueSource::CommandLine)
+                {
+                    match cli.field_mapping {
+                        FieldMapping::Energy => {
+                            Some(flife_studio::cellular_live::CellularFieldLayer::Energy)
+                        }
+                        FieldMapping::Composition => {
+                            Some(flife_studio::cellular_live::CellularFieldLayer::Morphogens)
+                        }
+                        _ => {
+                            return fail(
+                                "missing-capability",
+                                "only `--field-mapping energy` and `--field-mapping composition` (morphogens/scent) apply to V3–V7 Studio sessions"
+                                    .to_owned(),
+                                2,
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
+                let show_barriers_override = if cli.no_field { Some(false) } else { None };
                 let cellular_opts = flife_studio::cellular_live::CellularStudioOptions {
                     size: cli.width.zip(cli.height).map(|(w, h)| [w, h]),
                     resizable: !cli.fixed,
                     run_on_open: !cli.paused,
                     controllers: cli.controllers,
                     look,
+                    color_override,
+                    field_layer_override,
+                    show_barriers_override,
+                    checkpoint_dir: None,
                     surface: cli
                         .offscreen
                         .map_or(Surface::Window, |_| Surface::Offscreen { scale: cli.scale }),
@@ -1214,7 +1287,7 @@ fn main() -> ExitCode {
     if !cli.ab.is_empty() {
         return fail(
             "usage",
-            "`--ab KEY=VALUE` is only supported on `field-ecology-v7`, `field-ecology-v4`, and `field-ecology-v3` presets"
+            "`--ab KEY=VALUE` is only supported on `field-ecology-v7`, `v6`, `v5`, `v4`, and `v3` presets"
                 .to_owned(),
             2,
         );

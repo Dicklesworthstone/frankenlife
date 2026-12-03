@@ -1,5 +1,5 @@
 // Produce a cinema-grade 4K60 + 1080p60 website film from an evolved Version 7
-// ("Excitable Neural Particle-Tissue") Checkpoint v9 (`FLV7FILE`):
+// ("Overdamped Equivariant Particle-NCA") Checkpoint v10 (`FLV7FILE`):
 // - Records authoritative opening (`from.tick`) & closing (`to.tick`) SHA-256 digests
 //   via `flife v7 score` and `flife v7 run --backend metal`.
 // - Builds a smoothstep-eased 4-act BBC-documentary camera path:

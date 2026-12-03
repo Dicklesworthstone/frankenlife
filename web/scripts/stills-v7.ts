@@ -1,5 +1,5 @@
-// Render curated 1440x1440 Version 7 ("Excitable Neural Particle-Tissue") stills
-// from evolved Checkpoint v9 (`FLV7FILE`) snapshots using Apple Silicon Metal 3.0
+// Render curated 1440x1440 Version 7 ("Overdamped Equivariant Particle-NCA") stills
+// from evolved Checkpoint v10 (`FLV7FILE`) snapshots using Apple Silicon Metal 3.0
 // (`flife v7 render-epoch`, INV-09 pure read-only).
 //
 // Reads a JSON spec file describing each still (checkpoint path, camera center/zoom,

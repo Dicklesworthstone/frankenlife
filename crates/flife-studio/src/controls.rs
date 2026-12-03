@@ -95,6 +95,10 @@ pub const KEY_D: u16 = 2;
 pub const KEY_F: u16 = 3;
 /// `kVK_ANSI_C`.
 pub const KEY_C: u16 = 8;
+/// `kVK_ANSI_B`.
+pub const KEY_B: u16 = 11;
+/// `kVK_ANSI_S`.
+pub const KEY_S: u16 = 1;
 /// `kVK_ANSI_0`.
 pub const KEY_ZERO: u16 = 29;
 /// `kVK_ANSI_E`.

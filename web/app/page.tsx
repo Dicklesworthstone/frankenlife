@@ -1127,7 +1127,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Presets"
             title="Twenty-eight [worlds] to open."
-            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets, three Version 6 Continuum Protoplasm presets and three Version 7 Excitable Neural Particle-Tissue presets, each a file in presets/."
+            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets, three Version 6 Continuum Protoplasm presets and three Version 7 Overdamped Particle-NCA presets, each a file in presets/ that opens live in flife-studio."
           >
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {presets.map((preset, at) => (

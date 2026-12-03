@@ -1,5 +1,5 @@
-//! Lean 6-plane continuous medium (`E_amb`, `E_org`, `C_0..C_3`) for
-//! `field-ecology-v7` ("Excitable Neural Particle-Tissue").
+//! Lean 6-plane continuous medium (`E_amb`, `E_org`, `M_0..M_3`) for
+//! `field-ecology-v7` ("Overdamped Equivariant Particle-NCA").
 //!
 //! Designed for maximum GPU bandwidth efficiency at `400k–1M` live cells:
 //! - Plane `0`: conserved primary ambient energy `E_amb >= 0` (`C.17` exact).

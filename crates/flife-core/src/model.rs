@@ -517,7 +517,7 @@ pub fn v6_brain_parameter_count(h: u32) -> Result<u64, CoreError> {
 
 /// Parameters (weights plus biases) of a `field-ecology-v7` equivariant Particle-NCA controller `32 -> h -> 16`.
 /// - `h = 12` -> `604` F16 parameters (`1,208` bytes/cell).
-/// - `h = 16` -> `784` F16 parameters (`1,568` bytes/cell).
+/// - `h = 16` -> `800` F16 parameters (`1,600` bytes/cell).
 ///
 /// # Errors
 /// [`CoreError::NumericalInvalid`] for zero `h`;

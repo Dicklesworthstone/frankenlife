@@ -112,6 +112,7 @@ const FIRST_COMMANDS = 4;
 
 /** The hero's index of what the page shows, each a jump to it. */
 const heroChips = [
+  { label: "V7 3D cellular Particle-NCA", href: "#ch-v7" },
   { label: "V6 continuum protoplasm", href: "#ch-v6" },
   { label: "V5 neural biomorphs", href: "#ch-v5" },
   { label: "One brain per organism", href: "#brains" },
@@ -120,7 +121,6 @@ const heroChips = [
   { label: "21 v2 switches", href: "#ch-v2" },
   { label: "V3 pure-field morphogenesis", href: "#ch-v3" },
   { label: "V4 multicellular biophysics", href: "#ch-v4" },
-  { label: "V7 rebuild log", href: "#ch-v7" },
   { label: "Controls that remove a cause", href: "#controls" },
 ];
 
@@ -808,17 +808,17 @@ export default function Home() {
             id="v7-worlds"
             index={index("v7", "v7-worlds")}
             layout="wide"
-            eyebrow="field-ecology-v7 · Prototype archived during full first-principles rebuild"
-            title="V7 prototype (failed visual review — [rebuilding] from first principles)."
+            eyebrow="field-ecology-v7 · 512² cell-resolution · 100k ticks · 88k–113k independent brains"
+            title="Overdamped [3D cellular] Particle-NCA, rebuilt from first principles."
             kicker={
               <>
-                Honest engineering note: this first V7 prototype passed its synthetic conservation and tournament checks,
-                but failed direct human visual inspection—underdamped springs caused 40:1 boiling jitter, isotropic
-                clumping drowned out neural steering into passive blobs, and a 256² grid on an 860² arena blurred
-                cell-scale chemistry. V6 is restored to the hero while V7 is completely replaced with an overdamped
-                low-Reynolds-number directional Particle-NCA engine and true 3D tactile cellular rendering.{" "}
+                Completely rebuilt after our first prototype failed visual review: cell-resolution 512×512 two-scale
+                morphogens, analytical SDF granite arches, true overdamped Stokes-flow equilibrium (zero spring boiling),
+                cadherin receptor saturation + nematic membrane tension, clonal somatic mitosis from cell #1, junctional-sealing
+                thermodynamics, cyclic Rock-Paper-Scissors predation on S³, independent 32 → 16 → 16 SO(2)-equivariant
+                F16 brains (820 heritable params/cell), and directional-lit 3D specular beveled-Voronoi cellular microscopy.{" "}
                 <a className={link} href={siteConfig.v7Report}>
-                  Archived V7 prototype report
+                  Full Version 7 rebuild report
                 </a>
                 .
               </>
@@ -831,9 +831,9 @@ export default function Home() {
             id="v7-physics"
             index={index("v7", "v7-physics")}
             layout="wide"
-            eyebrow="Modular excitable-tissue switchboard · --ab KEY=VALUE"
-            title="Six excitable [laws], switchable at founding."
-            kicker="Every V7 biophysical law flips cleanly via --ab KEY=VALUE at founding time (refused on sealed Checkpoint v9 resume per INV-14) on Apple Metal 3.0 or the F64 Reference CPU oracle."
+            eyebrow="Modular overdamped-tissue switchboard · --ab KEY=VALUE"
+            title="Six cellular [laws], switchable at founding."
+            kicker="Every V7 biophysical law flips cleanly via --ab KEY=VALUE at founding time (refused on sealed Checkpoint v10 resume per INV-14) on Apple Metal 3.0 or the F64 Reference CPU oracle."
           >
             <Reveal>
               <V7Switchboard />
@@ -844,9 +844,9 @@ export default function Home() {
             id="v7-controls"
             index={index("v7", "v7-controls")}
             layout="wide"
-            eyebrow="Paired 120,000-tick causal controls & head-to-head Darwinian tournaments"
+            eyebrow="Paired 100,000-tick causal controls & 20k-vs-20k Darwinian tournaments"
             title="Prove neural [evolution] in open arena combat."
-            kicker="From identical seed 77001: freezing neural weights (while leaving g_i & K_i free for 179 gens) collapses vascular sharing 12.3× (7.1% vs 87.8%) and loses 1.0% vs 99.0% head-to-head (2,534 vs 305,633 cells); removing heredity (fresh-offspring) collapses into CONFETTI_FOAM dust with 46.2% NEUTRAL_OR_DRIFT self-tournament; late baffles & sunlight genomes crush already-evolved 40k genomes 97.8%–98.4%."
+            kicker="From identical 512² seed 77001: removing genetic heredity (fresh-offspring) drives total extinction (0 alive, 0 automatic reseeding); freezing only the 800 neural weights (while leaving g_i & K_i free for 202 gens) collapses tissues into slow 88.6% solid blobs (6.5% vs 41.1% thin membrane, +0.051 vs +0.212 chemotaxis) that lose 0.0% vs 100.0% (0 vs 101,535) head-to-head to Full V7."
           >
             <Reveal>
               <V7CausalAndTournamentStrip />
@@ -858,8 +858,8 @@ export default function Home() {
             index={index("v7", "v7-hardware")}
             layout="wide"
             eyebrow="Apple M5 Ultra Metal 3.0 · Gate G4 across 4 layouts · INV-03 singularity proof"
-            title="130–367 tps live (154 tps @ 400k), and what [remains]."
-            kicker="100% GPU-resident Metal 3.0 kernels plus GPU-native 4K60 rendering (1,500 frames in ~90 s) pass Gate G4 CPU↔Metal parity across open, benthic, chambers and baffles plus a 120-cell/bin INV-03 singularity regression—alongside an honest list of remaining open items."
+            title="89–213 tps live at 512² cell resolution, and what [remains]."
+            kicker="100% GPU-resident Metal 3.0 kernels plus GPU-native 4K60 3D Voronoi rendering pass Gate G4 CPU↔Metal exact parity across open, benthic, chambers and baffles plus a 120-cell/bin INV-03 singularity regression—alongside an honest list of remaining open items."
           >
             <Reveal>
               <V7HardwareAndResiduals />

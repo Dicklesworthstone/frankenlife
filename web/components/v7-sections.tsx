@@ -95,17 +95,17 @@ export function V7FlagshipPanels() {
             </a>
             <Reticle inset={10} size={14} />
             <span className="pointer-events-none absolute top-3 left-3 rounded-full border border-white/10 bg-black/75 px-2.5 py-1 font-mono text-[10px] font-bold tracking-[0.12em] text-cyan-200 uppercase backdrop-blur-md">
-              860² · 120k · PASS_FRASER_LIFELIKE 71.1
+              512² · 100k · 273 gens · 100% vs t=0
             </span>
             <div
               role="group"
-              aria-label="V7 Stone Baffles and Organic Voronoi view"
+              aria-label="V7 Stone Baffles and 3D Cellular Voronoi view"
               className="absolute right-3 bottom-3 left-3 flex flex-wrap justify-end gap-1 rounded-xl border border-white/15 bg-black/80 p-1 backdrop-blur-md sm:top-3 sm:bottom-auto sm:left-auto"
             >
               {(
                 [
                   ["macro", "Reef 3×"],
-                  ["bio", "Voronoi 26×"],
+                  ["bio", "3D Cells 18×"],
                   ["genome", "Genome"],
                   ["trophic", "Trophic"],
                   ["vel", "Velocity"],
@@ -142,23 +142,24 @@ export function V7FlagshipPanels() {
           </div>
           <div className="flex flex-1 flex-col p-6 sm:p-7">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-2xl font-extrabold tracking-tight text-white">Stone Baffles &amp; Organic Voronoi</h3>
+              <h3 className="text-2xl font-extrabold tracking-tight text-white">Stone Baffles &amp; 3D Cellular Voronoi</h3>
               <code className="text-[11px] text-cyan-300/90">presets/baffles-ecosystem-v7.toml</code>
             </div>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-300">
-              Over 120,000 ticks (222 mean generations, 20.6M births, 0 refused), 185,832 independent excitable neural
-              brains colonize curved Neumann stone arches into distinct cyan bowl colonies, emerald coral spires,
-              burning tangerine reefs stalked by cobalt predators, and Turing-like magenta labyrinthine tissues. Toggle{" "}
-              <strong>Voronoi 26×</strong>, <strong>Genome</strong>, <strong>Trophic</strong> and{" "}
+              Over 100,000 ticks (273 mean / 320 max generations, 8.59M births, 0 refused), 88,178 independent
+              SO(2)-equivariant Particle-NCA brains colonize smooth analytical SDF granite arches into turquoise-mint
+              labyrinthine brain-coral reefs (up to 6,054 cells) hunted by crimson segmented predators alongside
+              magenta and gold colonies (H = 0.999 clade balance, 558 lumens, 50.7% dark ocean). Toggle{" "}
+              <strong>3D Cells 18×</strong>, <strong>Genome</strong>, <strong>Trophic</strong> and{" "}
               <strong>Velocity</strong> on the exact same microscope frame.
             </p>
             <p className="mt-2 text-[13px] leading-relaxed text-slate-400">{leftStill.caption}</p>
             <ul className="mt-4 flex flex-wrap gap-1.5">
               {[
-                "28 → 12 → 12 F16 + 4×4 K_i (524 params)",
-                "Gap-junction bioelectric waves",
-                "Perpendicular-bisector Voronoi (0 bowties)",
-                "97.8% 40k → 120k tournament win",
+                "32 → 16 → 16 F16 + 4×4 K_i + g_i (820 params)",
+                "Overdamped Stokes flow + cadherin saturation",
+                "Directional-lit 3D specular beveled Voronoi",
+                "100% t0→100k · 60.9% 50k→100k wins",
               ].map((fact) => (
                 <li
                   key={fact}
@@ -170,19 +171,19 @@ export function V7FlagshipPanels() {
             </ul>
             <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-white/[0.06] pt-5">
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Scorecard</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">71.1</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">M = 90.1 · 222 gens</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Evolution</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">273 gens</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">max 320 · 8.59M births</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">40k → 120k</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">97.8%</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">198k vs 3.8k arena</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Tournaments</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">100% · 61%</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">t0→100k · 50k→100k</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Trophic balance</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">42% · 46%</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">pred · share · H = 0.99</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Laminar flow</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">0.894</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">vel coh · H = 0.999</dd>
               </div>
             </dl>
             <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">
@@ -215,7 +216,7 @@ export function V7FlagshipPanels() {
             </a>
             <Reticle inset={10} size={14} />
             <span className="pointer-events-none absolute top-3 left-3 rounded-full border border-white/10 bg-black/75 px-2.5 py-1 font-mono text-[10px] font-bold tracking-[0.12em] text-cyan-200 uppercase backdrop-blur-md">
-              860² · 133k – 274k live brains
+              512² · 88k – 113k live brains · 100k ticks
             </span>
             <div
               role="group"
@@ -225,9 +226,9 @@ export function V7FlagshipPanels() {
               {(
                 [
                   ["ocean-macro", "Ocean 3×"],
-                  ["ocean-micro", "Magma 26×"],
+                  ["ocean-micro", "Labyrinth 18×"],
                   ["sun-macro", "Canopy 3×"],
-                  ["sun-micro", "Rosettes 26×"],
+                  ["sun-micro", "Worms 18×"],
                   ["raw-energy", "Raw Energy"],
                   ["raw-scent", "Raw Scent"],
                 ] as const
@@ -262,18 +263,19 @@ export function V7FlagshipPanels() {
               <code className="text-[11px] text-cyan-300/90">neural-kimchi-v7 · sunlight-garden-v7</code>
             </div>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-300">
-              In the open 860² ocean, 273,754 independent brains assemble molten amber-gold, crimson, and violet
-              continents with concentric bioelectric waves across 48.7% pitch-black sea (97.2%–99.8% Darwinian dominance
-              over founders). Under top-down canopy sunlight and gravity, 133,275 cells stratify into three depth zones
-              (807 lumens, 8 lineages, 98.4% 40k → 120k dominance). Switch to Gate G5 <strong>Raw Energy</strong> or{" "}
-              <strong>Raw Scent</strong> to inspect the conserved 6-plane field directly.
+              In the open 512² cell-resolution ocean, 104,277 independent brains evolve 312 mean / 405 max generations
+              into 41.1% thin coral membranes and 16,323-cell multi-colored labyrinths (food alignment +0.212, mean
+              speed 1.69 wu/s, M = 78.8, A = 89.0), crushing t=0 founders 100%, frozen brains 100%, and t=50k ancestors
+              90.6%. Under Beer-Lambert sunlight and gravity, 113,392 cells evolve 485 mean generations into cyan/violet
+              canopy reefs and segmented swimming worms over 63.3% dark abyss. Switch to Gate G5 <strong>Raw Energy</strong>{" "}
+              or <strong>Raw Scent</strong> to inspect the conserved 512² field directly.
             </p>
             <p className="mt-2 text-[13px] leading-relaxed text-slate-400">{rightStill.caption}</p>
             <ul className="mt-4 flex flex-wrap gap-1.5">
               {[
-                "3-octave macro-field sensing",
-                "Concentric bioelectric waves",
-                "3-zone sunlit stratification (807 lumens)",
+                "Two-scale 512² morphogens (1.0 wu/cell)",
+                "41.1% thin membranes · 13.9% lumens",
+                "485-gen canopy reefs & segmented worms",
                 "Gate G5 raw energy & scent inspectable",
               ].map((fact) => (
                 <li
@@ -286,19 +288,19 @@ export function V7FlagshipPanels() {
             </ul>
             <dl className="mt-5 grid grid-cols-3 gap-3 border-t border-white/[0.06] pt-5">
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Sunlight climb</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">98.4%</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">40k → 120k · 210 gens</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Ocean vs frozen</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">100.0%</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">101.5k vs 0 head-to-head</dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-[11px] leading-tight text-slate-500">Ocean vs frozen</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">99.0%</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">306k vs 2.5k head-to-head</dd>
+                <dt className="text-[11px] leading-tight text-slate-500">Ocean 50k→100k</dt>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">90.6%</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">102.5k vs 10.8k climb</dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-[11px] leading-tight text-slate-500">Metal speed</dt>
-                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">130–367 tps</dd>
-                <dd className="mt-0.5 text-[11px] text-slate-500">154.3 tps @ 400k scale</dd>
+                <dd className="mt-1 text-2xl font-extrabold tracking-tight text-white tabular-nums">89–213 tps</dd>
+                <dd className="mt-0.5 text-[11px] text-slate-500">512² cell-res · M5 Ultra</dd>
               </div>
             </dl>
             <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 pt-6">
@@ -307,7 +309,7 @@ export function V7FlagshipPanels() {
                 label={`Watch ${filmNotes["v7-sunlight-garden"]?.tab ?? "V7 · Sunlight"} (4K60)`}
               />
               <p className="min-w-0 flex-1 basis-52 text-[12px] leading-snug text-slate-500">
-                25 s @ 60 fps (1 tick/frame): opens on 3.0× darkfield macro before diving to 22×–26× stained-glass Voronoi and pulling back to 1.0× wide.
+                25 s @ 60 fps (3 ticks/frame): opens on 2.8×–3.0× 3D Voronoi macro before diving to 12×–18× cellular microscopy and pulling back to 1.0× darkfield.
               </p>
             </div>
           </div>
@@ -326,7 +328,7 @@ export function V7Switchboard() {
   const abFlags = v7Mechanisms
     .map((m) => `--ab ${m.key}=${(choice[m.id] ?? "A") === "A" ? m.optionA.value : m.optionB.value}`)
     .join(" ");
-  const cmd = `cargo run --release -p flife-cli -- v7 run presets/baffles-ecosystem-v7.toml --backend metal --ticks 120000 ${abFlags}`;
+  const cmd = `cargo run --release -p flife-cli -- v7 run presets/baffles-ecosystem-v7.toml --backend metal --ticks 100000 ${abFlags}`;
 
   return (
     <div className="space-y-5">
@@ -375,7 +377,7 @@ export function V7Switchboard() {
         })}
       </div>
       <CopyCommand
-        comment="Composed from your V7 picks above (runs on --backend metal at 130–367 tps or --backend cpu F64 reference oracle)"
+        comment="Composed from your V7 picks above (runs on --backend metal at 89–213 tps at 512² cell resolution or --backend cpu F64 reference oracle)"
         command={cmd}
       />
     </div>
@@ -415,7 +417,9 @@ export function V7CausalAndTournamentStrip() {
                 />
                 <Reticle inset={8} size={12} />
                 <span className="absolute right-2.5 bottom-2.5 rounded-full border border-white/10 bg-black/75 px-2.5 py-1 font-mono text-[11px] font-bold text-white tabular-nums backdrop-blur-md">
-                  share {(row.share * 100).toFixed(1)}% · B = {row.bioelectric.toFixed(1)}
+                  {row.live === 0
+                    ? "0 alive · EXTINCT"
+                    : `${grouped(row.live)} alive · ${(row.thinMembrane * 100).toFixed(1)}% thin`}
                 </span>
               </a>
               <figcaption className="flex flex-1 flex-col p-4">
@@ -428,14 +432,14 @@ export function V7CausalAndTournamentStrip() {
         })}
       </div>
 
-      {/* Paired 120k Causal Bars (vascular ATP sharing + bioelectric + body motion) */}
+      {/* Paired 100k Causal Bars (thin coral membrane fraction + chemotaxis + speed + score) */}
       <figure className="panel rounded-[1.75rem] p-6 sm:p-7">
         <figcaption className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="text-base font-bold text-white">
-            Paired 120,000-tick causal controls (neural-kimchi-v7, seed 77001, 0 refused births)
+            Paired 100,000-tick causal controls (neural-kimchi-v7, 512², seed 77001, 0 refused births)
           </span>
           <span className="font-mono text-[10.5px] text-slate-500">
-            bars show evolved vascular ATP sharing fraction · Full V7 beats frozen brains 99.0% to 1.0% head-to-head (305,633 vs 2,534)
+            bars show thin-membrane tissue fraction · Full V7 beats frozen brains 100.0% to 0.0% (101,535 vs 0); zero heredity goes EXTINCT
           </span>
         </figcaption>
         <ul className="mt-5 space-y-3">
@@ -456,20 +460,20 @@ export function V7CausalAndTournamentStrip() {
                     <span
                       className={cn("absolute inset-y-0 left-0 rounded-full", V7_BAR[row.kind])}
                       style={{
-                        width: `${Math.max(4, row.share * 100)}%`,
+                        width: `${row.thinMembrane === 0 ? 2 : Math.max(6, Math.min(100, row.thinMembrane * 220))}%`,
                       }}
                     />
                   </span>
-                  <span className="w-24 shrink-0 text-right font-mono text-xs font-bold text-slate-200 tabular-nums">
-                    {(row.share * 100).toFixed(1)}% share
+                  <span className="w-28 shrink-0 text-right font-mono text-xs font-bold text-slate-200 tabular-nums">
+                    {row.live === 0 ? "EXTINCT" : `${(row.thinMembrane * 100).toFixed(1)}% thin`}
                   </span>
                 </div>
                 <p className="mt-1 text-[12px] leading-snug text-slate-400">{row.verdict}</p>
               </div>
               <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-400 tabular-nums lg:justify-end">
-                <span>B {row.bioelectric.toFixed(1)}</span>
-                <span>com {row.comSpeed.toFixed(2)}</span>
-                <span>coh {row.coherence.toFixed(2)}</span>
+                <span>spd {row.meanSpeed.toFixed(2)}</span>
+                <span>tax {row.foodAlign >= 0 ? "+" : ""}{row.foodAlign.toFixed(3)}</span>
+                <span>std {row.clonalStd.toFixed(3)}</span>
                 <span>score {row.score.toFixed(1)}</span>
               </div>
             </li>
@@ -481,7 +485,7 @@ export function V7CausalAndTournamentStrip() {
       <div className="panel rounded-[1.75rem] p-6 sm:p-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-base font-bold text-white">
-            Head-to-head Darwinian tournaments (`flife v7 tournament`, 8,000 vs 8,000, 6,000 ticks, 0 refused)
+            Head-to-head Darwinian tournaments (`flife v7 tournament`, 20,000 vs 20,000, 15,000 ticks, 0 refused)
           </h3>
           <span className="font-mono text-[10.5px] text-cyan-300/85">
             neutral fresh arena · interleaved positions · identical starting energy · late biomass share
@@ -507,7 +511,11 @@ export function V7CausalAndTournamentStrip() {
                   <td
                     className={cn(
                       "py-2.5 pr-3 font-bold",
-                      row.verdict === "DARWINIAN_DOMINANCE" ? "text-emerald-300" : "text-amber-300",
+                      row.verdict === "DARWINIAN_DOMINANCE"
+                        ? "text-emerald-300"
+                        : row.verdict === "DARWINIAN_ADVANTAGE"
+                          ? "text-cyan-300"
+                          : "text-amber-300",
                     )}
                   >
                     {row.share}
@@ -522,14 +530,14 @@ export function V7CausalAndTournamentStrip() {
         </div>
       </div>
 
-      {/* Longitudinal climb on baffles-ecosystem-v7 (0 -> 120,000 ticks) */}
+      {/* Longitudinal climb on baffles-ecosystem-v7 (0 -> 100,000 ticks) */}
       <div className="panel rounded-[1.75rem] p-6 sm:p-7">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-base font-bold text-white">
-            Longitudinal emergence trajectory (baffles-ecosystem-v7, ticks 0 → 120,000)
+            Longitudinal emergence trajectory (baffles-ecosystem-v7, 512², ticks 0 → 100,000)
           </h3>
           <span className="font-mono text-[10.5px] text-cyan-300/85">
-            20,586,380 births · 0 refused births · Apple M5 Ultra Metal 3.0 (142.7 tps)
+            8,593,266 births · 0 refused births · Apple M5 Ultra Metal 3.0 (174.7 tps)
           </span>
         </div>
         <div className="mt-4 overflow-x-auto">

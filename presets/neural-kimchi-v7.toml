@@ -1,6 +1,7 @@
 # FrankenLife Version 7 (`field-ecology-v7`) — Flagship Preset 1: Open Darkfield Ocean ("Neural Kimchi V7")
-# Spacious 860x860 torus with 8 shifting chemically-typed continental oases, bioelectric gap-junction
-# coupling, asymmetric heritable 4x4 Particle-Life + 28->12->12 F16 independent neural controllers.
+# Cell-resolution 512x512 torus (1.0 wu/cell) with sparse drifting nutrient currents, overdamped Stokes-flow
+# multicellular mechanics with cadherin receptor saturation, two-scale morphogens, cyclic RPS predation on S^3,
+# and independent 32->16->16 (784 F16 params/cell) SO(2)-equivariant Particle-NCA neural controllers.
 
 schema = "frankenlife.config.v1"
 name = "neural-kimchi-v7"
@@ -26,9 +27,9 @@ tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 160000
-maximum_count = 360000
-initial_energy = 5.5
+initial_count = 110000
+maximum_count = 320000
+initial_energy = 7.8
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
@@ -121,7 +122,7 @@ exhausted_proposals_policy = "reject-birth-no-charge"
 meta_evolution = false
 
 [costs]
-basal_energy_per_second = 0.58
+basal_energy_per_second = 0.48
 sensor_energy_per_second_at_unit_scale = 0.0
 sensor_unit_scale_world_units = 1.0
 sensor_scale_cost_exponent = 1.0
@@ -140,12 +141,12 @@ visibility = "next-tick"
 
 [reproduction]
 maximum_attempt_rate_per_second = 1.8
-minimum_parent_energy_before_attempt = 6.8
+minimum_parent_energy_before_attempt = 7.2
 minimum_child_energy = 2.8
 minimum_parent_energy_after_split = 2.8
 minimum_child_fraction = 0.46
 maximum_child_fraction = 0.50
-cooldown_seconds = 0.75
+cooldown_seconds = 1.25
 child_position_offset_radius = 0.6
 newborn_activation = "next-tick"
 
@@ -198,18 +199,18 @@ metrics_interval_ticks = 200
 
 [v7.physics]
 cell_radius = 0.50
-interaction_radius = 3.0
+interaction_radius = 4.8
 repulsion_stiffness = 9.0
 particle_life_enabled = true
-particle_life_strength = 2.2
-kin_cohesion_bias = 0.0
-adhesion_strength = 2.6
-aniso_membrane_strength = 3.4
-chem_taxis_speed = 6.0
-polarity_alignment = 4.0
+particle_life_strength = 2.6
+kin_cohesion_bias = 2.0
+adhesion_strength = 7.8
+aniso_membrane_strength = 6.2
+chem_taxis_speed = 3.0
+polarity_alignment = 24.0
 drag_rate = 12.0
-max_acceleration = 6.5
-max_speed = 9.5
+max_acceleration = 2.0
+max_speed = 6.2
 turn_rate_limit = 5.5
 active_work_cost = 0.0018
 excitable_signaling = true
@@ -223,39 +224,39 @@ chamber_count_y = 1
 wall_thickness_cells = 4
 slit_width_cells = 12
 energy_diffusion = 3.5
-energy_decay_per_second = 0.035
+energy_decay_per_second = 0.22
 organic_decay_per_second = 0.012
 scent_diffusion = 7.2
 scent_decay_per_second = 0.36
-scent_emit_rate = 0.90
+scent_emit_rate = 2.2
 scent_force_strength = 0.0
 
 [v7.ecology]
-resource_mode = "oases"
-power_per_area = 0.42
-source_count = 18
-source_radius = 24.0
-source_speed = 4.2
+resource_mode = "plumes"
+power_per_area = 0.23
+source_count = 14
+source_radius = 36.0
+source_speed = 3.0
 oasis_period_seconds = 55.0
 background_fraction = 0.02
-canopy_shading = 0.45
+canopy_shading = 0.24
 organic_uptake_multiplier = 2.8
-share_conductance = 7.5
-max_share_fraction = 0.38
+share_conductance = 16.0
+max_share_fraction = 0.45
 predation_enabled = true
-bite_rate_per_second = 14.0
-kin_mismatch_threshold = 0.22
-predation_efficiency = 0.84
+bite_rate_per_second = 18.0
+kin_mismatch_threshold = 0.16
+predation_efficiency = 0.88
 contact_shield_strength = 0.55
-senescence_scale_seconds = 60.0
+senescence_scale_seconds = 200.0
 senescence_max_multiplier = 6.0
-somatic_weight_probability = 0.004
-germline_weight_probability = 0.065
-germline_split_probability = 0.22
-crossover_probability = 0.20
+somatic_weight_probability = 0.0005
+germline_weight_probability = 0.075
+germline_split_probability = 0.036
+crossover_probability = 0.10
 weight_std = 0.11
-interact_k_std = 0.18
-gene_id_std = 0.07
-asymmetric_state_kick = 0.30
-surface_crowding_penalty = 0.38
-halo_toxicity_rate = 0.45
+interact_k_std = 0.25
+gene_id_std = 0.16
+asymmetric_state_kick = 0.42
+surface_crowding_penalty = 0.28
+halo_toxicity_rate = 0.72

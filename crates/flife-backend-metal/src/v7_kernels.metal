@@ -1189,7 +1189,7 @@ kernel void v7_phase1_sense_brain_demand(
     float adhesion   = tanh(clamp(raw[7], -12.0f, 12.0f));
     float aniso_mem  = tanh(clamp(raw[8], -12.0f, 12.0f));
     float share_gate = sigmoid_f32(raw[9]);
-    float bite_gate  = sigmoid_f32(raw[10] - 0.5f);
+    float bite_gate  = sigmoid_f32(raw[10]);
     float repro_gate = sigmoid_f32(raw[11] + 0.5f);
     float4 s_drive   = float4(
         tanh(clamp(raw[12], -12.0f, 12.0f)),
@@ -1214,18 +1214,18 @@ kernel void v7_phase1_sense_brain_demand(
     }
 
     float s_rate = cfg_f[CF_STATE_RATE];
-    float4 s_target = 0.50f * s_drive + 0.50f * s_nb;
+    float4 s_target = 0.72f * s_drive + 0.28f * s_nb;
     float4 s_next = (cfg_u[CU_EXCITE_EN] != 0u)
         ? clamp(mix(st, s_target, s_rate), -1.0f, 1.0f)
         : st;
 
-    // Phase 2a: Two-pass uptake demand with three-regime surface-access + waste damping + halo toxicity
+    // Phase 2a: Two-pass uptake demand with cooperative junctional sealing + diffusion occlusion
     float cap_amb = cfg_f[CF_UPTAKE_CAP];
-    float graze_eff = max(1.0f - 0.50f * bite_gate, 0.25f);
+    float graze_eff = max(1.0f - 0.25f * bite_gate, 0.65f);
     uint tot_cnt = kin_cnt + nonkin_cnt;
-    float surf_acc = (tot_cnt == 0u)
-        ? 0.72f
-        : ((tot_cnt <= 3u) ? 1.0f : (1.0f / (1.0f + max(cfg_f[CF_CROWD_PEN], 0.0f) * float(tot_cnt - 3u))));
+    float surf_acc = (kin_cnt == 0u)
+        ? 0.36f
+        : ((tot_cnt <= 4u) ? 1.0f : (1.0f / (1.0f + max(cfg_f[CF_CROWD_PEN], 0.0f) * float(tot_cnt - 4u))));
 
     uint4 fp_cells;
     float4 fp_w;
@@ -1369,9 +1369,9 @@ kernel void v7_phase3a_pairs(
     float kin_bias = cfg_f[CF_KIN_BIAS];
     float adh_str = cfg_f[CF_ADH_STR];
     float aniso_str = cfg_f[CF_ANISO_STR];
-    float max_pair_spd = 0.85f * cfg_f[CF_MAX_SPD];
-    float d_contact_max = min(2.2f * d_core, r_int);
-    float d_mid_min = min(1.6f * d_core, 0.8f * r_int);
+    float max_pair_spd = 1.35f * cfg_f[CF_MAX_SPD];
+    float d_contact_max = min(2.6f * d_core, r_int);
+    float d_mid_min = min(1.7f * d_core, 0.8f * r_int);
     float align_a = cfg_f[CF_ALIGN_ALPHA];
     float share_cond = cfg_f[CF_SHARE_COND];
     bool pred_on = (cfg_u[CU_PRED_EN] != 0u);
@@ -1404,7 +1404,10 @@ kernel void v7_phase3a_pairs(
         : (((int(floor((pv.y / wh) * float(by))) % by) + by) % by);
 
     float2 v_steric = float2(0.0f);
-    float2 v_pair = float2(0.0f);
+    float2 v_kin_sum = float2(0.0f);
+    float2 v_mid_sum = float2(0.0f);
+    uint kin_pair_n = 0u;
+    uint mid_pair_n = 0u;
     float3 aln = float3(0.0f);
     float ah_sin = 0.0f;
     float v_dem = 0.0f;
@@ -1447,31 +1450,34 @@ kernel void v7_phase3a_pairs(
                         float4 gj = org_cur[jb + 4u];
                         float q_kin = dot(gi, gj);
 
-                        // Two-shell tissue mechanics: tight contact cohesion/aniso + mid-range asymmetric Particle-Life
+                        // Two-shell tissue mechanics with cadherin receptor saturation + sqrt-normalized Particle-Life
                         if (pl_on && d >= d_core && d < r_int) {
-                            float v_mag = 0.0f;
-                            if (d < d_contact_max && q_kin > 0.35f) {
+                            if (d < d_contact_max && q_kin > 0.45f) {
                                 float sc = (d - d_core) / max(d_contact_max - d_core, 1e-6f);
                                 float w_c = 4.0f * sc * (1.0f - sc);
                                 float cf = u.x * ch_i + u.y * sh_i;
                                 float cos2phi = 2.0f * cf * cf - 1.0f;
-                                float f_kin = (adh_str * a0.w + aniso_str * a1.w * cos2phi + kin_bias) * q_kin;
-                                v_mag += w_c * f_kin;
+                                float adh_gate = clamp(0.60f + 0.65f * a0.w, -0.15f, 1.25f);
+                                float aniso_ratio = clamp(aniso_str / max(adh_str, 1.0f), 0.0f, 0.85f);
+                                float aniso_mod = 1.0f + aniso_ratio * a1.w * cos2phi;
+                                float f_kin = (adh_str * adh_gate * aniso_mod + kin_bias) * q_kin;
+                                v_kin_sum += (w_c * f_kin) * u;
+                                kin_pair_n++;
                             }
                             if (d >= d_mid_min) {
                                 float sm = (d - d_mid_min) / max(r_int - d_mid_min, 1e-6f);
                                 float w_m = 4.0f * sm * (1.0f - sm);
                                 float4 sj = org_cur[jb + 2u];
                                 float aff = interact_affinity_msl(si, k0, k1, k2, k3, sj);
-                                v_mag += w_m * k_pl * aff;
+                                v_mid_sum += (w_m * k_pl * aff) * u;
+                                mid_pair_n++;
                             }
-                            v_pair += v_mag * u;
                         }
 
                         float4 he_j = org_cur[jb + 1u];
                         float4 sj_aln = org_cur[jb + 2u];
-                        if (align_a > 0.0f && d < 2.4f * r0 && q_kin > 0.45f) {
-                            float wv = 1.0f - d / (2.4f * r0);
+                        if (align_a > 0.0f && d < 2.8f * r0 && q_kin > 0.45f) {
+                            float wv = 1.0f - d / (2.8f * r0);
                             aln.xy += wv * pv_j.zw;
                             if (dot(si, sj_aln) > 0.15f) {
                                 ah_sin += wv * sin(he_j.x - he.x);
@@ -1506,6 +1512,10 @@ kernel void v7_phase3a_pairs(
 
     float r_n = length(v_steric);
     if (r_n > max_steric_spd && r_n > 1e-6f) v_steric *= (max_steric_spd / r_n);
+    float cad_sat = clamp(1.0f - 0.14f * max(float(kin_i) - 3.0f, 0.0f), 0.0f, 1.0f);
+    float kin_sc = cad_sat * rsqrt(float(max(kin_pair_n, 1u)));
+    float mid_sc = rsqrt(float(max(mid_pair_n, 1u)));
+    float2 v_pair = v_kin_sum * kin_sc + v_mid_sum * mid_sc;
     float p_n = length(v_pair);
     if (p_n > max_pair_spd && p_n > 1e-6f) v_pair *= (max_pair_spd / p_n);
 
@@ -1728,14 +1738,15 @@ kernel void v7_phase4_settle(
     );
     float2 v_act = v_swim + vc.xy;
 
-    // 3. Three-regime membrane/homeostasis basal thermodynamics (INV-03 exact)
+    // 3. Cooperative multicellular junctional sealing thermodynamics (INV-03 exact)
     float age_s = float(m1.y) * dt;
     float sen_tau = cfg_f[CF_SEN_SCALE];
     float sen_mult = (sen_tau > 1e-5f) ? min(1.0f + (age_s / sen_tau) * (age_s / sen_tau), max(cfg_f[CF_SEN_MAX], 1.0f)) : 1.0f;
     uint k_c = cnt.x;
-    float morph_basal = (k_c == 0u)
-        ? 1.28f
-        : ((k_c <= 3u) ? 0.76f : (0.76f + 0.05f * float(min(k_c - 3u, 4u))));
+    uint k_kin = cnt.y;
+    float morph_basal = (k_kin == 0u)
+        ? 2.15f
+        : ((k_c <= 4u) ? 0.58f : (0.58f + 0.04f * float(min(k_c - 4u, 4u))));
     float total_bill = cfg_f[CF_BASAL_RATE] * morph_basal * sen_mult * dt
                      + cfg_f[CF_WORK_COST] * dot(v_act, v_act) * dt
                      + 0.030f * a1.y * dt
@@ -1744,9 +1755,9 @@ kernel void v7_phase4_settle(
     energy -= paid;
     float act_sc = (total_bill > 1e-12f) ? clamp(paid / total_bill, 0.0f, 1.0f) : 1.0f;
 
-    // 4. Overdamped Stokes-flow laminar glide (NEVER stores steric rebound -> ZERO boiling!)
+    // 4. True overdamped Stokes-flow equilibrium velocity (v_steric + v_pair cancel at rest -> ZERO fake shear & ZERO boiling!)
     float max_spd = cfg_f[CF_MAX_SPD];
-    float2 v_target = act_sc * v_act + fp5.zw + float2(0.0f, cfg_f[CF_GRAVITY]);
+    float2 v_target = act_sc * v_act + fp5.xy + fp5.zw + float2(0.0f, cfg_f[CF_GRAVITY]);
     float vt_n = length(v_target);
     if (vt_n > max_spd && vt_n > 1e-6f) {
         v_target *= (max_spd / vt_n);
@@ -1763,7 +1774,7 @@ kernel void v7_phase4_settle(
 
     float4 pv_new = step_pos_sdf_v7(
         pv.x, pv.y,
-        vel.x + fp5.x, vel.y + fp5.y,
+        vel.x, vel.y,
         vel.x, vel.y,
         r0, dt, ww, wh, gw, gh, clamp_y, cfg_u, barrier
     );
@@ -1833,7 +1844,8 @@ kernel void v7_phase4_settle(
                             r0, dt, ww, wh, gw, gh, clamp_y, cfg_u, barrier
                         );
 
-                        bool is_somatic = (cnt.y >= 1u) && (half_open_f32(blk.w[1]) >= cfg_f[CF_GERM_SPLIT_P]);
+                        // True clonal somatic mitosis from cell #1 (even lone founder spores cleave clonally!)
+                        bool is_somatic = (half_open_f32(blk.w[1]) >= cfg_f[CF_GERM_SPLIT_P]);
                         uint variant = cfg_u[CU_VARIANT];
                         int params = int(cfg_u[CU_PARAMS]);
                         int pairs = params >> 1;
@@ -2090,10 +2102,10 @@ static inline float3 v7_organic_color(
     float sat = clamp(0.80f + 0.16f * gi.w, 0.62f, 0.98f);
     float wave_lift = 1.0f;
     if (color_mode == 0u) {
-        float st_shift = 0.16f * (0.55f * st.x - 0.45f * st.y) + 0.07f * st.z;
+        float st_shift = 0.20f * (0.55f * st.x - 0.45f * st.y) + 0.08f * st.z;
         hue = fract(base_hue + st_shift + 1.0f);
         sat = clamp(0.76f + 0.20f * st.w, 0.56f, 0.98f);
-        wave_lift = 0.78f + 0.32f * clamp(0.5f + 0.5f * st.z, 0.0f, 1.0f);
+        wave_lift = 0.72f + 0.42f * clamp(0.5f + 0.5f * st.z, 0.0f, 1.0f);
     }
     float3 p = abs(fract(float3(hue) + float3(0.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f);
     float3 col = mix(float3(1.0f), clamp(p - 1.0f, 0.0f, 1.0f), sat);
@@ -2216,7 +2228,7 @@ kernel void v7_render_darkfield_splat(
     // High-contrast bioluminescent emission: crisp cell core + silky tissue-continuity halo
     float lum = (0.48f + 0.62f * tanh(he.y * 0.28f)) * (0.78f + 0.30f * min(length(st), 1.4f));
     float sig_core = max(r_px * 0.48f, 0.42f);
-    float sig_halo = max(r_px * 1.25f, 0.95f);
+    float sig_halo = max(r_px * 1.45f, 1.05f);
     float inv_core = 0.5f / (sig_core * sig_core);
     float inv_halo = 0.5f / (sig_halo * sig_halo);
     float cut2 = halo_r * halo_r;
@@ -2232,7 +2244,7 @@ kernel void v7_render_darkfield_splat(
             float dx = (float(px) + 0.5f) - fx;
             float d2 = dx * dx + dy * dy;
             if (d2 > cut2) continue;
-            float w = (exp(-d2 * inv_core) + 0.24f * exp(-d2 * inv_halo)) * lum;
+            float w = (exp(-d2 * inv_core) + 0.30f * exp(-d2 * inv_halo)) * lum;
             uint idx = uint((py * W + px) * 4);
             atomic_add_f32(&hdr_buf[idx + 0u], col.x * w);
             atomic_add_f32(&hdr_buf[idx + 1u], col.y * w);
@@ -2270,7 +2282,7 @@ kernel void v7_render_tonemap_darkfield(
         float3 avg_col = clamp(hdr_rgb / w_sum, 0.0f, 1.0f);
         float density = w_sum * exposure;
         float lum = 1.0f - exp(-density * 1.45f);
-        lum = pow(clamp(lum, 0.0f, 1.0f), 0.72f);
+        lum = pow(clamp(lum, 0.0f, 1.0f), 0.86f);
         // Subtle jewel-core specular lift at dense tissue crests (never washes to white!)
         float hot = clamp((density - 2.6f) * 0.055f, 0.0f, 0.22f);
         bio_rgb = mix(avg_col, float3(1.0f, 0.99f, 0.95f), hot) * lum;

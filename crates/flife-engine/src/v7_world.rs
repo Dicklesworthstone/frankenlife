@@ -652,7 +652,7 @@ impl V7World {
             let mut sn = oi.state;
             if excitable {
                 for c in 0..V7_STATE_LEN {
-                    let target = 0.50 * act.s_drive[c] + 0.50 * s_nb[c];
+                    let target = 0.72 * act.s_drive[c] + 0.28 * s_nb[c];
                     sn[c] = ((1.0 - s_rate) * oi.state[c] + s_rate * target).clamp(-1.0, 1.0);
                 }
             }
@@ -685,16 +685,16 @@ impl V7World {
             let act = &actions[i];
             let fp = self.field.cic_footprint(oi.pos[0], oi.pos[1]);
             // Three-regime biophysical surface-access curve:
-            // - k = 0 (isolated gas dust): 0.72x
-            // - k = 1..=3 (1-cell membranes, hollow rings, ribbons, organ rims): 1.00x optimal!
-            // - k >= 4 (buried solid interior): diffusion-limited -> hollows out or requires vascular sharing!
-            let graze_eff = (1.0 - 0.50 * f64::from(act.bite_gate)).max(0.25);
-            let surface_access = if contacts_total[i] == 0 {
-                0.72
-            } else if contacts_total[i] <= 3 {
+            // - kin = 0 (unsealed lone dust cell): weak solitary ambient uptake (0.36x)
+            // - kin >= 1, total <= 4 (sealed membranes, hollow rings, filaments, rims): 1.00x optimal!
+            // - kin >= 1, total >= 5 (buried solid interior): diffusion-limited -> rewards hollow rings or vascular sharing!
+            let graze_eff = (1.0 - 0.25 * f64::from(act.bite_gate)).max(0.65);
+            let surface_access = if contacts_kin[i] == 0 {
+                0.36
+            } else if contacts_total[i] <= 4 {
                 1.0
             } else {
-                1.0 / (1.0 + crowd_pen * f64::from(contacts_total[i] - 3))
+                1.0 / (1.0 + crowd_pen * f64::from(contacts_total[i] - 4))
             };
             let e_amb_loc = f64::from(
                 fp.iter()
@@ -773,9 +773,9 @@ impl V7World {
         let kin_bias = v7.physics.kin_cohesion_bias;
         let adh_str = v7.physics.adhesion_strength;
         let aniso_str = v7.physics.aniso_membrane_strength;
-        let max_pair_spd = 0.85 * v7.physics.max_speed;
-        let d_contact_max = (2.2 * d_core).min(r_int);
-        let d_mid_min = (1.6 * d_core).min(0.8 * r_int);
+        let max_pair_spd = 1.35 * v7.physics.max_speed;
+        let d_contact_max = (2.6 * d_core).min(r_int);
+        let d_mid_min = (1.7 * d_core).min(0.8 * r_int);
         let p_align = v7.physics.polarity_alignment;
         let share_cond = v7.ecology.share_conductance;
         let pred_on = v7.ecology.predation_enabled;
@@ -799,8 +799,12 @@ impl V7World {
 
             let mut rx = 0.0_f64;
             let mut ry = 0.0_f64;
-            let mut px = 0.0_f64;
-            let mut py = 0.0_f64;
+            let mut pkx = 0.0_f64;
+            let mut pky = 0.0_f64;
+            let mut pmx = 0.0_f64;
+            let mut pmy = 0.0_f64;
+            let mut kin_pair_n = 0_u32;
+            let mut mid_pair_n = 0_u32;
             let mut avx = 0.0_f64;
             let mut avy = 0.0_f64;
             let mut ah_sin = 0.0_f64;
@@ -854,21 +858,27 @@ impl V7World {
 
                                 let q_kin = dot4_v7(oi.genome.gene_id, oj.genome.gene_id);
 
-                                // 2. Two-shell tissue mechanics:
-                                //    (a) Tight contact shell [d_core, 2.2*d_core]: neural-gated kin cohesion + anisotropic cos(2φ) membrane/filament tension
-                                //    (b) Mid-range shell [1.6*d_core, R_int]: asymmetric Particle-Life (s_i^T K_i s_j) for rings, shells, chasing & moats
+                                // 2. Two-shell tissue mechanics with cadherin receptor saturation:
+                                //    (a) Tight contact shell [d_core, 2.6*d_core]: normalized positive-default kin adhesion
+                                //        with cadherin saturation (prevents marble collapse!) + multiplicative cos(2φ) nematic shaping
+                                //    (b) Mid-range shell [1.7*d_core, R_int]: sqrt-normalized asymmetric Particle-Life (s_i^T K_i s_j)
                                 if pl_on && d >= d_core && d < r_int {
-                                    let mut v_mag = 0.0_f64;
-                                    if d < d_contact_max && q_kin > 0.35 {
+                                    if d < d_contact_max && q_kin > 0.45 {
                                         let sc = (d - d_core) / (d_contact_max - d_core).max(1e-6);
                                         let w_c = 4.0 * sc * (1.0 - sc);
                                         let cf = ux * ch_i + uy * sh_i;
                                         let cos2phi = 2.0 * cf * cf - 1.0;
-                                        let f_kin = (adh_str * f64::from(act_i.adhesion)
-                                            + aniso_str * f64::from(act_i.aniso_membrane) * cos2phi
-                                            + kin_bias)
+                                        let adh_gate =
+                                            (0.60 + 0.65 * f64::from(act_i.adhesion)).clamp(-0.15, 1.25);
+                                        let aniso_ratio = (aniso_str / adh_str.max(1.0)).clamp(0.0, 0.85);
+                                        let aniso_mod =
+                                            1.0 + aniso_ratio * f64::from(act_i.aniso_membrane) * cos2phi;
+                                        let f_kin = (adh_str * adh_gate * aniso_mod + kin_bias)
                                             * f64::from(q_kin);
-                                        v_mag += w_c * f_kin;
+                                        let vm = w_c * f_kin;
+                                        pkx += vm * ux;
+                                        pky += vm * uy;
+                                        kin_pair_n += 1;
                                     }
                                     if d >= d_mid_min {
                                         let sm = (d - d_mid_min) / (r_int - d_mid_min).max(1e-6);
@@ -878,15 +888,16 @@ impl V7World {
                                             &oi.genome.interact_k,
                                             oj.state,
                                         ));
-                                        v_mag += w_m * k_pl * aff;
+                                        let vm = w_m * k_pl * aff;
+                                        pmx += vm * ux;
+                                        pmy += vm * uy;
+                                        mid_pair_n += 1;
                                     }
-                                    px += v_mag * ux;
-                                    py += v_mag * uy;
                                 }
 
                                 // 3. Laminar kin tissue shear viscosity + smooth tangent polarity coupling
-                                if p_align > 0.0 && d < 2.4 * r0 && q_kin > 0.45 {
-                                    let wv = 1.0 - d / (2.4 * r0);
+                                if p_align > 0.0 && d < 2.8 * r0 && q_kin > 0.45 {
+                                    let wv = 1.0 - d / (2.8 * r0);
                                     avx += wv * oj.vel[0];
                                     avy += wv * oj.vel[1];
                                     if dot4_v7(oi.state, oj.state) > 0.15 {
@@ -942,6 +953,11 @@ impl V7World {
                 rx *= sc;
                 ry *= sc;
             }
+            let cad_sat = (1.0 - 0.14 * (f64::from(contacts_kin[i]) - 3.0).max(0.0)).clamp(0.0, 1.0);
+            let kin_sc = cad_sat / f64::from(kin_pair_n.max(1)).sqrt();
+            let mid_sc = 1.0 / f64::from(mid_pair_n.max(1)).sqrt();
+            let mut px = pkx * kin_sc + pmx * mid_sc;
+            let mut py = pky * kin_sc + pmy * mid_sc;
             let p_norm = (px * px + py * py).sqrt();
             if p_norm > max_pair_spd && p_norm > 1e-12 {
                 let sc = max_pair_spd / p_norm;
@@ -1156,10 +1172,10 @@ impl V7World {
             let vx_act = v_swim_x + v_chem_buf[i][0];
             let vy_act = v_swim_y + v_chem_buf[i][1];
 
-            // 3. Three-regime membrane/homeostasis basal thermodynamics (INV-03 exact):
-            //    - k = 0 (isolated gas dust): 1.18x basal
-            //    - k = 1..=3 (1-cell membranes, hollow rings, filaments, organ rims): 0.78x optimal!
-            //    - k >= 4 (crowded solid blob interior): rises back to 1.18x (NO solid-blob subsidy!)
+            // 3. Cooperative multicellular junctional sealing thermodynamics (INV-03 exact):
+            //    - kin = 0 (unsealed lone dust cell): 2.15x osmotic leakage (dispersing spores live ~6s, dust cannot carpet void!)
+            //    - kin >= 1, total <= 4 (sealed membranes, hollow rings, filaments, rims): 0.58x optimal!
+            //    - kin >= 1, total >= 5 (crowded solid interior): mild compression rise + occluded direct uptake
             let age_s = f64::from(o.age_ticks) * dt;
             let sen_mult = if sen_tau > 1e-6 {
                 (1.0 + (age_s / sen_tau).powi(2)).min(sen_max)
@@ -1167,12 +1183,12 @@ impl V7World {
                 1.0
             };
             let k_c = contacts_total[i];
-            let morph_basal = if k_c == 0 {
-                1.28
-            } else if k_c <= 3 {
-                0.76
+            let morph_basal = if contacts_kin[i] == 0 {
+                2.15
+            } else if k_c <= 4 {
+                0.58
             } else {
-                0.76 + 0.05 * f64::from((k_c - 3).min(4))
+                0.58 + 0.04 * f64::from((k_c - 4).min(4))
             };
             let basal_bill = basal_rate * morph_basal * sen_mult * dt;
             let work_bill = work_c * (vx_act * vx_act + vy_act * vy_act) * dt;
@@ -1189,9 +1205,9 @@ impl V7World {
                 1.0
             };
 
-            // 4. Overdamped Stokes-flow glide velocity (NEVER accumulates steric rebound -> ZERO boiling!)
-            let mut vtx = act_scale * vx_act + v_pair[i][0];
-            let mut vty = act_scale * vy_act + v_pair[i][1] + grav;
+            // 4. True overdamped Stokes-flow equilibrium velocity (v_steric + v_pair cancel at rest -> ZERO fake shear & ZERO boiling!)
+            let mut vtx = act_scale * vx_act + v_steric[i][0] + v_pair[i][0];
+            let mut vty = act_scale * vy_act + v_steric[i][1] + v_pair[i][1] + grav;
             let vt_n = (vtx * vtx + vty * vty).sqrt();
             if vt_n > max_speed && vt_n > 1e-12 {
                 let sc = max_speed / vt_n;
@@ -1213,14 +1229,14 @@ impl V7World {
                 vy *= sc;
             }
 
-            // Apply overdamped steric core separation to position only, sliding smoothly on SDF walls
+            // Smooth SDF wall sliding with exact equilibrium velocity
             let (nx, ny, nvx, nvy) = step_position_with_sdf_v7(
                 &self.field,
                 &v7,
                 o.pos[0],
                 o.pos[1],
-                vx + v_steric[i][0],
-                vy + v_steric[i][1],
+                vx,
+                vy,
                 vx,
                 vy,
                 r0,
@@ -1299,8 +1315,9 @@ impl V7World {
 
                             let child_id = OrganismId::new(self.next_org_id);
                             self.next_org_id += 1;
-                            let is_somatic = contacts_kin[i] >= 1
-                                && half_open_unit(blk[1]) >= v7.ecology.germline_split_probability;
+                            // True clonal somatic mitosis from cell #1 (even lone founder spores cleave clonally!)
+                            let is_somatic =
+                                half_open_unit(blk[1]) >= v7.ecology.germline_split_probability;
                             let mate_genome = if best_mate[i] != usize::MAX {
                                 Some(&old_orgs[best_mate[i]].genome)
                             } else {

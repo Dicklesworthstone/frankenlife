@@ -188,7 +188,7 @@ pub fn decode_v7_action(raw: &[f32; V7_RAW_OUT_LEN]) -> V7DecodedAction {
         adhesion: raw[7].clamp(-12.0, 12.0).tanh(),
         aniso_membrane: raw[8].clamp(-12.0, 12.0).tanh(),
         share_gate: sigmoid_f32(raw[9]),
-        bite_gate: sigmoid_f32(raw[10] - 0.5),
+        bite_gate: sigmoid_f32(raw[10]),
         repro_gate: sigmoid_f32(raw[11] + 0.5),
         s_drive: [
             raw[12].clamp(-12.0, 12.0).tanh(),

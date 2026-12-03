@@ -1,105 +1,111 @@
-# FieldEcologyV7 (`field-ecology-v7`) — Excitable Neural Particle-Tissue Report
+# FieldEcologyV7 (`field-ecology-v7`) — First-Principles Overdamped Equivariant Particle-NCA & 3D Cellular Microscopy Report
 
-> **Four-Claims Discipline (`AGENTS.md`, plan §15, §21):** This report keeps **Rules**, **Implementation**, **Visual**, and **Ecological** claims strictly separate, reports every neutral or nuanced result alongside every positive effect, and separates hardware throughput from scientific claims. Every figure below is **Observed** in logged runs on named hardware (Reference CPU in F64 and Apple M5 Ultra Metal 3.0), with zero target numbers substituted for measurements. No affiliation is implied with Fraser Price's Neural-Kimchi-4B and no numerical parity is claimed.
+> **Four-Claims Discipline (`AGENTS.md`, plan §15, §21):** This report keeps **Rules**, **Implementation**, **Visual**, and **Ecological** claims strictly separate, reports every neutral or extinct control alongside every positive effect, and separates hardware throughput from scientific claims. Every figure below is **Observed** in logged runs on named hardware (Reference CPU in F64 and Apple M5 Ultra Metal 3.0), with zero target numbers substituted for measurements. No affiliation is implied with Fraser Price's Neural-Kimchi-4B and no numerical parity is claimed.
 
 ---
 
-## 1. Motivation & Design: Excitable Neural Particle-Tissue at 130k–400k Scale
+## 1. First-Principles Rebuild: What Failed in the Prototype and What Replaced It
 
-Inspection of Version 6 (`field-ecology-v6`) revealed why dense 50k viscoelastic carpets still differed structurally from vast living ecosystems:
-1. **Population ceiling vs. spacious scale:** Running 39k–50k cells on `640²` left modest scale for continent-size colonies, multi-zone trophic food webs, and free-floating multi-species reefs.
-2. **Short-range symmetric cohesion without asymmetric motility or bioelectric waves:** Symmetric adhesion + uniform background rain drives evolution toward static polka-dot droplets or uniform carpets rather than motile chaser/runner tissue fronts and propagating bioelectric organs.
-3. **Need for direct Darwinian fitness proof:** Static morphology metrics alone cannot prove that late-generation brains genuinely outperform ancestral genomes in open competition.
+Direct visual inspection of the initial V7 prototype (`860²` world on a `256²` field, `28 → 12 → 12` brains, `k_rep = 560` stiff springs) exposed four structural defects that caused boiling jitter, passive isotropic clumping, and blurred cell-scale chemistry despite passing automated scorecards:
+1. **Underdamped stiff springs (`k_rep = 560`):** Exceeded overdamped stability (`k · Δt ≫ 1`), producing 40:1 high-frequency boiling jitter that drowned out neural steering.
+2. **Coarse `256²` field on an `860²` arena (`3.36 wu/cell`):** Cells could not resolve cell-scale morphogen gradients or sharp contact boundaries.
+3. **Solitary dust immortality & blocked somatic cloning:** Low ambient decay (`0.035/s`) let empty ocean accumulate `E_amb ≈ 6.0` so solitary dust out-earned bonded tissue; gating clonal mitosis behind `cnt.y >= 1` forced isolated cells into germline drift and internal self-cannibalism.
+4. **Flat 2D dot rendering & jagged grid-stepped walls:** Needed true directional-lit 3D tactile cellular microscopy and analytical SDF barrier surfaces.
 
-**`field-ecology-v7`** addresses all three under plan §5.4's explicit multicellular contact variant (lifting pure-field `INV-08` for short-range particle-life mechanics `r_int = 3.8 wu`) while preserving strict `INV-01`–`INV-07`, `INV-09`–`INV-15` conservation and 100% genuine emergence (zero scripted body plans, zero aesthetic fitness functions, zero shared neural weights, zero hidden culling):
+The rebuilt **`field-ecology-v7`** (Checkpoint v10 `FLV7FILE`, strictly preserving `INV-01`–`INV-07`, `INV-09`–`INV-15` under plan §5.4's multicellular contact variant with zero scripted body plans, zero aesthetic fitness functions, zero shared neural weights, and zero hidden culling) replaces every layer from first principles:
 
-- **Independent Excitable Neural Controllers (`INV-13`):** Every live organism owns an independent `28 → 12 → 12` F16 MLP (`504` F16 weights + `16` heritable `4×4` Particle-Life couplings `K_i` + `4` unit-normalized genetic identity coordinates `g_i` = `524` heritable parameters per cell) plus a live 4D excitable bioelectric state `s_i`.
-- **Scale-Free Asymmetric Particle-Life + Bioelectric Gap-Junction Coupling:** Short-range contact forces pair hard steric repulsion (`k_rep = 560`) with heritable non-reciprocal asymmetric interactions (`K_i · s_j`), kin cohesion bias (`5.5`), polarity alignment (`6.5`), and gap-junction bioelectric blending (`0.55 · s_drive + 0.45 · s_nb`) producing coherent multi-cell organs and traveling bioelectric waves instead of pixel-level flicker.
-- **6-Plane Conserved Energy & Morphogen Field (`256²` on `860 × 860`):** Ambient energy `E_amb`, corpse-recycled organic detritus `E_org` (`2.6×` uptake multiplier), 4D diffusing chemical morphogens `C_0..C_3`, and 3-octave macro-field sensing (`1.5, 6.0, 18.0` grid cells) fed alongside local `C_0..C_3` directly into each organism's 28-input brain.
-- **Unconditional Donor/Victim Push Conservation (`INV-03`, `INV-05`):** Vascular ATP sharing (`share_conductance = 10.0`, `max_share_fraction = 0.45`) and Kill-the-Winner MHC contact predation (`bite_rate = 11.5`, `shield = 0.76`) execute via an unconditional two-pass donor/victim push (`v7_phase3b_push`) over the exact same neighbor scan list, guaranteeing exact `INV-03`/`INV-05` conservation even when a spatial hash bin exceeds `V7_MAX_SCAN = 80` cells.
-- **Multi-Scale GPU-Native Renderer (`INV-09` pure):** `V7RenderStyle::Auto` renders crisp darkfield bioluminescence at `1×–3.5×` and transitions smoothly into exact perpendicular-bisector stained-glass `OrganicVoronoi` cellular microscopy at `≥ 3.7×` (zero mitotic cleavage bowties, zero ball-and-stick lines), plus Gate G5 raw `RawEnergy` and `RawScent` diagnostic views and `Bioelectric`, `Genome`, `Trophic`, and `Velocity` color modes.
+- **Cell-Resolution `512 × 512` Field (`1.0 wu/cell`) + Analytical SDF Barriers:** Two-scale diffusing morphogens (`M_0..M_1` short-range, `M_2..M_3` long-range) + center-surround `lap_long`, sparse drifting nutrient currents (`energy_decay = 0.22 / s`), and pixel-exact analytical `v7_barrier_sdf` curved stone arches & doorway chambers with smooth wall sliding and 3D-beveled granite rendering.
+- **Independent `32 → 16 → 16` SO(2)-Equivariant Particle-NCA Controllers (`INV-13`):** Every live cell owns an independent `800`-parameter F16 MLP (`32×16 + 16 + 16×16 + 16 = 800` weights/biases) + heritable `4×4` asymmetric Particle-Life couplings `K_i` (`16`) + unit-normalized 4D genetic identity `g_i` (`4`) = **`820` heritable parameters per cell**, plus a live 4D excitable bioelectric state `s_i` (`s_target = 0.72 · s_drive + 0.28 · s_nb`).
+- **True Overdamped Stokes-Flow Equilibrium + Cadherin Receptor Saturation:** Steric repulsion (`k_rep = 9.0`, `k·Δt = 0.45 < 0.5`) and pairwise adhesion balance directly in `v_target` (zero spring boiling, zero artificial inward shear). Cadherin receptor saturation (`cad_sat = clamp(1 - 0.14·max(kin - 3, 0), 0, 1) / sqrt(kin_pair_n)`), multiplicative `cos(2φ)` nematic membrane tension, and `rsqrt(mid_pair_n)` Particle-Life normalization prevent solid-marble collapse and yield sweeping brain-coral labyrinths, hollow vacuoles, and gliding segmented worms.
+- **Clonal Somatic Mitosis & Junctional-Sealing Thermodynamics:** Somatic mitosis runs clonally from cell #1 (`g_std = 0`, `k_std = 0`). Unsealed lone dust (`kin_cnt == 0`) leaks `2.15×` basal energy and harvests only `0.36×` ambient uptake; sealed membranes/filaments (`kin_cnt ≥ 1`, `tot_cnt ≤ 4`) run at `0.58×` basal and `1.0×` uptake; deeply buried interiors (`tot_cnt ≥ 5`) experience diffusion occlusion.
+- **Cyclic Rock-Paper-Scissors Predation on `S³` + Unconditional Donor/Victim Push (`INV-03`, `INV-05`):** Vascular ATP sharing (`share_conductance = 16.0`, `max_share_fraction = 0.45`) and cyclic RPS contact engulfment (`bite_rate = 18.0`, `shield = 0.55`) run over unconditional donor/victim pushes guaranteeing exact `INV-03`/`INV-05` conservation even at `120` cells/bin (`> V7_MAX_SCAN = 80`).
+- **True 3D Directional-Lit Specular Beveled-Voronoi Cellular Microscopy (`INV-09` pure):** `V7RenderStyle::Auto` renders silky bioluminescent darkfield at `1.0×` (`r0·px_per_wu < 3.2`) and switches cleanly to glossy directional-lit 3D clipped-sphere / multi-neighbor half-plane beveled-Voronoi microscopy at `≥ 2.0×`, alongside Gate G5 `RawEnergy`/`RawScent` and `Bioelectric`/`Genome`/`Trophic`/`Velocity` diagnostic modes.
 
-All three locked V7 presets live under `presets/`:
-- [`presets/baffles-ecosystem-v7.toml`](../../presets/baffles-ecosystem-v7.toml) (`860²`, `256²` field, curved impermeable Neumann stone baffles + 8 shifting chemically-typed oases + gentle gravity `0.24`, `180k` founders, `cap = 520k`, `seed = 77003`)
-- [`presets/neural-kimchi-v7.toml`](../../presets/neural-kimchi-v7.toml) (`860²`, `256²` field, open periodic darkfield ocean + 8 shifting chemically-typed oases, `180k` founders, `cap = 520k`, `seed = 77001`)
-- [`presets/sunlight-garden-v7.toml`](../../presets/sunlight-garden-v7.toml) (`860²`, `256²` field, benthic column + top-down Beer-Lambert canopy shading + 3-band depth chemistry + gravity `0.12`, `180k` founders, `cap = 520k`, `seed = 77002`)
+All three locked `512 × 512` presets (`110k` founders, `320k` cap, `Δt = 1/20 s`) live under `presets/`:
+- [`presets/baffles-ecosystem-v7.toml`](../../presets/baffles-ecosystem-v7.toml) (`512²`, `seed = 77003`, analytical SDF curved stone arches, `16` plumes `r = 36`, `power = 0.25`, `gravity = 0.14`)
+- [`presets/neural-kimchi-v7.toml`](../../presets/neural-kimchi-v7.toml) (`512²`, `seed = 77001`, open periodic darkfield ocean, `14` plumes `r = 36`, `power = 0.23`)
+- [`presets/sunlight-garden-v7.toml`](../../presets/sunlight-garden-v7.toml) (`512²`, `seed = 77002`, benthic column + Beer-Lambert canopy shading `0.24`, `power = 0.28`, `bg = 0.008`, `gravity = 0.26`)
 
 ---
 
 ## 2. Claims 1 & 2 — Rules & Implementation (`INV-01`–`INV-15` & Gate G4 Parity)
 
-**Observed:**
-- Every FrankenLife crate compiles under `#![forbid(unsafe_code)]`, with zero `unwrap`/`expect`/`panic` in production library code and zero warnings under `cargo clippy --workspace --lib --bins -- -D warnings`.
-- **Rules & Known-Answer Unit Suite (`cargo test --release -p flife-engine --test v7_world` — `4/4 PASS` in `0.08 s`):**
-  - `v7_asymmetric_particle_life_drives_non_reciprocal_chaser_runner_motion`: proves non-reciprocal chaser/runner dynamics from heritable `K_i`.
-  - `v7_inv05_simultaneous_sharing_and_directional_predation_conserves_energy`: verifies strict `INV-05` single-spend and `INV-03` ledger closure under simultaneous sharing and predation.
-  - `v7_inv03_conserves_energy_when_bin_exceeds_max_scan_singularity`: stacks `120` cells into a single spatial hash bin (`> V7_MAX_SCAN = 80`) and proves zero energy creation/leakage under unconditional donor/victim push.
-  - `v7_inv03_conservation_and_ckpt_v9_roundtrip_across_layouts`: verifies `INV-03` conservation and bit-exact Checkpoint v9 (`FLV7FILE`) save/load across `open`, `benthic`, `chambers`, and `baffles`.
-- **Gate G4 Cross-Backend Parity (`cargo test --release -p flife-backend-metal --test v7_metal v7_gate_g4` — `PASS` in `1.04 s`):**
-  - Reference CPU (F64) vs. Apple M5 Ultra Metal 3.0 (F32) matches across all four layouts (`open`, `benthic`, `chambers`, `baffles`) with exact population/birth accounting and tight energy parity.
-- **CLI End-to-End Integration (`cargo test --release -p flife-cli --test v7_cli`):** verifies `init-ckpt`, `run`, `score`, `tournament`, `render-epoch`, `batch-render`, and `INV-14` refusal of founding `--ab` overrides when resuming a sealed Checkpoint v9.
+**Observed (`11/11` V7 test suite PASS on locked rebuild code & presets):**
+- Every FrankenLife crate compiles under `#![forbid(unsafe_code)]`, with zero `unwrap`/`expect`/`panic` in production library code.
+- **Rules & Known-Answer Unit Suite (`cargo test --release -p flife-engine --test v7_world` — `4/4 PASS`):**
+  - Non-reciprocal chaser/runner dynamics from heritable `K_i`.
+  - Simultaneous vascular sharing and cyclic RPS predation `INV-03`/`INV-05` single-spend energy closure.
+  - `120`-cell single-bin overflow singularity (`> V7_MAX_SCAN = 80`) proving zero energy creation/leakage under unconditional donor/victim push.
+  - `INV-03` conservation and bit-exact Checkpoint v10 (`FLV7FILE`) roundtrip across `open`, `benthic`, `chambers`, and `baffles`.
+- **Gate G4 Cross-Backend Parity (`cargo test --release -p flife-backend-metal --test v7_metal` — `2/2 PASS`):**
+  - Reference CPU (F64) vs. Apple M5 Ultra Metal 3.0 (F32) matches across all four layouts (`open`, `benthic`, `chambers`, `baffles`) plus high-scale throughput and `INV-09` read-only GPU rendering.
+- **CLI & Studio Suites (`cargo test --release -p flife-cli --test v7_cli` `1/1 PASS`; `cargo test --release -p flife-studio --test cellular_live` `4/4 PASS`).**
 
 ---
 
-## 3. Claim 4 — Ecological & Causal Campaign (`120,000` Ticks, `0` Refused Births)
+## 3. Claim 4 — Ecological & Causal Campaign (`100,000` Ticks, `512 × 512`, `0` Refused Births)
 
-### 3.1 Three 120,000-Tick Flagship Evolutions (`Apple M5 Ultra Metal 3.0`)
+### 3.1 Three 100,000-Tick Flagship Evolutions (`Apple M5 Ultra Metal 3.0`)
 
-| Flagship World | Preset & Seed | Final Pop @ 120k | Total Births (`refused`) | Mean / Max Gen | Scorecard (`M / A / B / E`) | Verdict | Macro-Bodies (`≥300`) & Lumens | Predation / Sharing |
+| Flagship World | Preset & Seed | Final Pop @ 100k | Total Births (`refused`) | Mean / Max Gen | Scorecard (`M / A / B / E`) | Macro-Bodies (`≥300`) & Largest | Thin Membrane / Lumens / Void | Predation / Sharing |
 |---|---|---:|---:|---:|---|---|---:|---:|
-| **Organic Flow Baffles** | `baffles-ecosystem-v7` (`77003`) | **`185,832`** | `20,586,380` (`0`) | **`221.9 / 293`** | **`71.1`** (`90.1 / 64.9 / 49.6 / 71.4`) | **`PASS_FRASER_LIFELIKE`** | `33` (`max 20,940`) · `183` lumens | `42.3%` / `45.7%` |
-| **Sunlight Garden** | `sunlight-garden-v7` (`77002`) | **`133,275`** | `9,597,584` (`0`) | **`210.4 / 283`** | `61.7` (`43.7 / 72.4 / 61.1 / 82.3`) | `DEVELOPING_TISSUE` | `16` (`max 3,001`) · **`807` lumens** | **`68.7%`** / `26.3%` |
-| **Neural Kimchi Ocean** | `neural-kimchi-v7` (`77001`) | **`226,040`** | `19,356,780` (`0`) | **`186.1 / 218`** | `61.4` (`74.0 / 61.4 / 60.9 / 35.3`) | `DEVELOPING_TISSUE` | `31` (`max 132,775`) · `220` lumens | `0.1%` / **`87.8%`** |
+| **Organic Flow Baffles** | `baffles-ecosystem-v7` (`77003`) | **`88,178`** | `8,593,266` (`0`) | **`273.4 / 320`** | **`59.1`** (`42.5 / 64.9 / 68.3 / 71.4`) | `7` (`max 6,054`) | `16.7%` · `558` lumens · `50.7%` void | `58.5%` / `44.0%` |
+| **Neural Kimchi Ocean** | `neural-kimchi-v7` (`77001`) | **`104,277`** | `8,790,912` (`0`) | **`311.8 / 405`** | **`63.6`** (`78.8 / 89.0 / 20.4 / 46.0`) | `8` (`max 16,323`) | **`41.1%`** · `489` lumens (`13.9%`) · `29.0%` void | `58.5%` / `1.7%` |
+| **Sunlight Garden** | `sunlight-garden-v7` (`77002`) | **`113,392`** | `14,241,270` (`0`) | **`485.0 / 517`** | **`53.9`** (`49.9 / 56.1 / 50.5 / 63.1`) | `9` (`max 31,553`) | `11.1%` · `179` lumens · `63.3%` void | **`77.1%`** / **`85.2%`** |
 
-*(At tick `40,000`, `neural-kimchi-v7` holds `273,754` live cells across `5` coexisting lineages [`H = 1.24`], `73.6` mean / `100` max generations, `10.3%` predation, `37.4%` sharing, `48.7%` black ocean, and `97.2%` tournament dominance over `t=0` before coalescing to a single hyper-sharing clade by `t=60,000`.)*
+### 3.2 Head-to-Head Darwinian Tournaments (`flife v7 tournament`, `20,000` vs `20,000`, `15,000` Ticks, `0` Refused)
 
-### 3.2 Longitudinal Head-to-Head Darwinian Tournaments (`flife v7 tournament`)
+Each tournament samples `20,000` organisms uniformly from each checkpoint, interleaves them into a neutral fresh arena with identical starting energy, and competes them for `15,000` ticks (`0` refused births in every tournament):
 
-Each tournament samples `8,000` organisms uniformly from an early checkpoint and `8,000` from a late checkpoint, interleaves them into a neutral fresh arena with identical starting energy, and competes them for `6,000` ticks (`0` refused births in every tournament):
+| Matchup | Early → Late | Late Biomass Share | Final Live Cells (Late vs Early) | Verdict |
+|---|---|---:|---:|---|
+| **Full V7 vs Frozen Brains (`neural-kimchi`)** | `fixed-ctrl 100k (202g)` → `full V7 100k (312g)` | **`100.0%`** | **`101,535` vs `0`** | **`DARWINIAN_DOMINANCE`** |
+| **Stone Baffles (`t=0` → `100k`)** | `t=0 (0g)` → `t=100k (273g)` | **`100.0%`** | **`110,171` vs `0`** | **`DARWINIAN_DOMINANCE`** |
+| **Open Ocean (`t=0` → `100k`)** | `t=0 (0g)` → `t=100k (312g)` | **`100.0%`** | **`104,221` vs `0`** | **`DARWINIAN_DOMINANCE`** |
+| **Sunlight Garden (`t=0` → `100k`)** | `t=0 (0g)` → `t=100k (485g)` | **`95.3%`** | **`68,452` vs `3,804`** | **`DARWINIAN_DOMINANCE`** |
+| **Open Ocean Mid → Late Climb** | `t=50k (179g)` → `t=100k (312g)` | **`90.6%`** | **`102,476` vs `10,833`** | **`DARWINIAN_DOMINANCE`** |
+| **Stone Baffles Mid → Late Climb** | `t=50k (146g)` → `t=100k (273g)` | **`60.9%`** | **`63,596` vs `42,589`** | **`DARWINIAN_ADVANTAGE`** |
+| **Sunlight Garden Mid → Late (honest plateau)** | `t=50k (221g)` → `t=100k (485g)` | `49.0%` (`52.5%` pop) | `48,517` vs `43,847` | `NEUTRAL_OR_DRIFT` |
 
-| Flagship World | `t=0` vs `40k` | `t=0` vs `80k` | `t=0` vs `120k` | **`40k` vs `120k` (Mid → Late Climb)** |
-|---|---:|---:|---:|---:|
-| **`v7-baffles`** | **`99.0%`** (`261,802 vs 3,654`) `DOMINANCE` | **`97.5%`** (`223,835 vs 6,426`) `DOMINANCE` | **`95.4%`** (`225,789 vs 11,207`) `DOMINANCE` | **`97.8%`** (`197,908 vs 3,768`) **`DARWINIAN_DOMINANCE`** |
-| **`v7-sunlight-garden`** | **`91.9%`** (`118,058 vs 12,189`) `DOMINANCE` | **`95.2%`** (`134,844 vs 6,950`) `DOMINANCE` | **`97.4%`** (`140,328 vs 4,040`) `DOMINANCE` | **`98.4%`** (`132,155 vs 2,358`) **`DARWINIAN_DOMINANCE`** |
-| **`v7-neural-kimchi`** | **`97.2%`** (`228,254 vs 7,771`) `DOMINANCE` | **`99.8%`** (`251,813 vs 650`) `DOMINANCE` | **`89.4%`** (`223,673 vs 27,268`) `DOMINANCE` | `47.5%` (`95,677 vs 148,423`) `NEUTRAL_OR_DRIFT` *(honest: 40k holds 5 clades vs 1 clade at 120k)* |
+### 3.3 Paired 100,000-Tick Causal Controls (`presets/neural-kimchi-v7.toml`, `seed = 77001`, `512 × 512`, `0` Refused)
 
-### 3.3 Paired 120,000-Tick Causal Controls (`presets/neural-kimchi-v7.toml`, `seed = 77001`, `0` Refused Births)
+All three conditions start from the identical `seed = 77001` founding world and run `100,000` ticks:
 
-All three conditions start from the identical `seed = 77001` founding layout and evolve `120,000` ticks (`~179–186` mean generations):
+| Condition | Model ID | Pop @ 100k | Thin Membrane | Solid Interior | Mean / COM Speed | Food Alignment | Clonal State Std | Morph `M` / Agency `A` | Total Score | Competitive / Survival Outcome |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Full V7 Evolution** | `field-ecology-v7` | `104,277` | **`41.1%`** (`6.3×` fixed) | **`44.1%`** | **`1.69 / 0.69 wu/s`** | **`+0.212`** (`4.1×` fixed) | **`0.161`** (`2.2×` fixed) | **`78.8 / 89.0`** | **`63.6`** | **Beats Frozen Brains `100.0%` to `0.0%` (`101,535` vs `0`)**; beats `t=50k` `90.6%` |
+| **Frozen Brains Control** | `field-ecology-v7-fixed-controller` | `91,941` | `6.5%` | `88.6%` (jammed blobs) | `0.61 / 0.28 wu/s` | `+0.051` | `0.073` | `14.3 / 40.3` | `31.0` (`-32.6` pts) | `g_i` & `K_i` free for `202` gens, yet **annihilated `0.0%` vs `100.0%`** by Full V7 |
+| **Zero Heredity Control** | `field-ecology-v7-fresh-offspring` | **`0`** | `0.0%` | `0.0%` | `0.00` | `0.000` | `0.000` | `0.0 / 0.0` | `0.0` (**`EXTINCT`**) | **Total extinction after `306,485` births (`0` auto-reseed)**; `275,570` field energy untouched |
 
-| Condition | Model ID | Pop @ 120k | `body_com_speed` | `clonal_state_std` | `body_gene_coherence` | Vascular Sharing | Bioelectric `B` | Unharvested Field `E` | Total Score & Verdict | Tournament Result (`0` refused) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| **Full V7 Evolution** | `field-ecology-v7` | `226,040` | **`0.644 wu/s`** (`2.48×` fixed) | **`0.244`** (`2.76×` fixed) | **`0.920`** (`3.55×` fresh) | **`87.8%`** (`12.3×` fixed) | **`60.9`** (`3.66×` fresh) | **`32,209`** | **`61.4`** (`DEVELOPING_TISSUE`) | **`89.4%–99.8%`** vs `t=0` (`DOMINANCE`) |
-| **Frozen Brains Control** | `field-ecology-v7-fixed-controller` | `265,679` | `0.260 wu/s` | `0.088` | `0.937` | `7.1%` (`-12.3×`) | `32.2` | `64,337` (`2.0×`) | `45.6` (`-15.8` pts) | Self `t0→120k`: `99.1%` (`g_i`/`K_i` tuning); **vs Full V7: LOSES `1.0%` vs `99.0%` (`2,534 vs 305,633`, `DARWINIAN_DOMINANCE` for Full V7!)** |
-| **Zero Heredity Control** | `field-ecology-v7-fresh-offspring` | `181,625` | `0.361 wu/s` | `0.168` | **`0.260`** (TV static) | `27.8%` | **`16.6`** | **`1,094,061`** (`34×` wasted) | `58.6` (**`CONFETTI_FOAM`**) | Self `t0→120k`: **`46.2%` (`NEUTRAL_OR_DRIFT`)** — proves zero evolution without heredity; vs single-clade 120k V7 in 4-niche arena: `48.2%` *(honest nuance: diverse `g_i` pool starts evolving inside the `field-ecology-v7` arena)* |
-
-**Key Ecological Takeaway:** Freezing only the `504` neural weights (`fixed-controller`) while leaving `g_i` chemical niche and `K_i` particle-life couplings completely free to evolve still yields a `99.1%` win over naive `t=0` founders — yet **Full Evolved V7 crushes `fixed-controller` `99.0%` to `1.0%` biomass (`305,633` vs `2,534`) head-to-head**, proving that open-ended neural weight evolution (not merely chemical or physical parameter drift) drives vascular ATP transport (`12.3×`), bioelectric organ waves (`2.76×`), cohesive body locomotion (`2.48×`), and overwhelming competitive fitness.
+**Key Ecological Takeaway:**
+1. **Heredity is physically required for survival:** Under junctional-sealing thermodynamics, removing genetic heredity (`fresh-offspring`) drives total extinction (`0` alive) — proving solitary non-clonal cells cannot sustain positive energy balance without heritable clonal kin recognition and adhesion.
+2. **Neural weight evolution specifically drives morphology, chemotaxis, and 100% competitive dominance:** Freezing only the `800` neural weights (`fixed-controller`) while leaving `g_i` and `K_i` free for `202` generations collapses the ocean into slow (`0.61 wu/s`) solid jammed blobs (`88.6%` solid interior, `6.5%` thin membrane, `+0.051` chemotaxis) that lose **`0.0%` to `100.0%` (`0` vs `101,535`)** head-to-head against Full V7.
 
 ---
 
 ## 4. Hardware Throughput (Separate from Scientific Claims)
 
-Measured on **Apple M5 Ultra** (36 CPU cores, 256 GB unified RAM, Apple Metal 3.0, macOS 27.0.1), 100% GPU-resident simulation + GPU-native renderer:
+Measured on **Apple M5 Ultra** (36 CPU cores, 256 GB unified RAM, Apple Metal 3.0, macOS 27.0.1), 100% GPU-resident simulation + GPU-native 3D cellular renderer:
 
 | Workload | Measured Throughput | Wall Horizon | Notes |
 |---|---:|---:|---|
-| `v7-sunlight-garden` (`133k–147k` live brains, `256²` 6-plane field) | **`367.2 tps`** | `120,000` ticks in `326.8 s` (`5.4 min`) | `9.6M` births, `0` refused |
-| `v7-baffles` (`186k–303k` live brains, curved stone baffles) | **`142.7 tps`** | `120,000` ticks in `840.9 s` (`14.0 min`) | `20.6M` births, `0` refused |
-| `v7-neural-kimchi` (`226k–287k` live brains, open darkfield ocean) | **`129.5 tps`** | `120,000` ticks in `926.7 s` (`15.4 min`) | `19.4M` births, `0` refused |
-| `v7` `400,000`-organism Metal stress scale (Round 12 benchmark) | **`154.3 tps`** | — | `400k` independent `504`-param F16 brains (`~403 MB` weights) |
-| GPU-native `4K60` (`2160²`, `1,500` frames) batch-render | **`~1.5 min / film`** | `25.0 s @ 60 fps` | Zero PNG disk bloat via direct rawvideo pipe |
+| `baffles-ecosystem-v7` (`88k–99k` live brains, `512²` 6-plane field, SDF granite arches) | **`174.7 tps`** | `100,000` ticks in `572.5 s` (`9.5 min`) | `8.59M` births, `0` refused |
+| `neural-kimchi-v7` (`79k–119k` live brains, `512²` open darkfield ocean) | **`154.0 tps`** | `100,000` ticks in `649.5 s` (`10.8 min`) | `8.79M` births, `0` refused |
+| `sunlight-garden-v7` (`80k–114k` live brains, `512²` benthic sunlit column) | **`88.8 tps`** | `100,000` ticks in `1,126.0 s` (`18.8 min`) | `14.24M` births, `0` refused |
+| `fixed-controller` control (`77k–94k` live brains, `512²` open ocean) | **`212.9 tps`** | `100,000` ticks in `469.7 s` (`7.8 min`) | `6.44M` births, `0` refused |
+| GPU-native `4K60` (`2160²`, `1,500` frames, `every 3` ticks) + 1080p60 + AVIF pipeline | **`~3.0 min / film`** | `25.0 s @ 60 fps` | Zero PNG disk bloat via direct rawvideo pipe |
 
 ---
 
-## 5. Claim 3 — Visual & Behavioral Review (and Honest Residuals)
+## 5. Claim 3 — Visual & Motion Review (and Honest Residuals)
 
-Direct visual inspection of `1×`, `3.0×–3.5×`, `10×`, and `22×–36×` stills plus 60fps 4-act preview contact sheets and 4-frame microscopy motion strips confirmed:
-- **`v7-baffles` (`t = 120,000`):** Multicolor colonies draped over curved Neumann stone arches — electric-cyan colony nestled in the upper-left stone bowl, emerald coral spires, burning tangerine/crimson organisms stalked by cobalt-blue hunters under the lower-left arch, golden crescent colonies, Turing-like magenta labyrinthine ridges at `3.5×`, and crisp stained-glass organic Voronoi rosettes at `22×–36×`.
-- **`v7-neural-kimchi` (`t = 40,000`):** Molten amber-gold, crimson, and royal-magenta living continents colliding across `48.7%` pitch-black ocean, glowing chartreuse invader frontiers, magma-colored Voronoi cellular tissue at `26×`, and **concentric rippling bioelectric target waves** propagating across living tissues at `3.0×`.
-- **`v7-sunlight-garden` (`t = 120,000`):** Spontaneous 3-zone vertical biome stratification (electric-cyan/jade/violet canopy reefs, chartreuse-gold twilight swimmers, ruby-crimson benthic detritus recyclers) and actively swimming, ring-forming stained-glass Voronoi organisms in `24×–36×` motion strips.
+Direct human/vision audit of 4K posters, 4-act contact sheets, and `12×`–`18×` 60fps microscopy motion strips (with zero spring boiling) confirmed:
+- **`v7-baffles` (`t = 100,000..104,497`):** Turquoise-mint branching brain-coral labyrinths hunted along their flanks by crimson segmented predators between smooth 3D-beveled SDF granite arches (`2.8×` hero), colliding turquoise/magenta cellular frontiers with hollow black lumens and budding rosettes at `12×` microscopy, and multi-clade colonies (`H = 0.999`) draped over all five arches at `1.0×`.
+- **`v7-neural-kimchi` (`t = 100,000..104,497`):** Tactile 3D multi-colored coral labyrinths at `2.8×`, glossy emerald, royal-violet, magenta, and amber beveled-Voronoi multicellular worms and rosettes actively flexing, swimming, and dividing across pitch-black void in `18×` motion strips, and continent-scale glowing colonies at `1.0×`.
+- **`v7-sunlight-garden` (`t = 100,000..104,497`):** Vivid 3D coral-reef canopy (turquoise brain coral, royal-violet vacuole leviathans, emerald kelp) suspended over pitch-black abyssal void at `3.0×`, and waves of glossy cyan/emerald segmented caterpillars and violet multicellular rosettes swimming across `18×` microscopy motion strips.
 
 ### Honest Residuals (What Is Not Done Yet)
-1. **Single-seed paired causal campaign so far:** The three 120k flagships and paired `fresh-offspring`/`fixed-controller` controls demonstrate huge effect sizes (`99.0%` neural dominance over frozen brains, `97.8%–98.4%` mid-to-late climb), while a preregistered multi-seed (`8+` held-out seeds) Gate G9 ensemble remains follow-on work.
-2. **Coalescence vs. sustained multi-clade diversity in open oceans:** In uniform open periodic `neural-kimchi-v7`, founder lineages coalesce from `5` clades at `t=40k` to `1` hyper-sharing clade by `t=60k–120k` (explaining the honest `47.5%` `40k→120k` and `48.2%` generalist-control results), whereas spatial barriers (`v7-baffles`, `H=0.99`) and vertical gradients (`v7-sunlight-garden`, `8` lineages, `H=1.95`) sustain multi-clade speciation past `220` generations.
-3. **Explicit lifting of pure-field `INV-08`:** V7 activates plan §5.4's short-range particle-life contact model (`r_int = 3.8 wu`) alongside the conserved 6-plane field, preserving `INV-01`–`INV-07` and `INV-09`–`INV-15` strictly.
-4. **Apple Silicon Metal 3.0 primary GPU backend:** V7 passes Gate G4 parity across Reference CPU (F64) and Apple Metal 3.0 across all four layouts; NVIDIA CUDA kernels remain follow-on work.
+1. **Single-seed paired causal campaign so far:** The three `100k` flagships and paired controls establish overwhelming single-seed causal effects (`100.0%` neural dominance over frozen brains, `EXTINCT` without heredity, `90.6%` / `60.9%` mid-to-late climb), while a preregistered multi-seed (`8+` held-out seeds) Gate G9 statistical ensemble remains follow-on work.
+2. **Sunlight mid-to-late plateau (`50k → 100k`):** Under intense top-down sunlight (`485` mean generations by `100k`), `sunlight-garden-v7` reaches its dominant canopy reef architecture rapidly by tick `50,000` (`221` gens), yielding an honest `49.0%` biomass / `52.5%` population `NEUTRAL_OR_DRIFT` tie from `50k → 100k` after crushing `t=0` founders `95.3%`.
+3. **Open-ocean clade coalescence vs. baffle niche balance:** Periodic `neural-kimchi-v7` coalesces to one hyper-competitive lineage (`H = 0.0` at `100k`, though internally differentiated in `g_i` and `s_i` and still winning `90.6%` from `50k → 100k`), whereas curved stone baffles sustain balanced multi-lineage coexistence (`H = 0.999`) through `273` generations.
+4. **Explicit lifting of pure-field `INV-08` & Metal-first GPU backend:** V7 operates under plan §5.4's short-range contact variant (`r_int = 4.8 wu`) alongside the conserved `512²` 6-plane field (preserving `INV-01`–`INV-07` and `INV-09`–`INV-15` strictly) and passes Gate G4 parity across Reference CPU (F64) and Apple Metal 3.0 across all four layouts; NVIDIA CUDA kernels remain follow-on work.

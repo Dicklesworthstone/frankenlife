@@ -2906,8 +2906,9 @@ export const commands = [
     ].join("\n"),
   },
   {
-    comment: "Run Version 7 512² overdamped 3D cellular Particle-NCA on Apple Metal, compete checkpoints in a Darwinian tournament, and GPU-render 3D specular beveled-Voronoi microscopy",
+    comment: "Launch Version 7 512² overdamped 3D cellular Particle-NCA live in Studio (GPU-native darkfield → 3D specular beveled-Voronoi as you zoom), run on Apple Metal, compete checkpoints in a Darwinian tournament, or export 4K stills",
     command: [
+      "cargo run --release -p flife-studio -- presets/baffles-ecosystem-v7.toml",
       "cargo run --release -p flife-cli -- v7 run presets/baffles-ecosystem-v7.toml --backend metal --ticks 100000 --out-ckpt baffles_100k.flv7",
       "cargo run --release -p flife-cli -- v7 tournament baffles_t0.flv7 baffles_100k.flv7 --ticks 15000 --sample 20000",
       "cargo run --release -p flife-cli -- v7 render-epoch baffles_100k.flv7 --out v7-voronoi.png --size 2160 --center 505,315 --zoom 18 --style organic-voronoi",

@@ -17,7 +17,7 @@ pub struct V7Genome {
     pub gene_id: [f32; V7_STATE_LEN],
     /// Heritable asymmetric `4 x 4` Particle-Life interaction matrix `K_i` in `[-2.0, 2.0]`.
     pub interact_k: [f32; V7_K_LEN],
-    /// Independent packed IEEE binary16 controller weights (`28 -> H -> 12`).
+    /// Independent packed IEEE binary16 controller weights (`32 -> H -> 16`).
     pub weights_f16: Vec<u16>,
 }
 
@@ -77,7 +77,7 @@ pub fn founder_v7_genome(
         }
     }
 
-    // 3. Fan-in scaled independent F16 MLP weights (`28 -> H -> 12`)
+    // 3. Fan-in scaled independent F16 MLP weights (`32 -> H -> 16`)
     let mut weights_f16 = vec![0_u16; shape.total_params];
     let scale1 = (1.0 / (V7_INPUT_LEN as f32)).sqrt();
     let scale2 = (1.0 / (shape.hidden as f32)).sqrt();

@@ -548,3 +548,59 @@ fn v7_metal_high_scale_throughput_and_gpu_render_inv09() {
     assert!(df_lit > 10_000 && df_black > 10_000);
     assert!(vor_lit > 100);
 }
+
+#[test]
+fn v7_metal_multi_tick_explosive_growth_and_source_limit_refusal() {
+    // 1. Explosive multi-tick growth (>2x inside a single 32-tick GPU command buffer) must never
+    // under-dispatch organisms, leak genome slots, or exceed `maximum_count` (`INV-12`).
+    let mut toml = v7_test_toml(7717, 96.0, 48, 200, 2048, "open", "oases");
+    toml = toml.replace("initial_energy = 10.2", "initial_energy = 24.0");
+    toml = toml.replace("cooldown_seconds = 1.5", "cooldown_seconds = 0.25");
+    toml = toml.replace(
+        "maximum_attempt_rate_per_second = 1.0",
+        "maximum_attempt_rate_per_second = 40.0",
+    );
+    let validated = ValidatedConfig::from_toml(&toml).expect("valid growth config");
+    let cpu = V7World::new(validated.clone()).expect("cpu init");
+    let m_orgs = to_metal_orgs(cpu.organisms());
+    let mut gpu = V7MetalWorld::new(
+        validated,
+        cpu.tick().get(),
+        cpu.next_org_id_raw(),
+        &cpu.field.planes,
+        &cpu.field.barrier,
+        &m_orgs,
+    )
+    .expect("metal init");
+    gpu.step_n(32).expect("gpu step_n 32");
+    assert!(
+        gpu.population() > 400,
+        "expected >2x population doubling inside single 32-tick chunk, got {}",
+        gpu.population()
+    );
+    assert!(gpu.population() <= 2048);
+    let (_, _, orgs) = gpu.snapshot_full().expect("snap full");
+    assert_eq!(orgs.len(), gpu.population());
+    for o in &orgs {
+        assert!(o.energy.is_finite() && o.energy > 0.35);
+    }
+
+    // 2. Explicit refusal when `source_count > 64` (never silently truncate sources on Metal!).
+    let over_src_toml = v7_test_toml(7718, 96.0, 48, 32, 128, "open", "oases")
+        .replace("source_count = 6", "source_count = 65");
+    let over_val = ValidatedConfig::from_toml(&over_src_toml).expect("valid cpu config");
+    let cpu_over = V7World::new(over_val.clone()).expect("cpu over");
+    let m_over = to_metal_orgs(cpu_over.organisms());
+    let res = V7MetalWorld::new(
+        over_val,
+        0,
+        cpu_over.next_org_id_raw(),
+        &cpu_over.field.planes,
+        &cpu_over.field.barrier,
+        &m_over,
+    );
+    assert!(
+        res.is_err(),
+        "V7MetalWorld::new must refuse source_count > 64 rather than silently truncating"
+    );
+}

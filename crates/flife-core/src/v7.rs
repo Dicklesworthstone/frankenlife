@@ -414,11 +414,15 @@ impl V7Config {
         slugs
     }
 
-    /// True only when all pairwise contact/particle-life/predation interactions are off.
+    /// True only when all pairwise contact, adhesion, alignment, sharing, and predation interactions are off.
     #[must_use]
     pub fn inv08_pure_field(&self) -> bool {
         !self.physics.particle_life_enabled
             && self.physics.repulsion_stiffness <= 0.0
+            && self.physics.adhesion_strength <= 0.0
+            && self.physics.kin_cohesion_bias <= 0.0
+            && self.physics.aniso_membrane_strength <= 0.0
+            && self.physics.polarity_alignment <= 0.0
             && !self.ecology.predation_enabled
             && self.ecology.share_conductance <= 0.0
     }
@@ -443,11 +447,11 @@ pub fn validate_v7_text(path: &str, text: &str) -> Option<String> {
         "v7.visual.style"
             if !matches!(
                 text,
-                "darkfield" | "organic-voronoi" | "raw-energy" | "raw-scent"
+                "auto" | "darkfield" | "organic-voronoi" | "raw-energy" | "raw-scent"
             ) =>
         {
             return Some(format!(
-                "expected `darkfield`, `organic-voronoi`, `raw-energy`, or `raw-scent`, got `{text}`"
+                "expected `auto`, `darkfield`, `organic-voronoi`, `raw-energy`, or `raw-scent`, got `{text}`"
             ));
         }
         "v7.visual.color_mode"
@@ -507,30 +511,113 @@ pub fn validate_v7(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
     validate_v7_controller(&config.controller, issues);
 
     let p = &v7.physics;
-    if p.interaction_radius <= 2.0 * p.cell_radius {
+    let check_nonneg = |issues: &mut Vec<ConfigIssue>, path: &str, v: f64| {
+        if !(v.is_finite() && v >= 0.0) {
+            issues.push(ConfigIssue {
+                path: path.to_owned(),
+                problem: "must be finite and >= 0.0".to_owned(),
+            });
+        }
+    };
+    if !(p.cell_radius.is_finite() && p.cell_radius > 0.0) {
         issues.push(ConfigIssue {
-            path: "v7.physics.interaction_radius".to_owned(),
-            problem: "interaction_radius must exceed 2 * cell_radius".to_owned(),
+            path: "v7.physics.cell_radius".to_owned(),
+            problem: "cell_radius must be finite and > 0.0".to_owned(),
         });
     }
-    if !(p.state_update_rate > 0.0 && p.state_update_rate <= 1.0) {
+    if !(p.interaction_radius.is_finite() && p.interaction_radius > 2.0 * p.cell_radius) {
+        issues.push(ConfigIssue {
+            path: "v7.physics.interaction_radius".to_owned(),
+            problem: "interaction_radius must be finite and exceed 2 * cell_radius".to_owned(),
+        });
+    }
+    if !(p.state_update_rate.is_finite() && p.state_update_rate > 0.0 && p.state_update_rate <= 1.0)
+    {
         issues.push(ConfigIssue {
             path: "v7.physics.state_update_rate".to_owned(),
             problem: "state_update_rate must lie in (0.0, 1.0]".to_owned(),
         });
     }
+    check_nonneg(issues, "v7.physics.repulsion_stiffness", p.repulsion_stiffness);
+    check_nonneg(
+        issues,
+        "v7.physics.particle_life_strength",
+        p.particle_life_strength,
+    );
+    check_nonneg(issues, "v7.physics.adhesion_strength", p.adhesion_strength);
+    check_nonneg(
+        issues,
+        "v7.physics.aniso_membrane_strength",
+        p.aniso_membrane_strength,
+    );
+    check_nonneg(issues, "v7.physics.chem_taxis_speed", p.chem_taxis_speed);
+    check_nonneg(issues, "v7.physics.polarity_alignment", p.polarity_alignment);
+    check_nonneg(issues, "v7.physics.drag_rate", p.drag_rate);
+    check_nonneg(issues, "v7.physics.max_acceleration", p.max_acceleration);
+    check_nonneg(issues, "v7.physics.max_speed", p.max_speed);
+    check_nonneg(issues, "v7.physics.turn_rate_limit", p.turn_rate_limit);
+    check_nonneg(issues, "v7.physics.active_work_cost", p.active_work_cost);
+    if !p.kin_cohesion_bias.is_finite() {
+        issues.push(ConfigIssue {
+            path: "v7.physics.kin_cohesion_bias".to_owned(),
+            problem: "kin_cohesion_bias must be finite".to_owned(),
+        });
+    }
+    if !p.gravity.is_finite() {
+        issues.push(ConfigIssue {
+            path: "v7.physics.gravity".to_owned(),
+            problem: "gravity must be finite".to_owned(),
+        });
+    }
 
     let e = &v7.ecology;
-    if !(e.max_share_fraction > 0.0 && e.max_share_fraction <= 0.5) {
+    if !(e.max_share_fraction.is_finite()
+        && e.max_share_fraction > 0.0
+        && e.max_share_fraction <= 0.5)
+    {
         issues.push(ConfigIssue {
             path: "v7.ecology.max_share_fraction".to_owned(),
             problem: "max_share_fraction must lie in (0.0, 0.5]".to_owned(),
         });
     }
-    if e.predation_efficiency < 0.0 || e.predation_efficiency > 1.0 {
+    if !(e.predation_efficiency.is_finite()
+        && e.predation_efficiency >= 0.0
+        && e.predation_efficiency <= 1.0)
+    {
         issues.push(ConfigIssue {
             path: "v7.ecology.predation_efficiency".to_owned(),
             problem: "predation_efficiency must lie in [0.0, 1.0]".to_owned(),
+        });
+    }
+    check_nonneg(
+        issues,
+        "v7.ecology.surface_crowding_penalty",
+        e.surface_crowding_penalty,
+    );
+    check_nonneg(issues, "v7.ecology.halo_toxicity_rate", e.halo_toxicity_rate);
+    check_nonneg(issues, "v7.ecology.power_per_area", e.power_per_area);
+    check_nonneg(issues, "v7.ecology.share_conductance", e.share_conductance);
+    check_nonneg(
+        issues,
+        "v7.ecology.bite_rate_per_second",
+        e.bite_rate_per_second,
+    );
+    if !(e.background_fraction.is_finite()
+        && e.background_fraction >= 0.0
+        && e.background_fraction <= 1.0)
+    {
+        issues.push(ConfigIssue {
+            path: "v7.ecology.background_fraction".to_owned(),
+            problem: "background_fraction must lie in [0.0, 1.0]".to_owned(),
+        });
+    }
+    if !(e.contact_shield_strength.is_finite()
+        && e.contact_shield_strength >= 0.0
+        && e.contact_shield_strength <= 1.0)
+    {
+        issues.push(ConfigIssue {
+            path: "v7.ecology.contact_shield_strength".to_owned(),
+            problem: "contact_shield_strength must lie in [0.0, 1.0]".to_owned(),
         });
     }
     if config.world.grid_width < 16 || config.world.grid_height < 16 {

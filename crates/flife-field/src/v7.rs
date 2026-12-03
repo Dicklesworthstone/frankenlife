@@ -175,8 +175,47 @@ impl V7FieldState {
             for entry in &mut fp {
                 entry.1 = 0.0;
             }
+            // Fallback search in the immediate 3x3 ring so lysis/spills never drop energy in tight barrier pockets.
+            'fallback: for dy in -1_isize..=1 {
+                let ny = if self.clamp_y {
+                    let y = y0 + dy;
+                    if y < 0 || y >= gh as isize {
+                        continue;
+                    }
+                    y as usize
+                } else {
+                    (y0 + dy).rem_euclid(gh as isize) as usize
+                };
+                for dx in -1_isize..=1 {
+                    let nx = (x0 + dx).rem_euclid(gw as isize) as usize;
+                    let c = ny * gw + nx;
+                    if self.barrier[c] == 0 {
+                        fp[0] = (c, 1.0);
+                        break 'fallback;
+                    }
+                }
+            }
         }
         fp
+    }
+
+    /// World-space center of the first open (non-barrier) cell, used as a safe fallback
+    /// when random founder placement exhausts its retry budget in dense barrier layouts.
+    #[must_use]
+    pub fn first_open_world_pos(&self) -> [f64; 2] {
+        let gw = self.gw;
+        let gh = self.gh;
+        for gy in 0..gh {
+            for gx in 0..gw {
+                if self.barrier[gy * gw + gx] == 0 {
+                    return [
+                        ((gx as f64) + 0.5) * (self.ww / (gw as f64)),
+                        ((gy as f64) + 0.5) * (self.wh / (gh as f64)),
+                    ];
+                }
+            }
+        }
+        [self.ww * 0.5, self.wh * 0.5]
     }
 
     /// Sample one plane with bilinear interpolation at grid coordinates `(gx, gy)`.

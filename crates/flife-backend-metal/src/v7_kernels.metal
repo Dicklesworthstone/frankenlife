@@ -250,8 +250,10 @@ static inline float4 norm4_safe(float4 v) {
 }
 
 static inline float wrap_pos(float x, float w) {
+    if (!isfinite(x) || w <= 0.0f) return 0.0f;
     float r = fmod(x, w);
-    return (r < 0.0f) ? (r + w) : r;
+    float wrapped = (r < 0.0f) ? (r + w) : r;
+    return (wrapped >= w) ? 0.0f : wrapped;
 }
 
 static inline float wrap_ang(float a) {
@@ -360,10 +362,30 @@ static inline void cic_footprint_v7(
     if (w_sum > 1e-6f) {
         float inv = 1.0f / w_sum;
         weights = float4(w0, w1, w2, w3) * inv;
+        cells = uint4(c0, c1, c2, c3);
     } else {
         weights = float4(0.0f);
+        cells = uint4(c0, c1, c2, c3);
+        // Mirror CPU 3x3 nearest-open-cell fallback so lysis/spills never drop energy in barrier pockets.
+        bool found = false;
+        for (int dy = -1; dy <= 1 && !found; ++dy) {
+            int ny = y0 + dy;
+            if (clamp_y) {
+                if (ny < 0 || ny >= gh) continue;
+            } else {
+                ny = ((ny % gh) + gh) % gh;
+            }
+            for (int dx = -1; dx <= 1 && !found; ++dx) {
+                int nx = (((x0 + dx) % gw) + gw) % gw;
+                uint c = uint(ny * gw + nx);
+                if (barrier[c] == 0u) {
+                    cells.x = c;
+                    weights.x = 1.0f;
+                    found = true;
+                }
+            }
+        }
     }
-    cells = uint4(c0, c1, c2, c3);
 }
 
 // Exact analytical signed distance (`sdf <= 0` inside solid barrier) + outward unit normal (nx, ny)
@@ -613,14 +635,14 @@ kernel void v7_build_bins_and_density(
     float x = wrap_pos(pv.x, ww);
     float y = clamp_y ? clamp(pv.y, 0.0f, wh - 1e-5f) : wrap_pos(pv.y, wh);
 
-    int ix = min(int(floor((x / ww) * float(bx))), bx - 1);
-    int iy = min(int(floor((y / wh) * float(by))), by - 1);
+    int ix = clamp(int(floor((x / ww) * float(bx))), 0, bx - 1);
+    int iy = clamp(int(floor((y / wh) * float(by))), 0, by - 1);
     uint b = uint(iy * bx + ix);
     uint prev = atomic_exchange_explicit(&bin_head[b], tid, memory_order_relaxed);
     org_next[tid] = prev;
 
-    int gx = min(int(floor((x / ww) * float(gw))), gw - 1);
-    int gy = min(int(floor((y / wh) * float(gh))), gh - 1);
+    int gx = clamp(int(floor((x / ww) * float(gw))), 0, gw - 1);
+    int gy = clamp(int(floor((y / wh) * float(gh))), 0, gh - 1);
     atomic_fetch_add_explicit(&density_u[uint(gy * gw + gx)], 1u, memory_order_relaxed);
 }
 
@@ -916,7 +938,7 @@ kernel void v7_field_inject(
     }
 }
 
-// ─── Kernel 8: Phase 1 — Directional Sensing + 28->H->12 Brain + Uptake Demand ─
+// ─── Kernel 8: Phase 1 — Directional Sensing + 32->H->16 Brain + Uptake Demand ─
 kernel void v7_phase1_sense_brain_demand(
     const device uint* cfg_u         [[buffer(0)]],
     const device float* cfg_f        [[buffer(1)]],
@@ -1155,7 +1177,7 @@ kernel void v7_phase1_sense_brain_demand(
     } else {
         int H = int(cfg_u[CU_HIDDEN]);
         int params = int(cfg_u[CU_PARAMS]);
-        uint base_w = m1.w * uint(params >> 1);
+        uint base_w = m1.w * uint((params + 1) >> 1);
         int off_b1 = V7_INPUT_LEN * H;
         int off_w2 = off_b1 + H;
         int off_b2 = off_w2 + H * V7_RAW_OUT_LEN;
@@ -1451,8 +1473,8 @@ kernel void v7_phase3a_pairs(
                         float q_kin = dot(gi, gj);
 
                         // Two-shell tissue mechanics with cadherin receptor saturation + sqrt-normalized Particle-Life
-                        if (pl_on && d >= d_core && d < r_int) {
-                            if (d < d_contact_max && q_kin > 0.45f) {
+                        if (d >= d_core && d < r_int) {
+                            if ((adh_str > 0.0f || kin_bias != 0.0f) && d < d_contact_max && q_kin > 0.45f) {
                                 float sc = (d - d_core) / max(d_contact_max - d_core, 1e-6f);
                                 float w_c = 4.0f * sc * (1.0f - sc);
                                 float cf = u.x * ch_i + u.y * sh_i;
@@ -1464,7 +1486,7 @@ kernel void v7_phase3a_pairs(
                                 v_kin_sum += (w_c * f_kin) * u;
                                 kin_pair_n++;
                             }
-                            if (d >= d_mid_min) {
+                            if (pl_on && d >= d_mid_min) {
                                 float sm = (d - d_mid_min) / max(r_int - d_mid_min, 1e-6f);
                                 float w_m = 4.0f * sm * (1.0f - sm);
                                 float4 sj = org_cur[jb + 2u];
@@ -1808,7 +1830,9 @@ kernel void v7_phase4_settle(
             if (fw_post.w > 0.0f) atomic_add_f32(&acc_org[fc_post.w], energy * fw_post.w);
         }
         uint d_idx = atomic_fetch_add_explicit(&queues[Q_DEAD_CNT], 1u, memory_order_relaxed);
-        dead_slots[d_idx] = m1.w; // return gslot after tick
+        if (d_idx < cfg_u[CU_MAX_POP]) {
+            dead_slots[d_idx] = m1.w; // return gslot after tick
+        }
         atomic_fetch_add_explicit(&queues[Q_DEATHS], 1u, memory_order_relaxed);
         return;
     }
@@ -1848,7 +1872,7 @@ kernel void v7_phase4_settle(
                         bool is_somatic = (half_open_f32(blk.w[1]) >= cfg_f[CF_GERM_SPLIT_P]);
                         uint variant = cfg_u[CU_VARIANT];
                         int params = int(cfg_u[CU_PARAMS]);
-                        int pairs = params >> 1;
+                        int pairs = (params + 1) >> 1;
                         uint par_wbase = m1.w * uint(pairs);
                         uint ch_wbase = child_slot * uint(pairs);
 
@@ -1887,7 +1911,9 @@ kernel void v7_phase4_settle(
                                 float2 z = ((pr & 1) == 0) ? box_muller_f32(bw.w[0], bw.w[1]) : box_muller_f32(bw.w[2], bw.w[3]);
                                 float v0 = (idx0 < off_b1) ? (z.x * sc1) : ((idx0 < off_w2) ? 0.0f : ((idx0 < off_b2) ? (z.x * sc2) : 0.0f));
                                 int idx1 = idx0 + 1;
-                                float v1 = (idx1 < off_b1) ? (z.y * sc1) : ((idx1 < off_w2) ? 0.0f : ((idx1 < off_b2) ? (z.y * sc2) : 0.0f));
+                                float v1 = (idx1 >= params)
+                                    ? 0.0f
+                                    : ((idx1 < off_b1) ? (z.y * sc1) : ((idx1 < off_w2) ? 0.0f : ((idx1 < off_b2) ? (z.y * sc2) : 0.0f)));
                                 write_f16_pair(weights_slab, ch_wbase, pr, v0, v1);
                             }
                         } else {
@@ -1944,15 +1970,17 @@ kernel void v7_phase4_settle(
                                 uint src0 = (!fixed_ctrl && do_xover && idx0 >= cut_w) ? mate_wbase : par_wbase;
                                 uint src1 = (!fixed_ctrl && do_xover && idx1 >= cut_w) ? mate_wbase : par_wbase;
                                 float v0 = read_f16_param(weights_slab, src0, idx0);
-                                float v1 = read_f16_param(weights_slab, src1, idx1);
+                                float v1 = (idx1 < params) ? read_f16_param(weights_slab, src1, idx1) : 0.0f;
                                 if (!fixed_ctrl && p_w > 0.0f) {
                                     PhiloxBlock bw0 = msl_philox4x64_10(mseed, STREAM_MUTATION, child_id, next_tick, LANE_WEIGHT_0, ulong(idx0));
                                     if (half_open_f32(bw0.w[0]) < p_w) {
                                         v0 += w_std * box_muller_f32(bw0.w[1], bw0.w[2]).x;
                                     }
-                                    PhiloxBlock bw1 = msl_philox4x64_10(mseed, STREAM_MUTATION, child_id, next_tick, LANE_WEIGHT_0, ulong(idx1));
-                                    if (half_open_f32(bw1.w[0]) < p_w) {
-                                        v1 += w_std * box_muller_f32(bw1.w[1], bw1.w[2]).x;
+                                    if (idx1 < params) {
+                                        PhiloxBlock bw1 = msl_philox4x64_10(mseed, STREAM_MUTATION, child_id, next_tick, LANE_WEIGHT_0, ulong(idx1));
+                                        if (half_open_f32(bw1.w[0]) < p_w) {
+                                            v1 += w_std * box_muller_f32(bw1.w[1], bw1.w[2]).x;
+                                        }
                                     }
                                 }
                                 write_f16_pair(weights_slab, ch_wbase, pr, v0, v1);
@@ -1994,7 +2022,9 @@ kernel void v7_phase4_settle(
                         }
                     } else {
                         uint d_idx = atomic_fetch_add_explicit(&queues[Q_DEAD_CNT], 1u, memory_order_relaxed);
-                        dead_slots[d_idx] = child_slot;
+                        if (d_idx < cfg_u[CU_MAX_POP]) {
+                            dead_slots[d_idx] = child_slot;
+                        }
                         atomic_fetch_add_explicit(&queues[Q_REFUSED], 1u, memory_order_relaxed);
                     }
                 } else {
@@ -2150,8 +2180,8 @@ kernel void v7_build_bins_only(
     float4 pv = org_cur[tid * uint(ORG_F4)];
     float x = wrap_pos(pv.x, ww);
     float y = clamp_y ? clamp(pv.y, 0.0f, wh - 1e-5f) : wrap_pos(pv.y, wh);
-    int ix = min(int(floor((x / ww) * float(bx))), bx - 1);
-    int iy = min(int(floor((y / wh) * float(by))), by - 1);
+    int ix = clamp(int(floor((x / ww) * float(bx))), 0, bx - 1);
+    int iy = clamp(int(floor((y / wh) * float(by))), 0, by - 1);
     uint b = uint(iy * bx + ix);
     org_next[tid] = atomic_exchange_explicit(&bin_head[b], tid, memory_order_relaxed);
 }
@@ -2367,8 +2397,8 @@ kernel void v7_render_organic_voronoi(
 
     int bx = int(cfg_u[CU_BX]);
     int by = int(cfg_u[CU_BY]);
-    int ix0 = min(int(floor((wx / ww) * float(bx))), bx - 1);
-    int iy0 = min(int(floor((wy / wh) * float(by))), by - 1);
+    int ix0 = clamp(int(floor((wx / ww) * float(bx))), 0, bx - 1);
+    int iy0 = clamp(int(floor((wy / wh) * float(by))), 0, by - 1);
 
     float r_vis = r0 * 1.18f;
     float r_vis2 = r_vis * r_vis;
@@ -2509,13 +2539,23 @@ kernel void v7_render_raw_field(
     float view_h = wh / rcfg_f[2];
     float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
     float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
-    float wy = clamp_y ? clamp(wy_raw, 0.0f, wh - 1e-5f) : wrap_pos(wy_raw, wh);
+    if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
+        out_rgba8[tid] = pack_rgba8(float3(0.0f));
+        return;
+    }
+    float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
     float px_wu = view_w / float(W);
+    float stone_cov = 0.0f;
+    float3 stone_rgb = float3(0.0f);
     if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {
         float3 sdf_n = v7_barrier_sdf_msl(wx, wy, ww, wh, cfg_u);
-        if (sdf_n.x <= 0.0f) {
+        if (sdf_n.x <= -px_wu) {
             out_rgba8[tid] = pack_rgba8(v7_shade_stone_sdf(sdf_n, px_wu));
             return;
+        }
+        if (sdf_n.x < px_wu) {
+            stone_cov = smoothstep(px_wu, -px_wu, sdf_n.x);
+            stone_rgb = v7_shade_stone_sdf(sdf_n, px_wu);
         }
     }
     int gw = int(cfg_u[CU_GX]);
@@ -2547,5 +2587,6 @@ kernel void v7_render_raw_field(
             tanh(ea * 1.25f * exp_gain)
         );
     }
+    rgb = mix(rgb, stone_rgb, stone_cov);
     out_rgba8[tid] = pack_rgba8(rgb);
 }

@@ -200,4 +200,22 @@ fn cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames() {
         "Rendered Metal V7 Studio frame must contain visible organisms and HUD (got {:?})",
         report.non_black_pixels
     );
+
+    // Also verify GPU-native 3D specular beveled-Voronoi look (`Look::Raw` -> `V7RenderStyle::OrganicVoronoi`)
+    let vor_opts = CellularStudioOptions {
+        look: Look::Raw,
+        offscreen_seconds: Some(0.35),
+        ..opts
+    };
+    let vor_report = run_cellular_studio(&preset, CellularKind::V7Config, &vor_opts)
+        .expect("V7 Studio GPU 3D beveled-Voronoi offscreen must succeed");
+    assert_eq!(vor_report.backend, "metal-v7");
+    assert!(vor_report.ticks_committed > 0);
+    assert!(vor_report.frames_drawn > 0);
+    assert!(vor_report.final_population > 0);
+    assert!(
+        vor_report.non_black_pixels.unwrap_or(0) > 1000,
+        "GPU 3D beveled-Voronoi Studio frame must render visible cellular geometry (got {:?})",
+        vor_report.non_black_pixels
+    );
 }

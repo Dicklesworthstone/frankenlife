@@ -1,5 +1,5 @@
-//! Headless `field-ecology-v7` ("Excitable Neural Particle-Tissue") CLI orchestration:
-//! - Checkpoint v9 (`FLV7FILE` / `FLV7CK09`) creation, resumption & `--ab KEY=VALUE` switchboard
+//! Headless `field-ecology-v7` ("Overdamped Equivariant Particle-NCA") CLI orchestration:
+//! - Checkpoint v10 (`FLV7FILE` / `FLV7CK10`) creation, resumption & `--ab KEY=VALUE` switchboard
 //! - Reference CPU & 100% GPU-resident Apple Silicon Metal 3.0 execution (`150+` steps/s at `400k` cells)
 //! - GPU-native `INV-09` darkfield bioluminescence, organic Voronoi microscopy, raw-field PNGs &
 //!   zero-intermediate-disk piped `ffmpeg` 1080p60 / 4K60 MP4 encoding
@@ -8,7 +8,7 @@
 //!   streaming, and clonal bioelectric wave excitability)
 //! - Head-to-Head Neutral-Arena Darwinian Survival Tournament (`early.flv7` vs `late.flv7`)
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
@@ -242,9 +242,9 @@ pub struct V7RunOptions {
     pub ticks: u64,
     /// Telemetry / scorecard print interval (`0` = only at end).
     pub report_every: u64,
-    /// Optional output Checkpoint v9 path written at completion.
+    /// Optional output Checkpoint v10 path written at completion.
     pub out_ckpt: Option<PathBuf>,
-    /// Optional periodic Checkpoint v9 directory (`ckpt_{tick:08}.flv7`).
+    /// Optional periodic Checkpoint v10 directory (`ckpt_{tick:08}.flv7`).
     pub snapshot_dir: Option<PathBuf>,
     /// Interval in ticks between periodic checkpoints.
     pub snapshot_every: u64,
@@ -560,7 +560,7 @@ fn apply_v7_ab_switch(cfg: &mut RunConfig, key: &str, val: &str) -> Result<(), C
     Ok(())
 }
 
-/// Load either a V7 TOML preset (applying overrides) or a sealed Checkpoint v9 (`.flv7`).
+/// Load either a V7 TOML preset (applying overrides) or a sealed Checkpoint v10 (`.flv7`).
 ///
 /// # Errors
 /// Returns [`CoreError`] on I/O, TOML/config validation, or checkpoint decode errors.
@@ -573,7 +573,7 @@ pub fn load_v7_world(input: &Path, overrides: &V7InitOverrides) -> Result<V7Worl
         if !overrides.is_empty() {
             return Err(CoreError::StateConflict {
                 operation: "resume v7 checkpoint",
-                detail: "INV-14: founding overrides/--ab switches are forbidden when resuming a sealed Checkpoint v9".into(),
+                detail: "INV-14: founding overrides/--ab switches are forbidden when resuming a sealed Checkpoint v10".into(),
             });
         }
         return V7World::load_checkpoint_file(input);
@@ -590,7 +590,7 @@ pub fn load_v7_world(input: &Path, overrides: &V7InitOverrides) -> Result<V7Worl
     V7World::new(validated)
 }
 
-/// Create a sealed initial Checkpoint v9 (`FLV7FILE`) from a V7 TOML preset.
+/// Create a sealed initial Checkpoint v10 (`FLV7FILE`) from a V7 TOML preset.
 ///
 /// # Errors
 /// Returns [`CoreError`] on preset validation or disk write failure.
@@ -1356,7 +1356,7 @@ pub fn score_v7_snapshot(
     }
 }
 
-/// Score a sealed Checkpoint v9 (`.flv7`) deterministically (`INV-09` read-only).
+/// Score a sealed Checkpoint v10 (`.flv7`) deterministically (`INV-09` read-only).
 ///
 /// # Errors
 /// Returns [`CoreError`] on checkpoint load failure.
@@ -1394,6 +1394,11 @@ where
     let start_tick = cpu_world.tick().get();
     let t0 = Instant::now();
 
+    if opts.backend == "cpu" && opts.render_dir.is_some() {
+        return Err(CoreError::MissingCapability {
+            capability: "V7 periodic PNG preview rendering (`--render-dir`) requires `--backend metal`".into(),
+        });
+    }
     if let Some(ref sdir) = opts.snapshot_dir {
         std::fs::create_dir_all(sdir).map_err(|e| CoreError::StateConflict {
             operation: "v7 snapshot mkdir",
@@ -1653,14 +1658,34 @@ pub fn run_v7_tournament(
         .sum::<f64>()
         / (n_late as f64);
 
+    if early.shape().hidden != late.shape().hidden {
+        return Err(CoreError::LayoutMismatch {
+            buffer: "v7 tournament checkpoints",
+            detail: format!(
+                "incompatible controller hidden widths: early H={} vs late H={}",
+                early.shape().hidden,
+                late.shape().hidden
+            ),
+        });
+    }
+
     // Build neutral fresh arena using the late checkpoint's validated world config & seed
     let mut arena_cfg = late.validated().config().clone();
     arena_cfg.seed = seed;
-    arena_cfg.population.initial_count = (sample_k * 2) as u32;
-    arena_cfg.population.maximum_count = arena_cfg
-        .population
-        .maximum_count
-        .max((sample_k * 8) as u32);
+    let init_cnt = u32::try_from(sample_k.checked_mul(2).ok_or(CoreError::Overflow {
+        quantity: "v7 tournament initial_count",
+    })?)
+    .map_err(|_| CoreError::Overflow {
+        quantity: "v7 tournament initial_count",
+    })?;
+    let min_cap = u32::try_from(sample_k.checked_mul(8).ok_or(CoreError::Overflow {
+        quantity: "v7 tournament maximum_count",
+    })?)
+    .map_err(|_| CoreError::Overflow {
+        quantity: "v7 tournament maximum_count",
+    })?;
+    arena_cfg.population.initial_count = init_cnt;
+    arena_cfg.population.maximum_count = arena_cfg.population.maximum_count.max(min_cap);
     let arena_validated = validate(arena_cfg)?;
     let mut arena = V7World::new(arena_validated.clone())?;
     let ww = arena.field.ww;
@@ -1686,8 +1711,7 @@ pub fn run_v7_tournament(
         for (lineage_num, src) in [(1_u64, &early.organisms()[e_idx]), (2_u64, &late.organisms()[l_idx])] {
             let id = OrganismId::new(next_id);
             next_id += 1;
-            let mut px = ww * 0.5;
-            let mut py = wh * 0.5;
+            let [mut px, mut py] = arena.field.first_open_world_pos();
             let mut heading = 0.0_f64;
             for attempt in 0..32_u64 {
                 let blk = rng.block(Address {
@@ -1820,7 +1844,7 @@ pub fn run_v7_tournament(
     })
 }
 
-/// Render one Checkpoint v9 (`.flv7`) directly on Apple Silicon Metal 3.0 to PNG (`INV-09` pure).
+/// Render one Checkpoint v10 (`.flv7`) directly on Apple Silicon Metal 3.0 to PNG (`INV-09` pure).
 ///
 /// # Errors
 /// Returns [`CoreError`] on load, Metal render, or PNG write failure.
@@ -1867,7 +1891,7 @@ pub fn render_v7_ckpt_png(
     Ok((gpu.tick(), gpu.population()))
 }
 
-/// Step a Checkpoint v9 directly on Apple Silicon Metal 3.0 and stream GPU-rendered `RGBA8`
+/// Step a Checkpoint v10 directly on Apple Silicon Metal 3.0 and stream GPU-rendered `RGBA8`
 /// frames directly to an `ffmpeg` MP4 pipe (and/or optional PNG directory) with zero intermediate
 /// disk bloat (`INV-09` pure).
 ///
@@ -1974,14 +1998,12 @@ pub fn batch_render_v7_video(
     };
 
     let mut records = Vec::with_capacity(frames);
-    let mut seen_ticks = BTreeSet::new();
 
     for f_idx in 0..frames {
         if f_idx > 0 && steps_per_frame > 0 {
             gpu.step_n(steps_per_frame)?;
         }
         let t = gpu.tick();
-        seen_ticks.insert(t);
         let (cam_c, cam_z) = if let Some(cp) = camera_path {
             let v = cp.at(t, extent);
             (v.center, v.zoom)

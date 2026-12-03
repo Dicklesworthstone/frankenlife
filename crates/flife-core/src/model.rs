@@ -174,7 +174,7 @@ pub const FIELD_ECOLOGY_V6_FRESH_OFFSPRING: &str = "field-ecology-v6-fresh-offsp
 pub const FIELD_ECOLOGY_V6_FIXED_CONTROLLER: &str = "field-ecology-v6-fixed-controller";
 
 /// Excitable neural particle-tissue biosphere (`field-ecology-v7`): asymmetric
-/// `4x4` Particle-Life state forces, directional `28 -> H -> 12` F16 brains,
+/// `4x4` Particle-Life state forces, equivariant `32 -> H -> 16` F16 brains,
 /// lean 6-plane field, and high-turnover Darwinian selection at `400k–1M` scale.
 pub const FIELD_ECOLOGY_V7: &str = "field-ecology-v7";
 

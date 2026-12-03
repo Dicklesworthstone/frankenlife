@@ -1,16 +1,17 @@
-//! Lean, 4-aligned excitable neural particle-tissue ABI (`28 -> H -> 12`)
+//! Lean, 4-aligned SO(2)-equivariant Particle-NCA ABI (`32 -> H -> 16`)
 //! for `field-ecology-v7`.
 //!
-//! Designed for `400k–1M+` live independent cells on Apple Metal 3.0 (`H = 12`
-//! -> `504` F16 weights = `1,008` bytes/cell):
-//! - Inputs (`28`, 4-aligned): self energy/age/dE/contacts, own 4D bioelectric
-//!   state `s`, velocity & local energy, body-frame kin/non-kin directional
-//!   sectors, mean neighbor state `s_nb`, **forward-minus-back neighbor signal
-//!   gradient `s_grad_fwd`** (enabling travelling bioelectric waves), and
-//!   2-scale energy & scent gradients.
-//! - Outputs (`12`, 4-aligned): thrust `(fwd, lat)`, torque, Particle-Life
-//!   `force_gain`, gap-junction `share_gate`, directional `bite_gate`,
-//!   `repro_gate`, oriented `divide_angle`, and 4D bioelectric `s_drive`.
+//! Designed for `100k–400k+` live independent cells on Apple Metal 3.0 (`H = 16`
+//! -> `800` F16 weights + `20` `K_i`/`g_i` = `820` heritable params/cell):
+//! - Inputs (`32`, 4-aligned): self energy/age/dE/contacts, own 4D bioelectric
+//!   state `s`, local energy & 4-channel two-scale morphogens, long-morphogen
+//!   center-surround Laplacians, body-frame food & kin/non-kin gradients,
+//!   nematic quadrupole `(Q_ax, Q_diag)`, mean neighbor state `s_nb`, and
+//!   **forward-minus-back neighbor signal gradient `s_grad_fwd`**.
+//! - Outputs (`16`, 4-aligned): thrust `(fwd, lat)`, torque, short & long
+//!   SO(2)-equivariant radial/chiral morphogen taxis `(cr_s, cc_s, cr_l, cc_l)`,
+//!   cadherin `adhesion`, `aniso_membrane`, `share_gate`, `bite_gate`,
+//!   `repro_gate`, and 4D bioelectric `s_drive`.
 //! - Asymmetric Particle-Life affinity `s_i^T K_i s_j` with heritable `4 x 4` `K_i`.
 
 use flife_core::CoreError;
@@ -20,27 +21,27 @@ use flife_core::model::{
     v7_brain_parameter_count,
 };
 
-/// Body-frame directional sensor width (`28`).
+/// Body-frame directional sensor width (`32`).
 pub const V7_INPUT_LEN: usize = V7_SENSOR_WIDTH as usize;
-/// Linear controller output width (`12`).
+/// Linear controller output width (`16`).
 pub const V7_RAW_OUT_LEN: usize = V7_ACTION_WIDTH as usize;
 /// Bioelectric / genetic / scent channel width (`4`).
 pub const V7_STATE_LEN: usize = V7_STATE_CHANNELS as usize;
 /// Entries in the heritable asymmetric `4 x 4` interaction matrix `K` (`16`).
 pub const V7_K_LEN: usize = V7_INTERACT_PARAMS as usize;
 
-/// Exact shape of a `field-ecology-v7` `28 -> H -> 12` F16 controller.
+/// Exact shape of a `field-ecology-v7` `32 -> H -> 16` F16 controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V7BrainShape {
-    /// Hidden layer width `H` (multiple of 4 in `8..=48`; default `12`).
+    /// Hidden layer width `H` (multiple of 4 in `8..=48`; flagship default `16`).
     pub hidden: usize,
-    /// Total F16 parameter count `(28 + 1) * H + (H + 1) * 12`.
+    /// Total F16 parameter count `(32 + 1) * H + (H + 1) * 16`.
     pub total_params: usize,
-    /// Offset of `b1` (`28 * H`).
+    /// Offset of `b1` (`32 * H`).
     pub off_b1: usize,
-    /// Offset of `W2` (`29 * H`).
+    /// Offset of `W2` (`33 * H`).
     pub off_w2: usize,
-    /// Offset of `b2` (`29 * H + 12 * H`).
+    /// Offset of `b2` (`33 * H + 16 * H`).
     pub off_b2: usize,
 }
 
@@ -145,7 +146,7 @@ fn sigmoid_f32(x: f32) -> f32 {
     1.0 / (1.0 + (-x.clamp(-16.0, 16.0)).exp())
 }
 
-/// Evaluate one independent `28 -> H -> 12` F16 controller in exact F32 bias-first order.
+/// Evaluate one independent `32 -> H -> 16` F16 controller in exact F32 bias-first order.
 #[must_use]
 pub fn eval_v7_controller_f16(
     inputs: &[f32; V7_INPUT_LEN],

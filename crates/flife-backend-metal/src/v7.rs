@@ -8,7 +8,7 @@
 //! - Lean 6-plane continuous field (`E_amb`, `E_org`, `C_0..C_3`) with positive
 //!   Neumann 5-point diffusion, dynamic oases/plumes/Beer-Lambert sunlight, and
 //!   curved Neumann flow baffles.
-//! - Compact `28 -> H -> 12` F16 independent controllers (`1,008 B/cell` at `H = 12`)
+//! - Compact `32 -> H -> 16` F16 independent controllers (`1,600 B/cell` at `H = 16`)
 //!   with 4D excitable bioelectric state and heritable asymmetric `4x4` Particle-Life
 //!   interaction matrix `K`.
 //! - Multi-tick single-command-buffer batching (`step_n`) for ultra-fast deep
@@ -44,6 +44,7 @@ const CFG_U_WORDS: usize = 32;
 const CFG_F_WORDS: usize = 64;
 const QUEUE_WORDS: usize = 16;
 const MAX_SOURCES: usize = 64;
+const MAX_V7_METAL_HIDDEN: usize = 48;
 
 const CU_N_ORGS: usize = 0;
 const CU_TICK_LO: usize = 18;
@@ -88,7 +89,7 @@ pub enum V7ColorMode {
     Velocity = 3,
 }
 
-/// Plain-data `field-ecology-v7` organism row for GPU upload & Checkpoint v9 readback.
+/// Plain-data `field-ecology-v7` organism row for GPU upload & Checkpoint v10 readback.
 #[derive(Debug, Clone)]
 pub struct V7MetalOrganism {
     /// Stable monotonic organism identity (`INV-07`).
@@ -127,7 +128,7 @@ pub struct V7MetalOrganism {
     pub gene_id: [f32; V7_STATE_LEN],
     /// Heritable asymmetric `4x4` Particle-Life interaction matrix `K[0..16]`.
     pub interact_k: [f32; V7_K_LEN],
-    /// Packed IEEE binary16 independent controller weights (`28 -> H -> 12`).
+    /// Packed IEEE binary16 independent controller weights (`32 -> H -> 16`).
     pub weights_f16: Vec<u16>,
 }
 
@@ -293,8 +294,26 @@ impl V7MetalWorld {
             operation: "V7MetalWorld::new",
             detail: "configuration does not contain [v7]".into(),
         })?;
-        let hidden = cfg.controller.hidden_widths.first().copied().unwrap_or(12);
+        let hidden = cfg.controller.hidden_widths.first().copied().unwrap_or(16);
         let shape = V7BrainShape::new(hidden)?;
+        if shape.hidden > MAX_V7_METAL_HIDDEN {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "metal v7 brain hidden width",
+                detail: format!(
+                    "hidden width {} exceeds Metal kernel stack limit {MAX_V7_METAL_HIDDEN}",
+                    shape.hidden
+                ),
+            });
+        }
+        if v7.ecology.source_count as usize > MAX_SOURCES {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "metal v7 source_count",
+                detail: format!(
+                    "source_count {} exceeds Metal fixed source table limit {MAX_SOURCES}",
+                    v7.ecology.source_count
+                ),
+            });
+        }
         let grid = FieldGrid::new(
             cfg.world.grid_width,
             cfg.world.grid_height,
@@ -424,11 +443,11 @@ impl V7MetalWorld {
         cfg_u_host[25] = v7.field.slit_width_cells;
 
         let align_alpha = if v7.physics.polarity_alignment > 0.0 {
-            1.0 - (-v7.physics.polarity_alignment * dt).exp()
+            -(-v7.physics.polarity_alignment * dt).exp_m1()
         } else {
             0.0
         };
-        let alpha_v = 1.0 - (-v7.physics.drag_rate * dt).exp();
+        let alpha_v = -(-v7.physics.drag_rate * dt).exp_m1();
         let child_frac =
             0.5 * (cfg.reproduction.minimum_child_fraction + cfg.reproduction.maximum_child_fraction);
 
@@ -749,14 +768,21 @@ impl V7MetalWorld {
         let g_cells = Grid::linear(self.cells.div_ceil(THREADS_1D), THREADS_1D);
         let g_cols = Grid::linear(self.gx.div_ceil(THREADS_1D), THREADS_1D);
 
+        // Compute an exact mathematical upper bound on population across `chunk_ticks` from
+        // `cooldown_ticks` so explosive growth can never under-dispatch organisms or leak slots.
         let dispatch_pop = if chunk_ticks == 1 {
             self.population.max(1)
         } else {
-            self.population
-                .saturating_mul(2)
-                .max(self.population + chunk_ticks * 1024)
-                .min(self.max_pop)
-                .max(1)
+            let interval = (self.cfg_u_host[20] as usize).max(1);
+            let max_doublings = (chunk_ticks - 1).div_ceil(interval);
+            let upper = if max_doublings >= 30 {
+                self.max_pop
+            } else {
+                self.population
+                    .checked_shl(max_doublings as u32)
+                    .unwrap_or(self.max_pop)
+            };
+            upper.min(self.max_pop).max(1)
         };
         let g_orgs = Grid::linear(dispatch_pop.div_ceil(THREADS_1D), THREADS_1D);
         let is_sunlight = self.v7.ecology.resource_mode == "sunlight";
@@ -875,7 +901,7 @@ impl V7MetalWorld {
             ]);
             specs.push((&self.pipes.field_inject, g_cells));
 
-            // 4. Phase 1: Directional sensing + 28->H->12 F16 brain + uptake demand
+            // 4. Phase 1: Directional sensing + 32->H->16 F16 brain + uptake demand
             if self.population > 0 || chunk_ticks > 1 {
                 bindings.push(vec![
                     self.cfg_u.reads(),
@@ -1326,7 +1352,7 @@ impl V7MetalWorld {
     }
 
     /// Download full state (`planes`, `next_organism_id`, all `V7MetalOrganism`s with F16 weights)
-    /// for Checkpoint v9 persistence or Gate G4 CPU parity verification.
+    /// for Checkpoint v10 persistence or Gate G4 CPU parity verification.
     ///
     /// # Errors
     /// Returns [`CoreError`] on Metal readback failure.

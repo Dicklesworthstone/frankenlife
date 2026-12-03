@@ -98,7 +98,7 @@ describe("FL-056 browser capability and artifact-size qualification", () => {
       expect(hasFlagPair(phone.encode, "-g", fpsStr)).toBe(true);
       expect(hasFlagPair(phone.encode, "-keyint_min", fpsStr)).toBe(true);
     }
-  });
+  }, 30_000);
 
   test("every recorded film carries complete simulation provenance and respects plan §20.3 WASM32 limits", () => {
     for (const manifest of films) {

@@ -1,5 +1,5 @@
-//! Known-answer, conservation (`INV-01..07`), asymmetric Particle-Life,
-//! directional predation, and Checkpoint v9 tests for `field-ecology-v7`.
+//! Known-answer, conservation (`INV-01..07`, `INV-12`), asymmetric Particle-Life,
+//! directional predation, and Checkpoint v10 tests for `field-ecology-v7`.
 
 use flife_core::{RunConfig, validate};
 use flife_engine::v7_world::{V7_LYSIS_ENERGY_FLOOR, V7World};
@@ -390,4 +390,97 @@ fn v7_inv03_conserves_energy_when_bin_exceeds_max_scan_singularity() {
             "energy grew above closed-system start ({total} > {e_start})"
         );
     }
+}
+
+#[test]
+fn v7_inv12_capacity_ceiling_is_strictly_enforced_on_cpu() {
+    // Regression test: `initial_count == maximum_count` (and `maximum_count - 2`) with high energy
+    // must NEVER exceed `maximum_count` on any tick (`INV-12`), and must refuse excess births cleanly.
+    for (init_n, max_n) in [(64_u32, 64_u32), (62_u32, 64_u32)] {
+        let mut toml = test_v7_toml("open", "oases", init_n);
+        toml = toml.replace("maximum_count = 4096", &format!("maximum_count = {max_n}"));
+        toml = toml.replace("initial_energy = 8.0", "initial_energy = 18.0");
+        toml = toml.replace(
+            "maximum_attempt_rate_per_second = 4.0",
+            "maximum_attempt_rate_per_second = 40.0",
+        );
+        let cfg = RunConfig::from_toml(&toml).expect("parse");
+        let val = validate(cfg).expect("validate");
+        let mut world = V7World::new(val).expect("world");
+        let mut total_refused = 0_u64;
+        for _ in 0..8 {
+            let s = world.step().expect("step");
+            total_refused += s.refused_births;
+            assert!(
+                s.population <= max_n as usize,
+                "INV-12 violated: pop={} > max_pop={max_n}",
+                s.population
+            );
+            let tot = s.field_energy + s.organism_energy;
+            let rel = s.ledger_residual.abs() / tot.max(1.0);
+            assert!(rel < 1e-5, "INV-03 violated at capacity ceiling: rel={rel:.3e}");
+        }
+        assert!(
+            total_refused > 0,
+            "expected explicit INV-12 birth refusals at ceiling ({init_n}/{max_n})"
+        );
+    }
+}
+
+#[test]
+fn v7_inv08_pure_field_and_validation_cover_all_rebuilt_parameters() {
+    // `style = "auto"` must be accepted by validation.
+    let auto_toml = test_v7_toml("open", "oases", 16).replace("style = \"darkfield\"", "style = \"auto\"");
+    let auto_cfg = RunConfig::from_toml(&auto_toml).expect("parse auto");
+    validate(auto_cfg).expect("auto style must validate");
+
+    // Negative new V7 parameters must be rejected.
+    let mut bad = RunConfig::from_toml(&test_v7_toml("open", "oases", 16)).expect("parse");
+    bad.v7.as_mut().expect("v7").physics.adhesion_strength = -1.0;
+    assert!(validate(bad).is_err(), "negative adhesion_strength must be rejected");
+
+    let mut bad_tox = RunConfig::from_toml(&test_v7_toml("open", "oases", 16)).expect("parse");
+    bad_tox.v7.as_mut().expect("v7").ecology.halo_toxicity_rate = f64::NAN;
+    assert!(validate(bad_tox).is_err(), "NaN halo_toxicity_rate must be rejected");
+
+    // `inv08_pure_field` must be false if ANY pairwise law (including polarity_alignment or adhesion) is active.
+    let mut cfg = RunConfig::from_toml(&test_v7_toml("open", "oases", 16)).expect("parse");
+    let v7 = cfg.v7.as_mut().expect("v7");
+    v7.physics.particle_life_enabled = false;
+    v7.physics.repulsion_stiffness = 0.0;
+    v7.ecology.predation_enabled = false;
+    v7.ecology.share_conductance = 0.0;
+    // Still has positive polarity_alignment and adhesion_strength -> NOT pure field!
+    assert!(!v7.inv08_pure_field());
+    v7.physics.polarity_alignment = 0.0;
+    v7.physics.adhesion_strength = 0.0;
+    v7.physics.kin_cohesion_bias = 0.0;
+    v7.physics.aniso_membrane_strength = 0.0;
+    assert!(v7.inv08_pure_field());
+}
+
+#[test]
+fn v7_checkpoint_v10_rejects_oversized_organism_count_without_oom() {
+    let cfg = RunConfig::from_toml(&test_v7_toml("open", "oases", 8)).expect("parse");
+    let val = validate(cfg).expect("validate");
+    let world = V7World::new(val).expect("world");
+    let tmp = std::env::temp_dir().join("test_v7_corrupt_n_org.flv7");
+    world.save_checkpoint_file(&tmp).expect("save");
+    let mut raw = std::fs::read(&tmp).expect("read");
+    // Locate inner payload right after 20-byte outer header + TOML
+    let toml_len = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+    let payload_off = 20 + toml_len;
+    // Patch n_org (bytes 48..56 of inner payload) to absurdly huge value 10_000_000 and re-sign SHA-256
+    raw[payload_off + 48..payload_off + 56].copy_from_slice(&(10_000_000_u64).to_le_bytes());
+    let body_len = raw.len() - 32;
+    let digest = flife_core::canonical::Sha256Digest::of(&raw[..body_len]);
+    raw[body_len..].copy_from_slice(digest.as_bytes());
+    std::fs::write(&tmp, &raw).expect("rewrite");
+    let err = V7World::load_checkpoint_file(&tmp).expect_err("must reject oversized n_org");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("maximum_count"),
+        "expected maximum_count refusal, got: {msg}"
+    );
+    let _ = std::fs::remove_file(&tmp);
 }

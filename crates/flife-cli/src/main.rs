@@ -1214,7 +1214,7 @@ enum V6Action {
 
 #[derive(Debug, Subcommand)]
 enum V7Action {
-    /// Initialize a sealed Checkpoint v9 (`FLV7FILE`) from a `v7` preset with optional overrides.
+    /// Initialize a sealed Checkpoint v10 (`FLV7FILE`) from a `v7` preset with optional overrides.
     InitCkpt {
         preset: PathBuf,
         #[arg(long)]
@@ -1282,7 +1282,7 @@ enum V7Action {
         #[arg(long = "ab", value_name = "KEY=VALUE")]
         ab: Vec<String>,
     },
-    /// Compute the un-gameable deterministic 4-Axis Emergence & Hollow-Lumen Scorecard for a Checkpoint v9.
+    /// Compute the un-gameable deterministic 4-Axis Emergence & Hollow-Lumen Scorecard for a Checkpoint v10.
     Score {
         ckpt: PathBuf,
     },
@@ -1299,7 +1299,7 @@ enum V7Action {
         #[arg(long, default_value = "metal")]
         backend: String,
     },
-    /// Render one Checkpoint v9 (`FLV7FILE`) directly on Apple Silicon Metal 3.0 to PNG (`INV-09`).
+    /// Render one Checkpoint v10 (`FLV7FILE`) directly on Apple Silicon Metal 3.0 to PNG (`INV-09`).
     RenderEpoch {
         input: PathBuf,
         #[arg(long)]
@@ -1323,7 +1323,7 @@ enum V7Action {
         #[arg(long)]
         no_barriers: bool,
     },
-    /// Step a Checkpoint v9 directly on Apple Silicon Metal 3.0 and stream GPU frames into an MP4 (and/or PNGs).
+    /// Step a Checkpoint v10 directly on Apple Silicon Metal 3.0 and stream GPU frames into an MP4 (and/or PNGs).
     BatchRender {
         input: PathBuf,
         #[arg(long, default_value_t = 600)]

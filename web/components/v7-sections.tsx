@@ -1,13 +1,13 @@
 "use client";
 
-// The Version 7 (`field-ecology-v7` — "Excitable Neural Particle-Tissue") chapter's interactive panels:
-// - Flagship 120k-tick showcase:
-//     Panel 1: Stone Baffles & Organic Voronoi Microscopy (3.0× reef / 26× bioelectric / genome / trophic / velocity / 1× full)
-//     Panel 2: Open Ocean, Sunlight Garden & Gate G5 Raw Fields (3.0× ocean / 26× magma / 3.0× canopy / 26× rosettes / raw energy / raw scent)
+// The Version 7 (`field-ecology-v7` — "Overdamped Equivariant Particle-NCA") chapter's interactive panels:
+// - Flagship 100k-tick 512² showcase:
+//     Panel 1: Stone Baffles & 3D Cellular Voronoi Microscopy (2.8× reef / 18× bioelectric / genome / trophic / velocity / 1× full)
+//     Panel 2: Open Ocean, Sunlight Garden & Gate G5 Raw Fields (2.8× ocean / 18× labyrinth / 3.0× canopy / 18× worms / raw energy / raw scent)
 // - Interactive 6-axis biophysical switchboard composing real `flife v7 run --ab ...` commands.
-// - Paired 120,000-tick causal proof (`field-ecology-v7` vs `fixed-controller` vs `fresh-offspring`),
-//   longitudinal head-to-head Darwinian tournament matrix (`flife v7 tournament`), and the 0 → 120k emergence climb.
-// - Measured Apple M5 Ultra Metal 3.0 throughput (including 400k stress scale), Gate G4 parity across all 4 layouts,
+// - Paired 100,000-tick causal proof (`field-ecology-v7` vs `fixed-controller` vs `fresh-offspring`),
+//   longitudinal head-to-head Darwinian tournament matrix (`flife v7 tournament`), and the 0 → 100k emergence climb.
+// - Measured Apple M5 Ultra Metal 3.0 throughput, Gate G4 parity across all 4 layouts,
 //   the INV-03 120-cell bin-overflow singularity proof, and honest scientific residuals.
 
 import { useState } from "react";
@@ -390,7 +390,7 @@ const V7_BAR: Record<V7ControlRow["kind"], string> = {
   fresh: "bg-rose-400/80",
 };
 
-/** Paired 120k-tick causal controls, longitudinal head-to-head Darwinian tournament matrix & emergence climb. */
+/** Paired 100k-tick causal controls, longitudinal head-to-head Darwinian tournament matrix & emergence climb. */
 export function V7CausalAndTournamentStrip() {
   return (
     <div className="space-y-6">

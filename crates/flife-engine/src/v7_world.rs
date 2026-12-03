@@ -1,19 +1,18 @@
-//! Reference CPU oracle and Checkpoint v9 (`FLV7FILE` / `FLV7CK09`) container for
-//! `field-ecology-v7` ("Excitable Neural Particle-Tissue").
+//! Reference CPU oracle and Checkpoint v10 (`FLV7FILE` / `FLV7CK10`) container for
+//! `field-ecology-v7` ("Overdamped Equivariant Particle-NCA").
 //!
-//! Strips away V6's over-prescribed biological patchwork (zero `biofilm_coop`
-//! clumping hack, zero `visco = 12` molasses glue, zero forced `M_for = 44`
-//! isolation wall) in favor of lean, expressive first-principles mechanics:
-//! 1. Soft Hertzian steric core (`d < 2 r_0`, exact Newton's 3rd law) +
-//!    asymmetric heritable Particle-Life drive `s_i^T K_i s_j` (`2 r_0 <= d < R_int`),
-//!    making 1-cell membranes, hollow lumens, concentric rings, filaments,
-//!    and streaming internal tissues physically stable equilibria.
-//! 2. Compact 4-aligned independent `28 -> H -> 12` F16 recurrent controller
-//!    with directional neighbor sensing & forward-minus-back neighbor signal
-//!    gradients (propagating travelling bioelectric waves across tissues).
-//! 3. Lean 6-plane field (`E_amb`, `E_org`, `C_0..C_3`) + dynamic oases/sunlight
-//!    + directional forward-cone predation + conservative gap-junction sharing
-//!    + viability-floor corpse lysis + somatic/germline/crossover heredity.
+//! Lean, expressive first-principles mechanics:
+//! 1. True overdamped Stokes-flow steric exclusion (`d < 2 r_0`) + cadherin-saturated
+//!    nematic contact adhesion + sqrt-normalized asymmetric Particle-Life drive
+//!    `s_i^T K_i s_j` (`d >= 1.7 d_core`), making thin membranes, hollow lumens,
+//!    labyrinths, and gliding multicellular worms physically stable equilibria.
+//! 2. Compact 4-aligned independent `32 -> H -> 16` F16 SO(2)-equivariant controller
+//!    with directional neighbor sensing, nematic quadrupole, center-surround long
+//!    morphogens, and forward-minus-back neighbor signal gradients.
+//! 3. Cell-resolution 6-plane field (`E_amb`, `E_org`, `M_0..M_1` short, `M_2..M_3` long),
+//!    analytical SDF stone barriers, cyclic RPS predation on `S^3`, unconditional
+//!    donor/victim vascular ATP sharing, viability-floor corpse lysis, and clonal somatic/
+//!    germline/crossover heredity.
 
 use core::f64::consts::TAU;
 
@@ -162,8 +161,7 @@ impl V7World {
             let lineage = LineageId::new(idx as u64 + 1);
             let genome = founder_v7_genome(cfg.seed, id, shape)?;
 
-            let mut px = ww * 0.5;
-            let mut py = wh * 0.5;
+            let [mut px, mut py] = field.first_open_world_pos();
             let mut heading = 0.0_f64;
             for attempt in 0..32_u64 {
                 let blk = rng.block(Address {
@@ -244,7 +242,7 @@ impl V7World {
         &self.v7
     }
 
-    /// Brain shape (`28 -> H -> 12`).
+    /// Brain shape (`32 -> H -> 16`).
     #[must_use]
     pub const fn shape(&self) -> V7BrainShape {
         self.shape
@@ -296,6 +294,44 @@ impl V7World {
                 buffer: "v7 field planes",
                 detail: format!("expected {expected} floats, got {}", planes.len()),
             });
+        }
+        let max_pop = self.validated.config().population.maximum_count as usize;
+        if organisms.len() > max_pop {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "v7 organisms",
+                detail: format!(
+                    "organism count {} exceeds maximum_count {max_pop}",
+                    organisms.len()
+                ),
+            });
+        }
+        for (idx, o) in organisms.iter().enumerate() {
+            if o.genome.weights_f16.len() != self.shape.total_params {
+                return Err(CoreError::LayoutMismatch {
+                    buffer: "v7 organism weights",
+                    detail: format!(
+                        "organism {idx} has {} weights, expected {}",
+                        o.genome.weights_f16.len(),
+                        self.shape.total_params
+                    ),
+                });
+            }
+            if !o.pos[0].is_finite()
+                || !o.pos[1].is_finite()
+                || !o.vel[0].is_finite()
+                || !o.vel[1].is_finite()
+                || !o.heading.is_finite()
+                || !o.energy.is_finite()
+                || o.energy <= V7_LYSIS_ENERGY_FLOOR
+            {
+                return Err(CoreError::NumericalInvalid {
+                    quantity: "v7 organism state",
+                    detail: format!(
+                        "organism {idx} has non-finite kinematics or non-viable energy {}",
+                        o.energy
+                    ),
+                });
+            }
         }
         self.tick = tick;
         self.next_org_id = next_org_id;
@@ -862,8 +898,11 @@ impl V7World {
                                 //    (a) Tight contact shell [d_core, 2.6*d_core]: normalized positive-default kin adhesion
                                 //        with cadherin saturation (prevents marble collapse!) + multiplicative cos(2φ) nematic shaping
                                 //    (b) Mid-range shell [1.7*d_core, R_int]: sqrt-normalized asymmetric Particle-Life (s_i^T K_i s_j)
-                                if pl_on && d >= d_core && d < r_int {
-                                    if d < d_contact_max && q_kin > 0.45 {
+                                if d >= d_core && d < r_int {
+                                    if (adh_str > 0.0 || kin_bias != 0.0)
+                                        && d < d_contact_max
+                                        && q_kin > 0.45
+                                    {
                                         let sc = (d - d_core) / (d_contact_max - d_core).max(1e-6);
                                         let w_c = 4.0 * sc * (1.0 - sc);
                                         let cf = ux * ch_i + uy * sh_i;
@@ -880,7 +919,7 @@ impl V7World {
                                         pky += vm * uy;
                                         kin_pair_n += 1;
                                     }
-                                    if d >= d_mid_min {
+                                    if pl_on && d >= d_mid_min {
                                         let sm = (d - d_mid_min) / (r_int - d_mid_min).max(1e-6);
                                         let w_m = 4.0 * sm * (1.0 - sm);
                                         let aff = f64::from(interact_affinity_v7(
@@ -1110,9 +1149,9 @@ impl V7World {
         }
 
         // ── Phase 4: Overdamped Stokes-Flow Motion, Honest Costs, Morphogens, Lysis & Mitosis ──
-        let alpha_v = 1.0 - (-v7.physics.drag_rate * dt).exp();
+        let alpha_v = -(-v7.physics.drag_rate * dt).exp_m1();
         let align_alpha = if p_align > 0.0 {
-            1.0 - (-p_align * dt).exp()
+            -(-p_align * dt).exp_m1()
         } else {
             0.0
         };
@@ -1278,7 +1317,7 @@ impl V7World {
             // 7. Reproduction + polarity-coupled mitosis + somatic/germline/crossover heredity
             if o.cooldown_ticks == 0 && o.energy >= min_parent_e {
                 let p_haz =
-                    1.0 - (-(repro_haz_rate * f64::from(act.repro_gate) * dt)).exp();
+                    -(-(repro_haz_rate * f64::from(act.repro_gate) * dt)).exp_m1();
                 let blk = rng_rep.block(Address {
                     stream: Stream::Birth,
                     entity: o.id.get(),
@@ -1291,7 +1330,8 @@ impl V7World {
                     let child_e = avail * child_frac;
                     let parent_after = avail - child_e;
                     if child_e >= min_child_e && parent_after >= min_after_e {
-                        if survivors.len() + newborns.len() + 1 < max_pop {
+                        // Exact pre-tick slot reservation (`INV-12` parity with Metal `free_top = max_pop - n_org`).
+                        if n_org + newborns.len() < max_pop {
                             // Polarity-coupled spindle orientation: axial filaments divide along heading;
                             // radial membrane walls divide tangentially (heading + pi/2) to extend thin shells!
                             let split_ang = if act.aniso_membrane < 0.0 {
@@ -1416,7 +1456,7 @@ impl V7World {
         })
     }
 
-    /// Save self-contained Checkpoint v9 (`FLV7FILE` / `FLV7CK09`).
+    /// Save self-contained Checkpoint v10 (`FLV7FILE` / `FLV7CK10`).
     ///
     /// # Errors
     /// Returns [`CoreError`] on IO failure.
@@ -1438,7 +1478,7 @@ impl V7World {
         })
     }
 
-    /// Load self-contained Checkpoint v9 (`FLV7FILE` / `FLV7CK09`) with SHA-256 verification.
+    /// Load self-contained Checkpoint v10 (`FLV7FILE` / `FLV7CK10`) with SHA-256 verification.
     ///
     /// # Errors
     /// Returns [`CoreError`] on magic/digest/format corruption.
@@ -1462,16 +1502,29 @@ impl V7World {
             });
         }
         let toml_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-        let payload_len = u64::from_le_bytes([
+        let payload_len_u64 = u64::from_le_bytes([
             bytes[12], bytes[13], bytes[14], bytes[15], bytes[16], bytes[17], bytes[18], bytes[19],
-        ]) as usize;
-        if 20 + toml_len + payload_len != body_len {
+        ]);
+        let payload_len = usize::try_from(payload_len_u64).map_err(|_| CoreError::Overflow {
+            quantity: "v7 checkpoint payload_len",
+        })?;
+        let toml_end = 20_usize
+            .checked_add(toml_len)
+            .ok_or(CoreError::Overflow {
+                quantity: "v7 checkpoint toml_end",
+            })?;
+        let total_body = toml_end
+            .checked_add(payload_len)
+            .ok_or(CoreError::Overflow {
+                quantity: "v7 checkpoint body_len",
+            })?;
+        if total_body != body_len {
             return Err(CoreError::LayoutMismatch {
                 buffer: "v7 checkpoint",
                 detail: "length mismatch in FLV7FILE header".to_owned(),
             });
         }
-        let toml_str = std::str::from_utf8(&bytes[20..20 + toml_len]).map_err(|_| {
+        let toml_str = std::str::from_utf8(&bytes[20..toml_end]).map_err(|_| {
             CoreError::LayoutMismatch {
                 buffer: "v7 checkpoint",
                 detail: "invalid UTF-8 TOML".to_owned(),
@@ -1480,11 +1533,11 @@ impl V7World {
         let run_cfg = flife_core::RunConfig::from_toml(toml_str)?;
         let validated = flife_core::validate(run_cfg)?;
         let mut world = Self::new(validated)?;
-        world.decode_checkpoint_bytes(&bytes[20 + toml_len..body_len])?;
+        world.decode_checkpoint_bytes(&bytes[toml_end..body_len])?;
         Ok(world)
     }
 
-    /// Encode inner Checkpoint v9 payload (`FLV7CK09`).
+    /// Encode inner Checkpoint v10 payload (`FLV7CK10`).
     #[must_use]
     pub fn encode_checkpoint_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -1576,7 +1629,7 @@ impl V7World {
         if read_bytes(&mut pos, 8)? != V7_CKPT_MAGIC {
             return Err(CoreError::LayoutMismatch {
                 buffer: "v7 ckpt",
-                detail: "invalid FLV7CK09 magic".to_owned(),
+                detail: "invalid FLV7CK10 magic".to_owned(),
             });
         }
         let ver = read_u32(&mut pos)?;
@@ -1592,14 +1645,59 @@ impl V7World {
         let gw = read_u32(&mut pos)? as usize;
         let gh = read_u32(&mut pos)? as usize;
         let hidden = read_u32(&mut pos)? as usize;
-        let n_org = read_u64(&mut pos)? as usize;
+        let n_org_u64 = read_u64(&mut pos)?;
+        let n_org = usize::try_from(n_org_u64).map_err(|_| CoreError::Overflow {
+            quantity: "v7 ckpt organism count",
+        })?;
         if gw != self.field.gw || gh != self.field.gh || hidden != self.shape.hidden {
             return Err(CoreError::LayoutMismatch {
                 buffer: "v7 ckpt",
                 detail: "grid or brain shape mismatch".to_owned(),
             });
         }
-        let n_planes = V7_PLANES * gw * gh;
+        let max_pop = self.validated.config().population.maximum_count as usize;
+        if n_org > max_pop {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "v7 ckpt",
+                detail: format!("organism count {n_org} exceeds maximum_count {max_pop}"),
+            });
+        }
+        let n_planes = V7_PLANES
+            .checked_mul(gw)
+            .and_then(|v| v.checked_mul(gh))
+            .ok_or(CoreError::Overflow {
+                quantity: "v7 ckpt plane count",
+            })?;
+        let plane_bytes = n_planes.checked_mul(4).ok_or(CoreError::Overflow {
+            quantity: "v7 ckpt plane bytes",
+        })?;
+        let org_bytes = 204_usize
+            .checked_add(
+                self.shape
+                    .total_params
+                    .checked_mul(2)
+                    .ok_or(CoreError::Overflow {
+                        quantity: "v7 ckpt weight bytes",
+                    })?,
+            )
+            .ok_or(CoreError::Overflow {
+                quantity: "v7 ckpt org stride",
+            })?;
+        let expected_rem = n_org
+            .checked_mul(org_bytes)
+            .and_then(|b| b.checked_add(plane_bytes))
+            .ok_or(CoreError::Overflow {
+                quantity: "v7 ckpt payload bytes",
+            })?;
+        if data.len().saturating_sub(pos) != expected_rem {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "v7 ckpt",
+                detail: format!(
+                    "payload byte length {} does not match expected {expected_rem}",
+                    data.len().saturating_sub(pos)
+                ),
+            });
+        }
         let mut planes = Vec::with_capacity(n_planes);
         for _ in 0..n_planes {
             planes.push(read_f32(&mut pos)?);

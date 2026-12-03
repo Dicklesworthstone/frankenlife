@@ -552,10 +552,13 @@ CLI quick start:
   ./bin/flife --list-features
   ./bin/flife validate ./presets/reference-small-world.toml
   ./bin/flife run ./presets/reference-small-world.toml --ticks 1024 --every 128
+  # Rebuilt V7 512x512 3D cellular Particle-NCA (Apple Metal 3.0 or --backend cpu):
+  ./bin/flife v7 run ./presets/baffles-ecosystem-v7.toml --backend metal --ticks 5000 --every 1000
 
 Native macOS Studio (when bundled):
   open "./FrankenLife Studio.app"
-  # Or with explicit preset / style flags:
+  # Or with explicit preset / style flags (live GPU 3D specular beveled-Voronoi for V7):
+  ./bin/flife-studio ./presets/baffles-ecosystem-v7.toml
   ./bin/flife-studio ./presets/confluent-world.toml --color lineage-energy --look sphere --no-field
 
 Optional video encoding:

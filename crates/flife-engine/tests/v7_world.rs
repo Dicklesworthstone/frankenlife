@@ -355,3 +355,39 @@ fn v7_inv05_simultaneous_sharing_and_directional_predation_conserves_energy() {
     assert!(summary.predation_flow > 0.0, "expected active directional predation");
     assert!(summary.share_flow > 0.0, "expected active gap-junction sharing");
 }
+
+#[test]
+fn v7_inv03_conserves_energy_when_bin_exceeds_max_scan_singularity() {
+    // Regression test: 120 organisms stacked on a single bin (> V7_MAX_SCAN = 80) with active
+    // gap-junction sharing and directional predation must NEVER create energy out of thin air!
+    let mut toml = test_v7_toml("open", "uniform-sparse", 120);
+    toml = toml.replace("power_per_area = 0.08", "power_per_area = 0.0");
+    toml = toml.replace("energy_decay_per_second = 0.04", "energy_decay_per_second = 0.0");
+    toml = toml.replace("organic_decay_per_second = 0.02", "organic_decay_per_second = 0.0");
+    let cfg = RunConfig::from_toml(&toml).expect("parse");
+    let val = validate(cfg).expect("validate");
+    let mut world = V7World::new(val).expect("world");
+    {
+        let orgs = world.organisms_mut();
+        for (idx, o) in orgs.iter_mut().enumerate() {
+            o.pos = [32.0 + (idx % 5) as f64 * 0.01, 32.0 + (idx / 5) as f64 * 0.005];
+            o.energy = if idx % 3 == 0 { 15.0 } else { 3.0 };
+            o.genome.gene_id = if idx % 2 == 0 {
+                [1.0, 0.0, 0.0, 0.0]
+            } else {
+                [-1.0, 0.0, 0.0, 0.0]
+            };
+        }
+    }
+    let e_start = world.field.total_energy() + world.total_organism_energy();
+    for _ in 0..10 {
+        let s = world.step().expect("step");
+        let total = s.field_energy + s.organism_energy;
+        let rel = s.ledger_residual.abs() / total.max(1.0);
+        assert!(rel < 1e-6, "INV-03 violated under >80-cell bin overflow: rel={rel:.3e}");
+        assert!(
+            total <= e_start + 1e-3,
+            "energy grew above closed-system start ({total} > {e_start})"
+        );
+    }
+}

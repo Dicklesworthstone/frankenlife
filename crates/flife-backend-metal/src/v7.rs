@@ -194,6 +194,7 @@ struct V7MetalPipelines {
     phase2_ratios: Pipeline,
     phase2b_commit: Pipeline,
     phase3a_pairs: Pipeline,
+    phase3b_push: Pipeline,
     phase4_settle: Pipeline,
     apply_acc: Pipeline,
     reclaim_dead: Pipeline,
@@ -258,6 +259,7 @@ pub struct V7MetalWorld {
     meta_nxt: Buffer<u32>,
     p1_f32: Buffer<f32>,
     p1_u32: Buffer<u32>,
+    recv_e: Buffer<u32>,
     weights_slab: Buffer<u32>,
     free_slots: Buffer<u32>,
     dead_slots: Buffer<u32>,
@@ -373,6 +375,7 @@ impl V7MetalWorld {
             phase2_ratios: pipe("v7_phase2_ratios")?,
             phase2b_commit: pipe("v7_phase2b_commit")?,
             phase3a_pairs: pipe("v7_phase3a_pairs")?,
+            phase3b_push: pipe("v7_phase3b_push")?,
             phase4_settle: pipe("v7_phase4_settle")?,
             apply_acc: pipe("v7_apply_acc")?,
             reclaim_dead: pipe("v7_reclaim_dead")?,
@@ -595,6 +598,7 @@ impl V7MetalWorld {
         let meta_nxt = owner.zeroed::<u32>(max_pop * META_U32_STRIDE)?;
         let p1_f32 = owner.zeroed::<f32>(max_pop * P1_F32_STRIDE)?;
         let p1_u32 = owner.zeroed::<u32>(max_pop * P1_U32_STRIDE)?;
+        let recv_e = owner.zeroed::<u32>(max_pop)?;
         let weights_slab = owner.upload(&h_weights)?;
         let free_slots = owner.upload(&h_free)?;
         let dead_slots = owner.zeroed::<u32>(max_pop)?;
@@ -635,6 +639,7 @@ impl V7MetalWorld {
             meta_nxt,
             p1_f32,
             p1_u32,
+            recv_e,
             weights_slab,
             free_slots,
             dead_slots,
@@ -890,16 +895,29 @@ impl V7MetalWorld {
                     cur_org.reads(),
                     self.p1_f32.writes(),
                     self.p1_u32.reads(),
+                    self.recv_e.writes(),
                 ]);
                 specs.push((&self.pipes.phase3a_pairs, g_orgs));
 
-                // 8. Phase 3b + 4: Settle sharing/predation, move, scent, lysis, oriented mitosis
+                // 7b. Phase 3b: Unconditional exact donor/victim push of scaled transfers (`INV-03`/`INV-05`)
+                bindings.push(vec![
+                    self.cfg_u.reads(),
+                    self.cfg_f.reads(),
+                    self.bin_head.reads(),
+                    self.org_next.reads(),
+                    cur_org.reads(),
+                    self.p1_f32.reads(),
+                    self.p1_u32.reads(),
+                    self.recv_e.writes(),
+                ]);
+                specs.push((&self.pipes.phase3b_push, g_orgs));
+
+                // 8. Phase 4: O(1) transfer settle, move, scent, lysis, oriented mitosis
                 bindings.push(vec![
                     self.cfg_u.reads(),
                     self.cfg_f.reads(),
                     self.barrier_buf.reads(),
-                    self.bin_head.reads(),
-                    self.org_next.reads(),
+                    self.recv_e.reads(),
                     cur_org.reads(),
                     cur_meta.reads(),
                     self.p1_f32.reads(),

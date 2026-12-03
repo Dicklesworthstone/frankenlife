@@ -879,24 +879,17 @@ impl V7World {
             }
         }
 
-        // Pass 3b: Apply exact conservative vascular receipts & predator assimilation
+        // Pass 3b: Unconditional donor/victim PUSH of exact scaled sharing & predation transfers.
+        // Iterating the exact same `scanned < 80` neighbor list that computed `v_out` and `p_out`
+        // guarantees exact `INV-03` / `INV-05` energy conservation even when >80 cells stack in 1 bin!
         let mut energy_delta = vec![0.0_f64; n_org];
         let mut share_flow = 0.0_f64;
         let mut predation_flow = 0.0_f64;
 
         for i in 0..n_org {
-            let oi = &self.organisms[i];
-            let act_i = &actions[i];
-            let ix0 = (((oi.pos[0] / ww) * bx as f64).floor() as isize).rem_euclid(bx as isize);
-            let iy0 = if clamp_y {
-                (((oi.pos[1] / wh) * by as f64).floor() as isize).clamp(0, by as isize - 1)
-            } else {
-                (((oi.pos[1] / wh) * by as f64).floor() as isize).rem_euclid(by as isize)
-            };
-
             let v_out = share_out_dem[i] * share_scale[i];
             let p_out = pred_out_dem[i] * pred_scale[i];
-            let mut de = -v_out - p_out;
+            energy_delta[i] -= v_out + p_out;
             share_flow += v_out;
             predation_flow += p_out;
 
@@ -907,6 +900,19 @@ impl V7World {
                     deposit_v7_organic(&mut self.field, &footprints[i], spill);
                 }
             }
+            if v_out <= 0.0 && p_out <= 0.0 {
+                continue;
+            }
+
+            let oi = &self.organisms[i];
+            let act_i = &actions[i];
+            let shield_i = shield_str * (f64::from(contacts_kin[i]).min(4.0) / 4.0);
+            let ix0 = (((oi.pos[0] / ww) * bx as f64).floor() as isize).rem_euclid(bx as isize);
+            let iy0 = if clamp_y {
+                (((oi.pos[1] / wh) * by as f64).floor() as isize).clamp(0, by as isize - 1)
+            } else {
+                (((oi.pos[1] / wh) * by as f64).floor() as isize).rem_euclid(by as isize)
+            };
 
             for dy_b in -1_isize..=1 {
                 let ny = if clamp_y {
@@ -934,23 +940,25 @@ impl V7World {
                                 let d = d2.sqrt();
                                 let q_kin = dot4_v7(oi.genome.gene_id, oj.genome.gene_id);
 
-                                // Incoming gap-junction sharing from donor j
-                                if share_cond > 0.0
+                                // Exact gap-junction ATP push from donor i -> receiver j
+                                if v_out > 0.0
+                                    && share_cond > 0.0
                                     && d < 2.6 * r0
                                     && q_kin > 0.45
-                                    && oj.energy > oi.energy
+                                    && oi.energy > oj.energy
                                 {
                                     let act_j = &actions[j];
                                     let gate =
                                         0.5 * f64::from(act_i.share_gate + act_j.share_gate);
-                                    let raw_in =
-                                        0.5 * share_cond * dt * gate * (oj.energy - oi.energy);
-                                    de += raw_in * share_scale[j];
+                                    let raw_v =
+                                        0.5 * share_cond * dt * gate * (oi.energy - oj.energy);
+                                    energy_delta[j] += raw_v * share_scale[i];
                                 }
 
-                                // Incoming predation assimilation from victim j
+                                // Exact predation assimilation push from victim i -> predator j
                                 let mismatch = 0.5 * (1.0 - q_kin);
-                                if pred_on && d < 2.4 * r0 && mismatch >= mhc_thresh {
+                                if p_out > 0.0 && pred_on && d < 2.4 * r0 && mismatch >= mhc_thresh
+                                {
                                     let (ux, uy) = if d > 1e-8 {
                                         (dx / d, dy / d)
                                     } else {
@@ -958,21 +966,19 @@ impl V7World {
                                             clippy::approx_constant,
                                             reason = "exact golden-angle tie-breaker matching Metal MSL"
                                         )]
-                                        let ang = ((j as f64) * 1.618_033_988_75).rem_euclid(TAU);
-                                        (-ang.cos(), -ang.sin())
+                                        let ang = ((i as f64) * 1.618_033_988_75).rem_euclid(TAU);
+                                        (ang.cos(), ang.sin())
                                     };
-                                    // Vector from predator i to victim j is (ux, uy)
-                                    let facing_i =
-                                        (ux * oi.heading.cos() + uy * oi.heading.sin()).max(0.0);
-                                    let cone = 0.25 + 0.75 * facing_i * facing_i;
-                                    let shield_j =
-                                        shield_str * (f64::from(contacts_kin[j]).min(4.0) / 4.0);
-                                    let raw_bite = bite_rate
+                                    let act_j = &actions[j];
+                                    let facing_j = (-ux * oj.heading.cos() - uy * oj.heading.sin())
+                                        .max(0.0);
+                                    let cone = 0.25 + 0.75 * facing_j * facing_j;
+                                    let bite = bite_rate
                                         * dt
-                                        * f64::from(act_i.bite_gate)
+                                        * f64::from(act_j.bite_gate)
                                         * cone
-                                        * (1.0 - shield_j);
-                                    de += pred_eff * raw_bite.max(0.0) * pred_scale[j];
+                                        * (1.0 - shield_i);
+                                    energy_delta[j] += pred_eff * bite.max(0.0) * pred_scale[i];
                                 }
                             }
                         }
@@ -980,7 +986,6 @@ impl V7World {
                     }
                 }
             }
-            energy_delta[i] = de;
         }
 
         for i in 0..n_org {

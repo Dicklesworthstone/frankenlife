@@ -164,6 +164,9 @@ struct Cli {
     /// Hide the energy field. F switches.
     #[arg(long)]
     no_field: bool,
+    /// Hide physical stone/barrier wall overlays on V3–V7 worlds. B switches.
+    #[arg(long)]
+    no_barriers: bool,
     /// What the field's colour means: `energy` (the default),
     /// `composition`, its mean chemical composition coloured as the
     /// affinity mapping colours organisms, `component-C`, moment channel
@@ -1274,7 +1277,11 @@ fn main() -> ExitCode {
                 } else {
                     parsed_field_layer
                 };
-                let show_barriers_override = if cli.no_field { Some(false) } else { None };
+                let show_barriers_override = if cli.no_barriers || cli.no_field {
+                    Some(false)
+                } else {
+                    None
+                };
                 let cellular_opts = flife_studio::cellular_live::CellularStudioOptions {
                     size: cli.width.zip(cli.height).map(|(w, h)| [w, h]),
                     resizable: !cli.fixed,
@@ -1310,6 +1317,14 @@ fn main() -> ExitCode {
         return fail(
             "usage",
             "`--ab KEY=VALUE` is only supported on `field-ecology-v7`, `v6`, `v5`, `v4`, and `v3` presets"
+                .to_owned(),
+            2,
+        );
+    }
+    if cli.no_barriers {
+        return fail(
+            "missing-capability",
+            "`--no-barriers` applies only to `field-ecology-v3`–`v7` worlds with physical barriers"
                 .to_owned(),
             2,
         );

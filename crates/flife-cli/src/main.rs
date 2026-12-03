@@ -714,6 +714,8 @@ enum V3Action {
         no_fluid: bool,
         #[arg(long)]
         no_morphogens: bool,
+        #[arg(long)]
+        no_barriers: bool,
         /// Repeatable modular A/B experiment switches (`KEY=VALUE`), e.g. `--ab controller=pure-recurrent`.
         #[arg(long = "ab", value_name = "KEY=VALUE")]
         ab: Vec<String>,
@@ -735,6 +737,8 @@ enum V3Action {
         aura: f32,
         #[arg(long)]
         radius: Option<f32>,
+        #[arg(long)]
+        no_barriers: bool,
     },
     /// Batch-render a directory of `.v3epoch`/`.v4` files to PNGs and optional MP4.
     BatchRender {
@@ -757,6 +761,8 @@ enum V3Action {
         aura: f32,
         #[arg(long)]
         radius: Option<f32>,
+        #[arg(long)]
+        no_barriers: bool,
         #[arg(long)]
         camera: Option<PathBuf>,
         #[arg(long, default_value_t = 0)]
@@ -858,6 +864,8 @@ enum V4Action {
         world: Option<f64>,
         #[arg(long)]
         layout: Option<String>,
+        #[arg(long)]
+        no_barriers: bool,
         /// Repeatable modular A/B experiment switches (`KEY=VALUE`).
         #[arg(long = "ab", value_name = "KEY=VALUE")]
         ab: Vec<String>,
@@ -882,6 +890,8 @@ enum V4Action {
         /// Presentation-only color mapping override (`expressed`, `genome`, `lineage`, `trophic`) for Checkpoint v6 inputs (`INV-09`).
         #[arg(long)]
         color: Option<String>,
+        #[arg(long)]
+        no_barriers: bool,
     },
     /// Batch-render a directory of `.v4epoch`/`.v6` files to PNGs and optional MP4.
     BatchRender {
@@ -904,6 +914,8 @@ enum V4Action {
         aura: f32,
         #[arg(long)]
         radius: Option<f32>,
+        #[arg(long)]
+        no_barriers: bool,
         #[arg(long)]
         camera: Option<PathBuf>,
         #[arg(long, default_value_t = 0)]
@@ -999,6 +1011,8 @@ enum V5Action {
         #[arg(long)]
         no_bonds: bool,
         #[arg(long)]
+        no_barriers: bool,
+        #[arg(long)]
         model: Option<String>,
         #[arg(long)]
         seed: Option<u64>,
@@ -1037,6 +1051,8 @@ enum V5Action {
         #[arg(long)]
         no_bonds: bool,
         #[arg(long)]
+        no_barriers: bool,
+        #[arg(long)]
         color: Option<String>,
     },
     /// Batch-render a directory of `.v5epoch` or `.fl5` files to PNGs and optional MP4.
@@ -1064,6 +1080,8 @@ enum V5Action {
         field_glow: f32,
         #[arg(long)]
         no_bonds: bool,
+        #[arg(long)]
+        no_barriers: bool,
         #[arg(long)]
         color: Option<String>,
         #[arg(long)]
@@ -1137,6 +1155,8 @@ enum V6Action {
         #[arg(long, default_value_t = 0.35)]
         overlay_alpha: f32,
         #[arg(long)]
+        no_barriers: bool,
+        #[arg(long)]
         model: Option<String>,
         #[arg(long)]
         seed: Option<u64>,
@@ -1177,6 +1197,8 @@ enum V6Action {
         #[arg(long, default_value_t = 0.35)]
         overlay_alpha: f32,
         #[arg(long)]
+        no_barriers: bool,
+        #[arg(long)]
         color: Option<String>,
     },
     /// Batch-render a directory of `.v6epoch` or `.flv6` files to PNGs and optional MP4.
@@ -1202,6 +1224,8 @@ enum V6Action {
         style: String,
         #[arg(long, default_value_t = 0.35)]
         overlay_alpha: f32,
+        #[arg(long)]
+        no_barriers: bool,
         #[arg(long)]
         color: Option<String>,
         #[arg(long)]
@@ -1963,6 +1987,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
             layout,
             no_fluid,
             no_morphogens,
+            no_barriers,
             ab,
         } => {
             let render_style = match parse_v3_style(&style) {
@@ -1979,6 +2004,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                show_barriers: !no_barriers,
                 ..V3CameraStyle::default()
             };
             let overrides = V3InitOverrides {
@@ -2049,6 +2075,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
             style,
             aura,
             radius,
+            no_barriers,
         } => {
             let render_style = match parse_v3_style(&style) {
                 Ok(s) => s,
@@ -2068,6 +2095,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                show_barriers: !no_barriers,
                 cell_radius_override: radius,
                 morphogen_overlay_gain: aura.clamp(0.0, 1.0),
                 ..V3CameraStyle::default()
@@ -2103,6 +2131,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
             style,
             aura,
             radius,
+            no_barriers,
             camera: camera_path_file,
             threads,
             frames_json,
@@ -2137,6 +2166,7 @@ fn run_v3_action(action: V3Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                show_barriers: !no_barriers,
                 cell_radius_override: radius,
                 morphogen_overlay_gain: aura.clamp(0.0, 1.0),
                 ..V3CameraStyle::default()
@@ -2276,6 +2306,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
             grid,
             world,
             layout,
+            no_barriers,
             ab,
         } => {
             let render_style = match parse_v4_style(&style) {
@@ -2292,6 +2323,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                show_barriers: !no_barriers,
                 morphogen_overlay_gain: 0.0,
                 ..V3CameraStyle::default()
             };
@@ -2363,6 +2395,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
             aura,
             radius,
             color,
+            no_barriers,
         } => {
             let render_style = match parse_v4_style(&style) {
                 Ok(s) => s,
@@ -2382,6 +2415,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                show_barriers: !no_barriers,
                 cell_radius_override: radius,
                 morphogen_overlay_gain: aura.clamp(0.0, 1.0),
                 ..V3CameraStyle::default()
@@ -2417,6 +2451,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
             style,
             aura,
             radius,
+            no_barriers,
             camera: camera_path_file,
             threads,
             frames_json,
@@ -2451,6 +2486,7 @@ fn run_v4_action(action: V4Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
+                show_barriers: !no_barriers,
                 cell_radius_override: radius,
                 morphogen_overlay_gain: aura.clamp(0.0, 1.0),
                 ..V3CameraStyle::default()
@@ -2588,6 +2624,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
             color,
             field_glow,
             no_bonds,
+            no_barriers,
             model,
             seed,
             pop,
@@ -2633,7 +2670,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
                     zoom,
                     style: render_style,
                     show_bonds: !no_bonds,
-                    show_barriers: true,
+                    show_barriers: !no_barriers,
                     field_glow,
                 },
             };
@@ -2653,6 +2690,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
             style,
             field_glow,
             no_bonds,
+            no_barriers,
             color,
         } => {
             let render_style = match parse_v5_style(&style) {
@@ -2674,7 +2712,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
                 zoom,
                 style: render_style,
                 show_bonds: !no_bonds,
-                show_barriers: true,
+                show_barriers: !no_barriers,
                 field_glow,
             };
             match write_v5_epoch_png(&epoch, &camera, &out) {
@@ -2716,6 +2754,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
             style,
             field_glow,
             no_bonds,
+            no_barriers,
             color,
             camera: camera_path_file,
             threads,
@@ -2752,7 +2791,7 @@ fn run_v5_action(action: V5Action) -> ExitCode {
                 zoom,
                 style: render_style,
                 show_bonds: !no_bonds,
-                show_barriers: true,
+                show_barriers: !no_barriers,
                 field_glow,
             };
             match batch_render_v5_epochs_with_camera(
@@ -2864,6 +2903,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
             style,
             color,
             overlay_alpha,
+            no_barriers,
             model,
             seed,
             pop,
@@ -2908,7 +2948,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
                     center: parsed_center,
                     zoom,
                     style: render_style,
-                    show_barriers: true,
+                    show_barriers: !no_barriers,
                     field_overlay_alpha: overlay_alpha,
                 },
             };
@@ -2945,6 +2985,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
             center,
             style,
             overlay_alpha,
+            no_barriers,
             color,
         } => {
             let render_style = match parse_v6_style(&style) {
@@ -2965,7 +3006,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
-                show_barriers: true,
+                show_barriers: !no_barriers,
                 field_overlay_alpha: overlay_alpha,
             };
             match write_v6_epoch_png(&epoch, &out, &camera) {
@@ -3002,6 +3043,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
             center,
             style,
             overlay_alpha,
+            no_barriers,
             color,
             camera: camera_path_file,
             frames_json,
@@ -3037,7 +3079,7 @@ fn run_v6_action(action: V6Action) -> ExitCode {
                 center: parsed_center,
                 zoom,
                 style: render_style,
-                show_barriers: true,
+                show_barriers: !no_barriers,
                 field_overlay_alpha: overlay_alpha,
             };
             match batch_render_v6_epochs_with_camera(
@@ -4008,5 +4050,45 @@ mod tests {
                 .is_err(),
             "--diameter without --diagnostics must be rejected by CLI"
         );
+    }
+
+    #[test]
+    fn no_barriers_flag_is_accepted_uniformly_across_v3_through_v7_render_commands() {
+        for subcmd in ["v3", "v4", "v5", "v6", "v7"] {
+            assert!(
+                Cli::command()
+                    .try_get_matches_from(["flife", subcmd, "run", "preset.toml", "--no-barriers"])
+                    .is_ok(),
+                "{subcmd} run must accept --no-barriers"
+            );
+            assert!(
+                Cli::command()
+                    .try_get_matches_from([
+                        "flife",
+                        subcmd,
+                        "render-epoch",
+                        "in.ckpt",
+                        "--out",
+                        "out.png",
+                        "--no-barriers",
+                    ])
+                    .is_ok(),
+                "{subcmd} render-epoch must accept --no-barriers"
+            );
+            assert!(
+                Cli::command()
+                    .try_get_matches_from([
+                        "flife",
+                        subcmd,
+                        "batch-render",
+                        "in_dir",
+                        "--out-dir",
+                        "out_dir",
+                        "--no-barriers",
+                    ])
+                    .is_ok(),
+                "{subcmd} batch-render must accept --no-barriers"
+            );
+        }
     }
 }

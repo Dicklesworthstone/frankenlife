@@ -182,6 +182,8 @@ pub struct V4MetalRenderOrganism {
     pub id: u64,
     /// Founding lineage id.
     pub lineage: u64,
+    /// Integer age in ticks.
+    pub age_ticks: u32,
     /// Position `[x, y]`.
     pub position: [f32; 2],
     /// Velocity `[vx, vy]`.
@@ -1190,9 +1192,11 @@ impl MetalV4Engine {
                 let mb = i * META_U32_STRIDE;
                 let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
                 let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 6]) << 32);
+                let age_ticks = h_meta[mb + 3];
                 organisms.push(V4MetalRenderOrganism {
                     id,
                     lineage,
+                    age_ticks,
                     position: [h_org[ob], h_org[ob + 1]],
                     velocity: [h_org[ob + 2], h_org[ob + 3]],
                     heading: h_org[ob + 4],

@@ -142,6 +142,14 @@ pub struct V5MetalOrganism {
 /// Lightweight render & morphology row downloaded without touching neural weights (`INV-09`).
 #[derive(Debug, Clone, Copy)]
 pub struct V5MetalRenderCell {
+    /// Stable monotonic organism identity (`INV-07`).
+    pub id: u64,
+    /// Founding lineage identity.
+    pub lineage: u64,
+    /// Mitotic generation count.
+    pub generation: u32,
+    /// Integer age in ticks.
+    pub age_ticks: u32,
     /// Continuous world position `[x, y]`.
     pub position: [f32; 2],
     /// Continuous velocity `[vx, vy]`.
@@ -1359,7 +1367,15 @@ impl V5MetalWorld {
         for i in 0..n {
             let ob = i * ORG_F32_STRIDE;
             let mb = i * META_U32_STRIDE;
+            let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+            let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 7]) << 32);
+            let age_ticks = h_meta[mb + 3];
+            let generation = h_meta[mb + 6];
             rows.push(V5MetalRenderCell {
+                id,
+                lineage,
+                generation,
+                age_ticks,
                 position: [h_org[ob], h_org[ob + 1]],
                 velocity: [h_org[ob + 2], h_org[ob + 3]],
                 heading: h_org[ob + 4],

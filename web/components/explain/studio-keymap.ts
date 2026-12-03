@@ -25,7 +25,12 @@ export const KEYS: Record<string, StudioKey> = {
   S: {
     group: "run",
     name: "S",
-    action: "In live V3–V7 Studio: save a sealed checkpoint (studio_v{3..7}_tick_NNNNNNNN.*) at the committed tick boundary.",
+    action: "In live V3–V7 Studio: save a sealed checkpoint (studio_v{3..7}_tick_NNNNNNNN.*) atomically at the committed tick boundary.",
+  },
+  P: {
+    group: "run",
+    name: "P",
+    action: "In live V3–V7 Studio: save a lossless HUD-free PNG frame (studio_v{3..7}_tick_NNNNNNNN.png) atomically (INV-09).",
   },
 
   "1": { group: "look", name: "1", action: "Colour by founder lineage." },
@@ -73,6 +78,11 @@ export const KEYS: Record<string, StudioKey> = {
   "]": { group: "field", name: "]", action: "Show the field's chosen chemical channel; again, the next of its 32." },
 
   "0": { group: "camera", name: "0", action: "The whole torus again: zoom 1, centred." },
+  H: {
+    group: "camera",
+    name: "H",
+    action: "In live V3–V7 Studio: toggle the HUD and selection reticle on or off for a clean full-bleed microscope view.",
+  },
   T: {
     group: "camera",
     name: "T",

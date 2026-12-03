@@ -1381,6 +1381,36 @@ impl V7MetalWorld {
         Ok(fe)
     }
 
+    fn decode_render_cell(h_org: &[f32], h_meta: &[u32], i: usize) -> V7MetalRenderCell {
+        let ob = i * ORG_F32_STRIDE;
+        let mb = i * META_U32_STRIDE;
+        let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+        let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 3]) << 32);
+        let mut state = [0.0_f32; V7_STATE_LEN];
+        let mut prev_state = [0.0_f32; V7_STATE_LEN];
+        let mut gene_id = [0.0_f32; V7_STATE_LEN];
+        state.copy_from_slice(&h_org[ob + 8..ob + 12]);
+        prev_state.copy_from_slice(&h_org[ob + 12..ob + 16]);
+        gene_id.copy_from_slice(&h_org[ob + 16..ob + 20]);
+        V7MetalRenderCell {
+            id,
+            lineage,
+            generation: h_meta[mb + 4],
+            age_ticks: h_meta[mb + 5],
+            pos: [h_org[ob], h_org[ob + 1]],
+            vel: [h_org[ob + 2], h_org[ob + 3]],
+            heading: h_org[ob + 4],
+            energy: h_org[ob + 5],
+            contacts: h_meta[mb + 8].min(u32::from(u16::MAX)) as u16,
+            kin_contacts: h_meta[mb + 9].min(u32::from(u16::MAX)) as u16,
+            bite: h_org[ob + 7],
+            share: f32::from_bits(h_meta[mb + 10]),
+            state,
+            prev_state,
+            gene_id,
+        }
+    }
+
     /// Lightweight pure-projection cell download (`INV-09`) skipping the neural weight slab.
     ///
     /// # Errors
@@ -1401,35 +1431,138 @@ impl V7MetalWorld {
 
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let ob = i * ORG_F32_STRIDE;
-            let mb = i * META_U32_STRIDE;
-            let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
-            let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 3]) << 32);
-            let mut state = [0.0_f32; V7_STATE_LEN];
-            let mut prev_state = [0.0_f32; V7_STATE_LEN];
-            let mut gene_id = [0.0_f32; V7_STATE_LEN];
-            state.copy_from_slice(&h_org[ob + 8..ob + 12]);
-            prev_state.copy_from_slice(&h_org[ob + 12..ob + 16]);
-            gene_id.copy_from_slice(&h_org[ob + 16..ob + 20]);
-            out.push(V7MetalRenderCell {
-                id,
-                lineage,
-                generation: h_meta[mb + 4],
-                age_ticks: h_meta[mb + 5],
-                pos: [h_org[ob], h_org[ob + 1]],
-                vel: [h_org[ob + 2], h_org[ob + 3]],
-                heading: h_org[ob + 4],
-                energy: h_org[ob + 5],
-                contacts: h_meta[mb + 8].min(u32::from(u16::MAX)) as u16,
-                kin_contacts: h_meta[mb + 9].min(u32::from(u16::MAX)) as u16,
-                bite: h_org[ob + 7],
-                share: f32::from_bits(h_meta[mb + 10]),
-                state,
-                prev_state,
-                gene_id,
-            });
+            out.push(Self::decode_render_cell(&h_org, &h_meta, i));
         }
         Ok(out)
+    }
+
+    /// Pure read-only nearest-organism pick at world position `(wx, wy)` within `max_radius` (`INV-09`).
+    ///
+    /// Uses toroidal distance on X and toroidal (or non-wrapping for `layout == "benthic"`) distance
+    /// on Y, breaking exact distance ties deterministically by smallest stable `id`.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on non-finite query inputs or Metal readback failure.
+    pub fn inspect_nearest_organism(
+        &self,
+        wx: f32,
+        wy: f32,
+        max_radius: f32,
+    ) -> Result<Option<V7MetalRenderCell>, CoreError> {
+        if !wx.is_finite() || !wy.is_finite() || !max_radius.is_finite() || max_radius < 0.0 {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "v7 inspect query",
+                detail: format!(
+                    "expected finite (wx, wy) and non-negative finite max_radius, got ({wx}, {wy}, {max_radius})"
+                ),
+            });
+        }
+        let n = self.population;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut h_org = vec![0.0_f32; n * ORG_F32_STRIDE];
+        let mut h_meta = vec![0_u32; n * META_U32_STRIDE];
+        self.owner
+            .read(self.org_cur, Purpose::Readback)?
+            .read(&mut h_org)?;
+        self.owner
+            .read(self.meta_cur, Purpose::Readback)?
+            .read(&mut h_meta)?;
+
+        let world_w = self.config.config().world.width;
+        let world_h = self.config.config().world.height;
+        let clamp_y = self.v7.field.layout == "benthic";
+        let qx = f64::from(wx).rem_euclid(world_w);
+        let qy = if clamp_y {
+            f64::from(wy)
+        } else {
+            f64::from(wy).rem_euclid(world_h)
+        };
+        let max_r2 = f64::from(max_radius) * f64::from(max_radius);
+
+        let mut best: Option<(usize, f64, u64)> = None;
+        for i in 0..n {
+            let ob = i * ORG_F32_STRIDE;
+            let ox = f64::from(h_org[ob]);
+            let oy = f64::from(h_org[ob + 1]);
+            if !ox.is_finite() || !oy.is_finite() {
+                continue;
+            }
+            let mut dx = (ox - qx).abs();
+            if dx > 0.5 * world_w {
+                dx = world_w - dx;
+            }
+            let mut dy = (oy - qy).abs();
+            if !clamp_y && dy > 0.5 * world_h {
+                dy = world_h - dy;
+            }
+            let d2 = dx * dx + dy * dy;
+            if d2 <= max_r2 {
+                let mb = i * META_U32_STRIDE;
+                let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+                let replace = match best {
+                    None => true,
+                    Some((_, best_d2, best_id)) => d2 < best_d2 || (d2 == best_d2 && id < best_id),
+                };
+                if replace {
+                    best = Some((i, d2, id));
+                }
+            }
+        }
+        Ok(best.map(|(i, _, _)| Self::decode_render_cell(&h_org, &h_meta, i)))
+    }
+
+    /// Pure read-only lookup of a live organism by stable `id` (`INV-07`, `INV-09`).
+    ///
+    /// When `id` is no longer live and `fallback_lineage` is `Some(lineage)`, hands off to the
+    /// highest-energy living member of that lineage (breaking ties by smallest `id`) and returns
+    /// `Ok(Some((cell, true)))`; exact matches return `Ok(Some((cell, false)))`.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on Metal readback failure.
+    pub fn inspect_organism_by_id(
+        &self,
+        id: u64,
+        fallback_lineage: Option<u64>,
+    ) -> Result<Option<(V7MetalRenderCell, bool)>, CoreError> {
+        let n = self.population;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut h_org = vec![0.0_f32; n * ORG_F32_STRIDE];
+        let mut h_meta = vec![0_u32; n * META_U32_STRIDE];
+        self.owner
+            .read(self.org_cur, Purpose::Readback)?
+            .read(&mut h_org)?;
+        self.owner
+            .read(self.meta_cur, Purpose::Readback)?
+            .read(&mut h_meta)?;
+
+        let mut best_heir: Option<(usize, f32, u64)> = None;
+        for i in 0..n {
+            let mb = i * META_U32_STRIDE;
+            let row_id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+            if row_id == id {
+                return Ok(Some((Self::decode_render_cell(&h_org, &h_meta, i), false)));
+            }
+            if let Some(target_lin) = fallback_lineage {
+                let row_lin = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 3]) << 32);
+                if row_lin == target_lin {
+                    let energy = h_org[i * ORG_F32_STRIDE + 5];
+                    let replace = match best_heir {
+                        None => true,
+                        Some((_, best_e, best_id)) => {
+                            energy > best_e || (energy == best_e && row_id < best_id)
+                        }
+                    };
+                    if replace {
+                        best_heir = Some((i, energy, row_id));
+                    }
+                }
+            }
+        }
+        Ok(best_heir.map(|(i, _, _)| (Self::decode_render_cell(&h_org, &h_meta, i), true)))
     }
 
     /// Download full state (`planes`, `next_organism_id`, all `V7MetalOrganism`s with F16 weights)

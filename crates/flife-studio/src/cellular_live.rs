@@ -20,6 +20,10 @@
 //!   - `Space`: run / pause
 //!   - `.` or `→`: advance one committed tick while paused
 //!   - `[` / `]` (or `-` / `=`): simulation speed multiplier (`1x` / `2x` / `4x` / `8x` / `16x` / `32x`)
+//!   - Primary click: pick & inspect nearest organism (`INV-09` pure; click empty space to deselect)
+//!   - `T`: track / camera-follow the selected organism (auto-hands off to living lineage heir on death)
+//!   - `H`: toggle HUD & selection reticle visibility (clean full-bleed microscope view)
+//!   - `P`: save an atomic lossless PNG frame (`studio_v{3..7}_tick_NNNNNNNN.png`)
 //!   - `S`: save a sealed checkpoint (`studio_v{3..7}_tick_NNNNNNNN.*`) on any live V3–V7 world
 //!   - `B`: toggle stone/barrier wall overlays on live V3–V7 worlds
 //!   - Scroll wheel: zoom about pointer (`1x..=4096x`)
@@ -72,10 +76,11 @@ use flife_field::v7::{V7_PLANE_E_AMB, V7_PLANE_E_ORG, V7_PLANE_SCENT0};
 use flife_manim::{
     BLOOM_SIGMA_POINTS, DOT_RADIUS_MIN_POINTS, HALO_ALPHA, HUD_PLATE_COLOR, HUD_PLATE_OPACITY,
     HUD_TEXT_POINTS, HudFont, Look, SPHERE_SHADING, Viewport, dot_radius_with, halo_factor,
-    hud_glyphs, hud_plate,
+    hud_glyphs, hud_plate, selection_ring_around,
 };
 use flife_render::v3_projection::v3_organism_rgb;
 use flife_render::v4_projection::v4_organism_rgb;
+use fmn_codec::CompressionLevel;
 use fmn_core::color::LinearRgba;
 use fmn_render::metal::{
     InputEvent, LogicalPoint, MetalRenderer, NativePreviewRenderer, PixelDensity, PointerButton,
@@ -88,9 +93,9 @@ use fmn_render::{
 use serde::Serialize;
 
 use crate::{
-    CLICK_SLOP_POINTS, KEY_B, KEY_C, KEY_DIGITS, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_LEFT_BRACKET,
-    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_S, KEY_SPACE, KEY_W, KEY_ZERO,
-    Surface, scroll_zoom,
+    CLICK_SLOP_POINTS, KEY_B, KEY_C, KEY_DIGITS, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_H,
+    KEY_LEFT_BRACKET, KEY_MINUS, KEY_P, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_S,
+    KEY_SPACE, KEY_T, KEY_W, KEY_ZERO, Surface, scroll_zoom,
 };
 
 /// Schema name for live cellular Studio NDJSON records (`v3`–`v7`).
@@ -394,10 +399,51 @@ enum CellularRecord<'a> {
         population: usize,
         path: String,
     },
+    Screenshot {
+        schema: &'static str,
+        tick: u64,
+        width: u32,
+        height: u32,
+        path: String,
+    },
+    Inspected {
+        schema: &'static str,
+        tick: u64,
+        id: u64,
+        lineage: u64,
+        generation: u32,
+        age_ticks: u32,
+        position: [f64; 2],
+        energy: f64,
+        contacts: u16,
+        kin_contacts: u16,
+        bite: f32,
+        share: f32,
+        tracking: bool,
+        handed_off: bool,
+    },
     End {
         #[serde(flatten)]
         report: &'a CellularSessionReport,
     },
+}
+
+/// Pure read-only cellular organism inspection snapshot (`INV-09`).
+#[derive(Debug, Clone, PartialEq)]
+struct CellularInspection {
+    tick: u64,
+    id: u64,
+    lineage: u64,
+    generation: u32,
+    age_ticks: u32,
+    position: [f64; 2],
+    energy: f64,
+    radius: f64,
+    contacts: u16,
+    kin_contacts: u16,
+    bite: f32,
+    share: f32,
+    handed_off: bool,
 }
 
 fn emit_json(quiet: bool, record: &impl Serialize) {
@@ -413,11 +459,19 @@ fn emit_json(quiet: bool, record: &impl Serialize) {
 
 #[derive(Clone)]
 struct LiveOrgRow {
+    id: u64,
+    lineage: u64,
+    generation: u32,
+    age_ticks: u32,
     x: f32,
     y: f32,
     /// Optional per-organism dynamic world radius (`<= 0.0` uses global `snap.cell_radius`).
     radius: f32,
+    energy: f32,
     energy_norm: f32,
+    contacts: u16,
+    kin_contacts: u16,
+    share: f32,
     c_eff4: [f32; 4],
     c_base4: [f32; 4],
     armor: f32,
@@ -486,6 +540,9 @@ struct SharedState {
     committed_ticks: AtomicU64,
     checkpoint_dir: PathBuf,
     v7_req: Mutex<V7RenderRequest>,
+    v7_inspect_pick: Mutex<Option<[f64; 3]>>,
+    v7_inspect_track: Mutex<Option<(u64, Option<u64>)>>,
+    v7_inspected: Mutex<Option<(u64, Option<CellularInspection>)>>,
     latest: Mutex<Option<Arc<CellularSnapshot>>>,
     ckpt_notice: Mutex<Option<SavedCkptNotice>>,
     worker_error: Mutex<Option<String>>,
@@ -565,13 +622,158 @@ fn fold_v6_chem8_to_4(c: &[f32; 8]) -> [f32; 4] {
     v
 }
 
-fn hash_chem4_slot(c: &[f32; 4]) -> u16 {
-    let mut acc: u32 = 2_166_136_261;
-    for &x in c {
-        let q = ((x.clamp(-1.0, 1.0) * 16.0).round() as i32 + 16) as u32;
-        acc = (acc ^ q).wrapping_mul(16_777_619);
+fn tmp_path_for(out: &Path) -> PathBuf {
+    let mut tmp_name = out
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    tmp_name.push(".tmp");
+    out.with_file_name(tmp_name)
+}
+
+fn publish_atomic(tmp: &Path, out: &Path) -> Result<(), CoreError> {
+    std::fs::rename(tmp, out).map_err(|e| CoreError::StorageFailed {
+        operation: "publish file atomically",
+        path: out.display().to_string(),
+        reason: e.to_string(),
+    })
+}
+
+fn write_bytes_atomic(out: &Path, op: &'static str, bytes: &[u8]) -> Result<(), CoreError> {
+    let tmp = tmp_path_for(out);
+    std::fs::write(&tmp, bytes).map_err(|e| CoreError::StorageFailed {
+        operation: op,
+        path: tmp.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    publish_atomic(&tmp, out)
+}
+
+fn save_rgba8_png_atomic(
+    dir: &Path,
+    model_tag: &str,
+    tick: u64,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<PathBuf, CoreError> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| CoreError::NumericalInvalid {
+            quantity: "studio screenshot dimensions",
+            detail: format!("overflowing PNG dimensions {width}x{height}"),
+        })?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return Err(CoreError::LayoutMismatch {
+            buffer: "studio screenshot rgba8",
+            detail: format!(
+                "expected {expected} bytes for {width}x{height} RGBA8, got {}",
+                rgba.len()
+            ),
+        });
     }
-    (acc % 65_535) as u16
+    if !dir.as_os_str().is_empty() {
+        std::fs::create_dir_all(dir).map_err(|e| CoreError::StorageFailed {
+            operation: "create screenshot directory",
+            path: dir.display().to_string(),
+            reason: e.to_string(),
+        })?;
+    }
+    let out = dir.join(format!("studio_{model_tag}_tick_{tick:08}.png"));
+    let png = fmn_codec::png::encode_rgba8(width, height, rgba, CompressionLevel::Fast);
+    write_bytes_atomic(&out, "write studio PNG screenshot", &png)?;
+    Ok(out)
+}
+
+fn inspection_from_row(tick: u64, row: &LiveOrgRow, handed_off: bool) -> CellularInspection {
+    CellularInspection {
+        tick,
+        id: row.id,
+        lineage: row.lineage,
+        generation: row.generation,
+        age_ticks: row.age_ticks,
+        position: [f64::from(row.x), f64::from(row.y)],
+        energy: f64::from(row.energy),
+        radius: f64::from(row.radius),
+        contacts: row.contacts,
+        kin_contacts: row.kin_contacts,
+        bite: row.bite,
+        share: row.share,
+        handed_off,
+    }
+}
+
+fn inspect_nearest_in_rows(
+    tick: u64,
+    rows: &[LiveOrgRow],
+    wx: f64,
+    wy: f64,
+    max_radius: f64,
+    world: [f64; 2],
+    clamp_y: bool,
+) -> Option<CellularInspection> {
+    if !wx.is_finite() || !wy.is_finite() || !max_radius.is_finite() || max_radius < 0.0 {
+        return None;
+    }
+    let qx = wx.rem_euclid(world[0]);
+    let qy = if clamp_y { wy } else { wy.rem_euclid(world[1]) };
+    let max_r2 = max_radius * max_radius;
+    let mut best: Option<(usize, f64, u64)> = None;
+    for (i, r) in rows.iter().enumerate() {
+        let ox = f64::from(r.x);
+        let oy = f64::from(r.y);
+        if !ox.is_finite() || !oy.is_finite() {
+            continue;
+        }
+        let mut dx = (ox - qx).abs();
+        if dx > 0.5 * world[0] {
+            dx = world[0] - dx;
+        }
+        let mut dy = (oy - qy).abs();
+        if !clamp_y && dy > 0.5 * world[1] {
+            dy = world[1] - dy;
+        }
+        let d2 = dx * dx + dy * dy;
+        if d2 <= max_r2 {
+            let replace = match best {
+                None => true,
+                Some((_, best_d2, best_id)) => d2 < best_d2 || (d2 == best_d2 && r.id < best_id),
+            };
+            if replace {
+                best = Some((i, d2, r.id));
+            }
+        }
+    }
+    best.map(|(i, _, _)| inspection_from_row(tick, &rows[i], false))
+}
+
+fn inspect_by_id_in_rows(
+    tick: u64,
+    rows: &[LiveOrgRow],
+    id: u64,
+    fallback_lineage: Option<u64>,
+) -> Option<CellularInspection> {
+    let mut best_heir: Option<(usize, f32, u64)> = None;
+    for (i, r) in rows.iter().enumerate() {
+        if r.id == id {
+            return Some(inspection_from_row(tick, r, false));
+        }
+        if let Some(target_lin) = fallback_lineage
+            && r.lineage == target_lin
+        {
+            let replace = match best_heir {
+                None => true,
+                Some((_, best_e, best_id)) => {
+                    r.energy > best_e || (r.energy == best_e && r.id < best_id)
+                }
+            };
+            if replace {
+                best_heir = Some((i, r.energy, r.id));
+            }
+        }
+    }
+    best_heir.map(|(i, _, _)| inspection_from_row(tick, &rows[i], true))
 }
 
 impl CellularEngine {
@@ -646,31 +848,6 @@ impl CellularEngine {
                 reason: e.to_string(),
             })?;
         }
-        let tmp_path_for = |out: &Path| -> PathBuf {
-            let mut tmp_name = out
-                .file_name()
-                .map(|n| n.to_os_string())
-                .unwrap_or_default();
-            tmp_name.push(".tmp");
-            out.with_file_name(tmp_name)
-        };
-        let publish_atomic = |tmp: &Path, out: &Path| -> Result<(), CoreError> {
-            std::fs::rename(tmp, out).map_err(|e| CoreError::StorageFailed {
-                operation: "publish checkpoint atomically",
-                path: out.display().to_string(),
-                reason: e.to_string(),
-            })
-        };
-        let write_bytes_atomic =
-            |out: &Path, op: &'static str, bytes: &[u8]| -> Result<(), CoreError> {
-                let tmp = tmp_path_for(out);
-                std::fs::write(&tmp, bytes).map_err(|e| CoreError::StorageFailed {
-                    operation: op,
-                    path: tmp.display().to_string(),
-                    reason: e.to_string(),
-                })?;
-                publish_atomic(&tmp, out)
-            };
         match self {
             Self::V7Metal { engine, .. } => {
                 let tick = engine.tick();
@@ -766,6 +943,73 @@ impl CellularEngine {
         }
     }
 
+    fn inspect_v7_metal_nearest(
+        &self,
+        wx: f64,
+        wy: f64,
+        max_radius: f64,
+    ) -> Result<Option<CellularInspection>, CoreError> {
+        let Self::V7Metal {
+            engine,
+            cell_radius,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        let tick = engine.tick();
+        Ok(engine
+            .inspect_nearest_organism(wx as f32, wy as f32, max_radius as f32)?
+            .map(|c| CellularInspection {
+                tick,
+                id: c.id,
+                lineage: c.lineage,
+                generation: c.generation,
+                age_ticks: c.age_ticks,
+                position: [f64::from(c.pos[0]), f64::from(c.pos[1])],
+                energy: f64::from(c.energy),
+                radius: *cell_radius,
+                contacts: c.contacts,
+                kin_contacts: c.kin_contacts,
+                bite: c.bite,
+                share: c.share,
+                handed_off: false,
+            }))
+    }
+
+    fn inspect_v7_metal_by_id(
+        &self,
+        id: u64,
+        fallback_lineage: Option<u64>,
+    ) -> Result<Option<CellularInspection>, CoreError> {
+        let Self::V7Metal {
+            engine,
+            cell_radius,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        let tick = engine.tick();
+        Ok(engine
+            .inspect_organism_by_id(id, fallback_lineage)?
+            .map(|(c, handed_off)| CellularInspection {
+                tick,
+                id: c.id,
+                lineage: c.lineage,
+                generation: c.generation,
+                age_ticks: c.age_ticks,
+                position: [f64::from(c.pos[0]), f64::from(c.pos[1])],
+                energy: f64::from(c.energy),
+                radius: *cell_radius,
+                contacts: c.contacts,
+                kin_contacts: c.kin_contacts,
+                bite: c.bite,
+                share: c.share,
+                handed_off,
+            }))
+    }
+
     fn snapshot(&mut self, v7_req: V7RenderRequest) -> Result<CellularSnapshot, CoreError> {
         match self {
             Self::V7Metal {
@@ -833,10 +1077,18 @@ impl CellularEngine {
                     epi_sum += d2.sqrt();
                     contact_sum += f64::from(o.last_contacts);
                     orgs.push(LiveOrgRow {
+                        id: o.id.get(),
+                        lineage: o.lineage.get(),
+                        generation: o.generation,
+                        age_ticks: o.age_ticks,
                         x: o.pos[0] as f32,
                         y: o.pos[1] as f32,
                         radius: 0.0,
+                        energy: o.energy as f32,
                         energy_norm: en,
+                        contacts: o.last_contacts,
+                        kin_contacts: o.last_kin_contacts,
+                        share: o.last_share,
                         c_eff4: o.state,
                         c_base4: o.genome.gene_id,
                         armor: o.last_share,
@@ -916,10 +1168,18 @@ impl CellularEngine {
                     let en = (f64::from(o.energy) / (f64::from(o.energy) + *e_scale))
                         .clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: o.generation,
+                        age_ticks: o.age_ticks,
                         x: o.pos[0],
                         y: o.pos[1],
                         radius: o.radius,
+                        energy: o.energy,
                         energy_norm: en,
+                        contacts: o.contacts,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: fold_v6_chem8_to_4(&o.expressed_chem),
                         c_base4: fold_v6_chem8_to_4(&o.base_chem),
                         armor: o.armor,
@@ -986,10 +1246,18 @@ impl CellularEngine {
                     contact_sum += f64::from(o.last_contacts);
                     let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id.get(),
+                        lineage: o.lineage.get(),
+                        generation: o.generation,
+                        age_ticks: o.age_ticks,
                         x: o.pos[0] as f32,
                         y: o.pos[1] as f32,
                         radius: o.radius as f32,
+                        energy: o.energy as f32,
                         energy_norm: en,
+                        contacts: o.last_contacts,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: fold_v6_chem8_to_4(&o.expressed_chem),
                         c_base4: fold_v6_chem8_to_4(&o.genome.base_chem),
                         armor: o.last_armor,
@@ -1068,17 +1336,25 @@ impl CellularEngine {
                     let en = (f64::from(o.energy) / (f64::from(o.energy) + *e_scale))
                         .clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: o.generation,
+                        age_ticks: o.age_ticks,
                         x: o.position[0],
                         y: o.position[1],
                         radius: 0.0,
+                        energy: o.energy,
                         energy_norm: en,
+                        contacts: bonds_n.min(usize::from(u16::MAX)) as u16,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: o.expressed_chem,
                         c_base4: o.base_chem,
                         armor: o.role[2],
                         bite: o.role[1],
                         a_v3: [0.0; 8],
                         h_v3: [0.0; 8],
-                        lineage_slot: hash_chem4_slot(&o.base_chem),
+                        lineage_slot: (o.lineage % 65_535) as u16,
                     });
                 }
                 let inv_n = if orgs.is_empty() {
@@ -1129,10 +1405,18 @@ impl CellularEngine {
                     contact_sum += bonds_n as f64;
                     let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id.get(),
+                        lineage: o.lineage.get(),
+                        generation: o.generation,
+                        age_ticks: o.age_ticks.min(u64::from(u32::MAX)) as u32,
                         x: o.position[0] as f32,
                         y: o.position[1] as f32,
                         radius: 0.0,
+                        energy: o.energy as f32,
                         energy_norm: en,
+                        contacts: bonds_n.min(usize::from(u16::MAX)) as u16,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: o.expressed_chem,
                         c_base4: o.genome.base_chem,
                         armor: o.role[2],
@@ -1194,10 +1478,18 @@ impl CellularEngine {
                     let en = (f64::from(o.energy) / (f64::from(o.energy) + *e_scale))
                         .clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: 0,
+                        age_ticks: o.age_ticks,
                         x: o.position[0],
                         y: o.position[1],
                         radius: 0.0,
+                        energy: o.energy,
                         energy_norm: en,
+                        contacts: o.contact_count.clamp(0.0, f32::from(u16::MAX)) as u16,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: o.expressed_chem,
                         c_base4: o.base_chem,
                         armor: o.armor,
@@ -1252,10 +1544,18 @@ impl CellularEngine {
                     contact_sum += f64::from(o.contact_count);
                     let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id.get(),
+                        lineage: o.lineage.get(),
+                        generation: 0,
+                        age_ticks: o.age_ticks.min(u64::from(u32::MAX)) as u32,
                         x: o.position[0] as f32,
                         y: o.position[1] as f32,
                         radius: 0.0,
+                        energy: o.energy as f32,
                         energy_norm: en,
+                        contacts: o.contact_count.clamp(0.0, f32::from(u16::MAX)) as u16,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: o.expressed_chem,
                         c_base4: o.genome.base_chem,
                         armor: o.armor,
@@ -1311,10 +1611,18 @@ impl CellularEngine {
                     let en = (f64::from(o.energy) / (f64::from(o.energy) + *e_scale))
                         .clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: o.generation,
+                        age_ticks: o.age_ticks,
                         x: o.position[0],
                         y: o.position[1],
                         radius: 0.0,
+                        energy: o.energy,
                         energy_norm: en,
+                        contacts: 0,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: [0.0; 4],
                         c_base4: [0.0; 4],
                         armor: 0.0,
@@ -1356,10 +1664,22 @@ impl CellularEngine {
                 for o in world.organisms() {
                     let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
                     orgs.push(LiveOrgRow {
+                        id: o.id.get(),
+                        lineage: o.lineage.get(),
+                        generation: o.generation.get(),
+                        age_ticks: world
+                            .tick()
+                            .get()
+                            .saturating_sub(o.birth_tick.get())
+                            .min(u64::from(u32::MAX)) as u32,
                         x: o.position[0] as f32,
                         y: o.position[1] as f32,
                         radius: 0.0,
+                        energy: o.energy as f32,
                         energy_norm: en,
+                        contacts: 0,
+                        kin_contacts: 0,
+                        share: 0.0,
                         c_eff4: [0.0; 4],
                         c_base4: [0.0; 4],
                         armor: 0.0,
@@ -1420,6 +1740,7 @@ fn field_diagnostics(barrier: &[f32], vort: &[f32], protease: Option<&[f32]>) ->
 
 struct InitMeta {
     model: String,
+    model_tag: &'static str,
     backend: String,
     device: String,
     world: [f64; 2],
@@ -1430,6 +1751,8 @@ struct InitMeta {
     title: String,
     is_v4: bool,
     is_v7_metal: bool,
+    clamp_y: bool,
+    cell_radius: f64,
     default_show_barriers: bool,
     v7_exposure: f32,
     initial_color: CellularColorMode,
@@ -1464,6 +1787,7 @@ fn build_engine(
             let world = load_v7_world(path, &overrides)?;
             let cfg = world.validated().config();
             let cell_radius = cfg.v7.as_ref().map_or(0.52, |v| v.physics.cell_radius);
+            let clamp_y = cfg.v7.as_ref().is_some_and(|v| v.field.layout == "benthic");
             let default_show_barriers = cfg.v7.as_ref().is_none_or(|v| v.visual.show_barriers);
             let v7_exposure = cfg
                 .v7
@@ -1526,6 +1850,7 @@ fn build_engine(
                         let device = engine.device_name();
                         let meta = InitMeta {
                             model,
+                            model_tag: "v7",
                             backend: "metal-v7".to_owned(),
                             device,
                             world: world_extent,
@@ -1536,6 +1861,8 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: true,
+                            clamp_y,
+                            cell_radius,
                             default_show_barriers,
                             v7_exposure,
                             initial_color,
@@ -1557,6 +1884,7 @@ fn build_engine(
             }
             let meta = InitMeta {
                 model,
+                model_tag: "v7",
                 backend: "cpu-v7".to_owned(),
                 device: "cpu-reference".to_owned(),
                 world: world_extent,
@@ -1567,6 +1895,8 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
+                clamp_y,
+                cell_radius,
                 default_show_barriers,
                 v7_exposure,
                 initial_color,
@@ -1585,6 +1915,8 @@ fn build_engine(
             let world = load_v6_world(path, &overrides)?;
             let cfg = world.validated().config();
             let v6 = world.v6_config();
+            let clamp_y = v6.fluid.layout == "benthic";
+            let cell_radius = v6.tissue.base_radius;
             let default_show_barriers = v6.visual.show_barriers;
             let initial_color = match v6.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
@@ -1623,6 +1955,7 @@ fn build_engine(
                         let device = engine.device_name();
                         let meta = InitMeta {
                             model,
+                            model_tag: "v6",
                             backend: "metal-v6".to_owned(),
                             device,
                             world: world_extent,
@@ -1633,6 +1966,8 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
+                            clamp_y,
+                            cell_radius,
                             default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
@@ -1657,6 +1992,7 @@ fn build_engine(
             }
             let meta = InitMeta {
                 model,
+                model_tag: "v6",
                 backend: "cpu-v6".to_owned(),
                 device: "cpu-reference".to_owned(),
                 world: world_extent,
@@ -1667,6 +2003,8 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
+                clamp_y,
+                cell_radius,
                 default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
@@ -1685,6 +2023,8 @@ fn build_engine(
             let world = load_v5_world(path, &overrides)?;
             let cfg = world.validated().config();
             let v5 = world.v5_config();
+            let clamp_y = v5.environment.layout == "benthic";
+            let cell_radius = v5.visual.cell_radius_world_units;
             let default_show_barriers = v5.visual.show_barriers;
             let initial_color = match v5.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
@@ -1709,6 +2049,7 @@ fn build_engine(
                         let device = engine.device_name();
                         let meta = InitMeta {
                             model,
+                            model_tag: "v5",
                             backend: "metal-v5".to_owned(),
                             device,
                             world: world_extent,
@@ -1719,6 +2060,8 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
+                            clamp_y,
+                            cell_radius,
                             default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
@@ -1742,6 +2085,7 @@ fn build_engine(
             }
             let meta = InitMeta {
                 model,
+                model_tag: "v5",
                 backend: "cpu-v5".to_owned(),
                 device: "cpu-reference".to_owned(),
                 world: world_extent,
@@ -1752,6 +2096,8 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
+                clamp_y,
+                cell_radius,
                 default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
@@ -1778,6 +2124,7 @@ fn build_engine(
             };
             let cfg = world.config().config();
             let v4 = world.v4_config();
+            let cell_radius = v4.visual.cell_radius_world_units;
             let default_show_barriers = v4.visual.show_barriers;
             let initial_color = match v4.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
@@ -1810,6 +2157,7 @@ fn build_engine(
                         let device = engine.device_name();
                         let meta = InitMeta {
                             model,
+                            model_tag: "v4",
                             backend: "metal-v4".to_owned(),
                             device,
                             world: world_extent,
@@ -1820,6 +2168,8 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
+                            clamp_y: false,
+                            cell_radius,
                             default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
@@ -1843,6 +2193,7 @@ fn build_engine(
             }
             let meta = InitMeta {
                 model,
+                model_tag: "v4",
                 backend: "cpu-v4".to_owned(),
                 device: "cpu-reference".to_owned(),
                 world: world_extent,
@@ -1853,6 +2204,8 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
+                clamp_y: false,
+                cell_radius,
                 default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
@@ -1879,6 +2232,7 @@ fn build_engine(
             };
             let cfg = world.config().config();
             let v3 = world.v3_config();
+            let cell_radius = v3.visual.cell_radius_world_units;
             let default_show_barriers = v3.visual.show_barriers;
             let initial_color = if v3.visual.color_mode == "lineage" {
                 CellularColorMode::Lineage
@@ -1932,6 +2286,7 @@ fn build_engine(
                         let device = engine.device_name();
                         let meta = InitMeta {
                             model,
+                            model_tag: "v3",
                             backend: "metal-v3".to_owned(),
                             device,
                             world: world_extent,
@@ -1942,6 +2297,8 @@ fn build_engine(
                             title,
                             is_v4: false,
                             is_v7_metal: false,
+                            clamp_y: false,
+                            cell_radius,
                             default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
@@ -1965,6 +2322,7 @@ fn build_engine(
             }
             let meta = InitMeta {
                 model,
+                model_tag: "v3",
                 backend: "cpu-v3".to_owned(),
                 device: "cpu-reference".to_owned(),
                 world: world_extent,
@@ -1975,6 +2333,8 @@ fn build_engine(
                 title,
                 is_v4: false,
                 is_v7_metal: false,
+                clamp_y: false,
+                cell_radius,
                 default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
@@ -2002,6 +2362,7 @@ fn spawn_worker(
     thread::Builder::new()
         .name("flife-cellular-sim".to_owned())
         .spawn(move || {
+            let mut inspect_seq: u64 = 0;
             while !shared.stop.load(Ordering::Relaxed) {
                 // Handle explicit `S` live checkpoint save on the owner thread (`INV-10` consistent boundary)
                 if shared.save_ckpt.swap(false, Ordering::AcqRel) {
@@ -2021,6 +2382,32 @@ fn spawn_worker(
                     };
                     if let Ok(mut g) = shared.ckpt_notice.lock() {
                         *g = Some(notice);
+                    }
+                }
+
+                // Handle on-demand V7Metal primary-click organism pick (`INV-09` read-only)
+                let pending_pick = shared
+                    .v7_inspect_pick
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take());
+                if let Some([wx, wy, max_r]) = pending_pick {
+                    match engine.inspect_v7_metal_nearest(wx, wy, max_r) {
+                        Ok(picked) => {
+                            inspect_seq = inspect_seq.wrapping_add(1);
+                            if let Ok(mut tg) = shared.v7_inspect_track.lock() {
+                                *tg = picked.as_ref().map(|c| (c.id, None));
+                            }
+                            if let Ok(mut ig) = shared.v7_inspected.lock() {
+                                *ig = Some((inspect_seq, picked));
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut g) = shared.worker_error.lock() {
+                                *g = Some(err.to_string());
+                            }
+                            break;
+                        }
                     }
                 }
 
@@ -2054,6 +2441,28 @@ fn spawn_worker(
                     // Always publish immediately after a manual single-step while paused,
                     // or whenever the presentation loop asks for a fresh frame.
                     if !run_now || shared.want_snapshot.swap(false, Ordering::AcqRel) {
+                        let track_req = shared.v7_inspect_track.lock().ok().and_then(|g| *g);
+                        if let Some((tid, fb_lin)) = track_req {
+                            match engine.inspect_v7_metal_by_id(tid, fb_lin) {
+                                Ok(updated) => {
+                                    inspect_seq = inspect_seq.wrapping_add(1);
+                                    if let Ok(mut tg) = shared.v7_inspect_track.lock() {
+                                        *tg = updated
+                                            .as_ref()
+                                            .map(|c| (c.id, fb_lin.map(|_| c.lineage)));
+                                    }
+                                    if let Ok(mut ig) = shared.v7_inspected.lock() {
+                                        *ig = Some((inspect_seq, updated));
+                                    }
+                                }
+                                Err(err) => {
+                                    if let Ok(mut g) = shared.worker_error.lock() {
+                                        *g = Some(err.to_string());
+                                    }
+                                    break;
+                                }
+                            }
+                        }
                         match engine.snapshot(read_v7_req(&shared)) {
                             Ok(snap) => {
                                 if let Ok(mut g) = shared.latest.lock() {
@@ -2489,6 +2898,9 @@ pub fn run_cellular_studio(
         committed_ticks: AtomicU64::new(0),
         checkpoint_dir,
         v7_req: Mutex::new(init_v7_req),
+        v7_inspect_pick: Mutex::new(None),
+        v7_inspect_track: Mutex::new(None),
+        v7_inspected: Mutex::new(None),
         latest: Mutex::new(None),
         ckpt_notice: Mutex::new(None),
         worker_error: Mutex::new(None),
@@ -2522,10 +2934,16 @@ pub fn run_cellular_studio(
     let mut halos: Vec<CloudDot> = Vec::new();
     let mut events: Vec<InputEvent> = Vec::new();
 
-    // Pointer drag state for smooth toroidal panning
+    // Pointer drag & inspection state (`INV-09` pure)
     let mut pointer_down: Option<LogicalPoint> = None;
     let mut pointer_last: Option<LogicalPoint> = None;
     let mut dragging = false;
+    let mut selected_cell: Option<CellularInspection> = None;
+    let mut tracking = false;
+    let mut show_hud = true;
+    let mut want_screenshot = false;
+    let mut last_v7_inspect_seq: u64 = 0;
+    let mut screenshot_renderer: Option<MetalRenderer> = None;
 
     let started = Instant::now();
     let deadline = options
@@ -2639,9 +3057,58 @@ pub fn run_cellular_studio(
                         pointer_last = Some(*position);
                         dragging = false;
                     } else {
+                        let was_click = pointer_down.is_some() && !dragging;
                         pointer_down = None;
                         pointer_last = None;
                         dragging = false;
+                        if was_click
+                            && let Some(world_pt) =
+                                viewport.logical_to_world([position.x, position.y], logical_dims)
+                        {
+                            let pick_radius = (16.0 * viewport.pixels_per_point()
+                                / viewport.scale().max(1e-6))
+                            .max(meta.cell_radius * 2.5);
+                            if meta.is_v7_metal {
+                                tracking = false;
+                                if let Ok(mut pg) = shared.v7_inspect_pick.lock() {
+                                    *pg = Some([world_pt[0], world_pt[1], pick_radius]);
+                                }
+                                shared.want_snapshot.store(true, Ordering::Release);
+                            } else if let Some(snap) = last_snap.as_ref() {
+                                let picked = inspect_nearest_in_rows(
+                                    snap.tick,
+                                    &snap.orgs,
+                                    world_pt[0],
+                                    world_pt[1],
+                                    pick_radius,
+                                    meta.world,
+                                    meta.clamp_y,
+                                );
+                                tracking = false;
+                                if let Some(ref cell) = picked {
+                                    emit_json(
+                                        options.quiet,
+                                        &CellularRecord::Inspected {
+                                            schema: CELLULAR_STUDIO_SCHEMA,
+                                            tick: cell.tick,
+                                            id: cell.id,
+                                            lineage: cell.lineage,
+                                            generation: cell.generation,
+                                            age_ticks: cell.age_ticks,
+                                            position: cell.position,
+                                            energy: cell.energy,
+                                            contacts: cell.contacts,
+                                            kin_contacts: cell.kin_contacts,
+                                            bite: cell.bite,
+                                            share: cell.share,
+                                            tracking,
+                                            handed_off: false,
+                                        },
+                                    );
+                                }
+                                selected_cell = picked;
+                            }
+                        }
                     }
                 }
                 InputEvent::PointerMoved { position, .. } => {
@@ -2649,6 +3116,13 @@ pub fn run_cellular_studio(
                         let dist = (position.x - down.x).hypot(position.y - down.y);
                         if dist >= CLICK_SLOP_POINTS {
                             dragging = true;
+                            tracking = false;
+                            if meta.is_v7_metal
+                                && let Some(ref cell) = selected_cell
+                                && let Ok(mut tg) = shared.v7_inspect_track.lock()
+                            {
+                                *tg = Some((cell.id, None));
+                            }
                         }
                         if dragging {
                             let dx_pt = position.x - prev.x;
@@ -2697,6 +3171,13 @@ pub fn run_cellular_studio(
                         }
                     }
                     KEY_ZERO if !*repeat && !modifiers.command => {
+                        tracking = false;
+                        if meta.is_v7_metal
+                            && let Some(ref cell) = selected_cell
+                            && let Ok(mut tg) = shared.v7_inspect_track.lock()
+                        {
+                            *tg = Some((cell.id, None));
+                        }
                         viewport = viewport.refit();
                     }
                     c if !*repeat && !modifiers.command && c == KEY_DIGITS[0] => {
@@ -2729,6 +3210,41 @@ pub fn run_cellular_studio(
                     }
                     KEY_S if !*repeat && !modifiers.command => {
                         shared.save_ckpt.store(true, Ordering::Release);
+                    }
+                    KEY_P if !*repeat && !modifiers.command => {
+                        want_screenshot = true;
+                    }
+                    KEY_H if !*repeat && !modifiers.command => {
+                        show_hud = !show_hud;
+                    }
+                    KEY_T if !*repeat && !modifiers.command => {
+                        if let Some(ref cell) = selected_cell {
+                            tracking = !tracking;
+                            if meta.is_v7_metal
+                                && let Ok(mut tg) = shared.v7_inspect_track.lock()
+                            {
+                                *tg = Some((cell.id, if tracking { Some(cell.lineage) } else { None }));
+                            }
+                            if tracking
+                                && let Ok(v) = viewport.with_view(cell.position, viewport.zoom())
+                            {
+                                viewport = v;
+                            }
+                            status_banner = Some((
+                                if tracking {
+                                    format!("tracking #{} (lin {})", cell.id, cell.lineage)
+                                } else {
+                                    "tracking off".to_owned()
+                                },
+                                Instant::now() + Duration::from_secs(3),
+                            ));
+                        } else {
+                            tracking = false;
+                            status_banner = Some((
+                                "click a cell first to track".to_owned(),
+                                Instant::now() + Duration::from_secs(3),
+                            ));
+                        }
                     }
                     KEY_LEFT_BRACKET | KEY_MINUS if !modifiers.command => {
                         speed_idx = speed_idx.saturating_sub(1);
@@ -2767,7 +3283,116 @@ pub fn run_cellular_studio(
             }
         }
 
-        // 2. Publish latest camera/style request & grab newest immutable snapshot (`INV-09`, `INV-10`)
+        // 2. Sync live organism inspection & tracking before computing V7 camera request (`INV-09`, `INV-10`)
+        if let Ok(guard) = shared.latest.lock()
+            && let Some(snap) = guard.as_ref()
+        {
+            last_snap = Some(Arc::clone(snap));
+        }
+
+        if meta.is_v7_metal {
+            let v7_update = shared.v7_inspected.lock().ok().and_then(|g| g.clone());
+            if let Some((seq, maybe_cell)) = v7_update
+                && seq != last_v7_inspect_seq
+            {
+                last_v7_inspect_seq = seq;
+                match maybe_cell {
+                    Some(cell) => {
+                        let changed_id = selected_cell.as_ref().is_none_or(|p| p.id != cell.id);
+                        if cell.handed_off {
+                            status_banner = Some((
+                                format!("track -> heir #{} (gen {})", cell.id, cell.generation),
+                                Instant::now() + Duration::from_secs(3),
+                            ));
+                        }
+                        if changed_id || cell.handed_off {
+                            emit_json(
+                                options.quiet,
+                                &CellularRecord::Inspected {
+                                    schema: CELLULAR_STUDIO_SCHEMA,
+                                    tick: cell.tick,
+                                    id: cell.id,
+                                    lineage: cell.lineage,
+                                    generation: cell.generation,
+                                    age_ticks: cell.age_ticks,
+                                    position: cell.position,
+                                    energy: cell.energy,
+                                    contacts: cell.contacts,
+                                    kin_contacts: cell.kin_contacts,
+                                    bite: cell.bite,
+                                    share: cell.share,
+                                    tracking,
+                                    handed_off: cell.handed_off,
+                                },
+                            );
+                        }
+                        selected_cell = Some(cell);
+                    }
+                    None => {
+                        if tracking && selected_cell.is_some() {
+                            status_banner = Some((
+                                "tracked lineage extinct".to_owned(),
+                                Instant::now() + Duration::from_secs(4),
+                            ));
+                        }
+                        selected_cell = None;
+                        tracking = false;
+                    }
+                }
+            }
+        } else if let (Some(snap), Some(prev)) = (last_snap.as_ref(), selected_cell.as_ref())
+            && snap.tick != prev.tick
+        {
+            let fallback_lin = if tracking { Some(prev.lineage) } else { None };
+            match inspect_by_id_in_rows(snap.tick, &snap.orgs, prev.id, fallback_lin) {
+                Some(cell) => {
+                    if cell.handed_off {
+                        status_banner = Some((
+                            format!("track -> heir #{} (gen {})", cell.id, cell.generation),
+                            Instant::now() + Duration::from_secs(3),
+                        ));
+                        emit_json(
+                            options.quiet,
+                            &CellularRecord::Inspected {
+                                schema: CELLULAR_STUDIO_SCHEMA,
+                                tick: cell.tick,
+                                id: cell.id,
+                                lineage: cell.lineage,
+                                generation: cell.generation,
+                                age_ticks: cell.age_ticks,
+                                position: cell.position,
+                                energy: cell.energy,
+                                contacts: cell.contacts,
+                                kin_contacts: cell.kin_contacts,
+                                bite: cell.bite,
+                                share: cell.share,
+                                tracking,
+                                handed_off: true,
+                            },
+                        );
+                    }
+                    selected_cell = Some(cell);
+                }
+                None => {
+                    if tracking {
+                        status_banner = Some((
+                            "tracked lineage extinct".to_owned(),
+                            Instant::now() + Duration::from_secs(4),
+                        ));
+                    }
+                    selected_cell = None;
+                    tracking = false;
+                }
+            }
+        }
+
+        if tracking
+            && let Some(ref cell) = selected_cell
+            && let Ok(v) = viewport.with_view(cell.position, viewport.zoom())
+        {
+            viewport = v;
+        }
+
         let mut v7_req_changed = false;
         if meta.is_v7_metal {
             let cur_v7_req = map_v7_render_request(
@@ -2789,11 +3414,6 @@ pub fn run_cellular_studio(
         if shared.running.load(Ordering::Relaxed) || v7_req_changed {
             shared.want_snapshot.store(true, Ordering::Release);
         }
-        if let Ok(guard) = shared.latest.lock()
-            && let Some(snap) = guard.as_ref()
-        {
-            last_snap = Some(Arc::clone(snap));
-        }
 
         // 3. Render committed snapshot on Metal via FrankenManim 3D pipeline
         if state == PresentationState::Visible
@@ -2809,11 +3429,27 @@ pub fn run_cellular_studio(
                 .as_ref()
                 .map(|(msg, _)| format!(" | {msg}"))
                 .unwrap_or_default();
+            let sel_line = selected_cell.as_ref().map_or_else(String::new, |c| {
+                let track_tag = if tracking { " [TRACK]" } else { "" };
+                format!(
+                    "\nsel #{} lin {} gen {} age {} | E={:.2} | contacts {}/{} | bite {:.2} share {:.2}{}",
+                    c.id,
+                    c.lineage,
+                    c.generation,
+                    c.age_ticks,
+                    c.energy,
+                    c.contacts,
+                    c.kin_contacts,
+                    c.bite,
+                    c.share,
+                    track_tag,
+                )
+            });
             let hud_str = if let Some(gpu_f) = snap.gpu_frame.as_ref() {
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
                      {} [{}] | style:{} (R/C/F) | color:{} (1/2/3/4) | walls:{} (B)\n\
-                     GPU 3D Voronoi/Darkfield/SDF | Space . [/] S:save scroll drag 0 Esc{}",
+                     GPU 3D Voronoi/Darkfield/SDF | Click:inspect T:track H:hud P:png S:save Space . [/] 0 Esc{}{}",
                     run_label,
                     speed_mult,
                     snap.tick,
@@ -2828,12 +3464,13 @@ pub fn run_cellular_studio(
                     v7_color_label(gpu_f.req.color_mode),
                     if gpu_f.req.show_barriers { "on" } else { "off" },
                     banner_suffix,
+                    sel_line,
                 )
             } else if meta.is_v4 {
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
                      {} [{}] | color:{} (1/2/3/4) | field:{} (C/F) | walls:{} (B) | look:{} (R)\n\
-                     contacts {:.2} | epi_div {:.3} | Space . [/] S:save scroll drag 0 Esc{}",
+                     contacts {:.2} | epi_div {:.3} | Click:inspect T:track H:hud P:png S:save Space . [/] 0 Esc{}{}",
                     run_label,
                     speed_mult,
                     snap.tick,
@@ -2851,12 +3488,13 @@ pub fn run_cellular_studio(
                     snap.mean_contacts,
                     snap.epi_div,
                     banner_suffix,
+                    sel_line,
                 )
             } else {
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
                      {} [{}] | color:{} (1/3) | field:{} (C/F) | walls:{} (B) | look:{} (R)\n\
-                     vort {:.3} | Space . [/] S:save scroll drag 0 Esc{}",
+                     vort {:.3} | Click:inspect T:track H:hud P:png S:save Space . [/] 0 Esc{}{}",
                     run_label,
                     speed_mult,
                     snap.tick,
@@ -2873,20 +3511,23 @@ pub fn run_cellular_studio(
                     look.name(),
                     snap.rms_vorticity,
                     banner_suffix,
+                    sel_line,
                 )
             };
-            let rebuild_hud = match &cached_hud {
-                Some((prev, _, _)) => prev != &hud_str,
-                None => true,
-            };
-            if rebuild_hud {
-                let em = HUD_TEXT_POINTS * viewport.pixels_per_point();
-                if let Ok(ht) = font.text(&hud_str, em)
-                    && !ht.is_empty()
-                    && let Ok(plate) = hud_plate(&viewport, &ht)
-                    && let Ok(glyphs) = hud_glyphs(&viewport, &ht)
-                {
-                    cached_hud = Some((hud_str, plate, glyphs));
+            if show_hud {
+                let rebuild_hud = match &cached_hud {
+                    Some((prev, _, _)) => prev != &hud_str,
+                    None => true,
+                };
+                if rebuild_hud {
+                    let em = HUD_TEXT_POINTS * viewport.pixels_per_point();
+                    if let Ok(ht) = font.text(&hud_str, em)
+                        && !ht.is_empty()
+                        && let Ok(plate) = hud_plate(&viewport, &ht)
+                        && let Ok(glyphs) = hud_glyphs(&viewport, &ht)
+                    {
+                        cached_hud = Some((hud_str, plate, glyphs));
+                    }
                 }
             }
 
@@ -3002,7 +3643,20 @@ pub fn run_cellular_studio(
                 ..DotCloudDraw::new(&halos)
             };
 
-            let mut draws: Vec<ThreeDDraw<'_>> = Vec::with_capacity(6);
+            let selection_ring_mesh: Option<SurfaceMesh> = if show_hud
+                && let Some(ref cell) = selected_cell
+            {
+                let reticle_r = dot_radius_with(
+                    &viewport,
+                    DOT_RADIUS_MIN_POINTS,
+                    Some(cell.radius.max(snap.cell_radius)),
+                );
+                selection_ring_around(&viewport, cell.position, reticle_r).ok()
+            } else {
+                None
+            };
+
+            let mut draws: Vec<ThreeDDraw<'_>> = Vec::with_capacity(8);
             if let (Some(q), Some((_, _, tex))) = (&v7_quad_slot, &cached_gpu_tex) {
                 draws.push(ThreeDDraw::Surface(SurfaceDraw::image(q, tex)));
             } else if let (Some(q), Some((_, _, _, tex))) = (&field_quad_slot, &cached_tex) {
@@ -3014,7 +3668,17 @@ pub fn run_cellular_studio(
             if !dots.is_empty() {
                 draws.push(ThreeDDraw::DotCloud(dot_cloud));
             }
-            if let Some((_, plate, glyphs)) = &cached_hud {
+            let world_draw_count = draws.len();
+            if let Some(ref ring) = selection_ring_mesh {
+                draws.push(ThreeDDraw::Surface(SurfaceDraw {
+                    shading: [0.0; 3],
+                    depth_test: false,
+                    ..SurfaceDraw::new(ring)
+                }));
+            }
+            if show_hud
+                && let Some((_, plate, glyphs)) = &cached_hud
+            {
                 draws.push(ThreeDDraw::Surface(SurfaceDraw {
                     shading: [0.0; 3],
                     depth_test: false,
@@ -3082,6 +3746,112 @@ pub fn run_cellular_studio(
                         }
                     }
                     last_non_black = Some(nb);
+                }
+            }
+
+            if want_screenshot {
+                want_screenshot = false;
+                let shot_res: Result<(u32, u32, PathBuf), CoreError> =
+                    if let Some(gpu_f) = snap.gpu_frame.as_ref() {
+                        save_rgba8_png_atomic(
+                            &shared.checkpoint_dir,
+                            meta.model_tag,
+                            snap.tick,
+                            gpu_f.width,
+                            gpu_f.height,
+                            &gpu_f.rgba,
+                        )
+                        .map(|p| (gpu_f.width, gpu_f.height, p))
+                    } else {
+                        let [sw, sh] = viewport.drawable();
+                        let mut clean_job = ThreeDJob::new_with_threads(
+                            &camera,
+                            &draws[..world_draw_count],
+                            Tiling::default(),
+                            limits,
+                            prep_threads,
+                        )
+                        .map_err(|err| CoreError::NumericalInvalid {
+                            quantity: "cellular studio screenshot job",
+                            detail: err.to_string(),
+                        })?;
+                        if use_bloom {
+                            let sigma = (BLOOM_SIGMA_POINTS * viewport.pixels_per_point())
+                                .min(BLOOM_SIGMA_MAX_PIXELS);
+                            if let Ok(bloom) = Bloom::new(0.28, sigma) {
+                                clean_job = clean_job.with_bloom(bloom);
+                            }
+                        }
+                        let off_res = match &mut target {
+                            RenderTarget::Offscreen { renderer, .. } => {
+                                renderer.render_three_d_rgba8(&clean_job).map_err(|err| {
+                                    CoreError::StateConflict {
+                                        operation: "render offscreen studio screenshot",
+                                        detail: err.to_string(),
+                                    }
+                                })
+                            }
+                            RenderTarget::Window(_) => {
+                                if screenshot_renderer.is_none() {
+                                    screenshot_renderer = Some(MetalRenderer::new().map_err(
+                                        |err| CoreError::MissingCapability {
+                                            capability: format!(
+                                                "Metal screenshot renderer unavailable: {err}"
+                                            ),
+                                        },
+                                    )?);
+                                }
+                                if let Some(r) = screenshot_renderer.as_mut() {
+                                    r.render_three_d_rgba8(&clean_job).map_err(|err| {
+                                        CoreError::StateConflict {
+                                            operation: "render studio screenshot",
+                                            detail: err.to_string(),
+                                        }
+                                    })
+                                } else {
+                                    Err(CoreError::StateConflict {
+                                        operation: "render studio screenshot",
+                                        detail: "screenshot renderer unavailable".to_owned(),
+                                    })
+                                }
+                            }
+                        };
+                        off_res.and_then(|(frame, _)| {
+                            save_rgba8_png_atomic(
+                                &shared.checkpoint_dir,
+                                meta.model_tag,
+                                snap.tick,
+                                sw,
+                                sh,
+                                frame.as_bytes(),
+                            )
+                            .map(|p| (sw, sh, p))
+                        })
+                    };
+                match shot_res {
+                    Ok((sw, sh, path)) => {
+                        let path_s = path.display().to_string();
+                        emit_json(
+                            options.quiet,
+                            &CellularRecord::Screenshot {
+                                schema: CELLULAR_STUDIO_SCHEMA,
+                                tick: snap.tick,
+                                width: sw,
+                                height: sh,
+                                path: path_s.clone(),
+                            },
+                        );
+                        status_banner = Some((
+                            format!("png {path_s}"),
+                            Instant::now() + Duration::from_secs(4),
+                        ));
+                    }
+                    Err(err) => {
+                        status_banner = Some((
+                            format!("png err: {err}"),
+                            Instant::now() + Duration::from_secs(5),
+                        ));
+                    }
                 }
             }
 
@@ -3502,5 +4272,173 @@ mod tests {
             (0.0, 0.0, 0.0),
             "barrier wall must hide cleanly when show_barriers=false"
         );
+    }
+
+    #[test]
+    fn inspect_rows_handles_toroidal_seam_benthic_tiebreak_and_lineage_handoff() {
+        let mk = |id: u64, lineage: u64, x: f32, y: f32, energy: f32| LiveOrgRow {
+            id,
+            lineage,
+            generation: 2,
+            age_ticks: 15,
+            x,
+            y,
+            radius: 0.5,
+            energy,
+            energy_norm: 0.5,
+            contacts: 3,
+            kin_contacts: 2,
+            share: 0.4,
+            c_eff4: [0.0; 4],
+            c_base4: [0.0; 4],
+            armor: 0.1,
+            bite: 0.2,
+            a_v3: [0.0; 8],
+            h_v3: [0.0; 8],
+            lineage_slot: (lineage % 65_535) as u16,
+        };
+        let rows = vec![
+            mk(10, 100, 63.9, 63.9, 5.0),
+            mk(25, 200, 20.0, 20.0, 4.0),
+            mk(21, 200, 20.0, 20.0, 8.0),
+            mk(31, 300, 30.0, 30.0, 6.5),
+            mk(32, 300, 32.0, 32.0, 12.0),
+        ];
+
+        // Toroidal seam wrap finds org #10 at (63.9, 63.9) from query (0.05, 0.05)
+        let seam = inspect_nearest_in_rows(7, &rows, 0.05, 0.05, 0.5, [64.0, 64.0], false)
+            .expect("toroidal seam pick");
+        assert_eq!((seam.tick, seam.id, seam.lineage), (7, 10, 100));
+
+        // Benthic mode must NOT wrap Y across the top/bottom boundary
+        assert!(
+            inspect_nearest_in_rows(7, &rows, 63.9, 0.05, 0.5, [64.0, 64.0], true).is_none(),
+            "benthic pick must not wrap across Y boundary"
+        );
+
+        // Deterministic tie-break picks smallest ID (#21 over #25)
+        let tied = inspect_nearest_in_rows(7, &rows, 20.0, 20.0, 0.5, [64.0, 64.0], false)
+            .expect("tie pick");
+        assert_eq!(tied.id, 21);
+
+        // Exact lookup returns handed_off == false
+        let exact = inspect_by_id_in_rows(8, &rows, 31, Some(300)).expect("exact lookup");
+        assert_eq!((exact.id, exact.handed_off), (31, false));
+
+        // Missing ID with lineage fallback hands off to highest-energy heir (#32, E=12.0)
+        let heir = inspect_by_id_in_rows(8, &rows, 999, Some(300)).expect("heir handoff");
+        assert_eq!((heir.id, heir.lineage, heir.handed_off), (32, 300, true));
+
+        // Extinct lineage returns None
+        assert!(inspect_by_id_in_rows(8, &rows, 999, Some(9999)).is_none());
+    }
+
+    #[test]
+    fn save_rgba8_png_atomic_validates_writes_valid_png_and_cleans_tmp() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "flife_studio_png_atomic_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        let rgba = vec![255_u8, 64, 128, 255, 10, 200, 30, 255, 0, 0, 0, 255, 80, 90, 240, 255];
+        let out = save_rgba8_png_atomic(&dir, "v7", 42, 2, 2, &rgba).expect("save png");
+        assert_eq!(
+            out.file_name().and_then(|n| n.to_str()),
+            Some("studio_v7_tick_00000042.png")
+        );
+        let bytes = std::fs::read(&out).expect("read png");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "PNG signature must match");
+        assert!(
+            !tmp_path_for(&out).exists(),
+            "atomic rename must leave no leftover .tmp staging file"
+        );
+        assert!(save_rgba8_png_atomic(&dir, "v7", 42, 0, 2, &[]).is_err());
+        assert!(save_rgba8_png_atomic(&dir, "v7", 42, 2, 2, &[0_u8; 4]).is_err());
+    }
+
+    #[test]
+    fn v7_metal_inspect_and_png_capture_end_to_end() {
+        let presets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "flife_studio_v7_inspect_png_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        let raw = std::fs::read_to_string(presets_dir.join("baffles-ecosystem-v7.toml"))
+            .expect("read v7 preset");
+        let mut cfg = RunConfig::from_toml(&raw).expect("parse v7");
+        cfg.world.width = 64.0;
+        cfg.world.height = 64.0;
+        cfg.world.grid_width = 32;
+        cfg.world.grid_height = 32;
+        cfg.population.initial_count = 32;
+        cfg.population.maximum_count = 128;
+        let validated = flife_core::validate(cfg).expect("valid tiny v7");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg_path = dir.join("tiny_v7.toml");
+        std::fs::write(&cfg_path, validated.canonical_toml()).expect("write tiny v7");
+
+        let (mut engine, meta) = match build_engine(
+            &cfg_path,
+            CellularKind::V7Config,
+            &CellularStudioOptions {
+                controllers: ControllerChoice::Metal,
+                ..CellularStudioOptions::default()
+            },
+        ) {
+            Ok(pair) => pair,
+            Err(CoreError::MissingCapability { .. }) => return,
+            Err(err) => panic!("metal v7 build failed: {err}"),
+        };
+        assert!(meta.is_v7_metal);
+        engine.step_batch(2).expect("step 2 ticks on Metal");
+
+        // Wide pick finds a real live organism on Metal GPU, then exact ID lookup matches it.
+        let picked = engine
+            .inspect_v7_metal_nearest(32.0, 32.0, 64.0)
+            .expect("v7 metal nearest pick")
+            .expect("must find live organism");
+        assert_eq!(picked.tick, 2);
+        assert!(picked.energy > 0.0 && picked.energy.is_finite());
+
+        let exact = engine
+            .inspect_v7_metal_by_id(picked.id, Some(picked.lineage))
+            .expect("v7 metal id lookup")
+            .expect("must find same organism by id");
+        assert_eq!((exact.id, exact.lineage, exact.handed_off), (picked.id, picked.lineage, false));
+
+        // Live GPU snapshot + atomic PNG capture produces a valid non-empty PNG.
+        let req = V7RenderRequest {
+            width: 64,
+            height: 64,
+            cam_x: picked.position[0] as f32,
+            cam_y: picked.position[1] as f32,
+            view_w: 32.0,
+            view_h: 32.0,
+            style: V7RenderStyle::Auto,
+            color_mode: V7ColorMode::Bioelectric,
+            show_barriers: true,
+            exposure: 1.35,
+        };
+        let snap = engine.snapshot(req).expect("gpu snapshot");
+        let gpu_f = snap.gpu_frame.as_ref().expect("v7 gpu_frame");
+        let png_path = save_rgba8_png_atomic(
+            &dir,
+            meta.model_tag,
+            snap.tick,
+            gpu_f.width,
+            gpu_f.height,
+            &gpu_f.rgba,
+        )
+        .expect("atomic v7 png");
+        let png_bytes = std::fs::read(&png_path).expect("read png");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png_bytes.len() > 64);
     }
 }

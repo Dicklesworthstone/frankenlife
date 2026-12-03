@@ -132,6 +132,12 @@ pub struct V3MetalSummary {
 /// Lightweight organism projection read back for rendering without touching neural weights.
 #[derive(Debug, Clone)]
 pub struct V3MetalRenderOrganism {
+    /// Stable monotonic organism identity (`INV-07`).
+    pub id: u64,
+    /// Mitotic generation count.
+    pub generation: u32,
+    /// Integer age in ticks.
+    pub age_ticks: u32,
     /// Position `(x, y)` in world coordinates.
     pub position: [f32; 2],
     /// Velocity `(vx, vy)` in world units/s.
@@ -1168,7 +1174,11 @@ impl MetalV3Engine {
             affinity.copy_from_slice(&st[8..16]);
             let mut recurrent_state = [0.0_f32; REC_LEN];
             recurrent_state.copy_from_slice(&st[16..24]);
+            let birth_tick = u64::from(m[6]) | (u64::from(m[7]) << 32);
             organisms.push(V3MetalRenderOrganism {
+                id: u64::from(m[1]) | (u64::from(m[2]) << 32),
+                generation: m[5],
+                age_ticks: self.tick.saturating_sub(birth_tick).min(u64::from(u32::MAX)) as u32,
                 position: [st[0], st[1]],
                 velocity: [st[2], st[3]],
                 heading: st[4],

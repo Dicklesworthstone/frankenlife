@@ -527,15 +527,21 @@ fn v7_metal_high_scale_throughput_and_gpu_render_inv09() {
     assert_eq!(vor_rgba.len(), 1080 * 1080 * 4);
     assert_eq!(raw_rgba.len(), 1080 * 1080 * 4);
     let df_lit = df_rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] > 20 || px[1] > 20 || px[2] > 20)
         .count();
     let df_black = df_rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
         .count();
     let vor_lit = vor_rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] > 15 || px[1] > 15 || px[2] > 15)
         .count();
 
@@ -661,7 +667,9 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
         .expect("widescreen 16:9 voronoi");
     assert_eq!(wide_vor.len(), 640 * 360 * 4);
     let lit = wide_vor
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] > 4 || px[1] > 4 || px[2] > 4)
         .count();
     assert!(lit > 500, "widescreen voronoi must render lit cells, got {lit}");
@@ -699,7 +707,9 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
         let top_row = &rgba[0..256 * 4];
         assert!(
             top_row
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0),
             "benthic out-of-bounds top row must be pure black void in {style:?}"
         );
@@ -792,4 +802,128 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
             }
         }
     }
+}
+
+#[test]
+fn v7_metal_inspect_nearest_seam_benthic_and_lineage_handoff() {
+    // 1. Toroidal seam-wrap pick + deterministic tie-break + lineage-heir handoff.
+    let toml = v7_test_toml(7731, 64.0, 32, 8, 64, "open", "oases");
+    let val = ValidatedConfig::from_toml(&toml).expect("valid open");
+    let cpu = V7World::new(val.clone()).expect("cpu open");
+    let mut orgs = to_metal_orgs(cpu.organisms());
+    // Place org 0 right inside the right seam (x=63.9, y=63.9), org 1 & 2 tied at (20.0, 20.0),
+    // and org 3 & 4 sharing lineage 9001 with distinct energies (org 4 higher energy).
+    orgs[0].id = 100;
+    orgs[0].pos = [63.9, 63.9];
+    orgs[1].id = 205;
+    orgs[1].pos = [20.0, 20.0];
+    orgs[2].id = 201;
+    orgs[2].pos = [20.0, 20.0];
+    orgs[3].id = 301;
+    orgs[3].lineage = 9001;
+    orgs[3].energy = 6.0;
+    orgs[3].pos = [32.0, 32.0];
+    orgs[4].id = 302;
+    orgs[4].lineage = 9001;
+    orgs[4].energy = 14.5;
+    orgs[4].pos = [35.0, 35.0];
+    // Move remaining orgs away from the probe points.
+    for (idx, o) in orgs.iter_mut().enumerate().skip(5) {
+        o.id = 500 + idx as u64;
+        o.lineage = 500 + idx as u64;
+        o.pos = [48.0, 48.0];
+    }
+
+    let gpu = V7MetalWorld::new(
+        val,
+        0,
+        1000,
+        &cpu.field.planes,
+        &cpu.field.barrier,
+        &orgs,
+    )
+    .expect("open metal");
+
+    // Toroidal wrap pick: query (0.05, 0.05) is sqrt(0.15^2 + 0.15^2) ~= 0.212 away from (63.9, 63.9)!
+    let picked = gpu
+        .inspect_nearest_organism(0.05, 0.05, 0.5)
+        .expect("toroidal seam pick")
+        .expect("must find org across toroidal seam");
+    assert_eq!(picked.id, 100);
+
+    // Deterministic tie-break: org 201 beats org 205 at identical position (20.0, 20.0).
+    let tied = gpu
+        .inspect_nearest_organism(20.0, 20.0, 0.25)
+        .expect("tie pick")
+        .expect("must pick tied org");
+    assert_eq!(tied.id, 201);
+
+    // Out-of-radius query returns None cleanly.
+    assert!(
+        gpu.inspect_nearest_organism(10.0, 10.0, 0.5)
+            .expect("empty pick")
+            .is_none()
+    );
+
+    // Non-finite or negative radius query is refused explicitly.
+    assert!(gpu.inspect_nearest_organism(f32::NAN, 10.0, 1.0).is_err());
+    assert!(gpu.inspect_nearest_organism(10.0, 10.0, -0.1).is_err());
+
+    // Exact lookup by ID returns handed_off == false.
+    let (exact, handed_off) = gpu
+        .inspect_organism_by_id(301, Some(9001))
+        .expect("exact lookup")
+        .expect("must find 301");
+    assert_eq!(exact.id, 301);
+    assert!(!handed_off);
+
+    // Missing ID with no lineage fallback returns None.
+    assert!(
+        gpu.inspect_organism_by_id(999_999, None)
+            .expect("missing lookup")
+            .is_none()
+    );
+
+    // Missing ID WITH lineage fallback hands off to highest-energy living heir (id=302, E=14.5).
+    let (heir, handed) = gpu
+        .inspect_organism_by_id(999_999, Some(9001))
+        .expect("heir handoff")
+        .expect("must hand off to living lineage heir");
+    assert_eq!(heir.id, 302);
+    assert_eq!(heir.lineage, 9001);
+    assert!(handed);
+
+    // 2. Benthic layout must NOT wrap Y across top/bottom void boundaries.
+    let benthic_toml = v7_test_toml(7732, 64.0, 32, 4, 32, "benthic", "sunlight");
+    let bval = ValidatedConfig::from_toml(&benthic_toml).expect("valid benthic");
+    let bcpu = V7World::new(bval.clone()).expect("cpu benthic");
+    let mut borgs = to_metal_orgs(bcpu.organisms());
+    borgs[0].id = 401;
+    borgs[0].pos = [32.0, 63.8];
+    for (idx, o) in borgs.iter_mut().enumerate().skip(1) {
+        o.id = 402 + idx as u64;
+        o.pos = [32.0, 32.0];
+    }
+    let bgpu = V7MetalWorld::new(
+        bval,
+        0,
+        1000,
+        &bcpu.field.planes,
+        &bcpu.field.barrier,
+        &borgs,
+    )
+    .expect("benthic metal");
+    assert!(
+        bgpu.inspect_nearest_organism(32.0, 0.1, 1.0)
+            .expect("benthic no Y wrap")
+            .is_none(),
+        "benthic layout must NOT wrap Y across top/bottom boundary"
+    );
+    assert_eq!(
+        bgpu.inspect_nearest_organism(32.0, 63.6, 1.0)
+            .expect("benthic local pick")
+            .expect("must find benthic org locally")
+            .id,
+        401
+    );
 }

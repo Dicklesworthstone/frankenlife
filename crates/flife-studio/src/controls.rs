@@ -93,6 +93,8 @@ pub const KEY_R: u16 = 15;
 pub const KEY_D: u16 = 2;
 /// `kVK_ANSI_F`.
 pub const KEY_F: u16 = 3;
+/// `kVK_ANSI_H`.
+pub const KEY_H: u16 = 4;
 /// `kVK_ANSI_C`.
 pub const KEY_C: u16 = 8;
 /// `kVK_ANSI_B`.
@@ -109,6 +111,8 @@ pub const KEY_X: u16 = 7;
 pub const KEY_M: u16 = 46;
 /// `kVK_ANSI_I`.
 pub const KEY_I: u16 = 34;
+/// `kVK_ANSI_P`.
+pub const KEY_P: u16 = 35;
 /// `kVK_ANSI_T`.
 pub const KEY_T: u16 = 17;
 /// `kVK_ANSI_G`.

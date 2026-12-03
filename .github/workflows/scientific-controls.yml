@@ -60,6 +60,7 @@ jobs:
           crates/flife-runtime/src/book.rs crates/flife-runtime/src/command.rs crates/flife-runtime/src/session.rs
           crates/flife-runtime/tests/branch.rs crates/flife-runtime/tests/source_admission.rs
           crates/flife-runtime/tests/source_command_codec.rs crates/flife-runtime/tests/journal_replay.rs
+          crates/flife-store/src/journal.rs crates/flife-store/tests/branch.rs
           crates/flife-cli/src/branch.rs crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
           crates/flife-cli/src/persist.rs crates/flife-cli/src/commands.rs crates/flife-cli/src/run.rs
           crates/flife-cli/src/metrics.rs crates/flife-cli/src/observe.rs
@@ -88,6 +89,12 @@ jobs:
           cargo -Z git=shallow-deps test --locked
           -p flife-runtime --test branch --test source_command_codec --test source_admission --test journal_replay
 
+      - name: Test independent run catalog snapshots
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-store --test branch
+
       - name: Test laboratory comparisons and experiments
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
@@ -111,7 +118,7 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo clippy -Z git=shallow-deps --locked
-          -p flife-core -p flife-engine -p flife-runtime -p flife-cli -p flife-studio
+          -p flife-core -p flife-engine -p flife-runtime -p flife-store -p flife-cli -p flife-studio
           --lib --bin flife --test core_fixtures --test rng --test branching
           --test ablation --test controller_backend --test branch_parameters --test source_edit
           --test branch --test source_command_codec --test source_admission --test journal_replay

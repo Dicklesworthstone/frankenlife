@@ -35,7 +35,7 @@ experiment knows what already ran and a report can list every run.
 - `Step` and `Flow`, and the constants `STORE_FORMAT` and `MANIFEST_FILE_MAX_BYTES`.
 - In `flife-core`: `checkpoint::CheckpointManifest` and `ManifestEntry`, which verify a container's sealed prefix
   without its payload (`CheckpointReader::parse` now builds on them), and the `storage-failed` error class.
-- `CommandJournal` (FL-036) with `open`, `path`, `session`, `modes`, `watermarks`, `index_checkpoint`,
+- `CommandJournal` (FL-036) with `open`, `path`, `session`, `modes`, `watermarks`, `index_checkpoint`, `snapshot_to`,
   `checkpoints` and `runs`, implementing `flife_runtime::Journal` (`open_run`, `append`); `IndexedCheckpoint`; and
   `CATALOG_FORMAT`.
 - FL-038: `ChunkStore::stream`, `stream_observed`, `commit`, `verify` and `retain_intact`; `Stream` (a
@@ -160,6 +160,12 @@ experiment knows what already ran and a report can list every run.
   and its async calls are driven by `flife_runtime::block_on_inline`, never on an Asupersync runtime thread.
   `CommandJournal::drop` cleanly checkpoints the FrankenSQLite WAL (`close_in_place` with fallback) so closing a
   run does not leave orphaned WAL state behind.
+- `CommandJournal::snapshot_to` rebuilds only the bound session in an independent new catalog through the logical
+  journal API, preserving pending acceptances, ordered outcomes, branch lineage/origin and checkpoint index. It
+  refuses every existing destination, including an empty file or symlink, and explicitly closes the rebuilt database
+  before success. The caller holds the source store's writer lock and stages the destination; copying checkpoint
+  files and publishing the whole run directory remain the caller's responsibility. A failed write can leave a
+  partial destination, which must not be published.
 - FL-039, branches:
   - `lineage` holds each branch session's forks, keyed by `(session, depth)`, root first. A fork row holds the
     parent session, the admissions it had made, the tick and the parent checkpoint's SHA-256.
@@ -350,8 +356,15 @@ and `field-ecology-v2` worlds (`v2_model_checkpoint_and_stream_round_trip` and
       outcome;
     - it refuses a parent-session acceptance after the fork, and recording the branch twice;
     - reopened, it reads back the history in order, the lineage, the origin and one run;
+    - a logical snapshot keeps that history, lineage and origin, and completing a copied pending command leaves
+      the source unchanged;
     - no fork, an inherited acceptance of the branch's session, and an outcome out of turn are each refused, with
       nothing recorded.
+  - `journal_snapshots_preserve_pending_history_and_accept_independent_writes`: a still-open source journal with
+    pending, applied and cancelled commands and checkpoint index rows is copied and reopened independently. Only
+    the bound session is copied; later source and destination writes leave each other's history unchanged.
+  - `journal_snapshots_refuse_unbound_and_existing_destinations`: no bound session creates no destination; an
+    empty file, occupied file, directory, dangling symlink and the source catalog itself are refused unchanged.
 
 `tests/experiment_catalog.rs` (3 tests, FL-041, including `dropping_experiment_catalog_checkpoints_wal_cleanly`):
 - `the_catalog_keeps_each_run_once_in_run_order_across_reopening`: four rows (reached, error, capacity-paused,

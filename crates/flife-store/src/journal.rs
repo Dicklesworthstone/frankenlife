@@ -1078,6 +1078,74 @@ impl CommandJournal {
         })
     }
 
+    /// Rebuild the bound session in a new, independent catalog at `destination`.
+    /// Acceptances, outcomes, branch provenance and checkpoint index entries
+    /// retain their original identities. Other sessions are not copied.
+    ///
+    /// The caller must keep the source run unchanged throughout this call,
+    /// normally by holding its chunk store's writer lock, and publish the
+    /// destination only after this succeeds. Checkpoint files are not copied.
+    /// A failed write may leave a partial destination for the caller to discard.
+    ///
+    /// # Errors
+    /// As the journal read/write operations; [`CoreError::StateConflict`] if no
+    /// session is bound or any entry already occupies the destination path.
+    pub fn snapshot_to(&mut self, destination: &Path) -> Result<(), CoreError> {
+        let session = self.bound()?;
+        let revision = self
+            .runs()?
+            .into_iter()
+            .find_map(|(held, revision)| (held == session).then_some(revision))
+            .ok_or_else(|| malformed(format!("bound {session} has no run record")))?;
+        // Re-read through the normal path so the schema and canonical command
+        // identities are checked before creating anything in the destination.
+        let history = self.open_run(session, revision)?;
+        let lineage = self.lineage()?;
+        let origin = self.branch_origin()?;
+        let checkpoints = self.checkpoints()?;
+        if lineage.is_empty() != origin.is_none() {
+            return Err(malformed("branch lineage and origin disagree"));
+        }
+        let reservation = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    CoreError::StateConflict {
+                        operation: "snapshot run catalog",
+                        detail: format!("destination already exists: {}", destination.display()),
+                    }
+                } else {
+                    CoreError::StorageFailed {
+                        operation: "create journal snapshot",
+                        path: destination.display().to_string(),
+                        reason: error.to_string(),
+                    }
+                }
+            })?;
+        drop(reservation);
+        let mut snapshot = Self::open(destination)?;
+        if let Some(origin) = origin {
+            snapshot.open_branch(session, revision, &lineage, &origin, &history)?;
+        } else {
+            snapshot.open_run(session, revision)?;
+            for (command, accepted) in history.accepted {
+                snapshot.append(&JournalRecord::Accepted { command, accepted })?;
+            }
+            for (id, outcome) in history.outcomes {
+                snapshot.append(&JournalRecord::Ended { id, outcome })?;
+            }
+        }
+        for checkpoint in checkpoints {
+            snapshot.index_checkpoint(checkpoint)?;
+        }
+        // Flush the rebuilt WAL before its staging directory is published;
+        // unlike Drop, report a close/checkpoint failure to the caller.
+        block_on_inline(snapshot.connection.close_in_place())
+            .map_err(|error| storage("close journal snapshot", destination, &error))
+    }
+
     /// The sessions the catalog records, with the configuration hash each
     /// runs, in session order.
     ///

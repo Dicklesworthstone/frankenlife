@@ -514,6 +514,55 @@ pub fn run_v4_cpu(
     Ok(world.state_digest().to_string())
 }
 
+/// Download a full Metal V4 state snapshot back into a CPU [`V4World`] for Checkpoint v6 persistence.
+///
+/// # Errors
+/// Returns [`CoreError`] on Metal readback or state restoration failure.
+pub fn v4_metal_to_world(
+    engine: &MetalV4Engine,
+    validated: ValidatedConfig,
+) -> Result<V4World, CoreError> {
+    let mut world = V4World::new(validated)?;
+    let snap = engine.download_snapshot()?;
+    let organisms: Vec<V4Organism> = snap
+        .organisms
+        .into_iter()
+        .map(|o| V4Organism {
+            id: OrganismId::new(o.id),
+            lineage: LineageId::new(o.lineage),
+            position: o.position,
+            velocity: o.velocity,
+            heading: o.heading,
+            energy: o.energy,
+            prev_energy: o.prev_energy,
+            age_ticks: o.age_ticks,
+            cooldown_until: Tick::new(o.cooldown_until),
+            recurrent: o.recurrent,
+            expressed_chem: o.expressed_chem,
+            adhesion: o.adhesion,
+            contractile: o.contractile,
+            shear_crawl: o.shear_crawl,
+            armor: o.armor,
+            bite: o.bite,
+            polarity_strength: o.polarity_strength,
+            wedge: o.wedge,
+            contact_count: o.contact_count,
+            genome: V4Genome {
+                base_chem: o.base_chem,
+                hetero_affinity: o.hetero_affinity,
+                base_polarity: o.base_polarity,
+                base_wedge: o.base_wedge,
+                base_adhesion: o.base_adhesion,
+                epigenetic_kick: o.epigenetic_kick,
+                weights_f16: o.weights_f16,
+            },
+        })
+        .collect();
+    world.field_mut().raw_planes_mut().copy_from_slice(&snap.field);
+    world.replace_state(Tick::new(snap.tick), snap.next_organism_id, organisms)?;
+    Ok(world)
+}
+
 /// Convert a [`V4World`]'s live organisms into flat Metal upload rows.
 #[must_use]
 pub fn v4_world_to_metal_orgs(world: &V4World) -> Vec<V4MetalOrganism> {

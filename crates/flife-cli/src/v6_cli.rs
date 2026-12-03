@@ -1443,7 +1443,9 @@ pub fn cpu_to_metal_orgs(world: &V6World) -> Vec<V6MetalOrganism> {
         .collect()
 }
 
-fn metal_to_cpu_orgs(orgs: Vec<V6MetalOrganism>) -> Vec<V6Organism> {
+/// Convert Metal V6 readback rows back into CPU [`V6Organism`] records for Checkpoint v8 persistence.
+#[must_use]
+pub fn metal_to_cpu_orgs(orgs: Vec<V6MetalOrganism>) -> Vec<V6Organism> {
     orgs.into_iter()
         .map(|o| V6Organism {
             id: OrganismId::new(o.id),

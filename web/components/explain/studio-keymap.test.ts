@@ -30,11 +30,11 @@ describe("studio-keymap", () => {
     expect(c?.action).toContain("v2-visual-mappings");
   });
 
-  test("B barrier toggle and S V7 checkpoint save match controls.rs", () => {
+  test("B barrier toggle and S V3–V7 checkpoint save match controls.rs", () => {
     expect(KEYS.B?.group).toBe("field");
     expect(KEYS.B?.action).toContain("barrier");
     expect(KEYS.S?.group).toBe("run");
-    expect(KEYS.S?.action).toContain("Checkpoint v10");
+    expect(KEYS.S?.action).toContain("checkpoint");
   });
 
   test("every live key appears on the keyboard drawing and belongs to a known group", () => {

@@ -33,36 +33,51 @@ function shotZooms(keys: { zoom: number }[]): string {
 export function reproduceCommands(film: FilmManifest, noteConfig?: string): string[] {
   const { world, render } = film;
   const cfg = world.preset ?? noteConfig ?? "CONFIG";
+  const filmTicks = Math.max(world.to.tick - world.from.tick, world.every);
   const isV7 = world.model?.startsWith("field-ecology-v7") ?? false;
   const isV6 = world.model?.startsWith("field-ecology-v6") ?? false;
   const isV5 = world.model?.startsWith("field-ecology-v5") ?? false;
   const isV4 = world.model?.startsWith("field-ecology-v4") ?? false;
   const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
-  return [
-    "# flife is `cargo run --release -p flife-cli --` in the repository",
-    isV7
-      ? `flife v7 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.flv7`
-      : isV6
-        ? `flife v6 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.fl6`
-        : isV5
-          ? `flife v5 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.fl5`
-          : isV4
-            ? `flife v4 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`
-            : isV3
-              ? `flife v3 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
-              : `flife run ${cfg} --ticks ${world.from.tick} --run-dir RUN`,
-    (isV7 || isV6
-      ? render.command
-      : isV5
-        ? render.command.replace("EPOCHS", "epochs_v5")
-        : isV4
-          ? render.command.replace("EPOCHS", "epochs_v4")
-          : isV3
-            ? render.command.replace("RUN", "run.v4")
-            : render.command
-    ).replace("FRAMES", "frames"),
-    ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
-  ];
+  const lines = ["# flife is `cargo run --release -p flife-cli --` in the repository"];
+  if (isV7) {
+    lines.push(
+      `flife v7 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.flv7`,
+      render.command.replace("FRAMES", "frames"),
+    );
+  } else if (isV6) {
+    lines.push(
+      `flife v6 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.fl6`,
+      `flife v6 run RUN/ckpt.fl6 --backend metal --ticks ${filmTicks} --render-every ${world.every} --epoch-dir RUN/epochs`,
+      render.command.replace("FRAMES", "frames"),
+    );
+  } else if (isV5) {
+    lines.push(
+      `flife v5 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.fl5`,
+      `flife v5 run run.fl5 --backend metal --ticks ${filmTicks} --render-every ${world.every} --epoch-dir epochs_v5`,
+      render.command.replaceAll("EPOCHS", "epochs_v5").replace("FRAMES", "frames"),
+    );
+  } else if (isV4) {
+    lines.push(
+      `flife v4 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`,
+      `flife v4 run run.v6 --backend metal --ticks ${filmTicks} --render-every ${world.every} --epoch-dir epochs_v4`,
+      render.command.replaceAll("EPOCHS", "epochs_v4").replace("FRAMES", "frames"),
+    );
+  } else if (isV3) {
+    lines.push(
+      `flife v3 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`,
+      render.command.replaceAll("RUN", "run.v4").replaceAll("EPOCHS", "epochs_v3").replace("FRAMES", "frames"),
+    );
+  } else {
+    lines.push(
+      `flife run ${cfg} --ticks ${world.from.tick} --run-dir RUN`,
+      render.command.replace("FRAMES", "frames"),
+    );
+  }
+  if (render.camera) {
+    lines.push(`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`);
+  }
+  return lines;
 }
 
 export function FilmProvenance({ film }: { film: FilmManifest }) {

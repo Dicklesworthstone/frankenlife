@@ -18,15 +18,25 @@ describe("FilmProvenance reproduceCommands", () => {
       if (model.startsWith("field-ecology-v7")) {
         expect(runLine).toStartWith("flife v7 run ");
         expect(runLine).toContain("--out-ckpt RUN/ckpt.flv7");
+        expect(cmds[2]).toContain("flife v7 batch-render RUN/ckpt.flv7");
       } else if (model.startsWith("field-ecology-v6")) {
         expect(runLine).toStartWith("flife v6 run ");
         expect(runLine).toContain("--out-ckpt RUN/ckpt.fl6");
+        expect(cmds[2]).toContain("flife v6 run RUN/ckpt.fl6");
+        expect(cmds[2]).toContain("--epoch-dir RUN/epochs");
+        expect(cmds[3]).toContain("flife v6 batch-render RUN/epochs");
       } else if (model.startsWith("field-ecology-v5")) {
         expect(runLine).toStartWith("flife v5 run ");
+        expect(cmds[2]).toContain("--epoch-dir epochs_v5");
+        expect(cmds[3]).toContain("flife v5 batch-render epochs_v5");
       } else if (model.startsWith("field-ecology-v4")) {
         expect(runLine).toStartWith("flife v4 run ");
+        expect(cmds[2]).toContain("--epoch-dir epochs_v4");
+        expect(cmds[3]).toContain("flife v4 batch-render epochs_v4");
       } else if (model.startsWith("field-ecology-v3")) {
         expect(runLine).toStartWith("flife v3 run ");
+        expect(cmds[2]).toContain("--epoch-dir epochs_v3");
+        expect(cmds[2]).not.toContain("EPOCHS");
       } else {
         expect(runLine).toStartWith("flife run ");
       }

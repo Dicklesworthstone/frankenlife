@@ -616,6 +616,47 @@ pub fn run_v3_cpu(
     Ok(world.state_digest().to_string())
 }
 
+/// Download a full Metal V3 state snapshot back into a CPU [`V3World`] for Checkpoint v4 persistence.
+///
+/// # Errors
+/// Returns [`CoreError`] on Metal readback or state restoration failure.
+pub fn v3_metal_to_world(
+    engine: &MetalV3Engine,
+    validated: ValidatedConfig,
+) -> Result<V3World, CoreError> {
+    let mut world = V3World::new(validated)?;
+    let snap = engine.download_snapshot()?;
+    let shape = world.controller_shape();
+    let orgs = snap
+        .organisms
+        .into_iter()
+        .map(|o| V3Organism {
+            id: OrganismId::new(o.id),
+            lineage: LineageId::new(o.lineage),
+            generation: Generation::new(o.generation),
+            birth_tick: Tick::new(o.birth_tick),
+            cooldown_until: Tick::new(o.cooldown_until),
+            phase: o.phase,
+            position: o.position,
+            velocity: o.velocity,
+            heading: o.heading,
+            energy: o.energy,
+            recent_energy_delta: o.recent_energy_delta,
+            held_raw: o.held_raw,
+            held_valid: o.held_valid,
+            recurrent_state: o.recurrent_state,
+            genome: V3Genome {
+                shape,
+                weights_f16: o.weights_f16,
+                affinity: o.affinity,
+                epigenetic_kick_dir: o.epigenetic_kick_dir,
+            },
+        })
+        .collect();
+    world.restore_from_backend_snapshot(snap.tick, snap.next_organism_id, &snap.field, orgs)?;
+    Ok(world)
+}
+
 fn metal_render_to_epoch(
     world: &V3World,
     snap: &V3MetalRenderSnapshot,

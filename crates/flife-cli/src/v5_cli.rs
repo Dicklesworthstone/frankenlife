@@ -519,7 +519,11 @@ pub fn world_to_metal(world: &V5World) -> Result<V5MetalWorld, CoreError> {
     )
 }
 
-fn metal_to_world(
+/// Download a full Metal V5 state snapshot back into a CPU [`V5World`] for Checkpoint v7 persistence.
+///
+/// # Errors
+/// Returns [`CoreError`] on Metal readback or world state restoration failure.
+pub fn metal_to_world(
     metal: &V5MetalWorld,
     validated: ValidatedConfig,
 ) -> Result<V5World, CoreError> {

@@ -25,7 +25,7 @@ export const KEYS: Record<string, StudioKey> = {
   S: {
     group: "run",
     name: "S",
-    action: "In live V7 Studio: save a sealed Checkpoint v10 (studio_v7_tick_NNNNNNNN.flv7) at the committed tick boundary.",
+    action: "In live V3–V7 Studio: save a sealed checkpoint (studio_v{3..7}_tick_NNNNNNNN.*) at the committed tick boundary.",
   },
 
   "1": { group: "look", name: "1", action: "Colour by founder lineage." },

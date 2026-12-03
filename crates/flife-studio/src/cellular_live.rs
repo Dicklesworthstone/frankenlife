@@ -20,7 +20,7 @@
 //!   - `Space`: run / pause
 //!   - `.` or `→`: advance one committed tick while paused
 //!   - `[` / `]` (or `-` / `=`): simulation speed multiplier (`1x` / `2x` / `4x` / `8x` / `16x` / `32x`)
-//!   - `S`: save a sealed Checkpoint v10 (`studio_v7_tick_NNNNNNNN.flv7`) on live V7 worlds
+//!   - `S`: save a sealed checkpoint (`studio_v{3..7}_tick_NNNNNNNN.*`) on any live V3–V7 world
 //!   - `B`: toggle stone/barrier wall overlays on live V3–V7 worlds
 //!   - Scroll wheel: zoom about pointer (`1x..=4096x`)
 //!   - Primary drag: pan seamlessly across the torus
@@ -47,15 +47,20 @@ use flife_backend_metal::v4::MetalV4Engine;
 use flife_backend_metal::v5::V5MetalWorld;
 use flife_backend_metal::v6::V6MetalWorld;
 use flife_backend_metal::v7::{V7ColorMode, V7MetalOrganism, V7MetalWorld, V7RenderStyle};
-use flife_cli::v3_cli::{V3InitOverrides, load_v3_config};
-use flife_cli::v4_cli::{V4InitOverrides, load_v4_config, v4_world_to_metal_orgs};
-use flife_cli::v5_cli::{V5InitOverrides, load_v5_world, world_to_metal as v5_world_to_metal};
+use flife_cli::v3_cli::{V3InitOverrides, load_v3_config, v3_metal_to_world};
+use flife_cli::v4_cli::{
+    V4InitOverrides, load_v4_config, v4_metal_to_world, v4_world_to_metal_orgs,
+};
+use flife_cli::v5_cli::{
+    V5InitOverrides, load_v5_world, metal_to_world as v5_metal_to_world,
+    world_to_metal as v5_world_to_metal,
+};
 use flife_cli::v6_cli::{
     V6InitOverrides, cpu_to_metal_orgs as v6_world_to_metal_orgs,
-    load_v6_world_from_path as load_v6_world,
+    load_v6_world_from_path as load_v6_world, metal_to_cpu_orgs as v6_metal_to_cpu_orgs,
 };
 use flife_cli::v7_cli::{V7InitOverrides, from_metal_orgs as v7_from_metal_orgs, load_v7_world};
-use flife_core::{ConfigIssue, CoreError, RunConfig, Tick};
+use flife_core::{ConfigIssue, CoreError, RunConfig, Tick, ValidatedConfig};
 use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
 use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
 use flife_engine::v5_world::{V5_FILE_MAGIC, V5World};
@@ -288,7 +293,7 @@ pub struct CellularStudioOptions {
     pub field_layer_override: Option<CellularFieldLayer>,
     /// Optional explicit barrier visibility override on live V3–V7 worlds.
     pub show_barriers_override: Option<bool>,
-    /// Optional directory for `S`-key live Checkpoint v10 saves (default: current directory).
+    /// Optional directory for `S`-key live checkpoint saves across V3–V7 (default: current directory).
     pub checkpoint_dir: Option<PathBuf>,
     /// Native macOS window or offscreen Metal surface.
     pub surface: Surface,
@@ -498,6 +503,7 @@ enum CellularEngine {
     },
     V6Metal {
         engine: Box<V6MetalWorld>,
+        validated: ValidatedConfig,
         gx: u32,
         gy: u32,
         e_scale: f64,
@@ -509,6 +515,7 @@ enum CellularEngine {
     },
     V5Metal {
         engine: Box<V5MetalWorld>,
+        validated: ValidatedConfig,
         gx: u32,
         gy: u32,
         e_scale: f64,
@@ -519,6 +526,7 @@ enum CellularEngine {
     },
     V4Metal {
         engine: Box<MetalV4Engine>,
+        validated: ValidatedConfig,
         gx: u32,
         gy: u32,
         e_scale: f64,
@@ -529,6 +537,7 @@ enum CellularEngine {
     },
     V3Metal {
         engine: Box<MetalV3Engine>,
+        validated: ValidatedConfig,
         gx: u32,
         gy: u32,
         e_scale: f64,
@@ -630,19 +639,22 @@ impl CellularEngine {
     }
 
     fn save_checkpoint_in(&self, dir: &Path) -> Result<(u64, usize, PathBuf), CoreError> {
-        let ensure_dir = || -> Result<(), CoreError> {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir).map_err(|e| CoreError::StorageFailed {
-                    operation: "create checkpoint directory",
-                    path: dir.display().to_string(),
-                    reason: e.to_string(),
-                })?;
-            }
-            Ok(())
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| CoreError::StorageFailed {
+                operation: "create checkpoint directory",
+                path: dir.display().to_string(),
+                reason: e.to_string(),
+            })?;
+        }
+        let write_bytes = |out: &Path, op: &'static str, bytes: &[u8]| -> Result<(), CoreError> {
+            std::fs::write(out, bytes).map_err(|e| CoreError::StorageFailed {
+                operation: op,
+                path: out.display().to_string(),
+                reason: e.to_string(),
+            })
         };
         match self {
             Self::V7Metal { engine, .. } => {
-                ensure_dir()?;
                 let tick = engine.tick();
                 let pop = engine.population();
                 let (planes, next_id, orgs) = engine.snapshot_full()?;
@@ -653,17 +665,82 @@ impl CellularEngine {
                 Ok((tick, pop, out))
             }
             Self::V7Cpu { world } => {
-                ensure_dir()?;
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v7_tick_{tick:08}.flv7"));
                 world.save_checkpoint_file(&out)?;
                 Ok((tick, pop, out))
             }
-            _ => Err(CoreError::MissingCapability {
-                capability: "live `S` checkpoint save in Studio is currently supported for V7 worlds"
-                    .to_owned(),
-            }),
+            Self::V6Metal {
+                engine, validated, ..
+            } => {
+                let tick = engine.tick();
+                let (planes, next_id, orgs) = engine.snapshot_full()?;
+                let pop = orgs.len();
+                let mut tmp = V6World::new(validated.clone())?;
+                tmp.replace_state(Tick::new(tick), next_id, planes, v6_metal_to_cpu_orgs(orgs))?;
+                let out = dir.join(format!("studio_v6_tick_{tick:08}.flv6"));
+                write_bytes(&out, "write Checkpoint v8", &tmp.encode_checkpoint_v8())?;
+                Ok((tick, pop, out))
+            }
+            Self::V6Cpu { world } => {
+                let tick = world.tick().get();
+                let pop = world.organisms().len();
+                let out = dir.join(format!("studio_v6_tick_{tick:08}.flv6"));
+                write_bytes(&out, "write Checkpoint v8", &world.encode_checkpoint_v8())?;
+                Ok((tick, pop, out))
+            }
+            Self::V5Metal {
+                engine, validated, ..
+            } => {
+                let tmp = v5_metal_to_world(engine, validated.clone())?;
+                let tick = tmp.tick().get();
+                let pop = tmp.organisms().len();
+                let out = dir.join(format!("studio_v5_tick_{tick:08}.flv5"));
+                write_bytes(&out, "write Checkpoint v7", &tmp.encode_checkpoint_v7())?;
+                Ok((tick, pop, out))
+            }
+            Self::V5Cpu { world } => {
+                let tick = world.tick().get();
+                let pop = world.organisms().len();
+                let out = dir.join(format!("studio_v5_tick_{tick:08}.flv5"));
+                write_bytes(&out, "write Checkpoint v7", &world.encode_checkpoint_v7())?;
+                Ok((tick, pop, out))
+            }
+            Self::V4Metal {
+                engine, validated, ..
+            } => {
+                let tmp = v4_metal_to_world(engine, validated.clone())?;
+                let tick = tmp.tick().get();
+                let pop = tmp.organisms().len();
+                let out = dir.join(format!("studio_v4_tick_{tick:08}.v6"));
+                write_bytes(&out, "write Checkpoint v6", &tmp.encode_checkpoint_v6())?;
+                Ok((tick, pop, out))
+            }
+            Self::V4Cpu { world } => {
+                let tick = world.tick().get();
+                let pop = world.organisms().len();
+                let out = dir.join(format!("studio_v4_tick_{tick:08}.v6"));
+                write_bytes(&out, "write Checkpoint v6", &world.encode_checkpoint_v6())?;
+                Ok((tick, pop, out))
+            }
+            Self::V3Metal {
+                engine, validated, ..
+            } => {
+                let tmp = v3_metal_to_world(engine, validated.clone())?;
+                let tick = tmp.tick().get();
+                let pop = tmp.organisms().len();
+                let out = dir.join(format!("studio_v3_tick_{tick:08}.v4"));
+                write_bytes(&out, "write Checkpoint v4", &tmp.encode_checkpoint_v4())?;
+                Ok((tick, pop, out))
+            }
+            Self::V3Cpu { world } => {
+                let tick = world.tick().get();
+                let pop = world.organisms().len();
+                let out = dir.join(format!("studio_v3_tick_{tick:08}.v4"));
+                write_bytes(&out, "write Checkpoint v4", &world.encode_checkpoint_v4())?;
+                Ok((tick, pop, out))
+            }
         }
     }
 
@@ -798,6 +875,7 @@ impl CellularEngine {
                 e_scale,
                 cell_radius,
                 barrier_f32,
+                ..
             } => {
                 let cells_n = (*gx as usize) * (*gy as usize);
                 let r_orgs = engine.snapshot_render_cells()?;
@@ -949,6 +1027,7 @@ impl CellularEngine {
                 gy,
                 e_scale,
                 cell_radius,
+                ..
             } => {
                 let cells_n = (*gx as usize) * (*gy as usize);
                 let (field, r_orgs) = engine.download_render_snapshot()?;
@@ -1075,6 +1154,7 @@ impl CellularEngine {
                 gy,
                 e_scale,
                 cell_radius,
+                ..
             } => {
                 let s = engine.download_render_snapshot()?;
                 let cells = (*gx as usize) * (*gy as usize);
@@ -1196,6 +1276,7 @@ impl CellularEngine {
                 gy,
                 e_scale,
                 cell_radius,
+                ..
             } => {
                 let s = engine.download_render_snapshot()?;
                 let cells = (*gx as usize) * (*gy as usize);
@@ -1329,7 +1410,6 @@ struct InitMeta {
     is_v7_metal: bool,
     default_show_barriers: bool,
     v7_exposure: f32,
-    can_save_v7_ckpt: bool,
     initial_color: CellularColorMode,
 }
 
@@ -1436,7 +1516,6 @@ fn build_engine(
                             is_v7_metal: true,
                             default_show_barriers,
                             v7_exposure,
-                            can_save_v7_ckpt: true,
                             initial_color,
                         };
                         return Ok((
@@ -1468,7 +1547,6 @@ fn build_engine(
                 is_v7_metal: false,
                 default_show_barriers,
                 v7_exposure,
-                can_save_v7_ckpt: true,
                 initial_color,
             };
             Ok((CellularEngine::V7Cpu { world: Box::new(world) }, meta))
@@ -1534,12 +1612,12 @@ fn build_engine(
                             is_v7_metal: false,
                             default_show_barriers: true,
                             v7_exposure: 1.0,
-                            can_save_v7_ckpt: false,
                             initial_color,
                         };
                         return Ok((
                             CellularEngine::V6Metal {
                                 engine: Box::new(engine),
+                                validated: world.validated().clone(),
                                 gx: grid[0],
                                 gy: grid[1],
                                 e_scale: cfg.sensors.internal_energy_scale.max(1e-6),
@@ -1568,7 +1646,6 @@ fn build_engine(
                 is_v7_metal: false,
                 default_show_barriers: true,
                 v7_exposure: 1.0,
-                can_save_v7_ckpt: false,
                 initial_color,
             };
             Ok((CellularEngine::V6Cpu { world: Box::new(world) }, meta))
@@ -1620,12 +1697,12 @@ fn build_engine(
                             is_v7_metal: false,
                             default_show_barriers: true,
                             v7_exposure: 1.0,
-                            can_save_v7_ckpt: false,
                             initial_color,
                         };
                         return Ok((
                             CellularEngine::V5Metal {
                                 engine: Box::new(engine),
+                                validated: world.validated().clone(),
                                 gx: grid[0],
                                 gy: grid[1],
                                 e_scale: cfg.sensors.internal_energy_scale.max(1e-6),
@@ -1653,7 +1730,6 @@ fn build_engine(
                 is_v7_metal: false,
                 default_show_barriers: true,
                 v7_exposure: 1.0,
-                can_save_v7_ckpt: false,
                 initial_color,
             };
             Ok((CellularEngine::V5Cpu { world: Box::new(world) }, meta))
@@ -1721,12 +1797,12 @@ fn build_engine(
                             is_v7_metal: false,
                             default_show_barriers: true,
                             v7_exposure: 1.0,
-                            can_save_v7_ckpt: false,
                             initial_color,
                         };
                         return Ok((
                             CellularEngine::V4Metal {
                                 engine: Box::new(engine),
+                                validated: world.config().clone(),
                                 gx: grid[0],
                                 gy: grid[1],
                                 e_scale: cfg.sensors.internal_energy_scale.max(1e-6),
@@ -1754,7 +1830,6 @@ fn build_engine(
                 is_v7_metal: false,
                 default_show_barriers: true,
                 v7_exposure: 1.0,
-                can_save_v7_ckpt: false,
                 initial_color,
             };
             Ok((CellularEngine::V4Cpu { world: Box::new(world) }, meta))
@@ -1843,12 +1918,12 @@ fn build_engine(
                             is_v7_metal: false,
                             default_show_barriers: true,
                             v7_exposure: 1.0,
-                            can_save_v7_ckpt: false,
                             initial_color,
                         };
                         return Ok((
                             CellularEngine::V3Metal {
                                 engine: Box::new(engine),
+                                validated: world.config().clone(),
                                 gx: grid[0],
                                 gy: grid[1],
                                 e_scale: cfg.sensors.internal_energy_scale.max(1e-6),
@@ -1876,7 +1951,6 @@ fn build_engine(
                 is_v7_metal: false,
                 default_show_barriers: true,
                 v7_exposure: 1.0,
-                can_save_v7_ckpt: false,
                 initial_color,
             };
             Ok((CellularEngine::V3Cpu { world: Box::new(world) }, meta))
@@ -2627,7 +2701,7 @@ pub fn run_cellular_studio(
                     KEY_B if !*repeat && !modifiers.command => {
                         show_barriers = !show_barriers;
                     }
-                    KEY_S if !*repeat && !modifiers.command && meta.can_save_v7_ckpt => {
+                    KEY_S if !*repeat && !modifiers.command => {
                         shared.save_ckpt.store(true, Ordering::Release);
                     }
                     KEY_LEFT_BRACKET | KEY_MINUS if !modifiers.command => {
@@ -2730,11 +2804,10 @@ pub fn run_cellular_studio(
                     banner_suffix,
                 )
             } else if meta.is_v4 {
-                let save_hint = if meta.can_save_v7_ckpt { "S:save " } else { "" };
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
                      {} [{}] | color:{} (1/2/3/4) | field:{} (C/F) | walls:{} (B) | look:{} (R)\n\
-                     contacts {:.2} | epi_div {:.3} | Space . [/] {}scroll drag 0 Esc{}",
+                     contacts {:.2} | epi_div {:.3} | Space . [/] S:save scroll drag 0 Esc{}",
                     run_label,
                     speed_mult,
                     snap.tick,
@@ -2751,14 +2824,13 @@ pub fn run_cellular_studio(
                     look.name(),
                     snap.mean_contacts,
                     snap.epi_div,
-                    save_hint,
                     banner_suffix,
                 )
             } else {
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
                      {} [{}] | color:{} (1/3) | field:{} (C/F) | walls:{} (B) | look:{} (R)\n\
-                     vort {:.3} | Space . [/] scroll drag 0 Esc{}",
+                     vort {:.3} | Space . [/] S:save scroll drag 0 Esc{}",
                     run_label,
                     speed_mult,
                     snap.tick,
@@ -3141,61 +3213,118 @@ mod tests {
     }
 
     #[test]
-    fn save_checkpoint_in_creates_missing_dir_on_v7_and_leaves_dir_untouched_on_refusal() {
-        let preset_v7 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../presets/baffles-ecosystem-v7.toml");
-        let preset_v3 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../presets/biosphere-v3.toml");
+    fn save_checkpoint_in_creates_missing_dir_and_roundtrips_every_cellular_generation() {
+        let presets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets");
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let base = std::env::temp_dir().join(format!(
-            "flife_studio_ckpt_test_{}_{}",
+            "flife_studio_ckpt_all_v_{}_{}",
             std::process::id(),
             unique
         ));
 
-        // 1. V7 CPU creates missing directory and writes a valid reloadable Checkpoint v10.
-        let raw_v7 = std::fs::read_to_string(&preset_v7).expect("read v7 preset");
-        let mut cfg_v7 = RunConfig::from_toml(&raw_v7).expect("parse v7 preset");
+        // 1. V7 CPU -> Checkpoint v10 (`FLV7FILE`)
+        let raw_v7 =
+            std::fs::read_to_string(presets_dir.join("baffles-ecosystem-v7.toml")).expect("v7");
+        let mut cfg_v7 = RunConfig::from_toml(&raw_v7).expect("parse v7");
         cfg_v7.world.width = 64.0;
         cfg_v7.world.height = 64.0;
         cfg_v7.world.grid_width = 32;
         cfg_v7.world.grid_height = 32;
         cfg_v7.population.initial_count = 32;
         cfg_v7.population.maximum_count = 128;
-        let v7_world = V7World::new(flife_core::validate(cfg_v7).expect("valid tiny v7"))
-            .expect("build tiny V7 CPU world");
         let v7_engine = CellularEngine::V7Cpu {
-            world: Box::new(v7_world),
+            world: Box::new(
+                V7World::new(flife_core::validate(cfg_v7).expect("valid v7")).expect("v7 world"),
+            ),
         };
-        let v7_dir = base.join("nested_v7_ckpt");
+        let v7_dir = base.join("v7");
         assert!(!v7_dir.exists());
-        let (tick, pop, saved_path) = v7_engine
-            .save_checkpoint_in(&v7_dir)
-            .expect("V7 save_checkpoint_in must create directory and save");
-        assert!(saved_path.exists());
-        let reloaded = V7World::load_checkpoint_file(&saved_path).expect("reload saved v10 ckpt");
-        assert_eq!(reloaded.tick().get(), tick);
-        assert_eq!(reloaded.organisms().len(), pop);
-        assert_eq!(pop, 32);
+        let (t7, p7, path7) = v7_engine.save_checkpoint_in(&v7_dir).expect("save v7");
+        assert_eq!(detect_cellular_input(&path7).expect("detect v7"), Some(CellularKind::V7Checkpoint));
+        let rel7 = V7World::load_checkpoint_file(&path7).expect("reload v7");
+        assert_eq!((rel7.tick().get(), rel7.organisms().len()), (t7, p7));
 
-        // 2. Non-V7 engine refuses cleanly WITHOUT creating the directory as a side effect.
-        let v3_opts = CellularStudioOptions {
-            controllers: ControllerChoice::Cpu,
-            ..CellularStudioOptions::default()
+        // 2. V6 CPU -> Checkpoint v8 (`FLV6FILE`)
+        let raw_v6 = std::fs::read_to_string(presets_dir.join("protoplasm-v6.toml")).expect("v6");
+        let mut cfg_v6 = RunConfig::from_toml(&raw_v6).expect("parse v6");
+        cfg_v6.world.width = 64.0;
+        cfg_v6.world.height = 64.0;
+        cfg_v6.world.grid_width = 32;
+        cfg_v6.world.grid_height = 32;
+        cfg_v6.population.initial_count = 24;
+        cfg_v6.population.maximum_count = 128;
+        let v6_engine = CellularEngine::V6Cpu {
+            world: Box::new(
+                V6World::new(flife_core::validate(cfg_v6).expect("valid v6")).expect("v6 world"),
+            ),
         };
-        let (v3_engine, _) = build_engine(&preset_v3, CellularKind::V3Config, &v3_opts)
-            .expect("build V3 CPU engine");
-        let v3_dir = base.join("must_not_be_created_v3");
-        let err = v3_engine
-            .save_checkpoint_in(&v3_dir)
-            .expect_err("V3 save_checkpoint_in must be refused");
-        assert!(matches!(err, CoreError::MissingCapability { .. }));
-        assert!(
-            !v3_dir.exists(),
-            "refused save_checkpoint_in must not create target directory"
-        );
+        let (t6, p6, path6) = v6_engine.save_checkpoint_in(&base.join("v6")).expect("save v6");
+        assert_eq!(detect_cellular_input(&path6).expect("detect v6"), Some(CellularKind::V6Checkpoint));
+        let rel6 = V6World::decode_checkpoint_v8(&std::fs::read(&path6).expect("read v6"))
+            .expect("reload v6");
+        assert_eq!((rel6.tick().get(), rel6.organisms().len()), (t6, p6));
+
+        // 3. V5 CPU -> Checkpoint v7 (`FLV5FILE`)
+        let raw_v5 = std::fs::read_to_string(presets_dir.join("genesis-v5.toml")).expect("v5");
+        let mut cfg_v5 = RunConfig::from_toml(&raw_v5).expect("parse v5");
+        cfg_v5.world.width = 64.0;
+        cfg_v5.world.height = 64.0;
+        cfg_v5.world.grid_width = 32;
+        cfg_v5.world.grid_height = 32;
+        cfg_v5.population.initial_count = 24;
+        cfg_v5.population.maximum_count = 128;
+        let v5_engine = CellularEngine::V5Cpu {
+            world: Box::new(
+                V5World::new(flife_core::validate(cfg_v5).expect("valid v5")).expect("v5 world"),
+            ),
+        };
+        let (t5, p5, path5) = v5_engine.save_checkpoint_in(&base.join("v5")).expect("save v5");
+        assert_eq!(detect_cellular_input(&path5).expect("detect v5"), Some(CellularKind::V5Checkpoint));
+        let rel5 = V5World::decode_checkpoint_v7(&std::fs::read(&path5).expect("read v5"))
+            .expect("reload v5");
+        assert_eq!((rel5.tick().get(), rel5.organisms().len()), (t5, p5));
+
+        // 4. V4 CPU -> Checkpoint v6 (`FLV4CK06`)
+        let raw_v4 = std::fs::read_to_string(presets_dir.join("genesis-v4.toml")).expect("v4");
+        let mut cfg_v4 = RunConfig::from_toml(&raw_v4).expect("parse v4");
+        cfg_v4.world.width = 64.0;
+        cfg_v4.world.height = 64.0;
+        cfg_v4.world.grid_width = 32;
+        cfg_v4.world.grid_height = 32;
+        cfg_v4.population.initial_count = 24;
+        cfg_v4.population.maximum_count = 128;
+        let v4_engine = CellularEngine::V4Cpu {
+            world: Box::new(
+                V4World::new(flife_core::validate(cfg_v4).expect("valid v4")).expect("v4 world"),
+            ),
+        };
+        let (t4, p4, path4) = v4_engine.save_checkpoint_in(&base.join("v4")).expect("save v4");
+        assert_eq!(detect_cellular_input(&path4).expect("detect v4"), Some(CellularKind::V4Checkpoint));
+        let rel4 = V4World::decode_checkpoint_v6(&std::fs::read(&path4).expect("read v4"))
+            .expect("reload v4");
+        assert_eq!((rel4.tick().get(), rel4.organisms().len()), (t4, p4));
+
+        // 5. V3 CPU -> Checkpoint v4 (`FLV3CKPT`)
+        let raw_v3 = std::fs::read_to_string(presets_dir.join("biosphere-v3.toml")).expect("v3");
+        let mut cfg_v3 = RunConfig::from_toml(&raw_v3).expect("parse v3");
+        cfg_v3.world.width = 32.0;
+        cfg_v3.world.height = 32.0;
+        cfg_v3.world.grid_width = 32;
+        cfg_v3.world.grid_height = 32;
+        cfg_v3.population.initial_count = 24;
+        cfg_v3.population.maximum_count = 128;
+        let v3_engine = CellularEngine::V3Cpu {
+            world: Box::new(
+                V3World::new(flife_core::validate(cfg_v3).expect("valid v3")).expect("v3 world"),
+            ),
+        };
+        let (t3, p3, path3) = v3_engine.save_checkpoint_in(&base.join("v3")).expect("save v3");
+        assert_eq!(detect_cellular_input(&path3).expect("detect v3"), Some(CellularKind::V3Checkpoint));
+        let rel3 = V3World::decode_checkpoint_v4(&std::fs::read(&path3).expect("read v3"))
+            .expect("reload v3");
+        assert_eq!((rel3.tick().get(), rel3.organisms().len()), (t3, p3));
     }
 
     #[test]

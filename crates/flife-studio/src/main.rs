@@ -1182,7 +1182,7 @@ fn main() -> ExitCode {
                 if cli.run.is_some() {
                     return fail(
                         "missing-capability",
-                        "`--run DIR` is only supported on V1/V2 Studio sessions; press `S` in live V7 Studio or use `flife v7 run --out-ckpt` for V7 checkpoints"
+                        "`--run DIR` is only supported on V1/V2 Studio sessions; press `S` in live V3–V7 Studio or use `flife v3..v7 run --out-ckpt` for cellular checkpoints"
                             .to_owned(),
                         2,
                     );

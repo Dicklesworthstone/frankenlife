@@ -257,6 +257,7 @@ fn stream_codes_are_frozen_tags() {
             0x7372_6370_6174_6873, // srcpaths
             0x7372_6370_6c61_6365, // srcplace
             0x6269_7274_6869_6e67, // birthing
+            0x636f_6e74_726f_6c73, // controls
         ]
     );
     for stream in Stream::ALL {
@@ -278,6 +279,7 @@ fn lanes_pack_injectively_and_refuse_overflow() {
         LaneKind::Position,
         LaneKind::Attempt,
         LaneKind::InheritanceShuffle,
+        LaneKind::DecisionShuffle,
     ];
     let codes: HashSet<u64> = kinds.iter().map(|kind| kind.code()).collect();
     assert_eq!(codes.len(), kinds.len());
@@ -560,4 +562,45 @@ fn direct_philox_block_word0_and_lanes4_match_fnp_philox_bit_for_bit() {
             }
         }
     }
+}
+
+/// The new control domain never reuses an existing biological draw.
+#[test]
+fn decision_shuffle_draws_have_their_own_frozen_domain() {
+    let rng = SemanticRng::new(42);
+    let shuffled = address(
+        Stream::Controls,
+        7,
+        1234,
+        lane(0, LaneKind::DecisionShuffle, 0),
+        0,
+    );
+    assert_eq!(Stream::Controls.code(), 0x636f_6e74_726f_6c73);
+    assert_eq!(shuffled.lane.get(), 0x000c_0000_0000_0000);
+    let expected = rng.block_via_fnp(shuffled);
+    assert_eq!(rng.block(shuffled), expected);
+    assert_eq!(rng.word0(shuffled), expected[0]);
+    for kind in [
+        LaneKind::Attempt,
+        LaneKind::Position,
+        LaneKind::InheritanceShuffle,
+    ] {
+        let original = address(Stream::Birth, 7, 1234, lane(0, kind, 0), 0);
+        assert_ne!(original, shuffled);
+        assert_ne!(rng.block(original), expected);
+    }
+    assert_ne!(
+        rng.block(Address {
+            entity: 8,
+            ..shuffled
+        }),
+        expected
+    );
+    assert_ne!(
+        rng.block(Address {
+            ordinal: 1235,
+            ..shuffled
+        }),
+        expected
+    );
 }

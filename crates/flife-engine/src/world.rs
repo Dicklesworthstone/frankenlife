@@ -81,13 +81,14 @@ use flife_core::model::{
     FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE,
-    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
-    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
+    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+    FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
+    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
 };
 use flife_core::numerics::sin_cos_turns;
-use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
+use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, choose, half_open_unit};
 use flife_core::{
     ConfigIssue, CoreError, EnergyBudget, EnergyLedger, Flow, Holdings, LedgerReport,
     ResidualBudget, Sha256Digest, TickClosure, TickLedger, Transfer, ValidatedConfig,
@@ -576,6 +577,9 @@ pub enum ModelVariant {
     /// actions while evaluating, charging, and updating recurrent state at
     /// the normal cadence.
     FrozenDecisions,
+    /// `field-ecology-v1-shuffled-decisions`: permute raw actions among
+    /// the tick's due evaluations while keeping state and costs local.
+    ShuffledDecisions,
     /// `field-ecology-v1-fresh-offspring`: a newborn's genome is a
     /// founder's genome drawn at its own identity.
     FreshOffspring,
@@ -628,6 +632,9 @@ pub enum ModelVariant {
     /// `field-ecology-v2-frozen-decisions`: v2 with each organism's first
     /// raw actions held for life; recurrent state still evolves normally.
     V2FrozenDecisions,
+    /// `field-ecology-v2-shuffled-decisions`: the due cohort's actions are
+    /// permuted, with each organism's own recurrent state retained.
+    V2ShuffledDecisions,
     /// `field-ecology-v2-shuffled-inheritance`: v2 with the admitted
     /// newborns' normally mutated genomes permuted among them.
     V2ShuffledInheritance,
@@ -643,6 +650,7 @@ impl ModelVariant {
             FIELD_ECOLOGY_V1 => Ok(Self::Baseline),
             FIELD_ECOLOGY_V1_CHEMISTRY_ONLY => Ok(Self::ChemistryOnly),
             FIELD_ECOLOGY_V1_FROZEN_DECISIONS => Ok(Self::FrozenDecisions),
+            FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS => Ok(Self::ShuffledDecisions),
             FIELD_ECOLOGY_V1_FRESH_OFFSPRING => Ok(Self::FreshOffspring),
             FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE => Ok(Self::ShuffledInheritance),
             FIELD_ECOLOGY_V1_UNGATED_MOTION => Ok(Self::UngatedMotion),
@@ -662,6 +670,7 @@ impl ModelVariant {
             FIELD_ECOLOGY_V2_FRESH_OFFSPRING => Ok(Self::V2FreshOffspring),
             FIELD_ECOLOGY_V2_FIXED_CONTROLLER => Ok(Self::V2FixedController),
             FIELD_ECOLOGY_V2_FROZEN_DECISIONS => Ok(Self::V2FrozenDecisions),
+            FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS => Ok(Self::V2ShuffledDecisions),
             FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE => Ok(Self::V2ShuffledInheritance),
             other => Err(CoreError::UnknownAlgorithm {
                 role: "model",
@@ -682,6 +691,7 @@ impl ModelVariant {
                 | Self::V2FreshOffspring
                 | Self::V2FixedController
                 | Self::V2FrozenDecisions
+                | Self::V2ShuffledDecisions
                 | Self::V2ShuffledInheritance
         )
     }
@@ -699,6 +709,14 @@ impl ModelVariant {
     #[must_use]
     pub const fn freezes_decisions(self) -> bool {
         matches!(self, Self::FrozenDecisions | Self::V2FrozenDecisions)
+    }
+
+    /// Whether each tick's due cohort receives a single-cycle permutation
+    /// of its computed action vectors. Recurrent state and evaluation costs
+    /// stay with the organism that computed them.
+    #[must_use]
+    pub const fn shuffles_decisions(self) -> bool {
+        matches!(self, Self::ShuffledDecisions | Self::V2ShuffledDecisions)
     }
 
     /// Whether actions decode from an all-zero raw output (the
@@ -2853,11 +2871,15 @@ impl World {
                 } else {
                     true
                 };
-                // Frozen-decision worlds still compute this evaluation and
-                // evolve its recurrent state, but deliberately keep their
-                // first action outputs. The trace describes the computation,
-                // whereas `decoded` below describes the selected actions.
-                if (!outputs_match && !self.rules.variant.freezes_decisions()) || !state_matches {
+                // These controls still compute the organism's own evaluation
+                // and recurrent state, but apply frozen or permuted actions.
+                // The trace describes that computation; `decoded` below
+                // describes the selected actions.
+                if (!outputs_match
+                    && !self.rules.variant.freezes_decisions()
+                    && !self.rules.variant.shuffles_decisions())
+                    || !state_matches
+                {
                     return Err(CoreError::StateConflict {
                         operation: "inspect organism",
                         detail: format!(
@@ -3500,28 +3522,32 @@ impl World {
             && rules.v2.sensors().observation_width() == SENSOR_WIDTH
             && rules.recurrent_state_width == 0
             && !rules.variant.decides_from_zero();
-        let mut overlap =
-            (uptake_state.backend.is_none() && lanes.len() >= 2).then(|| OverlapPhase56 {
-                demands,
-                grants,
-                by_demand,
-                compositions,
-                packet_compositions,
-                spatial_uptake,
-                working,
-                settle_tiles,
-                crowding_counts,
-                from,
-                watch_organism: watch.organism,
-                run_fused_chem: settle_state.backend.is_none(),
-                can_apply_grants,
-                uptake_result: None,
-                fused_chem_done: false,
-                working_result: None,
-                working_spatial: false,
-                pre_settled_tiles: 0,
-                grants_applied: false,
-            });
+        // The shuffled control applies a cohort-wide action barrier before
+        // any settlement; backend evaluation itself remains batched.
+        let mut overlap = (uptake_state.backend.is_none()
+            && lanes.len() >= 2
+            && !rules.variant.shuffles_decisions())
+        .then(|| OverlapPhase56 {
+            demands,
+            grants,
+            by_demand,
+            compositions,
+            packet_compositions,
+            spatial_uptake,
+            working,
+            settle_tiles,
+            crowding_counts,
+            from,
+            watch_organism: watch.organism,
+            run_fused_chem: settle_state.backend.is_none(),
+            can_apply_grants,
+            uptake_result: None,
+            fused_chem_done: false,
+            working_result: None,
+            working_spatial: false,
+            pre_settled_tiles: 0,
+            grants_applied: false,
+        });
         let evaluated = decide_with(
             rules,
             population,
@@ -3606,6 +3632,19 @@ impl World {
                     rows.len()
                 ),
             });
+        }
+        // Reuse this index buffer for phase 8's birth intents after the
+        // control's due cohort has been shuffled and cleared.
+        let mut intent_indices = Vec::new();
+        if rules.variant.shuffles_decisions() {
+            shuffle_decisions(
+                rules,
+                rows,
+                row_to_spatial,
+                [from, to],
+                decisions,
+                &mut intent_indices,
+            )?;
         }
         let decision_count = decisions.len();
         let pre_settled_tiles = if precomputed_working_spatial == spatial_decisions
@@ -3816,7 +3855,7 @@ impl World {
         }
         let mut live = 0_u64;
         let mut emitted = 0_usize;
-        let mut intent_indices: Vec<usize> = Vec::new();
+        intent_indices.clear();
         let mut precomputed_fates: Option<PrecomputedFates> = None;
         let mut late_dies = false;
         if working.len() >= 1_024 && lanes.len() > 1 {
@@ -7011,6 +7050,92 @@ fn retain_frozen_actions(
         }
     }
     Ok(())
+}
+
+/// Shuffle only newly evaluated actions in stable organism-identity order.
+/// The decision array may be spatially ordered; every address and cohort
+/// position still comes from `rows`. All controller results have already
+/// passed validation and reference recovery before this barrier.
+fn shuffle_decisions(
+    rules: &Rules,
+    rows: &[Organism],
+    row_to_spatial: &[u32],
+    [from, to]: [Tick; 2],
+    decisions: &mut [Decision],
+    cohort: &mut Vec<usize>,
+) -> Result<(), CoreError> {
+    cohort.clear();
+    reserve_for(cohort, rows.len(), "shuffled decision cohort")?;
+    let decision_index = |row: usize| row_to_spatial.get(row).map_or(row, |&index| index as usize);
+    for (row, organism) in rows.iter().enumerate() {
+        let decision =
+            decisions
+                .get(decision_index(row))
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "shuffle decisions",
+                    detail: format!("{} has no decision", organism.id),
+                })?;
+        if decision.evaluated {
+            if decision.held.evaluated_at() != Some(to) {
+                return Err(CoreError::StateConflict {
+                    operation: "shuffle decisions",
+                    detail: format!("{} was not evaluated at this boundary", organism.id),
+                });
+            }
+            cohort.push(row);
+        }
+    }
+    if cohort.len() < 2 {
+        cohort.clear();
+        return Ok(());
+    }
+    let lane = Lane::new(0, LaneKind::DecisionShuffle, 0)?;
+    for i in (1..cohort.len()).rev() {
+        let row = cohort[i];
+        let word = rules.rng.word0(Address {
+            stream: Stream::Controls,
+            entity: rows[row].id.get(),
+            ordinal: from.get(),
+            lane,
+            draw: 0,
+        });
+        let j = choose(word, i).ok_or_else(|| CoreError::StateConflict {
+            operation: "shuffle decisions",
+            detail: "a nonempty donor prefix could not be selected".to_owned(),
+        })?;
+        let left = decision_index(row);
+        let right = decision_index(cohort[j]);
+        let left_held = decisions[left].held;
+        let right_held = decisions[right].held;
+        replace_held_actions(&mut decisions[left].held, &right_held, to)?;
+        replace_held_actions(&mut decisions[right].held, &left_held, to)?;
+    }
+    for &row in cohort.iter() {
+        let decision = &mut decisions[decision_index(row)];
+        decode_held_into(rules, &rows[row], &decision.held, &mut decision.actions)?;
+    }
+    cohort.clear();
+    Ok(())
+}
+
+/// Replace an action prefix without transferring the donor's recurrent
+/// state. The caller supplies the common evaluation boundary of the cohort.
+fn replace_held_actions(
+    held: &mut HeldOutput,
+    donor: &HeldOutput,
+    to: Tick,
+) -> Result<(), CoreError> {
+    let outputs = donor.outputs().ok_or_else(|| CoreError::StateConflict {
+        operation: "shuffle decisions",
+        detail: "a due donor holds no evaluated actions".to_owned(),
+    })?;
+    let state_width = held.recurrent_state().len();
+    if state_width == 0 {
+        held.write_evaluated_slice(to, outputs)
+    } else {
+        let state = held.recurrent_state_array();
+        held.write_evaluated_recurrent_slice(to, outputs, &state[..state_width])
+    }
 }
 
 /// Populate optional v2 non-recurrent sensor slots (`dual-carrier-trails`,
@@ -11853,8 +11978,9 @@ fn decide_batched(
     outputs.clear();
     let mut device_nanoseconds = 0;
     if !jobs.is_empty() {
-        if let Err(error) = controller_call(unusable, "evaluate controllers", || device.evaluate(&jobs, outputs))
-        {
+        if let Err(error) = controller_call(unusable, "evaluate controllers", || {
+            device.evaluate(&jobs, outputs)
+        }) {
             return Ok(Batched::Device(error));
         }
         device_nanoseconds = device.last_device_nanoseconds();

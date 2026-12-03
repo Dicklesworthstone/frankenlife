@@ -46,9 +46,10 @@ use flife_core::config::ChemistryConfig;
 use flife_core::model::{
     FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V1_CHEMISTRY_ONLY, FIELD_ECOLOGY_V1_CONTACT,
     FIELD_ECOLOGY_V1_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FROZEN_DECISIONS,
-    FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
-    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE,
+    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
+    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS,
     FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
 };
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream};
@@ -199,6 +200,10 @@ fn the_model_key_names_each_variant_and_refuses_others() {
             FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE,
             ModelVariant::ShuffledInheritance,
         ),
+        (
+            FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+            ModelVariant::ShuffledDecisions,
+        ),
         (FIELD_ECOLOGY_V1_UNGATED_MOTION, ModelVariant::UngatedMotion),
         (FIELD_ECOLOGY_V2, ModelVariant::V2),
         (
@@ -220,6 +225,10 @@ fn the_model_key_names_each_variant_and_refuses_others() {
         (
             FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
             ModelVariant::V2ShuffledInheritance,
+        ),
+        (
+            FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS,
+            ModelVariant::V2ShuffledDecisions,
         ),
     ] {
         assert_eq!(ModelVariant::of(name), Ok(variant));
@@ -378,6 +387,470 @@ fn a_fresh_offspring_child_holds_the_founder_genome_of_its_own_identity() {
                 "{identical_to_parent} of {compared} identical"
             );
         }
+    }
+}
+
+/// Small action-shuffle assays keep all other rules matched. The v2 case
+/// includes recurrent differentiation and the wider motor action layout.
+fn decision_shuffle_config(model: &str, founders: u32, dtype: &str, recurrent: bool) -> RunConfig {
+    let v2 = model.starts_with("field-ecology-v2");
+    let tail = if v2 {
+        r#"
+[v2]
+profile = "minimal"
+
+[v2.differentiation]
+enabled = true
+state_width = 4
+state_inheritance = "asymmetric-stem-v1"
+
+[v2.motor]
+enabled = true
+"#
+    } else {
+        ""
+    };
+    let mut cfg = RunConfig::from_toml(&ecology_toml(model, &[], tail)).expect("assay parses");
+    cfg.population.initial_count = founders;
+    cfg.population.maximum_count = 64;
+    cfg.population.initial_energy = 100.0;
+    cfg.population.capacity_policy = "refuse-excess-births-v1".to_owned();
+    cfg.controller.hidden_widths = vec![8];
+    cfg.controller.evaluation_interval_ticks = 4;
+    cfg.controller.canonical_weight_dtype = dtype.to_owned();
+    cfg.architecture_mutation.enabled = false;
+    cfg.emission.maximum_fractional_rate_per_second = 0.0;
+    cfg.reproduction.maximum_attempt_rate_per_second = 0.0;
+    cfg.execution.cpu_workers = 1;
+    if recurrent && !v2 {
+        cfg.controller.family = "independent-recurrent-mlp-v1".to_owned();
+        cfg.controller.recurrent_state_width = Some(4);
+        cfg.architecture_mutation.catalog = "recurrent-104-36-catalog-v1".to_owned();
+    }
+    cfg
+}
+
+fn shuffle_action_bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+/// Use upstream Philox's full block and spell out the exact integer choice,
+/// independently of the engine's word-0 and choose helpers.
+fn shuffled_decision_donors(
+    config: &ValidatedConfig,
+    cohort: &[flife_core::ids::OrganismId],
+    from: flife_core::Tick,
+) -> Vec<usize> {
+    let rng = SemanticRng::from_config(config).expect("rng");
+    let lane = Lane::new(0, LaneKind::DecisionShuffle, 0).expect("decision shuffle lane");
+    let mut donors: Vec<_> = (0..cohort.len()).collect();
+    for i in (1..donors.len()).rev() {
+        let word = rng.block_via_fnp(Address {
+            stream: Stream::Controls,
+            entity: cohort[i].get(),
+            ordinal: from.get(),
+            lane,
+            draw: 0,
+        })[0];
+        let upper = u128::try_from(i).expect("prefix fits");
+        let j = usize::try_from((u128::from(word >> 12) * upper) >> 52).expect("donor fits");
+        donors.swap(i, j);
+    }
+    donors
+}
+
+fn publish_decision_commands(
+    world: &mut World,
+    commands: &[flife_engine::Intervention],
+) -> TickReport {
+    match world.step_with(commands).expect("the tick advances") {
+        Stepped::Published(report) => *report,
+        Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    }
+}
+
+/// The ordinary world's first evaluation is an independent oracle for each
+/// complete action vector and each organism's new recurrent state. Include
+/// sparse identities so physical/cohort indices cannot replace stable IDs.
+#[test]
+fn shuffled_decisions_preserve_action_cohorts_and_own_recurrent_state() {
+    for (base_model, shuffled_model, dtype, recurrent) in [
+        (
+            FIELD_ECOLOGY_V1,
+            FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+            "f32",
+            false,
+        ),
+        (
+            FIELD_ECOLOGY_V1,
+            FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+            "f16",
+            true,
+        ),
+        (
+            FIELD_ECOLOGY_V2,
+            FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS,
+            "f32",
+            true,
+        ),
+    ] {
+        for (founders, remove_middle) in [(0, false), (1, false), (8, false), (8, true)] {
+            let mut cfg = decision_shuffle_config(base_model, founders, dtype, recurrent);
+            let base_cfg = validate(cfg.clone()).expect("baseline");
+            cfg.model = shuffled_model.to_owned();
+            let shuffled_cfg = validate(cfg).expect("shuffled control");
+            assert_ne!(base_cfg.config_hash(), shuffled_cfg.config_hash());
+            let mut baseline = found(&base_cfg);
+            let mut shuffled = found(&shuffled_cfg);
+            assert_eq!(genomes(&baseline), genomes(&shuffled));
+            let watched = shuffled
+                .population()
+                .iter()
+                .next()
+                .map(|organism| organism.id);
+            baseline.watch(watched);
+            shuffled.watch(watched);
+            let commands = if remove_middle {
+                let removed = shuffled.population().iter().nth(3).expect("middle founder");
+                vec![flife_engine::Intervention::RemoveOrganisms {
+                    center: removed.position,
+                    radius: 1e-6,
+                    disposition: flife_engine::Disposition::Recycle,
+                }]
+            } else {
+                Vec::new()
+            };
+            let normal = publish_decision_commands(&mut baseline, &commands);
+            let permuted = publish_decision_commands(&mut shuffled, &commands);
+            assert!(normal.births.is_empty() && permuted.births.is_empty());
+            assert_eq!(normal.deaths.len(), usize::from(remove_middle));
+            assert_eq!(permuted.deaths, normal.deaths);
+            let originals: Vec<_> = baseline.population().iter().collect();
+            let cohort: Vec<_> = originals.iter().map(|organism| organism.id).collect();
+            assert_eq!(normal.evaluated, cohort.len());
+            assert_eq!(permuted.evaluated, normal.evaluated);
+            assert_eq!(genomes(&baseline), genomes(&shuffled));
+            for flow in [Flow::ControllerCost, Flow::SensorCost, Flow::Maintenance] {
+                assert_eq!(
+                    permuted.closure.flow(flow).to_bits(),
+                    normal.closure.flow(flow).to_bits(),
+                    "{shuffled_model}/{dtype}: {flow:?}"
+                );
+            }
+            if !cohort.is_empty() {
+                assert!(permuted.closure.flow(Flow::ControllerCost) > 0.0);
+            }
+            let donors = shuffled_decision_donors(&shuffled_cfg, &cohort, normal.from);
+            let mut expected_multiset = Vec::new();
+            let mut actual_multiset = Vec::new();
+            let mut changed_actions = 0;
+            let mut different_donor_states = 0;
+            for (i, own) in originals.iter().enumerate() {
+                let donor = &originals[donors[i]];
+                let actual = shuffled
+                    .population()
+                    .get(own.id)
+                    .expect("recipient survives");
+                let own_actions = shuffle_action_bits(own.held.outputs().expect("own actions"));
+                let donor_actions =
+                    shuffle_action_bits(donor.held.outputs().expect("donor actions"));
+                let actual_actions =
+                    shuffle_action_bits(actual.held.outputs().expect("selected actions"));
+                assert_eq!(
+                    actual_actions, donor_actions,
+                    "{shuffled_model}/{dtype}: exact donor for {}",
+                    own.id
+                );
+                assert_eq!(
+                    shuffle_action_bits(actual.held.recurrent_state()),
+                    shuffle_action_bits(own.held.recurrent_state()),
+                    "recurrent physiology belongs to the recipient"
+                );
+                assert_eq!(actual.held.evaluated_at(), own.held.evaluated_at());
+                assert_eq!(actual.held.evaluated_at(), Some(normal.tick));
+                if recurrent {
+                    assert_eq!(actual.held.recurrent_state().len(), 4);
+                }
+                if cohort.len() > 1 {
+                    assert_ne!(donors[i], i, "a multi-organism cohort has no self-donor");
+                }
+                changed_actions += usize::from(actual_actions != own_actions);
+                different_donor_states += usize::from(
+                    shuffle_action_bits(own.held.recurrent_state())
+                        != shuffle_action_bits(donor.held.recurrent_state()),
+                );
+                expected_multiset.push(own_actions);
+                actual_multiset.push(actual_actions);
+            }
+            expected_multiset.sort();
+            actual_multiset.sort();
+            assert_eq!(
+                actual_multiset, expected_multiset,
+                "no output is copied or lost"
+            );
+            if cohort.len() > 1 {
+                assert!(
+                    changed_actions > 0,
+                    "the baseline assignment must fail this oracle"
+                );
+                if recurrent {
+                    assert!(
+                        different_donor_states > 0,
+                        "the fixture must distinguish own state from donor state"
+                    );
+                }
+            } else {
+                assert_eq!(changed_actions, 0, "empty/singleton cohorts are unchanged");
+            }
+            if let Some(watched) = watched {
+                let before = shuffled.digest();
+                let snapshot = shuffled
+                    .organism_snapshot(watched)
+                    .expect("shuffled actions remain inspectable")
+                    .expect("watched founder");
+                let own = baseline
+                    .organism_snapshot(watched)
+                    .expect("own trace")
+                    .expect("own founder");
+                let donor = baseline
+                    .organism_snapshot(cohort[donors[0]])
+                    .expect("donor actions")
+                    .expect("donor founder");
+                assert_eq!(
+                    snapshot
+                        .sensed
+                        .as_ref()
+                        .expect("own sensors")
+                        .observation
+                        .gradients,
+                    own.sensed
+                        .as_ref()
+                        .expect("baseline sensors")
+                        .observation
+                        .gradients,
+                    "gradients stay local"
+                );
+                assert_eq!(
+                    snapshot
+                        .activations
+                        .as_ref()
+                        .expect("own activations")
+                        .hidden,
+                    own.activations
+                        .as_ref()
+                        .expect("baseline activations")
+                        .hidden,
+                    "the trace is the recipient's actual computation"
+                );
+                assert_eq!(
+                    snapshot.decoded, donor.decoded,
+                    "inspection shows selected actions"
+                );
+                assert_eq!(shuffled.digest(), before, "inspection is read-only");
+            }
+        }
+    }
+}
+
+/// Holding the permuted raw outputs is not enough: phase 7 must consume
+/// their decoded actions. With emission disabled, v1's pre-split budgets
+/// are matched, so each recipient must choose its donor's child share.
+#[test]
+fn shuffled_decisions_apply_the_donor_actions_to_reproduction() {
+    let mut cfg = decision_shuffle_config(FIELD_ECOLOGY_V1, 8, "f32", false);
+    cfg.reproduction.maximum_attempt_rate_per_second = 1_000_000.0;
+    cfg.reproduction.cooldown_seconds = 0.0;
+    let base_cfg = validate(cfg.clone()).expect("baseline");
+    cfg.model = FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS.to_owned();
+    let shuffled_cfg = validate(cfg).expect("shuffled");
+    let mut baseline = found(&base_cfg);
+    let mut shuffled = found(&shuffled_cfg);
+    let cohort: Vec<_> = baseline.population().ids().collect();
+    let normal = publish(&mut baseline);
+    let permuted = publish(&mut shuffled);
+    assert_eq!(normal.births.len(), cohort.len());
+    assert_eq!(permuted.births.len(), cohort.len());
+    assert!(normal.deaths.is_empty() && permuted.deaths.is_empty());
+    let shares = |world: &World, report: &TickReport| -> BTreeMap<_, _> {
+        report
+            .births
+            .iter()
+            .map(|birth| {
+                let child = world.population().get(birth.child).expect("child");
+                let parent = world.population().get(birth.parent).expect("parent");
+                (birth.parent, child.energy / (child.energy + parent.energy))
+            })
+            .collect()
+    };
+    let normal_shares = shares(&baseline, &normal);
+    let selected_shares = shares(&shuffled, &permuted);
+    let donors = shuffled_decision_donors(&shuffled_cfg, &cohort, normal.from);
+    let mut changed = 0;
+    for (i, id) in cohort.iter().enumerate() {
+        let actual = selected_shares[id];
+        let expected = normal_shares[&cohort[donors[i]]];
+        assert!((actual - expected).abs() < 1e-12, "donor share for {id}");
+        changed += usize::from((actual - normal_shares[id]).abs() > 1e-6);
+    }
+    assert!(changed > 0, "unchanged decoded decisions must fail");
+}
+
+/// Due cohorts are selected at normal cadence; a newborn still forces its
+/// first evaluation. All held actions and own state survive cancellation,
+/// storage rearrangement, worker changes and checkpoint continuation.
+#[test]
+fn shuffled_decisions_preserve_cadence_and_replay_with_newborns() {
+    for (model, dtype) in [
+        (FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS, "f16"),
+        (FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS, "f32"),
+    ] {
+        let mut cfg = decision_shuffle_config(model, 8, dtype, true);
+        cfg.reproduction.maximum_attempt_rate_per_second = 1_000_000.0;
+        cfg.reproduction.cooldown_seconds = 0.125;
+        let cfg = validate(cfg).expect("recurrent shuffled control");
+        let profile = NumericalProfile::reference_f32().expect("profile");
+        let mut world = World::found(&cfg, Arrangement::FreeList, profile).expect("free list");
+        let mut compact = World::found(&cfg, Arrangement::Compact, profile).expect("compact");
+        compact
+            .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+            .expect("workers");
+        let watched = world.population().ids().next().expect("founder");
+        world.watch(Some(watched));
+        let mut resumed = None;
+        let mut births = 0;
+        let mut forced_newborns = 0;
+        let mut held_ticks = 0;
+        let mut changed_due_actions = 0;
+        for tick in 1..=40_u64 {
+            let mut previous: BTreeMap<_, _> =
+                world.population().iter().map(|o| (o.id, o)).collect();
+            let commands = if tick == 9 {
+                let removed = world.population().iter().nth(3).expect("middle founder");
+                previous.remove(&removed.id);
+                vec![flife_engine::Intervention::RemoveOrganisms {
+                    center: removed.position,
+                    radius: 1e-6,
+                    disposition: flife_engine::Disposition::Recycle,
+                }]
+            } else {
+                Vec::new()
+            };
+            let expected_evaluations = previous
+                .values()
+                .filter(|o| !o.held.is_valid() || u64::from(o.phase) == tick % 4)
+                .count();
+            let prepared = if tick == 17 {
+                let before = world.digest();
+                let Advance::Ready(candidate) = world
+                    .advance_with(&commands)
+                    .expect("prepare shuffled birth cohort")
+                else {
+                    panic!("unexpected pause");
+                };
+                let report = candidate.report().clone();
+                candidate.cancel();
+                assert_eq!(
+                    world.digest(),
+                    before,
+                    "cancel preserves actions and recurrent state"
+                );
+                Some(report)
+            } else {
+                None
+            };
+            let report = publish_decision_commands(&mut world, &commands);
+            if let Some(prepared) = prepared {
+                assert_eq!(report, prepared, "retry has the same semantic shuffle");
+            }
+            assert_eq!(report.evaluated, expected_evaluations);
+            assert_eq!(report, publish_decision_commands(&mut compact, &commands));
+            assert_eq!(
+                world.digest(),
+                compact.digest(),
+                "layout/workers at tick {tick}"
+            );
+            if let Some(restored) = resumed.as_mut() {
+                assert_eq!(report, publish_decision_commands(restored, &commands));
+                assert_eq!(
+                    world.digest(),
+                    restored.digest(),
+                    "checkpoint at tick {tick}"
+                );
+            }
+            if tick == 9 {
+                assert_eq!(report.deaths.len(), 1, "create a real storage hole");
+            }
+            for birth in &report.births {
+                births += 1;
+                let child = world.population().get(birth.child).expect("child");
+                assert_eq!(child.held.outputs(), None, "actions are not inherited");
+                assert_eq!(
+                    child.held.evaluated_at(),
+                    None,
+                    "first evaluation remains due"
+                );
+            }
+            for organism in world.population().iter() {
+                let Some(before) = previous.get(&organism.id) else {
+                    continue;
+                };
+                let due = !before.held.is_valid() || u64::from(before.phase) == tick % 4;
+                if due {
+                    assert_eq!(organism.held.evaluated_at().map(|at| at.get()), Some(tick));
+                    assert_eq!(organism.held.recurrent_state().len(), 4);
+                    if let Some(old) = before.held.outputs() {
+                        changed_due_actions += usize::from(
+                            shuffle_action_bits(old)
+                                != shuffle_action_bits(
+                                    organism.held.outputs().expect("new actions"),
+                                ),
+                        );
+                    } else if organism.parent.is_some() && u64::from(organism.phase) != tick % 4 {
+                        forced_newborns += 1;
+                    }
+                } else {
+                    assert_eq!(
+                        organism.held, before.held,
+                        "off-phase actions/state stay held"
+                    );
+                    held_ticks += 1;
+                }
+            }
+            if let Some(snapshot) = world
+                .organism_snapshot(watched)
+                .expect("own recurrent trace")
+            {
+                assert_eq!(
+                    snapshot.activations.as_ref().map(|trace| trace.tick),
+                    snapshot.organism.held.evaluated_at()
+                );
+            }
+            if tick == 17 {
+                assert!(
+                    report.births.len() > 1,
+                    "checkpoint a newborn cohort before evaluation"
+                );
+                let mut writer = CheckpointWriter::new(model);
+                world
+                    .write_checkpoint(&mut writer)
+                    .expect("write checkpoint");
+                let bytes = writer.finish().expect("finish checkpoint");
+                let reader =
+                    CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parse");
+                let restored = World::read_checkpoint(&reader, profile).expect("restore");
+                assert_eq!(restored.config().config().model, model);
+                assert_eq!(restored.digest(), world.digest());
+                resumed = Some(restored);
+            }
+        }
+        assert!(
+            births > 0 && forced_newborns > 0,
+            "exercise off-phase newborns"
+        );
+        assert!(
+            held_ticks > 0 && changed_due_actions > 0,
+            "preserve the configured cadence"
+        );
     }
 }
 

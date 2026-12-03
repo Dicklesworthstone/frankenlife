@@ -232,6 +232,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     },
     AlgorithmEntry {
         status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_decisions_preserve_action_cohorts_and_own_recurrent_state",
+        },
+        ..entry(
+            "field-ecology-v1-shuffled-decisions",
+            Role::Model,
+            "§15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
             evidence: "test:flife-engine::tests/ablation.rs::shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets",
         },
         ..entry(
@@ -380,6 +391,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         },
         ..entry(
             "field-ecology-v2-frozen-decisions",
+            Role::Model,
+            "V2-EPIC, §15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_decisions_preserve_action_cohorts_and_own_recurrent_state",
+        },
+        ..entry(
+            "field-ecology-v2-shuffled-decisions",
             Role::Model,
             "V2-EPIC, §15.3, H2",
             "FL-041",

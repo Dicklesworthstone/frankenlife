@@ -1025,6 +1025,38 @@ fn shuffled_inheritance_controls_preserve_configuration_and_model_family() {
 }
 
 #[test]
+fn shuffled_decision_controls_preserve_configuration_and_model_family() {
+    for model in [
+        "field-ecology-v1",
+        "field-ecology-v2",
+        "field-ecology-v1-shuffled-decisions",
+        "field-ecology-v2-shuffled-decisions",
+    ] {
+        let base = appendix_a().replacen(
+            "model = \"field-ecology-v1\"",
+            &format!("model = \"{model}\""),
+            1,
+        );
+        let text = format!(
+            "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+             [[conditions]]\nname = \"control\"\n\
+             [[conditions]]\nname = \"shuffled\"\nablation = \"shuffled-decisions\"\n"
+        );
+        let experiment = Experiment::new(spec(&text), &base).expect("a registered control");
+        let control = experiment.configuration(0, 1).expect("the baseline");
+        let shuffled = experiment
+            .configuration(1, 1)
+            .expect("the shuffled condition");
+        let mut expected = control.config().clone();
+        if !model.ends_with("-shuffled-decisions") {
+            expected.model = format!("{model}-shuffled-decisions");
+        }
+        assert_eq!(shuffled.config(), &expected, "{model}");
+        assert_eq!(shuffled.v2_feature_bitmask(), control.v2_feature_bitmask());
+    }
+}
+
+#[test]
 fn a_run_is_measured_by_its_last_metrics_record_only_at_its_end() {
     let text = format!(
         "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n{EMISSION_CONDITIONS}"
@@ -1125,6 +1157,10 @@ fn ablations_refuse_to_silently_replace_other_model_rules() {
         ("field-ecology-v1-ungated-motion", "chemistry-only"),
         ("field-ecology-v1-ungated-motion", "frozen-decisions"),
         ("field-ecology-v2-fixed-controller", "frozen-decisions"),
+        ("field-ecology-v1-contact", "shuffled-decisions"),
+        ("field-ecology-v1-chemistry-only", "shuffled-decisions"),
+        ("field-ecology-v2-frozen-decisions", "shuffled-decisions"),
+        ("field-ecology-v2-shuffled-decisions", "chemistry-only"),
         ("field-ecology-v1-ungated-motion", "fresh-offspring"),
         ("field-ecology-v1-chemistry-only", "fresh-offspring"),
         ("field-ecology-v1-fresh-offspring", "chemistry-only"),

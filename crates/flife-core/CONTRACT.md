@@ -304,6 +304,12 @@ Every issue is reported, not just the first.
   newborn cohort. `LaneKind::InheritanceShuffle` adds code 11 on the birth stream; every existing lane code
   and baseline address stays unchanged. The v2 identity keeps the configured modular features. Full semantics
   and direct cohort, budget, worker/layout and checkpoint regressions belong to `flife-engine`.
+- FL-041's `field-ecology-v1-shuffled-decisions` and `field-ecology-v2-shuffled-decisions` permute only
+  the raw action vectors of each tick's due-evaluation cohort, in stable identity order. Controllers still
+  evaluate on their own inputs, update their own recurrent state, and pay normal costs; non-due and singleton
+  cohorts are unchanged. `Stream::Controls` adds the frozen tag `controls` and `LaneKind::DecisionShuffle`
+  adds code 12, leaving every previous code and draw unchanged. The model identity records the control;
+  existing held actions and recurrent state suffice for exact checkpoint continuation.
 - Every other entry is `Specified`: defined in the plan and owned by the named FL item, with no known-answer
   vectors yet. A run naming one cannot pass G1 or G3 until its owner implements it.
 - An `Implemented` entry cites a `test:<crate>::<path>::<fn>`, and the registry test checks that the cited

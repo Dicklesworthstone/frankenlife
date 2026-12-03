@@ -20,6 +20,14 @@ pub const FIELD_ECOLOGY_V1_CHEMISTRY_ONLY: &str = "field-ecology-v1-chemistry-on
 /// without held actions and obtains its own on its forced first evaluation.
 pub const FIELD_ECOLOGY_V1_FROZEN_DECISIONS: &str = "field-ecology-v1-frozen-decisions";
 
+/// `field-ecology-v1` with a deterministic single-cycle permutation of raw
+/// action vectors among each tick's due controllers (plan §15.3, H2; FL-041).
+/// Every controller still evaluates on its own inputs and recurrent state,
+/// and pays its normal cost. Only actions change owners; recurrent state,
+/// gradients and evaluation cadence stay local. Non-due and singleton
+/// cohorts are unchanged, and assigned actions are held until next due.
+pub const FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS: &str = "field-ecology-v1-shuffled-decisions";
+
 /// `field-ecology-v1` with one rule changed, for the inheritance control
 /// (plan §15.3 "freshly randomized offspring", §21.6; FL-041): a newborn's
 /// genome is drawn as a founder's would be at the newborn's own organism
@@ -124,6 +132,11 @@ pub const FIELD_ECOLOGY_V2_FIXED_CONTROLLER: &str = "field-ecology-v2-fixed-cont
 /// the first evaluated actions stay fixed while recurrent state evolves.
 pub const FIELD_ECOLOGY_V2_FROZEN_DECISIONS: &str = "field-ecology-v2-frozen-decisions";
 
+/// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS`]'s
+/// due-cohort action permutation. Each organism retains its own recurrent
+/// state, including separately declared state-mediated V2 effects.
+pub const FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS: &str = "field-ecology-v2-shuffled-decisions";
+
 /// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE`]'s
 /// admitted-newborn genome permutation. Epigenetic state and initial
 /// polarity orientation still come from the reproductive parent.
@@ -139,6 +152,7 @@ pub fn is_v2_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V2_FRESH_OFFSPRING
             | FIELD_ECOLOGY_V2_FIXED_CONTROLLER
             | FIELD_ECOLOGY_V2_FROZEN_DECISIONS
+            | FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS
             | FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE
     )
 }

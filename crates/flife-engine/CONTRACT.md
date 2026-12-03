@@ -679,6 +679,28 @@ each runs and owns the field.
   namespace, allocation or checkpoint version is needed. A watched snapshot traces the latest actual evaluation
   while `decoded` reports the frozen selected actions. V2 correlation diagnostics continue measuring those
   selected actions across the population; different founders can have different frozen actions.
+- `field-ecology-v1-shuffled-decisions` and `field-ecology-v2-shuffled-decisions`: every due controller
+  evaluates its own genome on its own inputs and recurrent state, with normal validation, reference recovery,
+  cadence and costs. After all evaluations, the due cohort in ascending stable organism identity receives a
+  Sattolo single-cycle permutation of its raw action vectors. Zero/singleton cohorts and non-due organisms are
+  unchanged; with two or more due organisms no recipient keeps its own vector's donor identity. Identical
+  action values can still coincide. Descending index `i` swaps with `choose(word, i)` in `0..i`, using
+  `(controls, recipient organism, input tick, lane (0, decision-shuffle, 0), 0)`: the `Stream::Controls`
+  tag is `controls` and `LaneKind::DecisionShuffle` has frozen code 12. This samples single cycles, not all
+  possible derangements, and changes no existing draw address.
+  Only raw action vectors move. Each recipient retains its own new recurrent state, evaluation tick, evaluated
+  flag and local gradients, then decodes its assigned actions normally. The exact due-cohort action multiset
+  and evaluation charges are preserved, while subsequent emission, motion and reproduction may differ.
+  Held actions stay with the recipient until its next due evaluation; newborns still force their first
+  evaluation. Genomes, their inheritance and separately declared state-mediated V2 effects are unchanged.
+  The permutation is a candidate-only barrier before settlement. Off-CPU early settlement overlap is disabled
+  for this control, while controller batching and recovery remain enabled. Spatial decision arrays are mapped
+  back to stable row order for cohort construction and random addresses. The index buffer is cleared and reused
+  for phase 8 birth intents, without a second per-population buffer.
+  Existing checkpoints retain the applied action vectors, each organism's own state and the model identity,
+  so cancellation and replay need no new persistent field or checkpoint version. Watched activations describe
+  the organism's own computation; decoded actions describe the assigned donor vector. Action mismatch with the
+  own-controller trace is expected, but recurrent-state mismatch remains an inspection error.
 - `field-ecology-v1-shuffled-inheritance` and `field-ecology-v2-shuffled-inheritance`: normal attempts,
   mutation, admission and rejection finish first. The accepted births, in ascending child identity, then
   receive a Sattolo single-cycle permutation of their sealed genomes, mutation records and genomic donor
@@ -746,7 +768,8 @@ each runs and owns the field.
   are staged); one birth or introduction event, one death in the report and one controller job. Candidate
   retirement references, including geometric spare capacity, and two identity/credit lists during growth or
   an introduction trial add 48 bytes per organism on 64-bit hosts. The bound uses the represented types' sizes
-  and reserves each list before filling it.
+  and reserves each list before filling it. Shuffled-decision cohort indices reuse the phase 8 birth-intent
+  buffer, which is cleared between the two uses.
 - `footprint()` does not change as the world steps. No result depends on any of this.
 
 **Invariants — inspection (FL-021; §14.2, §21.2 INV-09).**
@@ -1558,7 +1581,8 @@ velocity, first-order splitting at the configured fixed timestep.
   contract's cone-tolerance gap).
 - Sensor gradients come from FL-007.
 - A Metal implementation is FL-032; its parity with this reference is a separate numerical profile.
-- FL-041: shuffled-controller evaluation is not implemented. The implemented `frozen-decisions` control
-  holds first action outputs, while `shuffled-inheritance` permutes genomes only within each tick's admitted
-  newborn cohort. Neither control changes singleton genomic inheritance or erases epigenetic state inheritance.
+- FL-041: `shuffled-decisions` permutes due raw action vectors after each controller's own evaluation;
+  controller parameters and recurrent physiology stay local. `frozen-decisions` holds first action outputs,
+  while `shuffled-inheritance` permutes genomes only within each tick's admitted newborn cohort.
+  These controls do not erase epigenetic state inheritance or change singleton genomic inheritance.
   `chemistry-only` retains normal controller evaluation cost while decoding zero actions.

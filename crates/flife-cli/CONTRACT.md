@@ -274,7 +274,9 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     `fixed-controller` (weight and replacement probabilities 0 and architecture mutation off; traits still mutate),
     `chemistry-only` (zero selected actions), `fresh-offspring` (founder-drawn newborn genomes), and
     `frozen-decisions` (each organism's first evaluated raw actions held for life, with normal evaluations,
-    modeled costs, recurrent updates and newborn first evaluations), plus `shuffled-inheritance` (a single-cycle
+    modeled costs, recurrent updates and newborn first evaluations), `shuffled-decisions` (a deterministic
+    single-cycle permutation of raw action vectors among the due controllers, preserving each organism's own
+    recurrent state, gradients, evaluation cadence and controller cost), plus `shuffled-inheritance` (a single-cycle
     permutation of normally mutated genomes among each tick's admitted newborns; zero/one births are unchanged).
     Shuffling keeps the cohort's genome/topology multiset, mutation work, admission and birth costs, while
     reproductive lineage, energy, position and non-genetic newborn state stay with the reproductive parent.
@@ -283,7 +285,7 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     omitted zero values read as zero. This exposes how much the control actually shuffled.
     Model-changing controls use registered
     `flife-engine` identities. Chemistry-only and fresh-offspring preserve the v1 contact, inhibition and
-    sorting families; frozen-decisions and shuffled-inheritance support v1 and v2. Unsupported combinations
+    sorting families; frozen-decisions, shuffled-decisions and shuffled-inheritance support v1 and v2. Unsupported combinations
     are refused before any run,
     including fixed-controller on fresh-offspring even when selected through a model override. Configuration-only
     controls retain other existing model rules. The declaration and configuration hash record every override.
@@ -1997,7 +1999,11 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
     An interrupted uncataloged job still restarts from founding; mid-job resumption of its complete metrics is
     not implemented. Retained-world shard import is explicitly unavailable; ordinary distributed records and
     report imports remain supported.
-  - §21.6's shuffled-controller variant is not implemented. `shuffled-inheritance` permutes complete genomes
+  - `shuffled-decisions` implements §15.3's action-shuffling control within each tick's due cohort. It preserves
+    that cohort's exact raw-action multiset and evaluates each controller against its own sensors and recurrent
+    state before reassigning actions. Non-due and singleton cohorts are unchanged. Actions are held until the
+    recipient's next evaluation; controller weights and physiological state stay with their original organism.
+    `shuffled-inheritance` permutes complete genomes
     within a tick's admitted birth cohort; it does not change singleton births or inherited non-genetic state.
     `frozen-decisions`
     freezes action outputs within each lifetime; it does not freeze recurrent physiology, inherited weights, or

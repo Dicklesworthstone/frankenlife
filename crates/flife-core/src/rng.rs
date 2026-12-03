@@ -65,17 +65,21 @@ pub enum Stream {
     /// Reproduction attempts and child offsets (§7.4, A.3 item 10): entity
     /// is the parent organism, ordinal the attempt tick.
     Birth,
+    /// Scientific controls: entity is the recipient organism, ordinal the
+    /// input tick. Dedicated lanes separate independent control mechanisms.
+    Controls,
 }
 
 impl Stream {
     /// Every stream, in code order of declaration.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Founders,
         Self::Mutation,
         Self::SourceChemistry,
         Self::SourcePath,
         Self::SourcePlacement,
         Self::Birth,
+        Self::Controls,
     ];
 
     /// The tag whose bytes are the code.
@@ -88,6 +92,7 @@ impl Stream {
             Self::SourcePath => b"srcpaths",
             Self::SourcePlacement => b"srcplace",
             Self::Birth => b"birthing",
+            Self::Controls => b"controls",
         }
     }
 
@@ -127,6 +132,10 @@ pub enum LaneKind {
     /// birth stream, entity the recipient child's stable identity, ordinal
     /// the input tick, with candidate, index and draw all zero.
     InheritanceShuffle,
+    /// A swap of due controller action vectors (FL-041): the controls stream,
+    /// entity the recipient's stable identity, ordinal the input tick, with
+    /// candidate, index and draw all zero.
+    DecisionShuffle,
 }
 
 impl LaneKind {
@@ -145,6 +154,7 @@ impl LaneKind {
             Self::Position => 9,
             Self::Attempt => 10,
             Self::InheritanceShuffle => 11,
+            Self::DecisionShuffle => 12,
         }
     }
 }

@@ -152,6 +152,13 @@ pub const ABLATIONS: &[Ablation] = &[
         set: &[("model", "\"field-ecology-v1-frozen-decisions\"")],
     },
     Ablation {
+        name: "shuffled-decisions",
+        question: "Does matching neural decisions to their organism matter? (§15.3, H2): \
+                   permute raw action vectors within each tick's due cohort; own recurrent state, \
+                   evaluation costs and cadence stay unchanged, as do singleton cohorts",
+        set: &[("model", "\"field-ecology-v1-shuffled-decisions\"")],
+    },
+    Ablation {
         name: "chemistry-only",
         question: "Do neural decisions matter? (§15.3, H2): controllers are evaluated and \
                    charged as before, but actions decode from an all-zero output",
@@ -250,6 +257,12 @@ fn ablation_set_for_model(
         ("frozen-decisions", "field-ecology-v2" | "field-ecology-v2-frozen-decisions") => {
             &[("model", "\"field-ecology-v2-frozen-decisions\"")]
         }
+        ("shuffled-decisions", "field-ecology-v1" | "field-ecology-v1-shuffled-decisions") => {
+            ablation.set
+        }
+        ("shuffled-decisions", "field-ecology-v2" | "field-ecology-v2-shuffled-decisions") => {
+            &[("model", "\"field-ecology-v2-shuffled-decisions\"")]
+        }
         ("shuffled-inheritance", "field-ecology-v1" | "field-ecology-v1-shuffled-inheritance") => {
             ablation.set
         }
@@ -268,7 +281,14 @@ fn ablation_set_for_model(
                 ),
             ));
         }
-        ("chemistry-only" | "fresh-offspring" | "frozen-decisions" | "shuffled-inheritance", _) => {
+        (
+            "chemistry-only"
+            | "fresh-offspring"
+            | "frozen-decisions"
+            | "shuffled-decisions"
+            | "shuffled-inheritance",
+            _,
+        ) => {
             return Err(spec_error(
                 "ablation",
                 format!(

@@ -8,7 +8,10 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flife_core::model::{FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_FROZEN_DECISIONS};
+use flife_core::model::{
+    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+    FIELD_ECOLOGY_V2_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS,
+};
 use flife_core::{
     CoreError, FeatureOverride, RunConfig, ValidatedConfig, apply_feature_overrides, validate,
 };
@@ -836,6 +839,126 @@ fn frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs(
             report.failure.is_some(),
             "frozen decisions must not hide backend faults"
         );
+    }
+}
+
+/// Shuffling waits for both completed and deferred evaluations, including
+/// whole-batch reference recovery. A backend requesting early CPU overlap
+/// must still apply the same cohort permutation before movement and uptake.
+#[test]
+fn shuffled_decisions_batch_paths_and_recovery_match_reference() {
+    for model in [
+        FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+        FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS,
+    ] {
+        let mut cfg = RunConfig::from_toml(PRESET).expect("the preset parses");
+        cfg.model = model.to_owned();
+        cfg.world.width = 32.0;
+        cfg.world.height = 32.0;
+        cfg.world.grid_width = 32;
+        cfg.world.grid_height = 32;
+        cfg.sources.count = 1;
+        cfg.sources.sigma_world_units = 3.0;
+        cfg.population.initial_count = 8;
+        cfg.population.maximum_count = 64;
+        cfg.population.initial_energy = 100.0;
+        cfg.controller.hidden_widths = vec![8];
+        // Four due jobs leave two completed rows after deferrals, so the
+        // nonfinite fixture also corrupts a different, finite output row.
+        cfg.controller.evaluation_interval_ticks = 2;
+        cfg.architecture_mutation.enabled = false;
+        cfg.reproduction.maximum_attempt_rate_per_second = 0.0;
+        if model == FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS {
+            apply_feature_overrides(
+                &mut cfg,
+                &[
+                    FeatureOverride::V1Compat,
+                    FeatureOverride::Enable("so2-motor,epigenetic-recurrence".to_owned()),
+                ],
+            )
+            .expect("v2 dynamic controller");
+        }
+        let cfg = validate(cfg).expect("shuffled config");
+        let cases: [(&str, Box<dyn ControllerBackend>, bool); 5] = [
+            (
+                "legacy",
+                Box::new(ReferenceBatch {
+                    defer_every: 3,
+                    ..ReferenceBatch::default()
+                }),
+                false,
+            ),
+            (
+                "flat",
+                Box::new(FlatReferenceBatch {
+                    defer_every: 3,
+                    ..FlatReferenceBatch::default()
+                }),
+                false,
+            ),
+            (
+                "overlap",
+                Box::new(OverlappedFlatReferenceBatch {
+                    inner: FlatReferenceBatch {
+                        defer_every: 3,
+                        ..FlatReferenceBatch::default()
+                    },
+                    ..OverlappedFlatReferenceBatch::default()
+                }),
+                false,
+            ),
+            (
+                "overlap failure",
+                Box::new(OverlappedFlatReferenceBatch {
+                    inner: FlatReferenceBatch {
+                        defer_every: 3,
+                        ..FlatReferenceBatch::default()
+                    },
+                    fail_on_call: Some(2),
+                    ..OverlappedFlatReferenceBatch::default()
+                }),
+                true,
+            ),
+            (
+                "overlap nonfinite",
+                Box::new(OverlappedFlatReferenceBatch {
+                    inner: FlatReferenceBatch {
+                        defer_every: 3,
+                        ..FlatReferenceBatch::default()
+                    },
+                    nonfinite_on_call: Some((2, f32::NAN)),
+                    ..OverlappedFlatReferenceBatch::default()
+                }),
+                true,
+            ),
+        ];
+        for (path, backend, fails) in cases {
+            if path.starts_with("overlap") {
+                assert!(backend.prefers_cpu_overlap(), "{model}, {path}");
+            }
+            let mut reference = found(&cfg);
+            let mut batched = found(&cfg);
+            reference
+                .set_cpu_workers(NonZeroUsize::MIN)
+                .expect("one worker");
+            batched
+                .set_cpu_workers(NonZeroUsize::new(4).expect("four"))
+                .expect("four workers");
+            batched.set_controller_backend(Some(backend));
+            let (difference, evaluated, _) = race(&mut reference, &mut batched, 8);
+            assert_eq!(difference, None, "{model}, {path}");
+            let report = batched.controller_report();
+            assert!(report.batched > 0 && report.deferred > 0, "{model}, {path}");
+            assert_eq!(report.failure.is_some(), fails, "{model}, {path}");
+            assert_eq!(report.reference_ticks, u64::from(fails), "{model}, {path}");
+            if !fails {
+                assert_eq!(
+                    report.batched + report.deferred,
+                    evaluated,
+                    "{model}, {path}"
+                );
+            }
+        }
     }
 }
 

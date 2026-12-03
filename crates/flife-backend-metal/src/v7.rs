@@ -470,6 +470,7 @@ impl V7MetalWorld {
         cfg_f_host[49] = cfg.reproduction.minimum_child_energy as f32;
         cfg_f_host[50] = cfg.reproduction.minimum_parent_energy_after_split as f32;
         cfg_f_host[51] = child_frac as f32;
+        cfg_f_host[52] = cfg.chemistry.uptake_half_saturation_density.max(1e-4) as f32;
 
         // Pack initial organisms + F16 weights (2 halves per u32)
         let mut h_org = vec![0.0_f32; max_pop * ORG_F32_STRIDE];

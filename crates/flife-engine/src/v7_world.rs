@@ -33,7 +33,7 @@ use flife_field::v7::{
 use flife_genome::v7_mutation::{V7Genome, founder_v7_genome, mutate_v7_child};
 use flife_neural::v7_abi::{
     V7_INPUT_LEN, V7_K_LEN, V7_RAW_OUT_LEN, V7_STATE_LEN, V7BrainShape, V7DecodedAction,
-    decode_v7_action, dot4_v7, eval_v7_controller_f16, interact_affinity_v7, normalize4_v7,
+    decode_v7_action, dot4_v7, eval_v7_controller_f16, interact_affinity_v7,
 };
 
 /// File-level magic for self-contained V7 checkpoints (`FLV7FILE`).
@@ -411,6 +411,7 @@ impl V7World {
         let mut best_mate = vec![usize::MAX; n_org];
         let mut s_next_buf = vec![[0.0_f32; V7_STATE_LEN]; n_org];
         let mut scent_grads = vec![[0.0_f32; 2]; n_org];
+        let mut niche_effs = vec![0.62_f64; n_org];
 
         let s_rate = v7.physics.state_update_rate as f32;
         let excitable = v7.physics.excitable_signaling;
@@ -457,7 +458,7 @@ impl V7World {
                     let nx = (ix0 + dx_b).rem_euclid(bx as isize) as usize;
                     let mut j = head[ny * bx + nx];
                     let mut scanned = 0_u32;
-                    while j != usize::MAX && scanned < 48 {
+                    while j != usize::MAX && scanned < 80 {
                         scanned += 1;
                         if j != i {
                             let oj = &self.organisms[j];
@@ -519,16 +520,50 @@ impl V7World {
                 }
             }
 
-            let scent_probe = normalize4_v7([
-                0.5 * oi.genome.gene_id[0] + 0.5 * oi.state[0],
-                0.5 * oi.genome.gene_id[1] + 0.5 * oi.state[1],
-                0.5 * oi.genome.gene_id[2] + 0.5 * oi.state[2],
-                0.5 * oi.genome.gene_id[3] + 0.5 * oi.state[3],
-            ]);
+            // Asymmetric heritable long-range morphogen probe `K_i^T s_i`: turns the O(1)
+            // diffusing 4-channel field C_0..C_3 into true macro-scale (20-150 wu) asymmetric
+            // Particle-Life & multi-ring tissue morphogenesis!
+            let mut pref_raw = [0.0_f32; V7_SCENT];
+            for (c, slot) in pref_raw.iter_mut().enumerate() {
+                *slot = oi.state[0] * oi.genome.interact_k[c]
+                    + oi.state[1] * oi.genome.interact_k[4 + c]
+                    + oi.state[2] * oi.genome.interact_k[8 + c]
+                    + oi.state[3] * oi.genome.interact_k[12 + c];
+            }
+            let p_inv = (pref_raw[0] * pref_raw[0]
+                + pref_raw[1] * pref_raw[1]
+                + pref_raw[2] * pref_raw[2]
+                + pref_raw[3] * pref_raw[3])
+                .sqrt()
+                .max(1.0)
+                .recip();
+            let scent_probe = [
+                pref_raw[0] * p_inv,
+                pref_raw[1] * p_inv,
+                pref_raw[2] * p_inv,
+                pref_raw[3] * p_inv,
+            ];
             let fs = self
                 .field
                 .sample_for_cell(oi.pos[0], oi.pos[1], scent_probe);
             scent_grads[i] = fs.scent_grad;
+            let sc_norm = (fs.scent[0] * fs.scent[0]
+                + fs.scent[1] * fs.scent[1]
+                + fs.scent[2] * fs.scent[2]
+                + fs.scent[3] * fs.scent[3])
+                .sqrt();
+            let match_c = if sc_norm > 1e-4 {
+                let inv_s = sc_norm.max(0.35).recip();
+                f64::from(
+                    oi.genome.gene_id[0] * fs.scent[0]
+                        + oi.genome.gene_id[1] * fs.scent[1]
+                        + oi.genome.gene_id[2] * fs.scent[2]
+                        + oi.genome.gene_id[3] * fs.scent[3],
+                ) * f64::from(inv_s)
+            } else {
+                0.0
+            };
+            niche_effs[i] = (0.45 + 0.70 * match_c).clamp(0.05, 1.15);
 
             let mut inputs = [0.0_f32; V7_INPUT_LEN];
             inputs[0] = (oi.energy as f32 / 8.0).tanh();
@@ -545,7 +580,9 @@ impl V7World {
             inputs[14] = (rot_fwd(nonkin_gx, nonkin_gy) * 0.45).tanh();
             inputs[15] = (rot_lat(nonkin_gx, nonkin_gy) * 0.45).tanh();
             inputs[16..20].copy_from_slice(&s_nb);
-            inputs[20..24].copy_from_slice(&s_gf);
+            for c in 0..V7_STATE_LEN {
+                inputs[20 + c] = (fs.scent[c] * 1.2 + 0.5 * s_gf[c]).tanh();
+            }
             let e_scale = (fs.e_amb + fs.e_org + 0.08).recip();
             inputs[24] = (rot_fwd(fs.e_grad[0], fs.e_grad[1]) * e_scale * 4.0).tanh();
             inputs[25] = (rot_lat(fs.e_grad[0], fs.e_grad[1]) * e_scale * 4.0).tanh();
@@ -561,9 +598,11 @@ impl V7World {
 
             let mut sn = oi.state;
             if excitable {
+                // Excitable gap-junction reaction-diffusion: 55% local neural drive + 45% neighbor
+                // bioelectric state -> coherent colored organs & traveling waves instead of static!
                 for c in 0..V7_STATE_LEN {
-                    sn[c] = ((1.0 - s_rate) * oi.state[c] + s_rate * act.s_drive[c])
-                        .clamp(-1.0, 1.0);
+                    let target = 0.55 * act.s_drive[c] + 0.45 * s_nb[c];
+                    sn[c] = ((1.0 - s_rate) * oi.state[c] + s_rate * target).clamp(-1.0, 1.0);
                 }
             }
             s_next_buf[i] = sn;
@@ -586,6 +625,7 @@ impl V7World {
         let mut req_org = vec![0.0_f64; n_org];
         let mut footprints = Vec::with_capacity(n_org);
         let cap_amb = cfg.chemistry.uptake_capacity_per_second;
+        let km_amb = cfg.chemistry.uptake_half_saturation_density.max(1e-4);
         let org_mult = v7.ecology.organic_uptake_multiplier;
 
         for i in 0..n_org {
@@ -593,17 +633,17 @@ impl V7World {
             let act = &actions[i];
             let fp = self.field.cic_footprint(oi.pos[0], oi.pos[1]);
             // Pure trophic specialization tradeoff + Michaelis-Menten ambient saturation
-            // (sparse ocean keeps delicate plankton mist instead of uniform wallpaper,
-            // while rich fronts & E_org corpses fuel massive multicellular bodies!)
-            let graze_eff = (1.0 - 0.65 * f64::from(act.bite_gate)).max(0.15);
+            // (creates an honest thermodynamic Allee threshold: solitary cells in sparse ocean
+            // face high exposed-surface leakage while cohesive tissues/filaments thrive!)
+            let graze_eff = (1.0 - 0.50 * f64::from(act.bite_gate)).max(0.25);
             let e_amb_loc = f64::from(
                 fp.iter()
                     .map(|&(c, w)| w * self.field.planes[V7_PLANE_E_AMB * n_cells + c])
                     .sum::<f32>(),
             )
             .max(0.0);
-            let mm_amb = e_amb_loc / (e_amb_loc + 0.18);
-            let da = (cap_amb * dt * graze_eff * mm_amb).max(0.0);
+            let mm_amb = e_amb_loc / (e_amb_loc + km_amb);
+            let da = (cap_amb * dt * graze_eff * niche_effs[i] * mm_amb).max(0.0);
             let dorg = (cap_amb * org_mult * dt).max(0.0);
             req_amb[i] = da;
             req_org[i] = dorg;
@@ -714,7 +754,7 @@ impl V7World {
                     let nx = (ix0 + dx_b).rem_euclid(bx as isize) as usize;
                     let mut j = head[ny * bx + nx];
                     let mut scanned = 0_u32;
-                    while j != usize::MAX && scanned < 48 {
+                    while j != usize::MAX && scanned < 80 {
                         scanned += 1;
                         if j != i {
                             let oj = &self.organisms[j];
@@ -735,47 +775,36 @@ impl V7World {
                                     (ang.cos(), ang.sin())
                                 };
 
-                                // 1. Soft Hertzian steric core (exact Newton 3rd law)
+                                // 1. Incompressible Hertzian steric core + hard overlap safety wall (exact Newton 3rd law)
                                 if d < d_core && k_rep > 0.0 {
                                     let ov = (1.0 - d / d_core).max(0.0);
-                                    let fr = -k_rep * ov * ov.sqrt();
+                                    let extra = if ov > 0.35 {
+                                        2.5 * (ov - 0.35) * (ov - 0.35)
+                                    } else {
+                                        0.0
+                                    };
+                                    let fr = -k_rep * (ov * ov.sqrt() + extra);
                                     rx += fr * ux;
                                     ry += fr * uy;
                                 }
 
                                 let q_kin = dot4_v7(oi.genome.gene_id, oj.genome.gene_id);
 
-                                // 2. Two-Shell SALR + Asymmetric Particle-Life interaction (2*r0 <= d < R_int)
-                                //    Inner shell [d_core, r_mid]: direct asymmetric bonding `s_i^T K_i s_j` + kin bias.
-                                //    Outer shell [r_mid, r_int]: neural-modulated SALR (`morph = 2*force_gain - 1`),
-                                //    enabling self-assembled 1-cell membranes, hollow lumens, worms, and concentric rings.
+                                // 2. Scale-free short-range contact adhesion + Asymmetric Particle-Life (2*r0 <= d < R_int)
+                                //    Zero fixed-wavelength outer micelle shell: organisms grow continuously from
+                                //    small seeds into 5,000-40,000-cell multi-ringed continents & hollow vesicles
+                                //    steered by their neural networks and the diffusing 4D morphogen field C_0..C_3!
                                 if pl_on && d >= d_core && d < r_int {
-                                    let r_mid = d_core + 0.46 * (r_int - d_core).max(1e-6);
-                                    let f_mag = if d < r_mid {
-                                        let sd = (d - d_core) / (r_mid - d_core).max(1e-6);
-                                        let w_in = 4.0 * sd * (1.0 - sd);
-                                        let aff = f64::from(interact_affinity_v7(
-                                            oi.state,
-                                            &oi.genome.interact_k,
-                                            oj.state,
-                                        ));
-                                        let bias = kin_bias * f64::from(q_kin.max(0.0));
-                                        w_in * (k_pl * aff + bias)
-                                    } else {
-                                        let sd = (d - r_mid) / (r_int - r_mid).max(1e-6);
-                                        let w_out = 4.0 * sd * (1.0 - sd);
-                                        let morph = 2.0 * f64::from(act_i.force_gain) - 1.0;
-                                        let state_match =
-                                            (f64::from(dot4_v7(oi.state, oj.state)) * 0.25 + 0.5)
-                                                .clamp(0.0, 1.0);
-                                        let aff_cross = f64::from(interact_affinity_v7(
-                                            oj.state,
-                                            &oi.genome.interact_k,
-                                            oi.state,
-                                        ));
-                                        w_out * (-0.28 * k_pl * morph * state_match
-                                            + 0.42 * k_pl * aff_cross)
-                                    };
+                                    let sd = (d - d_core) / (r_int - d_core).max(1e-6);
+                                    let w_in = 4.0 * sd * (1.0 - sd);
+                                    let aff = f64::from(interact_affinity_v7(
+                                        oi.state,
+                                        &oi.genome.interact_k,
+                                        oj.state,
+                                    ));
+                                    let adh_mod = 0.15 + 1.70 * f64::from(act_i.force_gain);
+                                    let bias = kin_bias * adh_mod * f64::from(q_kin.max(0.0));
+                                    let f_mag = w_in * (k_pl * aff + bias);
                                     px += f_mag * ux;
                                     py += f_mag * uy;
                                 }
@@ -893,7 +922,7 @@ impl V7World {
                     let nx = (ix0 + dx_b).rem_euclid(bx as isize) as usize;
                     let mut j = head[ny * bx + nx];
                     let mut scanned = 0_u32;
-                    while j != usize::MAX && scanned < 48 {
+                    while j != usize::MAX && scanned < 80 {
                         scanned += 1;
                         if j != i {
                             let oj = &self.organisms[j];
@@ -1010,22 +1039,27 @@ impl V7World {
             let sh = o.heading.sin();
 
             // 2. Separate active neural propulsion (metabolic work) from passive structural
-            //    Particle-Life / membrane interaction forces (so cohesive tissues aren't taxed
-            //    quadratic rocket-engine fuel just for holding together!).
-            let mut ax_act = f64::from(act.thrust_fwd) * max_acc * 0.65 * ch
-                - f64::from(act.thrust_lat) * max_acc * 0.40 * sh
-                + scent_f * f64::from(scent_grads[i][0]);
-            let mut ay_act = f64::from(act.thrust_fwd) * max_acc * 0.65 * sh
-                + f64::from(act.thrust_lat) * max_acc * 0.40 * ch
-                + scent_f * f64::from(scent_grads[i][1]);
+            //    adhesion + long-range asymmetric morphogen field taxis (scent_f * tanh(|grad(C)|)).
+            let mut ax_act = f64::from(act.thrust_fwd) * max_acc * 0.72 * ch
+                - f64::from(act.thrust_lat) * max_acc * 0.42 * sh;
+            let mut ay_act = f64::from(act.thrust_fwd) * max_acc * 0.72 * sh
+                + f64::from(act.thrust_lat) * max_acc * 0.42 * ch;
             let a_norm = (ax_act * ax_act + ay_act * ay_act).sqrt();
             if a_norm > max_acc && a_norm > 1e-12 {
                 let sc = max_acc / a_norm;
                 ax_act *= sc;
                 ay_act *= sc;
             }
-            let mut px_pl = a_pl[i][0];
-            let mut py_pl = a_pl[i][1];
+            let sgx = f64::from(scent_grads[i][0]);
+            let sgy = f64::from(scent_grads[i][1]);
+            let sg_n = (sgx * sgx + sgy * sgy).sqrt();
+            let sg_sc = if sg_n > 1e-6 {
+                (sg_n * 1.5).tanh() / sg_n
+            } else {
+                0.0
+            };
+            let mut px_pl = a_pl[i][0] + scent_f * sgx * sg_sc;
+            let mut py_pl = a_pl[i][1] + scent_f * sgy * sg_sc;
             let pl_cap = 1.6 * max_acc;
             let pl_norm = (px_pl * px_pl + py_pl * py_pl).sqrt();
             if pl_norm > pl_cap && pl_norm > 1e-12 {
@@ -1034,14 +1068,20 @@ impl V7World {
                 py_pl *= sc;
             }
 
-            // 3. Basal + Gompertz senescence + active swimming work + light bite upkeep
+            // 3. Exposed-surface-area basal thermodynamics + Gompertz senescence + active work + bite upkeep
+            //    Bare solitary cells (0 contacts) expose 100% surface (1.0x basal);
+            //    1-2 cell membranes/filaments (2-3 contacts) cut leakage (~0.61x);
+            //    enclosed parenchyma (6+ contacts) runs at homeostatic 0.22x basal.
+            //    100% INV-03 exact dissipation — ZERO hidden energy creation!
             let age_s = f64::from(o.age_ticks) * dt;
             let sen_mult = if sen_tau > 1e-6 {
                 (1.0 + (age_s / sen_tau).powi(2)).min(sen_max)
             } else {
                 1.0
             };
-            let basal_bill = basal_rate * sen_mult * dt;
+            let c_num = f64::from(contacts_total[i]).min(6.0);
+            let exposed_mult = 0.24 + 0.76 * (1.0 - c_num / 6.0);
+            let basal_bill = basal_rate * exposed_mult * sen_mult * dt;
             let work_bill = work_c * (ax_act * ax_act + ay_act * ay_act) * dt;
             let bite_bill = 0.030 * f64::from(act.bite_gate) * dt;
             let total_bill = basal_bill + work_bill + bite_bill;

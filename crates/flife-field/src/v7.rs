@@ -224,13 +224,13 @@ impl V7FieldState {
             *slot = self.sample_plane(V7_PLANE_SCENT0 + c, gx, gy);
         }
 
-        // Two-scale centered difference (1.5 cells + 6.0 cells) so organisms sense both
-        // immediate food edges and mid-range oases/corpses cleanly with zero pyramid cost.
+        // Three-octave centered difference (1.5, 6.0, 18.0 cells) so organisms sense
+        // local curvature, hollow-organ rings (~20 wu), and continental fronts (~70 wu).
         let mut egx = 0.0_f32;
         let mut egy = 0.0_f32;
         let mut sgx = 0.0_f32;
         let mut sgy = 0.0_f32;
-        for &(step, weight) in &[(1.5_f64, 0.55_f32), (6.0_f64, 0.45_f32)] {
+        for &(step, weight) in &[(1.5_f64, 0.45_f32), (6.0_f64, 0.35_f32), (18.0_f64, 0.20_f32)] {
             let inv_span = (2.0 * step) as f32;
             let ex_p = self.sample_plane(V7_PLANE_E_AMB, gx + step, gy)
                 + self.sample_plane(V7_PLANE_E_ORG, gx + step, gy);
@@ -545,11 +545,18 @@ fn inject_v7_sources(
                 let y_frac = (y as f64 + 0.5) / (gh as f64);
                 let top_t = (y_frac / 0.08).clamp(0.0, 1.0);
                 let top_soft = top_t * top_t * (3.0 - 2.0 * top_t);
-                let photic = top_soft * (-2.2 * (y_frac - 0.06).max(0.0)).exp();
+                let photic = top_soft * (-0.75 * (y_frac - 0.06).max(0.0)).exp();
                 let w = bg * 0.15 + (1.0 - bg * 0.15) * trans * photic;
                 weights[idx] = w;
                 w_total += w;
-                depth += f64::from(field.density[idx]).max(0.0) * 0.18 + 0.008;
+                depth += f64::from(field.density[idx]).max(0.0) * 0.12 + 0.005;
+                // Smooth vertical depth chemistry for pelagic/mesopelagic/benthic niche layering
+                let amp = (0.08 * dt) as f32;
+                let yf = y_frac as f32;
+                field.planes[V7_PLANE_SCENT0 * n + idx] += amp * (1.0 - yf * 2.5).max(0.0);
+                field.planes[(V7_PLANE_SCENT0 + 1) * n + idx] +=
+                    amp * (1.0 - (yf - 0.45).abs() * 3.0).max(0.0);
+                field.planes[(V7_PLANE_SCENT0 + 2) * n + idx] += amp * ((yf - 0.55) * 2.2).max(0.0);
             }
         }
     } else if v7.ecology.resource_mode == "uniform-sparse" || v7.ecology.source_count == 0 {
@@ -585,7 +592,8 @@ fn inject_v7_sources(
                 open_cells += 1;
                 let px = (x as f64 + 0.5) * dx;
                 let mut s_val = 0.0_f64;
-                for src in &sources {
+                let chem_scale = 2.0 * v7.ecology.power_per_area * dt;
+                for (s_idx, src) in sources.iter().enumerate() {
                     if src[2] <= 0.0 {
                         continue;
                     }
@@ -605,7 +613,12 @@ fn inject_v7_sources(
                     }
                     let d2 = ddx * ddx + ddy * ddy;
                     if d2 < 9.0 * sigma * sigma {
-                        s_val += f64::from(src[2]) * (-d2 * inv_2s2).exp();
+                        let ev = f64::from(src[2]) * (-d2 * inv_2s2).exp();
+                        s_val += ev;
+                        let ch = s_idx & 3;
+                        let sgn = if (s_idx & 4) == 0 { 1.0_f32 } else { -1.0_f32 };
+                        field.planes[(V7_PLANE_SCENT0 + ch) * n + idx] +=
+                            (chem_scale * ev) as f32 * sgn;
                     }
                 }
                 weights[idx] = s_val;

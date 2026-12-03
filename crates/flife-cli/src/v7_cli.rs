@@ -527,6 +527,9 @@ fn apply_v7_ab_switch(cfg: &mut RunConfig, key: &str, val: &str) -> Result<(), C
         "uptake" | "uptake_capacity_per_second" => {
             cfg.chemistry.uptake_capacity_per_second = parse_f64(val)?;
         }
+        "km" | "uptake_km" | "uptake_half_saturation_density" => {
+            cfg.chemistry.uptake_half_saturation_density = parse_f64(val)?;
+        }
         "min_parent_e" => {
             cfg.reproduction.minimum_parent_energy_before_attempt = parse_f64(val)?;
         }

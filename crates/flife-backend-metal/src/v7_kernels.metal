@@ -11,7 +11,7 @@ constant int V7_STATE_LEN    = 4;
 constant int V7_K_LEN        = 16;
 constant int V7_INPUT_LEN    = 28;
 constant int V7_RAW_OUT_LEN  = 12;
-constant uint V7_MAX_SCAN    = 48u;
+constant uint V7_MAX_SCAN    = 80u;
 constant uint V7_NO_IDX      = 0xFFFFFFFFu;
 constant float V7_LYSIS_E    = 0.35f;
 
@@ -108,6 +108,7 @@ constant int CF_MIN_PAR_ATT   = 48;
 constant int CF_MIN_CHILD_E   = 49;
 constant int CF_MIN_PAR_AFTER = 50;
 constant int CF_CHILD_FRAC    = 51;
+constant int CF_UPTAKE_KM     = 52;
 
 // Queues / stats atomic uints (16 uints)
 constant int Q_FREE_TOP   = 0;
@@ -652,13 +653,18 @@ kernel void v7_decay_and_weights(
                     float inv_2s2 = 0.5f / (sigma * sigma);
                     float cut2 = 9.0f * sigma * sigma;
                     float s_val = 0.0f;
+                    float chem_scale = 2.0f * cfg_f[CF_POWER_AREA] * cfg_f[CF_DT];
                     for (uint s = 0u; s < src_cnt && s < 64u; ++s) {
                         float4 sc = sources[s];
                         if (sc.z <= 0.0f) continue;
                         float2 dd = min_image_v7(sc.x, sc.y, px, py, ww, wh, clamp_y);
                         float d2 = dot(dd, dd);
                         if (d2 < cut2) {
-                            s_val += sc.z * exp(-d2 * inv_2s2);
+                            float ev = sc.z * exp(-d2 * inv_2s2);
+                            s_val += ev;
+                            int ch = int(s & 3u);
+                            float sgn = ((s & 4u) == 0u) ? 1.0f : -1.0f;
+                            field_cur[(PLANE_SCENT0 + ch) * cells + int(tid)] += (chem_scale * ev) * sgn;
                         }
                     }
                     w_cell = s_val;
@@ -702,11 +708,11 @@ kernel void v7_sunlight_weights(
             float y_frac = (float(y) + 0.5f) / float(gh);
             float top_t = clamp(y_frac / 0.08f, 0.0f, 1.0f);
             float top_soft = top_t * top_t * (3.0f - 2.0f * top_t);
-            float photic = top_soft * exp(-2.2f * max(y_frac - 0.06f, 0.0f));
+            float photic = top_soft * exp(-0.75f * max(y_frac - 0.06f, 0.0f));
             float w = bg * 0.15f + (1.0f - bg * 0.15f) * trans * photic;
             res_weights[idx] = w;
             col_sum += w;
-            depth += float(density_u[idx]) * 0.18f + 0.008f;
+            depth += float(density_u[idx]) * 0.12f + 0.005f;
         }
     }
     float sg_sum = simd_sum(col_sum);
@@ -747,6 +753,16 @@ kernel void v7_field_inject(
     }
     if (w_tot > 1e-12f && w > 0.0f) {
         field_cur[PLANE_E_AMB * cells + int(tid)] += (w * (total_power / w_tot));
+    }
+    if (res_mode == 2u) {
+        int gw = int(cfg_u[CU_GX]);
+        int gh = int(cfg_u[CU_GY]);
+        int y = int(tid) / gw;
+        float yf = (float(y) + 0.5f) / float(gh);
+        float amp = 0.08f * cfg_f[CF_DT];
+        field_cur[(PLANE_SCENT0 + 0) * cells + int(tid)] += amp * max(1.0f - yf * 2.5f, 0.0f);
+        field_cur[(PLANE_SCENT0 + 1) * cells + int(tid)] += amp * max(1.0f - abs(yf - 0.45f) * 3.0f, 0.0f);
+        field_cur[(PLANE_SCENT0 + 2) * cells + int(tid)] += amp * max((yf - 0.55f) * 2.2f, 0.0f);
     }
 }
 
@@ -856,20 +872,29 @@ kernel void v7_phase1_sense_brain_demand(
     float4 s_nb = (w_nb_sum > 1e-6f) ? (s_sum / w_nb_sum) : st;
     float4 s_gf = (w_nb_sum > 1e-6f) ? clamp(s_grad_fwd / w_nb_sum, -2.0f, 2.0f) : float4(0.0f);
 
-    // 2-scale field sensing
+    // 3-octave macro-field sensing (1.5, 6.0, 18.0 grid cells) + asymmetric K^T s morphogen probe
     float gx_f = wrap_pos(pv.x, ww) / ww * float(gw) - 0.5f;
     float gy_f = clamp_y
         ? (clamp(pv.y / wh, 0.0f, 1.0f - 1e-6f) * float(gh) - 0.5f)
         : (wrap_pos(pv.y, wh) / wh * float(gh) - 0.5f);
     float e_amb = sample_plane_v7(field_cur, PLANE_E_AMB, gx_f, gy_f, gw, gh, clamp_y);
     float e_org = sample_plane_v7(field_cur, PLANE_E_ORG, gx_f, gy_f, gw, gh, clamp_y);
-    float4 probe = norm4_safe(0.5f * gi + 0.5f * st);
+    float sc0 = sample_plane_v7(field_cur, PLANE_SCENT0 + 0, gx_f, gy_f, gw, gh, clamp_y);
+    float sc1 = sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f, gy_f, gw, gh, clamp_y);
+    float sc2 = sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f, gw, gh, clamp_y);
+    float sc3 = sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f, gw, gh, clamp_y);
+    float4 k0_s = org_cur[base_o + 5u];
+    float4 k1_s = org_cur[base_o + 6u];
+    float4 k2_s = org_cur[base_o + 7u];
+    float4 k3_s = org_cur[base_o + 8u];
+    float4 pref_raw = st.x * k0_s + st.y * k1_s + st.z * k2_s + st.w * k3_s;
+    float4 probe = pref_raw * (1.0f / max(length(pref_raw), 1.0f));
 
     float2 e_grad = float2(0.0f);
     float2 s_grad = float2(0.0f);
-    const float steps[2] = {1.5f, 6.0f};
-    const float wts[2] = {0.55f, 0.45f};
-    for (int sc = 0; sc < 2; ++sc) {
+    const float steps[3] = {1.5f, 6.0f, 18.0f};
+    const float wts[3] = {0.45f, 0.35f, 0.20f};
+    for (int sc = 0; sc < 3; ++sc) {
         float stp = steps[sc];
         float inv_span = 0.5f / stp;
         float ex_p = sample_plane_v7(field_cur, PLANE_E_AMB, gx_f + stp, gy_f, gw, gh, clamp_y)
@@ -910,7 +935,10 @@ kernel void v7_phase1_sense_brain_demand(
     inp[14] = tanh((nonkin_g.x * cos_h + nonkin_g.y * sin_h) * 0.45f);
     inp[15] = tanh((-nonkin_g.x * sin_h + nonkin_g.y * cos_h) * 0.45f);
     inp[16] = s_nb.x; inp[17] = s_nb.y; inp[18] = s_nb.z; inp[19] = s_nb.w;
-    inp[20] = s_gf.x; inp[21] = s_gf.y; inp[22] = s_gf.z; inp[23] = s_gf.w;
+    inp[20] = tanh(sc0 * 1.2f + 0.5f * s_gf.x);
+    inp[21] = tanh(sc1 * 1.2f + 0.5f * s_gf.y);
+    inp[22] = tanh(sc2 * 1.2f + 0.5f * s_gf.z);
+    inp[23] = tanh(sc3 * 1.2f + 0.5f * s_gf.w);
     float e_scale = 1.0f / (e_amb + e_org + 0.08f);
     inp[24] = tanh((e_grad.x * cos_h + e_grad.y * sin_h) * e_scale * 4.0f);
     inp[25] = tanh((-e_grad.x * sin_h + e_grad.y * cos_h) * e_scale * 4.0f);
@@ -962,14 +990,15 @@ kernel void v7_phase1_sense_brain_demand(
         tanh(clamp(raw[11], -12.0f, 12.0f))
     );
     float s_rate = cfg_f[CF_STATE_RATE];
+    float4 s_target = 0.55f * s_drive + 0.45f * s_nb;
     float4 s_next = (cfg_u[CU_EXCITE_EN] != 0u)
-        ? clamp(mix(st, s_drive, s_rate), -1.0f, 1.0f)
+        ? clamp(mix(st, s_target, s_rate), -1.0f, 1.0f)
         : st;
 
     // Phase 2a: Two-pass uptake demand with Michaelis-Menten ambient saturation
     float dt = cfg_f[CF_DT];
     float cap_amb = cfg_f[CF_UPTAKE_CAP];
-    float graze_eff = max(1.0f - 0.65f * bite_gate, 0.15f);
+    float graze_eff = max(1.0f - 0.50f * bite_gate, 0.25f);
 
     uint4 fp_cells;
     float4 fp_w;
@@ -981,8 +1010,13 @@ kernel void v7_phase1_sense_brain_demand(
       + fp_w.w * field_cur[PLANE_E_AMB * (gw * gh) + int(fp_cells.w)],
         0.0f
     );
-    float mm_amb = e_amb_loc / (e_amb_loc + 0.18f);
-    float da = max(cap_amb * dt * graze_eff * mm_amb, 0.0f);
+    float km_amb = max(cfg_f[CF_UPTAKE_KM], 1e-4f);
+    float mm_amb = e_amb_loc / (e_amb_loc + km_amb);
+    float4 sc_loc = float4(sc0, sc1, sc2, sc3);
+    float sc_norm = length(sc_loc);
+    float match_c = (sc_norm > 1e-4f) ? (dot(gi, sc_loc) / max(sc_norm, 0.35f)) : 0.0f;
+    float niche_eff = clamp(0.45f + 0.70f * match_c, 0.05f, 1.15f);
+    float da = max(cap_amb * dt * graze_eff * niche_eff * mm_amb, 0.0f);
     float dorg = max(cap_amb * cfg_f[CF_ORG_UP_MULT] * dt, 0.0f);
     if (fp_w.x > 0.0f) { atomic_add_f32(&dem_amb[fp_cells.x], da * fp_w.x); atomic_add_f32(&dem_org[fp_cells.x], dorg * fp_w.x); }
     if (fp_w.y > 0.0f) { atomic_add_f32(&dem_amb[fp_cells.y], da * fp_w.y); atomic_add_f32(&dem_org[fp_cells.y], dorg * fp_w.y); }
@@ -1161,30 +1195,21 @@ kernel void v7_phase3a_pairs(
 
                         if (d < d_core && k_rep > 0.0f) {
                             float ov = max(1.0f - d / d_core, 0.0f);
-                            f_rep += (-k_rep * ov * sqrt(ov)) * u;
+                            float extra = (ov > 0.35f) ? (2.5f * (ov - 0.35f) * (ov - 0.35f)) : 0.0f;
+                            f_rep += (-k_rep * (ov * sqrt(ov) + extra)) * u;
                         }
 
                         float4 gj = org_cur[jb + 4u];
                         float q_kin = dot(gi, gj);
 
                         if (pl_on && d >= d_core && d < r_int) {
-                            float r_mid = d_core + 0.46f * max(r_int - d_core, 1e-6f);
+                            float sd = (d - d_core) / max(r_int - d_core, 1e-6f);
+                            float w_in = 4.0f * sd * (1.0f - sd);
                             float4 sj = org_cur[jb + 2u];
-                            float f_mag;
-                            if (d < r_mid) {
-                                float sd = (d - d_core) / max(r_mid - d_core, 1e-6f);
-                                float w_in = 4.0f * sd * (1.0f - sd);
-                                float aff = interact_affinity_msl(si, k0, k1, k2, k3, sj);
-                                float bias = kin_bias * max(q_kin, 0.0f);
-                                f_mag = w_in * (k_pl * aff + bias);
-                            } else {
-                                float sd = (d - r_mid) / max(r_int - r_mid, 1e-6f);
-                                float w_out = 4.0f * sd * (1.0f - sd);
-                                float morph = 2.0f * a0.w - 1.0f;
-                                float state_match = clamp(dot(si, sj) * 0.25f + 0.5f, 0.0f, 1.0f);
-                                float aff_cross = interact_affinity_msl(sj, k0, k1, k2, k3, si);
-                                f_mag = w_out * (-0.28f * k_pl * morph * state_match + 0.42f * k_pl * aff_cross);
-                            }
+                            float aff = interact_affinity_msl(si, k0, k1, k2, k3, sj);
+                            float adh_mod = 0.15f + 1.70f * a0.w;
+                            float bias = kin_bias * adh_mod * max(q_kin, 0.0f);
+                            float f_mag = w_in * (k_pl * aff + bias);
                             a_pl += f_mag * u;
                         }
 
@@ -1374,31 +1399,35 @@ kernel void v7_phase4_settle(
 
     float energy = max(he.y + de_tx, 0.0f);
 
-    // 2. Turn heading & separate active propulsion from passive Particle-Life membrane forces
+    // 2. Turn heading & separate active propulsion from passive adhesion + long-range morphogen taxis
     float heading = wrap_ang(he.x + a0.z * cfg_f[CF_TURN_LIM] * dt);
     float ch = cos(heading);
     float sh = sin(heading);
     float max_acc = cfg_f[CF_MAX_ACC];
     float2 a_act = float2(
-        a0.x * max_acc * 0.65f * ch - a0.y * max_acc * 0.40f * sh + cfg_f[CF_SCENT_FORCE] * sg.x,
-        a0.x * max_acc * 0.65f * sh + a0.y * max_acc * 0.40f * ch + cfg_f[CF_SCENT_FORCE] * sg.y
+        a0.x * max_acc * 0.72f * ch - a0.y * max_acc * 0.42f * sh,
+        a0.x * max_acc * 0.72f * sh + a0.y * max_acc * 0.42f * ch
     );
     float a_norm = length(a_act);
     if (a_norm > max_acc && a_norm > 1e-6f) {
         a_act *= (max_acc / a_norm);
     }
-    float2 a_pl_vec = fp5.zw;
+    float sg_n = length(sg.xy);
+    float sg_sc = (sg_n > 1e-6f) ? (tanh(sg_n * 1.5f) / sg_n) : 0.0f;
+    float2 a_pl_vec = fp5.zw + (cfg_f[CF_SCENT_FORCE] * sg_sc) * sg.xy;
     float pl_cap = 1.6f * max_acc;
     float pl_norm = length(a_pl_vec);
     if (pl_norm > pl_cap && pl_norm > 1e-6f) {
         a_pl_vec *= (pl_cap / pl_norm);
     }
 
-    // 3. Basal + senescence + active swimming work + light bite upkeep
+    // 3. Exposed-surface-area basal thermodynamics + senescence + active work + bite upkeep
     float age_s = float(m1.y) * dt;
     float sen_tau = cfg_f[CF_SEN_SCALE];
     float sen_mult = (sen_tau > 1e-5f) ? min(1.0f + (age_s / sen_tau) * (age_s / sen_tau), max(cfg_f[CF_SEN_MAX], 1.0f)) : 1.0f;
-    float total_bill = cfg_f[CF_BASAL_RATE] * sen_mult * dt
+    float c_num = min(float(cnt.x), 6.0f);
+    float exposed_mult = 0.24f + 0.76f * (1.0f - c_num / 6.0f);
+    float total_bill = cfg_f[CF_BASAL_RATE] * exposed_mult * sen_mult * dt
                      + cfg_f[CF_WORK_COST] * dot(a_act, a_act) * dt
                      + 0.030f * a1.y * dt;
     float paid = min(total_bill, energy);
@@ -1836,7 +1865,7 @@ kernel void v7_render_darkfield_splat(
     float fy = (dd.y / view_h + 0.5f) * float(H);
 
     float px_per_wu = float(W) / view_w;
-    float r_px = clamp(r0 * px_per_wu * 0.95f, 0.65f, 4.2f);
+    float r_px = clamp(r0 * px_per_wu * 0.88f, 0.55f, 4.2f);
     int rad = int(ceil(r_px * 1.55f));
     if (fx + float(rad) < 0.0f || fx - float(rad) >= float(W) ||
         fy + float(rad) < 0.0f || fy - float(rad) >= float(H)) {
@@ -1844,9 +1873,9 @@ kernel void v7_render_darkfield_splat(
     }
 
     float3 col = v7_organic_color(gi, st, he.y, he.w, share, pv.zw, color_mode);
-    // Wide dynamic range WITHOUT zoom dimming: center peak stays ~1.0 at every zoom level!
+    // Wide dynamic range WITHOUT zoom dimming: crisp fine plankton at 1x and jewel-bright tissues!
     float lum = (0.35f + 0.65f * tanh(he.y * 0.24f)) * (0.76f + 0.24f * min(length(st), 1.4f));
-    float inv_2s2 = 1.0f / max(2.0f * (r_px * 0.56f) * (r_px * 0.56f), 0.14f);
+    float inv_2s2 = 1.0f / max(2.0f * (r_px * 0.50f) * (r_px * 0.50f), 0.12f);
 
     int x0 = max(int(floor(fx)) - rad, 0);
     int x1 = min(int(floor(fx)) + rad, W - 1);
@@ -1981,6 +2010,8 @@ kernel void v7_render_organic_voronoi(
 
     float best1 = 1e9f;
     float best2 = 1e9f;
+    float2 best1_dd = float2(0.0f);
+    float2 best2_dd = float2(0.0f);
     uint best_id = V7_NO_IDX;
     float max_reach = r0 * 1.18f;
     float max_reach2 = max_reach * max_reach;
@@ -2005,10 +2036,13 @@ kernel void v7_render_organic_voronoi(
                     float d = sqrt(d2);
                     if (d < best1) {
                         best2 = best1;
+                        best2_dd = best1_dd;
                         best1 = d;
+                        best1_dd = dd;
                         best_id = j;
                     } else if (d < best2) {
                         best2 = d;
+                        best2_dd = dd;
                     }
                 }
                 j = org_next[j];
@@ -2031,8 +2065,15 @@ kernel void v7_render_organic_voronoi(
 
     float3 col = v7_organic_color(gi, st, he.y, he.w, share, pv.zw, rcfg_u[2]);
 
-    // Soft organic subsurface pillow shading (matches darkfield microscope organic Voronoi)
-    float edge_dist = min(r0 * 1.04f - best1, 0.5f * (best2 - best1));
+    // Exact perpendicular Voronoi bisector distance (uniform crisp organic membranes, zero bowties!)
+    float bis_dist = r0 * 2.0f;
+    if (best2 < 1e8f) {
+        float sep = length(best2_dd - best1_dd);
+        if (sep > 1e-4f) {
+            bis_dist = (best2 * best2 - best1 * best1) / (2.0f * sep);
+        }
+    }
+    float edge_dist = min(r0 * 1.04f - best1, bis_dist);
     float membrane = smoothstep(0.0f, r0 * 0.14f, edge_dist);
     float rn = clamp(best1 / (r0 * 1.06f), 0.0f, 1.0f);
     float dome = 0.48f + 0.56f * sqrt(max(1.0f - rn * rn, 0.0f));

@@ -22,6 +22,11 @@ export const KEYS: Record<string, StudioKey> = {
   Space: { group: "run", name: "Space", action: "Run or pause the world. The Studio opens running unless started with --paused." },
   "→": { group: "run", name: "→", action: "While paused, step one tick; held, it steps again." },
   ".": { group: "run", name: ". (period)", action: "While paused, step one tick, as → does." },
+  S: {
+    group: "run",
+    name: "S",
+    action: "In live V7 Studio: save a sealed Checkpoint v10 (studio_v7_tick_NNNNNNNN.flv7) at the committed tick boundary.",
+  },
 
   "1": { group: "look", name: "1", action: "Colour by founder lineage." },
   "2": { group: "look", name: "2", action: "Colour by energy, dark to bright." },
@@ -52,6 +57,11 @@ export const KEYS: Record<string, StudioKey> = {
   D: { group: "look", name: "D", action: "Density per screen bin instead of dots, and back." },
 
   F: { group: "field", name: "F", action: "Show or hide the energy field the organisms feed on." },
+  B: {
+    group: "field",
+    name: "B",
+    action: "In live V3–V7 Studio: toggle stone / analytical SDF barrier wall visibility (pure presentation, INV-09).",
+  },
   C: {
     group: "field",
     name: "C",

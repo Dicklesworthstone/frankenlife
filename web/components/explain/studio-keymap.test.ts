@@ -30,6 +30,13 @@ describe("studio-keymap", () => {
     expect(c?.action).toContain("v2-visual-mappings");
   });
 
+  test("B barrier toggle and S V7 checkpoint save match controls.rs", () => {
+    expect(KEYS.B?.group).toBe("field");
+    expect(KEYS.B?.action).toContain("barrier");
+    expect(KEYS.S?.group).toBe("run");
+    expect(KEYS.S?.action).toContain("Checkpoint v10");
+  });
+
   test("every live key appears on the keyboard drawing and belongs to a known group", () => {
     const drawn = new Set(ROWS.flat().map((cap) => cap.label));
     const groupIds = new Set(GROUPS.map((group) => group.id));

@@ -319,7 +319,7 @@ export function V7FlagshipPanels() {
   );
 }
 
-/** Interactive Option A vs Option B switchboard for V7's 6 core excitable-tissue laws. */
+/** Interactive Option A vs Option B switchboard for V7's 6 core overdamped Particle-NCA laws. */
 export function V7Switchboard() {
   const [choice, setChoice] = useState<Record<string, "A" | "B">>(() =>
     Object.fromEntries(v7Mechanisms.map((m) => [m.id, "A"])),

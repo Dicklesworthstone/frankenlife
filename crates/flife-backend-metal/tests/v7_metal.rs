@@ -745,4 +745,51 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
         )
         .expect_err("non-finite cam_x must be refused");
     assert!(matches!(nan_err, flife_core::CoreError::NumericalInvalid { .. }));
+
+    // 5. Widescreen 16:9 at zoom=1.0 on a square `baffles` world must leave pure black void in
+    //    the pillarbox margins (zero ghost granite walls or duplicated torus strips!).
+    let baffles_toml = v7_test_toml(7723, 96.0, 48, 64, 512, "baffles", "oases");
+    let baffles_val = ValidatedConfig::from_toml(&baffles_toml).expect("valid baffles");
+    let bf_cpu = V7World::new(baffles_val.clone()).expect("baffles cpu");
+    let bf_orgs = to_metal_orgs(bf_cpu.organisms());
+    let mut bf_gpu = V7MetalWorld::new(
+        baffles_val,
+        0,
+        bf_cpu.next_org_id_raw(),
+        &bf_cpu.field.planes,
+        &bf_cpu.field.barrier,
+        &bf_orgs,
+    )
+    .expect("baffles metal");
+    for style in [
+        V7RenderStyle::Darkfield,
+        V7RenderStyle::OrganicVoronoi,
+        V7RenderStyle::RawEnergy,
+    ] {
+        let frame = bf_gpu
+            .render_frame_rgba8(
+                320,
+                180,
+                48.0,
+                48.0,
+                1.0,
+                style,
+                V7ColorMode::Bioelectric,
+                true,
+                1.35,
+            )
+            .expect("16:9 zoom=1.0 baffles render");
+        // Leftmost 20 columns and rightmost 20 columns are strictly outside [-ww/2, +ww/2]
+        // (180x180 centered inside 320x180 leaves 70px pillarboxes on each side).
+        for y in 0..180 {
+            for x in (0..20).chain(300..320) {
+                let off = (y * 320 + x) * 4;
+                assert_eq!(
+                    &frame[off..off + 3],
+                    &[0, 0, 0],
+                    "pillarbox pixel ({x},{y}) must be pure black void in {style:?}"
+                );
+            }
+        }
+    }
 }

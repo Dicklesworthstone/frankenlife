@@ -29,6 +29,42 @@ function shotZooms(keys: { zoom: number }[]): string {
   return zooms.map((zoom) => `${zoom}×`).join(", ");
 }
 
+/** Build the exact CLI reproduction commands for any V1–V7 film manifest. */
+export function reproduceCommands(film: FilmManifest, noteConfig?: string): string[] {
+  const { world, render } = film;
+  const cfg = world.preset ?? noteConfig ?? "CONFIG";
+  const isV7 = world.model?.startsWith("field-ecology-v7") ?? false;
+  const isV6 = world.model?.startsWith("field-ecology-v6") ?? false;
+  const isV5 = world.model?.startsWith("field-ecology-v5") ?? false;
+  const isV4 = world.model?.startsWith("field-ecology-v4") ?? false;
+  const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
+  return [
+    "# flife is `cargo run --release -p flife-cli --` in the repository",
+    isV7
+      ? `flife v7 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.flv7`
+      : isV6
+        ? `flife v6 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.fl6`
+        : isV5
+          ? `flife v5 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.fl5`
+          : isV4
+            ? `flife v4 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`
+            : isV3
+              ? `flife v3 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
+              : `flife run ${cfg} --ticks ${world.from.tick} --run-dir RUN`,
+    (isV7 || isV6
+      ? render.command
+      : isV5
+        ? render.command.replace("EPOCHS", "epochs_v5")
+        : isV4
+          ? render.command.replace("EPOCHS", "epochs_v4")
+          : isV3
+            ? render.command.replace("RUN", "run.v4")
+            : render.command
+    ).replace("FRAMES", "frames"),
+    ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
+  ];
+}
+
 export function FilmProvenance({ film }: { film: FilmManifest }) {
   const { world, render, video } = film;
   const note = filmNotes[film.id];
@@ -43,25 +79,9 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
   const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
   const isV4 = world.model?.startsWith("field-ecology-v4") ?? false;
   const isV5 = world.model?.startsWith("field-ecology-v5") ?? false;
-  const reproduce = [
-    "# flife is `cargo run --release -p flife-cli --` in the repository",
-    isV5
-      ? `flife v5 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.fl5`
-      : isV4
-        ? `flife v4 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v6`
-        : isV3
-          ? `flife v3 run ${world.preset ?? note?.config ?? "CONFIG"} --backend metal --ticks ${world.from.tick} --out-ckpt run.v4`
-          : `flife run ${world.preset ?? note?.config ?? "CONFIG"} --ticks ${world.from.tick} --run-dir RUN`,
-    (isV5
-      ? render.command.replace("EPOCHS", "epochs_v5")
-      : isV4
-        ? render.command.replace("EPOCHS", "epochs_v4")
-        : isV3
-          ? render.command.replace("RUN", "run.v4")
-          : render.command
-    ).replace("FRAMES", "frames"),
-    ...(render.camera ? [`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`] : []),
-  ];
+  const isV6 = world.model?.startsWith("field-ecology-v6") ?? false;
+  const isV7 = world.model?.startsWith("field-ecology-v7") ?? false;
+  const reproduce = reproduceCommands(film, note?.config);
 
   return (
     <article className="panel relative rounded-[1.75rem] p-6 sm:p-8">
@@ -132,7 +152,23 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
           <code>{reproduce.join("\n")}</code>
         </pre>
         <p className="px-4 pb-4 text-xs leading-relaxed text-slate-400">
-          {isV5 ? (
+          {isV7 ? (
+            <>
+              The 100,000-tick Checkpoint v10 (<code>FLV7FILE</code>) and GPU-native 4K60 3D beveled-Voronoi film ran
+              end-to-end on Apple M5 Ultra Metal ({render.controllers}, 89–213 ticks/s); Reference CPU (F64) and Apple
+              Metal pass Gate G4 parity across all four layouts (open, benthic, chambers, baffles) with zero
+              capacity-refused births, while bit-exact digest replay holds on the same GPU route rather than across
+              devices over 100k chaotic F32/F16 ticks.
+            </>
+          ) : isV6 ? (
+            <>
+              The 240,000-tick Checkpoint v8 (<code>FLV6FILE</code>) and Power-Diagram Voronoi film ran end-to-end on
+              Apple M5 Ultra Metal ({render.controllers}); Reference CPU (F64) and Apple Metal pass Gate G4 parity
+              across open, benthic &amp; chamber layouts (exact population match, 9.8e-6–1.4e-5 energy parity), while
+              bit-exact digest replay holds on the same GPU route rather than across devices over 240k chaotic F32/F16
+              ticks.
+            </>
+          ) : isV5 ? (
             <>
               The 100,000-tick Checkpoint v7 (<code>FLV5CK07</code>) and filmed 3,600-tick window ran end-to-end on
               Apple M5 Ultra Metal ({render.controllers}, 420–685 ticks/s); Reference CPU (F64) and Apple Metal pass

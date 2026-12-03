@@ -2345,8 +2345,11 @@ kernel void v7_render_tonemap_darkfield(
     float view_w = rcfg_f[8];
     float view_h = rcfg_f[9];
     bool clamp_y = (rcfg_f[7] > 0.5f);
-    float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
-    if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
+    float dx_raw = ((float(px) + 0.5f) / float(W) - 0.5f) * view_w;
+    float dy_raw = ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
+    float wy_raw = rcfg_f[1] + dy_raw;
+    if (fabs(dx_raw) > 0.5f * ww ||
+        (clamp_y ? (wy_raw < 0.0f || wy_raw >= wh) : (fabs(dy_raw) > 0.5f * wh))) {
         out_rgba8[tid] = pack_rgba8(float3(0.0f));
         return;
     }
@@ -2354,7 +2357,7 @@ kernel void v7_render_tonemap_darkfield(
     // Pixel-exact anti-aliased analytical SDF granite barriers (ZERO Atari staircase walls!)
     if (rcfg_u[3] != 0u && cfg_u[CU_LAYOUT_ID] != 0u) {
         float px_wu = max(view_w / float(W), view_h / float(H));
-        float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
+        float wx = wrap_pos(rcfg_f[0] + dx_raw, ww);
         float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
         float3 sdf_n = v7_barrier_sdf_msl(wx, wy, ww, wh, cfg_u);
         if (sdf_n.x < px_wu) {
@@ -2397,12 +2400,15 @@ kernel void v7_render_organic_voronoi(
     float view_w = rcfg_f[8];
     float view_h = rcfg_f[9];
     float px_wu = max(view_w / float(W), view_h / float(H));
-    float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
-    float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
-    if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
+    float dx_raw = ((float(px) + 0.5f) / float(W) - 0.5f) * view_w;
+    float dy_raw = ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
+    float wy_raw = rcfg_f[1] + dy_raw;
+    if (fabs(dx_raw) > 0.5f * ww ||
+        (clamp_y ? (wy_raw < 0.0f || wy_raw >= wh) : (fabs(dy_raw) > 0.5f * wh))) {
         out_rgba8[tid] = pack_rgba8(float3(0.0f));
         return;
     }
+    float wx = wrap_pos(rcfg_f[0] + dx_raw, ww);
     float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
 
     // Pixel-exact anti-aliased analytical SDF granite barrier
@@ -2562,12 +2568,15 @@ kernel void v7_render_raw_field(
     bool clamp_y = (rcfg_f[7] > 0.5f);
     float view_w = rcfg_f[8];
     float view_h = rcfg_f[9];
-    float wx = wrap_pos(rcfg_f[0] + ((float(px) + 0.5f) / float(W) - 0.5f) * view_w, ww);
-    float wy_raw = rcfg_f[1] + ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
-    if (clamp_y && (wy_raw < 0.0f || wy_raw >= wh)) {
+    float dx_raw = ((float(px) + 0.5f) / float(W) - 0.5f) * view_w;
+    float dy_raw = ((float(py) + 0.5f) / float(H) - 0.5f) * view_h;
+    float wy_raw = rcfg_f[1] + dy_raw;
+    if (fabs(dx_raw) > 0.5f * ww ||
+        (clamp_y ? (wy_raw < 0.0f || wy_raw >= wh) : (fabs(dy_raw) > 0.5f * wh))) {
         out_rgba8[tid] = pack_rgba8(float3(0.0f));
         return;
     }
+    float wx = wrap_pos(rcfg_f[0] + dx_raw, ww);
     float wy = clamp_y ? wy_raw : wrap_pos(wy_raw, wh);
     float px_wu = max(view_w / float(W), view_h / float(H));
     float stone_cov = 0.0f;

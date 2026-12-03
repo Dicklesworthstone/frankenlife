@@ -1678,8 +1678,8 @@ export const v3Residuals = [
     body: "Under cubic rest_density = 1.0, thin filaments stay crisp while dense core knots occasionally show multi-way Voronoi overlaps; increasing steric repulsion separates knots cleanly but widens filaments back into carpets.",
   },
   {
-    title: "Live Studio viewport for V3 is not wired yet",
-    body: "Apple Metal and NVIDIA CUDA execute V3.1 end-to-end with Gate G4 parity (exact birth/population match, 4.3e-9 to 1.8e-5 energy parity), while flife-studio's live interactive window still renders v1/v2; V3 currently renders offline from .v3epoch and Checkpoint v4 files.",
+    title: "Live Studio viewport wired on Apple Metal; offline Voronoi remains richer",
+    body: "Apple Metal and NVIDIA CUDA execute V3.1 end-to-end with Gate G4 parity (exact birth/population match, 4.3e-9 to 1.8e-5 energy parity), and flife-studio now opens every V3 preset and Checkpoint v4 live on Apple Metal or CPU with live field/vorticity/barrier toggles while offline 4K60 Voronoi cinema export runs via flife v3 batch-render.",
   },
 ];
 
@@ -2242,8 +2242,8 @@ export const v5Residuals = [
     body: "Like V4, V5 operates under plan §5.4's multicellular contact variant—replacing V4's unbonded cadherin glue with finite-valence (0–4) persistent cytoskeletal bonds and steric exclusion while keeping exact INV-01–INV-07 energy and Newton's-3rd-law momentum conservation.",
   },
   {
-    title: "Metal-first GPU backend; CUDA and live Studio viewport next",
-    body: "V5 runs end-to-end on Reference CPU (F64) and Apple Silicon Metal 3.0 with verified Gate G4 parity across all three layouts (3.5e-5–4.5e-5 energy parity), while NVIDIA CUDA kernels and live flife-studio V5 interactive rendering remain follow-on work.",
+    title: "Apple Silicon Metal 3.0 & live Studio wired; NVIDIA CUDA next",
+    body: "V5 runs end-to-end on Reference CPU (F64) and Apple Silicon Metal 3.0 with verified Gate G4 parity across all three layouts (3.5e-5–4.5e-5 energy parity) and opens live in flife-studio on Metal or CPU; an NVIDIA CUDA backend remains follow-on work.",
   },
   {
     title: "880-parameter compact brains and 100k-tick horizon",
@@ -2466,8 +2466,8 @@ export const v6Residuals = [
     body: "V6 uses soft Hertzian steric exclusion, dual-layer Steinberg adhesion, semi-implicit Kelvin-Voigt shear, gap-junction ATP conductance and armored engulfment (plan §5.4 multicellular variant) while preserving exact INV-01–INV-07 energy and Newton's-3rd-law momentum conservation.",
   },
   {
-    title: "Apple Silicon Metal 3.0 primary backend; CUDA & live Studio viewport next",
-    body: "V6 runs end-to-end on Reference CPU (F64) and Apple Metal 3.0 with exact population parity across all three layouts (465=465, 452=452, 444=444; tot_rel 9.8e-6–1.4e-5); CUDA kernels and live interactive Power-Diagram viewport rendering in flife-studio remain follow-on work.",
+    title: "Apple Silicon Metal 3.0 & live Studio wired; CUDA & GPU Power-Diagram viewport next",
+    body: "V6 runs end-to-end on Reference CPU (F64) and Apple Metal 3.0 with exact population parity across all three layouts (465=465, 452=452, 444=444; tot_rel 9.8e-6–1.4e-5) and opens live in flife-studio with per-cell dynamic radii; CUDA kernels and a GPU-native live Power-Diagram Voronoi viewport shader remain follow-on work.",
   },
 ];
 

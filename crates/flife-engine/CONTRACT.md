@@ -491,8 +491,8 @@ each runs and owns the field.
   interventions, cancelled candidates, identical retries and checkpoint continuation. The `check_inv03` helper in
   `tests/v2_vascular_and_dual_carrier.rs` also compares the ledger with exact energy totals across both carriers.
 - Phase 2 transports the committed field into the spare buffer and applies each source at its mid-tick center,
-  `(n + ½)Δt` on the segment that
-  contains tick `n`. That buffer is the tick's one observation field: every organism senses it, demands from it
+  `(n + ½)Δt` on the segment that contains tick `n`. That buffer is the tick's one observation field: every organism
+  senses it, demands from it
   and reads its packets' compositions from it before anything debits it. The ledger records `source-power` as
   the declared `Σ P Δt` and `decay` as transport's removal.
 - Every organism is observed every tick. Its controller is evaluated when `(n + 1) mod K` equals its phase or when
@@ -502,8 +502,11 @@ each runs and owns the field.
 - Per organism, in identity order: chemistry, maintenance, motion, emission, then the reproduction proposal at
   attempt tick `n`, with exhaustion rechecked after each. Organisms without a viable attempt then run the split
   (unchanged) and tiny-reservoir stages. The live-population quota counts them, if alive, plus every parent with a
-  viable attempt. The births are staged as one transaction, the parents keep exactly their split shares and take
-  the new deadline, and the parents' last two stages follow. A paused birth stage pauses the whole tick.
+  viable attempt. Logical genome admission likewise credits phase-1 removals and known natural deaths before
+  staging births, while their physical allocations remain charged until publication. The births are staged as
+  one transaction, the parents keep exactly their split shares and take the new deadline, and the parents' last
+  two stages follow. Any newly certain parent deaths also free logical space for introductions. A paused birth
+  stage pauses the whole tick; physical exhaustion remains an error under both capacity policies.
 - Fates follow in identity order. A survivor commits its position, velocity, energy, held output, deadline and
   `(E_next − E_previous)/Δt`. A death is collected exhausted at its resulting position at tick `n + 1`, and its
   residual (zero) is settled under the death policy. Newborns join at `n + 1` and are first advanced from it.
@@ -740,8 +743,10 @@ each runs and owns the field.
 - `staging` is what a step holds only while it runs, charged per organism of capacity: a birth request and its
   place in the resolution order and in a pause's proposal; a place in both the births and the rejected births; one
   boxed genome and at most `MAXIMUM_CANDIDATES` candidate rejections; two entrants (one while an introduction's
-  are staged); one birth or introduction event, one death in the report and one controller job: 3,448 bytes on
-  this build. Each of those lists is reserved for its count before it is filled, so none grows past it.
+  are staged); one birth or introduction event, one death in the report and one controller job. Candidate
+  retirement references, including geometric spare capacity, and two identity/credit lists during growth or
+  an introduction trial add 48 bytes per organism on 64-bit hosts. The bound uses the represented types' sizes
+  and reserves each list before filling it.
 - `footprint()` does not change as the world steps. No result depends on any of this.
 
 **Invariants — inspection (FL-021; §14.2, §21.2 INV-09).**
@@ -968,6 +973,12 @@ streams. The small ecology pins its world digest, checked on Linux x86_64.
   - Controller cadence at `K = 4` against an independent due-tick oracle, with every newborn forced on its first
     advance and its phase unchanged.
   - Population and genome-quota shortfalls pause the tick with every committed byte unchanged.
+  - `tests/capacity_turnover.rs`: same-boundary replacement births and introductions at a full logical quota
+    match roomy-quota reports and digests, for F32/F16 and both birth-capacity policies. Natural exhaustion is
+    covered on four-organism serial and 1,024-organism parallel fate paths; tiny-reservoir deaths after accepted
+    parent splits also fund later introductions. Cancellation/retry, partial-birth
+    rollback, unchanged physical exhaustion, actual logical shortfalls, invalid retirement plans and complete
+    one-time consumption of retirement metadata are checked directly.
   - A numerical fault stops the run, preserves the committed state and refuses every later advance.
   - Founders follow A.3 item 1 (identities, quadrant coverage, a pinned founder position, the cooldown deadline).
   - `tests/founding.rs` (FL-034): 1,100 founders (nine runs, the last short) founded on 2, 5, 9 and 64 workers

@@ -1248,8 +1248,10 @@ impl Footprint {
 /// birth's record or a rejected birth's (a list grown by pushing to at most
 /// that many holds no more); one newborn entrant, and one more while an
 /// introduction's are staged; one birth or introduction event, one death in
-/// the report and one controller job. A list's minimum capacity of a few
-/// elements is a constant the reserve covers.
+/// the report and one controller job. Retirement staging holds references
+/// with geometric spare capacity and two identity/credit lists while growing
+/// or trialling an introduction. A list's minimum capacity of a few elements
+/// is a constant the reserve covers.
 const STAGING_PER_ORGANISM: u64 = {
     bytes_for::<BirthRequest<'static>>(1)
         + bytes_for::<usize>(1)
@@ -1263,6 +1265,8 @@ const STAGING_PER_ORGANISM: u64 = {
         + bytes_for::<IntroductionEvent>(1)
         + bytes_for::<Death>(1)
         + bytes_for::<ControllerJob<'static>>(1)
+        + 2 * bytes_for::<&'static Genome>(1)
+        + 2 * bytes_for::<(GenomeId, u64)>(1)
 };
 
 /// What the world's field backend did, for run records (FL-031). Not
@@ -3788,6 +3792,22 @@ impl World {
         // `SplitTile` collects `intent_indices`, `emitted`, and settled fates
         // in one parallel pass over `working`, eliminating three redundant
         // serial scans of `working` and a second parallel fate scan.
+        // Admission uses the genomes that survive this candidate. Keep the
+        // doomed genomes physically charged until publication, but stage
+        // their logical credits alongside the already-known population fates.
+        let retiring_genome = |id| {
+            population
+                .genome(id)
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "stage genome retirement",
+                    detail: format!("{id} has no committed genome"),
+                })
+        };
+        let mut retiring = Vec::new();
+        reserve_for(&mut retiring, removals.len(), "retiring genome references")?;
+        for death in &removals {
+            retiring.push(retiring_genome(death.id)?);
+        }
         struct PrecomputedFates {
             tile_len: usize,
             tile_specs: Vec<(usize, usize, usize)>,
@@ -3912,6 +3932,10 @@ impl World {
                     }
                 }
             }
+            reserve_for(&mut retiring, die_list.len(), "retiring genome references")?;
+            for &(idx, _) in &die_list {
+                retiring.push(retiring_genome(working[idx].committed.id)?);
+            }
             precomputed_fates = Some(PrecomputedFates {
                 tile_len,
                 tile_specs,
@@ -3935,6 +3959,10 @@ impl World {
                         record.tiny = cleared;
                     }
                     live += u64::from(organism.vitality.is_alive());
+                }
+                if !organism.vitality.is_alive() {
+                    reserve_for(&mut retiring, 1, "retiring genome references")?;
+                    retiring.push(retiring_genome(organism.committed.id)?);
                 }
             }
         }
@@ -3992,7 +4020,9 @@ impl World {
             matches!(context.offspring, Offspring::Inherited),
         );
         let mut next_identities = identities.clone();
-        let mut next_quota = quota.clone();
+        let mut next_quota = quota.try_clone()?;
+        next_quota.stage_retirements(&retiring)?;
+        retiring.clear();
         let mut births = match resolve_births_with_wave_preparer(
             &context,
             &mut wave_mutator,
@@ -4044,6 +4074,10 @@ impl World {
             {
                 record.tiny = cleared;
             }
+            if !organism.vitality.is_alive() {
+                reserve_for(&mut retiring, 1, "retiring genome references")?;
+                retiring.push(retiring_genome(organism.committed.id)?);
+            }
             if let Some(ref mut fates) = precomputed_fates {
                 match organism.vitality.fate()? {
                     Fate::Survives => {
@@ -4057,6 +4091,11 @@ impl World {
                 }
             }
         }
+        // A parent exhausted by its accepted split was conservatively held
+        // during birth admission. Its now-certain death also frees logical
+        // space for introductions later in this phase.
+        next_quota.stage_retirements(&retiring)?;
+        drop(retiring);
         if late_dies && let Some(ref mut fates) = precomputed_fates {
             fates.die_list.sort_unstable_by_key(|&(idx, _)| idx);
         }

@@ -32,7 +32,9 @@ commit's inserts and releases allocation-free. The slots are physical, not scien
   topology and `transition_targets` (the other admitted members).
 - `GenomeQuota::allocate` returns a charged, zeroed `ParameterBuffer`. `Genome::seal` turns a filled buffer into a
   `Genome` or returns it as `Unsealed` with the reason. `abandon` and `retire` return charges, and `capacity_for`
-  reports how many more genomes of a topology fit.
+  reports how many more genomes of a topology fit. `stage_retirements` credits a candidate's known deaths for
+  logical admission while preserving their physical charges; `try_clone` copies candidate charges and retirement
+  metadata fallibly for an all-or-none trial.
 - `Genome`: identity, topology, parameters (with a `SharedParameters` read-only handle), `Traits` (affinity
   direction, 33-term motion response, sensing scale), parent identity, logical and allocated bytes, and its
   `ReferenceController`.
@@ -94,8 +96,13 @@ commit's inserts and releases allocation-free. The slots are physical, not scien
   that one dtype; `Genome::parameters` gives them as `Weights` (`F32` or `F16` slices of `flife_core::binary16::F16`),
   and the controller widens each binary16 exactly to F32 and accumulates in F32 as for `f32`.
 - Logical quota (§7.5, A.2). Every live genome is charged `P × b` bytes, its full canonical size at the run's
-  weight dtype (`b` = 4 for `f32`, 2 for `f16`). Deduplication never lowers that charge. The allocated quota counts the bytes actually reserved. Both are
-  checked before allocation, and a refusal changes nothing. Logical is at most allocated.
+  weight dtype (`b` = 4 for `f32`, 2 for `f16`). Deduplication never lowers that charge. Candidate admission uses
+  the logical size after its known deaths, tracked by exact genome identity. The charged byte and live counters
+  retain those genomes until actual retirement; the allocated quota still covers old and new buffers together.
+  Rolling back a newborn or an unsealed proposal cannot consume an old genome's credit. Publication consumes
+  every staged retirement once and leaves no retirement metadata in the committed quota. Duplicate identities,
+  wrong dtypes and retirement totals exceeding held charges are refused without changing charges. Both quotas
+  are checked before allocation, a refusal changes nothing, and charged logical bytes never exceed allocated.
 - Allocation is fallible. An unrepresentable or refused buffer is `AllocationFailed`, never an abort (INV-15).
 - `fan-in-scaled-symmetric-v1`. A weight of fan-in `I` is `(2u − 1) √(3/I)` with `u = k 2^-52`, where `k` is the
   word's leading 52 bits. That is computed in F64 (`2u − 1` exact; `3/I` and `√` correctly rounded) and rounded

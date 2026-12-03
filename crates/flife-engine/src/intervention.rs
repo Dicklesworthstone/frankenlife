@@ -722,7 +722,7 @@ fn stage_introduction(
             bytes: u64::try_from(length.saturating_mul(size_of::<Entrant>())).unwrap_or(u64::MAX),
         })?;
     let mut trial_identities = identities.clone();
-    let mut trial_quota = quota.clone();
+    let mut trial_quota = quota.try_clone()?;
     let grid = founding.grid;
     for _ in 0..count {
         let id = trial_identities.organisms.issue()?;

@@ -173,10 +173,13 @@ pub fn branch(parent: &Path, run_dir: &Path, options: &BranchOptions) -> Result<
     branch_with_config(parent, run_dir, options, None)
 }
 
-/// Branch from an exact checkpoint, optionally changing the parameters
-/// admitted by [`flife_core::BRANCH_PARAMETER_KEYS`]. The world keeps all
+/// Branch from an exact checkpoint, optionally changing the rates or
+/// compatible scientific-control model admitted by
+/// [`flife_core::branch_config_changes`]. The world keeps all
 /// identities, genomes, controller state, field, source state and ledger
-/// history. Changed rates take effect on the next tick. The child's saved
+/// history. Changed rules take effect on the next tick. A frozen-decisions
+/// branch holds the raw outputs present at the fork; unevaluated newborns
+/// still obtain their first outputs normally. The child's saved
 /// configuration and command revision identify the new experiment, while
 /// inherited commands retain their original canonical bytes and outcomes.
 ///

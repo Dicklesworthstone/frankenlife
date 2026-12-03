@@ -18,6 +18,8 @@ pub const FIELD_ECOLOGY_V1_CHEMISTRY_ONLY: &str = "field-ecology-v1-chemistry-on
 /// pay their normal costs at the configured cadence, and recurrent state
 /// still evolves. Only the action outputs are frozen; every newborn starts
 /// without held actions and obtains its own on its forced first evaluation.
+/// A checkpoint branch entering this control freezes the raw outputs held
+/// at the fork; see [`crate::branch_config_changes`].
 pub const FIELD_ECOLOGY_V1_FROZEN_DECISIONS: &str = "field-ecology-v1-frozen-decisions";
 
 /// `field-ecology-v1` with a deterministic single-cycle permutation of raw
@@ -130,6 +132,7 @@ pub const FIELD_ECOLOGY_V2_FIXED_CONTROLLER: &str = "field-ecology-v2-fixed-cont
 
 /// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_FROZEN_DECISIONS`]'s rule:
 /// the first evaluated actions stay fixed while recurrent state evolves.
+/// Entering this control at a checkpoint freezes the currently held raw actions.
 pub const FIELD_ECOLOGY_V2_FROZEN_DECISIONS: &str = "field-ecology-v2-frozen-decisions";
 
 /// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS`]'s

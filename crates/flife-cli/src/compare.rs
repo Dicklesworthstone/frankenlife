@@ -170,6 +170,8 @@ pub struct ComparisonSample {
 pub struct ComparisonSource {
     /// The run's session identity.
     pub session: u64,
+    /// This run's registered scientific model, including its control variant.
+    pub model: String,
     /// This run's canonical configuration hash, including branch parameters.
     pub config_hash: String,
     /// State checkpoint restored before replay.
@@ -201,8 +203,10 @@ pub struct Comparison {
     /// Admitted parameter keys that differ between the selected runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parameter_changes: Vec<String>,
-    /// The shared scientific model.
-    pub model: String,
+    /// The shared scientific model, present only when both runs use the
+    /// same identity. Each source always names its own model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Simulation seconds per tick as an exact rational.
     pub timestep: [u64; 2],
     /// A common ancestor checkpoint: recorded in both lineages, or verified
@@ -458,6 +462,7 @@ fn collect(
     Ok((
         ComparisonSource {
             session: session.get(),
+            model: run.config.config().model.clone(),
             config_hash: revision.to_hex(),
             checkpoint,
             history_checkpoint: run.history_from,
@@ -476,8 +481,9 @@ fn collect(
 /// interventions and cancellations are replayed at their original boundaries.
 /// A requested interval beyond the saved history continues each run's known
 /// pending commands privately.
-/// Compatible parameter branches replay under their own configurations;
-/// each side names its revision and the result lists all changed parameters.
+/// Compatible parameter and scientific-control branches replay under their
+/// own configurations; each side names its model and revision, and the result
+/// lists all changed configuration keys.
 ///
 /// The first world is released before loading the second. Saved run files
 /// are unchanged. An active writer, incompatible histories, a capacity pause
@@ -559,7 +565,8 @@ pub fn compare(
         schema: COMPARISON_SCHEMA,
         config_hash: (revision == treatment_revision).then(|| revision.to_hex()),
         parameter_changes,
-        model: config.config().model.clone(),
+        model: (config.config().model == treatment_config.config().model)
+            .then(|| config.config().model.clone()),
         timestep: [
             u64::from(timestep.numerator()),
             u64::from(timestep.denominator()),

@@ -3,6 +3,20 @@
 
 #![allow(clippy::expect_used, reason = "test configuration assertions")]
 
+use flife_core::config::ContactConfig;
+use flife_core::model::{
+    FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V1_CHEMISTRY_ONLY, FIELD_ECOLOGY_V1_CONTACT,
+    FIELD_ECOLOGY_V1_CONTACT_CHEMISTRY_ONLY, FIELD_ECOLOGY_V1_CONTACT_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V1_CONTACT_INHIBITION, FIELD_ECOLOGY_V1_CONTACT_INHIBITION_CHEMISTRY_ONLY,
+    FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
+    FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
+    FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+    FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
+    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
+};
 use flife_core::{
     BRANCH_PARAMETER_KEYS, CoreError, FeatureOverride, RunConfig, ValidatedConfig,
     apply_feature_overrides, branch_config_changes, validate,
@@ -69,7 +83,7 @@ fn changes_to_identity_abi_state_and_unlisted_rules_are_refused() {
         ("name", |config| config.name = "renamed".into()),
         ("seed", |config| config.seed += 1),
         ("model", |config| {
-            config.model = "field-ecology-v1-chemistry-only".into()
+            config.model = FIELD_ECOLOGY_V1_UNGATED_MOTION.into()
         }),
         ("world.grid_width", |config| config.world.grid_width *= 2),
         ("world.tick_denominator", |config| {
@@ -111,6 +125,9 @@ fn changes_to_identity_abi_state_and_unlisted_rules_are_refused() {
     ];
     for (key, change) in changes {
         let mut config = parent.config().clone();
+        // Neither an admitted scientific control nor an admitted rate may
+        // conceal a second, incompatible change.
+        config.model = FIELD_ECOLOGY_V1_CHEMISTRY_ONLY.into();
         change(&mut config);
         // An admitted change cannot conceal a second, incompatible one.
         config.emission.maximum_fractional_rate_per_second = 0.0;
@@ -120,6 +137,112 @@ fn changes_to_identity_abi_state_and_unlisted_rules_are_refused() {
             matches!(&refused, Err(CoreError::StateConflict { detail, .. }) if detail.contains(key)),
             "{key}: {refused:?}"
         );
+    }
+}
+
+#[test]
+fn model_controls_are_symmetric_only_within_the_five_explicit_state_families() {
+    let families: &[&[&str]] = &[
+        &[
+            FIELD_ECOLOGY_V1,
+            FIELD_ECOLOGY_V1_CHEMISTRY_ONLY,
+            FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
+            FIELD_ECOLOGY_V1_FROZEN_DECISIONS,
+            FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+            FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE,
+        ],
+        &[
+            FIELD_ECOLOGY_V1_CONTACT,
+            FIELD_ECOLOGY_V1_CONTACT_CHEMISTRY_ONLY,
+            FIELD_ECOLOGY_V1_CONTACT_FRESH_OFFSPRING,
+        ],
+        &[
+            FIELD_ECOLOGY_V1_CONTACT_INHIBITION,
+            FIELD_ECOLOGY_V1_CONTACT_INHIBITION_CHEMISTRY_ONLY,
+            FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING,
+        ],
+        &[
+            FIELD_ECOLOGY_V1_CONTACT_SORTING,
+            FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
+            FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING,
+        ],
+        &[
+            FIELD_ECOLOGY_V2,
+            FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
+            FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+            FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+            FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+            FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS,
+            FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
+        ],
+        &[FIELD_ECOLOGY_V1_UNGATED_MOTION],
+    ];
+    let configs: Vec<Vec<_>> = families
+        .iter()
+        .enumerate()
+        .map(|(family, models)| {
+            models
+                .iter()
+                .map(|model| {
+                    let mut config = parent(family == 4).config().clone();
+                    config.model = (*model).into();
+                    if (1..=3).contains(&family) {
+                        config.contact = Some(ContactConfig {
+                            diameter: 1.0,
+                            stiffness: 0.5,
+                            adhesion: 0.1,
+                            adhesion_range: 2.0,
+                            sweeps: (family == 2).then_some(2),
+                            inhibition: (family == 2).then_some(0.5),
+                            repulsion: (family == 3).then_some(0.5),
+                        });
+                    }
+                    validate(config).expect("registered model's valid configuration")
+                })
+                .collect()
+        })
+        .collect();
+    for (family, members) in configs.iter().enumerate() {
+        for source in members {
+            for target in members {
+                assert_eq!(source.v2_abi(), target.v2_abi());
+                let expected = if source.config().model == target.config().model {
+                    Vec::<String>::new()
+                } else {
+                    vec!["model".into()]
+                };
+                assert_eq!(
+                    branch_config_changes(source, target).expect("state-compatible control"),
+                    expected,
+                    "{} -> {}",
+                    source.config().model,
+                    target.config().model,
+                );
+                let mut with_rate = target.config().clone();
+                with_rate.emission.maximum_fractional_rate_per_second = 0.0;
+                let with_rate = validate(with_rate).expect("control and rate");
+                let mut expected = expected;
+                expected.insert(0, "emission.maximum_fractional_rate_per_second".into());
+                assert_eq!(
+                    branch_config_changes(source, &with_rate).expect("compatible mixed controls"),
+                    expected,
+                );
+            }
+            for (other, candidates) in configs.iter().enumerate() {
+                if family == other {
+                    continue;
+                }
+                assert!(
+                    matches!(
+                        branch_config_changes(source, &candidates[0]),
+                        Err(CoreError::StateConflict { .. })
+                    ),
+                    "{} must not enter {}",
+                    source.config().model,
+                    candidates[0].config().model
+                );
+            }
+        }
     }
 }
 

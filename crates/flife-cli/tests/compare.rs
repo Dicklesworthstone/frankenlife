@@ -478,6 +478,12 @@ fn parameter_branches_preserve_the_fork_and_compare_each_revision_with_its_own_d
         };
         let paired = compare(&control, &treatment, &options).expect("parameter comparison");
         assert_eq!(paired.config_hash, None);
+        assert_eq!(
+            paired.model.as_deref(),
+            Some(config.config().model.as_str())
+        );
+        assert_eq!(paired.control.model, config.config().model);
+        assert_eq!(paired.treatment.model, config.config().model);
         assert_eq!(paired.parameter_changes, changed_keys);
         assert_eq!(paired.control.config_hash, config.config_hash().to_hex());
         assert_eq!(paired.treatment.config_hash, changed.config_hash().to_hex());
@@ -592,6 +598,170 @@ fn parameter_branches_preserve_the_fork_and_compare_each_revision_with_its_own_d
 }
 
 #[test]
+fn scientific_control_branches_compare_models_and_resume_inherited_commands() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    for mode in [Durability::Volatile, Durability::WriteAhead] {
+        for (v2, model) in [
+            (
+                false,
+                flife_core::model::FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+            ),
+            (true, flife_core::model::FIELD_ECOLOGY_V2_CHEMISTRY_ONLY),
+        ] {
+            let mut cfg = config(mode).config().clone();
+            cfg.population.initial_energy = 6.0;
+            cfg.population.capacity_policy = "refuse-excess-births-v1".into();
+            cfg.controller.hidden_widths = vec![8];
+            cfg.controller.evaluation_interval_ticks = 2;
+            cfg.architecture_mutation.enabled = false;
+            cfg.reproduction.maximum_attempt_rate_per_second = 1_000_000.0;
+            cfg.reproduction.cooldown_seconds = 0.03125;
+            if v2 {
+                cfg.model = flife_core::model::FIELD_ECOLOGY_V2.into();
+                flife_core::apply_feature_overrides(
+                    &mut cfg,
+                    &[
+                        flife_core::FeatureOverride::V1Compat,
+                        flife_core::FeatureOverride::Enable("epigenetic-recurrence".into()),
+                    ],
+                )
+                .expect("recurrent V2 ecology");
+            }
+            let config = validate(cfg).expect("parent configuration");
+            let parent = parent(&config);
+            assert!(
+                recover_at(&parent, 8)
+                    .expect("evolved parent")
+                    .world
+                    .population()
+                    .iter()
+                    .any(|organism| organism.parent.is_some()),
+                "the experiment starts with descendants"
+            );
+            let control = fork(&parent, "control", 8, Vec::new());
+            let mut changed = config.config().clone();
+            changed.model = model.into();
+            let changed = validate(changed).expect("compatible scientific control");
+            let treatment = fresh("model-control");
+            let config_file = fresh("model-config").with_extension("toml");
+            fs::write(&config_file, changed.canonical_toml()).expect("child configuration");
+            let made = common::output(
+                ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                    .arg("branch")
+                    .arg(&parent)
+                    .arg(&treatment)
+                    .arg("--config")
+                    .arg(&config_file)
+                    .args([
+                        "--at",
+                        "8",
+                        "--name",
+                        "control",
+                        "--checkpoint-durability",
+                        "process-crash",
+                    ]),
+            );
+            assert!(made.status.success(), "{model}: {made:?}");
+            let made: Value = serde_json::from_slice(&made.stdout).expect("branch record");
+            assert_eq!(made["parameter_changes"], serde_json::json!(["model"]));
+            assert_eq!(made["config_hash"], changed.config_hash().to_hex());
+            assert_eq!(made["parent"]["config_hash"], config.config_hash().to_hex());
+            let before = (
+                held(&parent, &config),
+                held(&control, &config),
+                held(&treatment, &changed),
+            );
+            let options = CompareOptions {
+                at: 8,
+                until: Some(13),
+                every: NonZeroU64::new(2).expect("interval"),
+            };
+            let paired = compare(&control, &treatment, &options).expect("model comparison");
+            assert_eq!(paired.model, None);
+            assert_eq!(paired.config_hash, None);
+            assert_eq!(paired.parameter_changes, ["model"]);
+            assert_eq!(paired.control.model, config.config().model);
+            assert_eq!(paired.treatment.model, model);
+            assert_ne!(paired.control.session, paired.treatment.session);
+            assert_eq!(paired.control.start_digest, paired.treatment.start_digest);
+            assert_eq!(paired.samples[0].control, paired.samples[0].treatment);
+            let json = serde_json::to_value(&paired).expect("comparison JSON");
+            assert!(json.get("model").is_none(), "no invented common model");
+            assert_eq!(json["control"]["model"], config.config().model);
+            assert_eq!(json["treatment"]["model"], model);
+
+            // Independent stepping keeps the parent's revision-bound brush
+            // at tick 10, changing only the treatment's rules at the fork.
+            let mut left = found(&config).expect("direct control");
+            let mut right = found(&config).expect("direct treatment");
+            for _ in 0..8 {
+                direct_step(&mut left, false);
+                direct_step(&mut right, false);
+            }
+            right.reconfigure_branch(&changed).expect("control at fork");
+            for sample in &paired.samples {
+                while left.tick().get() < sample.tick {
+                    direct_step(&mut left, false);
+                    direct_step(&mut right, false);
+                }
+                assert_state(sample.control, &left);
+                assert_state(sample.treatment, &right);
+            }
+            assert_eq!(paired.control.end_digest, left.digest().to_hex());
+            assert_eq!(paired.treatment.end_digest, right.digest().to_hex());
+            assert_ne!(paired.control.end_digest, paired.treatment.end_digest);
+            assert!(
+                paired.samples.last().expect("last").control.energy.injected
+                    > paired.samples[0].control.energy.injected
+            );
+            assert_eq!(
+                paired
+                    .samples
+                    .last()
+                    .expect("last")
+                    .energy_difference
+                    .injected,
+                0.0
+            );
+            let reversed = compare(&treatment, &control, &options).expect("reverse comparison");
+            assert_eq!(reversed.control.model, model);
+            assert_eq!(reversed.treatment.model, config.config().model);
+            for (forward, reverse) in paired.samples.iter().zip(&reversed.samples) {
+                assert_eq!(forward.control, reverse.treatment);
+                assert_eq!(forward.treatment, reverse.control);
+            }
+            assert_eq!(
+                before,
+                (
+                    held(&parent, &config),
+                    held(&control, &config),
+                    held(&treatment, &changed)
+                )
+            );
+
+            let resumed = common::output(
+                ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                    .arg("resume")
+                    .arg(&treatment)
+                    .args([
+                        "--until",
+                        "13",
+                        "--every",
+                        "0",
+                        "--checkpoint-durability",
+                        "process-crash",
+                    ]),
+            );
+            assert!(resumed.status.success(), "{model}: {resumed:?}");
+            let resumed = recover_at(&treatment, 13).expect("continued scientific control");
+            assert_eq!(resumed.config.config().model, model);
+            assert_eq!(resumed.book.revision(), changed.config_hash());
+            assert_eq!(resumed.world.digest().to_hex(), paired.treatment.end_digest);
+        }
+    }
+}
+
+#[test]
 fn incompatible_branch_parameters_fail_before_creating_a_destination() {
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     let config = config(Durability::Volatile);
@@ -600,6 +770,9 @@ fn incompatible_branch_parameters_fail_before_creating_a_destination() {
     type ConfigChange = (&'static str, fn(&mut RunConfig));
     let changes: &[ConfigChange] = &[
         ("seed", |config| config.seed += 1),
+        ("model", |config| {
+            config.model = flife_core::model::FIELD_ECOLOGY_V1_UNGATED_MOTION.into();
+        }),
         ("controller.evaluation_interval_ticks", |config| {
             config.controller.evaluation_interval_ticks += 1
         }),

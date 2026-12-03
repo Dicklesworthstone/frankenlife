@@ -411,9 +411,9 @@ enum Command {
         /// name if omitted.
         #[arg(long)]
         name: Option<String>,
-        /// Complete child configuration with only compatible ecological
-        /// parameter changes: emission, mutation and energy costs. Seed,
-        /// model, controller ABI, cadence and all other fields stay fixed.
+        /// Complete child configuration with compatible changes to emission,
+        /// mutation, energy costs or a registered control of the same model
+        /// family. Seed, controller ABI, cadence, features and quotas stay fixed.
         #[arg(long)]
         config: Option<PathBuf>,
         /// The branch's own command: energy into a field cell at a

@@ -1694,9 +1694,11 @@ impl World {
         &self.config
     }
 
-    /// Apply admitted parameter changes to a restored checkpoint before
+    /// Apply admitted parameter or scientific-control changes to a checkpoint before
     /// founding a new branch session. Returns the changed keys in lexical
-    /// order; see [`flife_core::BRANCH_PARAMETER_KEYS`] for the fixed list.
+    /// order; see [`flife_core::branch_config_changes`] for the explicit
+    /// compatible model families and [`flife_core::BRANCH_PARAMETER_KEYS`]
+    /// for the rate keys.
     ///
     /// Builds every derived rule before publication. No physical state,
     /// genome, identity, held action, recurrent state, source path, ledger,
@@ -1704,6 +1706,13 @@ impl World {
     /// stays equal at the fork; the effective configuration hash records
     /// the changed rules, which apply from the next tick. The caller must
     /// bind a new session and command-book revision to this configuration.
+    /// Entering frozen-decisions holds the current held raw outputs,
+    /// including the neural outputs a chemistry-only world decoded as
+    /// zero actions. Invalid outputs get their normal first evaluation.
+    /// Leaving frozen or shuffled decisions retains held raw outputs until
+    /// the next normal due evaluation. A model change clears only the
+    /// observer's cached evaluation trace, whose old-model interpretation
+    /// may no longer hold; watching and transaction history continue.
     ///
     /// # Errors
     /// [`CoreError::StateConflict`] for a stopped world or a change outside
@@ -1724,9 +1733,21 @@ impl World {
             return Ok(changed);
         }
         let rules = Rules::from_config(config, self.rules.profile)?;
+        let model_changed = self.config.config().model != config.config().model;
         let config = config.clone();
         self.rules = rules;
         self.config = config;
+        if model_changed {
+            // An old frozen/permuted action vector is valid inherited
+            // state, but is not necessarily the recipient's own output.
+            // Do not validate that old trace under the new model. The
+            // next due evaluation records its own complete trace again.
+            self.watch.evaluated = None;
+            self.watch.evaluated_state = None;
+            self.watch.evaluated_trail = None;
+            self.watch.evaluated_crowding = None;
+            self.watch.evaluated_notch_delta = None;
+        }
         Ok(changed)
     }
 

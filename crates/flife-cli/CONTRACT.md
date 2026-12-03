@@ -202,18 +202,24 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `PARENT` is a run directory that no process holds; `DIR` is new or empty.
   - `--at` is the committed tick of a parent checkpoint. By default it is the newest one that restores.
   - `--name` is 1 to 256 bytes, `DIR`'s name by default.
-  - `--config FILE` supplies a complete validated child configuration. Only the 14 explicit
+  - `--config FILE` supplies a complete validated child configuration. The 14 explicit
     `flife_core::BRANCH_PARAMETER_KEYS` may differ: architecture mutation enable/probability, five trait/weight
-    mutation rates, five energy cost coefficients, and emission rate/transfer efficiency. Every other field
-    stays fixed, including model, seed, controller ABI/cadence, V2 features, sources and execution limits.
+    mutation rates, five energy cost coefficients, and emission rate/transfer efficiency. The model may also
+    change between registered scientific controls within the same declared mechanism family. V1 field-only,
+    contact, contact-inhibition, contact-sorting and V2 are separate compatibility groups; ungated-motion cannot
+    switch groups. This is an explicit identity allowlist, not a model-name prefix rule. Every other field
+    stays fixed, including seed, controller ABI/cadence, V2 features, sources and execution limits.
     Validation precedes destination creation. The exact evolved state and inherited command bytes survive;
-    changed rates apply on the next tick. A changed configuration hash participates in the child's session ID.
+    changed rules apply on the next tick. A changed configuration hash participates in the child's session ID.
+    Entering frozen-decisions holds the raw outputs stored at the fork; it does not recover the organism's first
+    lifetime output. Unevaluated newborns still obtain their own first actions. Leaving a frozen or shuffled
+    control preserves held outputs until the next normal evaluation; chemistry-only still decodes zero actions.
   - `--inject` gives the branch's own brushes, at or after T, numbered after every inherited command, then
     `--inject-material` (FL-022) its own material brushes, `--remove` (FL-022) its own removals, and
     `--introduce` (FL-022) its own introductions, then the region energy and region material groups, followed
     by `--edit-source` replacements, in that order.
   - In the library: `branch(parent, dir, &BranchOptions { at, name, commands, durability })`.
-    `branch_with_config(parent, dir, &options, Some(&config))` selects compatible changed parameters; `None`
+    `branch_with_config(parent, dir, &options, Some(&config))` selects compatible rates or model controls; `None`
     preserves the existing branch operation. Its record reports child/parent configuration hashes and changed keys.
 
 - FL-039: `flife compare CONTROL TREATMENT --at T [--until U] [--every K]` emits one
@@ -236,9 +242,11 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - Each sample holds both branches' live/founder/descendant/lineage counts, highest generation, logical controller
     parameter count, field and organism energy, total holdings, and cumulative injected/removed/dissipated/residual
     energy. Differences are treatment minus control; count differences use signed 128-bit integers, never floats.
-  - The header records the model, exact rational timestep, common fork and sampling interval. A common
+  - The header records the exact rational timestep, common fork and sampling interval. A common `model` is
+    present only when both sides use the same registered model identity. A common
     `config_hash` is present only when the configurations are identical; `parameter_changes` lists differing
-    admitted keys otherwise. Each source identifies its own configuration hash, session, verified state checkpoint, command-history checkpoint or journal watermarks,
+    admitted keys otherwise, including `model` for different scientific controls. Each source identifies its own
+    model, configuration hash, session, verified state checkpoint, command-history checkpoint or journal watermarks,
     skipped checkpoints, and scientific digests at the first and last sample. It contains no path, host or wall time.
   - The control world is dropped before loading the treatment world. Compact measurement rows and a reusable
     population-sized lineage buffer enter memory admission; no second live genome bank or per-sample genome copy
@@ -1894,8 +1902,8 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
     that ancestry from session IDs alone. Experiment reports (FL-041) provide seed-ensemble statistics for runs
     founded afresh per seed.
     Nothing assumes common random numbers stay coupled after the branches' births differ.
-  - Parameter changes at a fork are limited to the explicit compatible rates above. Controller ABI, model,
-    feature toggles, timestep, source declarations and quotas cannot change through `--config`.
+  - Changes at a fork are limited to the explicit compatible rates and model-control groups above. Controller
+    ABI, feature toggles, timestep, source declarations and quotas cannot change through `--config`.
   - Sharing is hard links, so the parent and the branch must be on one file system. Across file systems the
     store falls back to writing each chunk. That path is shared with damaged parent chunks, which are tested, but a
     cross-file-system branch is not.

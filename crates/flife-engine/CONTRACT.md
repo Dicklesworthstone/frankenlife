@@ -634,18 +634,39 @@ each runs and owns the field.
   reference path until its owner calls `set_controller_backend`, `set_field_backend` or `set_sensor_backend`, and
   no result depends on any of them.
 
-**Invariants — parameter branches (§14.4, §15.3, §16.3).**
-- `World::reconfigure_branch(config)` applies only the core's admitted parameter changes to a restored world;
+**Invariants — checkpoint branches (§14.4, §15.3, §16.3).**
+- `World::reconfigure_branch(config)` applies only the core's admitted rate or scientific-control changes;
   the caller must create a new session and command-book revision. It builds all derived rules before replacing
   the effective configuration and rules. A refused change leaves both untouched. A stopped world is refused.
+- Model identities may change symmetrically within the core's five explicit groups: V1 baseline controls,
+  contact controls, contact-inhibition controls, contact-sorting controls, and V2 controls. No transition changes
+  the mechanism family, contact settings, V2 features, controller ABI, cadence, topology, dtype, random seed,
+  source declarations or quotas. Ungated-motion may only keep its identity. The new full model name and
+  configuration hash identify the branch's future rules.
 - No genome is copied or reinitialized. Fields, organisms, held raw decisions, recurrent and V2 state, source
   paths/edits, identity sequences, quotas, ledger, ancestry, tick, epoch and event cursor remain unchanged at
   the fork. The physical-state digest therefore stays equal, while the new configuration hash identifies the
   rules that apply from the next tick. Existing checkpoint codecs carry that new effective configuration;
   scientific state chunks stay identical and retain immutable sharing.
+- Entering frozen-decisions holds each organism's **current held raw outputs at the fork**, not its original
+  first-lifetime outputs, which need not still exist. Chemistry-only stores its own neural raw outputs while
+  decoding zero actions, so chemistry-only to frozen-decisions holds those neural outputs. Invalid held outputs,
+  including newborns, obtain their normal forced first evaluation. No branch performs a hidden evaluation,
+  output normalization or recurrent-state reset. Leaving frozen or shuffled decisions preserves held raw outputs
+  until the next normal due evaluation; the destination model decodes them under its own declared rule.
+- A model change invalidates only the watched organism's cached evaluation-trace metadata: intentionally frozen
+  or shuffled outputs must not be validated as its own prior neural outputs under the destination model.
+  Its watched identity, latest observation and recent transaction history stay available; a fresh activation
+  trace is absent until its next due evaluation. This observer change affects no scientific state or checkpoint.
 - `tests/branch_parameters.rs` checks evolved dense-F32, recurrent-F16 and V2 excitable-recurrent worlds,
   byte-identical state chunks at the fork, changed emission/controller costs on subsequent ticks, exact resume,
   and unchanged configuration/state/continuation after a refused controller-cadence change.
+  `evolved_action_controls_share_the_exact_fork_and_keep_own_recurrent_computation` covers chemistry-only,
+  frozen and shuffled controls on recurrent F16 worlds, including V2 motor actions, candidate cancellation and
+  checkpoint continuation. `entering_and_leaving_controls_preserves_raw_actions_and_read_only_watch_history`
+  checks chemistry-only to frozen entry and frozen/shuffled to baseline inspector behavior.
+  `evolved_inheritance_controls_apply_to_new_births_and_preserve_newborn_cadence` checks fresh-offspring,
+  shuffled-inheritance and V2 fixed-controller branches, their future offspring and forced newborn evaluations.
 
 **Invariants — ablation models (FL-041; §15.3, §21.6).**
 - `field-ecology-v1-chemistry-only`: every due controller is evaluated and its cost charged exactly as in the

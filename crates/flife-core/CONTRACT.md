@@ -88,13 +88,27 @@ are no hidden defaults.
   writer and the descriptor all read it, and the round-trip test catches a key missing from the table.
 - Equal configurations serialize to equal bytes, and the canonical TOML parses back to an equal configuration.
   Floats use shortest round-trip form with `-0.0` written as `0.0`.
-- `branch_config_changes(parent, child)` admits only `BRANCH_PARAMETER_KEYS`: paid-emission rate and transfer
+- `branch_config_changes(parent, child)` admits `BRANCH_PARAMETER_KEYS`: paid-emission rate and transfer
   efficiency, architecture-mutation enablement and probability, the five weight/trait mutation rates, and basal,
-  sensor, controller, motion and birth costs. Both effective configurations must already validate. It compares
-  complete typed configurations after copying only those admitted values, so every unlisted or future field is
-  refused; the schema table only supplies the sorted changed-key report. Seed, model, controller ABI and cadence,
-  topology catalog, V2 features, initialization, storage dtypes, capacities and execution/presentation settings
-  remain fixed. A changed parameter has a new canonical configuration hash.
+  sensor, controller, motion and birth costs. It separately admits model-identity changes within five explicit,
+  symmetric scientific-control groups:
+  - `field-ecology-v1` and its `-chemistry-only`, `-fresh-offspring`, `-frozen-decisions`,
+    `-shuffled-decisions` and `-shuffled-inheritance` controls;
+  - `field-ecology-v1-contact` and its `-chemistry-only` and `-fresh-offspring` controls;
+  - `field-ecology-v1-contact-inhibition` and its two corresponding controls;
+  - `field-ecology-v1-contact-sorting` and its two corresponding controls;
+  - `field-ecology-v2` and its `-chemistry-only`, `-fresh-offspring`, `-fixed-controller`,
+    `-frozen-decisions`, `-shuffled-decisions` and `-shuffled-inheritance` controls.
+  Membership names every registered constant; sharing a prefix never admits a new model. No transition between
+  these groups is allowed. `field-ecology-v1-ungated-motion` may only keep its identity. Both effective
+  configurations must already validate. Complete typed configurations are compared after substituting only
+  the admitted rates and a model change within its group, so every other or future field is refused; the schema
+  table only supplies the sorted changed-key report, including `model` when it changes. Seed, controller ABI
+  and cadence, topology catalog, contact settings, V2 feature declarations, initialization, storage dtypes,
+  capacities and execution/presentation settings remain fixed. Equal ABIs alone do not permit a feature change.
+  Every changed rate or control has a new canonical configuration hash; state transformation is not part of
+  this policy. `tests/branching.rs::model_controls_are_symmetric_only_within_the_five_explicit_state_families`
+  covers every admitted pair, cross-family refusals and ungated-motion's unchanged-identity case.
 - Every named algorithm resolves to exactly one registry entry for its key. An unknown name, or a known name under
   the wrong key, is refused.
 - Ledger (INV-03).

@@ -630,8 +630,19 @@ impl CellularEngine {
     }
 
     fn save_checkpoint_in(&self, dir: &Path) -> Result<(u64, usize, PathBuf), CoreError> {
+        let ensure_dir = || -> Result<(), CoreError> {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir).map_err(|e| CoreError::StorageFailed {
+                    operation: "create checkpoint directory",
+                    path: dir.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+            }
+            Ok(())
+        };
         match self {
             Self::V7Metal { engine, .. } => {
+                ensure_dir()?;
                 let tick = engine.tick();
                 let pop = engine.population();
                 let (planes, next_id, orgs) = engine.snapshot_full()?;
@@ -642,6 +653,7 @@ impl CellularEngine {
                 Ok((tick, pop, out))
             }
             Self::V7Cpu { world } => {
+                ensure_dir()?;
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v7_tick_{tick:08}.flv7"));
@@ -1315,7 +1327,6 @@ struct InitMeta {
     title: String,
     is_v4: bool,
     is_v7_metal: bool,
-    v7_clamp_y: bool,
     v7_show_barriers: bool,
     v7_exposure: f32,
     can_save_v7_ckpt: bool,
@@ -1351,7 +1362,6 @@ fn build_engine(
             let world = load_v7_world(path, &overrides)?;
             let cfg = world.validated().config();
             let cell_radius = cfg.v7.as_ref().map_or(0.52, |v| v.physics.cell_radius);
-            let v7_clamp_y = cfg.v7.as_ref().is_some_and(|v| v.field.layout == "benthic");
             let v7_show_barriers = cfg.v7.as_ref().is_none_or(|v| v.visual.show_barriers);
             let v7_exposure = cfg
                 .v7
@@ -1424,7 +1434,6 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: true,
-                            v7_clamp_y,
                             v7_show_barriers,
                             v7_exposure,
                             can_save_v7_ckpt: true,
@@ -1457,7 +1466,6 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_clamp_y,
                 v7_show_barriers,
                 v7_exposure,
                 can_save_v7_ckpt: true,
@@ -1524,7 +1532,6 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            v7_clamp_y: false,
                             v7_show_barriers: false,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
@@ -1559,7 +1566,6 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_clamp_y: false,
                 v7_show_barriers: false,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
@@ -1612,7 +1618,6 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            v7_clamp_y: false,
                             v7_show_barriers: false,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
@@ -1646,7 +1651,6 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_clamp_y: false,
                 v7_show_barriers: false,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
@@ -1715,7 +1719,6 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            v7_clamp_y: false,
                             v7_show_barriers: false,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
@@ -1749,7 +1752,6 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_clamp_y: false,
                 v7_show_barriers: false,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
@@ -1839,7 +1841,6 @@ fn build_engine(
                             title,
                             is_v4: false,
                             is_v7_metal: false,
-                            v7_clamp_y: false,
                             v7_show_barriers: false,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
@@ -1873,7 +1874,6 @@ fn build_engine(
                 title,
                 is_v4: false,
                 is_v7_metal: false,
-                v7_clamp_y: false,
                 v7_show_barriers: false,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
@@ -2103,30 +2103,24 @@ fn gpu_rgba8_to_texture(
 fn v7_camera_quad(
     viewport: &Viewport,
     req: V7RenderRequest,
-    clamp_y: bool,
 ) -> Result<SurfaceMesh, CoreError> {
     let extent = viewport.extent();
     let cur = viewport.center();
-    // Place the GPU frame at the exact minimal periodic offset between its rendered camera
-    // center and the live interactive viewport center so panning stays 120Hz silky smooth.
-    let mut dx = f64::from(req.cam_x) - cur[0];
-    if dx > 0.5 * extent[0] {
-        dx -= extent[0];
-    } else if dx < -0.5 * extent[0] {
-        dx += extent[0];
-    }
-    let mut dy = f64::from(req.cam_y) - cur[1];
-    if !clamp_y {
-        if dy > 0.5 * extent[1] {
-            dy -= extent[1];
-        } else if dy < -0.5 * extent[1] {
-            dy += extent[1];
-        }
-    }
-    let cx = dx;
-    let cy = -dy;
-    let hw = f64::from(req.view_w) * 0.5;
-    let hh = f64::from(req.view_h) * 0.5;
+    // Place the GPU frame at the minimal wrapped offset between its rendered camera center
+    // and the live interactive viewport center so panning stays 120Hz smooth while every quad
+    // corner stays strictly inside `Viewport::camera`'s `max_allowable_norm` (`extent.hypot()`).
+    let wrap_delta = |delta: f64, span: f64| -> f64 {
+        let half = 0.5 * span;
+        ((delta + half).rem_euclid(span)) - half
+    };
+    let dx = wrap_delta(f64::from(req.cam_x) - cur[0], extent[0]);
+    let dy = wrap_delta(f64::from(req.cam_y) - cur[1], extent[1]);
+    let hw = (f64::from(req.view_w) * 0.5).clamp(1e-6, 0.5 * extent[0]);
+    let hh = (f64::from(req.view_h) * 0.5).clamp(1e-6, 0.5 * extent[1]);
+    let max_cx = (0.95 * extent[0] - hw).max(0.0);
+    let max_cy = (0.95 * extent[1] - hh).max(0.0);
+    let cx = dx.clamp(-max_cx, max_cx);
+    let cy = (-dy).clamp(-max_cy, max_cy);
     let vtx = |pt: [f64; 2], uv: [f64; 2]| {
         SurfaceVertex::textured([pt[0], pt[1], 0.0], [0.0, 0.0, 1.0], uv, 1.0)
     };
@@ -2801,7 +2795,7 @@ pub fn run_cellular_studio(
                     let tex = gpu_rgba8_to_texture(gpu_f.width, gpu_f.height, &gpu_f.rgba, &srgb_lut)?;
                     cached_gpu_tex = Some((snap.tick, gpu_f.req, tex));
                 }
-                v7_quad_slot = Some(v7_camera_quad(&viewport, gpu_f.req, meta.v7_clamp_y)?);
+                v7_quad_slot = Some(v7_camera_quad(&viewport, gpu_f.req)?);
             } else {
                 let need_tex = match &cached_tex {
                     Some((t, l, _)) => *t != snap.tick || *l != field_layer,
@@ -3068,4 +3062,62 @@ pub fn run_cellular_studio(
     let _ = (HUD_PLATE_COLOR, HUD_PLATE_OPACITY);
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v7_camera_quad_stays_strictly_within_camera_norm_across_seam_wraps() {
+        let extent = [256.0, 256.0];
+        let viewport = Viewport::fit(extent, [1280, 720]).expect("fit viewport");
+        let camera = viewport
+            .camera(LinearRgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            })
+            .expect("viewport camera");
+        let tex = Texture::from_premultiplied_linear_unhashed(
+            2,
+            2,
+            vec![[0.25, 0.5, 0.75, 1.0]; 4],
+        )
+        .expect("dummy gpu texture");
+
+        // Test extreme stale-frame offsets (including full-world vertical/horizontal seam wrap
+        // and half-world zoom=1 corner worst cases) to ensure `ThreeDJob` never rejects the quad.
+        for &(cam_x, cam_y, view_w, view_h) in &[
+            (0.0_f32, 0.0_f32, 256.0_f32, 256.0_f32),
+            (255.9_f32, 0.1_f32, 256.0_f32, 256.0_f32),
+            (0.1_f32, 255.9_f32, 256.0_f32, 256.0_f32),
+            (256.0_f32, 256.0_f32, 256.0_f32, 144.0_f32),
+            (512.0_f32, -256.0_f32, 300.0_f32, 300.0_f32),
+        ] {
+            let req = V7RenderRequest {
+                width: 2,
+                height: 2,
+                cam_x,
+                cam_y,
+                view_w,
+                view_h,
+                style: V7RenderStyle::OrganicVoronoi,
+                color_mode: V7ColorMode::Bioelectric,
+                show_barriers: true,
+                exposure: 1.35,
+            };
+            let quad = v7_camera_quad(&viewport, req).expect("camera quad");
+            let draws = [ThreeDDraw::Surface(SurfaceDraw::image(&quad, &tex))];
+            let _job = ThreeDJob::new_with_threads(
+                &camera,
+                &draws,
+                Tiling::default(),
+                ThreeDPreparationLimits::default(),
+                1,
+            )
+            .expect("v7 camera quad must never exceed Viewport::camera max_allowable_norm");
+        }
+    }
 }

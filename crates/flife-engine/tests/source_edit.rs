@@ -14,8 +14,12 @@ use flife_core::checkpoint::{CheckpointReader, CheckpointWriter, ChunkFamily};
 use flife_core::ids::SourceId;
 use flife_core::{CoreError, FeatureOverride, Flow, RunConfig, ValidatedConfig, validate};
 use flife_engine::{
-    Advance, Arrangement, Intervention, NumericalProfile, Stepped, TickReport,
+    Advance, Arrangement, Intervention, NumericalProfile, SourceSnapshot, Stepped, TickReport,
     WORLD_CHECKPOINT_CHUNKS, World,
+};
+use flife_field::{
+    BufferLimits, FieldPair, FieldState, FieldStepOptions, FieldWork, Source, SourceKernel,
+    TransportPlan, advance_field_v2_on,
 };
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
@@ -104,6 +108,87 @@ fn restored(bytes: &[u8]) -> World {
         .expect("restore")
 }
 
+fn snapshots(world: &World) -> [SourceSnapshot; 4] {
+    std::array::from_fn(|source| {
+        let source = u32::try_from(source).expect("four sources");
+        let snapshot = world.source_snapshot(source).expect("inspect").expect("source");
+        assert_eq!(snapshot.source, source);
+        snapshot
+    })
+}
+
+/// Reconstruct the entire next field step using only inspection metadata.
+/// This checks path midpoints across segment boundaries, torus translation,
+/// source chemistry, heterogeneous sigma, and the oasis envelope together.
+#[test]
+fn source_snapshots_reconstruct_the_next_injection_after_edits_and_shifts() {
+    for oases in [false, true] {
+        let cfg = config(0, oases);
+        let mut w = world(&cfg);
+        step(&mut w, &[edited(0, 7.25, -0.5), shifted(2, [3.25, -20.0])]);
+        let bytes = checkpoint(&w);
+        assert_eq!(snapshots(&w), snapshots(&restored(&bytes)));
+        let grid = *w.field().grid();
+        let limits = BufferLimits::host();
+        let plan = TransportPlan::from_config(&cfg).expect("transport");
+        let kernel = SourceKernel::from_config(&cfg).expect("source kernel");
+        let mut work = FieldWork::new(&grid, &limits, NonZeroUsize::MIN).expect("field work");
+        for _ in 0..24 {
+            let before = checkpoint(&w);
+            let inspected = snapshots(&w);
+            assert_eq!(w.source_snapshot(4).expect("inspect"), None);
+            assert_eq!(w.source_snapshot(u32::MAX).expect("inspect"), None);
+            assert_eq!(checkpoint(&w), before, "inspection is state-neutral");
+            assert_eq!(inspected[0].power, 7.25);
+            assert_eq!(inspected[0].direction[0], -0.5);
+            let sources: Vec<_> = inspected
+                .iter()
+                .map(|s| {
+                    assert_eq!(s.tick, w.tick());
+                    Source::new(SourceId::new(s.source), s.center, s.direction, s.power)
+                        .expect("inspected source")
+                })
+                .collect();
+            let kernels: Vec<_> = inspected
+                .iter()
+                .map(|s| kernel.with_sigma(s.sigma).expect("inspected kernel"))
+                .collect();
+            work.reserve_supports_for_kernels(&kernels).expect("supports");
+            let mut predicted = FieldPair::from_states(
+                w.field().clone(),
+                FieldState::zeroed(grid, &limits).expect("field"),
+            )
+            .expect("field pair");
+            let options = FieldStepOptions {
+                source_kernels: Some(&kernels),
+                flux_edges: None,
+            };
+            let predicted_report = advance_field_v2_on(
+                &mut predicted,
+                &plan,
+                &kernel,
+                &sources,
+                cfg.report().timestep,
+                options,
+                &mut work,
+            )
+            .expect("field step");
+            predicted.commit();
+            let actual = step(&mut w, &[]);
+            assert_eq!(
+                actual.field_step.injected_declared,
+                predicted_report.injected_declared
+            );
+            assert_eq!(
+                w.field().as_slice(),
+                predicted.current().as_slice(),
+                "oases {oases}, tick {:?}",
+                w.tick()
+            );
+        }
+    }
+}
+
 #[test]
 fn power_changes_at_the_boundary_persists_and_can_be_restored() {
     let cfg = config(0, false);
@@ -181,6 +266,8 @@ fn cancelling_or_refusing_an_edit_preserves_the_committed_environment() {
     let mut w = world(&cfg);
     let mut control = world(&cfg);
     let before = checkpoint(&w);
+    let inspected = snapshots(&w);
+    assert_eq!(checkpoint(&w), before);
     match w
         .advance_with(&[edited(0, 0.0, -1.0), shifted(1, [3.0, -2.0])])
         .expect("prepare")
@@ -189,6 +276,7 @@ fn cancelling_or_refusing_an_edit_preserves_the_committed_environment() {
         Advance::Paused(shortfall) => panic!("paused: {shortfall:?}"),
     }
     assert_eq!(checkpoint(&w), before);
+    assert_eq!(snapshots(&w), inspected, "cancelled edits stay invisible");
     for invalid in [
         edited(4, 1.0, 0.0),
         edited(u32::MAX, 1.0, 0.0),
@@ -212,6 +300,7 @@ fn cancelling_or_refusing_an_edit_preserves_the_committed_environment() {
         assert_eq!(checkpoint(&w), before);
     }
     for _ in 0..8 {
+        assert_eq!(snapshots(&w), snapshots(&control));
         step(&mut w, &[]);
         step(&mut control, &[]);
         assert_eq!(w.digest(), control.digest());

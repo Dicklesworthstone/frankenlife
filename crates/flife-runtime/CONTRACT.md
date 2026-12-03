@@ -77,6 +77,13 @@ inherits every command and outcome, records the fork, and from then on admits on
   `World::organism_weights(id)`, a `ControllerWeights` whose `tick` is the boundary it was read at, or `None` when
   the committed world does not hold the organism. It copies that one genome's parameters, watches nothing and
   changes no result; a running owner answers between ticks, and a closing one at the closed boundary.
+- Plan §14.3: `SessionHandle::inspect_source(source)`: one fixed-size `SourceSnapshot` from
+  `World::source_snapshot`, or `None` for an unknown zero-based source identity. The snapshot's `tick`
+  names the committed boundary; its centre and power sample the next injection's midpoint using only
+  committed source settings. This bounded control request applies no pending edit, watches nothing and
+  changes no scientific result. Running owners answer between ticks and closing owners at the closed
+  boundary. `tests/inspect.rs` compares paused, running and queued closing reads with a direct world and
+  verifies that queued edits and translations appear only after their scheduled boundary commits.
 - Plan §14.3: `SessionHandle::measure_region(center, radius)` (the Studio's temporary measurement region): the
   committed world's `World::measure_region`, a `RegionMeasurement` whose `tick` is the boundary it was read at,
   or the world's refusal of the disk. It copies no genome, watches nothing and changes no result. A running owner

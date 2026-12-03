@@ -101,6 +101,15 @@ unedited state encoding. `World::paths` exposes the seeded paths and `World::sou
 separate cumulative offsets. `tests/source_edit.rs` covers translated field stencils across torus boundaries,
 moving-segment transitions, V2 oasis schedules, cancellation, composition, worker replay and malformed offsets.
 
+Source inspection (§14.3): `World::source_snapshot(source)` returns one fixed-size `SourceSnapshot`, or
+`None` for an unknown zero-based identity. Its `tick` is the committed boundary; `center` and `power`
+describe the next injection's midpoint if no further command applies, including committed path translations
+and the oasis schedule unless an explicit absolute-power override is present. It also carries the effective
+chemical `direction` and Gaussian `sigma`. Reading it applies no queued command, advances no path, watches
+no organism and changes neither digest nor checkpoint bytes. It allocates no source output vector; oasis
+normalization sums envelopes in source order. `tests/source_edit.rs` reconstructs the next field step from
+the metadata across path boundaries, shifts and oasis phases, and checks cancellation and checkpoint purity.
+
 FL-016 (`flife-gh0`) writes and restores the whole world as ten checkpoint chunks (plan §16.1, §16.3, INV-14,
 Appendix B.2, C.13).
 

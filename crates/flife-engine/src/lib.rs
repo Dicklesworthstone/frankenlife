@@ -82,7 +82,7 @@ pub use emission::{
 pub use flife_field::ConeContractionSummary;
 pub use inspect::{
     Activations, ControllerWeights, ExchangeCell, LocalChemistry, OrganismSnapshot, RECENT_STEPS,
-    ReproductionOutcome, Sensed, Transactions,
+    ReproductionOutcome, Sensed, SourceSnapshot, Transactions,
 };
 pub use intervention::{
     AppliedIntervention, Intervention, MATERIAL_CHANNELS, MAXIMUM_INTRODUCTION,

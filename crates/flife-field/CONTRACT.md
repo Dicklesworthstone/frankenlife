@@ -200,6 +200,10 @@
     `power == 0.0` cleanly in `deposit`, `deposit_energy`, `deposit_energy_fused`, and `advance_field_v2_on`
     (with fused rounding residual attributed to the last active source so dormant oases report `applied == 0.0`).
     `SourceKernel::cutoff_sigma` and `SourceKernel::with_sigma` support heterogeneous per-source widths `σ_j`.
+    `OasisSchedule::power_at` reads one source's next midpoint power without an output vector. It shares
+    the envelope arithmetic with `powers_at` and sums in the same order, preserving the bulk operator's
+    bits, zero-power guard and errors. An out-of-range identity is refused. The V2 oasis tests compare
+    both APIs across bloom phases, minimum-power floors and source counts.
   - `BarrierMode` (`harmonic-v1` / `min-v1`), `TightJunctions`, `FluxEdges`, `count_cell_occupancy`,
     `transport_flux`, `transport_flux_on`, and `transport_flux_range_on(..., plane_range, energy_plane, scratches)`
     (`transport.rs`): passive symmetric face-conductance diffusion with mandatory `.min(r_x)`/`.min(r_y)` upper

@@ -141,7 +141,7 @@ use crate::emission::{
 };
 use crate::inspect::{
     Activations, ControllerWeights, ExchangeCell, LocalChemistry, OrganismSnapshot, RECENT_STEPS,
-    ReproductionOutcome, Sensed, Transactions,
+    ReproductionOutcome, Sensed, SourceSnapshot, Transactions,
 };
 use crate::intervention::{self, AppliedIntervention, Intervention};
 use crate::lifecycle::{BudgetStage, Death, Fate, Recycling, TinyEnergyPolicy, Vitality};
@@ -2607,6 +2607,83 @@ impl World {
                 Err(_) => [0.0; 2],
             },
         )
+    }
+
+    /// One source's next injection from this committed boundary (plan
+    /// §14.3), or `None` for an identity outside the configured source
+    /// population. Centre and power are sampled at the next interval's
+    /// midpoint, with committed overrides and translations; queued commands
+    /// are not applied. The snapshot is fixed-size and changes nothing.
+    /// Oasis power normalization visits the source envelopes in identity
+    /// order without allocating or copying any source, field or genome bank.
+    ///
+    /// # Errors
+    /// [`CoreError::Overflow`] if the next path segment cannot be sampled;
+    /// [`CoreError::NumericalInvalid`] for an invalid sampled centre or
+    /// oasis phase, and [`CoreError::StateConflict`] for a missing path.
+    pub fn source_snapshot(&self, source: u32) -> Result<Option<SourceSnapshot>, CoreError> {
+        let index = usize::try_from(source).unwrap_or(usize::MAX);
+        let Some(seeded) = self.sources.get(index) else {
+            return Ok(None);
+        };
+        let path = self.paths.get(index).ok_or_else(|| CoreError::StateConflict {
+            operation: "inspect source",
+            detail: format!("missing source path {source}"),
+        })?;
+        let path = path_at(*path, self.tick, &self.rules)?;
+        let segment = path.segment();
+        let start = path
+            .ordinal()
+            .checked_mul(segment.ticks())
+            .ok_or(CoreError::Overflow {
+                quantity: "source path tick",
+            })?;
+        let u = segment.mid_tick(self.tick.get() - start)?;
+        let mut center = segment.position(&self.rules.grid, u)?;
+        if let Ok(index) = self
+            .source_translations
+            .binary_search_by_key(&seeded.id(), |entry| entry.source)
+        {
+            center = translate_source_position(
+                &self.rules.grid,
+                center,
+                self.source_translations[index].offset,
+            )?;
+        }
+        let (power, direction) = match self
+            .source_overrides
+            .binary_search_by_key(&seeded.id(), |entry| entry.source)
+        {
+            Ok(index) => {
+                let edited = &self.source_overrides[index];
+                (edited.power, edited.direction)
+            }
+            Err(_) => {
+                let power = match self.rules.v2.oases() {
+                    Some(oases) => oases.power_at(
+                        self.tick,
+                        self.rules.step,
+                        self.sources.len(),
+                        self.rules.base_source_power,
+                        index,
+                    )?,
+                    None => seeded.power(),
+                };
+                (power, *seeded.direction())
+            }
+        };
+        Ok(Some(SourceSnapshot {
+            source,
+            tick: self.tick,
+            power,
+            direction,
+            center,
+            sigma: self
+                .source_kernels
+                .get(index)
+                .unwrap_or(&self.rules.kernel)
+                .sigma(),
+        }))
     }
 
     /// Per-source heterogeneous kernels (`V2-02` `oases`), empty when disabled.

@@ -1040,21 +1040,9 @@ impl OasisSchedule {
         let dt = f64::from(step.numerator()) / f64::from(step.denominator());
         let mid_time = (tick.get() as f64 + 0.5) * dt;
         let m_f64 = count as f64;
-        let min_frac = self.minimum_power_fraction;
-        let span = 1.0 - min_frac;
         let mut sum_w = 0.0;
         for (j, slot) in out.iter_mut().enumerate() {
-            let u_j = (mid_time / self.bloom_period_seconds) + (j as f64 / m_f64);
-            let phase = normalize_turns(u_j).ok_or_else(|| CoreError::NumericalInvalid {
-                quantity: "oasis phase",
-                detail: format!("u_{j} = {u_j:?} is not finite"),
-            })?;
-            let (sin_val, _) = sin_cos_turns(phase).ok_or_else(|| CoreError::NumericalInvalid {
-                quantity: "oasis phase",
-                detail: format!("normalized phase {phase:?} left [0, 1)"),
-            })?;
-            let pos = sin_val.max(0.0);
-            let w_j = min_frac + span * (pos * pos);
+            let w_j = self.envelope_weight(mid_time, m_f64, j)?;
             *slot = w_j;
             sum_w += w_j;
         }
@@ -1077,6 +1065,74 @@ impl OasisSchedule {
             out.fill(0.0);
         }
         Ok(())
+    }
+
+    /// One source's entry of [`Self::powers_at`], without allocating an
+    /// all-source output buffer. Normalization still sums every envelope in
+    /// the same source order, so the answer is bit-identical to the bulk
+    /// operator. `source` is a zero-based index in `0..count`.
+    ///
+    /// # Errors
+    /// As [`Self::powers_at`], and [`CoreError::NumericalInvalid`] for an
+    /// index outside `0..count`.
+    pub fn power_at(
+        &self,
+        tick: Tick,
+        step: TimeStep,
+        count: usize,
+        base_power: f64,
+        source: usize,
+    ) -> Result<f64, CoreError> {
+        if source >= count {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "source identity",
+                detail: format!("source {source} is outside 0..{count}"),
+            });
+        }
+        if !base_power.is_finite() || base_power < 0.0 {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "sources.power_per_source",
+                detail: format!("{base_power:?} is not finite and nonnegative"),
+            });
+        }
+        let dt = f64::from(step.numerator()) / f64::from(step.denominator());
+        let mid_time = (tick.get() as f64 + 0.5) * dt;
+        let m_f64 = count as f64;
+        let mut sum_w = 0.0;
+        let mut selected = 0.0;
+        for j in 0..count {
+            let weight = self.envelope_weight(mid_time, m_f64, j)?;
+            sum_w += weight;
+            if j == source {
+                selected = weight;
+            }
+        }
+        let total_power = m_f64 * base_power;
+        if !total_power.is_finite() {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "sources.power_per_source",
+                detail: format!("total oasis power {total_power:?} overflows F64"),
+            });
+        }
+        Ok(if selected == 0.0 || sum_w <= 0.0 || !sum_w.is_finite() {
+            0.0
+        } else {
+            total_power * (selected / sum_w)
+        })
+    }
+
+    fn envelope_weight(&self, mid_time: f64, count: f64, source: usize) -> Result<f64, CoreError> {
+        let u_j = (mid_time / self.bloom_period_seconds) + (source as f64 / count);
+        let phase = normalize_turns(u_j).ok_or_else(|| CoreError::NumericalInvalid {
+            quantity: "oasis phase",
+            detail: format!("u_{source} = {u_j:?} is not finite"),
+        })?;
+        let (sin_val, _) = sin_cos_turns(phase).ok_or_else(|| CoreError::NumericalInvalid {
+            quantity: "oasis phase",
+            detail: format!("normalized phase {phase:?} left [0, 1)"),
+        })?;
+        let pos = sin_val.max(0.0);
+        Ok(self.minimum_power_fraction + (1.0 - self.minimum_power_fraction) * (pos * pos))
     }
 
     /// Update each source's power in `sources` to its modulated `P_j(t)` at

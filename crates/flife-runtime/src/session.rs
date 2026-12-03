@@ -82,7 +82,7 @@ use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{
     Advance, CapacityShortfall, ControllerWeights, Followed, Intervention, OrganismSnapshot,
-    RegionMeasurement, TickReport, World,
+    RegionMeasurement, SourceSnapshot, TickReport, World,
 };
 use flife_field::FieldGrid;
 use flife_render::{Feed, Publisher, RenderStats};
@@ -335,6 +335,10 @@ enum Control {
         id: OrganismId,
         reply: oneshot::Sender<Result<Option<OrganismSnapshot>, CoreError>>,
     },
+    InspectSource {
+        source: u32,
+        reply: oneshot::Sender<Result<Option<SourceSnapshot>, CoreError>>,
+    },
     OrganismWeights {
         id: OrganismId,
         reply: oneshot::Sender<Result<Option<ControllerWeights>, CoreError>>,
@@ -400,6 +404,7 @@ impl std::fmt::Debug for Control {
             Self::DurableOutcome { .. } => "DurableOutcome",
             Self::Inspect(_) => "Inspect",
             Self::InspectOrganism { .. } => "InspectOrganism",
+            Self::InspectSource { .. } => "InspectSource",
             Self::OrganismWeights { .. } => "OrganismWeights",
             Self::MeasureRegion { .. } => "MeasureRegion",
             Self::Follow { .. } => "Follow",
@@ -697,6 +702,24 @@ impl SessionHandle {
         id: OrganismId,
     ) -> Result<Option<OrganismSnapshot>, CoreError> {
         self.control(cx, |reply| Control::InspectOrganism { id, reply })
+            .await?
+    }
+
+    /// Inspect one source at the owner's committed boundary (plan §14.3),
+    /// or `None` for an identity outside this world's source population.
+    /// [`World::source_snapshot`] samples its next injection midpoint from
+    /// the committed environment, without applying pending commands. A
+    /// running owner answers between ticks and a closing one at its closed
+    /// boundary. This fixed-size read watches nothing and changes no result.
+    ///
+    /// # Errors
+    /// As [`SessionHandle::submit`] and [`World::source_snapshot`].
+    pub async fn inspect_source(
+        &self,
+        cx: &Cx,
+        source: u32,
+    ) -> Result<Option<SourceSnapshot>, CoreError> {
+        self.control(cx, |reply| Control::InspectSource { source, reply })
             .await?
     }
 
@@ -2117,6 +2140,9 @@ impl SessionOwner {
                 self.world.watch(Some(id));
                 let _ = reply.send_blocking(self.world.organism_snapshot(id));
             }
+            Control::InspectSource { source, reply } => {
+                let _ = reply.send_blocking(self.world.source_snapshot(source));
+            }
             Control::OrganismWeights { id, reply } => {
                 let _ = reply.send_blocking(self.world.organism_weights(id));
             }
@@ -2666,6 +2692,9 @@ impl SessionOwner {
                 }
                 Control::InspectOrganism { id, reply } => {
                     let _ = reply.send_blocking(self.world.organism_snapshot(id));
+                }
+                Control::InspectSource { source, reply } => {
+                    let _ = reply.send_blocking(self.world.source_snapshot(source));
                 }
                 Control::OrganismWeights { id, reply } => {
                     let _ = reply.send_blocking(self.world.organism_weights(id));

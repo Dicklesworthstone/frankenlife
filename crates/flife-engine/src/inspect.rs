@@ -61,6 +61,31 @@ use crate::{
 /// world keeps: one second at the reference profile's 1/128 s tick.
 pub const RECENT_STEPS: usize = 128;
 
+/// One source's next injection, read from a committed world (plan §14.3).
+///
+/// The path and any oasis schedule are sampled at the midpoint of the
+/// interval beginning at `tick`, exactly as phase 2 will sample them if no
+/// further source command applies. Pending commands are not included.
+/// This fixed-size snapshot owns no field, organism or genome data.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceSnapshot {
+    /// The stable zero-based source identity.
+    pub source: u32,
+    /// The committed boundary the snapshot was read at.
+    pub tick: Tick,
+    /// Next injection's total ecological-energy per simulation-second.
+    /// Includes oasis modulation unless a committed edit overrides it.
+    pub power: f64,
+    /// Next injection's chemical direction, with norm at most one.
+    pub direction: [f64; MATERIAL_CHANNELS],
+    /// Next injection's midpoint centre in wrapped world coordinates,
+    /// including every committed path translation.
+    pub center: [f64; 2],
+    /// This source's Gaussian width in world units, including a
+    /// heterogeneous oasis width when enabled.
+    pub sigma: f64,
+}
+
 /// One organism at a committed tick.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrganismSnapshot {

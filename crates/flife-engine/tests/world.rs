@@ -10,13 +10,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flife_core::checkpoint::{CheckpointReader, CheckpointWriter};
 use flife_core::ids::OrganismId;
 use flife_core::ledger::CompensatedSum;
 use flife_core::ledger::Flow;
-use flife_core::{CoreError, Tick, Transfer, ValidatedConfig};
+use flife_core::{CoreError, Holdings, Tick, Transfer, ValidatedConfig};
 use flife_engine::{
-    Advance, Arrangement, BudgetStage, Capacity, DeathCause, NumericalProfile, Organism,
-    STOP_AND_PRESERVE, Stepped, TickReport, World,
+    Advance, Arrangement, BudgetStage, Capacity, DeathCause, Intervention, NumericalProfile,
+    Organism, STOP_AND_PRESERVE, Stepped, TickReport, WORLD_CHECKPOINT_CHUNKS, World,
 };
 use flife_field::ConeTolerance;
 use flife_genome::{GenomeQuota, TopologyCatalog};
@@ -108,10 +109,17 @@ fn found(config: &ValidatedConfig, arrangement: Arrangement) -> World {
     reason = "test helper: a failure here is a test failure"
 )]
 fn publish(world: &mut World) -> TickReport {
-    match world.step().expect("the tick advances") {
+    let opening = measured_holdings(world);
+    let report = match world.step().expect("the tick advances") {
         Stepped::Published(report) => *report,
         Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
-    }
+    };
+    assert_eq!(holdings_bits(report.closure.opening()), opening);
+    assert_eq!(
+        holdings_bits(report.closure.closing()),
+        measured_holdings(world)
+    );
+    report
 }
 
 fn rows(world: &World) -> BTreeMap<OrganismId, Organism> {
@@ -131,8 +139,25 @@ fn organism_holdings(world: &World) -> f64 {
     total.value()
 }
 
+fn holdings_bits(holdings: Holdings) -> (u64, u64) {
+    (holdings.field().to_bits(), holdings.organisms().to_bits())
+}
+
+/// Recount the immutable scientific state independently of the carried
+/// ledger measurement. Every publication, including an empty population,
+/// must leave exactly the holdings reused by the following tick.
+fn measured_holdings(world: &World) -> (u64, u64) {
+    let measured = (
+        world.field().energy_total().to_bits(),
+        organism_holdings(world).to_bits(),
+    );
+    assert_eq!(holdings_bits(world.ledger().holdings()), measured);
+    measured
+}
+
 /// Everything committed that a cancelled candidate must leave alone.
 fn committed(world: &World) -> (String, Tick, u64, u64, String, String, String) {
+    measured_holdings(world);
     (
         world.digest().to_hex(),
         world.tick(),
@@ -469,6 +494,66 @@ fn c8_cancellation_before_publication_leaves_the_prior_epoch_authoritative() {
         deaths += published.deaths.len();
     }
     assert!(births > 0 && deaths > 0, "{births} births, {deaths} deaths");
+}
+
+/// Carried opening holdings belong to the committed epoch, including after
+/// an intervention, cancellation, and checkpoint restoration. The values
+/// are checked against fresh field/population measurements throughout.
+#[test]
+fn opening_holdings_survive_interventions_cancellation_and_restore() {
+    for initial_count in ["0", "48"] {
+        let config = ecology(&[
+            ("population", "initial_count", initial_count),
+            ("execution", "cpu_workers", "4"),
+        ]);
+        let mut world = found(&config, Arrangement::FreeList);
+        for _ in 0..40 {
+            publish(&mut world);
+        }
+        let before = committed(&world);
+        let opening = measured_holdings(&world);
+        let commands = [
+            Intervention::InjectEnergy {
+                cell: [3, 5],
+                amount: 17.0,
+            },
+            Intervention::IntroduceOrganisms {
+                cell: [3, 5],
+                count: 2,
+                energy: 3.0,
+            },
+        ];
+        let Advance::Ready(candidate) = world.advance_with(&commands).expect("candidate") else {
+            panic!("introduction fits");
+        };
+        let expected = candidate.report().clone();
+        assert_eq!(holdings_bits(expected.closure.opening()), opening);
+        candidate.cancel();
+        assert_eq!(committed(&world), before);
+        let Stepped::Published(report) = world.step_with(&commands).expect("retry") else {
+            panic!("introduction fits on retry");
+        };
+        assert_eq!(*report, expected);
+        assert_eq!(
+            holdings_bits(report.closure.closing()),
+            measured_holdings(&world)
+        );
+        assert_eq!(report.introductions.len(), 2);
+
+        let mut writer = CheckpointWriter::new(&world.config().config().model);
+        world.write_checkpoint(&mut writer).expect("checkpoints");
+        let bytes = writer.finish().expect("seals");
+        let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+        let mut restored =
+            World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile"))
+                .expect("restores");
+        assert_eq!(measured_holdings(&restored), measured_holdings(&world));
+        assert_eq!(restored.digest(), world.digest());
+        for _ in 0..40 {
+            assert_eq!(publish(&mut restored), publish(&mut world));
+            assert_eq!(restored.digest(), world.digest());
+        }
+    }
 }
 
 fn world_epoch(

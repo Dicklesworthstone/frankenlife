@@ -3276,10 +3276,14 @@ impl World {
         // Phase 1 sealed `interventions` at this boundary. The removals take
         // their organisms out here, before anything senses or acts; the
         // injections apply below, with phase 2's external sources.
-        let (opening_field, opening_organisms) =
-            population
-                .copy_rows_with_totals_on(rows, lanes.len(), || field.current().energy_total())?;
-        let opening = Holdings::new(opening_field, opening_organisms)?;
+        // These are the preceding publication's measured closing holdings.
+        // The committed field and population are immutable between ticks;
+        // founding, restore, crop and graft establish the same ledger/state
+        // agreement. Reuse that validated measurement instead of repeating
+        // two ordered reductions before every tick. Phase 10 still measures
+        // the complete candidate before publication.
+        let opening = ledger.holdings();
+        population.copy_rows_into_on(rows, lanes.len())?;
         let mut tick_ledger = ledger.open(from, opening)?;
         let mut applied = Vec::new();
         let mut removals = Vec::new();

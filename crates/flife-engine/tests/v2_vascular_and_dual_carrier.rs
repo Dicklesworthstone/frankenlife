@@ -87,6 +87,16 @@ fn small_overrides() -> &'static [(&'static str, &'static str, &'static str)] {
 }
 
 fn check_inv03(world: &World, profile: NumericalProfile, max_rel: f64) {
+    // The next tick reuses this measured closing total. Include both
+    // carriers when independently checking it against the committed state.
+    assert_eq!(
+        world.ledger().holdings().field().to_bits(),
+        world.field().energy_total().to_bits()
+    );
+    assert_eq!(
+        world.ledger().holdings().organisms().to_bits(),
+        world.population().energy_total().to_bits()
+    );
     assert!(
         max_rel <= 1e-6,
         "INV-03 per-tick relative residual {max_rel:e} exceeded 1e-6 (§21.4)"

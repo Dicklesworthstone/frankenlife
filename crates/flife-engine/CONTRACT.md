@@ -482,8 +482,16 @@ each runs and owns the field.
   and the attribution rounds down, so the recorded flows never exceed the payment.
 
 **Invariants — the ordered tick (FL-013).**
-- Phases run in §8.1 order, once each per tick. Phase 1 admits no commands yet. Phase 2 transports the committed
-  field into the spare buffer and applies each source at its mid-tick center, `(n + ½)Δt` on the segment that
+- Phases run in §8.1 order, once each per tick. Phase 1 copies committed organism rows into reusable scratch and
+  opens the ledger at its already measured closing holdings. Founding, checkpoint restoration, crop and graft
+  establish the same exact agreement between the ledger and the committed field and population. Those states are
+  read-only between ticks, so opening does not repeat their energy reductions. Phase 10 still measures and checks
+  the entire candidate before publication. `tests/world.rs` independently recounts holdings at every publication;
+  `opening_holdings_survive_interventions_cancellation_and_restore` covers empty and populated founding,
+  interventions, cancelled candidates, identical retries and checkpoint continuation. The `check_inv03` helper in
+  `tests/v2_vascular_and_dual_carrier.rs` also compares the ledger with exact energy totals across both carriers.
+- Phase 2 transports the committed field into the spare buffer and applies each source at its mid-tick center,
+  `(n + ½)Δt` on the segment that
   contains tick `n`. That buffer is the tick's one observation field: every organism senses it, demands from it
   and reads its packets' compositions from it before anything debits it. The ledger records `source-power` as
   the declared `Σ P Δt` and `decay` as transport's removal.

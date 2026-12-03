@@ -402,7 +402,8 @@ file-backed engine), one writer thread per session, one session per database at 
   correctly but do not decode (a writer bug, never damage) would be kept. `latest_valid` still restores.
 - No RaptorQ or other error correction: damage is detected and recovery falls back, but damaged bytes are not
   reconstructed (§16.7).
-- FL-041: the experiment catalog is written by one process at a time; two processes continuing one experiment
-  directory are not prevented (no lock) or tested. `CommandJournal::open` writes only its format marker and verifies
+- FL-041: `flife-cli` holds an exclusive experiment-directory writer lease across catalog and artifact changes;
+  direct callers of the lower-level `ExperimentCatalog::open` still supply their own writer coordination.
+  `CommandJournal::open` writes only its format marker and verifies
   `CATALOG_FORMAT` before creating run-catalog tables, so pointing it at an experiment catalog refuses with
   `SchemaMismatch` without creating empty journal tables.

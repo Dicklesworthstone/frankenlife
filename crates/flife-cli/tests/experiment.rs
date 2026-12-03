@@ -35,7 +35,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use flife_cli::experiment::{DISCOVERY, EXACT_TEST_MAX_SEEDS, HELD_OUT, RUNS_DIR, sign_flip_p};
+use flife_cli::experiment::{
+    DISCOVERY, EXACT_TEST_MAX_SEEDS, EnsembleOptions, HELD_OUT, RUNS_DIR, import_shards,
+    run_ensemble, sign_flip_p,
+};
 use flife_cli::{
     ABLATIONS, ControllerChoice, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions,
     ExperimentRecord, LastRecord, MANIFEST_SCHEMA, MEASURES, Measures, Metrics, Part, REPORT_FILE,
@@ -327,6 +330,10 @@ fn repeated_experiments_report_byte_identically_at_any_worker_count_and_across_a
     child.kill().expect("SIGKILL");
     let status = child.wait().expect("the killed child");
     assert!(!status.success());
+    assert!(
+        killed.join("experiment.lock").is_file(),
+        "a crashed writer's marker remains; its OS lease must not"
+    );
     let held = catalog_runs(&killed, &spec);
     assert!(
         held.len() >= 4 && held.len() < total,
@@ -392,6 +399,116 @@ fn repeated_experiments_report_byte_identically_at_any_worker_count_and_across_a
         matches!(refused, Err(CoreError::StateConflict { .. })),
         "{refused:?}"
     );
+}
+
+#[test]
+fn experiment_writers_are_exclusive_but_catalog_readers_are_not() {
+    let root = scratch("exclusive-writer");
+    let header = EMISSION
+        .replace("ticks = 120", "ticks = 4")
+        .replace("discovery = [1, 2, 3]", "discovery = [1]")
+        .replace("held_out = [11, 12]", "held_out = []");
+    let spec = write_spec(&root, &header, EMISSION_CONDITIONS);
+    let experiment = Experiment::load(&spec).expect("loads");
+    let out = root.join("out");
+    let options = ExperimentOptions {
+        cpu_workers: std::num::NonZeroUsize::new(1),
+        controllers: ControllerChoice::Cpu,
+    };
+    let mut checked = false;
+    let report = flife_cli::experiment(&experiment, &out, options, |record| {
+        if checked || !matches!(record, ExperimentRecord::ExperimentRun { .. }) {
+            return;
+        }
+        checked = true;
+        let catalog = ExperimentCatalog::read(&out.join(EXPERIMENT_CATALOG_FILE))
+            .expect("read-only observers remain available during execution");
+        let rows = catalog.runs().expect("reads committed results");
+        assert_eq!(rows.len(), 1);
+        drop(catalog);
+        let records = out.join(RUNS_DIR).join("run-000001.ndjson");
+        let held = fs::read(&records).expect("first complete records");
+        let refused = |error: CoreError| {
+            assert!(
+                matches!(
+                    error,
+                    CoreError::StateConflict {
+                        operation: "open experiment directory",
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("another writer"));
+        };
+        refused(
+            flife_cli::experiment(&experiment, &out, options, |_| {
+                panic!("a competing writer must refuse before emitting or running")
+            })
+            .expect_err("same-process writer refused"),
+        );
+        refused(import_shards(&experiment, &out, &[]).expect_err("import writer refused"));
+        refused(
+            run_ensemble(
+                &experiment,
+                &out,
+                &EnsembleOptions {
+                    report_only: true,
+                    ..EnsembleOptions::default()
+                },
+                |_| panic!("report assembly must refuse before output"),
+            )
+            .expect_err("report writer refused"),
+        );
+        let child = Command::new(env!("CARGO_BIN_EXE_flife"))
+            .args(["experiment", "--cpu-workers", "1", "--out"])
+            .arg(&out)
+            .arg(&spec)
+            .output()
+            .expect("competing process starts");
+        assert!(!child.status.success());
+        assert!(child.stdout.is_empty(), "no competing scientific work");
+        assert!(String::from_utf8_lossy(&child.stderr).contains("another writer"));
+        assert_eq!(fs::read(&records).expect("preserved records"), held);
+        assert_eq!(catalog_runs(&out, &spec), rows);
+    })
+    .expect("the original writer completes");
+    assert!(checked, "contention was exercised while the writer was active");
+    let before = fs::read(out.join(REPORT_FILE)).expect("the original report");
+    assert_eq!(run(&spec, &out, 1, ControllerChoice::Cpu), report);
+    assert_eq!(fs::read(out.join(REPORT_FILE)).expect("continued report"), before);
+}
+
+#[test]
+fn an_experiment_error_releases_its_writer_for_continuation() {
+    let root = scratch("writer-error");
+    let header = EMISSION
+        .replace("ticks = 120", "ticks = 4")
+        .replace("discovery = [1, 2, 3]", "discovery = [1]")
+        .replace("held_out = [11, 12]", "held_out = []");
+    let spec = write_spec(&root, &header, EMISSION_CONDITIONS);
+    let experiment = Experiment::load(&spec).expect("loads");
+    let out = root.join("out");
+    assert!(
+        run_ensemble(
+            &experiment,
+            &out,
+            &EnsembleOptions {
+                report_only: true,
+                ..EnsembleOptions::default()
+            },
+            |_| {},
+        )
+        .is_err(),
+        "an incomplete experiment cannot produce a report"
+    );
+    assert!(out.join("experiment.lock").is_file());
+    assert!(!out.join(REPORT_FILE).exists());
+    let imported = import_shards(&experiment, &out, &[]).expect("failed writer released");
+    assert_eq!(imported.imported, 0);
+    let report = run(&spec, &out, 1, ControllerChoice::Cpu);
+    assert_eq!(report.runs.len(), 3);
+    assert!(report.runs.iter().all(|run| run.result.status == "reached"));
 }
 
 #[test]
@@ -1326,6 +1443,8 @@ fn specifications_that_would_hide_a_choice_are_refused() {
         matches!(taken, Err(CoreError::StateConflict { .. })),
         "{taken:?}"
     );
+    assert_eq!(fs::read_dir(&root).expect("lists").count(), 1);
+    assert_eq!(fs::read_to_string(root.join("notes.txt")).expect("notes"), "mine");
 }
 
 #[test]

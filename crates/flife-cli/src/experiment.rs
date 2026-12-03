@@ -18,6 +18,8 @@
 //! records are kept in `runs/`. An experiment directory that already
 //! catalogs the same experiment continues: cataloged runs are not run
 //! again. No run is ever left out.
+//! Execution, shard import and report publication hold an exclusive OS writer
+//! lease on the experiment directory; read-only catalog access stays available.
 //!
 //! The report ([`Report`], `report.json`) is computed from the catalog
 //! alone and holds only scientific content: the same specification gives
@@ -91,6 +93,9 @@ pub const REPORT_FILE: &str = "report.json";
 
 /// The directory of the runs' record files.
 pub const RUNS_DIR: &str = "runs";
+
+/// Persistent lock inode: ownership is the OS lease, never this file's existence.
+const WRITER_LOCK_FILE: &str = "experiment.lock";
 
 /// The most paired seeds the exact sign-flip test enumerates (`2^20`
 /// sign assignments). Larger splits report no p-value.
@@ -2434,21 +2439,68 @@ pub fn experiment(
     }
 }
 
-/// Prepare `directory` and open its experiment catalog, refusing any non-empty
-/// directory that does not already hold an `experiment.sqlite` for `experiment`.
-fn open_experiment_dir(
-    experiment: &Experiment,
-    directory: &Path,
-) -> Result<(PathBuf, ExperimentCatalog), CoreError> {
-    let catalog_path = directory.join(EXPERIMENT_CATALOG_FILE);
-    if directory.exists() && !catalog_path.exists() {
-        let mut entries =
-            std::fs::read_dir(directory).map_err(|error| CoreError::StorageFailed {
-                operation: "read experiment directory",
-                path: directory.display().to_string(),
-                reason: error.to_string(),
+/// The catalog, run records, retained worlds and final report share one writer.
+/// Keep this guard alive until the catalog and every worker have been dropped.
+struct ExperimentWriter {
+    directory: PathBuf,
+    lock: std::fs::File,
+}
+
+impl ExperimentWriter {
+    fn open(directory: &Path) -> Result<Self, CoreError> {
+        // Refusing an unrelated directory must not leave even a lock file in it.
+        Self::check_directory(directory)?;
+        std::fs::create_dir_all(directory).map_err(|error| {
+            RecordFile::storage_error(directory, "create experiment directory", &error)
+        })?;
+        let lock_path = directory.join(WRITER_LOCK_FILE);
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| {
+                RecordFile::storage_error(&lock_path, "open experiment lock", &error)
             })?;
-        if entries.next().is_some() {
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(CoreError::StateConflict {
+                    operation: "open experiment directory",
+                    detail: format!("another writer holds {}", directory.display()),
+                });
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(RecordFile::storage_error(
+                    &lock_path,
+                    "lock experiment directory",
+                    &error,
+                ));
+            }
+        }
+        let writer = Self {
+            directory: directory.to_path_buf(),
+            lock,
+        };
+        // A competing creator may have populated the directory since preflight.
+        Self::check_directory(directory)?;
+        Ok(writer)
+    }
+
+    fn check_directory(directory: &Path) -> Result<(), CoreError> {
+        if !directory.exists() || directory.join(EXPERIMENT_CATALOG_FILE).exists() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(directory).map_err(|error| {
+            RecordFile::storage_error(directory, "read experiment directory", &error)
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                RecordFile::storage_error(directory, "read experiment directory", &error)
+            })?;
+            if entry.file_name().to_str() == Some(WRITER_LOCK_FILE) {
+                continue;
+            }
             return Err(CoreError::StateConflict {
                 operation: "create experiment directory",
                 detail: format!(
@@ -2457,18 +2509,37 @@ fn open_experiment_dir(
                 ),
             });
         }
+        Ok(())
     }
+}
+
+impl Drop for ExperimentWriter {
+    fn drop(&mut self) {
+        // A helper spawned on another thread may transiently inherit the open
+        // file description. Explicit unlock keeps it from prolonging the lease.
+        let _ = self.lock.unlock();
+    }
+}
+
+/// Open the catalog only while its directory's writer lease is held. Initialize
+/// it before `runs/` so a crash before the catalog exists leaves only the lock.
+fn open_experiment_dir(
+    experiment: &Experiment,
+    writer: &ExperimentWriter,
+) -> Result<(PathBuf, ExperimentCatalog), CoreError> {
+    let directory = &writer.directory;
+    let catalog_path = directory.join(EXPERIMENT_CATALOG_FILE);
+    let catalog = ExperimentCatalog::open(
+        &catalog_path,
+        &experiment.identity.to_hex(),
+        &experiment.design,
+    )?;
     let runs_dir = directory.join(RUNS_DIR);
     std::fs::create_dir_all(&runs_dir).map_err(|error| CoreError::StorageFailed {
         operation: "create experiment directory",
         path: runs_dir.display().to_string(),
         reason: error.to_string(),
     })?;
-    let catalog = ExperimentCatalog::open(
-        &catalog_path,
-        &experiment.identity.to_hex(),
-        &experiment.design,
-    )?;
     Ok((runs_dir, catalog))
 }
 
@@ -2483,7 +2554,8 @@ fn open_experiment_dir(
 /// tampered/missing record file is refused with [`CoreError::StateConflict`].
 ///
 /// # Errors
-/// [`CoreError::StateConflict`] for experiment identity mismatch, tampered or
+/// [`CoreError::StateConflict`] when another writer holds the destination,
+/// for experiment identity mismatch, tampered or
 /// missing records, unexpected ordinals/conditions, or conflicting duplicates;
 /// [`CoreError::StorageFailed`] for I/O errors.
 pub fn import_shards(
@@ -2491,7 +2563,8 @@ pub fn import_shards(
     directory: &Path,
     shard_dirs: &[PathBuf],
 ) -> Result<ImportSummary, CoreError> {
-    let (runs_dir, mut catalog) = open_experiment_dir(experiment, directory)?;
+    let writer = ExperimentWriter::open(directory)?;
+    let (runs_dir, mut catalog) = open_experiment_dir(experiment, &writer)?;
     import_shards_into(experiment, directory, &runs_dir, &mut catalog, shard_dirs)
 }
 
@@ -3101,7 +3174,8 @@ fn resolved_held_out_conditions(
 ///
 /// # Errors
 /// [`CoreError::StateConflict`] for incompatible option combinations, directory
-/// conflicts, tampered/mismatched shard imports, or incomplete `--report-only`
+/// conflicts (including another active writer), tampered/mismatched shard
+/// imports, or incomplete `--report-only`
 /// ensembles; [`CoreError::StorageFailed`] for catalog or record I/O failures.
 #[expect(
     clippy::too_many_lines,
@@ -3144,7 +3218,8 @@ pub fn run_ensemble(
             }
         }
     }
-    let (runs_dir, mut catalog) = open_experiment_dir(experiment, directory)?;
+    let writer = ExperimentWriter::open(directory)?;
+    let (runs_dir, mut catalog) = open_experiment_dir(experiment, &writer)?;
 
     let mut import_summary: Option<ImportSummary> = None;
     if !options.imports.is_empty() {
@@ -4379,6 +4454,25 @@ mod record_tests {
 
     use super::*;
     use serde::ser::SerializeMap as _;
+
+    #[test]
+    fn writer_lease_recovers_unfinished_initialization_and_unlocks_shared_descriptors() {
+        let root = tempfile::tempdir().expect("directory");
+        let writer = ExperimentWriter::open(root.path()).expect("first writer");
+        let inherited = writer.lock.try_clone().expect("inherited descriptor");
+        assert!(!root.path().join(EXPERIMENT_CATALOG_FILE).exists());
+        assert!(matches!(
+            ExperimentWriter::open(root.path()),
+            Err(CoreError::StateConflict { .. })
+        ));
+        drop(writer);
+        // Only an unlocked marker survived initialization. An inherited file
+        // description must not keep ownership alive after the guard is gone.
+        let retry = ExperimentWriter::open(root.path()).expect("recovered writer");
+        assert!(root.path().join(WRITER_LOCK_FILE).is_file());
+        drop(inherited);
+        drop(retry);
+    }
 
     fn path(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(

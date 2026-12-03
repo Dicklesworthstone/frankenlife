@@ -300,6 +300,14 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - In the library: `Experiment::load(path)` or `Experiment::new(spec, base_text)`, then `experiment(&experiment,
     dir, ExperimentOptions { cpu_workers, controllers }, emit)`. `Experiment::configuration(condition, seed)` gives
     any planned run's validated configuration.
+  - Execution, shard import and report assembly take one nonblocking OS writer lease on `experiment.lock`
+    before opening the catalog or writing run artifacts. A competing process or library caller receives
+    `state-conflict` before doing scientific work. The lease lasts through final report publication and is
+    released on success, error, cancellation or process exit; an unlocked marker left by a crash does not block
+    continuation. Read-only catalog observers stay available. `tests/experiment.rs` covers competing writers,
+    import/report refusal, error release, unchanged records and SIGKILL/resume; the library's
+    `writer_lease_recovers_unfinished_initialization_and_unlocks_shared_descriptors` covers an interrupted
+    initialization and inherited file descriptions.
 - Retained experiment worlds (plan §14.5, §15.5, §20.4): `flife experiment SPEC --out DIR --retain-worlds`
   (`EnsembleOptions.retain_worlds`) keeps each completed job as a normal saved run under
   `DIR/runs/world-NNNNNN-AAAAAA/`: the job ordinal and a fresh attempt number. The default is false;

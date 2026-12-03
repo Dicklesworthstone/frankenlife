@@ -20,13 +20,6 @@ export type FilmVersionMeta = {
 
 export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
   {
-    id: "v7",
-    badge: "V7",
-    label: "Excitable",
-    accent: "border-cyan-400/80 bg-cyan-500/20 text-white shadow-[0_0_28px_-10px_rgba(34,211,238,0.95)]",
-    dot: "bg-cyan-300",
-  },
-  {
     id: "v6",
     badge: "V6",
     label: "Protoplasm",
@@ -67,6 +60,13 @@ export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
     label: "Baseline",
     accent: "border-green-400/60 bg-green-500/15 text-white shadow-[0_0_24px_-12px_rgba(74,222,128,0.9)]",
     dot: "bg-green-400",
+  },
+  {
+    id: "v7",
+    badge: "V7 (WIP)",
+    label: "Rebuilding",
+    accent: "border-amber-400/75 bg-amber-500/15 text-white shadow-[0_0_24px_-12px_rgba(251,191,36,0.9)]",
+    dot: "bg-amber-300",
   },
 ];
 

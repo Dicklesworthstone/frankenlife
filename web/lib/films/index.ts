@@ -27,9 +27,6 @@ import v7SunlightGarden from "./v7-sunlight-garden.json";
 
 // A JSON import types each array as a list, not a pair; scripts/media*.ts write the FilmManifest shape.
 export const FILM_MANIFESTS = [
-  v7Baffles,
-  v7NeuralKimchi,
-  v7SunlightGarden,
   v6Chambers,
   v6SunlightGarden,
   v6Protoplasm,
@@ -44,4 +41,7 @@ export const FILM_MANIFESTS = [
   confluent,
   confluentVeins,
   confluentPolarity,
+  v7Baffles,
+  v7NeuralKimchi,
+  v7SunlightGarden,
 ] as unknown as FilmManifest[];

@@ -112,7 +112,6 @@ const FIRST_COMMANDS = 4;
 
 /** The hero's index of what the page shows, each a jump to it. */
 const heroChips = [
-  { label: "V7 excitable particle-tissue", href: "#ch-v7" },
   { label: "V6 continuum protoplasm", href: "#ch-v6" },
   { label: "V5 neural biomorphs", href: "#ch-v5" },
   { label: "One brain per organism", href: "#brains" },
@@ -121,6 +120,7 @@ const heroChips = [
   { label: "21 v2 switches", href: "#ch-v2" },
   { label: "V3 pure-field morphogenesis", href: "#ch-v3" },
   { label: "V4 multicellular biophysics", href: "#ch-v4" },
+  { label: "V7 rebuild log", href: "#ch-v7" },
   { label: "Controls that remove a cause", href: "#controls" },
 ];
 
@@ -808,17 +808,17 @@ export default function Home() {
             id="v7-worlds"
             index={index("v7", "v7-worlds")}
             layout="wide"
-            eyebrow="field-ecology-v7 · 120k ticks · 133k–274k live brains · GPU Organic Voronoi"
-            title="Excitable [particle-tissue], bioelectric waves and 99% Darwinian dominance."
+            eyebrow="field-ecology-v7 · Prototype archived during full first-principles rebuild"
+            title="V7 prototype (failed visual review — [rebuilding] from first principles)."
             kicker={
               <>
-                Six breakthroughs over V6: 133k–274k independent 524-param F16 brains running scale-free asymmetric 4×4
-                Particle-Life, bioelectric gap-junction coupling (concentric tissue waves instead of pixel flicker),
-                3-octave macro-field sensing, unconditional-push INV-03/INV-05 vascular sharing &amp; Kill-the-Winner
-                predation, head-to-head Darwinian tournaments, and GPU-native stained-glass Organic Voronoi microscopy
-                with exact perpendicular bisectors.{" "}
+                Honest engineering note: this first V7 prototype passed its synthetic conservation and tournament checks,
+                but failed direct human visual inspection—underdamped springs caused 40:1 boiling jitter, isotropic
+                clumping drowned out neural steering into passive blobs, and a 256² grid on an 860² arena blurred
+                cell-scale chemistry. V6 is restored to the hero while V7 is completely replaced with an overdamped
+                low-Reynolds-number directional Particle-NCA engine and true 3D tactile cellular rendering.{" "}
                 <a className={link} href={siteConfig.v7Report}>
-                  Full Version 7 report
+                  Archived V7 prototype report
                 </a>
                 .
               </>

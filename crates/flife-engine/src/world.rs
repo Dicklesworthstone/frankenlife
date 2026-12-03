@@ -467,11 +467,6 @@ impl Candidate<'_> {
             released,
             world.scratch.lanes.len(),
         )?;
-        if !released_slots.is_empty()
-            && let Some(backend) = world.controllers.backend.as_mut()
-        {
-            backend.release_slots(&released_slots);
-        }
         world.field.commit();
         world.ledger = staged.ledger;
         world.quota = staged.quota;
@@ -505,6 +500,21 @@ impl Candidate<'_> {
         }
         if let Some(ancestry) = &mut world.ancestry {
             ancestry.fold(&staged.report);
+        }
+        // Cache reclamation follows the complete scientific commit. A
+        // backend unwind must never pair the new population with the old
+        // field, ledger or tick, or prevent the owner receiving its report.
+        if !released_slots.is_empty()
+            && let Some(backend) = world.controllers.backend.as_mut()
+        {
+            let mut unusable = false;
+            if let Err(failure) = controller_call(&mut unusable, "release controller slots", || {
+                backend.release_slots(&released_slots);
+                Ok(())
+            }) {
+                world.controllers.report.failure = Some(failure.to_string());
+                world.controllers.backend = None;
+            }
         }
         Ok(staged.report)
     }

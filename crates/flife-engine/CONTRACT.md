@@ -1428,6 +1428,10 @@ velocity, first-order splitting at the configured fixed timestep.
   preset at 512 founders for 300 ticks through a CPU batch backend that defers one job in seven, and the digests
   match the reference at every tick. Two planted negatives: one flipped output bit must change that tick's digest,
   and a planted device failure must leave the world unchanged and be reported.
+  Retired arena slots are released from the backend only after the complete tick is published. If that cache
+  cleanup panics, the backend is dropped and the failure recorded, while the owner still receives the committed
+  report. The release-panic regression checks cancellation, exact reference state and continued reference ticks
+  with one and four CPU workers.
   FL-034: the batch's jobs take each due organism's genome and arena slot from one ascending walk of the identity
   index (`Population::ascending`), not two searches per organism. In a sample of the 100k Desktop base on Metal
   controllers (16 workers) those searches were about 11% of the main thread. A/B declared before running

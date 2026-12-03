@@ -5,14 +5,19 @@
 //! world test is in `flife-backend-metal`.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flife_core::model::{FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V2_FROZEN_DECISIONS};
 use flife_core::{
     CoreError, FeatureOverride, RunConfig, ValidatedConfig, apply_feature_overrides, validate,
 };
-use flife_engine::{Advance, Arrangement, NumericalProfile, Stepped, World};
+use flife_engine::{
+    Advance, Arrangement, Disposition, Intervention, NumericalProfile, Stepped, World,
+};
 use flife_neural::{
-    ControllerBackend, ControllerJob, ControllerScratch, FlatControllerJob, FlatOutputs, RawOutputs,
+    ArenaSlot, ControllerBackend, ControllerJob, ControllerScratch, FlatControllerJob, FlatOutputs,
+    RawOutputs,
 };
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
@@ -68,6 +73,8 @@ struct ReferenceBatch {
     defer_every: usize,
     flip_at: Option<u64>,
     fail_at: Option<u64>,
+    panic_on_release: bool,
+    released: Option<Arc<AtomicUsize>>,
     calls: u64,
     scratch: ControllerScratch,
 }
@@ -82,6 +89,13 @@ impl ControllerBackend for ReferenceBatch {
     }
 
     fn forget(&mut self) {}
+
+    fn release_slots(&mut self, slots: &[ArenaSlot]) {
+        if let Some(released) = &self.released {
+            released.fetch_add(slots.len(), Ordering::Relaxed);
+        }
+        assert!(!self.panic_on_release, "injected release_slots panic");
+    }
 
     fn evaluate(
         &mut self,
@@ -234,6 +248,91 @@ fn a_failing_backend_is_dropped_and_the_world_is_unchanged() {
     // Three batched ticks, then the reference alone.
     assert!(report.batched + report.deferred < evaluated);
     assert!(report.batched + report.deferred > 0);
+}
+
+/// Retiring a device cache happens after the entire tick commits. Even a
+/// partially completed cleanup must leave a publishable report and exact
+/// reference state, so the session can commit command outcomes once.
+#[test]
+fn a_panicking_slot_release_preserves_publication_and_continues_on_reference() {
+    for workers in [1, 4] {
+        let config = config();
+        let mut reference = found(&config);
+        let mut batched = found(&config);
+        batched
+            .set_cpu_workers(NonZeroUsize::new(workers).expect("nonzero"))
+            .expect("workers");
+        let released = Arc::new(AtomicUsize::new(0));
+        batched.set_controller_backend(Some(Box::new(ReferenceBatch {
+            defer_every: 3,
+            panic_on_release: true,
+            released: Some(Arc::clone(&released)),
+            ..ReferenceBatch::default()
+        })));
+        assert_eq!(race(&mut reference, &mut batched, 1).0, None);
+        let center = batched
+            .population()
+            .iter()
+            .next()
+            .expect("founders")
+            .position;
+        let commands = [Intervention::RemoveOrganisms {
+            center,
+            radius: 4.0,
+            disposition: Disposition::Recycle,
+        }];
+        let before = batched.digest();
+        let prepared = match batched.advance_with(&commands).expect("prepare removal") {
+            Advance::Ready(candidate) => {
+                let report = candidate.report().clone();
+                assert!(!report.deaths.is_empty(), "the cleanup must retire a slot");
+                candidate.cancel();
+                report
+            }
+            Advance::Paused(shortfall) => panic!("unexpected pause: {shortfall:?}"),
+        };
+        assert_eq!(
+            released.load(Ordering::Relaxed),
+            0,
+            "cancel does not release slots"
+        );
+        assert_eq!(batched.digest(), before, "cancel preserves the world");
+        let expected = match reference.step_with(&commands).expect("reference removal") {
+            Stepped::Published(report) => *report,
+            Stepped::Paused(shortfall) => panic!("unexpected pause: {shortfall:?}"),
+        };
+        let actual = match batched
+            .step_with(&commands)
+            .expect("publish despite cleanup panic")
+        {
+            Stepped::Published(report) => *report,
+            Stepped::Paused(shortfall) => panic!("unexpected pause: {shortfall:?}"),
+        };
+        assert_eq!(
+            actual, prepared,
+            "retry publishes the prepared scientific result"
+        );
+        assert_eq!(actual, expected);
+        assert_eq!(batched.digest(), reference.digest());
+        assert_eq!(batched.tick(), actual.tick);
+        assert_eq!(batched.ledger().holdings(), actual.closure.closing());
+        assert_eq!(released.load(Ordering::Relaxed), actual.deaths.len());
+        let failed = batched.controller_report().clone();
+        assert!(failed.failure.as_deref().is_some_and(|failure| {
+            failure.contains("release controller slots") && failure.contains("panicked")
+        }));
+        assert_eq!(
+            failed.reference_ticks, 0,
+            "committed work is never replayed"
+        );
+        assert_eq!(race(&mut reference, &mut batched, 20).0, None);
+        assert_eq!(
+            batched.controller_report(),
+            &failed,
+            "retired backend is never called again"
+        );
+        assert_eq!(released.load(Ordering::Relaxed), actual.deaths.len());
+    }
 }
 
 /// Reference controller implementing the Round-2 `supports_flat_f32` /

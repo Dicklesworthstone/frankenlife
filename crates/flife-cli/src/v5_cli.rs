@@ -572,7 +572,14 @@ pub fn metal_to_world(
         })
         .collect();
     let mut world = V5World::new(validated)?;
-    world.field_mut().raw_planes_mut().copy_from_slice(&field_planes);
+    let dst = world.field_mut().raw_planes_mut();
+    if dst.len() != field_planes.len() {
+        return Err(CoreError::LayoutMismatch {
+            buffer: "v5 metal field snapshot",
+            detail: format!("expected {} floats, got {}", dst.len(), field_planes.len()),
+        });
+    }
+    dst.copy_from_slice(&field_planes);
     world.field_mut().recount_open_cells();
     world.replace_state(Tick::new(tick), next_id, orgs)?;
     Ok(world)

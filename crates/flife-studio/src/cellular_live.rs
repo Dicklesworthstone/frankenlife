@@ -646,29 +646,51 @@ impl CellularEngine {
                 reason: e.to_string(),
             })?;
         }
-        let write_bytes = |out: &Path, op: &'static str, bytes: &[u8]| -> Result<(), CoreError> {
-            std::fs::write(out, bytes).map_err(|e| CoreError::StorageFailed {
-                operation: op,
+        let tmp_path_for = |out: &Path| -> PathBuf {
+            let mut tmp_name = out
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_default();
+            tmp_name.push(".tmp");
+            out.with_file_name(tmp_name)
+        };
+        let publish_atomic = |tmp: &Path, out: &Path| -> Result<(), CoreError> {
+            std::fs::rename(tmp, out).map_err(|e| CoreError::StorageFailed {
+                operation: "publish checkpoint atomically",
                 path: out.display().to_string(),
                 reason: e.to_string(),
             })
         };
+        let write_bytes_atomic =
+            |out: &Path, op: &'static str, bytes: &[u8]| -> Result<(), CoreError> {
+                let tmp = tmp_path_for(out);
+                std::fs::write(&tmp, bytes).map_err(|e| CoreError::StorageFailed {
+                    operation: op,
+                    path: tmp.display().to_string(),
+                    reason: e.to_string(),
+                })?;
+                publish_atomic(&tmp, out)
+            };
         match self {
             Self::V7Metal { engine, .. } => {
                 let tick = engine.tick();
-                let pop = engine.population();
                 let (planes, next_id, orgs) = engine.snapshot_full()?;
+                let pop = orgs.len();
                 let mut tmp = V7World::new(engine.config().clone())?;
                 tmp.replace_state(Tick::new(tick), next_id, planes, v7_from_metal_orgs(orgs))?;
                 let out = dir.join(format!("studio_v7_tick_{tick:08}.flv7"));
-                tmp.save_checkpoint_file(&out)?;
+                let staging = tmp_path_for(&out);
+                tmp.save_checkpoint_file(&staging)?;
+                publish_atomic(&staging, &out)?;
                 Ok((tick, pop, out))
             }
             Self::V7Cpu { world } => {
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v7_tick_{tick:08}.flv7"));
-                world.save_checkpoint_file(&out)?;
+                let staging = tmp_path_for(&out);
+                world.save_checkpoint_file(&staging)?;
+                publish_atomic(&staging, &out)?;
                 Ok((tick, pop, out))
             }
             Self::V6Metal {
@@ -680,14 +702,14 @@ impl CellularEngine {
                 let mut tmp = V6World::new(validated.clone())?;
                 tmp.replace_state(Tick::new(tick), next_id, planes, v6_metal_to_cpu_orgs(orgs))?;
                 let out = dir.join(format!("studio_v6_tick_{tick:08}.flv6"));
-                write_bytes(&out, "write Checkpoint v8", &tmp.encode_checkpoint_v8())?;
+                write_bytes_atomic(&out, "write Checkpoint v8", &tmp.encode_checkpoint_v8())?;
                 Ok((tick, pop, out))
             }
             Self::V6Cpu { world } => {
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v6_tick_{tick:08}.flv6"));
-                write_bytes(&out, "write Checkpoint v8", &world.encode_checkpoint_v8())?;
+                write_bytes_atomic(&out, "write Checkpoint v8", &world.encode_checkpoint_v8())?;
                 Ok((tick, pop, out))
             }
             Self::V5Metal {
@@ -697,14 +719,14 @@ impl CellularEngine {
                 let tick = tmp.tick().get();
                 let pop = tmp.organisms().len();
                 let out = dir.join(format!("studio_v5_tick_{tick:08}.flv5"));
-                write_bytes(&out, "write Checkpoint v7", &tmp.encode_checkpoint_v7())?;
+                write_bytes_atomic(&out, "write Checkpoint v7", &tmp.encode_checkpoint_v7())?;
                 Ok((tick, pop, out))
             }
             Self::V5Cpu { world } => {
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v5_tick_{tick:08}.flv5"));
-                write_bytes(&out, "write Checkpoint v7", &world.encode_checkpoint_v7())?;
+                write_bytes_atomic(&out, "write Checkpoint v7", &world.encode_checkpoint_v7())?;
                 Ok((tick, pop, out))
             }
             Self::V4Metal {
@@ -714,14 +736,14 @@ impl CellularEngine {
                 let tick = tmp.tick().get();
                 let pop = tmp.organisms().len();
                 let out = dir.join(format!("studio_v4_tick_{tick:08}.v6"));
-                write_bytes(&out, "write Checkpoint v6", &tmp.encode_checkpoint_v6())?;
+                write_bytes_atomic(&out, "write Checkpoint v6", &tmp.encode_checkpoint_v6())?;
                 Ok((tick, pop, out))
             }
             Self::V4Cpu { world } => {
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v4_tick_{tick:08}.v6"));
-                write_bytes(&out, "write Checkpoint v6", &world.encode_checkpoint_v6())?;
+                write_bytes_atomic(&out, "write Checkpoint v6", &world.encode_checkpoint_v6())?;
                 Ok((tick, pop, out))
             }
             Self::V3Metal {
@@ -731,14 +753,14 @@ impl CellularEngine {
                 let tick = tmp.tick().get();
                 let pop = tmp.organisms().len();
                 let out = dir.join(format!("studio_v3_tick_{tick:08}.v4"));
-                write_bytes(&out, "write Checkpoint v4", &tmp.encode_checkpoint_v4())?;
+                write_bytes_atomic(&out, "write Checkpoint v4", &tmp.encode_checkpoint_v4())?;
                 Ok((tick, pop, out))
             }
             Self::V3Cpu { world } => {
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v3_tick_{tick:08}.v4"));
-                write_bytes(&out, "write Checkpoint v4", &world.encode_checkpoint_v4())?;
+                write_bytes_atomic(&out, "write Checkpoint v4", &world.encode_checkpoint_v4())?;
                 Ok((tick, pop, out))
             }
         }
@@ -1563,6 +1585,7 @@ fn build_engine(
             let world = load_v6_world(path, &overrides)?;
             let cfg = world.validated().config();
             let v6 = world.v6_config();
+            let default_show_barriers = v6.visual.show_barriers;
             let initial_color = match v6.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
                 "trophic" => CellularColorMode::Trophic,
@@ -1610,7 +1633,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            default_show_barriers: true,
+                            default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
                         };
@@ -1644,7 +1667,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                default_show_barriers: true,
+                default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
             };
@@ -1662,6 +1685,7 @@ fn build_engine(
             let world = load_v5_world(path, &overrides)?;
             let cfg = world.validated().config();
             let v5 = world.v5_config();
+            let default_show_barriers = v5.visual.show_barriers;
             let initial_color = match v5.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
                 "lineage" => CellularColorMode::Lineage,
@@ -1695,7 +1719,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            default_show_barriers: true,
+                            default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
                         };
@@ -1728,7 +1752,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                default_show_barriers: true,
+                default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
             };
@@ -1754,6 +1778,7 @@ fn build_engine(
             };
             let cfg = world.config().config();
             let v4 = world.v4_config();
+            let default_show_barriers = v4.visual.show_barriers;
             let initial_color = match v4.visual.color_mode.as_str() {
                 "genome" => CellularColorMode::Genome,
                 "lineage" => CellularColorMode::Lineage,
@@ -1795,7 +1820,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            default_show_barriers: true,
+                            default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
                         };
@@ -1828,7 +1853,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                default_show_barriers: true,
+                default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
             };
@@ -1854,6 +1879,7 @@ fn build_engine(
             };
             let cfg = world.config().config();
             let v3 = world.v3_config();
+            let default_show_barriers = v3.visual.show_barriers;
             let initial_color = if v3.visual.color_mode == "lineage" {
                 CellularColorMode::Lineage
             } else {
@@ -1916,7 +1942,7 @@ fn build_engine(
                             title,
                             is_v4: false,
                             is_v7_metal: false,
-                            default_show_barriers: true,
+                            default_show_barriers,
                             v7_exposure: 1.0,
                             initial_color,
                         };
@@ -1949,7 +1975,7 @@ fn build_engine(
                 title,
                 is_v4: false,
                 is_v7_metal: false,
-                default_show_barriers: true,
+                default_show_barriers,
                 v7_exposure: 1.0,
                 initial_color,
             };
@@ -3325,6 +3351,118 @@ mod tests {
         let rel3 = V3World::decode_checkpoint_v4(&std::fs::read(&path3).expect("read v3"))
             .expect("reload v3");
         assert_eq!((rel3.tick().get(), rel3.organisms().len()), (t3, p3));
+    }
+
+    #[test]
+    fn save_checkpoint_in_roundtrips_all_five_metal_engines() {
+        let presets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "flife_studio_ckpt_metal_all_v_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        let opts = CellularStudioOptions {
+            controllers: ControllerChoice::Metal,
+            ..CellularStudioOptions::default()
+        };
+
+        let cases = [
+            ("baffles-ecosystem-v7.toml", CellularKind::V7Config, CellularKind::V7Checkpoint, "v7"),
+            ("protoplasm-v6.toml", CellularKind::V6Config, CellularKind::V6Checkpoint, "v6"),
+            ("genesis-v5.toml", CellularKind::V5Config, CellularKind::V5Checkpoint, "v5"),
+            ("genesis-v4.toml", CellularKind::V4Config, CellularKind::V4Checkpoint, "v4"),
+            ("biosphere-v3.toml", CellularKind::V3Config, CellularKind::V3Checkpoint, "v3"),
+        ];
+        for (file, cfg_kind, ckpt_kind, sub) in cases {
+            let raw = std::fs::read_to_string(presets_dir.join(file)).expect("read preset");
+            let mut cfg = RunConfig::from_toml(&raw).expect("parse preset");
+            let w = if cfg_kind == CellularKind::V3Config { 32.0 } else { 64.0 };
+            cfg.world.width = w;
+            cfg.world.height = w;
+            cfg.world.grid_width = 32;
+            cfg.world.grid_height = 32;
+            cfg.population.initial_count = 24;
+            cfg.population.maximum_count = 128;
+            let validated = flife_core::validate(cfg).expect("valid tiny config");
+            let tmp_toml = base.join(format!("{sub}_tiny.toml"));
+            std::fs::create_dir_all(&base).expect("mkdir");
+            std::fs::write(&tmp_toml, validated.canonical_toml()).expect("write tiny toml");
+
+            let (mut engine, meta) = match build_engine(&tmp_toml, cfg_kind, &opts) {
+                Ok(pair) => pair,
+                Err(CoreError::MissingCapability { .. }) => return, // Skip cleanly on non-Metal hosts
+                Err(err) => panic!("metal build_engine failed for {sub}: {err}"),
+            };
+            assert!(meta.backend.starts_with("metal-"), "expected metal backend for {sub}, got {}", meta.backend);
+            engine.step_batch(2).expect("step 2 ticks on Metal");
+            let (tick, pop, saved) = engine
+                .save_checkpoint_in(&base.join(sub))
+                .expect("atomic Metal save_checkpoint_in");
+            assert_eq!(tick, 2, "Metal {sub} saved checkpoint must be at tick 2");
+            assert!(pop > 0, "Metal {sub} must have live organisms");
+            assert_eq!(
+                detect_cellular_input(&saved).expect("detect saved ckpt"),
+                Some(ckpt_kind)
+            );
+            let test_req = V7RenderRequest {
+                width: 32,
+                height: 32,
+                cam_x: (w * 0.5) as f32,
+                cam_y: (w * 0.5) as f32,
+                view_w: w as f32,
+                view_h: w as f32,
+                style: V7RenderStyle::Auto,
+                color_mode: V7ColorMode::Bioelectric,
+                show_barriers: true,
+                exposure: 1.0,
+            };
+            // Reload saved checkpoint directly through `build_engine` onto BOTH CPU and Metal!
+            let (mut reloaded_cpu, rmeta_cpu) = build_engine(
+                &saved,
+                ckpt_kind,
+                &CellularStudioOptions {
+                    controllers: ControllerChoice::Cpu,
+                    ..CellularStudioOptions::default()
+                },
+            )
+            .expect("reload saved Metal checkpoint onto CPU via build_engine");
+            assert_eq!(rmeta_cpu.model, meta.model);
+            let cpu_snap = reloaded_cpu
+                .snapshot(test_req)
+                .expect("snapshot reloaded CPU checkpoint");
+            assert_eq!(
+                (cpu_snap.tick, cpu_snap.population),
+                (tick, pop),
+                "reloaded CPU {sub} checkpoint must preserve tick and population"
+            );
+
+            let (mut reloaded_metal, rmeta_metal) = build_engine(&saved, ckpt_kind, &opts)
+                .expect("reload saved Metal checkpoint onto Metal via build_engine");
+            assert_eq!(rmeta_metal.backend, meta.backend);
+            let metal_snap = reloaded_metal
+                .snapshot(test_req)
+                .expect("snapshot reloaded Metal checkpoint");
+            assert_eq!(
+                (metal_snap.tick, metal_snap.population),
+                (tick, pop),
+                "reloaded Metal {sub} checkpoint must preserve tick and population"
+            );
+            reloaded_metal
+                .step_batch(1)
+                .expect("step reloaded Metal checkpoint 1 more tick");
+            let stepped = reloaded_metal
+                .snapshot(test_req)
+                .expect("snapshot stepped Metal checkpoint");
+            assert_eq!(
+                stepped.tick,
+                tick + 1,
+                "reloaded Metal {sub} must advance cleanly to tick {}",
+                tick + 1
+            );
+        }
     }
 
     #[test]

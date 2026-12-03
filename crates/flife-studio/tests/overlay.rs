@@ -196,6 +196,11 @@ fn widest_preview(brush: Brush, settings: BrushSettings) -> BrushPreview {
             count: settings.count(),
             energy: 99_999.994,
         },
+        Brush::Source => Stroke::SourceEdit {
+            source: u32::MAX,
+            power: 99_999.994,
+            direction: [0.0; MATERIAL_CHANNELS],
+        },
         Brush::Cloning => Stroke::Cloning {
             donor: OrganismId::new(u64::MAX),
             cell,

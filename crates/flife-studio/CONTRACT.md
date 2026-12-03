@@ -100,6 +100,22 @@ directory, with its pending commands and its checkpoint chain.
     resize, and counts every drop.
 
 **Outputs.**
+- Source editing (FL-022, plan §14.3): the host retains one fixed-size `SourceSnapshot` and an explicit
+  `SourceDraft`, with at most one bounded inspection outstanding. `S` opens the editor, brackets cycle stable
+  zero-based source identities, `-`/`=` adjust power within eight steps of the inspected value (one lower step
+  is off), and `/` copies the selected organism's inspected affinity. A click applies absolute power and
+  composition; a drag submits a signed world-unit path translation, preserving power, chemistry and phase.
+  Neither draft changes nor selection change science. Source changes, tool switches and lost capture cancel
+  unfinished drags. The latest snapshot's tick labels its predicted next deposit, and its one-sigma ring is
+  drawn through the existing region/timeline path. Observation refresh after steps and once per second while
+  running does not overwrite a draft; old replies cannot seed a newly selected source, even after cycling back.
+  Source edits use `Intent::Intervene`, so admission, application ticks, journal, checkpoint and replay are the
+  same as other brushes. Source records keep the stable identity, exact power/direction or displacement, and
+  seen/application ticks. The source overlay replaces organism detail while armed to stay within its existing
+  text budget. Pure state tests are in `src/sources.rs`, input/session regressions in `tests/controls.rs` and
+  `tests/brush.rs`; `tests/offscreen.rs::source_tool_applies_the_displayed_draft_and_drag_through_the_session`
+  covers the native host on a Metal device. A Linux run does not qualify that native test.
+
 - `Controls`: a pure state machine from `InputEvent`s to `Intent`s and presentation state. It holds the pointer, the
   held buttons, focus, the surface metrics and a tally by kind. `follow(status)` tracks the session's current run,
   and `refused(intent)` handles an intent the lane refused.
@@ -122,6 +138,7 @@ directory, with its pending commands and its checkpoint chain.
     | M | arm the material brush, or disarm it (FL-022) |
     | I | arm the introduction brush, or disarm it (FL-022) |
     | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
+    | S | arm the source editor; brackets choose a source, minus/equal edit draft power, slash copies inspected affinity; click applies the draft, drag shifts the selected path |
     | W (without ⌘) | dump the selected organism's whole controller (a `CameraMove::Weights`, FL-021) |
     | T | track the selected organism, or stop (a `CameraMove::Track`, plan §14.3) |
     | G | arm the measuring tool, or put it and its disk away (plan §14.3's temporary measurement region) |

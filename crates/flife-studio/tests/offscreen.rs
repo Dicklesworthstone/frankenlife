@@ -2073,3 +2073,128 @@ fn cloning_uses_the_selection_at_each_click_and_the_existing_command_path() {
     assert_eq!(closed.session.boundary.tick, Tick::new(1));
     assert_eq!(closed.session.world.digest(), direct.digest());
 }
+
+#[test]
+fn source_tool_applies_the_displayed_draft_and_drag_through_the_session() {
+    if !MetalRenderer::is_available() {
+        println!("no Metal device: skipped");
+        return;
+    }
+    let config = config();
+    let mut studio = Studio::open(&config, &options(false)).expect("opens offscreen");
+    studio.frame().expect("first frame");
+    let viewport = *studio.view().viewport();
+    tap(&mut studio, flife_studio::KEY_S, "s");
+    until(&mut studio, "source inspection", |studio, _| {
+        studio
+            .source_editor()
+            .is_some_and(|editor| editor.draft().is_some())
+    });
+    let original = studio
+        .source_editor()
+        .expect("editor")
+        .draft()
+        .expect("draft");
+    tap(&mut studio, KEY_MINUS, "-");
+    click(&mut studio, [160.0, 100.0]);
+    let from = [150.0, 100.0];
+    let to = [170.0, 110.0];
+    studio
+        .post_input(InputEvent::Button {
+            button: PointerButton::Primary,
+            pressed: true,
+            position: point(from),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+        })
+        .expect("press");
+    studio
+        .post_input(InputEvent::PointerMoved {
+            position: point(to),
+            buttons: ButtonSet::EMPTY.with(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+        })
+        .expect("drag");
+    studio.frame().expect("drag preview");
+    let displacement = [
+        20.0 * f64::from(SCALE) / viewport.scale(),
+        10.0 * f64::from(SCALE) / viewport.scale(),
+    ];
+    assert_eq!(studio.source_drag_displacement(), Some(displacement));
+    assert_eq!(*studio.view().viewport(), viewport, "source drag never pans");
+    studio
+        .post_input(InputEvent::Button {
+            button: PointerButton::Primary,
+            pressed: false,
+            position: point(to),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+        })
+        .expect("release");
+    let expected = [
+        Stroke::SourceEdit {
+            source: 0,
+            power: original.power / 2.0,
+            direction: original.direction,
+        },
+        Stroke::SourceShift {
+            source: 0,
+            displacement,
+        },
+    ];
+    let mut submitted = Vec::new();
+    until(&mut studio, "source submissions", |_, statuses| {
+        submitted = statuses
+            .iter()
+            .filter_map(|status| match status {
+                Status::Submitted {
+                    stroke, effective, ..
+                } => Some((*stroke, *effective)),
+                _ => None,
+            })
+            .collect();
+        submitted.len() == 2
+    });
+    assert_eq!(submitted, expected.map(|stroke| (stroke, Tick::ZERO)));
+    assert_eq!(
+        studio
+            .source_editor()
+            .expect("editor")
+            .snapshot()
+            .expect("snapshot")
+            .power,
+        original.power,
+        "acceptance is not publication"
+    );
+    tap(&mut studio, KEY_PERIOD, ".");
+    until(&mut studio, "published source edits", |_, statuses| {
+        statuses
+            .iter()
+            .filter(|status| {
+                matches!(
+                    status,
+                    Status::Finished {
+                        outcome: Outcome::Applied { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+            == 2
+    });
+    let closed = studio.close().expect("closes");
+    let mut direct = World::found(
+        &config,
+        Arrangement::FreeList,
+        NumericalProfile::reference_f32().expect("profile"),
+    )
+    .expect("founds");
+    assert!(matches!(
+        direct
+            .step_with(&expected.map(Stroke::intervention))
+            .expect("steps"),
+        Stepped::Published(_)
+    ));
+    assert_eq!(closed.session.boundary.tick, Tick::new(1));
+    assert_eq!(closed.session.world.digest(), direct.digest());
+}

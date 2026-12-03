@@ -22,7 +22,7 @@ use flife_genome::TopologyCatalog;
 use flife_manim::{ColorMapping, Legend, Style};
 use flife_render::Metrics;
 
-use crate::{Brush, ClockReading, Disk, MeasurePreview, Preview, Stroke};
+use crate::{Brush, ClockReading, Disk, MeasurePreview, Preview, SourceEditor, Stroke};
 
 /// The field's key for a frame drawn in `style` (FL-019 and `V2-16`): the
 /// field mapping's legend when the frame draws the field
@@ -233,6 +233,62 @@ pub fn overlay_text(state: &OverlayState<'_>) -> String {
     text
 }
 
+/// Source identity, sampled geometry, explicit draft and exact drag preview.
+/// The snapshot's tick distinguishes its last observed position from live
+/// state. Clicking fixes absolute power, including a time-varying oasis.
+#[must_use]
+pub fn source_lines(editor: &SourceEditor, drag: Option<[f64; 2]>) -> String {
+    let Some(source) = editor.selected() else {
+        return "This world has no sources. S closes the source editor.".to_owned();
+    };
+    let mut text = format!(
+        "source #{source} of {} · [ / ] choose · S closes",
+        editor.count()
+    );
+    if let Some(snapshot) = editor.snapshot() {
+        text.push_str(&format!(
+            "\nnext deposit from tick {}: {} energy/s · center [{}, {}] · ring: 1 sigma",
+            grouped(snapshot.tick.get()),
+            decimal(snapshot.power, places(snapshot.power)),
+            decimal(snapshot.center[0], 2),
+            decimal(snapshot.center[1], 2),
+        ));
+    }
+    if let Some(draft) = editor.draft() {
+        let chemistry = if editor
+            .snapshot()
+            .is_some_and(|snapshot| snapshot.direction != draft.direction)
+        {
+            "edited chemistry"
+        } else {
+            "source chemistry"
+        };
+        text.push_str(&format!(
+            "\ndraft: {} energy/s · {chemistry} · - / = halves/doubles; minimum is off",
+            decimal(draft.power, places(draft.power))
+        ));
+        text.push_str(
+            "\nclick applies constant power and chemistry · / copies selected affinity",
+        );
+    } else {
+        text.push_str("\nreading source; clicks do nothing until the snapshot arrives");
+    }
+    if let Some(delta) = drag {
+        text.push_str(&format!(
+            "\nrelease shifts path by [{}, {}] world units; no direct energy transfer",
+            decimal(delta[0], 2),
+            decimal(delta[1], 2)
+        ));
+    } else {
+        text.push_str("\ndrag shifts the source path; power and motion phase stay unchanged");
+    }
+    if let Some(problem) = editor.problem() {
+        text.push('\n');
+        text.push_str(problem);
+    }
+    text
+}
+
 /// The persistent telemetry's lines (plan §14.1), from the shown epoch's
 /// [`Metrics`]:
 ///
@@ -436,6 +492,15 @@ pub fn preview_line(preview: &BrushPreview) -> String {
         }
     };
     match stroke {
+        Stroke::SourceEdit { source, power, .. } => format!(
+            "{gesture} sets source #{source} to {} energy/s with the draft chemistry",
+            decimal(power, places(power))
+        ),
+        Stroke::SourceShift { source, displacement } => format!(
+            "{gesture} shifts source #{source}'s path by [{}, {}] world units",
+            decimal(displacement[0], 2),
+            decimal(displacement[1], 2)
+        ),
         Stroke::Energy { cell, amount } => format!(
             "{gesture} adds {} energy to {}",
             decimal(amount, 1),
@@ -1051,4 +1116,75 @@ fn grouped(value: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+#[cfg(test)]
+mod source_editor_tests {
+    use super::*;
+    use flife_engine::SourceSnapshot;
+    use flife_manim::{HUD_MAX_TRIANGLES, HUD_MAX_VERTICES, HUD_TEXT_POINTS, HudFont};
+
+    #[test]
+    fn source_overlay_distinguishes_observed_power_draft_and_drag_units() {
+        assert!(source_lines(&SourceEditor::new(0, 80.0), None).contains("no sources"));
+        let mut editor = SourceEditor::new(2, 80.0);
+        editor.reload();
+        assert_eq!(editor.request(), Some(0));
+        editor.receive(
+            0,
+            Some(SourceSnapshot {
+                source: 0,
+                tick: Tick::new(12),
+                center: [4.0, 8.0],
+                power: 80.0,
+                direction: [0.0; 32],
+                sigma: 2.0,
+            }),
+        );
+        editor.scale_power(false);
+        let text = source_lines(&editor, Some([1.25, -2.5]));
+        assert!(text.contains("source #0 of 2"), "{text}");
+        assert!(text.contains("tick 12: 80"), "{text}");
+        assert!(text.contains("draft: 40"), "{text}");
+        assert!(text.contains("constant power"), "{text}");
+        assert!(
+            text.contains("world units; no direct energy transfer"),
+            "{text}"
+        );
+        assert!(text.contains("ring: 1 sigma"), "{text}");
+
+        // Lay out wide values and an actionable problem at both native
+        // densities. The source panel replaces the organism inspector.
+        let mut widest = SourceEditor::new(u32::MAX, 99_999.99);
+        widest.cycle(false);
+        let source = widest.request().expect("selected source");
+        widest.receive(
+            source,
+            Some(SourceSnapshot {
+                source,
+                tick: Tick::new(999_999_999_999),
+                center: [-99_999.99; 2],
+                power: 99_999.99,
+                direction: [0.0; 32],
+                sigma: 99_999.99,
+            }),
+        );
+        widest.use_material(None);
+        let text = source_lines(&widest, Some([-99_999.99; 2]));
+        let glyphs = text
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .count();
+        let font = HudFont::bundled().expect("bundled HUD font");
+        for scale in [2.0, 3.0] {
+            let laid = font
+                .text(&text, HUD_TEXT_POINTS * scale)
+                .expect("source panel lays out");
+            assert_eq!(laid.glyphs(), glyphs, "{text}");
+            assert_eq!(laid.refused(), 0, "{text}");
+            assert_eq!(laid.left_out(), 0, "{text}");
+            assert!(laid.vertices().len() <= HUD_MAX_VERTICES);
+            assert!(laid.triangles().len() <= HUD_MAX_TRIANGLES);
+        }
+    }
 }

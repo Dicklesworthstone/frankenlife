@@ -80,7 +80,8 @@ use crate::keep::Keeping;
 use crate::timeline::{Exact, TIMELINE_SCHEMA, TimelineCheckpoint, TimelineRecord, TimelineStart};
 use crate::{
     Brush, BrushSettings, CameraMove, Controls, Disk, Intent, MeasurePreview, Pacer, Preview,
-    SessionThread, Status, Supplies, brush, material_for, measure,
+    SessionThread, SourceEditor, Status, Stroke, Supplies, brush, material_for, measure,
+    source_displacement,
 };
 
 /// The session a Studio opens.
@@ -362,6 +363,8 @@ pub struct Studio {
     material: Option<(OrganismId, Option<[f64; flife_engine::MATERIAL_CHANNELS]>)>,
     /// `population.initial_energy`: each introduced organism's endowment.
     founder_energy: f64,
+    /// One source's bounded inspection and explicit power/chemistry draft.
+    sources: SourceEditor,
     /// The overlay's font (FL-024).
     font: HudFont,
     /// The text drawn over the world.
@@ -798,6 +801,7 @@ impl Studio {
             unkept: false,
             material: None,
             founder_energy: model.population.initial_energy,
+            sources: SourceEditor::new(model.sources.count, model.sources.power_per_source),
             font,
             overlay: String::new(),
             swatches: Vec::new(),
@@ -990,6 +994,18 @@ impl Studio {
                 } => {
                     self.material = Some((*organism, snapshot_material(snapshot)));
                 }
+                Status::SourceInspected {
+                    source, snapshot, ..
+                } => {
+                    self.sources.receive(*source, snapshot.as_deref().copied());
+                }
+                Status::Refused {
+                    intent: Intent::InspectSource { source, .. },
+                    ..
+                } => self.sources.refused(*source),
+                Status::Finished { .. } if self.controls.brush() == Some(Brush::Source) => {
+                    self.sources.refresh();
+                }
                 Status::Checkpointed {
                     tick,
                     sequence,
@@ -1152,10 +1168,26 @@ impl Studio {
                         // this selection; a later selection cannot rewrite
                         // any stroke already made.
                         supplies.donor = picked.flatten();
+                        supplies.material = self
+                            .material
+                            .filter(|(organism, _)| Some(*organism) == supplies.donor)
+                            .and_then(|(_, material)| material);
                     }
                 }
                 // Through the view as it was at the click, as a selection,
                 // with the amounts set then.
+                CameraMove::Brush {
+                    at,
+                    brush: Brush::Source,
+                    ..
+                } => {
+                    let on_world =
+                        logical.and_then(|size| viewport.logical_to_world([at.x, at.y], size));
+                    match on_world.and_then(|_| self.sources.stroke()) {
+                        Some(stroke) => strokes.push(stroke),
+                        None => self.tally.unstroked += 1,
+                    }
+                }
                 CameraMove::Brush {
                     at,
                     brush,
@@ -1223,6 +1255,24 @@ impl Studio {
                 }
                 CameraMove::Weights => weights = true,
                 CameraMove::Track => self.tracking = !self.tracking,
+                CameraMove::InspectSource => self.sources.reload(),
+                CameraMove::CycleSource { next } => self.sources.cycle(next),
+                CameraMove::SourcePower { up } => self.sources.scale_power(up),
+                CameraMove::SourceMaterial => self.sources.use_material(supplies.material),
+                CameraMove::ShiftSource { from, to } => {
+                    let displacement = logical.and_then(|size| {
+                        source_displacement(&viewport, size, [from.x, from.y], [to.x, to.y])
+                    });
+                    match (self.sources.draft(), displacement) {
+                        (Some(draft), Some(displacement)) => {
+                            strokes.push(Stroke::SourceShift {
+                                source: draft.source,
+                                displacement,
+                            });
+                        }
+                        _ => self.tally.unstroked += 1,
+                    }
+                }
             }
         }
         let moved = self.view.set_view(viewport)?;
@@ -1284,6 +1334,19 @@ impl Studio {
                 refused += 1;
                 self.tally.refused += 1;
                 self.controls.refused(intent);
+            }
+        }
+        // One bounded read after draining input. Rapid source cycling
+        // coalesces; late replies cannot overwrite a newer draft.
+        if self.controls.brush() == Some(Brush::Source)
+            && let Some(source) = self.sources.request()
+        {
+            let seen = self.current.tick();
+            if self.offer(Intent::InspectSource { source, seen }) {
+                intents += 1;
+            } else {
+                self.sources.refused(source);
+                refused += 1;
             }
         }
         // Each disk placed is measured; the last stays placed while the
@@ -1453,6 +1516,7 @@ impl Studio {
         let preview = self
             .controls
             .brush()
+            .filter(|brush| *brush != Brush::Source)
             .map(|brush| match self.controls.drawing() {
                 Some(center) => brush::drawing_brush(
                     brush,
@@ -1482,10 +1546,29 @@ impl Studio {
                 self.measure,
             )
         });
+        let source_region = self.source_editor().and_then(|editor| {
+            let snapshot = editor.snapshot()?;
+            let mut center = snapshot.center;
+            if let (Some(from), Some(to), Some(size)) =
+                (self.controls.source_drag(), pointer, logical)
+                && let Some(delta) = source_displacement(self.view.viewport(), size, from, to)
+            {
+                let extent = self.view.viewport().extent();
+                center = [0, 1].map(|axis| (center[axis] + delta[axis]).rem_euclid(extent[axis]));
+            }
+            Some(
+                Disk {
+                    center,
+                    radius: snapshot.sigma,
+                }
+                .region(),
+            )
+        });
         let region = preview
             .as_ref()
             .and_then(brush::preview_region)
-            .or_else(|| measuring.and_then(MeasurePreview::disk).map(Disk::region));
+            .or_else(|| measuring.and_then(MeasurePreview::disk).map(Disk::region))
+            .or(source_region);
         if self.view.set_region(region)? {
             self.note(|| TimelineRecord::Region {
                 region: region.map(Into::into),
@@ -1644,6 +1727,36 @@ impl Studio {
             flight,
         )
         .map(Some)
+    }
+
+    /// The selected source's observation and draft while the source tool
+    /// is armed. The snapshot names its boundary; it is never a live borrow.
+    #[must_use]
+    pub fn source_editor(&self) -> Option<&SourceEditor> {
+        (self.controls.brush() == Some(Brush::Source)).then_some(&self.sources)
+    }
+
+    /// Refresh the selected source without discarding an explicit draft.
+    /// The binary calls this after a step and at most once a second while
+    /// running. The frame loop coalesces reads to one outstanding request.
+    pub fn source_again(&mut self) {
+        if self.controls.brush() == Some(Brush::Source) {
+            self.sources.refresh();
+        }
+    }
+
+    /// The source drag preview's displacement in world units, if any.
+    #[must_use]
+    pub fn source_drag_displacement(&self) -> Option<[f64; 2]> {
+        let from = self.controls.source_drag()?;
+        let to = self.controls.pointer()?;
+        let size = self.controls.metrics()?;
+        source_displacement(
+            self.view.viewport(),
+            [size.logical_width, size.logical_height],
+            from,
+            [to.x, to.y],
+        )
     }
 
     /// The disk the measuring tool placed, while it is armed (plan §14.3).

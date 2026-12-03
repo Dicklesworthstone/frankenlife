@@ -73,6 +73,11 @@ jobs:
           crates/flife-cli/tests/smoke.rs crates/flife-cli/tests/branch.rs crates/flife-cli/tests/resume.rs
           crates/flife-cli/tests/history.rs crates/flife-cli/tests/experiment_interventions.rs
           crates/flife-studio/src/timeline.rs crates/flife-studio/tests/timeline.rs
+          crates/flife-studio/src/brush.rs crates/flife-studio/src/controls.rs crates/flife-studio/src/session.rs
+          crates/flife-studio/src/sources.rs crates/flife-studio/src/host.rs crates/flife-studio/src/overlay.rs
+          crates/flife-studio/src/lib.rs crates/flife-studio/src/main.rs
+          crates/flife-studio/tests/controls.rs crates/flife-studio/tests/brush.rs
+          crates/flife-studio/tests/overlay.rs crates/flife-studio/tests/offscreen.rs
 
       - name: Test core model contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -98,6 +103,12 @@ jobs:
           cargo -Z git=shallow-deps test --locked
           -p flife-runtime --test branch --test source_command_codec --test source_admission --test journal_replay
           --test inspect
+
+      - name: Test Studio source controls and command delivery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test offscreen --no-run
 
       - name: Test independent run catalog snapshots
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -135,4 +146,5 @@ jobs:
           --test inspect --test v2_oases_and_tight_junctions
           --test compare --test experiment --test v2_toggles --test retained_worlds
           --test metrics --test smoke --test resume --test history --test experiment_interventions
+          --bin flife-studio --test controls --test brush --test overlay --test offscreen
           --test timeline -- -D warnings

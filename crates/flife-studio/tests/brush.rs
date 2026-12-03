@@ -1560,3 +1560,277 @@ fn closing_with_a_pending_clone_stroke_leaves_the_world_unchanged() {
     assert_eq!(closed.boundary.tick, Tick::ZERO);
     assert_eq!(closed.world.digest(), direct.digest());
 }
+
+/// Source edits carry absolute power/composition, while path shifts carry
+/// a relative displacement. Neither masquerades as an immediate injection.
+#[test]
+fn source_strokes_preserve_the_exact_edit_and_translation_payloads() {
+    let mut direction = [0.0; 32];
+    direction[3] = 1.0;
+    direction[17] = -0.0;
+    let edit = Stroke::SourceEdit {
+        source: 2,
+        power: 42.5,
+        direction,
+    };
+    let shift = Stroke::SourceShift {
+        source: 2,
+        displacement: [-65.0, 3.25],
+    };
+    for stroke in [edit, shift] {
+        assert_eq!(stroke.brush(), Brush::Source);
+        assert_eq!(stroke.cell(), None);
+        assert_eq!(stroke.disposed(Disposition::Remove), stroke);
+    }
+    let Intervention::EditSource {
+        source,
+        power,
+        direction: copied,
+    } = edit.intervention()
+    else {
+        panic!("source edits have their own command");
+    };
+    assert_eq!(source, 2);
+    assert_eq!(power.to_bits(), 42.5_f64.to_bits());
+    assert_eq!(copied.map(f64::to_bits), direction.map(f64::to_bits));
+    assert_eq!(
+        shift.intervention(),
+        Intervention::ShiftSource {
+            source: 2,
+            displacement: [-65.0, 3.25],
+        }
+    );
+    let view = Viewport::fit([32.0, 32.0], [800, 600]).expect("fits");
+    assert_eq!(
+        stroke(
+            Brush::Source,
+            &view,
+            [800.0, 600.0],
+            [32, 32],
+            [400.0, 300.0],
+            &NONE,
+        ),
+        None,
+        "ordinary supplies must not fabricate a source draft"
+    );
+}
+
+/// The real Studio session thread reads committed source snapshots and
+/// applies source edits through the scientific lane. Editing a paused
+/// world does nothing until its accepted boundary is published.
+#[test]
+fn studio_source_edits_and_shifts_apply_at_the_reported_boundary() {
+    let config = small();
+    let mut direct = found(&config);
+    let original = direct
+        .source_snapshot(2)
+        .expect("reads")
+        .expect("source 2");
+    let session = spawn(&config);
+    let inspected = |statuses: &[Status]| {
+        statuses
+            .iter()
+            .filter(|status| matches!(status, Status::SourceInspected { .. }))
+            .count()
+    };
+    for source in [2, u32::MAX] {
+        session
+            .send(Intent::InspectSource {
+                source,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+    }
+    let mut statuses = gather(&session, Vec::new(), |statuses| inspected(statuses) == 2);
+    assert!(statuses.iter().any(|status| matches!(
+        status,
+        Status::SourceInspected {
+            source: 2,
+            seen: Tick::ZERO,
+            snapshot: Some(snapshot),
+        } if snapshot.tick == Tick::ZERO && snapshot.power.to_bits() == original.power.to_bits()
+    )));
+    assert!(statuses.iter().any(|status| matches!(
+        status,
+        Status::SourceInspected {
+            source: u32::MAX,
+            snapshot: None,
+            ..
+        }
+    )));
+
+    let mut direction = [0.0; 32];
+    direction[31] = -1.0;
+    let strokes = [
+        Stroke::SourceEdit {
+            source: 2,
+            power: 150.25,
+            direction,
+        },
+        Stroke::SourceShift {
+            source: 2,
+            displacement: [70.0, -15.0],
+        },
+    ];
+    for stroke in strokes {
+        session
+            .send(Intent::Intervene {
+                stroke,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+    }
+    statuses = gather(&session, statuses, |statuses| {
+        count(statuses, is_submitted) == 2
+    });
+    assert_eq!(
+        submissions(&statuses),
+        [
+            (CommandId::new(1), strokes[0], Tick::ZERO, Tick::ZERO),
+            (CommandId::new(2), strokes[1], Tick::ZERO, Tick::ZERO),
+        ]
+    );
+    session
+        .send(Intent::InspectSource {
+            source: 2,
+            seen: Tick::ZERO,
+        })
+        .expect("offered");
+    statuses = gather(&session, statuses, |statuses| inspected(statuses) == 3);
+    let pending_snapshot = statuses
+        .iter()
+        .rev()
+        .find_map(|status| match status {
+            Status::SourceInspected {
+                source: 2,
+                snapshot: Some(snapshot),
+                ..
+            } => Some(snapshot),
+            _ => None,
+        })
+        .expect("source read while command pending");
+    assert_eq!(pending_snapshot.power.to_bits(), original.power.to_bits());
+    assert_eq!(
+        pending_snapshot.direction.map(f64::to_bits),
+        original.direction.map(f64::to_bits)
+    );
+    assert_eq!(
+        pending_snapshot.center.map(f64::to_bits),
+        original.center.map(f64::to_bits)
+    );
+    assert_eq!(count(&statuses, is_finished), 0);
+
+    session.send(Intent::Step).expect("offered");
+    statuses = gather(&session, statuses, |statuses| {
+        count(statuses, is_finished) == 2
+    });
+    assert_eq!(
+        applied(&statuses),
+        [
+            (CommandId::new(1), Tick::ZERO, Tick::new(1), 0.0),
+            (CommandId::new(2), Tick::ZERO, Tick::new(1), 0.0),
+        ]
+    );
+    step_with(
+        &mut direct,
+        &[
+            Intervention::EditSource {
+                source: 2,
+                power: 150.25,
+                direction,
+            },
+            Intervention::ShiftSource {
+                source: 2,
+                displacement: [70.0, -15.0],
+            },
+        ],
+    );
+    session
+        .send(Intent::InspectSource {
+            source: 2,
+            seen: Tick::new(1),
+        })
+        .expect("offered");
+    statuses = gather(&session, statuses, |statuses| inspected(statuses) == 4);
+    let edited = statuses
+        .iter()
+        .rev()
+        .find_map(|status| match status {
+            Status::SourceInspected {
+                source: 2,
+                snapshot: Some(snapshot),
+                ..
+            } => Some(snapshot),
+            _ => None,
+        })
+        .expect("committed source read");
+    assert_eq!(edited.tick, Tick::new(1));
+    assert_eq!(edited.power.to_bits(), 150.25_f64.to_bits());
+    assert_eq!(
+        edited.direction.map(f64::to_bits),
+        direction.map(f64::to_bits)
+    );
+    let expected = direct.source_snapshot(2).expect("reads").expect("source 2");
+    assert_eq!(
+        edited.center.map(f64::to_bits),
+        expected.center.map(f64::to_bits)
+    );
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::new(1));
+    assert_eq!(
+        closed.world.digest(),
+        direct.digest(),
+        "inspection changes no scientific state"
+    );
+}
+
+/// The source editor cannot admit a non-existent source, negative power,
+/// invalid chemical packet or non-finite displacement.
+#[test]
+fn invalid_source_strokes_are_refused_without_changing_the_world() {
+    let config = small();
+    let direct = found(&config);
+    let session = spawn(&config);
+    let mut invalid_direction = [0.0; 32];
+    invalid_direction[0] = 2.0;
+    let strokes = [
+        Stroke::SourceEdit {
+            source: u32::MAX,
+            power: 1.0,
+            direction: [0.0; 32],
+        },
+        Stroke::SourceEdit {
+            source: 0,
+            power: -1.0,
+            direction: [0.0; 32],
+        },
+        Stroke::SourceEdit {
+            source: 0,
+            power: 1.0,
+            direction: invalid_direction,
+        },
+        Stroke::SourceShift {
+            source: 0,
+            displacement: [f64::NAN, 0.0],
+        },
+    ];
+    for stroke in strokes {
+        session
+            .send(Intent::Intervene {
+                stroke,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+    }
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        statuses
+            .iter()
+            .filter(|status| matches!(status, Status::Refused { .. }))
+            .count()
+            == 4
+    });
+    assert_eq!(count(&statuses, is_submitted), 0);
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::ZERO);
+    assert_eq!(closed.world.digest(), direct.digest());
+}

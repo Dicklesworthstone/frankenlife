@@ -9,6 +9,7 @@
 //! | material | M | `InjectMaterial` of [`BRUSH_ENERGY`] into the cell under the click, its composition the selected organism's affinity direction ([`material_for`]) |
 //! | introduction | I | `IntroduceOrganisms`: [`BRUSH_INTRODUCTION`] founder-drawn organisms in the cell under the click, each with a founder's endowment |
 //! | cloning | K | `IntroduceClones`: exact copies of the selected organism's genome in the cell under the click, with fresh founder state and external endowments |
+//! | source | S | `EditSource` applies the selected source's draft power and composition; a drag translates its path with `ShiftSource` |
 //!
 //! Those are the defaults. [`BrushSettings`] holds each brush's amount or
 //! count as a power of two of its default and the removal's disposition
@@ -63,6 +64,9 @@ pub enum Brush {
     /// Introduces exact copies of the selected organism's genome in the
     /// field cell under a click, with fresh state and external energy.
     Cloning,
+    /// Edits one source's power/composition or translates its moving path.
+    /// The host keeps a bounded snapshot and a draft for the selected source.
+    Source,
 }
 
 impl Brush {
@@ -75,6 +79,7 @@ impl Brush {
             Self::Material => "material",
             Self::Introduction => "introduction",
             Self::Cloning => "cloning",
+            Self::Source => "source",
         }
     }
 }
@@ -151,6 +156,25 @@ pub enum Stroke {
         /// Each clone's declared external endowment.
         energy: f64,
     },
+    /// Override one source's power and chemical direction from the exact
+    /// draft shown when the operator applied it. This changes subsequent
+    /// injection, without an instantaneous energy transfer.
+    SourceEdit {
+        /// The zero-based source identity.
+        source: u32,
+        /// Total energy per simulation second.
+        power: f64,
+        /// Composition per unit injected energy, `‖direction‖₂ ≤ 1`.
+        direction: [f64; MATERIAL_CHANNELS],
+    },
+    /// Translate a source's entire path by a world-space displacement.
+    /// This is independent of how far the source moved since inspection.
+    SourceShift {
+        /// The zero-based source identity.
+        source: u32,
+        /// World-length displacement, wrapped by the engine.
+        displacement: [f64; 2],
+    },
 }
 
 impl Stroke {
@@ -162,7 +186,11 @@ impl Stroke {
             | Self::Material { cell, .. }
             | Self::Introduction { cell, .. }
             | Self::Cloning { cell, .. } => Some(cell),
-            Self::EnergyRegion { .. } | Self::MaterialRegion { .. } | Self::Removal { .. } => None,
+            Self::EnergyRegion { .. }
+            | Self::MaterialRegion { .. }
+            | Self::Removal { .. }
+            | Self::SourceEdit { .. }
+            | Self::SourceShift { .. } => None,
         }
     }
 
@@ -175,6 +203,7 @@ impl Stroke {
             Self::Material { .. } | Self::MaterialRegion { .. } => Brush::Material,
             Self::Introduction { .. } => Brush::Introduction,
             Self::Cloning { .. } => Brush::Cloning,
+            Self::SourceEdit { .. } | Self::SourceShift { .. } => Brush::Source,
         }
     }
 
@@ -259,6 +288,22 @@ impl Stroke {
                 count,
                 energy,
             },
+            Self::SourceEdit {
+                source,
+                power,
+                direction,
+            } => Intervention::EditSource {
+                source,
+                power,
+                direction,
+            },
+            Self::SourceShift {
+                source,
+                displacement,
+            } => Intervention::ShiftSource {
+                source,
+                displacement,
+            },
         }
     }
 }
@@ -327,7 +372,7 @@ impl BrushSettings {
         let step = match brush {
             Brush::Energy => self.energy,
             Brush::Material => self.material,
-            Brush::Removal | Brush::Introduction | Brush::Cloning => return None,
+            Brush::Removal | Brush::Introduction | Brush::Cloning | Brush::Source => return None,
         };
         Some(BRUSH_ENERGY * 2.0_f64.powi(i32::from(step)))
     }
@@ -389,7 +434,7 @@ impl BrushSettings {
                 cloning: step(self.cloning, INTRODUCTION_STEPS),
                 ..self
             },
-            Brush::Removal => self,
+            Brush::Removal | Brush::Source => self,
         }
     }
 
@@ -478,6 +523,9 @@ pub fn stroke(
         }),
         Brush::Removal => removal(viewport, logical, world, BRUSH_RADIUS_POINTS)
             .map(|made| made.disposed(settings.disposition())),
+        // Source edits need the selected source's current draft, which
+        // the host owns; ordinary brush supplies never invent one.
+        Brush::Source => None,
     }
 }
 
@@ -559,7 +607,7 @@ pub fn drawn_brush(
             radius,
             disposition: supplies.settings.disposition(),
         }),
-        Brush::Introduction | Brush::Cloning => None,
+        Brush::Introduction | Brush::Cloning | Brush::Source => None,
     }
 }
 

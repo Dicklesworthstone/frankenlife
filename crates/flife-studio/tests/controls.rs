@@ -7,8 +7,9 @@ use flife_studio::{
     BRUSH_ENERGY, BRUSH_INTRODUCTION, Brush, BrushSettings, CameraMove, ColorMapping, Controls,
     ENERGY_STEPS, FieldComponent, FieldMapping, INTRODUCTION_STEPS, Intent, KEY_C, KEY_D,
     KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_K, KEY_LEFT_BRACKET, KEY_M,
-    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_SLASH, KEY_SPACE, KEY_T, KEY_W,
-    KEY_X, KEY_ZERO, Look, Particles, Style, ZOOM_PER_LINE, ZOOM_PER_POINT, ZOOM_STEP_LIMIT,
+    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_S, KEY_SLASH, KEY_SPACE,
+    KEY_T, KEY_W, KEY_X, KEY_ZERO, Look, Particles, Style, ZOOM_PER_LINE, ZOOM_PER_POINT,
+    ZOOM_STEP_LIMIT,
     scroll_zoom,
 };
 use fmn_render::metal::{
@@ -1482,4 +1483,152 @@ fn k_arms_cloning_and_captures_its_independent_count() {
     controls.apply(&button(false, point(9.0, 9.0)));
     assert!(moves(&mut controls).is_empty());
     assert_eq!(controls.style(), style);
+}
+
+/// Source keys edit only a draft; they cannot admit a command, alter the
+/// field palette or change another brush's amounts.
+#[test]
+fn source_keys_select_and_edit_a_draft_without_changing_science_or_style() {
+    assert_eq!(KEY_S, 0x01);
+    let mut controls = Controls::new();
+    let style = controls.style();
+    let settings = controls.settings();
+    for (repeat, modifiers) in [
+        (true, Modifiers::NONE),
+        (
+            false,
+            Modifiers {
+                command: true,
+                ..Modifiers::NONE
+            },
+        ),
+    ] {
+        assert_eq!(controls.apply(&key(KEY_S, true, repeat, modifiers)), None);
+        assert_eq!(controls.brush(), None);
+        assert!(moves(&mut controls).is_empty());
+    }
+    tap(&mut controls, KEY_G);
+    assert!(controls.measuring());
+    assert!(tap(&mut controls, KEY_S).is_empty());
+    assert_eq!(controls.brush(), Some(Brush::Source));
+    assert!(!controls.measuring());
+    for code in [
+        KEY_RIGHT_BRACKET,
+        KEY_LEFT_BRACKET,
+        KEY_MINUS,
+        KEY_EQUAL,
+        KEY_SLASH,
+    ] {
+        assert!(tap(&mut controls, code).is_empty());
+    }
+    assert_eq!(
+        moves(&mut controls),
+        [
+            CameraMove::InspectSource,
+            CameraMove::CycleSource { next: true },
+            CameraMove::CycleSource { next: false },
+            CameraMove::SourcePower { up: false },
+            CameraMove::SourcePower { up: true },
+            CameraMove::SourceMaterial,
+        ]
+    );
+    for code in [KEY_S, KEY_LEFT_BRACKET, KEY_EQUAL, KEY_SLASH] {
+        controls.apply(&key(code, true, true, Modifiers::NONE));
+        controls.apply(&key(
+            code,
+            true,
+            false,
+            Modifiers {
+                command: true,
+                ..Modifiers::NONE
+            },
+        ));
+    }
+    assert!(moves(&mut controls).is_empty());
+    assert_eq!(controls.style(), style);
+    assert_eq!(controls.settings(), settings);
+    tap(&mut controls, KEY_S);
+    assert_eq!(controls.brush(), None);
+    tap(&mut controls, KEY_RIGHT_BRACKET);
+    assert_ne!(
+        controls.style(),
+        style,
+        "field-channel keys resume their ordinary meaning"
+    );
+}
+
+/// Click-to-apply and drag-to-shift are distinct gestures. A source drag
+/// yields exactly one complete translation and never moves the camera.
+#[test]
+fn source_click_applies_a_draft_and_drag_shifts_the_path_once() {
+    let mut controls = Controls::new();
+    tap(&mut controls, KEY_S);
+    moves(&mut controls);
+    controls.apply(&button(true, point(30.0, 40.0)));
+    controls.apply(&button(false, point(31.0, 41.0)));
+    assert_eq!(
+        moves(&mut controls),
+        [CameraMove::Brush {
+            at: point(30.0, 40.0),
+            brush: Brush::Source,
+            settings: BrushSettings::DEFAULT,
+        }]
+    );
+    controls.apply(&button(true, point(12.0, 15.0)));
+    controls.apply(&drag_to(point(32.0, 15.0)));
+    controls.apply(&drag_to(point(42.0, 25.0)));
+    assert_eq!(controls.source_drag(), Some([12.0, 15.0]));
+    assert!(moves(&mut controls).is_empty());
+    controls.apply(&button(false, point(42.0, 25.0)));
+    assert_eq!(controls.source_drag(), None);
+    assert_eq!(
+        moves(&mut controls),
+        [CameraMove::ShiftSource {
+            from: point(12.0, 15.0),
+            to: point(42.0, 25.0),
+        }]
+    );
+    controls.apply(&button(false, point(42.0, 25.0)));
+    assert!(moves(&mut controls).is_empty());
+}
+
+/// A source drag belongs to the selected source when it began. Cycling
+/// sources, changing tools or losing the press cannot submit it later.
+#[test]
+fn source_gestures_do_not_survive_source_or_tool_changes_and_lost_focus() {
+    for code in [KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, KEY_S, KEY_E, KEY_G] {
+        for dragged in [false, true] {
+            let mut controls = Controls::new();
+            tap(&mut controls, KEY_S);
+            moves(&mut controls);
+            controls.apply(&button(true, point(50.0, 50.0)));
+            if dragged {
+                controls.apply(&drag_to(point(80.0, 50.0)));
+            }
+            tap(&mut controls, code);
+            moves(&mut controls);
+            assert_eq!(controls.source_drag(), None);
+            controls.apply(&button(false, point(80.0, 50.0)));
+            assert!(
+                moves(&mut controls).is_empty(),
+                "key {code}, dragged {dragged}"
+            );
+        }
+    }
+    for loss in [
+        InputEvent::FocusLost,
+        InputEvent::PointerCaptureLost {
+            released: ButtonSet::EMPTY.with(PointerButton::Primary),
+        },
+    ] {
+        let mut controls = Controls::new();
+        tap(&mut controls, KEY_S);
+        moves(&mut controls);
+        controls.apply(&button(true, point(50.0, 50.0)));
+        controls.apply(&drag_to(point(80.0, 50.0)));
+        controls.apply(&loss);
+        assert_eq!(controls.source_drag(), None);
+        controls.apply(&button(false, point(80.0, 50.0)));
+        assert!(moves(&mut controls).is_empty());
+    }
 }

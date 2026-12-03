@@ -39,6 +39,7 @@
 //! | M | arm the material brush, or disarm it (FL-022) |
 //! | I | arm the introduction brush, or disarm it (FL-022) |
 //! | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
+//! | S | arm the source editor; click applies its draft, drag translates its path |
 //! | `-` or `=` | halve or double the armed energy or material brush's amount, or the introduction or cloning brush's own count, within [`ENERGY_STEPS`](crate::brush::ENERGY_STEPS) or [`INTRODUCTION_STEPS`](crate::brush::INTRODUCTION_STEPS) of its default (FL-022) |
 //! | `/` | with the removal brush armed, send what it removes to the next disposition: recycled as a death's, dissipated, or taken out of the world ([`BrushSettings::next_disposition`]) (FL-022) |
 //! | G | arm the measuring tool, or put it and its disk away (plan §14.3) |
@@ -57,6 +58,10 @@
 //! | F | field on or off |
 //! | C | the field's energy, its chemical composition, or its chosen component, in turn ([`FieldMapping`](flife_manim::FieldMapping)); when `v2-visual-mappings` is enabled, also cycles `trail-carrier` and `vascular-conductance` ([`FieldMapping::next_v2`](flife_manim::FieldMapping::next_v2)) |
 //! | `[` or `]` | the field's chosen component: shown, then the previous or next channel ([`FieldComponent`](flife_manim::FieldComponent)) |
+//!
+//! With the source editor armed, `[`/`]` select a source, `-`/`=` halve/double
+//! its draft power and `/` copies the selected organism's chemical direction
+//! into the draft. These keys change no science until a click applies it.
 
 use flife_core::Tick;
 use flife_core::ids::OrganismId;
@@ -108,6 +113,8 @@ pub const KEY_M: u16 = 46;
 pub const KEY_I: u16 = 34;
 /// `kVK_ANSI_K`.
 pub const KEY_K: u16 = 40;
+/// `kVK_ANSI_S`.
+pub const KEY_S: u16 = 1;
 /// `kVK_ANSI_T`.
 pub const KEY_T: u16 = 17;
 /// `kVK_ANSI_G`.
@@ -230,6 +237,28 @@ pub enum CameraMove {
     /// its view on the selected organism where each frame draws it, at the
     /// zoom it has. A pan, a reset or losing the selection stops it.
     Track,
+    /// Read the source editor's selected source at a committed boundary.
+    InspectSource,
+    /// Select the adjacent source, wrapping within the world's source count.
+    CycleSource {
+        /// Next (`true`) or previous (`false`) source.
+        next: bool,
+    },
+    /// Change the source editor's draft, without submitting a command.
+    SourcePower {
+        /// Double (`true`) or halve (`false`) its total power.
+        up: bool,
+    },
+    /// Copy the selected organism's chemical direction into the source draft.
+    SourceMaterial,
+    /// Translate the selected source's whole path by the world-space delta
+    /// represented by this drag. The host fixes the payload at release.
+    ShiftSource {
+        /// Where the press began in logical points.
+        from: LogicalPoint,
+        /// Where it was released in logical points.
+        to: LogicalPoint,
+    },
 }
 
 /// What the presentation owner asks of the session.
@@ -253,6 +282,14 @@ pub enum Intent {
         organism: OrganismId,
         /// The source tick of the epoch it was selected on. A running
         /// session's committed boundary can be past it.
+        seen: Tick,
+    },
+    /// Read one source for the source editor; never read all sources or
+    /// copy the field for a presentation frame.
+    InspectSource {
+        /// The zero-based source identity.
+        source: u32,
+        /// The source tick of the shown epoch when it was requested.
         seen: Tick,
     },
     /// Follow an organism's line of descent (plan §2.2, "Follow
@@ -477,8 +514,22 @@ impl Controls {
                         self.arm(Brush::Cloning);
                         None
                     }
+                    KEY_S => {
+                        // A press made for another tool must not turn
+                        // into a source edit on release, or vice versa.
+                        self.lose_press();
+                        self.arm(Brush::Source);
+                        if self.brush == Some(Brush::Source) {
+                            self.push(CameraMove::InspectSource);
+                        }
+                        None
+                    }
                     KEY_MINUS | KEY_EQUAL => {
-                        if let Some(brush) = self.brush {
+                        if self.brush == Some(Brush::Source) {
+                            self.push(CameraMove::SourcePower {
+                                up: *code == KEY_EQUAL,
+                            });
+                        } else if let Some(brush) = self.brush {
                             self.settings = self.settings.scaled(brush, *code == KEY_EQUAL);
                         }
                         None
@@ -486,10 +537,26 @@ impl Controls {
                     KEY_SLASH => {
                         if self.brush == Some(Brush::Removal) {
                             self.settings = self.settings.next_disposition();
+                        } else if self.brush == Some(Brush::Source) {
+                            self.push(CameraMove::SourceMaterial);
                         }
                         None
                     }
+                    KEY_LEFT_BRACKET | KEY_RIGHT_BRACKET
+                        if self.brush == Some(Brush::Source) =>
+                    {
+                        // Do not apply a held drag to a different source
+                        // from the one selected when the press began.
+                        self.lose_press();
+                        self.push(CameraMove::CycleSource {
+                            next: *code == KEY_RIGHT_BRACKET,
+                        });
+                        None
+                    }
                     KEY_G => {
+                        if self.brush == Some(Brush::Source) {
+                            self.lose_press();
+                        }
                         self.measuring = !self.measuring;
                         if self.measuring {
                             self.brush = None;
@@ -586,6 +653,10 @@ impl Controls {
                         brush,
                         settings: self.settings,
                     }),
+                    Brush::Source => self.push(CameraMove::ShiftSource {
+                        from: at,
+                        to: position,
+                    }),
                     Brush::Introduction | Brush::Cloning => {}
                 }
             } else if drawing == Some(Drawer::Measuring) && self.measuring {
@@ -601,6 +672,9 @@ impl Controls {
     /// Arm `brush`, putting the measuring tool away, or disarm it if it is
     /// the one armed.
     fn arm(&mut self, brush: Brush) {
+        if self.brush == Some(Brush::Source) {
+            self.lose_press();
+        }
         self.measuring = false;
         self.brush = if self.brush == Some(brush) {
             None
@@ -628,6 +702,20 @@ impl Controls {
         self.settings
     }
 
+    /// The logical press point while the source tool is drawing a path
+    /// translation. A tool/source change, focus loss or release clears
+    /// it; ordinary region previews stay separate.
+    #[must_use]
+    pub fn source_drag(&self) -> Option<[f64; 2]> {
+        if self.brush == Some(Brush::Source)
+            && self.drawing == Some(Drawer::Brush(Brush::Source))
+        {
+            self.press.map(|point| [point.x, point.y])
+        } else {
+            None
+        }
+    }
+
     /// Pointer motion while the primary press is held: once beyond the
     /// slop it is a drag, panning by the whole motion since the press and
     /// then by each move. With the energy, material or removal brush, or the measuring tool
@@ -653,9 +741,10 @@ impl Controls {
             }
             self.dragging = true;
             self.drawing = match (self.brush, self.measuring) {
-                (Some(brush @ (Brush::Energy | Brush::Material | Brush::Removal)), _) => {
-                    Some(Drawer::Brush(brush))
-                }
+                (
+                    Some(brush @ (Brush::Energy | Brush::Material | Brush::Removal | Brush::Source)),
+                    _,
+                ) => Some(Drawer::Brush(brush)),
                 (None, true) => Some(Drawer::Measuring),
                 _ => None,
             };

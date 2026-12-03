@@ -96,7 +96,7 @@ use flife_studio::{
     ExportManifest, ExportMode, FieldMapping, FrameTimeSummary, FrameTimes, Inspected, Intent,
     Look, Measuring, MoveLatencyBound, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
     Stroke, Studio, StudioOptions, Style, Surface, Telemetry, TimelineRecord, legends,
-    overlay_text, parse_cinema_resolution, write_timeline_record,
+    overlay_text, parse_cinema_resolution, source_lines, write_timeline_record,
 };
 use fmn_render::metal::{InputEvent, LogicalPoint, Modifiers, ScrollUnit};
 use serde::Serialize;
@@ -663,6 +663,17 @@ enum Record<'a> {
         why: Option<&'static str>,
         detail: Option<String>,
     },
+    SourceInspected {
+        schema: &'static str,
+        source: u32,
+        seen_tick: u64,
+        tick: Option<u64>,
+        /// Predicted next injection midpoint under committed settings.
+        center: Option<[f64; 2]>,
+        power: Option<f64>,
+        direction: Option<[f64; 32]>,
+        sigma: Option<f64>,
+    },
     Inspected {
         schema: &'static str,
         organism: u64,
@@ -874,6 +885,12 @@ struct Payload {
     /// existing brushes so their records keep their shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     donor: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displacement: Option<[f64; 2]>,
     cell: Option<[u32; 2]>,
     amount: Option<f64>,
     /// The material's composition per unit energy.
@@ -891,6 +908,17 @@ struct Payload {
 impl Payload {
     fn of(stroke: Stroke) -> Self {
         match stroke {
+            Stroke::SourceEdit { source, power, direction } => Self {
+                source: Some(source),
+                power: Some(power),
+                direction: Some(direction),
+                ..Self::default()
+            },
+            Stroke::SourceShift { source, displacement } => Self {
+                source: Some(source),
+                displacement: Some(displacement),
+                ..Self::default()
+            },
             Stroke::Energy { cell, amount } => Self {
                 cell: Some(cell),
                 amount: Some(amount),
@@ -1513,6 +1541,7 @@ fn main() -> ExitCode {
         }
         if moved_on {
             studio.measure_again();
+            studio.source_again();
         }
         if frame.restyled {
             let style = studio.view().style();
@@ -1595,6 +1624,7 @@ fn main() -> ExitCode {
                     studio.inspect_selected();
                 }
                 studio.measure_again();
+                studio.source_again();
             }
         }
         if overlay_tick.is_none() {
@@ -1614,7 +1644,7 @@ fn main() -> ExitCode {
             let _ = studio.close();
             return code;
         };
-        let text = overlay_text(&OverlayState {
+        let mut text = overlay_text(&OverlayState {
             paused,
             shown: overlay_tick,
             clock: last_clock.as_ref(),
@@ -1632,7 +1662,9 @@ fn main() -> ExitCode {
             selected,
             inspected: inspected
                 .as_ref()
-                .filter(|(organism, _)| selected == Some(*organism))
+                .filter(|(organism, _)| {
+                    armed != Some(Brush::Source) && selected == Some(*organism)
+                })
                 .map(|(_, snapshot)| snapshot.as_deref().map_or(Inspected::Gone, Inspected::Read)),
             telemetry: telemetry_metrics.as_ref().map(|metrics| Telemetry {
                 metrics,
@@ -1644,6 +1676,10 @@ fn main() -> ExitCode {
                 checkpoint: checkpoint.map(|(_, tick)| tick),
             }),
         });
+        if let Some(editor) = studio.source_editor() {
+            text.push('\n');
+            text.push_str(&source_lines(editor, studio.source_drag_displacement()));
+        }
         let swatches: Vec<[u8; 3]> = legend
             .swatches
             .iter()
@@ -1899,6 +1935,16 @@ fn status_record(status: &Status) -> Record<'static> {
                 }
             }
         }
+        Status::SourceInspected { source, seen, snapshot } => Record::SourceInspected {
+            schema: STUDIO_SCHEMA,
+            source: *source,
+            seen_tick: seen.get(),
+            tick: snapshot.as_ref().map(|snapshot| snapshot.tick.get()),
+            center: snapshot.as_ref().map(|snapshot| snapshot.center),
+            power: snapshot.as_ref().map(|snapshot| snapshot.power),
+            direction: snapshot.as_ref().map(|snapshot| snapshot.direction),
+            sigma: snapshot.as_ref().map(|snapshot| snapshot.sigma),
+        },
         Status::Inspected {
             organism,
             seen,
@@ -3925,5 +3971,65 @@ mod tests {
                 "Bundle B inspection must omit {omitted}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod source_record_tests {
+    use super::*;
+    use flife_core::ids::CommandId;
+    use flife_engine::SourceSnapshot;
+
+    #[test]
+    fn source_records_keep_identity_units_and_exact_command_payloads() {
+        let mut direction = [0.0; 32];
+        direction[5] = -0.25;
+        let edit = Status::Submitted {
+            command: CommandId::new(7),
+            stroke: Stroke::SourceEdit {
+                source: 3,
+                power: 40.0,
+                direction,
+            },
+            seen: Tick::new(12),
+            effective: Tick::new(13),
+        };
+        let edit = serde_json::to_value(status_record(&edit)).expect("record");
+        assert_eq!(edit["brush"], "source");
+        assert_eq!(edit["source"], 3);
+        assert_eq!(edit["power"], 40.0);
+        assert_eq!(edit["direction"], serde_json::json!(direction.to_vec()));
+        assert!(edit.get("displacement").is_none());
+        assert_eq!(edit["effective_tick"], 13);
+        let shift = Status::Submitted {
+            command: CommandId::new(8),
+            stroke: Stroke::SourceShift {
+                source: 3,
+                displacement: [1.25, -2.5],
+            },
+            seen: Tick::new(12),
+            effective: Tick::new(13),
+        };
+        let shift = serde_json::to_value(status_record(&shift)).expect("record");
+        assert_eq!(shift["displacement"], serde_json::json!([1.25, -2.5]));
+        assert!(shift.get("power").is_none());
+        let inspected = Status::SourceInspected {
+            source: 3,
+            seen: Tick::new(11),
+            snapshot: Some(Box::new(SourceSnapshot {
+                source: 3,
+                tick: Tick::new(12),
+                center: [4.0, 8.0],
+                power: 80.0,
+                direction,
+                sigma: 2.0,
+            })),
+        };
+        let inspected = serde_json::to_value(status_record(&inspected)).expect("record");
+        assert_eq!(inspected["record"], "source-inspected");
+        assert_eq!(inspected["seen_tick"], 11);
+        assert_eq!(inspected["tick"], 12);
+        assert_eq!(inspected["power"], 80.0);
+        assert_eq!(inspected["center"], serde_json::json!([4.0, 8.0]));
     }
 }

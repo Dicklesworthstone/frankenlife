@@ -64,6 +64,7 @@ pub mod memory;
 mod overlay;
 mod pacing;
 mod session;
+mod sources;
 mod timeline;
 
 pub use brush::{
@@ -75,7 +76,7 @@ pub use clock::{ClockMeter, ClockReading};
 pub use controls::{
     CLICK_SLOP_POINTS, CameraMove, Controls, InputTally, Intent, KEY_8, KEY_9, KEY_C, KEY_D,
     KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_K, KEY_LEFT_BRACKET, KEY_M,
-    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_SLASH, KEY_SPACE, KEY_T,
+    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_S, KEY_SLASH, KEY_SPACE, KEY_T,
     KEY_V2_DIGITS, KEY_W, KEY_X, KEY_ZERO, ZOOM_PER_LINE, ZOOM_PER_POINT, ZOOM_STEP_LIMIT,
     scroll_zoom,
 };
@@ -103,10 +104,11 @@ pub use measure::{Disk, MeasurePreview};
 pub use overlay::{
     BrushPreview, Inspected, Measuring, OverlayState, PANEL_ANCESTORS, Recent, Telemetry,
     field_key, inspector_lines, legends, measuring_lines, overlay_text, preview_line, recent,
-    telemetry_lines,
+    source_lines, telemetry_lines,
 };
 pub use pacing::{ARRIVAL_SMOOTHING, MOTION_MAX, Pacer};
 pub use session::{End, INTENT_CAPACITY, OUTCOME_POLL, SessionThread, Status};
+pub use sources::{SourceDraft, SourceEditor, source_displacement};
 pub use timeline::{
     AppliedCommand, Exact, PlannedDraw, REPLAY_SLOTS, ReplayFrame, Replayed, TIMELINE_SCHEMA,
     TimelineCheckpoint, TimelineIntervention, TimelineProjection, TimelineRecord, TimelineRegion,

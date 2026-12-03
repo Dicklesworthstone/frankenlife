@@ -677,6 +677,19 @@ step from tick 400 to 401; existing field material stays where it was. Shifts co
 survive checkpoint, branch and journal replay. The flag works on `run`, `branch`, `resume` and `step`;
 experiment protocols accept `kind = "shift-source"`, `tick`, `source` and `displacement = [dx, dy]`.
 
+S opens the source editor. `[` and `]` select an existing source; its cyan ring marks the sampled
+one-sigma radius of the next deposit, with the observation tick and power shown in the overlay.
+`-` and `=` change a local power draft, bounded to eight halvings/doublings of the inspected power;
+one further downstep turns the source off. A source already off can be turned on again.
+Select an organism before opening the editor, then `/` copies its inspected affinity into the chemistry
+draft. A click over the world applies the displayed power and chemistry at the next open tick boundary.
+This sets an absolute power, including for a time-varying oasis. A drag instead shifts the selected source's
+entire path by the previewed world displacement, retaining its power, chemistry, speed and motion phase.
+Changing sources or tools discards an unfinished drag. Draft keys alone never change the world.
+The editor refreshes one bounded source snapshot after a step and once a second while running;
+refreshing the observation preserves the explicit draft. S again closes it. Both applied operations use
+the normal command journal, checkpoints and Cinema timeline replay.
+
 G arms the measuring tool instead (plan §14.3's temporary measurement region; G again, or a brush key, puts it
 away). A click places the disk a removal click there would take, and a drag draws one, outlined in cyan. Nothing
 changes: the session reports what the disk holds at its committed tick, exactly the organisms a removal of it

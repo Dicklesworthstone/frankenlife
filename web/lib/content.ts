@@ -26,6 +26,7 @@ export const siteConfig = {
   v2Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v2-emergence/README.md",
   v3Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v3_emergence/README.md",
   v4Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v4_emergence/README.md",
+  v7Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v7_emergence/README.md",
   websiteFilms: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/website-films/README.md",
   license: "https://github.com/Dicklesworthstone/frankenlife/blob/main/LICENSE",
   agents: "https://github.com/Dicklesworthstone/frankenlife/blob/main/AGENTS.md",
@@ -38,24 +39,24 @@ export const filmFacts = {
   ceiling: 262_144,
   tiles: [
     {
-      value: "38k – 262k",
+      value: "38k – 274k",
       label: "independent brains live",
-      body: "The three V6 Continuum Protoplasm films evolve 200k–240k ticks (322–391 generations, 0 refused births) at 39k–50k deformable Voronoi cells on 640²–704²; V5 holds 106k–137k articulated cells; V4 holds 90k–203k on 512²; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: "The three V7 Excitable Neural Particle-Tissue films evolve up to 120k ticks (186–222 generations, 0 refused births) at 133k–274k independent brains on 860²; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
-      value: "Voronoi · bonds",
-      label: "deformable tissue or spheres",
-      body: "V6 renders exact Power-Diagram weighted-Voronoi deformable membranes with zero ball-and-stick lines over orthogonal black moats; V5 draws articulated cytoskeletal filaments; V4 draws Voronoi tissues; V3.1 colours static chemistry; v1/v2 colour founder lineage lit by energy.",
+      value: "Voronoi · glow",
+      label: "darkfield & organic microscopy",
+      body: "V7 transitions smoothly from crisp 1×–3× darkfield bioluminescence into exact perpendicular-bisector stained-glass Organic Voronoi microscopy (22×–26×); V6 renders Power-Diagram Voronoi; V5 draws articulated filaments; V4 draws Voronoi tissues; v1/v2 colour founder lineage lit by energy.",
     },
     {
       value: "Real rules",
-      label: "across fourteen films",
-      body: "V6 combines orthogonal M_for black moats, Kleiber 3× size polymorphism, invasion-proof cooperative biofilm ESS and coupled 2D viscous fluid; V5 tests finite-valence bonds & RFT swimming; V4 tests cadherin tissues; V3.1 tests pure-field fluid; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
+      label: "across seventeen films",
+      body: "V7 pairs scale-free asymmetric Particle-Life, bioelectric gap-junction waves, 3-octave macro-field sensing, vascular ATP sharing and Kill-the-Winner predation—backed by head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V6 opens directly at 2.8×–3.0× living hero macro before diving to 10× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V7 & V6 open directly at 2.8×–3.0× living hero macro before diving to 10×–26× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -71,6 +72,24 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v7-baffles": {
+    tab: "V7 · Baffles",
+    chip: "v7 · 120k baffles 860²",
+    title: "V7 excitable particle-tissue & curved stone baffles",
+    line: "field-ecology-v7 evolved 120,000 ticks (222 mean / 293 max generations, 20.6M births, 0 refused, score 71.1 PASS_FRASER_LIFELIKE, M = 90.1, H = 0.99 balanced clades, 42% predation / 46% sharing) across an 860×860 arena of curved Neumann stone baffles: 185,832 independent 524-param F16 brains winning 95.4%–99.0% over founders and 97.8% (40k → 120k) in head-to-head Darwinian tournaments. 25 s @ 60 fps (1 tick/frame): opens at 3.0× under the lower-left arch before diving to 22× stained-glass Organic Voronoi microscopy and pulling back to 1.0×.",
+  },
+  "v7-neural-kimchi": {
+    tab: "V7 · Ocean",
+    chip: "v7 · 274k ocean 860²",
+    title: "V7 open-ocean continents & concentric bioelectric waves",
+    line: "field-ecology-v7 evolved across an open periodic 860×860 ocean fed by 8 chemically-typed shifting oases (tick 40,000 → 41,499, 273,754 live independent brains, 5 coexisting clades, 48.7% pitch-black ocean, 97.2% Darwinian dominance over founders; continuing to tick 120,000 yields 99.0% head-to-head biomass dominance over paired frozen-brain controls). Opens at 3.0× molten-amber/magenta frontier before 26× stained-glass Voronoi microscopy, 1.0× ocean overview, and concentric bioelectric wave glide.",
+  },
+  "v7-sunlight-garden": {
+    tab: "V7 · Sunlight",
+    chip: "v7 · 120k sunlit 860²",
+    title: "V7 stratified sunlight garden & swimming canopy rosettes",
+    line: "field-ecology-v7 evolved 120,000 ticks (210 mean / 283 max generations, 0 refused births, 367.2 tps on M5 Ultra Metal) under Beer-Lambert top-down sunlight, 3-band depth chemistry, and gravity: 133,275 independent brains self-stratifying into cyan/jade floating canopy medusae (807 lumens), amber twilight swimmers, and ruby benthic recyclers across 8 surviving lineages (H = 1.95), climbing monotonically to 97.4% (t0 → 120k) and 98.4% (40k → 120k) Darwinian dominance.",
+  },
   "v6-chambers": {
     tab: "V6 · Chambers",
     chip: "v6 · 200k voronoi 640²",
@@ -311,8 +330,24 @@ export const chapters: Chapter[] = [
     ],
   },
   {
-    id: "evidence",
+    id: "v7",
     number: "09",
+    short: "V7",
+    label: "Version 7",
+    title: "Excitable neural [particle-tissue].",
+    thesis:
+      "133k–274k independent 524-param F16 brains evolving asymmetric Particle-Life, bioelectric gap-junction waves, 3-octave macro-field sensing, vascular ATP transport and Kill-the-Winner predation—proven by 97.8%–99.0% head-to-head Darwinian tournaments.",
+    colour: 7,
+    sections: [
+      { id: "v7-worlds", label: "120k flagships & Voronoi" },
+      { id: "v7-physics", label: "Six excitable laws" },
+      { id: "v7-controls", label: "Tournaments & controls" },
+      { id: "v7-hardware", label: "Metal speed & residuals" },
+    ],
+  },
+  {
+    id: "evidence",
+    number: "10",
     short: "Proof",
     label: "Evidence",
     title: "Claims, [kept apart].",
@@ -328,15 +363,15 @@ export const chapters: Chapter[] = [
   },
   {
     id: "lab",
-    number: "10",
+    number: "11",
     short: "Lab",
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Twenty-five worlds to open across v1 through v6, a native Studio to watch and touch them, and a command line that records everything.",
-    colour: 7,
+      "Twenty-eight worlds to open across v1 through v7, a native Studio to watch and touch them, and a command line that records everything.",
+    colour: 2,
     sections: [
-      { id: "worlds", label: "Twenty-five worlds" },
+      { id: "worlds", label: "Twenty-eight worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -1045,7 +1080,7 @@ export const presets: {
   grid: number;
   torus: number;
   dt: string;
-  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5" | "v6";
+  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5" | "v6" | "v7";
   chosen: string;
   body: string;
   /** A separately named preset that is this one with one change (lib/presets.test.ts checks which). */
@@ -1354,6 +1389,42 @@ export const presets: {
     kind: "v6",
     chosen: "V6 · 240k open amoebas",
     body: "Open periodic 640×640 ocean fed by four drifting broad plumes: 38.9k cells evolved 322 generations (kinship 0.999, 99.4% somatic multicellularity, PASS_LIFELIKE at tick 200k) sustaining +54.2× biomass and +110× energy capture over paired frozen random brains.",
+  },
+  {
+    file: "baffles-ecosystem-v7",
+    model: "field-ecology-v7 · curved stone baffles & reefs",
+    founders: 180000,
+    ceiling: 520000,
+    grid: 256,
+    torus: 860,
+    dt: "1/20",
+    kind: "v7",
+    chosen: "V7 · PASS_FRASER_LIFELIKE",
+    body: "Curved Neumann stone arches + 8 shifting chemically-typed oases + gentle gravity: 185.8k independent excitable brains evolved 222 gens (20.6M births, 0 refused, score 71.1 PASS_FRASER_LIFELIKE, 97.8% 40k→120k Darwinian dominance) into cyan bowls, emerald spires, coral predators and labyrinthine tissues.",
+  },
+  {
+    file: "neural-kimchi-v7",
+    model: "field-ecology-v7 · open darkfield ocean",
+    founders: 180000,
+    ceiling: 520000,
+    grid: 256,
+    torus: 860,
+    dt: "1/20",
+    kind: "v7",
+    chosen: "V7 · 99.0% vs frozen brains",
+    body: "Spacious 860×860 periodic ocean with 8 chemically-typed shifting oases and bioelectric gap junctions: 226k–274k live brains evolving concentric bioelectric waves, 87.8% vascular ATP sharing, and 99.0% head-to-head biomass dominance over paired frozen-brain controls.",
+  },
+  {
+    file: "sunlight-garden-v7",
+    model: "field-ecology-v7 · 3-zone benthic sunlight",
+    founders: 180000,
+    ceiling: 520000,
+    grid: 256,
+    torus: 860,
+    dt: "1/20",
+    kind: "v7",
+    chosen: "V7 · 98.4% 40k→120k climb",
+    body: "Top-down Beer-Lambert canopy shading, 3-band depth chemistry and gravity running at 367.2 tps on M5 Ultra Metal: 133.3k cells stratifying into cyan canopy medusae (807 lumens), amber twilight swimmers and ruby benthic recyclers across 8 lineages (H = 1.95).",
   },
 ];
 
@@ -2400,6 +2471,281 @@ export const v6Residuals = [
   },
 ];
 
+export type V7Mechanism = {
+  id: string;
+  key: string;
+  name: string;
+  optionA: { label: string; value: string; summary: string };
+  optionB: { label: string; value: string; summary: string };
+};
+
+export const v7Mechanisms: V7Mechanism[] = [
+  {
+    id: "particle-life",
+    key: "k_pl",
+    name: "Asymmetric Particle-Life (4×4 K_i)",
+    optionA: {
+      label: "Active (16)",
+      value: "16.0",
+      summary: "Heritable non-reciprocal 4×4 coupling K_i drives scale-free chaser/runner motility, multi-species boundary sorting, and flowing tissues without fixed polka-dot micelle rings.",
+    },
+    optionB: {
+      label: "Off (0)",
+      value: "0.0",
+      summary: "Disables asymmetric particle-life interactions, leaving only hard steric exclusion, kin cohesion, and active neural thrust.",
+    },
+  },
+  {
+    id: "bioelectric",
+    key: "excite",
+    name: "Bioelectric Gap-Junction Waves",
+    optionA: {
+      label: "Coupled (on)",
+      value: "on",
+      summary: "Blends each cell's 4D excitable state with local kin neighbors (0.55 drive + 0.45 gap coupling), turning pixel-level noise into coherent organs and concentric propagating waves.",
+    },
+    optionB: {
+      label: "Off (off)",
+      value: "off",
+      summary: "Freezes excitable state dynamics at static genetic identity g_i, suppressing bioelectric signaling waves and dynamic clonal state differentiation.",
+    },
+  },
+  {
+    id: "scent",
+    key: "scent_force",
+    name: "Long-Range O(1) Morphogen Chemotaxis",
+    optionA: {
+      label: "Active (3.8)",
+      value: "3.8",
+      summary: "Probes the 4-channel diffusing morphogen field C_0..C_3 through K_i^T s_i for O(1) long-range attraction/repulsion across dozens of body lengths while feeding C_0..C_3 directly into each brain.",
+    },
+    optionB: {
+      label: "Off (0)",
+      value: "0.0",
+      summary: "Removes passive morphogen chemotactic drift so organisms navigate purely through active neural thrust on 3-octave field gradients.",
+    },
+  },
+  {
+    id: "sharing",
+    key: "share",
+    name: "Unconditional-Push Vascular Sharing",
+    optionA: {
+      label: "Active (10)",
+      value: "10.0",
+      summary: "Two-pass donor-pushed vascular ATP transport across kin contacts (exact INV-03/INV-05 even above 80 cells/bin) evolves from 7% in frozen brains up to 88% in evolved open-ocean tissues.",
+    },
+    optionB: {
+      label: "Off (0)",
+      value: "0.0",
+      summary: "Turns off intercellular ATP sharing so deep interior cells cannot receive vascular nutrients from outer feeding margins.",
+    },
+  },
+  {
+    id: "predation",
+    key: "bite_rate",
+    name: "Kill-the-Winner Contact Predation",
+    optionA: {
+      label: "Predators (11.5)",
+      value: "11.5",
+      summary: "Victim-pushed MHC-gated contact engulfment with cooperative contact shielding (0.76) sustains 42%–69% active trophic arms races and rich corpse detritus recycling (2.6× uptake).",
+    },
+    optionB: {
+      label: "Grazers Only (0)",
+      value: "0.0",
+      summary: "Disables contact engulfment so selection operates purely via resource oases, chemical niche affinity, and vascular cooperation.",
+    },
+  },
+  {
+    id: "crossover",
+    key: "crossover",
+    name: "Local Germline Recombination",
+    optionA: {
+      label: "Sexual Mix (0.28)",
+      value: "0.28",
+      summary: "Combines clonal somatic reproduction (99.4% fidelity) with local kin germline weight & K_i crossover (28% of germline splits) to accelerate open-ended Darwinian adaptation.",
+    },
+    optionB: {
+      label: "Clonal Only (0)",
+      value: "0.0",
+      summary: "Restricts all germline births to asexual point mutations without local neighbor genome recombination.",
+    },
+  },
+];
+
+export type V7ControlRow = {
+  id: string;
+  stillId: string;
+  label: string;
+  kind: "treatment" | "fixed" | "fresh";
+  model: string;
+  live: number;
+  share: number;
+  bioelectric: number;
+  comSpeed: number;
+  coherence: number;
+  score: number;
+  verdict: string;
+  note: string;
+};
+
+export const v7Controls: V7ControlRow[] = [
+  {
+    id: "kimchi-evolved",
+    stillId: "v7-ctrl-evolved",
+    label: "Full V7 Neural Evolution (120k · 186 gens)",
+    kind: "treatment",
+    model: "field-ecology-v7",
+    live: 226040,
+    share: 0.878,
+    bioelectric: 60.9,
+    comSpeed: 0.644,
+    coherence: 0.92,
+    score: 61.4,
+    verdict: "99.0% vs frozen brains (305,633 vs 2,534) · 12.3× sharing",
+    note: "Full independent 504-weight neural evolution + K_i + g_i: evolves 87.8% vascular ATP transport, 2.76× richer clonal bioelectric waves (0.244 vs 0.088), and 2.48× faster cohesive body motion.",
+  },
+  {
+    id: "kimchi-fixed",
+    stillId: "v7-ctrl-fixed",
+    label: "Fixed Controller Control (Frozen Brains)",
+    kind: "fixed",
+    model: "field-ecology-v7-fixed-controller",
+    live: 265679,
+    share: 0.071,
+    bioelectric: 32.2,
+    comSpeed: 0.26,
+    coherence: 0.937,
+    score: 45.6,
+    verdict: "LOSES 1.0% vs 99.0% to Full V7 · −12.3× sharing · −15.8 score",
+    note: "Identical seed 77001 with 504 neural weights frozen (g_i & K_i still free for 179 gens): collapses into sluggish monochrome blobs (0.26 wu/s, 7.1% sharing) and is annihilated 99:1 by Full V7.",
+  },
+  {
+    id: "kimchi-fresh",
+    stillId: "v7-ctrl-fresh",
+    label: "Fresh Offspring Control (No Heredity)",
+    kind: "fresh",
+    model: "field-ecology-v7-fresh-offspring",
+    live: 181625,
+    share: 0.278,
+    bioelectric: 16.6,
+    comSpeed: 0.361,
+    coherence: 0.26,
+    score: 58.6,
+    verdict: "CONFETTI_FOAM · 46.2% NEUTRAL_OR_DRIFT self-tournament · 34× wasted E",
+    note: "Identical seed 77001 with zero heritability: collapses into grey/rainbow TV-static dust (coherence 0.260, B = 16.6, 1.09M wasted unharvested field energy) with zero evolutionary fitness gain over 182 generations.",
+  },
+];
+
+export const v7Tournaments = [
+  {
+    matchup: "Full V7 vs Frozen Brains (neural-kimchi)",
+    span: "fixed-ctrl 120k → full V7 120k",
+    share: "99.0%",
+    cells: "305,633 vs 2,534",
+    verdict: "DARWINIAN_DOMINANCE",
+    note: "Isolates neural weight evolution specifically (both cohorts evolved g_i & K_i 120k ticks)",
+  },
+  {
+    matchup: "Sunlight Garden (mid → late climb)",
+    span: "t=40k (60g) → t=120k (210g)",
+    share: "98.4%",
+    cells: "132,155 vs 2,358",
+    verdict: "DARWINIAN_DOMINANCE",
+    note: "Late genomes crush already-evolved 40k organisms 98.4% to 1.6% (monotonic t0→40k 91.9% → 80k 95.2% → 120k 97.4%)",
+  },
+  {
+    matchup: "Stone Baffles (mid → late climb)",
+    span: "t=40k (59g) → t=120k (222g)",
+    share: "97.8%",
+    cells: "197,908 vs 3,768",
+    verdict: "DARWINIAN_DOMINANCE",
+    note: "Continuous adaptation past 220 gens (t0→40k 99.0%, t0→80k 97.5%, t0→120k 95.4%)",
+  },
+  {
+    matchup: "Open Ocean (founders → 80k / 40k / 120k)",
+    span: "t=0 → 80k / 40k / 120k",
+    share: "99.8% / 97.2% / 89.4%",
+    cells: "251,813 vs 650 (80k)",
+    verdict: "DARWINIAN_DOMINANCE",
+    note: "Overwhelming fitness climb over random founders across all three checkpoints",
+  },
+  {
+    matchup: "Fresh Offspring Negative Control (self)",
+    span: "t=0 → fresh-offspring 120k",
+    share: "46.2%",
+    cells: "141,826 vs 154,816",
+    verdict: "NEUTRAL_OR_DRIFT",
+    note: "Confirms tournament metric is un-gamed: zero heredity produces zero fitness gain",
+  },
+  {
+    matchup: "Open Ocean 40k → 120k (honest nuance)",
+    span: "t=40k (5 clades) → t=120k (1 clade)",
+    share: "47.5%",
+    cells: "95,677 vs 148,423",
+    verdict: "NEUTRAL_OR_DRIFT",
+    note: "Single-clade 120k specialist trades 4-niche coverage against 5-clade 40k generalist (similarly 48.2% vs diverse fresh-offspring in a 4-niche arena)",
+  },
+];
+
+export const v7Trajectory = [
+  { tick: "15k", gen: "25.6", pop: "250,157", entropy: "1.77", trophic: "6% · 57%", morph: "75.8", score: "60.6", flag: "Early baffle colonization" },
+  { tick: "45k", gen: "64.7", pop: "282,616", entropy: "0.43", trophic: "5% · 72%", morph: "75.3", score: "58.5", flag: "Vascular arch drapery" },
+  { tick: "60k", gen: "91.0", pop: "302,713", entropy: "0.58", trophic: "10% · 95%", morph: "62.9", score: "57.7", flag: "113 macro-bodies · 95% sharing" },
+  { tick: "75k", gen: "140.3", pop: "240,942", entropy: "0.71", trophic: "17% · 66%", morph: "78.9", score: "63.3", flag: "Predator breakout" },
+  { tick: "105k", gen: "201.0", pop: "231,627", entropy: "0.96", trophic: "20% · 60%", morph: "98.2", score: "67.7", flag: "Peak morphology 98.2" },
+  { tick: "120k", gen: "221.9", pop: "185,832", entropy: "0.99", trophic: "42% · 46%", morph: "90.1", score: "71.1", flag: "PASS_FRASER_LIFELIKE" },
+];
+
+export const v7Hardware = [
+  {
+    scale: "860×860 · sunlight-garden-v7 (133k–147k brains, benthic)",
+    metal: "367.2 tps",
+    horizon: "120,000 ticks in 327 s",
+    parity: "Gate G4 PASS (benthic)",
+    note: "210 gens (9.6M births, 0 refused), 807 lumens, 8 lineages, 98.4% 40k→120k dominance",
+  },
+  {
+    scale: "860×860 · baffles-ecosystem-v7 (186k–303k brains, stone arches)",
+    metal: "142.7 tps",
+    horizon: "120,000 ticks in 841 s",
+    parity: "Gate G4 PASS (baffles)",
+    note: "222 gens (20.6M births, 0 refused), score 71.1 PASS_FRASER_LIFELIKE, 97.8% 40k→120k dominance",
+  },
+  {
+    scale: "860×860 · neural-kimchi-v7 (226k–287k brains, open ocean)",
+    metal: "129.5 tps",
+    horizon: "120,000 ticks in 927 s",
+    parity: "Gate G4 PASS (open + chambers)",
+    note: "186 gens (19.4M births, 0 refused), 99.0% head-to-head win vs frozen random brains",
+  },
+  {
+    scale: "V7 400,000-organism Metal stress scale + INV-03 singularity",
+    metal: "154.3 tps",
+    horizon: "4K60 1,500 frames in ~90 s",
+    parity: "120-cell/bin INV-03 PASS",
+    note: "400k independent 504-param F16 brains (~403 MB weights) + unconditional donor/victim push conservation",
+  },
+];
+
+export const v7Residuals = [
+  {
+    title: "Single-seed paired causal campaign so far; multi-seed Gate G9 ensemble next",
+    body: "The three 120k flagships and paired fresh-offspring / fixed-controller controls establish huge effect sizes (99.0% neural win over frozen brains, 97.8%–98.4% mid-to-late climb, 0 refused births), while a preregistered 8-seed held-out ensemble remains follow-on work.",
+  },
+  {
+    title: "Open periodic coalescence vs. structured-habitat speciation",
+    body: "In uniform periodic neural-kimchi-v7, lineages coalesce from 5 clades at tick 40k to 1 hyper-sharing clade by tick 60k–120k (giving honest 47.5% 40k→120k and 48.2% generalist-arena splits), whereas stone baffles (H = 0.99) and vertical sunlight gradients (8 lineages, H = 1.95) sustain multi-clade speciation past 220 generations.",
+  },
+  {
+    title: "Explicit plan §5.4 lifting of pure-field INV-08 for particle-life contact",
+    body: "V7 combines a 6-plane conserved field (E_amb, E_org, C_0..C_3) with short-range asymmetric particle-life interactions (r_int = 3.8 wu) and unconditional-push vascular/trophic transfers while preserving strict INV-01–INV-07 and INV-09–INV-15.",
+  },
+  {
+    title: "Apple Silicon Metal 3.0 primary backend; NVIDIA CUDA port next",
+    body: "V7 runs end-to-end on Reference CPU (F64) and Apple Silicon Metal 3.0 with verified Gate G4 parity across all four layouts (open, benthic, chambers, baffles) and GPU-native 4K60 rendering; an NVIDIA CUDA backend remains follow-on work.",
+  },
+];
+
 // Plan §22.1 / README "Milestones and gates": evidence gates, not calendar promises.
 export const milestones = [
   { id: "M0", name: "Compatible foundation", deliverable: "Runtime, typed arrays, an independent-network batch and a FrankenManim frame in one program", gates: ["G0"] },
@@ -2408,7 +2754,7 @@ export const milestones = [
   { id: "M3", name: "Qualified acceleration", deliverable: "CPU/Metal parity, persistent buffers, fused population inference, variable topology", gates: ["G4"] },
   { id: "M4", name: "Screenshot-scale world", deliverable: "400k independent networks near 10k parameters on a 1024² field, interactive, honest clocks", gates: ["G7", "G8"] },
   { id: "M5", name: "Scientific and visual release", deliverable: "A seed gallery, ablations, experiment reports, reliable Cinema export", gates: ["G9", "G10"] },
-  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches), v3 / V3.1 (pure-field 21-plane fluid), v4 (cadherin tissues), v5 (finite-valence biomorphs), and field-ecology-v6 (Continuum Protoplasm: Power-Diagram weighted-Voronoi tissues, orthogonal M_for black moats, invasion-proof cooperative biofilm ESS, Kleiber polymorphism up to 3.07× & 12-plane viscous fluid — 200k–240k tick Metal evolutions hitting 89.4 PASS_LIFELIKE with +9× to +54× biomass over frozen random brains and exact CPU↔Metal population parity)", gates: [] },
+  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches), v3 / V3.1 (pure-field fluid), v4 (cadherin tissues), v5 (finite-valence biomorphs), v6 (Power-Diagram Voronoi protoplasm), and field-ecology-v7 (Excitable Neural Particle-Tissue: 133k–274k independent 524-param F16 brains, asymmetric 4×4 Particle-Life, bioelectric gap-junction waves, 3-octave macro sensing, unconditional-push vascular/trophic conservation & GPU-native stained-glass Organic Voronoi — 120k Metal evolutions hitting PASS_FRASER_LIFELIKE 71.1 with 97.8%–99.0% head-to-head Darwinian tournament dominance)", gates: [] },
 ];
 
 export const stack = [
@@ -2554,6 +2900,14 @@ export const commands = [
     ].join("\n"),
   },
   {
+    comment: "Run Version 7 Excitable Neural Particle-Tissue on Apple Metal, compete checkpoints in a Darwinian tournament, and GPU-render stained-glass Organic Voronoi",
+    command: [
+      "cargo run --release -p flife-cli -- v7 run presets/baffles-ecosystem-v7.toml --backend metal --ticks 120000 --out-ckpt baffles_120k.flv7",
+      "cargo run --release -p flife-cli -- v7 tournament baffles_t0.flv7 baffles_120k.flv7 --ticks 6000 --sample 8000",
+      "cargo run --release -p flife-cli -- v7 render-epoch baffles_120k.flv7 --out v7-voronoi.png --size 2160 --center 236,705 --zoom 26 --style organic-voronoi",
+    ].join("\n"),
+  },
+  {
     comment: "Render 4K at 60 fps (2160 × 2160 square or 3840 × 2160 widescreen) from a kept run, or export a Studio timeline in 4K Cinema mode",
     command: [
       "cargo run --release -p flife-cli -- render --run-dir my-run --ticks 2400 --every 4 --width 2160 --height 2160 --fps 60 --out frames --video world-4k60.mp4",
@@ -2581,6 +2935,7 @@ export const cliSurface = [
   { name: "v4", body: "Run, initialize Checkpoint v6, check 3-way Gate G4 parity, mix biophysical --ab switches and render multiscale Voronoi / genome / trophic stills for field-ecology-v4 on CPU, Apple Metal and Dual RTX 4090 CUDA" },
   { name: "v5", body: "Run, initialize Checkpoint v7 (FLV5CK07), inspect connected-body stats, run paired --ab ablations and render darkfield expressed / genome / Pareto-role stills and 4K60 films for field-ecology-v5 on Reference CPU and Apple Metal 3.0" },
   { name: "v6", body: "Run, initialize Checkpoint v8 (FLV6CK08), compute the deterministic kinship-gated 5-axis Darwinian emergence scorecard, mix --ab switches, and batch-render Power-Diagram weighted-Voronoi 4K60 films & stills for field-ecology-v6 on Reference CPU and Apple Metal 3.0" },
+  { name: "v7", body: "Run, initialize Checkpoint v9 (FLV7FILE), score emergence, compete checkpoints in head-to-head Darwinian tournaments, mix --ab switches, and GPU-render darkfield / Organic Voronoi / Gate G5 raw 4K60 films & stills for field-ecology-v7 on Reference CPU and Apple Metal 3.0" },
 ];
 
 export const inspiration =

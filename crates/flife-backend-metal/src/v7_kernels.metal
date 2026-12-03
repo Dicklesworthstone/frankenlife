@@ -2159,25 +2159,28 @@ kernel void v7_render_raw_field(
     float gx_f = wx / ww * float(gw) - 0.5f;
     float gy_f = wy / wh * float(gh) - 0.5f;
     float3 rgb;
+    float exp_gain = max(rcfg_f[3], 0.05f);
     if (rcfg_u[4] == 4u) {
-        // raw-scent: 4 channels mapped cleanly to RGB
+        // raw-scent: 4 signed morphogen channels mapped cleanly with chromaticity-preserving compression
         float s0 = sample_plane_v7(field_cur, PLANE_SCENT0 + 0, gx_f, gy_f, gw, gh, clamp_y);
         float s1 = sample_plane_v7(field_cur, PLANE_SCENT0 + 1, gx_f, gy_f, gw, gh, clamp_y);
         float s2 = sample_plane_v7(field_cur, PLANE_SCENT0 + 2, gx_f, gy_f, gw, gh, clamp_y);
         float s3 = sample_plane_v7(field_cur, PLANE_SCENT0 + 3, gx_f, gy_f, gw, gh, clamp_y);
-        rgb = float3(
-            tanh(fabs(s0 + 0.5f * s3) * 1.4f),
-            tanh(fabs(s1 + 0.5f * s3) * 1.4f),
-            tanh(fabs(s2 - 0.5f * s3) * 1.4f)
-        );
+        float3 pos_c = float3(
+            max(s0, 0.0f) + 0.65f * max(s3, 0.0f) + 0.45f * max(-s1, 0.0f),
+            max(s1, 0.0f) + 0.65f * max(-s3, 0.0f) + 0.45f * max(-s2, 0.0f),
+            max(s2, 0.0f) + 0.65f * max(-s0, 0.0f) + 0.45f * max(s3, 0.0f)
+        ) * (0.28f * exp_gain);
+        float m = max(pos_c.x, max(pos_c.y, pos_c.z));
+        rgb = (m > 1e-6f) ? (pos_c * (tanh(m) / m)) : float3(0.0f);
     } else {
         // raw-energy: ambient cyan-green + organic warm amber
         float ea = sample_plane_v7(field_cur, PLANE_E_AMB, gx_f, gy_f, gw, gh, clamp_y);
         float eo = sample_plane_v7(field_cur, PLANE_E_ORG, gx_f, gy_f, gw, gh, clamp_y);
         rgb = float3(
-            tanh(eo * 1.8f),
-            tanh(ea * 1.2f + eo * 0.9f),
-            tanh(ea * 1.6f)
+            tanh(eo * 1.4f * exp_gain),
+            tanh((ea * 0.95f + eo * 0.75f) * exp_gain),
+            tanh(ea * 1.25f * exp_gain)
         );
     }
     out_rgba8[tid] = pack_rgba8(rgb);

@@ -21,9 +21,15 @@ import v5Pelagic from "./v5-pelagic.json";
 import v6Chambers from "./v6-chambers.json";
 import v6Protoplasm from "./v6-protoplasm.json";
 import v6SunlightGarden from "./v6-sunlight-garden.json";
+import v7Baffles from "./v7-baffles.json";
+import v7NeuralKimchi from "./v7-neural-kimchi.json";
+import v7SunlightGarden from "./v7-sunlight-garden.json";
 
 // A JSON import types each array as a list, not a pair; scripts/media*.ts write the FilmManifest shape.
 export const FILM_MANIFESTS = [
+  v7Baffles,
+  v7NeuralKimchi,
+  v7SunlightGarden,
   v6Chambers,
   v6SunlightGarden,
   v6Protoplasm,

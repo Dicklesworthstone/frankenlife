@@ -44,6 +44,12 @@ import { V4CausalStrip, V4FlagshipPanels, V4HardwareAndResiduals, V4Switchboard 
 import { V5CausalStrip, V5FlagshipPanels, V5HardwareAndResiduals, V5Switchboard } from "@/components/v5-sections";
 import { V6CausalStrip, V6FlagshipPanels, V6HardwareAndResiduals, V6Switchboard } from "@/components/v6-sections";
 import {
+  V7CausalAndTournamentStrip,
+  V7FlagshipPanels,
+  V7HardwareAndResiduals,
+  V7Switchboard,
+} from "@/components/v7-sections";
+import {
   branchObservation,
   type Chapter,
   chapters,
@@ -106,6 +112,7 @@ const FIRST_COMMANDS = 4;
 
 /** The hero's index of what the page shows, each a jump to it. */
 const heroChips = [
+  { label: "V7 excitable particle-tissue", href: "#ch-v7" },
   { label: "V6 continuum protoplasm", href: "#ch-v6" },
   { label: "V5 neural biomorphs", href: "#ch-v5" },
   { label: "One brain per organism", href: "#brains" },
@@ -359,7 +366,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Provenance"
             title="What you are [watching]."
-            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1, V4, V5 & V6 pass Gate G4 parity across Reference CPU and GPU backends."
+            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1, V4, V5, V6 & V7 pass Gate G4 parity across Reference CPU and GPU backends."
           >
             <Reveal>
               <FilmFacts />
@@ -795,7 +802,72 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 09 · What it can show ──────────────────────────────────── */}
+        {/* ─── 09 · Version 7 ─────────────────────────────────────────── */}
+        <ChapterBlock chapter={chapter("v7")}>
+          <Section
+            id="v7-worlds"
+            index={index("v7", "v7-worlds")}
+            layout="wide"
+            eyebrow="field-ecology-v7 · 120k ticks · 133k–274k live brains · GPU Organic Voronoi"
+            title="Excitable [particle-tissue], bioelectric waves and 99% Darwinian dominance."
+            kicker={
+              <>
+                Six breakthroughs over V6: 133k–274k independent 524-param F16 brains running scale-free asymmetric 4×4
+                Particle-Life, bioelectric gap-junction coupling (concentric tissue waves instead of pixel flicker),
+                3-octave macro-field sensing, unconditional-push INV-03/INV-05 vascular sharing &amp; Kill-the-Winner
+                predation, head-to-head Darwinian tournaments, and GPU-native stained-glass Organic Voronoi microscopy
+                with exact perpendicular bisectors.{" "}
+                <a className={link} href={siteConfig.v7Report}>
+                  Full Version 7 report
+                </a>
+                .
+              </>
+            }
+          >
+            <V7FlagshipPanels />
+          </Section>
+
+          <Section
+            id="v7-physics"
+            index={index("v7", "v7-physics")}
+            layout="wide"
+            eyebrow="Modular excitable-tissue switchboard · --ab KEY=VALUE"
+            title="Six excitable [laws], switchable at founding."
+            kicker="Every V7 biophysical law flips cleanly via --ab KEY=VALUE at founding time (refused on sealed Checkpoint v9 resume per INV-14) on Apple Metal 3.0 or the F64 Reference CPU oracle."
+          >
+            <Reveal>
+              <V7Switchboard />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v7-controls"
+            index={index("v7", "v7-controls")}
+            layout="wide"
+            eyebrow="Paired 120,000-tick causal controls & head-to-head Darwinian tournaments"
+            title="Prove neural [evolution] in open arena combat."
+            kicker="From identical seed 77001: freezing neural weights (while leaving g_i & K_i free for 179 gens) collapses vascular sharing 12.3× (7.1% vs 87.8%) and loses 1.0% vs 99.0% head-to-head (2,534 vs 305,633 cells); removing heredity (fresh-offspring) collapses into CONFETTI_FOAM dust with 46.2% NEUTRAL_OR_DRIFT self-tournament; late baffles & sunlight genomes crush already-evolved 40k genomes 97.8%–98.4%."
+          >
+            <Reveal>
+              <V7CausalAndTournamentStrip />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v7-hardware"
+            index={index("v7", "v7-hardware")}
+            layout="wide"
+            eyebrow="Apple M5 Ultra Metal 3.0 · Gate G4 across 4 layouts · INV-03 singularity proof"
+            title="130–367 tps live (154 tps @ 400k), and what [remains]."
+            kicker="100% GPU-resident Metal 3.0 kernels plus GPU-native 4K60 rendering (1,500 frames in ~90 s) pass Gate G4 CPU↔Metal parity across open, benthic, chambers and baffles plus a 120-cell/bin INV-03 singularity regression—alongside an honest list of remaining open items."
+          >
+            <Reveal>
+              <V7HardwareAndResiduals />
+            </Reveal>
+          </Section>
+        </ChapterBlock>
+
+        {/* ─── 10 · What it can show ──────────────────────────────────── */}
         <ChapterBlock chapter={chapter("evidence")}>
           <Section
             id="replay"
@@ -1054,8 +1126,8 @@ export default function Home() {
             index={index("lab", "worlds")}
             layout="wide"
             eyebrow="Presets"
-            title="Twenty-five [worlds] to open."
-            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets and three Version 6 Continuum Protoplasm presets, each a file in presets/."
+            title="Twenty-eight [worlds] to open."
+            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets, three Version 6 Continuum Protoplasm presets and three Version 7 Excitable Neural Particle-Tissue presets, each a file in presets/."
           >
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {presets.map((preset, at) => (
@@ -1077,7 +1149,9 @@ export default function Home() {
                                   ? "border-lime-400/50 bg-lime-400/15 text-lime-200"
                                   : preset.kind === "v6"
                                     ? "border-violet-400/50 bg-violet-400/15 text-violet-200"
-                                    : "border-amber-400/30 bg-amber-400/10 text-amber-200",
+                                    : preset.kind === "v7"
+                                      ? "border-cyan-400/60 bg-cyan-400/15 text-cyan-200"
+                                      : "border-amber-400/30 bg-amber-400/10 text-amber-200",
                       )}
                     >
                       {preset.chosen}
@@ -1178,7 +1252,7 @@ export default function Home() {
             <details className="group mt-3 rounded-2xl border border-white/[0.08] bg-black/20">
               <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-5 text-sm font-semibold text-slate-300 hover:text-white [&::-webkit-details-marker]:hidden">
                 <Terminal className="h-4 w-4 text-green-400" aria-hidden="true" />
-                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1, V4, V5 &amp; V6 runs, 4K films
+                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1, V4, V5, V6 &amp; V7 runs, 4K films
                 <span aria-hidden="true" className="ml-auto font-mono text-xs text-slate-500 group-open:rotate-45">
                   +
                 </span>

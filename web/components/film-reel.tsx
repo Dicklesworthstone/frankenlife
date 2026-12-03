@@ -8,7 +8,7 @@ import { filmNotes } from "@/lib/content";
 import { type FilmManifest, films } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
-export type FilmVersionId = "v6" | "v5" | "v4" | "v3" | "v2" | "v1";
+export type FilmVersionId = "v7" | "v6" | "v5" | "v4" | "v3" | "v2" | "v1";
 
 export type FilmVersionMeta = {
   id: FilmVersionId;
@@ -19,6 +19,13 @@ export type FilmVersionMeta = {
 };
 
 export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
+  {
+    id: "v7",
+    badge: "V7",
+    label: "Excitable",
+    accent: "border-cyan-400/80 bg-cyan-500/20 text-white shadow-[0_0_28px_-10px_rgba(34,211,238,0.95)]",
+    dot: "bg-cyan-300",
+  },
   {
     id: "v6",
     badge: "V6",
@@ -63,9 +70,10 @@ export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
   },
 ];
 
-/** Map any committed film manifest to its engine version bucket (`v6`..`v1`). */
+/** Map any committed film manifest to its engine version bucket (`v7`..`v1`). */
 export function versionOfFilm(entry: FilmManifest): FilmVersionId {
   const model = entry.world.model ?? "";
+  if (model.includes("v7") || entry.id.startsWith("v7-")) return "v7";
   if (model.includes("v6") || entry.id.startsWith("v6-")) return "v6";
   if (model.includes("v5") || entry.id.startsWith("v5-")) return "v5";
   if (model.includes("v4") || entry.id.startsWith("v4-")) return "v4";
@@ -177,11 +185,11 @@ export function FilmReel({
     <div className={className}>
       {films.length > 1 ? (
         <div className="mb-3 space-y-2 px-1 lg:mb-4">
-          {/* Tier 1: Always-visible Engine Version switcher (V6, V5, V4, V3, V2, V1) */}
+          {/* Tier 1: Always-visible Engine Version switcher (V7, V6, V5, V4, V3, V2, V1) */}
           <div
             role="group"
             aria-label="Choose simulation version"
-            className="grid grid-cols-3 gap-1.5 sm:grid-cols-6"
+            className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 lg:grid-cols-7"
           >
             {groups.map(({ meta, films: versionFilms }, at) => {
               const on = meta.id === activeVersion;

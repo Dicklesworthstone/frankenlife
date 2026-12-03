@@ -40,11 +40,15 @@ use std::time::{Duration, Instant};
 use flife_backend_metal::ControllerChoice;
 use flife_backend_metal::v3::{MetalV3Engine, V3MetalOrganism};
 use flife_backend_metal::v4::MetalV4Engine;
+use flife_backend_metal::v7::{V7MetalOrganism, V7MetalWorld};
 use flife_cli::v3_cli::{V3InitOverrides, load_v3_config};
 use flife_cli::v4_cli::{V4InitOverrides, load_v4_config, v4_world_to_metal_orgs};
+use flife_cli::v7_cli::{V7InitOverrides, load_v7_world};
 use flife_core::{CoreError, RunConfig};
 use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
 use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
+use flife_engine::v7_world::{V7_FILE_MAGIC, V7World};
+use flife_field::v7::{V7_PLANE_E_AMB, V7_PLANE_E_ORG, V7_PLANE_SCENT0};
 use flife_manim::{
     BLOOM_SIGMA_POINTS, DOT_RADIUS_MIN_POINTS, HALO_ALPHA, HUD_PLATE_COLOR, HUD_PLATE_OPACITY,
     HUD_TEXT_POINTS, HudFont, Look, SPHERE_SHADING, Viewport, dot_radius_with, halo_factor,
@@ -71,9 +75,13 @@ use crate::{
 /// Schema name for live V4/V3 cellular Studio NDJSON records.
 pub const CELLULAR_STUDIO_SCHEMA: &str = "frankenlife.studio.cellular.v1";
 
-/// Detected cellular simulation input kind (`v4` or `v3`, preset TOML or sealed checkpoint).
+/// Detected cellular simulation input kind (`v7`, `v4`, or `v3`, preset TOML or sealed checkpoint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellularKind {
+    /// `field-ecology-v7*` preset TOML.
+    V7Config,
+    /// Sealed `FLV7FILE` Checkpoint v9.
+    V7Checkpoint,
     /// `field-ecology-v4*` preset TOML.
     V4Config,
     /// Sealed `FLV4CK06` Checkpoint v6.
@@ -85,21 +93,27 @@ pub enum CellularKind {
 }
 
 impl CellularKind {
-    /// Whether this session runs a Version 4 model.
+    /// Whether this session uses 4-channel expressed/genome/trophic coloring (`v7` or `v4`).
     #[must_use]
     pub const fn is_v4(self) -> bool {
-        matches!(self, Self::V4Config | Self::V4Checkpoint)
+        matches!(
+            self,
+            Self::V7Config | Self::V7Checkpoint | Self::V4Config | Self::V4Checkpoint
+        )
     }
 
     /// Whether this input is a sealed checkpoint (`INV-14` refuses founding overrides).
     #[must_use]
     pub const fn is_checkpoint(self) -> bool {
-        matches!(self, Self::V4Checkpoint | Self::V3Checkpoint)
+        matches!(
+            self,
+            Self::V7Checkpoint | Self::V4Checkpoint | Self::V3Checkpoint
+        )
     }
 }
 
-/// Inspect `path` and report whether it is a `field-ecology-v4*` / `field-ecology-v3*`
-/// preset or Checkpoint v6 / v4. Returns `Ok(None)` for `v1` / `v2` configs.
+/// Inspect `path` and report whether it is a `field-ecology-v7*`, `v4*`, or `v3*`
+/// preset or sealed checkpoint. Returns `Ok(None)` for `v1` / `v2` configs.
 ///
 /// # Errors
 /// [`CoreError::StorageFailed`] if `path` cannot be read.
@@ -110,6 +124,9 @@ pub fn detect_cellular_input(path: &Path) -> Result<Option<CellularKind>, CoreEr
         reason: error.to_string(),
     })?;
     if raw.len() >= 8 {
+        if raw[..8] == V7_FILE_MAGIC {
+            return Ok(Some(CellularKind::V7Checkpoint));
+        }
         if raw[..8] == V4_CHECKPOINT_MAGIC {
             return Ok(Some(CellularKind::V4Checkpoint));
         }
@@ -123,7 +140,9 @@ pub fn detect_cellular_input(path: &Path) -> Result<Option<CellularKind>, CoreEr
     let Ok(cfg) = RunConfig::from_toml(text) else {
         return Ok(None);
     };
-    if cfg.model.starts_with("field-ecology-v4") {
+    if cfg.model.starts_with("field-ecology-v7") {
+        Ok(Some(CellularKind::V7Config))
+    } else if cfg.model.starts_with("field-ecology-v4") {
         Ok(Some(CellularKind::V4Config))
     } else if cfg.model.starts_with("field-ecology-v3") {
         Ok(Some(CellularKind::V3Config))
@@ -375,6 +394,17 @@ struct SharedState {
 }
 
 enum CellularEngine {
+    V7Metal {
+        engine: V7MetalWorld,
+        gx: u32,
+        gy: u32,
+        e_scale: f64,
+        cell_radius: f64,
+        barrier_f32: Vec<f32>,
+    },
+    V7Cpu {
+        world: V7World,
+    },
     V4Metal {
         engine: MetalV4Engine,
         gx: u32,
@@ -400,6 +430,8 @@ enum CellularEngine {
 impl CellularEngine {
     fn step_one(&mut self) -> Result<(), CoreError> {
         match self {
+            Self::V7Metal { engine, .. } => engine.step(),
+            Self::V7Cpu { world } => world.step().map(|_| ()),
             Self::V4Metal { engine, .. } => engine.step_one(),
             Self::V4Cpu { world } => world.step().map(|_| ()),
             Self::V3Metal { engine, .. } => engine.step_one(),
@@ -409,6 +441,150 @@ impl CellularEngine {
 
     fn snapshot(&self) -> Result<CellularSnapshot, CoreError> {
         match self {
+            Self::V7Metal {
+                engine,
+                gx,
+                gy,
+                e_scale,
+                cell_radius,
+                barrier_f32,
+            } => {
+                let cells_n = (*gx as usize) * (*gy as usize);
+                let r_orgs = engine.snapshot_render_cells()?;
+                let field = engine.snapshot_field()?;
+                let mut orgs = Vec::with_capacity(r_orgs.len());
+                let mut epi_sum = 0.0_f64;
+                let mut contact_sum = 0.0_f64;
+                for o in &r_orgs {
+                    let en = (f64::from(o.energy) / (f64::from(o.energy) + *e_scale))
+                        .clamp(0.0, 1.0) as f32;
+                    let mut d2 = 0.0_f64;
+                    for k in 0..4 {
+                        let d = f64::from(o.state[k] - o.gene_id[k]);
+                        d2 += d * d;
+                    }
+                    epi_sum += d2.sqrt();
+                    contact_sum += f64::from(o.contacts);
+                    orgs.push(LiveOrgRow {
+                        x: o.pos[0],
+                        y: o.pos[1],
+                        energy_norm: en,
+                        c_eff4: o.state,
+                        c_base4: o.gene_id,
+                        armor: o.share,
+                        bite: o.bite,
+                        a_v3: [0.0; 8],
+                        h_v3: [0.0; 8],
+                        lineage_slot: (o.lineage % 65_535) as u16,
+                    });
+                }
+                let inv_n = if orgs.is_empty() {
+                    0.0
+                } else {
+                    1.0 / (orgs.len() as f64)
+                };
+                let e_amb = &field[V7_PLANE_E_AMB * cells_n..(V7_PLANE_E_AMB + 1) * cells_n];
+                let e_org = &field[V7_PLANE_E_ORG * cells_n..(V7_PLANE_E_ORG + 1) * cells_n];
+                let energy: Vec<f32> = e_amb
+                    .iter()
+                    .zip(e_org.iter())
+                    .map(|(a, b)| a + b)
+                    .collect();
+                let morph0 = field[V7_PLANE_SCENT0 * cells_n..(V7_PLANE_SCENT0 + 1) * cells_n].to_vec();
+                let morph1 = field[(V7_PLANE_SCENT0 + 1) * cells_n..(V7_PLANE_SCENT0 + 2) * cells_n].to_vec();
+                let morph2 = field[(V7_PLANE_SCENT0 + 2) * cells_n..(V7_PLANE_SCENT0 + 3) * cells_n].to_vec();
+                Ok(CellularSnapshot {
+                    tick: engine.tick(),
+                    gx: *gx,
+                    gy: *gy,
+                    cell_radius: *cell_radius,
+                    orgs,
+                    energy,
+                    barrier: barrier_f32.clone(),
+                    pressure: Vec::new(),
+                    vorticity: Vec::new(),
+                    morph0,
+                    morph1,
+                    morph2,
+                    protease: Vec::new(),
+                    epi_div: epi_sum * inv_n,
+                    mean_contacts: contact_sum * inv_n,
+                    rms_vorticity: 0.0,
+                })
+            }
+            Self::V7Cpu { world } => {
+                let cfg = world.validated().config();
+                let gx = cfg.world.grid_width;
+                let gy = cfg.world.grid_height;
+                let cells_n = (gx as usize) * (gy as usize);
+                let e_scale = cfg.sensors.internal_energy_scale.max(1e-6);
+                let cell_radius = cfg.v7.as_ref().map_or(0.52, |v| v.physics.cell_radius);
+                let mut orgs = Vec::with_capacity(world.organisms().len());
+                let mut epi_sum = 0.0_f64;
+                let mut contact_sum = 0.0_f64;
+                for o in world.organisms() {
+                    let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
+                    let mut d2 = 0.0_f64;
+                    for k in 0..4 {
+                        let d = f64::from(o.state[k] - o.genome.gene_id[k]);
+                        d2 += d * d;
+                    }
+                    epi_sum += d2.sqrt();
+                    contact_sum += f64::from(o.last_contacts);
+                    orgs.push(LiveOrgRow {
+                        x: o.pos[0] as f32,
+                        y: o.pos[1] as f32,
+                        energy_norm: en,
+                        c_eff4: o.state,
+                        c_base4: o.genome.gene_id,
+                        armor: o.last_share,
+                        bite: o.last_bite,
+                        a_v3: [0.0; 8],
+                        h_v3: [0.0; 8],
+                        lineage_slot: (o.lineage.get() % 65_535) as u16,
+                    });
+                }
+                let inv_n = if orgs.is_empty() {
+                    0.0
+                } else {
+                    1.0 / (orgs.len() as f64)
+                };
+                let planes = &world.field.planes;
+                let e_amb = &planes[V7_PLANE_E_AMB * cells_n..(V7_PLANE_E_AMB + 1) * cells_n];
+                let e_org = &planes[V7_PLANE_E_ORG * cells_n..(V7_PLANE_E_ORG + 1) * cells_n];
+                let energy: Vec<f32> = e_amb
+                    .iter()
+                    .zip(e_org.iter())
+                    .map(|(a, b)| a + b)
+                    .collect();
+                let barrier: Vec<f32> = world
+                    .field
+                    .barrier
+                    .iter()
+                    .map(|&b| if b != 0 { 1.0_f32 } else { 0.0_f32 })
+                    .collect();
+                let morph0 = planes[V7_PLANE_SCENT0 * cells_n..(V7_PLANE_SCENT0 + 1) * cells_n].to_vec();
+                let morph1 = planes[(V7_PLANE_SCENT0 + 1) * cells_n..(V7_PLANE_SCENT0 + 2) * cells_n].to_vec();
+                let morph2 = planes[(V7_PLANE_SCENT0 + 2) * cells_n..(V7_PLANE_SCENT0 + 3) * cells_n].to_vec();
+                Ok(CellularSnapshot {
+                    tick: world.tick().get(),
+                    gx,
+                    gy,
+                    cell_radius,
+                    orgs,
+                    energy,
+                    barrier,
+                    pressure: Vec::new(),
+                    vorticity: Vec::new(),
+                    morph0,
+                    morph1,
+                    morph2,
+                    protease: Vec::new(),
+                    epi_div: epi_sum * inv_n,
+                    mean_contacts: contact_sum * inv_n,
+                    rms_vorticity: 0.0,
+                })
+            }
             Self::V4Metal {
                 engine,
                 gx,
@@ -670,6 +846,116 @@ fn build_engine(
     );
 
     match kind {
+        CellularKind::V7Config | CellularKind::V7Checkpoint => {
+            let overrides = if kind == CellularKind::V7Checkpoint {
+                V7InitOverrides::default()
+            } else {
+                V7InitOverrides {
+                    ab_switches: options.ab_switches.clone(),
+                    ..V7InitOverrides::default()
+                }
+            };
+            let world = load_v7_world(path, &overrides)?;
+            let cfg = world.validated().config();
+            let cell_radius = cfg.v7.as_ref().map_or(0.52, |v| v.physics.cell_radius);
+            let world_extent = [cfg.world.width, cfg.world.height];
+            let grid = [cfg.world.grid_width, cfg.world.grid_height];
+            let dt_seconds = world.validated().report().timestep.seconds_per_tick();
+            let fps = cfg.presentation.frames_per_second.clamp(15, 120);
+            let default_size = [
+                cfg.presentation.width.clamp(320, 1600),
+                cfg.presentation.height.clamp(320, 1600),
+            ];
+            let model = cfg.model.clone();
+            let title = format!("FrankenLife Studio V7 — {}", cfg.name);
+
+            if want_metal {
+                let init_orgs: Vec<V7MetalOrganism> = world
+                    .organisms()
+                    .iter()
+                    .map(|o| V7MetalOrganism {
+                        id: o.id.get(),
+                        lineage: o.lineage.get(),
+                        generation: o.generation,
+                        age_ticks: o.age_ticks,
+                        cooldown_ticks: o.cooldown_ticks,
+                        pos: o.pos,
+                        vel: o.vel,
+                        heading: o.heading,
+                        energy: o.energy,
+                        last_de: o.last_de,
+                        last_contacts: o.last_contacts,
+                        last_kin_contacts: o.last_kin_contacts,
+                        last_bite: o.last_bite,
+                        last_share: o.last_share,
+                        state: o.state,
+                        prev_state: o.prev_state,
+                        gene_id: o.genome.gene_id,
+                        interact_k: o.genome.interact_k,
+                        weights_f16: o.genome.weights_f16.clone(),
+                    })
+                    .collect();
+                let barrier_f32: Vec<f32> = world
+                    .field
+                    .barrier
+                    .iter()
+                    .map(|&b| if b != 0 { 1.0_f32 } else { 0.0_f32 })
+                    .collect();
+                match V7MetalWorld::new(
+                    world.validated().clone(),
+                    world.tick().get(),
+                    world.next_org_id_raw(),
+                    &world.field.planes,
+                    &world.field.barrier,
+                    &init_orgs,
+                ) {
+                    Ok(engine) => {
+                        let device = engine.device_name();
+                        let meta = InitMeta {
+                            model,
+                            backend: "metal-v7".to_owned(),
+                            device,
+                            world: world_extent,
+                            grid,
+                            dt_seconds,
+                            fps,
+                            default_size,
+                            title,
+                            is_v4: true,
+                            initial_color: CellularColorMode::Expressed,
+                        };
+                        return Ok((
+                            CellularEngine::V7Metal {
+                                engine,
+                                gx: grid[0],
+                                gy: grid[1],
+                                e_scale: cfg.sensors.internal_energy_scale.max(1e-6),
+                                cell_radius,
+                                barrier_f32,
+                            },
+                            meta,
+                        ));
+                    }
+                    Err(CoreError::MissingCapability { .. })
+                        if options.controllers == ControllerChoice::Auto => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            let meta = InitMeta {
+                model,
+                backend: "cpu-v7".to_owned(),
+                device: "cpu-reference".to_owned(),
+                world: world_extent,
+                grid,
+                dt_seconds,
+                fps,
+                default_size,
+                title,
+                is_v4: true,
+                initial_color: CellularColorMode::Expressed,
+            };
+            Ok((CellularEngine::V7Cpu { world }, meta))
+        }
         CellularKind::V4Config | CellularKind::V4Checkpoint => {
             let world = if kind == CellularKind::V4Checkpoint {
                 let raw = std::fs::read(path).map_err(|e| CoreError::StorageFailed {

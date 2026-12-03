@@ -1,6 +1,6 @@
 "use client";
 
-import { Atom, Cog, Dna, ExternalLink, Eye, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Sparkles, Terminal, Waves } from "lucide-react";
+import { Atom, Cog, Dna, ExternalLink, Eye, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Sparkles, Terminal, Waves, Zap } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { chapters, siteConfig } from "@/lib/content";
@@ -16,6 +16,7 @@ const ICONS: Record<string, LucideIcon> = {
   v4: Eye,
   v5: Sparkles,
   v6: Atom,
+  v7: Zap,
   evidence: FlaskConical,
   lab: Terminal,
 };

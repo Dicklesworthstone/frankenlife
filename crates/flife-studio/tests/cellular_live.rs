@@ -20,7 +20,11 @@ fn repo_preset(name: &str) -> PathBuf {
 }
 
 #[test]
-fn detect_cellular_input_distinguishes_v4_v3_and_v1() {
+fn detect_cellular_input_distinguishes_v7_v4_v3_and_v1() {
+    assert_eq!(
+        detect_cellular_input(&repo_preset("baffles-ecosystem-v7.toml")).expect("detect v7"),
+        Some(CellularKind::V7Config)
+    );
     assert_eq!(
         detect_cellular_input(&repo_preset("genesis-v4.toml")).expect("detect v4"),
         Some(CellularKind::V4Config)
@@ -142,4 +146,58 @@ fn cellular_studio_offscreen_runs_live_metal_v3_and_renders_non_empty_frames() {
     assert!(report.frames_drawn > 0);
     assert!(report.final_population > 0);
     assert!(report.non_black_pixels.unwrap_or(0) > 1000);
+}
+
+#[test]
+fn cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames() {
+    let preset = repo_preset("baffles-ecosystem-v7.toml");
+    let opts = CellularStudioOptions {
+        size: Some([512, 512]),
+        resizable: false,
+        run_on_open: true,
+        controllers: ControllerChoice::Auto,
+        look: Look::Sphere,
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.50),
+        ab_switches: vec!["k_pl=16.0".to_owned()],
+        preparation_threads: None,
+        quiet: true,
+    };
+
+    let report = match run_cellular_studio(&preset, CellularKind::V7Config, &opts) {
+        Ok(r) => r,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(err) => panic!("V7 cellular studio offscreen failed: {err}"),
+    };
+
+    eprintln!(
+        "[Studio V7 offscreen] backend={} device={} ticks={} pop={} frames={} non_black={:?} elapsed={:.2}s",
+        report.backend,
+        report.device,
+        report.ticks_committed,
+        report.final_population,
+        report.frames_drawn,
+        report.non_black_pixels,
+        report.elapsed_seconds
+    );
+    assert_eq!(report.model, "field-ecology-v7");
+    assert!(
+        report.ticks_committed > 0,
+        "V7 cellular studio must advance committed ticks on background worker"
+    );
+    assert!(
+        report.frames_drawn > 0,
+        "V7 cellular studio must render live Metal frames"
+    );
+    assert!(
+        report.final_population > 0,
+        "V7 ecology must remain populated"
+    );
+    assert!(
+        report.non_black_pixels.unwrap_or(0) > 1000,
+        "Rendered Metal V7 Studio frame must contain visible organisms and HUD (got {:?})",
+        report.non_black_pixels
+    );
 }

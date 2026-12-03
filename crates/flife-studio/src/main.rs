@@ -1214,7 +1214,7 @@ fn main() -> ExitCode {
     if !cli.ab.is_empty() {
         return fail(
             "usage",
-            "`--ab KEY=VALUE` is only supported on `field-ecology-v4` and `field-ecology-v3` presets"
+            "`--ab KEY=VALUE` is only supported on `field-ecology-v7`, `field-ecology-v4`, and `field-ecology-v3` presets"
                 .to_owned(),
             2,
         );

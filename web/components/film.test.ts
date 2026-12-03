@@ -99,16 +99,17 @@ describe("cameraSpans", () => {
     expect(spans.reduce((sum, span) => sum + span.seconds, 0)).toBeCloseTo(3200 / 2 / 60, 12);
   });
 
-  test("V1–V5 films open on the whole torus for at least a third of their length; V6 opens on hero macro, visits 9.5×+ microscopy and 1× wide", () => {
+  test("V1–V5 films open on the whole torus for at least a third of their length; V6 & V7 open on hero macro, visit Voronoi microscopy and 1× wide", () => {
     for (const each of films) {
       const { world, video, render } = each;
       const spans = cameraSpans(render.camera?.keys ?? [], world.from.tick, world.to.tick, world.every, video.fps);
-      if (each.world.model?.startsWith("field-ecology-v6")) {
+      if (each.world.model?.startsWith("field-ecology-v6") || each.world.model?.startsWith("field-ecology-v7")) {
         expect(spans[0]?.kind).toBe("hold");
         expect(spans[0]?.zoom ?? 0).toBeGreaterThanOrEqual(2.5);
         expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(2);
-        // Must visit both high-magnification Voronoi microscopy (>= 9.5×) and the 1× full world.
-        expect(spans.some((s) => s.kind === "hold" && s.zoom >= 9.5)).toBe(true);
+        // Must visit both high-magnification Voronoi microscopy (>= 9.5× for V6, >= 20× for V7) and the 1× full world.
+        const minMicroZoom = each.world.model?.startsWith("field-ecology-v7") ? 20 : 9.5;
+        expect(spans.some((s) => s.kind === "hold" && s.zoom >= minMicroZoom)).toBe(true);
         expect(spans.some((s) => s.kind === "hold" && s.zoom === 1)).toBe(true);
         expect(spans.at(-1)?.kind).toBe("hold");
         expect(spans.at(-1)?.zoom).toBe(spans[0]?.zoom);

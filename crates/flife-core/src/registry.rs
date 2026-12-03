@@ -1176,12 +1176,42 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         },
         ..entry("polarity-v1", Role::ColorMapping, "V2-16", "V2-16")
     },
-    entry("cellular-v3", Role::ColorMapping, "V3-08", "V3-08"),
-    entry("epigenetic-v3", Role::ColorMapping, "V3-08", "V3-08"),
-    entry("expressed-v4", Role::ColorMapping, "V4-05", "V4-05"),
-    entry("darkfield-v5", Role::ColorMapping, "V5-05", "V5-05"),
-    entry("protoplasm-v6", Role::ColorMapping, "V6-03", "V6-03"),
-    entry("darkfield-v7", Role::ColorMapping, "V7-03", "V7-03"),
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-manim::tests/v3_cellular.rs::v3_08_inv09_rendering_at_all_zooms_and_styles_never_changes_world_state",
+        },
+        ..entry("cellular-v3", Role::ColorMapping, "V3-08", "V3-08")
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-manim::tests/v3_cellular.rs::v3_08_inv09_rendering_at_all_zooms_and_styles_never_changes_world_state",
+        },
+        ..entry("epigenetic-v3", Role::ColorMapping, "V3-08", "V3-08")
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-studio::tests/cellular_live.rs::cellular_studio_offscreen_runs_live_metal_v4_and_renders_non_empty_frames",
+        },
+        ..entry("expressed-v4", Role::ColorMapping, "V4-05", "V4-05")
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-studio::tests/cellular_live.rs::cellular_studio_offscreen_runs_live_metal_v5_and_renders_non_empty_frames",
+        },
+        ..entry("darkfield-v5", Role::ColorMapping, "V5-05", "V5-05")
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-studio::tests/cellular_live.rs::cellular_studio_offscreen_runs_live_metal_v6_and_renders_non_empty_frames",
+        },
+        ..entry("protoplasm-v6", Role::ColorMapping, "V6-03", "V6-03")
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-studio::tests/cellular_live.rs::cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames",
+        },
+        ..entry("darkfield-v7", Role::ColorMapping, "V7-03", "V7-03")
+    },
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-render::tests/interpolation.rs::interpolation_follows_each_organism_on_its_true_path_across_the_seams",

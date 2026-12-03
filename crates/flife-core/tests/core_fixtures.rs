@@ -52,6 +52,10 @@ const EVIDENCE_FILES: &[(&str, &str)] = &[
         include_str!("../../flife-manim/tests/v2_visual_mappings.rs"),
     ),
     (
+        "flife-manim::tests/v3_cellular.rs",
+        include_str!("../../flife-manim/tests/v3_cellular.rs"),
+    ),
+    (
         "flife-manim::tests/frame_bytes.rs",
         include_str!("../../flife-manim/tests/frame_bytes.rs"),
     ),
@@ -62,6 +66,10 @@ const EVIDENCE_FILES: &[(&str, &str)] = &[
     (
         "flife-studio::tests/timeline.rs",
         include_str!("../../flife-studio/tests/timeline.rs"),
+    ),
+    (
+        "flife-studio::tests/cellular_live.rs",
+        include_str!("../../flife-studio/tests/cellular_live.rs"),
     ),
     (
         "flife-engine::tests/organism_phase.rs",

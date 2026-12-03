@@ -979,14 +979,38 @@ fn every_registered_colour_mapping_is_drawn_and_configurable() {
             entry.name
         })
         .collect();
+    let (v1_v2_registered, cellular_registered): (Vec<&str>, Vec<&str>) = registered
+        .into_iter()
+        .partition(|name| name.ends_with("-v1"));
     let drawn: Vec<&str> = ColorMapping::ALL
         .iter()
         .map(|mapping| mapping.registry_name())
         .collect();
     assert_eq!(
-        registered, drawn,
-        "the registry and the mappings agree, in order"
+        v1_v2_registered, drawn,
+        "the V1/V2 registry entries and flife-manim mappings agree, in order"
     );
+    assert_eq!(
+        cellular_registered,
+        vec![
+            "cellular-v3",
+            "epigenetic-v3",
+            "expressed-v4",
+            "darkfield-v5",
+            "protoplasm-v6",
+            "darkfield-v7",
+        ],
+        "V3-V7 cellular colour mappings are explicitly accounted for"
+    );
+    for cellular_name in cellular_registered {
+        assert_eq!(ColorMapping::from_registry(cellular_name), None);
+        let config = common::config(&[(
+            "presentation",
+            "color_mapping",
+            &format!("\"{cellular_name}\""),
+        )]);
+        assert!(ColorMapping::configured(&config).is_err());
+    }
     for mapping in ColorMapping::ALL {
         assert_eq!(
             ColorMapping::from_registry(mapping.registry_name()),

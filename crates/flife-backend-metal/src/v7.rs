@@ -1048,9 +1048,10 @@ impl V7MetalWorld {
     /// Render the committed GPU world directly into an `RGBA8` frame (`width * height * 4` bytes)
     /// without reading back organisms or mutating any committed scientific state (`INV-09` pure).
     ///
-    /// Uses isotropic world-span zoom (`view_w = world_w / zoom`, `view_h = world_h / zoom`).
-    /// For arbitrary widescreen Studio windows with square pixels, call
-    /// [`Self::render_frame_viewport_rgba8`].
+    /// Preserves square pixels (`view_w / width == view_h / height`) at the requested `zoom`
+    /// (`view_w = world_w / zoom`, `view_h = world_h / zoom` when frame and world share aspect),
+    /// so widescreen 16:9 Cinema exports never stretch 3D Voronoi cells. For an explicit world
+    /// rectangle, call [`Self::render_frame_viewport_rgba8`].
     ///
     /// # Errors
     /// Returns [`CoreError`] on invalid dimensions or Metal dispatch/readback failure.
@@ -1070,14 +1071,26 @@ impl V7MetalWorld {
         show_barriers: bool,
         exposure: f32,
     ) -> Result<Vec<u8>, CoreError> {
+        if width == 0 || height == 0 {
+            return Err(CoreError::LayoutMismatch {
+                buffer: "v7 render frame",
+                detail: "render width and height must be positive".to_owned(),
+            });
+        }
         let cfg = self.config.config();
         let zoom_safe = if zoom.is_finite() {
             zoom.max(0.25)
         } else {
             1.0
         };
-        let view_w = (cfg.world.width as f32) / zoom_safe;
-        let view_h = (cfg.world.height as f32) / zoom_safe;
+        let ww = cfg.world.width as f32;
+        let wh = cfg.world.height as f32;
+        let (view_w, view_h) = if width == height && (ww - wh).abs() <= 1e-6 {
+            (ww / zoom_safe, wh / zoom_safe)
+        } else {
+            let base_scale = ((width as f32) / ww).min((height as f32) / wh) * zoom_safe;
+            ((width as f32) / base_scale, (height as f32) / base_scale)
+        };
         self.render_frame_viewport_rgba8(
             width,
             height,
@@ -1121,6 +1134,12 @@ impl V7MetalWorld {
             return Err(CoreError::LayoutMismatch {
                 buffer: "v7 render frame",
                 detail: "render width and height must be positive".to_owned(),
+            });
+        }
+        if !(cam_x.is_finite() && cam_y.is_finite()) {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "v7 render camera",
+                detail: format!("camera center ({cam_x}, {cam_y}) must be finite"),
             });
         }
         if !(view_w.is_finite() && view_w > 0.0 && view_h.is_finite() && view_h > 0.0) {

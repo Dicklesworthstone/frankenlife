@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use flife_backend_metal::ControllerChoice;
-use flife_core::CoreError;
+use flife_core::{CoreError, ValidatedConfig};
 use flife_manim::Look;
 use flife_studio::Surface;
 use flife_studio::cellular_live::{
@@ -291,4 +291,85 @@ fn cellular_studio_offscreen_runs_live_metal_v5_and_renders_non_empty_frames() {
     assert!(report.frames_drawn > 0);
     assert!(report.final_population > 0);
     assert!(report.non_black_pixels.unwrap_or(0) > 1000);
+}
+
+#[test]
+fn every_preset_in_repo_validates_and_routes_cleanly() {
+    let presets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&presets_dir)
+        .expect("read presets/")
+        .filter_map(|e| e.ok().map(|d| d.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
+        .collect();
+    paths.sort();
+    assert!(
+        paths.len() >= 36,
+        "expected at least 36 presets in presets/, found {}",
+        paths.len()
+    );
+    for path in paths {
+        let raw = std::fs::read_to_string(&path).expect("read preset TOML");
+        let validated = ValidatedConfig::from_toml(&raw)
+            .unwrap_or_else(|e| panic!("preset {} failed validation: {e}", path.display()));
+        let model = validated.config().model.as_str();
+        let detected = detect_cellular_input(&path)
+            .unwrap_or_else(|e| panic!("preset {} failed detect: {e}", path.display()));
+        let expected = if model.starts_with("field-ecology-v7") {
+            Some(CellularKind::V7Config)
+        } else if model.starts_with("field-ecology-v6") {
+            Some(CellularKind::V6Config)
+        } else if model.starts_with("field-ecology-v5") {
+            Some(CellularKind::V5Config)
+        } else if model.starts_with("field-ecology-v4") {
+            Some(CellularKind::V4Config)
+        } else if model.starts_with("field-ecology-v3") {
+            Some(CellularKind::V3Config)
+        } else {
+            None
+        };
+        assert_eq!(
+            detected,
+            expected,
+            "preset {} (model={model}) routed unexpectedly",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn cellular_studio_refuses_zero_size_and_paused_offscreen_commits_zero_ticks() {
+    let preset = repo_preset("genesis-v4.toml");
+    let bad_opts = CellularStudioOptions {
+        size: Some([0, 512]),
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.1),
+        quiet: true,
+        ..CellularStudioOptions::default()
+    };
+    let err = run_cellular_studio(&preset, CellularKind::V4Config, &bad_opts)
+        .expect_err("zero width must be refused up front");
+    assert!(matches!(err, CoreError::InvalidConfig(_)));
+
+    let paused_opts = CellularStudioOptions {
+        size: Some([256, 256]),
+        run_on_open: false,
+        controllers: ControllerChoice::Auto,
+        surface: Surface::Offscreen {
+            scale: NonZeroU32::new(1).expect("1"),
+        },
+        offscreen_seconds: Some(0.25),
+        ab_switches: vec!["hidden=12".to_owned()],
+        quiet: true,
+        ..CellularStudioOptions::default()
+    };
+    let report = match run_cellular_studio(&preset, CellularKind::V4Config, &paused_opts) {
+        Ok(r) => r,
+        Err(CoreError::MissingCapability { .. }) => return,
+        Err(err) => panic!("paused offscreen studio failed: {err}"),
+    };
+    assert_eq!(report.ticks_committed, 0);
+    assert_eq!(report.final_tick, 0);
+    assert!(report.frames_drawn > 0);
 }

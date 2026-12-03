@@ -2245,7 +2245,6 @@ kernel void v7_render_darkfield_splat(
     uint color_mode = rcfg_u[2];
     float cam_x = rcfg_f[0];
     float cam_y = rcfg_f[1];
-    float zoom  = rcfg_f[2];
     float ww    = rcfg_f[4];
     float wh    = rcfg_f[5];
     float r0    = rcfg_f[6];

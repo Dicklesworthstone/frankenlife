@@ -1623,13 +1623,22 @@ fn exp_neg_4_expm1_neg_4_and_tanh_4_mixed_regimes_match_scalar_bit_for_bit() {
             }
         }
     }
-    // `tanh_poly9_f64_as_f32_4_fast` must accept clear in-range quads and
-    // return `None` whenever any lane exceeds 0.20, is subnormal, or is nonfinite.
-    assert!(
-        flife_core::numerics::tanh_poly9_f64_as_f32_4_fast([0.0, -0.0, 0.125, -0.19]).is_some()
-    );
+    // `tanh_poly9_f64_as_f32_4_fast` must accept clear in-range quads up to
+    // `TANH_POLY9_MAX` (`0.34`, matching scalar `tanh(x) as f32` bit-for-bit)
+    // and return `None` whenever any lane exceeds `0.34`, is subnormal, or is
+    // nonfinite.
+    let fast_in_range = [0.0, -0.0, 0.20_f64.next_up(), -0.34];
+    let fast_out = flife_core::numerics::tanh_poly9_f64_as_f32_4_fast(fast_in_range)
+        .expect("in-range quad up to TANH_POLY9_MAX (0.34) must stay on fast leaf");
+    for (lane, &x) in fast_in_range.iter().enumerate() {
+        assert_eq!(
+            fast_out[lane].to_bits(),
+            (tanh(x).expect("tanh") as f32).to_bits(),
+            "tanh_poly9_f64_as_f32_4_fast mismatch at boundary lane {lane} ({x})"
+        );
+    }
     for slow_quad in [
-        [0.0, 0.0, 0.0, 0.20_f64.next_up()],
+        [0.0, 0.0, 0.0, 0.34_f64.next_up()],
         [0.1, -0.5, 0.1, 0.1],
         [f64::NAN, 0.0, 0.0, 0.0],
         [0.0, f64::INFINITY, 0.0, 0.0],

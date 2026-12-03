@@ -21,7 +21,7 @@
 //!   - `.` or `→`: advance one committed tick while paused
 //!   - `[` / `]` (or `-` / `=`): simulation speed multiplier (`1x` / `2x` / `4x` / `8x` / `16x` / `32x`)
 //!   - `S`: save a sealed Checkpoint v10 (`studio_v7_tick_NNNNNNNN.flv7`) on live V7 worlds
-//!   - `B`: toggle analytical SDF granite barriers on live Metal V7 worlds
+//!   - `B`: toggle stone/barrier wall overlays on live V3–V7 worlds
 //!   - Scroll wheel: zoom about pointer (`1x..=4096x`)
 //!   - Primary drag: pan seamlessly across the torus
 //!   - `0`: reset camera to full world (`1x`)
@@ -55,7 +55,7 @@ use flife_cli::v6_cli::{
     load_v6_world_from_path as load_v6_world,
 };
 use flife_cli::v7_cli::{V7InitOverrides, from_metal_orgs as v7_from_metal_orgs, load_v7_world};
-use flife_core::{CoreError, RunConfig, Tick};
+use flife_core::{ConfigIssue, CoreError, RunConfig, Tick};
 use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
 use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
 use flife_engine::v5_world::{V5_FILE_MAGIC, V5World};
@@ -286,7 +286,7 @@ pub struct CellularStudioOptions {
     pub color_override: Option<CellularColorMode>,
     /// Optional explicit field underlay override (from `--field-mapping` / `--no-field`).
     pub field_layer_override: Option<CellularFieldLayer>,
-    /// Optional explicit barrier visibility override on live Metal V7.
+    /// Optional explicit barrier visibility override on live V3–V7 worlds.
     pub show_barriers_override: Option<bool>,
     /// Optional directory for `S`-key live Checkpoint v10 saves (default: current directory).
     pub checkpoint_dir: Option<PathBuf>,
@@ -1327,7 +1327,7 @@ struct InitMeta {
     title: String,
     is_v4: bool,
     is_v7_metal: bool,
-    v7_show_barriers: bool,
+    default_show_barriers: bool,
     v7_exposure: f32,
     can_save_v7_ckpt: bool,
     initial_color: CellularColorMode,
@@ -1362,7 +1362,7 @@ fn build_engine(
             let world = load_v7_world(path, &overrides)?;
             let cfg = world.validated().config();
             let cell_radius = cfg.v7.as_ref().map_or(0.52, |v| v.physics.cell_radius);
-            let v7_show_barriers = cfg.v7.as_ref().is_none_or(|v| v.visual.show_barriers);
+            let default_show_barriers = cfg.v7.as_ref().is_none_or(|v| v.visual.show_barriers);
             let v7_exposure = cfg
                 .v7
                 .as_ref()
@@ -1434,7 +1434,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: true,
-                            v7_show_barriers,
+                            default_show_barriers,
                             v7_exposure,
                             can_save_v7_ckpt: true,
                             initial_color,
@@ -1466,7 +1466,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_show_barriers,
+                default_show_barriers,
                 v7_exposure,
                 can_save_v7_ckpt: true,
                 initial_color,
@@ -1532,7 +1532,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            v7_show_barriers: false,
+                            default_show_barriers: true,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
                             initial_color,
@@ -1566,7 +1566,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_show_barriers: false,
+                default_show_barriers: true,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
                 initial_color,
@@ -1618,7 +1618,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            v7_show_barriers: false,
+                            default_show_barriers: true,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
                             initial_color,
@@ -1651,7 +1651,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_show_barriers: false,
+                default_show_barriers: true,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
                 initial_color,
@@ -1719,7 +1719,7 @@ fn build_engine(
                             title,
                             is_v4: true,
                             is_v7_metal: false,
-                            v7_show_barriers: false,
+                            default_show_barriers: true,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
                             initial_color,
@@ -1752,7 +1752,7 @@ fn build_engine(
                 title,
                 is_v4: true,
                 is_v7_metal: false,
-                v7_show_barriers: false,
+                default_show_barriers: true,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
                 initial_color,
@@ -1841,7 +1841,7 @@ fn build_engine(
                             title,
                             is_v4: false,
                             is_v7_metal: false,
-                            v7_show_barriers: false,
+                            default_show_barriers: true,
                             v7_exposure: 1.0,
                             can_save_v7_ckpt: false,
                             initial_color,
@@ -1874,7 +1874,7 @@ fn build_engine(
                 title,
                 is_v4: false,
                 is_v7_metal: false,
-                v7_show_barriers: false,
+                default_show_barriers: true,
                 v7_exposure: 1.0,
                 can_save_v7_ckpt: false,
                 initial_color,
@@ -2170,6 +2170,7 @@ fn srgb_to_linear_f32(c: f32) -> f32 {
 fn build_field_texture(
     snap: &CellularSnapshot,
     layer: CellularFieldLayer,
+    show_barriers: bool,
 ) -> Result<Texture, CoreError> {
     let gw = snap.gx as usize;
     let gh = snap.gy as usize;
@@ -2189,7 +2190,7 @@ fn build_field_texture(
     let max_m2 = snap.morph2.iter().copied().fold(1e-4_f32, f32::max);
 
     for (i, dst) in texels.iter_mut().enumerate() {
-        if snap.barrier.get(i).copied().unwrap_or(0.0) > 0.5 {
+        if show_barriers && snap.barrier.get(i).copied().unwrap_or(0.0) > 0.5 {
             *dst = [0.055, 0.062, 0.078, 1.0];
             continue;
         }
@@ -2265,6 +2266,14 @@ pub fn run_cellular_studio(
     kind: CellularKind,
     options: &CellularStudioOptions,
 ) -> Result<CellularSessionReport, CoreError> {
+    if let Some([w, h]) = options.size
+        && (w == 0 || h == 0)
+    {
+        return Err(CoreError::InvalidConfig(vec![ConfigIssue {
+            path: "presentation.size".to_owned(),
+            problem: format!("studio width and height must be positive, got {w}x{h}"),
+        }]));
+    }
     let (engine, meta) = build_engine(path, kind, options)?;
 
     let logical_size = options.size.unwrap_or(meta.default_size);
@@ -2341,6 +2350,9 @@ pub fn run_cellular_studio(
         });
 
     let mut color_mode = options.color_override.unwrap_or(meta.initial_color);
+    if !meta.is_v4 && !matches!(color_mode, CellularColorMode::Expressed | CellularColorMode::Lineage) {
+        color_mode = CellularColorMode::Expressed;
+    }
     let mut field_layer = options
         .field_layer_override
         .unwrap_or(CellularFieldLayer::BarriersOnly);
@@ -2352,7 +2364,7 @@ pub fn run_cellular_studio(
     let mut look = options.look;
     let mut show_barriers = options
         .show_barriers_override
-        .unwrap_or(meta.v7_show_barriers);
+        .unwrap_or(meta.default_show_barriers);
     let mut speed_idx: usize = 0;
 
     let init_v7_req = map_v7_render_request(
@@ -2403,7 +2415,7 @@ pub fn run_cellular_studio(
 
     let mut last_sent_v7_req = init_v7_req;
     let mut status_banner: Option<(String, Instant)> = None;
-    let mut cached_tex: Option<(u64, CellularFieldLayer, Texture)> = None;
+    let mut cached_tex: Option<(u64, CellularFieldLayer, bool, Texture)> = None;
     let mut cached_gpu_tex: Option<(u64, V7RenderRequest, Texture)> = None;
     let mut cached_hud: Option<(String, SurfaceMesh, Option<SurfaceMesh>)> = None;
     let mut dots: Vec<CloudDot> = Vec::new();
@@ -2590,7 +2602,7 @@ pub fn run_cellular_studio(
                     c if !*repeat && !modifiers.command && c == KEY_DIGITS[0] => {
                         color_mode = CellularColorMode::Expressed;
                     }
-                    c if !*repeat && !modifiers.command && c == KEY_DIGITS[1] => {
+                    c if !*repeat && !modifiers.command && c == KEY_DIGITS[1] && meta.is_v4 => {
                         color_mode = CellularColorMode::Genome;
                     }
                     c if !*repeat && !modifiers.command && c == KEY_DIGITS[2] => {
@@ -2612,7 +2624,7 @@ pub fn run_cellular_studio(
                             };
                         }
                     }
-                    KEY_B if !*repeat && !modifiers.command && meta.is_v7_metal => {
+                    KEY_B if !*repeat && !modifiers.command => {
                         show_barriers = !show_barriers;
                     }
                     KEY_S if !*repeat && !modifiers.command && meta.can_save_v7_ckpt => {
@@ -2656,22 +2668,25 @@ pub fn run_cellular_studio(
         }
 
         // 2. Publish latest camera/style request & grab newest immutable snapshot (`INV-09`, `INV-10`)
-        let cur_v7_req = map_v7_render_request(
-            &viewport,
-            look,
-            color_mode,
-            field_layer,
-            show_barriers,
-            meta.v7_exposure,
-        );
-        let req_changed = cur_v7_req != last_sent_v7_req;
-        if meta.is_v7_metal && req_changed {
-            if let Ok(mut g) = shared.v7_req.lock() {
-                *g = cur_v7_req;
+        let mut v7_req_changed = false;
+        if meta.is_v7_metal {
+            let cur_v7_req = map_v7_render_request(
+                &viewport,
+                look,
+                color_mode,
+                field_layer,
+                show_barriers,
+                meta.v7_exposure,
+            );
+            if cur_v7_req != last_sent_v7_req {
+                if let Ok(mut g) = shared.v7_req.lock() {
+                    *g = cur_v7_req;
+                }
+                last_sent_v7_req = cur_v7_req;
+                v7_req_changed = true;
             }
-            last_sent_v7_req = cur_v7_req;
         }
-        if shared.running.load(Ordering::Relaxed) || req_changed {
+        if shared.running.load(Ordering::Relaxed) || v7_req_changed {
             shared.want_snapshot.store(true, Ordering::Release);
         }
         if let Ok(guard) = shared.latest.lock()
@@ -2715,10 +2730,11 @@ pub fn run_cellular_studio(
                     banner_suffix,
                 )
             } else if meta.is_v4 {
+                let save_hint = if meta.can_save_v7_ckpt { "S:save " } else { "" };
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
-                     {} [{}] | color:{} (1/2/3/4) | field:{} (C/F) | look:{} (R)\n\
-                     contacts {:.2} | epi_div {:.3} | Space . [/] scroll drag 0 Esc{}",
+                     {} [{}] | color:{} (1/2/3/4) | field:{} (C/F) | walls:{} (B) | look:{} (R)\n\
+                     contacts {:.2} | epi_div {:.3} | Space . [/] {}scroll drag 0 Esc{}",
                     run_label,
                     speed_mult,
                     snap.tick,
@@ -2731,15 +2747,17 @@ pub fn run_cellular_studio(
                     meta.backend,
                     color_mode.name(),
                     field_layer.name(),
+                    if show_barriers { "on" } else { "off" },
                     look.name(),
                     snap.mean_contacts,
                     snap.epi_div,
+                    save_hint,
                     banner_suffix,
                 )
             } else {
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
-                     {} [{}] | color:{} (1/3) | field:{} (C/F) | look:{} (R)\n\
+                     {} [{}] | color:{} (1/3) | field:{} (C/F) | walls:{} (B) | look:{} (R)\n\
                      vort {:.3} | Space . [/] scroll drag 0 Esc{}",
                     run_label,
                     speed_mult,
@@ -2753,6 +2771,7 @@ pub fn run_cellular_studio(
                     meta.backend,
                     color_mode.name(),
                     field_layer.name(),
+                    if show_barriers { "on" } else { "off" },
                     look.name(),
                     snap.rms_vorticity,
                     banner_suffix,
@@ -2798,12 +2817,12 @@ pub fn run_cellular_studio(
                 v7_quad_slot = Some(v7_camera_quad(&viewport, gpu_f.req)?);
             } else {
                 let need_tex = match &cached_tex {
-                    Some((t, l, _)) => *t != snap.tick || *l != field_layer,
+                    Some((t, l, b, _)) => *t != snap.tick || *l != field_layer || *b != show_barriers,
                     None => true,
                 };
                 if need_tex {
-                    let tex = build_field_texture(snap, field_layer)?;
-                    cached_tex = Some((snap.tick, field_layer, tex));
+                    let tex = build_field_texture(snap, field_layer, show_barriers)?;
+                    cached_tex = Some((snap.tick, field_layer, show_barriers, tex));
                 }
                 field_quad_slot = Some(centered_periodic_quad(&viewport)?);
 
@@ -2888,7 +2907,7 @@ pub fn run_cellular_studio(
             let mut draws: Vec<ThreeDDraw<'_>> = Vec::with_capacity(6);
             if let (Some(q), Some((_, _, tex))) = (&v7_quad_slot, &cached_gpu_tex) {
                 draws.push(ThreeDDraw::Surface(SurfaceDraw::image(q, tex)));
-            } else if let (Some(q), Some((_, _, tex))) = (&field_quad_slot, &cached_tex) {
+            } else if let (Some(q), Some((_, _, _, tex))) = (&field_quad_slot, &cached_tex) {
                 draws.push(ThreeDDraw::Surface(SurfaceDraw::image(q, tex)));
             }
             if !halos.is_empty() {
@@ -3119,5 +3138,102 @@ mod tests {
             )
             .expect("v7 camera quad must never exceed Viewport::camera max_allowable_norm");
         }
+    }
+
+    #[test]
+    fn save_checkpoint_in_creates_missing_dir_on_v7_and_leaves_dir_untouched_on_refusal() {
+        let preset_v7 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../presets/baffles-ecosystem-v7.toml");
+        let preset_v3 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../presets/biosphere-v3.toml");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "flife_studio_ckpt_test_{}_{}",
+            std::process::id(),
+            unique
+        ));
+
+        // 1. V7 CPU creates missing directory and writes a valid reloadable Checkpoint v10.
+        let raw_v7 = std::fs::read_to_string(&preset_v7).expect("read v7 preset");
+        let mut cfg_v7 = RunConfig::from_toml(&raw_v7).expect("parse v7 preset");
+        cfg_v7.world.width = 64.0;
+        cfg_v7.world.height = 64.0;
+        cfg_v7.world.grid_width = 32;
+        cfg_v7.world.grid_height = 32;
+        cfg_v7.population.initial_count = 32;
+        cfg_v7.population.maximum_count = 128;
+        let v7_world = V7World::new(flife_core::validate(cfg_v7).expect("valid tiny v7"))
+            .expect("build tiny V7 CPU world");
+        let v7_engine = CellularEngine::V7Cpu {
+            world: Box::new(v7_world),
+        };
+        let v7_dir = base.join("nested_v7_ckpt");
+        assert!(!v7_dir.exists());
+        let (tick, pop, saved_path) = v7_engine
+            .save_checkpoint_in(&v7_dir)
+            .expect("V7 save_checkpoint_in must create directory and save");
+        assert!(saved_path.exists());
+        let reloaded = V7World::load_checkpoint_file(&saved_path).expect("reload saved v10 ckpt");
+        assert_eq!(reloaded.tick().get(), tick);
+        assert_eq!(reloaded.organisms().len(), pop);
+        assert_eq!(pop, 32);
+
+        // 2. Non-V7 engine refuses cleanly WITHOUT creating the directory as a side effect.
+        let v3_opts = CellularStudioOptions {
+            controllers: ControllerChoice::Cpu,
+            ..CellularStudioOptions::default()
+        };
+        let (v3_engine, _) = build_engine(&preset_v3, CellularKind::V3Config, &v3_opts)
+            .expect("build V3 CPU engine");
+        let v3_dir = base.join("must_not_be_created_v3");
+        let err = v3_engine
+            .save_checkpoint_in(&v3_dir)
+            .expect_err("V3 save_checkpoint_in must be refused");
+        assert!(matches!(err, CoreError::MissingCapability { .. }));
+        assert!(
+            !v3_dir.exists(),
+            "refused save_checkpoint_in must not create target directory"
+        );
+    }
+
+    #[test]
+    fn build_field_texture_honors_show_barriers_toggle() {
+        let snap = CellularSnapshot {
+            tick: 0,
+            population: 0,
+            gx: 2,
+            gy: 2,
+            cell_radius: 0.5,
+            orgs: Vec::new(),
+            gpu_frame: None,
+            energy: vec![0.0; 4],
+            barrier: vec![1.0, 0.0, 0.0, 0.0],
+            pressure: Vec::new(),
+            vorticity: Vec::new(),
+            morph0: Vec::new(),
+            morph1: Vec::new(),
+            morph2: Vec::new(),
+            protease: Vec::new(),
+            epi_div: 0.0,
+            mean_contacts: 0.0,
+            rms_vorticity: 0.0,
+        };
+        let with_walls =
+            build_field_texture(&snap, CellularFieldLayer::BarriersOnly, true).expect("walls on");
+        let without_walls =
+            build_field_texture(&snap, CellularFieldLayer::BarriersOnly, false).expect("walls off");
+        let px_on = with_walls.texel(0, 0).expect("texel on");
+        let px_off = without_walls.texel(0, 0).expect("texel off");
+        assert!(
+            px_on.r > 0.05 && px_on.g > 0.05 && px_on.b > 0.05,
+            "barrier wall must be visible when show_barriers=true"
+        );
+        assert_eq!(
+            (px_off.r, px_off.g, px_off.b),
+            (0.0, 0.0, 0.0),
+            "barrier wall must hide cleanly when show_barriers=false"
+        );
     }
 }

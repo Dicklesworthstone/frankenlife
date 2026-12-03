@@ -704,4 +704,45 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
             "benthic out-of-bounds top row must be pure black void in {style:?}"
         );
     }
+
+    // 4. `render_frame_rgba8` on a 16:9 widescreen frame preserves square pixels, and non-finite
+    //    camera centers are refused with `CoreError::NumericalInvalid`.
+    let wide_iso = gpu
+        .render_frame_rgba8(
+            640,
+            360,
+            48.0,
+            48.0,
+            2.0,
+            V7RenderStyle::OrganicVoronoi,
+            V7ColorMode::Bioelectric,
+            true,
+            1.35,
+        )
+        .expect("16:9 render_frame_rgba8 must succeed with square pixels");
+    assert_eq!(wide_iso.len(), 640 * 360 * 4);
+    assert!(
+        wide_iso
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 4 || px[1] > 4 || px[2] > 4)
+            .count()
+            > 500
+    );
+    let nan_err = gpu
+        .render_frame_viewport_rgba8(
+            64,
+            64,
+            f32::NAN,
+            48.0,
+            48.0,
+            48.0,
+            V7RenderStyle::Darkfield,
+            V7ColorMode::Bioelectric,
+            true,
+            1.35,
+        )
+        .expect_err("non-finite cam_x must be refused");
+    assert!(matches!(nan_err, flife_core::CoreError::NumericalInvalid { .. }));
 }

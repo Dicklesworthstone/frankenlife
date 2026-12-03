@@ -531,7 +531,7 @@ enum Command {
         run_dir: Option<PathBuf>,
         /// Start at this exact committed tick of the run, reconstructing
         /// it from an earlier checkpoint and its recorded commands.
-        #[arg(long, value_name = "TICK", requires = "run_dir")]
+        #[arg(long, value_name = "TICK", requires = "run_dir", conflicts_with = "config")]
         at: Option<u64>,
         /// Ticks to run after the first frame.
         #[arg(long, default_value_t = 1280)]
@@ -3515,7 +3515,11 @@ fn render(
     let rendered = match (run_dir, at) {
         (Some(run_dir), Some(at)) => flife_cli::render_run_at(run_dir, at, &options, print),
         (Some(run_dir), None) => flife_cli::render_run(run_dir, &options, print),
-        (None, _) => flife_cli::render(&config, &options, print),
+        (None, None) => flife_cli::render(&config, &options, print),
+        (None, Some(_)) => {
+            fail("usage", "`--at` requires `--run-dir`".to_owned());
+            return ExitCode::from(2);
+        }
     };
     match rendered {
         Ok(()) => ExitCode::SUCCESS,

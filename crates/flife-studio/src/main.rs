@@ -1216,21 +1216,38 @@ fn main() -> ExitCode {
                 } else {
                     Look::Sphere
                 };
-                let color_override = cli.color.map(|c| match c {
-                    ColorMapping::Affinity => flife_studio::cellular_live::CellularColorMode::Genome,
-                    ColorMapping::Lineage | ColorMapping::Motion | ColorMapping::LineageEnergy => {
-                        flife_studio::cellular_live::CellularColorMode::Lineage
-                    }
-                    ColorMapping::Energy | ColorMapping::Generation | ColorMapping::Topology => {
-                        flife_studio::cellular_live::CellularColorMode::Trophic
-                    }
-                    ColorMapping::CellState | ColorMapping::Polarity => {
-                        flife_studio::cellular_live::CellularColorMode::Expressed
-                    }
-                });
-                let field_layer_override = if cli.no_field {
-                    Some(flife_studio::cellular_live::CellularFieldLayer::BarriersOnly)
-                } else if matches.value_source("field_mapping")
+                let color_override = match cli.color {
+                    None => None,
+                    Some(c) if !kind.is_v4() => match c {
+                        ColorMapping::Lineage | ColorMapping::Motion | ColorMapping::LineageEnergy => {
+                            Some(flife_studio::cellular_live::CellularColorMode::Lineage)
+                        }
+                        ColorMapping::CellState | ColorMapping::Polarity => {
+                            Some(flife_studio::cellular_live::CellularColorMode::Expressed)
+                        }
+                        _ => {
+                            return fail(
+                                "missing-capability",
+                                "`field-ecology-v3` Studio supports `--color cell-state` (species) and `--color lineage` only"
+                                    .to_owned(),
+                                2,
+                            );
+                        }
+                    },
+                    Some(c) => Some(match c {
+                        ColorMapping::Affinity => flife_studio::cellular_live::CellularColorMode::Genome,
+                        ColorMapping::Lineage | ColorMapping::Motion | ColorMapping::LineageEnergy => {
+                            flife_studio::cellular_live::CellularColorMode::Lineage
+                        }
+                        ColorMapping::Energy | ColorMapping::Generation | ColorMapping::Topology => {
+                            flife_studio::cellular_live::CellularColorMode::Trophic
+                        }
+                        ColorMapping::CellState | ColorMapping::Polarity => {
+                            flife_studio::cellular_live::CellularColorMode::Expressed
+                        }
+                    }),
+                };
+                let parsed_field_layer = if matches.value_source("field_mapping")
                     == Some(clap::parser::ValueSource::CommandLine)
                 {
                     match cli.field_mapping {
@@ -1251,6 +1268,11 @@ fn main() -> ExitCode {
                     }
                 } else {
                     None
+                };
+                let field_layer_override = if cli.no_field {
+                    Some(flife_studio::cellular_live::CellularFieldLayer::BarriersOnly)
+                } else {
+                    parsed_field_layer
                 };
                 let show_barriers_override = if cli.no_field { Some(false) } else { None };
                 let cellular_opts = flife_studio::cellular_live::CellularStudioOptions {

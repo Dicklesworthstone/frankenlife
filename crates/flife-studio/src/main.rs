@@ -283,11 +283,16 @@ struct Cli {
     list_features: bool,
     /// Directory where live V3–V7 Studio saves `S` checkpoints and `P` PNG screenshots
     /// (defaults to the current working directory; refused on V1/V2 sessions, which use `--run DIR`).
-    #[arg(long, visible_alias = "checkpoint-dir", value_name = "DIR", conflicts_with_all = ["resume", "list_features"])]
+    #[arg(
+        long,
+        visible_alias = "checkpoint-dir",
+        value_name = "DIR",
+        conflicts_with_all = ["resume", "list_features", "run", "export"]
+    )]
     save_dir: Option<PathBuf>,
     /// Repeatable modular A/B switches (`KEY=VALUE`) when opening a
     /// `field-ecology-v7`, `v6`, `v5`, `v4`, or `v3` preset (refused on sealed checkpoints, `INV-14`).
-    #[arg(long = "ab", value_name = "KEY=VALUE", conflicts_with = "resume")]
+    #[arg(long = "ab", value_name = "KEY=VALUE", conflicts_with_all = ["resume", "run", "export"])]
     ab: Vec<String>,
 }
 

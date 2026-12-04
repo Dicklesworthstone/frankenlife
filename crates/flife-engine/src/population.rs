@@ -573,6 +573,7 @@ impl Organism {
     }
 
     /// INV-01: finite state and strictly positive energy.
+    #[inline]
     fn check(&self) -> Result<(), CoreError> {
         let finite = self.position[0].is_finite()
             && self.position[1].is_finite()
@@ -635,6 +636,7 @@ impl Organism {
     }
 
     /// The fields fixed for an organism's life.
+    #[inline]
     fn lineage_key(
         &self,
     ) -> (

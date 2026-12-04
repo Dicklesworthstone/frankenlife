@@ -1673,6 +1673,14 @@ impl DeviceOwner {
                         resident.state()
                     )));
                 }
+                if w.len() > resident.len {
+                    return Err(conflict(format!(
+                        "write of {} elements exceeds buffer #{} length {}",
+                        w.len(),
+                        h.index,
+                        resident.len
+                    )));
+                }
             }
             for w in writes {
                 let h = w.handle();
@@ -1699,8 +1707,9 @@ impl DeviceOwner {
     ///
     /// # Errors
     /// [`CoreError::StateConflict`] if any handle is duplicated, stale,
-    /// retiring, leased, or computing; [`CoreError::Device`] on out-of-range
-    /// write.
+    /// retiring, leased, computing, or out of range for its buffer, or if the
+    /// worker pool fails. Validates all handles and lengths atomically before
+    /// modifying any lease or buffer memory.
     pub fn write_disjoint_batch(
         &self,
         writes: &[HostWrite<'_>],
@@ -1733,7 +1742,9 @@ impl DeviceOwner {
     ///
     /// # Errors
     /// [`CoreError::StateConflict`] if any handle is duplicated, stale,
-    /// retiring, leased, or computing, or if the overlap worker scope fails.
+    /// retiring, leased, computing, or out of range for its buffer, or if the
+    /// overlap worker scope fails or panics. Validates all handles and lengths
+    /// atomically before modifying any lease or buffer memory.
     pub fn write_disjoint_batch_overlapping<FB, RB>(
         &self,
         writes: &[HostWrite<'_>],
@@ -1745,7 +1756,15 @@ impl DeviceOwner {
         FB: FnOnce(usize) -> RB,
     {
         if writes.is_empty() {
-            return Ok((Ok(()), on_cpu(workers.max(1))));
+            let mut empty: [AcquiredHostWrite<'_>; 0] = [];
+            return pool::overlap_tasks_and_cpu(
+                workers.max(1),
+                "metal parallel host writes overlapped with cpu",
+                &mut empty,
+                1,
+                |_, _| Ok(()),
+                on_cpu,
+            );
         }
         let (mut scoped, mut tasks) = self.acquire_disjoint_write_leases(writes)?;
         let (write_res, cpu_res) = pool::overlap_tasks_and_cpu(
@@ -1953,6 +1972,14 @@ impl HostWrite<'_> {
         match self {
             Self::F32 { buffer, .. } => buffer.handle,
             Self::U32 { buffer, .. } => buffer.handle,
+        }
+    }
+
+    #[inline]
+    const fn len(&self) -> usize {
+        match self {
+            Self::F32 { data, .. } => data.len(),
+            Self::U32 { data, .. } => data.len(),
         }
     }
 }

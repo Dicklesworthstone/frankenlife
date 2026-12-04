@@ -597,4 +597,60 @@ fn write_disjoint_batch_writes_mixed_buffers_in_parallel_and_refuses_duplicates(
     owner.read_back(f1, &mut got_f1).expect("read f1 next");
     assert_eq!(got_f0, f0_next);
     assert_eq!(got_f1, f1_next);
+
+    // Out-of-range write on buffer #1 must be rejected atomically BEFORE
+    // mutating buffer #0 or bumping its epoch.
+    let f0_epoch_before = epoch(&owner, f0);
+    let sentinel_f0: Vec<f32> = vec![999.0_f32; 16];
+    let too_long_f1: Vec<f32> = vec![1.0_f32; 17];
+    let oob_err = owner
+        .write_disjoint_batch(
+            &[
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &sentinel_f0,
+                },
+                HostWrite::F32 {
+                    buffer: f1,
+                    data: &too_long_f1,
+                },
+            ],
+            4,
+        )
+        .expect_err("out-of-range element count must fail atomically");
+    assert!(matches!(oob_err, CoreError::StateConflict { .. }));
+    assert_eq!(owner.usage().write_leases, 0);
+    assert_eq!(epoch(&owner, f0), f0_epoch_before);
+    owner.read_back(f0, &mut got_f0).expect("read f0 unchanged");
+    assert_eq!(
+        got_f0, f0_next,
+        "buffer #0 must stay untouched when buffer #1 is out of range"
+    );
+
+    // Duplicate handle refusal and empty-batch panic catching on
+    // `write_disjoint_batch_overlapping`.
+    let dup_ov = owner
+        .write_disjoint_batch_overlapping(
+            &[
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &sentinel_f0,
+                },
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &f0_next,
+                },
+            ],
+            4,
+            2,
+            |_| 1_usize,
+        )
+        .expect_err("duplicate handle in overlapping batch must fail");
+    assert!(matches!(dup_ov, CoreError::StateConflict { .. }));
+    assert_eq!(owner.usage().write_leases, 0);
+
+    let empty_panic = owner
+        .write_disjoint_batch_overlapping(&[], 4, 2, |_| -> usize { panic!("cpu boom") })
+        .expect_err("panic in empty overlapping batch must be caught");
+    assert!(matches!(empty_panic, CoreError::StateConflict { .. }));
 }

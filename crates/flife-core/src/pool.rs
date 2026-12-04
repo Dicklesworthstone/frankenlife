@@ -357,7 +357,12 @@ where
     FB: FnOnce(usize) -> RB,
 {
     if off_tasks.is_empty() {
-        let res = catch_unwind(AssertUnwindSafe(|| on_cpu(workers.max(1))))
+        let cpu_w = if in_worker_dispatch() || OVERLAP_POOL_WORKERS.get() != 0 {
+            1
+        } else {
+            workers.max(1)
+        };
+        let res = catch_unwind(AssertUnwindSafe(|| on_cpu(cpu_w)))
             .map_err(|_| worker_panicked(operation))?;
         return Ok((Ok(()), res));
     }
@@ -1891,5 +1896,41 @@ mod tests {
         .expect("overlap scope succeeds");
         let err = err_res.expect_err("must surface lowest-index error");
         assert!(err.to_string().contains("fail-3"), "got {err}");
+
+        // Nested call with empty `off_tasks` must cap inner worker count to 1,
+        // and panics in `on_cpu` must be caught into `StateConflict`.
+        let (_, nested_cpu_w) = overlap_off_cpu(
+            4,
+            "outer overlap",
+            || (),
+            |_| {
+                let mut empty: [usize; 0] = [];
+                let (r, w) = overlap_tasks_and_cpu(
+                    8,
+                    "nested empty",
+                    &mut empty,
+                    2,
+                    |_, _| Ok(()),
+                    |cpu_w| cpu_w,
+                )
+                .expect("nested empty succeeds");
+                r.expect("empty off succeeds");
+                w
+            },
+        )
+        .expect("outer overlap succeeds");
+        assert_eq!(nested_cpu_w, 1);
+
+        let mut empty: [usize; 0] = [];
+        let panic_err = overlap_tasks_and_cpu(
+            4,
+            "empty panic",
+            &mut empty,
+            1,
+            |_, _| Ok(()),
+            |_| -> usize { panic!("boom") },
+        )
+        .expect_err("panic in on_cpu must be caught");
+        assert!(matches!(panic_err, CoreError::StateConflict { .. }));
     }
 }

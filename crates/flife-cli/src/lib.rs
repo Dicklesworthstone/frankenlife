@@ -129,9 +129,10 @@ pub use features::{FEATURES_SCHEMA, FeatureInfo, FeatureListing, list_features};
 pub use flife_backend_metal::{BackendBudget, ControllerChoice};
 pub use flife_manim::{ColorMapping, FieldComponent, FieldMapping, Look, Particles, Style};
 pub use inspect::{
-    INSPECT_SCHEMA, InspectOptions, Inspected, InspectedCheckpoint, InspectedDiagnostics,
-    InspectedExtent, InspectedField, InspectedLayer, InspectedOrganism, InspectedWeights,
-    Inspection, inspect,
+    CELLULAR_INSPECT_SCHEMA, CellularCheckpointInspection, CellularInspectedOrganism,
+    CellularInspectedWeights, INSPECT_SCHEMA, InspectOptions, Inspected, InspectedCheckpoint,
+    InspectedDiagnostics, InspectedExtent, InspectedField, InspectedLayer, InspectedOrganism,
+    InspectedWeights, Inspection, inspect, inspect_cellular_checkpoint,
 };
 pub use memory::{MemoryAdmission, RESERVE_BYTES};
 pub use metrics::{Declaration, METRICS_SCHEMA, Metrics, Tracked, Tracker};

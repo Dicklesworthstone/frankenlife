@@ -1593,6 +1593,9 @@ fn main() -> ExitCode {
                 Ok(config) => config,
                 Err(code) => return code,
             };
+            if let Err(code) = reject_cellular_model_on_v1_command(&config, "flife run") {
+                return code;
+            }
             let persistence = run_dir.map(|run_dir| {
                 let defaults = Persistence::new(run_dir, &config);
                 Persistence {
@@ -1771,34 +1774,42 @@ fn main() -> ExitCode {
             weights,
             diagnostics,
             diameter,
-        } => match flife_cli::inspect(
-            &run_dir,
-            InspectOptions {
+        } => {
+            let options = InspectOptions {
                 at,
                 field,
                 weights,
                 diagnostics,
                 diameter,
-            },
-        ) {
-            Ok(inspection) => {
-                print(&inspection.inspected);
-                for organism in &inspection.organisms {
-                    print(organism);
+            };
+            match flife_cli::inspect_cellular_checkpoint(&run_dir, &options) {
+                Ok(Some(cellular)) => {
+                    print(&cellular);
+                    return ExitCode::SUCCESS;
                 }
-                if let Some(field) = &inspection.field {
-                    print(field);
-                }
-                for controller in &inspection.weights {
-                    print(controller);
-                }
-                if let Some(diagnostics) = &inspection.diagnostics {
-                    print(diagnostics);
-                }
-                ExitCode::SUCCESS
+                Ok(None) => {}
+                Err(error) => return fail(error.kind(), error.to_string()),
             }
-            Err(error) => fail(error.kind(), error.to_string()),
-        },
+            match flife_cli::inspect(&run_dir, options) {
+                Ok(inspection) => {
+                    print(&inspection.inspected);
+                    for organism in &inspection.organisms {
+                        print(organism);
+                    }
+                    if let Some(field) = &inspection.field {
+                        print(field);
+                    }
+                    for controller in &inspection.weights {
+                        print(controller);
+                    }
+                    if let Some(diagnostics) = &inspection.diagnostics {
+                        print(diagnostics);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
         Command::Experiment {
             spec,
             out,
@@ -3528,7 +3539,12 @@ fn render(
             Err(error) => return fail(error.kind(), error.to_string()),
         },
         (None, Some(config)) => match load(config, overrides) {
-            Ok(config) => config,
+            Ok(config) => {
+                if let Err(code) = reject_cellular_model_on_v1_command(&config, "flife render") {
+                    return code;
+                }
+                config
+            }
             Err(code) => return code,
         },
         (None, None) => return fail("usage", "a configuration or --run-dir".to_owned()),
@@ -3586,6 +3602,11 @@ fn capabilities(
         Ok(config) => config,
         Err(code) => return code,
     };
+    if let Some(cfg) = config.as_ref()
+        && let Err(code) = reject_cellular_model_on_v1_command(cfg, "flife capabilities")
+    {
+        return code;
+    }
     let options = flife_cli::CapabilitiesOptions { ticks, cpu_workers };
     match flife_cli::capabilities(config.as_ref(), &options) {
         Ok(report) => {
@@ -3691,6 +3712,39 @@ fn run_with_signal_cancel<T>(f: impl FnOnce(CancelToken) -> T) -> T {
         };
         f(cancel)
     })
+}
+
+fn cellular_subcommand_for_model(model: &str) -> Option<&'static str> {
+    if model.starts_with("field-ecology-v7") {
+        Some("v7")
+    } else if model.starts_with("field-ecology-v6") {
+        Some("v6")
+    } else if model.starts_with("field-ecology-v5") {
+        Some("v5")
+    } else if model.starts_with("field-ecology-v4") {
+        Some("v4")
+    } else if model.starts_with("field-ecology-v3") {
+        Some("v3")
+    } else {
+        None
+    }
+}
+
+fn reject_cellular_model_on_v1_command(
+    config: &ValidatedConfig,
+    command: &str,
+) -> Result<(), ExitCode> {
+    let model = config.config().model.as_str();
+    if let Some(sub) = cellular_subcommand_for_model(model) {
+        return Err(fail(
+            "usage",
+            format!(
+                "`{model}` presets use `flife {sub} run <PRESET>` / `flife {sub} render-epoch ...` \
+                 (or `flife-studio <PRESET>` for live interactive Studio), not top-level `{command}`"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn load(path: &PathBuf, overrides: &[FeatureOverride]) -> Result<ValidatedConfig, ExitCode> {
@@ -4090,5 +4144,16 @@ mod tests {
                 "{subcmd} batch-render must accept --no-barriers"
             );
         }
+    }
+
+    #[test]
+    fn cellular_subcommand_for_model_routes_v3_through_v7_and_allows_v1_v2() {
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v1"), None);
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v2"), None);
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v3"), Some("v3"));
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v4"), Some("v4"));
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v5"), Some("v5"));
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v6"), Some("v6"));
+        assert_eq!(cellular_subcommand_for_model("field-ecology-v7"), Some("v7"));
     }
 }

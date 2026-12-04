@@ -26,11 +26,17 @@
 //! refused and a crashed writer's temporary files are cleared. Nothing
 //! else is written.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use flife_core::checkpoint::ChunkFamily;
 use flife_core::ids::OrganismId;
 use flife_core::{CoreError, V2Feature};
+use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
+use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
+use flife_engine::v5_world::{V5_FILE_MAGIC, V5World};
+use flife_engine::v6_world::{V6_FILE_MAGIC, V6World};
+use flife_engine::v7_world::{V7_FILE_MAGIC, V7World};
 use flife_engine::{ControllerWeights, NumericalProfile, World};
 use flife_genome::CADHERIN_TERMS;
 use flife_store::{ChunkStore, Durability};
@@ -41,6 +47,9 @@ use crate::v2_diagnostics::{self, V2Diagnostics};
 
 /// The inspection records' schema.
 pub const INSPECT_SCHEMA: &str = "frankenlife.inspect.v1";
+
+/// Schema for sealed V3–V7 single-file cellular checkpoint inspection records (`INV-09`).
+pub const CELLULAR_INSPECT_SCHEMA: &str = "frankenlife.inspect.cellular.v1";
 
 /// What to inspect.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -601,4 +610,484 @@ fn of(
         weights,
         diagnostics,
     })
+}
+
+/// Top-organism summary row emitted by [`inspect_cellular_checkpoint`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CellularInspectedOrganism {
+    /// Stable monotonic organism identity (`INV-07`).
+    pub id: u64,
+    /// Root founder lineage identity.
+    pub lineage: u64,
+    /// Mitotic generation count.
+    pub generation: u32,
+    /// Continuous world coordinates `[x, y]`.
+    pub position: [f64; 2],
+    /// Stored internal energy.
+    pub energy: f64,
+}
+
+/// On-demand single-organism F16 controller weight dump from a sealed V3–V7 checkpoint (`INV-09`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CellularInspectedWeights {
+    /// Record discriminator (`"weights"`).
+    pub record: &'static str,
+    /// Stable monotonic organism identity.
+    pub id: u64,
+    /// Root founder lineage identity.
+    pub lineage: u64,
+    /// Mitotic generation count.
+    pub generation: u32,
+    /// Number of stored F16 controller parameters.
+    pub parameter_count: usize,
+    /// Exact IEEE binary16 parameter bits.
+    pub weights_f16_bits: Vec<u16>,
+}
+
+/// Complete read-only inspection output for a sealed V3–V7 checkpoint file (`INV-09`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CellularCheckpointInspection {
+    /// Schema name (`CELLULAR_INSPECT_SCHEMA`).
+    pub schema: &'static str,
+    /// Record discriminator (`"inspected"`).
+    pub record: &'static str,
+    /// Model identifier from the checkpoint's validated configuration.
+    pub model: String,
+    /// Sealed checkpoint container format (`"v10-flv7"`, `"v8-flv6"`, `"v7-flv5"`, `"v6-v4"`, `"v4-v3"`).
+    pub checkpoint_format: &'static str,
+    /// Committed simulation tick.
+    pub tick: u64,
+    /// World extent `[width, height]`.
+    pub world: [f64; 2],
+    /// Grid dimensions `[gx, gy]`.
+    pub grid: [u32; 2],
+    /// Live organism count.
+    pub population: usize,
+    /// Distinct living lineages.
+    pub distinct_lineages: usize,
+    /// Maximum mitotic generation among live organisms.
+    pub max_generation: u32,
+    /// Exact sum of internal energy across all live organisms.
+    pub organism_energy: f64,
+    /// Exact sum of energy across the field energy plane(s).
+    pub field_energy: f64,
+    /// Committed world state SHA-256 digest.
+    pub digest: String,
+    /// Up to 16 highest-energy live organisms (tie-broken by smallest `id`).
+    pub top_organisms: Vec<CellularInspectedOrganism>,
+    /// Requested organism weight dumps (`--weights <ID>`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<CellularInspectedWeights>,
+}
+
+struct CellularOrgSummary {
+    distinct_lineages: usize,
+    max_generation: u32,
+    organism_energy: f64,
+    top_organisms: Vec<CellularInspectedOrganism>,
+    weights: Vec<CellularInspectedWeights>,
+}
+
+fn summarize_cellular_orgs<T>(
+    orgs: &[T],
+    requested_weights: &[u64],
+    mut extract: impl FnMut(&T) -> (u64, u64, u32, [f64; 2], f64),
+    mut extract_weights: impl FnMut(&T) -> Vec<u16>,
+) -> Result<CellularOrgSummary, CoreError> {
+    let mut lineages = BTreeSet::new();
+    let mut max_gen = 0_u32;
+    let mut org_energy = 0.0_f64;
+    let mut rows = Vec::with_capacity(orgs.len());
+    for o in orgs {
+        let (id, lineage, generation, position, energy) = extract(o);
+        lineages.insert(lineage);
+        max_gen = max_gen.max(generation);
+        org_energy += energy;
+        rows.push(CellularInspectedOrganism {
+            id,
+            lineage,
+            generation,
+            position,
+            energy,
+        });
+    }
+    rows.sort_by(|a, b| {
+        b.energy
+            .total_cmp(&a.energy)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    rows.truncate(16);
+
+    let mut weight_dumps = Vec::with_capacity(requested_weights.len());
+    for &wanted_id in requested_weights {
+        let mut found = None;
+        for o in orgs {
+            let (id, lineage, generation, _, _) = extract(o);
+            if id == wanted_id {
+                let bits = extract_weights(o);
+                found = Some(CellularInspectedWeights {
+                    record: "weights",
+                    id,
+                    lineage,
+                    generation,
+                    parameter_count: bits.len(),
+                    weights_f16_bits: bits,
+                });
+                break;
+            }
+        }
+        match found {
+            Some(dump) => weight_dumps.push(dump),
+            None => {
+                return Err(CoreError::StateConflict {
+                    operation: "inspect cellular checkpoint weights",
+                    detail: format!("organism id {wanted_id} is not alive in this checkpoint"),
+                });
+            }
+        }
+    }
+    Ok(CellularOrgSummary {
+        distinct_lineages: lineages.len(),
+        max_generation: max_gen,
+        organism_energy: org_energy,
+        top_organisms: rows,
+        weights: weight_dumps,
+    })
+}
+
+/// Inspect a sealed single-file V3–V7 checkpoint (`FLV7FILE`, `FLV6FILE`, `FLV5FILE`, `FLV4CK06`,
+/// `FLV3CK04`) when `path` is a regular file matching one of those formats (`INV-09`).
+///
+/// Returns `Ok(None)` for directories or files without a V3–V7 checkpoint magic so standard
+/// V1/V2 run-directory [`inspect`] runs unchanged.
+///
+/// # Errors
+/// Returns [`CoreError`] on unsupported inspection flags, corrupted checkpoint data, IO failure,
+/// or an unknown organism ID in `options.weights`.
+pub fn inspect_cellular_checkpoint(
+    path: &Path,
+    options: &InspectOptions,
+) -> Result<Option<CellularCheckpointInspection>, CoreError> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read(path).map_err(|e| CoreError::StorageFailed {
+        operation: "read checkpoint",
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    if raw.len() < 8 {
+        return Ok(None);
+    }
+    let magic = &raw[..8];
+    let format = if magic == V7_FILE_MAGIC {
+        "v10-flv7"
+    } else if magic == V6_FILE_MAGIC {
+        "v8-flv6"
+    } else if magic == V5_FILE_MAGIC {
+        "v7-flv5"
+    } else if magic == V4_CHECKPOINT_MAGIC {
+        "v6-v4"
+    } else if magic == V3_CHECKPOINT_MAGIC {
+        "v4-v3"
+    } else {
+        return Ok(None);
+    };
+
+    if options.at.is_some()
+        || options.field
+        || options.diagnostics
+        || options.diameter.is_some()
+    {
+        return Err(CoreError::StateConflict {
+            operation: "inspect cellular checkpoint",
+            detail: "single-file V3–V7 checkpoints hold one committed tick and support summary + `--weights <ID>` only (`--at`, `--field`, `--diagnostics`, and `--diameter` apply to V1/V2 run directories)"
+                .to_owned(),
+        });
+    }
+
+    let req_ids: &[u64] = &options.weights;
+    match format {
+        "v10-flv7" => {
+            let world = V7World::load_checkpoint_file(path)?;
+            let cfg = world.validated().config();
+            let field_energy = world.field.total_energy();
+            let summary = summarize_cellular_orgs(
+                world.organisms(),
+                req_ids,
+                |o| (o.id.get(), o.lineage.get(), o.generation, o.pos, o.energy),
+                |o| o.genome.weights_f16.clone(),
+            )?;
+            Ok(Some(CellularCheckpointInspection {
+                schema: CELLULAR_INSPECT_SCHEMA,
+                record: "inspected",
+                model: cfg.model.clone(),
+                checkpoint_format: format,
+                tick: world.tick().get(),
+                world: [cfg.world.width, cfg.world.height],
+                grid: [cfg.world.grid_width, cfg.world.grid_height],
+                population: world.organisms().len(),
+                distinct_lineages: summary.distinct_lineages,
+                max_generation: summary.max_generation,
+                organism_energy: summary.organism_energy,
+                field_energy,
+                digest: world.state_digest().to_string(),
+                top_organisms: summary.top_organisms,
+                weights: summary.weights,
+            }))
+        }
+        "v8-flv6" => {
+            let world = V6World::decode_checkpoint_v8(&raw)?;
+            let cfg = world.validated().config();
+            let field_energy = world.field.total_conserved_energy();
+            let summary = summarize_cellular_orgs(
+                world.organisms(),
+                req_ids,
+                |o| (o.id.get(), o.lineage.get(), o.generation, o.pos, o.energy),
+                |o| o.genome.weights_f16.clone(),
+            )?;
+            Ok(Some(CellularCheckpointInspection {
+                schema: CELLULAR_INSPECT_SCHEMA,
+                record: "inspected",
+                model: cfg.model.clone(),
+                checkpoint_format: format,
+                tick: world.tick().get(),
+                world: [cfg.world.width, cfg.world.height],
+                grid: [cfg.world.grid_width, cfg.world.grid_height],
+                population: world.organisms().len(),
+                distinct_lineages: summary.distinct_lineages,
+                max_generation: summary.max_generation,
+                organism_energy: summary.organism_energy,
+                field_energy,
+                digest: world.state_digest().to_string(),
+                top_organisms: summary.top_organisms,
+                weights: summary.weights,
+            }))
+        }
+        "v7-flv5" => {
+            let world = V5World::decode_checkpoint_v7(&raw)?;
+            let cfg = world.validated().config();
+            let field_energy = world.field().total_energy();
+            let summary = summarize_cellular_orgs(
+                world.organisms(),
+                req_ids,
+                |o| {
+                    (
+                        o.id.get(),
+                        o.lineage.get(),
+                        o.generation,
+                        o.position,
+                        o.energy,
+                    )
+                },
+                |o| o.genome.weights_f16.clone(),
+            )?;
+            Ok(Some(CellularCheckpointInspection {
+                schema: CELLULAR_INSPECT_SCHEMA,
+                record: "inspected",
+                model: cfg.model.clone(),
+                checkpoint_format: format,
+                tick: world.tick().get(),
+                world: [cfg.world.width, cfg.world.height],
+                grid: [cfg.world.grid_width, cfg.world.grid_height],
+                population: world.organisms().len(),
+                distinct_lineages: summary.distinct_lineages,
+                max_generation: summary.max_generation,
+                organism_energy: summary.organism_energy,
+                field_energy,
+                digest: world.state_digest().to_string(),
+                top_organisms: summary.top_organisms,
+                weights: summary.weights,
+            }))
+        }
+        "v6-v4" => {
+            let world = V4World::decode_checkpoint_v6(&raw)?;
+            let cfg = world.config().config();
+            let field_energy: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
+            let summary = summarize_cellular_orgs(
+                world.organisms(),
+                req_ids,
+                |o| (o.id.get(), o.lineage.get(), 0, o.position, o.energy),
+                |o| o.genome.weights_f16.clone(),
+            )?;
+            Ok(Some(CellularCheckpointInspection {
+                schema: CELLULAR_INSPECT_SCHEMA,
+                record: "inspected",
+                model: cfg.model.clone(),
+                checkpoint_format: format,
+                tick: world.tick().get(),
+                world: [cfg.world.width, cfg.world.height],
+                grid: [cfg.world.grid_width, cfg.world.grid_height],
+                population: world.organisms().len(),
+                distinct_lineages: summary.distinct_lineages,
+                max_generation: summary.max_generation,
+                organism_energy: summary.organism_energy,
+                field_energy,
+                digest: world.state_digest().to_string(),
+                top_organisms: summary.top_organisms,
+                weights: summary.weights,
+            }))
+        }
+        _ => {
+            let world = V3World::decode_checkpoint_v4(&raw)?;
+            let cfg = world.config().config();
+            let field_energy: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
+            let summary = summarize_cellular_orgs(
+                world.organisms(),
+                req_ids,
+                |o| {
+                    (
+                        o.id.get(),
+                        o.lineage.get(),
+                        o.generation.get(),
+                        o.position,
+                        o.energy,
+                    )
+                },
+                |o| o.genome.weights_f16.iter().map(|w| w.to_bits()).collect(),
+            )?;
+            Ok(Some(CellularCheckpointInspection {
+                schema: CELLULAR_INSPECT_SCHEMA,
+                record: "inspected",
+                model: cfg.model.clone(),
+                checkpoint_format: format,
+                tick: world.tick().get(),
+                world: [cfg.world.width, cfg.world.height],
+                grid: [cfg.world.grid_width, cfg.world.grid_height],
+                population: world.organisms().len(),
+                distinct_lineages: summary.distinct_lineages,
+                max_generation: summary.max_generation,
+                organism_energy: summary.organism_energy,
+                field_energy,
+                digest: world.state_digest().to_string(),
+                top_organisms: summary.top_organisms,
+                weights: summary.weights,
+            }))
+        }
+    }
+}
+
+#[cfg(test)]
+mod cellular_inspect_tests {
+    use std::path::PathBuf;
+
+    use flife_core::RunConfig;
+
+    use super::*;
+
+    #[test]
+    fn inspect_cellular_checkpoint_roundtrips_all_five_generations_and_weights() {
+        let presets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base = std::env::temp_dir().join(format!(
+            "flife_cli_inspect_cellular_{}_{}",
+            std::process::id(),
+            unique
+        ));
+        std::fs::create_dir_all(&base).expect("mkdir");
+
+        let make_tiny = |file: &str, w: f64| {
+            let raw = std::fs::read_to_string(presets_dir.join(file)).expect("read preset");
+            let mut cfg = RunConfig::from_toml(&raw).expect("parse preset");
+            cfg.world.width = w;
+            cfg.world.height = w;
+            cfg.world.grid_width = 32;
+            cfg.world.grid_height = 32;
+            cfg.population.initial_count = 12;
+            cfg.population.maximum_count = 64;
+            flife_core::validate(cfg).expect("valid tiny preset")
+        };
+
+        // V7
+        let w7 = V7World::new(make_tiny("baffles-ecosystem-v7.toml", 64.0)).expect("v7");
+        let id7 = w7.organisms()[0].id.get();
+        let p7 = base.join("test.flv7");
+        w7.save_checkpoint_file(&p7).expect("save v7");
+        let i7 = inspect_cellular_checkpoint(
+            &p7,
+            &InspectOptions {
+                weights: vec![id7],
+                ..InspectOptions::default()
+            },
+        )
+        .expect("inspect v7")
+        .expect("detected v7");
+        assert_eq!(i7.checkpoint_format, "v10-flv7");
+        assert_eq!(i7.population, w7.organisms().len());
+        assert_eq!(i7.weights.len(), 1);
+        assert_eq!(i7.weights[0].id, id7);
+        assert!(!i7.weights[0].weights_f16_bits.is_empty());
+
+        // Unsupported flag on single-file checkpoint must be refused explicitly.
+        assert!(
+            inspect_cellular_checkpoint(
+                &p7,
+                &InspectOptions {
+                    field: true,
+                    ..InspectOptions::default()
+                },
+            )
+            .is_err()
+        );
+        // Unknown organism ID in --weights must be refused explicitly.
+        assert!(
+            inspect_cellular_checkpoint(
+                &p7,
+                &InspectOptions {
+                    weights: vec![u64::MAX],
+                    ..InspectOptions::default()
+                },
+            )
+            .is_err()
+        );
+
+        // V6
+        let w6 = V6World::new(make_tiny("protoplasm-v6.toml", 64.0)).expect("v6");
+        let p6 = base.join("test.flv6");
+        std::fs::write(&p6, w6.encode_checkpoint_v8()).expect("save v6");
+        let i6 = inspect_cellular_checkpoint(&p6, &InspectOptions::default())
+            .expect("inspect v6")
+            .expect("detected v6");
+        assert_eq!(i6.checkpoint_format, "v8-flv6");
+        assert_eq!(i6.population, w6.organisms().len());
+
+        // V5
+        let w5 = V5World::new(make_tiny("genesis-v5.toml", 64.0)).expect("v5");
+        let p5 = base.join("test.flv5");
+        std::fs::write(&p5, w5.encode_checkpoint_v7()).expect("save v5");
+        let i5 = inspect_cellular_checkpoint(&p5, &InspectOptions::default())
+            .expect("inspect v5")
+            .expect("detected v5");
+        assert_eq!(i5.checkpoint_format, "v7-flv5");
+        assert_eq!(i5.population, w5.organisms().len());
+
+        // V4
+        let w4 = V4World::new(make_tiny("genesis-v4.toml", 64.0)).expect("v4");
+        let p4 = base.join("test.v6");
+        std::fs::write(&p4, w4.encode_checkpoint_v6()).expect("save v4");
+        let i4 = inspect_cellular_checkpoint(&p4, &InspectOptions::default())
+            .expect("inspect v4")
+            .expect("detected v4");
+        assert_eq!(i4.checkpoint_format, "v6-v4");
+        assert_eq!(i4.population, w4.organisms().len());
+
+        // V3
+        let w3 = V3World::new(make_tiny("biosphere-v3.toml", 32.0)).expect("v3");
+        let p3 = base.join("test.v4");
+        std::fs::write(&p3, w3.encode_checkpoint_v4()).expect("save v3");
+        let i3 = inspect_cellular_checkpoint(&p3, &InspectOptions::default())
+            .expect("inspect v3")
+            .expect("detected v3");
+        assert_eq!(i3.checkpoint_format, "v4-v3");
+        assert_eq!(i3.population, w3.organisms().len());
+
+        // Directory returns Ok(None) so V1/V2 run-dir inspection runs unchanged.
+        assert!(
+            inspect_cellular_checkpoint(&base, &InspectOptions::default())
+                .expect("dir check")
+                .is_none()
+        );
+    }
 }

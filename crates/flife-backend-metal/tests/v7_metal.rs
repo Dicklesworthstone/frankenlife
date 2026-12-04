@@ -893,6 +893,21 @@ fn v7_metal_inspect_nearest_seam_benthic_and_lineage_handoff() {
     assert_eq!(heir.lineage, 9001);
     assert!(handed);
 
+    // Targeted weight dump matches full snapshot bit-for-bit, and absent ID returns None.
+    let dumped = gpu
+        .inspect_organism_weights(302)
+        .expect("inspect weights 302")
+        .expect("must dump weights for living org 302");
+    assert_eq!(dumped.id, 302);
+    assert_eq!(dumped.weights_f16, orgs[4].weights_f16);
+    assert_eq!(dumped.gene_id, orgs[4].gene_id);
+    assert_eq!(dumped.interact_k, orgs[4].interact_k);
+    assert!(
+        gpu.inspect_organism_weights(999_999)
+            .expect("missing weight dump")
+            .is_none()
+    );
+
     // 2. Benthic layout must NOT wrap Y across top/bottom void boundaries.
     let benthic_toml = v7_test_toml(7732, 64.0, 32, 4, 32, "benthic", "sunlight");
     let bval = ValidatedConfig::from_toml(&benthic_toml).expect("valid benthic");

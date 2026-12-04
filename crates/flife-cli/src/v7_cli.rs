@@ -1938,20 +1938,7 @@ pub fn batch_render_v7_video(
         });
     }
     if video.is_some() {
-        if fps == 0 {
-            return Err(CoreError::InvalidConfig(vec![ConfigIssue {
-                path: "fps".into(),
-                problem: "video fps must be >= 1".into(),
-            }]));
-        }
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-            return Err(CoreError::InvalidConfig(vec![ConfigIssue {
-                path: "size".into(),
-                problem: format!(
-                    "yuv420p video encoding requires positive even dimensions, got {width}x{height}"
-                ),
-            }]));
-        }
+        crate::preflight_video_encode(fps, width, height)?;
     }
     let world = V7World::load_checkpoint_file(ckpt)?;
     let cfg = world.validated().config();
@@ -2098,22 +2085,11 @@ pub fn batch_render_v7_video(
     }
 
     if let Some(fj) = frames_json {
-        if let Some(parent) = fj.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| CoreError::StateConflict {
-                operation: "v7 frames_json mkdir",
-                detail: format!("{e}"),
-            })?;
-        }
         let encoded = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
             operation: "v7 frames_json serialize",
             detail: format!("{e}"),
         })?;
-        std::fs::write(fj, format!("{encoded}\n")).map_err(|e| CoreError::StateConflict {
-            operation: "v7 frames_json write",
-            detail: format!("{e}"),
-        })?;
+        crate::write_bytes_atomic(fj, "v7 frames_json write", format!("{encoded}\n").as_bytes())?;
     }
 
     Ok(records)

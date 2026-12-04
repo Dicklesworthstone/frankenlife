@@ -1906,6 +1906,9 @@ pub fn batch_render_v6_epochs_with_camera(
     frames_json: Option<&Path>,
     threads: Option<usize>,
 ) -> Result<Vec<V6FrameRecord>, CoreError> {
+    if video.is_some() {
+        crate::preflight_video_encode(fps, camera.width, camera.height)?;
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| CoreError::StateConflict {
             operation: "v6 batch read_dir",
@@ -1920,7 +1923,7 @@ pub fn batch_render_v6_epochs_with_camera(
             )
         })
         .collect();
-    files.sort();
+    files.sort_by(|a, b| crate::trailing_tick_sort_key(a).cmp(&crate::trailing_tick_sort_key(b)));
     if files.is_empty() {
         return Err(CoreError::StateConflict {
             operation: "v6 batch render",
@@ -1994,22 +1997,11 @@ pub fn batch_render_v6_epochs_with_camera(
     records.sort_by_key(|r| r.frame);
 
     if let Some(fj) = frames_json {
-        if let Some(parent) = fj.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| CoreError::StateConflict {
-                operation: "v6 frames_json mkdir",
-                detail: format!("{e}"),
-            })?;
-        }
         let encoded = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
             operation: "v6 frames_json serialize",
             detail: format!("{e}"),
         })?;
-        std::fs::write(fj, format!("{encoded}\n")).map_err(|e| CoreError::StateConflict {
-            operation: "v6 frames_json write",
-            detail: format!("{e}"),
-        })?;
+        crate::write_bytes_atomic(fj, "v6 frames_json write", format!("{encoded}\n").as_bytes())?;
     }
 
     if let Some(vid) = video {

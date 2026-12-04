@@ -1265,33 +1265,26 @@ pub fn batch_render_v5_epochs_with_camera(
     threads: usize,
     frames_json: Option<&Path>,
 ) -> Result<Vec<V5BatchFrameRecord>, CoreError> {
-    std::fs::create_dir_all(out_dir).map_err(|e| io_err("create out_dir", out_dir, &e))?;
+    if video.is_some() {
+        crate::preflight_video_encode(fps, base_camera.width, base_camera.height)?;
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| io_err("read in_dir", in_dir, &e))?
         .filter_map(|e| e.ok().map(|x| x.path()))
         .filter(|p| {
             p.extension()
                 .and_then(|s| s.to_str())
-                .is_some_and(|ext| matches!(ext, "v5epoch" | "fl5" | "ckpt"))
+                .is_some_and(|ext| matches!(ext, "v5epoch" | "flv5" | "fl5" | "ckpt"))
         })
         .collect();
-    files.sort_by(|a, b| {
-        let parse_tick = |p: &Path| -> Option<u64> {
-            let stem = p.file_stem()?.to_str()?;
-            let digits = stem.rsplit('_').next()?;
-            digits.parse::<u64>().ok()
-        };
-        match (parse_tick(a), parse_tick(b)) {
-            (Some(ta), Some(tb)) => ta.cmp(&tb).then_with(|| a.cmp(b)),
-            _ => a.cmp(b),
-        }
-    });
+    files.sort_by(|a, b| crate::trailing_tick_sort_key(a).cmp(&crate::trailing_tick_sort_key(b)));
     if files.is_empty() {
         return Err(CoreError::InvalidConfig(vec![ConfigIssue {
             path: in_dir.display().to_string(),
-            problem: "no .v5epoch or .fl5 files found".to_owned(),
+            problem: "no .v5epoch, .flv5, .fl5, or .ckpt files found".to_owned(),
         }]));
     }
+    std::fs::create_dir_all(out_dir).map_err(|e| io_err("create out_dir", out_dir, &e))?;
 
     let n_files = files.len();
     let workers = if threads == 0 {
@@ -1389,7 +1382,7 @@ pub fn batch_render_v5_epochs_with_camera(
             operation: "serialize v5 frames_json",
             detail: e.to_string(),
         })?;
-        std::fs::write(meta_path, json).map_err(|e| io_err("write frames_json", meta_path, &e))?;
+        crate::write_bytes_atomic(meta_path, "write frames_json", json.as_bytes())?;
     }
 
     if let Some(vid_path) = video {

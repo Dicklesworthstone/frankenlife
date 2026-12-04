@@ -784,4 +784,83 @@ fn cellular_checkpoint_inspect_and_v1_command_routing_refusal_end_to_end() {
         "expected v7 routing hint, got: {:?}",
         err[0]
     );
+
+    // 5. `flife v7 batch-render --video` without ffmpeg on PATH fails fast with `missing-capability`
+    //    BEFORE creating `out_dir` or rendering any PNG frame (FL-051 capability honesty).
+    let no_ffmpeg_out = dir.join("v7_no_ffmpeg_frames");
+    let no_ffmpeg_mp4 = dir.join("v7_no_ffmpeg.mp4");
+    let output = Command::new(env!("CARGO_BIN_EXE_flife"))
+        .env("PATH", "")
+        .args([
+            "v7",
+            "batch-render",
+            text(&ckpt),
+            "--frames",
+            "2",
+            "--every",
+            "1",
+            "--size",
+            "64",
+            "--out-dir",
+            text(&no_ffmpeg_out),
+            "--video",
+            text(&no_ffmpeg_mp4),
+        ])
+        .output()
+        .expect("flife v7 batch-render runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr_str = String::from_utf8_lossy(&output.stderr);
+    let err_rec: Value = serde_json::from_str(
+        stderr_str
+            .lines()
+            .last()
+            .expect("missing-ffmpeg error record"),
+    )
+    .expect("valid error json");
+    assert_eq!(err_rec["schema"], flife_cli::ERROR_SCHEMA);
+    assert_eq!(err_rec["kind"], "missing-capability");
+    assert!(
+        !no_ffmpeg_out.exists(),
+        "v7 batch-render --video must refuse missing ffmpeg before creating out_dir"
+    );
+
+    // 6. `flife v5 batch-render` discovers Studio `.flv5` checkpoints and writes `frames_json`
+    //    atomically into a not-yet-existing nested directory.
+    let v5_in = dir.join("v5_in");
+    fs::create_dir_all(&v5_in).expect("v5_in mkdir");
+    let v5_ckpt = v5_in.join("studio_v5_tick_00000000.flv5");
+    let v5_preset = presets.join("genesis-v5.toml");
+    let (status, _out, err) = flife(&[
+        "v5",
+        "init-ckpt",
+        text(&v5_preset),
+        "--out",
+        text(&v5_ckpt),
+        "--pop",
+        "12",
+        "--max-pop",
+        "64",
+        "--grid",
+        "32",
+        "--world",
+        "64",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let v5_frames = dir.join("v5_frames");
+    let v5_meta = dir.join("nested_meta/frames.json");
+    let (status, out, err) = flife(&[
+        "v5",
+        "batch-render",
+        text(&v5_in),
+        "--out-dir",
+        text(&v5_frames),
+        "--size",
+        "64",
+        "--frames-json",
+        text(&v5_meta),
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(out[0]["frames"], 1);
+    assert!(v5_frames.join("frame_000000.png").is_file());
+    assert!(v5_meta.is_file());
 }

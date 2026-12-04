@@ -966,6 +966,9 @@ pub fn batch_render_v3_epochs_with_camera(
     threads: usize,
     frames_json: Option<&Path>,
 ) -> Result<Vec<V3BatchFrameRecord>, CoreError> {
+    if video_out.is_some() {
+        crate::preflight_video_encode(fps, base_camera.width, base_camera.height)?;
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| io_err("read epoch dir", in_dir, &e))?
         .filter_map(Result::ok)
@@ -976,25 +979,7 @@ pub fn batch_render_v3_epochs_with_camera(
                 .is_some_and(|ext| ext == "v3epoch" || ext == "v4")
         })
         .collect();
-    fn epoch_sort_key(p: &Path) -> (Option<u64>, &std::ffi::OsStr) {
-        let num = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|stem| {
-                let start = stem
-                    .bytes()
-                    .rposition(|b| !b.is_ascii_digit())
-                    .map_or(0, |i| i + 1);
-                let digits = &stem[start..];
-                if digits.is_empty() {
-                    None
-                } else {
-                    digits.parse::<u64>().ok()
-                }
-            });
-        (num, p.as_os_str())
-    }
-    files.sort_by(|a, b| epoch_sort_key(a).cmp(&epoch_sort_key(b)));
+    files.sort_by(|a, b| crate::trailing_tick_sort_key(a).cmp(&crate::trailing_tick_sort_key(b)));
     std::fs::create_dir_all(out_dir).map_err(|e| io_err("create out dir", out_dir, &e))?;
 
     let n_files = files.len();
@@ -1089,23 +1074,23 @@ pub fn batch_render_v3_epochs_with_camera(
         .collect();
 
     if let Some(json_path) = frames_json {
-        if let Some(parent) = json_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| io_err("create json dir", parent, &e))?;
-        }
         let body = serde_json::to_string_pretty(&records).map_err(|e| {
             CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
                 path: json_path.display().to_string(),
                 problem: format!("failed to serialize frame records: {e}"),
             }])
         })?;
-        std::fs::write(json_path, body).map_err(|e| io_err("write frames json", json_path, &e))?;
+        crate::write_bytes_atomic(json_path, "write frames json", body.as_bytes())?;
     }
 
     if let Some(mp4) = video_out
         && !files.is_empty()
     {
+        if let Some(parent) = mp4.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("create video dir", parent, &e))?;
+        }
         let pattern = out_dir.join("frame_%06d.png");
         let status = ProcessCommand::new("ffmpeg")
             .args([

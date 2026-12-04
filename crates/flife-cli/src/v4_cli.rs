@@ -874,6 +874,9 @@ pub fn batch_render_v4_epochs_with_camera(
     threads: usize,
     frames_json: Option<&Path>,
 ) -> Result<Vec<V4BatchFrameRecord>, CoreError> {
+    if video_out.is_some() {
+        crate::preflight_video_encode(fps, base_camera.width, base_camera.height)?;
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)
         .map_err(|e| io_err("read v4 epoch dir", in_dir, &e))?
         .filter_map(Result::ok)
@@ -885,25 +888,7 @@ pub fn batch_render_v4_epochs_with_camera(
         })
         .collect();
 
-    fn epoch_sort_key(p: &Path) -> (Option<u64>, &std::ffi::OsStr) {
-        let num = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|stem| {
-                let start = stem
-                    .bytes()
-                    .rposition(|b| !b.is_ascii_digit())
-                    .map_or(0, |i| i + 1);
-                let digits = &stem[start..];
-                if digits.is_empty() {
-                    None
-                } else {
-                    digits.parse::<u64>().ok()
-                }
-            });
-        (num, p.as_os_str())
-    }
-    files.sort_by(|a, b| epoch_sort_key(a).cmp(&epoch_sort_key(b)));
+    files.sort_by(|a, b| crate::trailing_tick_sort_key(a).cmp(&crate::trailing_tick_sort_key(b)));
     std::fs::create_dir_all(out_dir).map_err(|e| io_err("create out dir", out_dir, &e))?;
 
     let n_files = files.len();
@@ -1001,7 +986,7 @@ pub fn batch_render_v4_epochs_with_camera(
             operation: "serialize v4 frames_json",
             detail: e.to_string(),
         })?;
-        std::fs::write(meta_path, json).map_err(|e| io_err("write frames_json", meta_path, &e))?;
+        crate::write_bytes_atomic(meta_path, "write frames_json", json.as_bytes())?;
     }
 
     if let Some(video) = video_out

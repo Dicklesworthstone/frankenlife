@@ -226,3 +226,100 @@ pub(crate) fn write_bytes_atomic(
         }
     })
 }
+
+/// Sort key extracting any trailing ASCII digit sequence from a filename stem
+/// (handling `ckpt_t0000200.fl5`, `studio_v5_tick_00000042.flv5`, `ckpt_900.flv6`,
+/// `ckpt_1000.flv6`, `epoch_000010.v3epoch`, etc.), falling back to filename order.
+pub(crate) fn trailing_tick_sort_key(p: &std::path::Path) -> (Option<u64>, &std::ffi::OsStr) {
+    let num = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|stem| {
+            let start = stem
+                .bytes()
+                .rposition(|b| !b.is_ascii_digit())
+                .map_or(0, |i| i + 1);
+            let digits = &stem[start..];
+            if digits.is_empty() {
+                None
+            } else {
+                digits.parse::<u64>().ok()
+            }
+        });
+    (num, p.as_os_str())
+}
+
+/// Verify `yuv420p` H.264 video parameters and `ffmpeg`/`libx264` availability before
+/// rendering frames or creating output directories (FL-051 capability honesty).
+pub(crate) fn preflight_video_encode(
+    fps: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), flife_core::CoreError> {
+    if fps == 0 {
+        return Err(flife_core::CoreError::InvalidConfig(vec![
+            flife_core::ConfigIssue {
+                path: "fps".into(),
+                problem: "video fps must be >= 1".into(),
+            },
+        ]));
+    }
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(flife_core::CoreError::InvalidConfig(vec![
+            flife_core::ConfigIssue {
+                path: "size".into(),
+                problem: format!(
+                    "yuv420p video encoding requires positive even dimensions, got {width}x{height}"
+                ),
+            },
+        ]));
+    }
+    let _ = video_encoder()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod cellular_helper_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn trailing_tick_sort_key_orders_prefixed_and_unpadded_cellular_filenames() {
+        let mut paths = vec![
+            PathBuf::from("ckpt_t1000.fl5"),
+            PathBuf::from("ckpt_t900.fl5"),
+            PathBuf::from("studio_v5_tick_00000042.flv5"),
+            PathBuf::from("ckpt_99.flv6"),
+            PathBuf::from("ckpt_100.flv6"),
+        ];
+        paths.sort_by(|a, b| trailing_tick_sort_key(a).cmp(&trailing_tick_sort_key(b)));
+        let names: Vec<&str> = paths.iter().map(|p| p.to_str().expect("utf8")).collect();
+        assert_eq!(
+            names,
+            vec![
+                "studio_v5_tick_00000042.flv5",
+                "ckpt_99.flv6",
+                "ckpt_100.flv6",
+                "ckpt_t900.fl5",
+                "ckpt_t1000.fl5",
+            ]
+        );
+    }
+
+    #[test]
+    fn preflight_video_encode_rejects_zero_fps_and_odd_dimensions() {
+        assert!(matches!(
+            preflight_video_encode(0, 128, 128),
+            Err(flife_core::CoreError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            preflight_video_encode(30, 127, 128),
+            Err(flife_core::CoreError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            preflight_video_encode(30, 128, 0),
+            Err(flife_core::CoreError::InvalidConfig(_))
+        ));
+    }
+}

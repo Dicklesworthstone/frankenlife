@@ -137,6 +137,21 @@ After publishing `main`, fast-forward both local and remote `master` to the same
 
 ---
 
+## RULE 3: NEVER USE GITHUB ACTIONS — ONLY EVER USE `/dsr`
+
+**WE NEVER USE GITHUB ACTIONS (`gh actions`, `.github/workflows/*.yml`, `gh workflow`, `gh run`) FOR CI, RELEASES, OR ANYTHING ELSE. NEVER.**
+
+**Forbidden:**
+- creating, editing, or triggering `.github/workflows/*` files;
+- recommending, relying on, or polling GitHub Actions for CI, checks, builds, packaging, or releases;
+- adding GitHub Actions badges, workflow templates, or release automation tied to GitHub Actions.
+
+**Instead:**
+- use **`/dsr`** (Doodlestein Self-Releaser) exclusively for all release builds, cross-platform artifacts, checksums, and publishing;
+- run local/fleet verification directly via Cargo, `rch`, and `scripts/package-offline.sh`.
+
+---
+
 ## Project Truth Sources
 
 - `COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md` is the technical constitution (§1–§28, Appendices A–E).

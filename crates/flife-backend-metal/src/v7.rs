@@ -1716,7 +1716,13 @@ impl V7MetalWorld {
         let mut orgs = Vec::with_capacity(n);
         for i in 0..n {
             let mb = i * META_U32_STRIDE;
-            let gslot = (h_meta[mb + 7] as usize).min(self.max_pop - 1);
+            let gslot = h_meta[mb + 7] as usize;
+            if gslot >= self.max_pop {
+                return Err(CoreError::LayoutMismatch {
+                    buffer: "v7 metal weight slot",
+                    detail: format!("gslot {gslot} out of range for max_pop {}", self.max_pop),
+                });
+            }
             orgs.push(Self::decode_full_organism(
                 &h_org,
                 &h_meta,

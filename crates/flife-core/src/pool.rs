@@ -41,11 +41,14 @@ thread_local! {
     /// Set on the calling thread while inside an active [`scope_workers`]
     /// parallel fanout, preventing nested fanout from the caller side too.
     static IN_SCOPE_DISPATCH: Cell<bool> = const { Cell::new(false) };
-    /// Non-zero on the calling thread while inside [`overlap_off_cpu`]: names
-    /// the outer pool's worker budget so inner parallel phases reuse that
-    /// exact pool (with at most `workers - 1` active threads) instead of
-    /// allocating a second pool.
+    /// Non-zero on the calling thread while inside [`overlap_off_cpu`] or
+    /// [`overlap_tasks_and_cpu`]: names the outer pool's worker budget so
+    /// inner parallel phases reuse that exact pool instead of allocating a
+    /// second pool.
     static OVERLAP_POOL_WORKERS: Cell<usize> = const { Cell::new(0) };
+    /// Number of background pool threads reserved for active off-CPU tasks
+    /// while inside [`overlap_off_cpu`] or [`overlap_tasks_and_cpu`].
+    static OVERLAP_RESERVED: Cell<usize> = const { Cell::new(0) };
 }
 
 #[inline]
@@ -74,24 +77,36 @@ impl Drop for DispatchGuard {
     }
 }
 
-/// RAII guard recording the outer pool size during [`overlap_off_cpu`] and
-/// restoring the previous value on normal exit or panic unwind.
+/// RAII guard recording the outer pool size and reserved off-CPU thread count
+/// during [`overlap_off_cpu`] or [`overlap_tasks_and_cpu`] and restoring the
+/// previous values on normal exit or panic unwind.
 struct OverlapGuard {
-    prev: usize,
+    prev_workers: usize,
+    prev_reserved: usize,
 }
 
 impl OverlapGuard {
     #[inline]
     fn enter(workers: usize) -> Self {
-        let prev = OVERLAP_POOL_WORKERS.replace(workers);
-        Self { prev }
+        Self::enter_reserved(workers, 1)
+    }
+
+    #[inline]
+    fn enter_reserved(workers: usize, reserved: usize) -> Self {
+        let prev_workers = OVERLAP_POOL_WORKERS.replace(workers);
+        let prev_reserved = OVERLAP_RESERVED.replace(reserved);
+        Self {
+            prev_workers,
+            prev_reserved,
+        }
     }
 }
 
 impl Drop for OverlapGuard {
     #[inline]
     fn drop(&mut self) {
-        OVERLAP_POOL_WORKERS.set(self.prev);
+        OVERLAP_POOL_WORKERS.set(self.prev_workers);
+        OVERLAP_RESERVED.set(self.prev_reserved);
     }
 }
 
@@ -314,6 +329,92 @@ where
     Ok((off_value, on_result))
 }
 
+/// Overlap up to `max_off_workers` parallel off-CPU tasks (such as disjoint
+/// host->device buffer copies) with independent CPU work inside the single
+/// `workers` thread budget (zero nested pools).
+///
+/// Spawns `off_threads = max_off_workers.clamp(1, (workers - 1).min(off_tasks.len()))`
+/// dynamic background workers on the cached `workers` pool to drain `off_tasks`
+/// while `on_cpu` runs on the calling thread with an inner worker budget of
+/// `workers - off_threads` on the exact same pool. When `workers <= 1`,
+/// nested, or `off_tasks.is_empty()`, falls back cleanly inline.
+///
+/// # Errors
+/// [`CoreError::StateConflict`] if pool creation fails or any closure panics;
+/// the first element of the returned tuple holds the lowest-index error from
+/// `run_off_task` (if any).
+pub fn overlap_tasks_and_cpu<T, FA, FB, RB>(
+    workers: usize,
+    operation: &'static str,
+    off_tasks: &mut [T],
+    max_off_workers: usize,
+    run_off_task: FA,
+    on_cpu: FB,
+) -> Result<(Result<(), CoreError>, RB), CoreError>
+where
+    T: Send,
+    FA: Fn(usize, &mut T) -> Result<(), CoreError> + Sync,
+    FB: FnOnce(usize) -> RB,
+{
+    if off_tasks.is_empty() {
+        let res = catch_unwind(AssertUnwindSafe(|| on_cpu(workers.max(1))))
+            .map_err(|_| worker_panicked(operation))?;
+        return Ok((Ok(()), res));
+    }
+    if workers <= 1 || in_worker_dispatch() || OVERLAP_POOL_WORKERS.get() != 0 {
+        return catch_unwind(AssertUnwindSafe(|| {
+            let mut off_err: Option<CoreError> = None;
+            for (index, item) in off_tasks.iter_mut().enumerate() {
+                if let Err(err) = run_off_task(index, item)
+                    && off_err.is_none()
+                {
+                    off_err = Some(err);
+                }
+            }
+            let cpu_res = on_cpu(1);
+            (off_err.map_or(Ok(()), Err), cpu_res)
+        }))
+        .map_err(|_| worker_panicked(operation));
+    }
+    let Some(pool) = pool_for(workers, operation)? else {
+        return catch_unwind(AssertUnwindSafe(|| {
+            let mut off_err: Option<CoreError> = None;
+            for (index, item) in off_tasks.iter_mut().enumerate() {
+                if let Err(err) = run_off_task(index, item)
+                    && off_err.is_none()
+                {
+                    off_err = Some(err);
+                }
+            }
+            let cpu_res = on_cpu(1);
+            (off_err.map_or(Ok(()), Err), cpu_res)
+        }))
+        .map_err(|_| worker_panicked(operation));
+    };
+    let off_threads = max_off_workers.clamp(1, (workers - 1).min(off_tasks.len()));
+    let cpu_workers = workers.saturating_sub(off_threads).max(1);
+    let queue = TaskQueue::new(0, off_tasks, off_threads);
+    let first_err = FirstError::new();
+    let worker = || {
+        while let Some((start, chunk)) = queue.pop_chunk() {
+            for (offset, item) in chunk.iter_mut().enumerate() {
+                if let Err(err) = run_off_task(start + offset, item) {
+                    first_err.record(start + offset, err);
+                }
+            }
+        }
+    };
+    let on_result = catch_unwind(AssertUnwindSafe(|| {
+        pool.in_place_scope(|scope| {
+            spawn_bg_workers(scope, off_threads, &worker);
+            let _guard = OverlapGuard::enter_reserved(workers, off_threads);
+            on_cpu(cpu_workers)
+        })
+    }))
+    .map_err(|_| worker_panicked(operation))?;
+    Ok((first_err.into_result(), on_result))
+}
+
 /// Apply `f(index, item)` across every element of `items` using lock-free
 /// Rayon work-stealing across the cached private `workers` pool.
 ///
@@ -384,12 +485,13 @@ impl FirstError {
 }
 
 /// Available background threads in `pool` for a new parallel fanout: reserves
-/// one thread for the active `off_cpu` task while inside [`overlap_off_cpu`].
+/// the active off-CPU thread count while inside [`overlap_off_cpu`] or
+/// [`overlap_tasks_and_cpu`].
 #[inline]
 fn free_pool_threads(pool: &rayon::ThreadPool) -> usize {
     let total = pool.current_num_threads();
     if OVERLAP_POOL_WORKERS.get() != 0 {
-        total.saturating_sub(1)
+        total.saturating_sub(OVERLAP_RESERVED.get())
     } else {
         total
     }
@@ -1734,5 +1836,60 @@ mod tests {
             capped_inits.load(Ordering::Relaxed) <= 3,
             "capped path must init at most worker-budget leaves"
         );
+    }
+
+    #[test]
+    fn overlap_tasks_and_cpu_runs_parallel_copies_and_cpu_within_single_budget() {
+        let mut off_tasks = vec![0_usize; 17];
+        let (off_res, (inner_w, cpu_tasks)) = overlap_tasks_and_cpu(
+            8,
+            "overlap tasks test",
+            &mut off_tasks,
+            3,
+            |idx, slot| {
+                *slot = (idx + 1) * 10;
+                Ok(())
+            },
+            |cpu_w| {
+                let mut cpu = vec![0_usize; 24];
+                parallel_tasks(cpu_w, "inner cpu", &mut cpu, |idx, slot| {
+                    *slot = idx + 100;
+                })
+                .expect("inner cpu succeeds");
+                (cpu_w, cpu)
+            },
+        )
+        .expect("overlap_tasks_and_cpu succeeds");
+        off_res.expect("all off tasks succeed");
+        assert_eq!(inner_w, 5);
+        for (i, &v) in off_tasks.iter().enumerate() {
+            assert_eq!(v, (i + 1) * 10);
+        }
+        for (i, &v) in cpu_tasks.iter().enumerate() {
+            assert_eq!(v, i + 100);
+        }
+
+        // Deterministic lowest-index error ordering across parallel off tasks.
+        let mut err_tasks = vec![0_usize; 12];
+        let (err_res, _) = overlap_tasks_and_cpu(
+            6,
+            "overlap error order",
+            &mut err_tasks,
+            3,
+            |idx, _| {
+                if idx == 3 || idx == 9 {
+                    Err(CoreError::StateConflict {
+                        operation: "off_task",
+                        detail: format!("fail-{idx}"),
+                    })
+                } else {
+                    Ok(())
+                }
+            },
+            |_| (),
+        )
+        .expect("overlap scope succeeds");
+        let err = err_res.expect_err("must surface lowest-index error");
+        assert!(err.to_string().contains("fail-3"), "got {err}");
     }
 }

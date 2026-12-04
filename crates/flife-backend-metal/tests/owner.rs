@@ -498,3 +498,103 @@ fn concurrent_reverse_order_submit_batch_never_deadlocks_and_leaves_owner_idle()
     );
     assert_eq!(owner.device_time().commands, 128);
 }
+
+#[test]
+fn write_disjoint_batch_writes_mixed_buffers_in_parallel_and_refuses_duplicates() {
+    use flife_backend_metal::owner::HostWrite;
+
+    let Some(owner) = owner(Limits::UNBOUNDED) else {
+        return;
+    };
+    let f0 = owner.zeroed::<f32>(16).expect("f0");
+    let f1 = owner.zeroed::<f32>(16).expect("f1");
+    let u0 = owner.zeroed::<u32>(16).expect("u0");
+    let f0_data: Vec<f32> = (0..16).map(|i| i as f32 + 0.5).collect();
+    let f1_data: Vec<f32> = (0..16).map(|i| -(i as f32) - 1.25).collect();
+    let u0_data: Vec<u32> = (0..16).map(|i| 0xA500_0000_u32 + i).collect();
+
+    // Duplicate buffer handle in the same batch must be refused atomically without
+    // leaving any lingering write leases.
+    let dup_err = owner
+        .write_disjoint_batch(
+            &[
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &f0_data,
+                },
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &f1_data,
+                },
+            ],
+            4,
+        )
+        .expect_err("duplicate handle in disjoint batch must fail");
+    assert!(matches!(dup_err, CoreError::StateConflict { .. }));
+    assert_eq!(owner.usage().write_leases, 0);
+
+    // Valid mixed disjoint batch writes all three buffers concurrently and leaves
+    // zero active write leases.
+    owner
+        .write_disjoint_batch(
+            &[
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &f0_data,
+                },
+                HostWrite::F32 {
+                    buffer: f1,
+                    data: &f1_data,
+                },
+                HostWrite::U32 {
+                    buffer: u0,
+                    data: &u0_data,
+                },
+            ],
+            4,
+        )
+        .expect("mixed disjoint batch succeeds");
+    assert_eq!(owner.usage().write_leases, 0);
+
+    let mut got_f0 = vec![0.0_f32; 16];
+    let mut got_f1 = vec![0.0_f32; 16];
+    let mut got_u0 = vec![0_u32; 16];
+    owner.read_back(f0, &mut got_f0).expect("read f0");
+    owner.read_back(f1, &mut got_f1).expect("read f1");
+    owner.read_back(u0, &mut got_u0).expect("read u0");
+    assert_eq!(got_f0, f0_data);
+    assert_eq!(got_f1, f1_data);
+    assert_eq!(got_u0, u0_data);
+
+    // Overlapped disjoint batch writes concurrently with CPU work under one
+    // worker budget and releases all write leases cleanly.
+    let f0_next: Vec<f32> = (0..16).map(|i| i as f32 * 2.0 + 1.0).collect();
+    let f1_next: Vec<f32> = (0..16).map(|i| i as f32 * -3.0).collect();
+    let (write_res, cpu_sum) = owner
+        .write_disjoint_batch_overlapping(
+            &[
+                HostWrite::F32 {
+                    buffer: f0,
+                    data: &f0_next,
+                },
+                HostWrite::F32 {
+                    buffer: f1,
+                    data: &f1_next,
+                },
+            ],
+            6,
+            2,
+            |cpu_w| {
+                assert_eq!(cpu_w, 4);
+                (0_usize..32).sum::<usize>()
+            },
+        )
+        .expect("overlapped batch succeeds");
+    write_res.expect("all writes succeed");
+    assert_eq!(cpu_sum, 496);
+    assert_eq!(owner.usage().write_leases, 0);
+    owner.read_back(f0, &mut got_f0).expect("read f0 next");
+    owner.read_back(f1, &mut got_f1).expect("read f1 next");
+    assert_eq!(got_f0, f0_next);
+    assert_eq!(got_f1, f1_next);
+}

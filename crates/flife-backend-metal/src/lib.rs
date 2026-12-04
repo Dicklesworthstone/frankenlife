@@ -5478,7 +5478,7 @@ impl MetalBackend {
             self.controllers.owner.write_slice(dims, 0, &dims_words)?;
             self.cached_dims = Some(dims_words);
         }
-        let dyn_buf = {
+        let (dyn_buf, field_bufs) = {
             let Some(fused) = self.fused_sensors.as_mut() else {
                 return Ok(None);
             };
@@ -5486,12 +5486,37 @@ impl MetalBackend {
             let Some(h) = fused.dispatch_handles() else {
                 return Ok(None);
             };
-            h.dynamic
+            let field_bufs = if self.preuploaded_field_geom != Some(geom) {
+                Some((h.field_energy, h.field_moments))
+            } else {
+                None
+            };
+            (h.dynamic, field_bufs)
         };
         let owner = self.controllers.owner.clone();
-        let mut uploads: Vec<(owner::Buffer<u32>, &[u32])> =
-            Vec::with_capacity(1 + self.touched.len() * 2);
-        uploads.push((dyn_buf, &self.fused_dynamic_words[..need_dyn_words]));
+        let extra_field = if field_bufs.is_some() {
+            1 + sensors_fused::FUSED_MOMENT_BANDS
+        } else {
+            0
+        };
+        let mut uploads: Vec<owner::HostWrite<'_>> =
+            Vec::with_capacity(1 + extra_field + self.touched.len() * 2);
+        // Place the largest copy (`dynamic`, 22.4 MB at 400k) first so Thread 0
+        // begins it immediately while workers drain the 17 smaller field buffers
+        // and per-shard job buffers in the exact same single parallel wave.
+        uploads.push(owner::HostWrite::U32 {
+            buffer: dyn_buf,
+            data: &self.fused_dynamic_words[..need_dyn_words],
+        });
+        if let Some((field_energy, field_moments)) = field_bufs {
+            sensors_fused::push_field_writes_for_buffers(
+                field_energy,
+                &field_moments,
+                cells,
+                field.field_f32,
+                &mut uploads,
+            )?;
+        }
         for &(topology, key) in &self.touched {
             if let Some(shard) = self
                 .buckets
@@ -5500,19 +5525,23 @@ impl MetalBackend {
                 .and_then(|bucket| bucket.shards.get(key))
             {
                 if let Some(words) = shard.jobs.as_ref() {
-                    uploads.push((words.buffer(), &shard.staged));
+                    uploads.push(owner::HostWrite::U32 {
+                        buffer: words.buffer(),
+                        data: &shard.staged,
+                    });
                 }
                 if let Some(swords) = shard.sense_jobs.as_ref() {
-                    uploads.push((swords.buffer(), &shard.sense_jobs_staged));
+                    uploads.push(owner::HostWrite::U32 {
+                        buffer: swords.buffer(),
+                        data: &shard.sense_jobs_staged,
+                    });
                 }
             }
         }
-        pool::try_parallel_tasks(
-            workers.min(uploads.len()).max(1),
-            "metal fused upload dynamic and jobs",
-            &mut uploads,
-            |_, (buf, src)| owner.write_slice(*buf, 0, src),
-        )?;
+        owner.write_disjoint_batch(&uploads, workers)?;
+        if field_bufs.is_some() {
+            self.preuploaded_field_geom = Some(geom);
+        }
 
         outputs.prepare(keys.len(), output_width)?;
         self.staged_fused = Some(StagedFusedBatch {
@@ -5786,11 +5815,7 @@ impl MetalBackend {
             let mut grids: Vec<(&Pipeline, Grid)> = Vec::with_capacity(total_dispatches);
 
             // Stage 1: Transpose moments plane-major -> coalesced AoS-32.
-            bindings_storage.push(vec![
-                h.field.reads(),
-                h.transpose_params.0.reads(),
-                h.moments_aos.writes(),
-            ]);
+            bindings_storage.push(h.transpose_bindings());
             grids.push((
                 h.transpose,
                 Grid::linear(h.transpose_params.1, FUSED_BLOCK_THREADS),
@@ -5799,7 +5824,7 @@ impl MetalBackend {
             // Stage 2: Coarse AoS-32 sensor pyramid levels `1..=L`.
             if let Some((first_p, first_cells)) = h.first_params {
                 bindings_storage.push(vec![
-                    h.field.reads(),
+                    h.field_energy.reads(),
                     h.moments_aos.reads(),
                     first_p.reads(),
                     h.pyr_energy.writes(),
@@ -5875,7 +5900,7 @@ impl MetalBackend {
             // Stage 3: `sensor_prep_energy` per touched shard.
             for sh in &shard_handles {
                 bindings_storage.push(vec![
-                    h.field.reads(),
+                    h.field_energy.reads(),
                     h.pyr_energy.reads(),
                     h.sense_params.reads(),
                     h.dynamic.reads(),
@@ -6209,6 +6234,9 @@ impl ControllerBackend for MetalBackend {
         outputs: &mut FlatOutputs,
     ) -> Result<bool, CoreError> {
         let result = self.stage_fused_sensed_v1_inner(field, jobs, dynamic, outputs);
+        if !matches!(result, Ok(true)) {
+            self.preuploaded_field_geom = None;
+        }
         if result.is_err() {
             self.staged_fused = None;
             outputs.clear();
@@ -6253,11 +6281,50 @@ impl ControllerBackend for MetalBackend {
         let Some(fused) = self.fused_sensors.as_ref() else {
             return Ok(false);
         };
-        let uploaded = fused.preupload_field(geom, field.field_f32)?;
+        let uploaded = fused.preupload_field_on(geom, field.field_f32, 1)?;
         if uploaded {
             self.preuploaded_field_geom = Some(geom);
         }
         Ok(uploaded)
+    }
+
+    fn preupload_fused_field_with_cpu_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        workers: usize,
+        on_cpu: &mut dyn FnMut(usize) -> Result<(), CoreError>,
+    ) -> Result<flife_neural::PreuploadOverlapOutcome, CoreError> {
+        self.preuploaded_field_geom = None;
+        self.last_fused_chem_ready = None;
+        let geom = FusedFieldGeometry {
+            grid_width: field.grid_width,
+            grid_height: field.grid_height,
+            world_width: field.world_width,
+            world_height: field.world_height,
+            levels: field.levels,
+        };
+        let Some(fused) = self.fused_sensors.as_ref() else {
+            return Ok((Ok(false), on_cpu(workers.max(1))));
+        };
+        let cells = (field.grid_width as usize).saturating_mul(field.grid_height as usize);
+        let max_copy_workers = if cells < 4_096 {
+            1
+        } else if cells > 512 * 512 {
+            4.min(workers / 4).max(1)
+        } else {
+            2.min(workers / 4).max(1)
+        };
+        let (upload_res, cpu_res) = fused.preupload_field_overlapping(
+            geom,
+            field.field_f32,
+            workers,
+            max_copy_workers,
+            on_cpu,
+        )?;
+        if matches!(upload_res, Ok(true)) {
+            self.preuploaded_field_geom = Some(geom);
+        }
+        Ok((upload_res, cpu_res))
     }
 
     fn stage_fused_sensed_keys_v1<'a>(

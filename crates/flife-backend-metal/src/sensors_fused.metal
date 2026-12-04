@@ -336,12 +336,30 @@ static float sf_tanh_fast_or_defer(d64 x, thread uint &fault) {
 
 // ---------------------------------------------------------------------------
 // Kernel 1: Coalesced 32x32 shared-memory tiled transpose (~0.30 ms on 1024^2).
+// Moments live in 16 disjoint 2-plane buffers (`m0..m15`) so host preupload
+// copies all 17 field buffers (`energy` + `m0..m15`) concurrently across CPU
+// workers with zero extra VRAM bytes.
 // ---------------------------------------------------------------------------
 
 kernel void field_transpose_moments_aos(
-    device const uint *field [[buffer(0)]],
-    device const uint *params [[buffer(1)]],
-    device uint *moments_aos [[buffer(2)]],
+    device const uint *m0 [[buffer(0)]],
+    device const uint *m1 [[buffer(1)]],
+    device const uint *m2 [[buffer(2)]],
+    device const uint *m3 [[buffer(3)]],
+    device const uint *m4 [[buffer(4)]],
+    device const uint *m5 [[buffer(5)]],
+    device const uint *m6 [[buffer(6)]],
+    device const uint *m7 [[buffer(7)]],
+    device const uint *m8 [[buffer(8)]],
+    device const uint *m9 [[buffer(9)]],
+    device const uint *m10 [[buffer(10)]],
+    device const uint *m11 [[buffer(11)]],
+    device const uint *m12 [[buffer(12)]],
+    device const uint *m13 [[buffer(13)]],
+    device const uint *m14 [[buffer(14)]],
+    device const uint *m15 [[buffer(15)]],
+    device const uint *params [[buffer(16)]],
+    device uint *moments_aos [[buffer(17)]],
     uint group [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]])
 {
@@ -354,9 +372,27 @@ kernel void field_transpose_moments_aos(
 
     uint cell_in = cell_base + lx;
     if (cell_in < cells) {
-        for (uint p = ly; p < 32u; p += 8u) {
-            tile[p][lx] = field[(p + 1u) * cells + cell_in];
-        }
+        device const uint *band_lo =
+            (ly == 0u) ? m0 :
+            (ly == 1u) ? m2 :
+            (ly == 2u) ? m4 :
+            (ly == 3u) ? m6 :
+            (ly == 4u) ? m8 :
+            (ly == 5u) ? m10 :
+            (ly == 6u) ? m12 : m14;
+        device const uint *band_hi =
+            (ly == 0u) ? m1 :
+            (ly == 1u) ? m3 :
+            (ly == 2u) ? m5 :
+            (ly == 3u) ? m7 :
+            (ly == 4u) ? m9 :
+            (ly == 5u) ? m11 :
+            (ly == 6u) ? m13 : m15;
+        uint p_base = ly * 4u;
+        tile[p_base + 0u][lx] = band_lo[cell_in];
+        tile[p_base + 1u][lx] = band_lo[cells + cell_in];
+        tile[p_base + 2u][lx] = band_hi[cell_in];
+        tile[p_base + 3u][lx] = band_hi[cells + cell_in];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 

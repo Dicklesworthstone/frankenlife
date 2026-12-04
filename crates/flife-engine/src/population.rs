@@ -2127,41 +2127,93 @@ impl Population {
         let mut fast_validated = false;
         if survivors.len() >= 1_024 && workers > 1 {
             if dying.is_empty() && survivors.len() == self.len() {
-                // Fully parallel validation across both Compact and FreeList
-                // via the pre-reserved flat `ordered_slots` array (zero
-                // BTreeMap walks, zero per-tick scratch allocation).
                 let tile_count = workers
                     .saturating_mul(4)
                     .min(64)
                     .min(survivors.len().div_ceil(512))
                     .max(1);
                 let tile_len = survivors.len().div_ceil(tile_count);
-                let mut tiles: Vec<(&[Organism], &[u32])> = survivors
-                    .chunks(tile_len)
-                    .zip(self.ordered_slots.chunks(tile_len))
-                    .collect();
-                let ok = flife_core::pool::try_parallel_tasks(
-                    workers,
-                    "check tick survivors",
-                    &mut tiles,
-                    |_, (chunk, slot_chunk)| {
-                        for (organism, &slot_u32) in chunk.iter().zip(*slot_chunk) {
-                            let slot = slot_u32 as usize;
-                            if self.occupants[slot] != Some(organism.id) {
-                                return Err(conflict(format!("{} slot mismatch", organism.id)));
+                let ok = if self.is_compact_dense() {
+                    let n = survivors.len();
+                    let mut tiles: Vec<(usize, &[Organism])> = survivors
+                        .chunks(tile_len)
+                        .enumerate()
+                        .map(|(idx, chunk)| (idx * tile_len, chunk))
+                        .collect();
+                    let occupants = &self.occupants[..n];
+                    let genome_ids = &self.genome_ids[..n];
+                    let parents = &self.parents[..n];
+                    let lineages = &self.lineages[..n];
+                    let generations = &self.generations[..n];
+                    let birth_ticks = &self.birth_ticks[..n];
+                    let phases = &self.phases[..n];
+                    flife_core::pool::try_parallel_tasks(
+                        workers,
+                        "check tick survivors",
+                        &mut tiles,
+                        |_, &mut (start, chunk)| {
+                            let end = start + chunk.len();
+                            let occ = &occupants[start..end];
+                            let gnm = &genome_ids[start..end];
+                            let par = &parents[start..end];
+                            let lin = &lineages[start..end];
+                            let grn = &generations[start..end];
+                            let btk = &birth_ticks[start..end];
+                            let phs = &phases[start..end];
+                            for i in 0..chunk.len() {
+                                let organism = &chunk[i];
+                                if occ[i] != Some(organism.id) {
+                                    return Err(conflict(format!("{} slot mismatch", organism.id)));
+                                }
+                                if gnm[i] != organism.genome
+                                    || par[i] != organism.parent
+                                    || lin[i] != organism.lineage
+                                    || grn[i] != organism.generation
+                                    || btk[i] != organism.birth_tick
+                                    || phs[i] != organism.phase
+                                {
+                                    return Err(conflict(format!(
+                                        "{} cannot change its genome, ancestry, birth tick or phase",
+                                        organism.id
+                                    )));
+                                }
+                                organism.check()?;
                             }
-                            if self.lineage_key_at(slot) != organism.lineage_key() {
-                                return Err(conflict(format!(
-                                    "{} cannot change its genome, ancestry, birth tick or phase",
-                                    organism.id
-                                )));
+                            Ok(())
+                        },
+                    )
+                    .is_ok()
+                } else {
+                    // Fully parallel validation across FreeList via the
+                    // pre-reserved flat `ordered_slots` array (zero BTreeMap
+                    // walks, zero per-tick scratch allocation).
+                    let mut tiles: Vec<(&[Organism], &[u32])> = survivors
+                        .chunks(tile_len)
+                        .zip(self.ordered_slots.chunks(tile_len))
+                        .collect();
+                    flife_core::pool::try_parallel_tasks(
+                        workers,
+                        "check tick survivors",
+                        &mut tiles,
+                        |_, (chunk, slot_chunk)| {
+                            for (organism, &slot_u32) in chunk.iter().zip(*slot_chunk) {
+                                let slot = slot_u32 as usize;
+                                if self.occupants[slot] != Some(organism.id) {
+                                    return Err(conflict(format!("{} slot mismatch", organism.id)));
+                                }
+                                if self.lineage_key_at(slot) != organism.lineage_key() {
+                                    return Err(conflict(format!(
+                                        "{} cannot change its genome, ancestry, birth tick or phase",
+                                        organism.id
+                                    )));
+                                }
+                                organism.check()?;
                             }
-                            organism.check()?;
-                        }
-                        Ok(())
-                    },
-                )
-                .is_ok();
+                            Ok(())
+                        },
+                    )
+                    .is_ok()
+                };
                 if ok {
                     fast_validated = true;
                 }

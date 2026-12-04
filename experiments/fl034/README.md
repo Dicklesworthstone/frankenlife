@@ -354,8 +354,25 @@ live) checkpoints:
   `pipelined #1` (load 57→51) lowered `frame_times` p50 to 27.4 ms (`frame_prepare` p50 18.6 ms, `frame_device`
   p50 8.8 ms), below 33.3 ms even with 33.2 MB/frame offscreen readback, while shared-host CPU preemption caused
   `frame_prepare` tail spikes (p99 613 ms; `pipelined #2` hit load 203 mid-run with `frame_prepare` p95 579 ms;
-  `frame_device` max stayed 16.5–19.3 ms across all rounds). A quiet-Mac Desktop ABBA and the operator-initiated
-  real-window `window_g6` run below remain required for G6.
+  `frame_device` max stayed 16.5–19.3 ms across all rounds).
+- **Quiet-Mac follow-up (2026-12-04, commit:`ccaeccf`, release `flife-studio` sha256 `81ddbc3b…`, identical 3840 × 2160
+  4-round ABBA protocol from identical `flife branch` copies, host load 13.9–43.3):**
+  - **Interactive (~22.6k live, host load 13.9–24.0):** `serial` rendered 230 / 234 frames (`frame_times` p50
+    21.7 / 24.9 ms, p95 29.1 / 40.8 ms, `frame_prepare` p50 4.9 / 5.8 ms, `frame_device` p50 7.2 / 7.7 ms,
+    `camera_latency_bound` p95 61.7 / 81.3 ms); `pipelined` rendered 233 / 235 frames (`frame_times` p50 **9.0 /
+    9.0 ms** (`-61%`), p95 **22.6 / 22.1 ms**, `frame_prepare` p50 5.6 / 5.7 ms, `frame_device` p50 8.0 / 8.0 ms,
+    `camera_latency` p95 85.5 / 77.1 ms, `camera_latency_bound` p95 **92.2 / 86.0 ms**; 0 deferred evals, 0 dropped
+    inputs, 0 unmoved camera moves).
+  - **Desktop (~92.7k live, host load 24.5–43.3):** `serial` rendered 184 / 191 frames (23.0 / 23.9 fps,
+    `frame_times` p50 37.0 / 36.4 ms, p95 66.0 / 61.0 ms, `frame_prepare` p50 13.9 / 13.8 ms, `frame_device` p50
+    7.9 / 7.9 ms, `camera_latency` p95 106.1 / 100.8 ms, `camera_latency_bound` p95 118.3 / 122.6 ms); `pipelined`
+    rendered **208 / 232 frames** (26.0 / 29.0 fps, `+17%` even with 33.2 MB/frame offscreen readback), cutting
+    `frame_times` p50 to **22.0 / 22.2 ms** (`-40%`) and p95 to **44.4 / 35.5 ms** (`-37%`), `frame_prepare` p50
+    14.0 / 14.0 ms (p95 36.5 / 25.7 ms, p99 64.5 / 33.2 ms), `frame_device` p50 8.0 / 7.9 ms (max 17.1 / 17.8 ms),
+    `camera_latency` p95 114.8 / 91.1 ms, `camera_latency_bound` p95 138.1 / 102.1 ms (0 deferred evals, 0 dropped
+    inputs, 0 unmoved camera moves).
+  Only the operator-initiated real-window `window_g6` run below (which drops the 33.2 MB/frame offscreen readback)
+  remains required to establish G6.
 
 # FL-034 G6: the two profiles in a window (to run)
 

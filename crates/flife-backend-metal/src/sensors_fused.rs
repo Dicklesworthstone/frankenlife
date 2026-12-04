@@ -20,7 +20,7 @@ use flife_neural::{
 };
 use ft_kernel_metal::compute::{Grid, MathMode, Pipeline};
 
-use crate::owner::{Buffer, DeviceOwner, Kernel, Owned, Purpose, metal};
+use crate::owner::{Buffer, DeviceOwner, HostWrite, Kernel, Owned, Purpose, metal};
 
 /// The fused sensor kernel source, with `softfloat64.metal` ahead of it.
 pub const SENSORS_FUSED_MSL: &str = concat!(
@@ -32,6 +32,12 @@ pub const SENSORS_FUSED_MSL: &str = concat!(
 pub const FUSED_PLANES: usize = FIELD_PLANES as usize;
 /// Chemical moment channels per cell (`32`).
 pub const FUSED_MOMENTS: usize = FUSED_PLANES - 1;
+/// Disjoint 2-plane device moment buffers (`16 × 2 = 32` planes) enabling
+/// 17-way parallel host->device field preupload (`energy` + `16` moment bands)
+/// with zero extra VRAM bytes.
+pub const FUSED_MOMENT_BANDS: usize = 16;
+const PLANES_PER_MOMENT_BAND: usize = FUSED_MOMENTS / FUSED_MOMENT_BANDS;
+const _: () = assert!(FUSED_MOMENT_BANDS * PLANES_PER_MOMENT_BAND == FUSED_MOMENTS);
 /// Words per organism dynamic input (`7` binary64 values).
 pub const DYNAMIC_WORDS: usize = 14;
 /// Words per organism resident trait record (`33` binary64 motion responses +
@@ -311,7 +317,8 @@ struct LevelLayout {
 struct FusedBuffers {
     geom: FusedFieldGeometry,
     levels_layout: Vec<LevelLayout>,
-    field: Owned<f32>,
+    field_energy: Owned<f32>,
+    field_moments: [Owned<f32>; FUSED_MOMENT_BANDS],
     moments_aos: Owned<u32>,
     pyr_energy: Owned<u32>,
     pyr_moments: Owned<u32>,
@@ -342,8 +349,10 @@ pub struct FusedDispatchHandles<'a> {
     pub moments: &'a Pipeline,
     /// Stage 5: 2-thread/org exact left-to-right F64 acceleration reduction pipeline.
     pub reduce_accel: &'a Pipeline,
-    /// Plane-major F32 field buffer.
-    pub field: Buffer<f32>,
+    /// Plane-0 F32 field energy buffer.
+    pub field_energy: Buffer<f32>,
+    /// Disjoint 2-plane F32 field moment buffers (`16 × 2 = 32` moment planes).
+    pub field_moments: [Buffer<f32>; FUSED_MOMENT_BANDS],
     /// Coalesced AoS-32 L0 moments buffer.
     pub moments_aos: Buffer<u32>,
     /// Coarse pyramid energy buffer.
@@ -368,6 +377,126 @@ pub struct FusedDispatchHandles<'a> {
     pub accel: Buffer<u32>,
     /// Output per-row sensor fault flags (`rows` words).
     pub sensor_faults: Buffer<u32>,
+}
+
+impl FusedDispatchHandles<'_> {
+    /// Bindings for Stage 1 (`field_transpose_moments_aos`): `m0..m15`, `params`,
+    /// `moments_aos`.
+    #[must_use]
+    pub fn transpose_bindings(&self) -> Vec<crate::owner::Binding> {
+        let mut out = Vec::with_capacity(FUSED_MOMENT_BANDS + 2);
+        for &band in &self.field_moments {
+            out.push(band.reads());
+        }
+        out.push(self.transpose_params.0.reads());
+        out.push(self.moments_aos.writes());
+        out
+    }
+
+    /// Append the 17 disjoint field buffer writes (`16` moment bands + plane-0
+    /// energy) into `out` so callers can fuse field upload into one existing
+    /// parallel [`DeviceOwner::write_disjoint_batch`] wave with zero extra
+    /// barrier.
+    ///
+    /// # Errors
+    /// [`CoreError::Overflow`] or [`CoreError::LayoutMismatch`].
+    pub fn push_field_writes<'a>(
+        &self,
+        cells: usize,
+        field_f32: &'a [f32],
+        out: &mut Vec<HostWrite<'a>>,
+    ) -> Result<(), CoreError> {
+        push_field_writes_for_buffers(
+            self.field_energy,
+            &self.field_moments,
+            cells,
+            field_f32,
+            out,
+        )
+    }
+}
+
+/// Append the 17 disjoint field buffer writes (`16` moment bands + plane-0
+/// energy) for pre-extracted buffer handles into `out`.
+///
+/// # Errors
+/// [`CoreError::Overflow`] or [`CoreError::LayoutMismatch`].
+pub fn push_field_writes_for_buffers<'a>(
+    field_energy: Buffer<f32>,
+    field_moments: &[Buffer<f32>; FUSED_MOMENT_BANDS],
+    cells: usize,
+    field_f32: &'a [f32],
+    out: &mut Vec<HostWrite<'a>>,
+) -> Result<(), CoreError> {
+    let band_elems = cells
+        .checked_mul(PLANES_PER_MOMENT_BAND)
+        .ok_or_else(overflow)?;
+    let expected_field = cells.checked_mul(FUSED_PLANES).ok_or_else(overflow)?;
+    if field_f32.len() != expected_field {
+        return Err(CoreError::LayoutMismatch {
+            buffer: "metal fused sensor field",
+            detail: format!(
+                "expected {expected_field} field values, got {}",
+                field_f32.len()
+            ),
+        });
+    }
+    for (idx, &band) in field_moments.iter().enumerate() {
+        let start = cells + idx * band_elems;
+        out.push(HostWrite::F32 {
+            buffer: band,
+            data: &field_f32[start..start + band_elems],
+        });
+    }
+    out.push(HostWrite::F32 {
+        buffer: field_energy,
+        data: &field_f32[..cells],
+    });
+    Ok(())
+}
+
+fn alloc_moment_bands(
+    owner: &DeviceOwner,
+    band_values: usize,
+) -> Result<[Owned<f32>; FUSED_MOMENT_BANDS], CoreError> {
+    let mut bands = Vec::with_capacity(FUSED_MOMENT_BANDS);
+    for _ in 0..FUSED_MOMENT_BANDS {
+        bands.push(owner.zeroed_owned(band_values)?);
+    }
+    bands.try_into().map_err(|_| CoreError::StateConflict {
+        operation: "allocate fused field moment bands",
+        detail: "unexpected moment band count".to_owned(),
+    })
+}
+
+fn write_field_buffers(
+    owner: &DeviceOwner,
+    buf: &FusedBuffers,
+    field_f32: &[f32],
+    workers: usize,
+) -> Result<(), CoreError> {
+    let cells = buf.levels_layout[0].cells;
+    let moments = std::array::from_fn(|i| buf.field_moments[i].buffer());
+    let mut writes = Vec::with_capacity(1 + FUSED_MOMENT_BANDS);
+    push_field_writes_for_buffers(
+        buf.field_energy.buffer(),
+        &moments,
+        cells,
+        field_f32,
+        &mut writes,
+    )?;
+    let eff_workers = if cells < 4_096 { 1 } else { workers };
+    owner.write_disjoint_batch(&writes, eff_workers)
+}
+
+fn transpose_bindings_for_buf(buf: &FusedBuffers) -> Vec<crate::owner::Binding> {
+    let mut out = Vec::with_capacity(FUSED_MOMENT_BANDS + 2);
+    for band in &buf.field_moments {
+        out.push(band.buffer().reads());
+    }
+    out.push(buf.transpose_params.buffer().reads());
+    out.push(buf.moments_aos.buffer().writes());
+    out
 }
 
 /// Compiled fused sensor pipelines plus reusable device buffers.
@@ -512,7 +641,9 @@ impl FusedSensors {
             self.buffers = None;
             let levels_layout = build_layout(geom)?;
             let l0_cells = levels_layout[0].cells;
-            let field_values = l0_cells.checked_mul(FUSED_PLANES).ok_or_else(overflow)?;
+            let band_values = l0_cells
+                .checked_mul(PLANES_PER_MOMENT_BAND)
+                .ok_or_else(overflow)?;
             let aos_values = l0_cells.checked_mul(FUSED_MOMENTS).ok_or_else(overflow)?;
             let total_coarse_cells = levels_layout.last().map_or(0, |last| {
                 if levels_layout.len() > 1 {
@@ -575,7 +706,8 @@ impl FusedSensors {
             self.buffers = Some(FusedBuffers {
                 geom,
                 levels_layout,
-                field: owner.zeroed_owned(field_values)?,
+                field_energy: owner.zeroed_owned(l0_cells)?,
+                field_moments: alloc_moment_bands(owner, band_values)?,
                 moments_aos: owner.zeroed_owned(aos_values)?,
                 pyr_energy: owner.zeroed_owned(pyr_energy_words)?,
                 pyr_moments: owner.zeroed_owned(pyr_moment_words)?,
@@ -626,27 +758,73 @@ impl FusedSensors {
         geom: FusedFieldGeometry,
         field_f32: &[f32],
     ) -> Result<bool, CoreError> {
+        self.preupload_field_on(geom, field_f32, 1)
+    }
+
+    /// Parallel counterpart to [`Self::preupload_field`], copying plane-0
+    /// energy and the 16 disjoint 2-plane moment buffers concurrently across
+    /// up to `workers` CPU threads with zero extra device memory.
+    ///
+    /// # Errors
+    /// [`CoreError::LayoutMismatch`], [`CoreError::Overflow`], or write error.
+    pub fn preupload_field_on(
+        &self,
+        geom: FusedFieldGeometry,
+        field_f32: &[f32],
+        workers: usize,
+    ) -> Result<bool, CoreError> {
         let Some(buf) = self.buffers.as_ref() else {
             return Ok(false);
         };
         if buf.geom != geom {
             return Ok(false);
         }
-        let expected_field = buf.levels_layout[0]
-            .cells
-            .checked_mul(FUSED_PLANES)
-            .ok_or_else(overflow)?;
-        if field_f32.len() != expected_field {
-            return Err(CoreError::LayoutMismatch {
-                buffer: "metal fused sensor field",
-                detail: format!(
-                    "expected {expected_field} field values, got {}",
-                    field_f32.len()
-                ),
-            });
-        }
-        self.owner.write_slice(buf.field.buffer(), 0, field_f32)?;
+        write_field_buffers(&self.owner, buf, field_f32, workers)?;
         Ok(true)
+    }
+
+    /// Upload the 17 disjoint field buffers concurrently across up to
+    /// `max_copy_workers` threads while running `on_cpu(cpu_workers)` inside
+    /// the same `workers` pool (zero nested pools).
+    ///
+    /// # Errors
+    /// [`CoreError::LayoutMismatch`], [`CoreError::Overflow`], or worker/lease error.
+    pub fn preupload_field_overlapping<FB, RB>(
+        &self,
+        geom: FusedFieldGeometry,
+        field_f32: &[f32],
+        workers: usize,
+        max_copy_workers: usize,
+        on_cpu: FB,
+    ) -> Result<(Result<bool, CoreError>, RB), CoreError>
+    where
+        FB: FnOnce(usize) -> RB,
+    {
+        let Some(buf) = self.buffers.as_ref() else {
+            return Ok((Ok(false), on_cpu(workers.max(1))));
+        };
+        if buf.geom != geom {
+            return Ok((Ok(false), on_cpu(workers.max(1))));
+        }
+        let cells = buf.levels_layout[0].cells;
+        let moments = std::array::from_fn(|i| buf.field_moments[i].buffer());
+        let mut writes = Vec::with_capacity(1 + FUSED_MOMENT_BANDS);
+        if let Err(err) = push_field_writes_for_buffers(
+            buf.field_energy.buffer(),
+            &moments,
+            cells,
+            field_f32,
+            &mut writes,
+        ) {
+            return Ok((Err(err), on_cpu(workers.max(1))));
+        }
+        let (write_res, cpu_res) = self.owner.write_disjoint_batch_overlapping(
+            &writes,
+            workers,
+            max_copy_workers,
+            on_cpu,
+        )?;
+        Ok((write_res.map(|()| true), cpu_res))
     }
 
     /// Upload only per-tick `dynamic_words` and `sense_params` when the field
@@ -693,21 +871,8 @@ impl FusedSensors {
                 detail: "buffers not prepared".to_owned(),
             });
         };
-        let expected_field = buf.levels_layout[0]
-            .cells
-            .checked_mul(FUSED_PLANES)
-            .ok_or_else(overflow)?;
-        if field_f32.len() != expected_field {
-            return Err(CoreError::LayoutMismatch {
-                buffer: "metal fused sensor field",
-                detail: format!(
-                    "expected {expected_field} field values, got {}",
-                    field_f32.len()
-                ),
-            });
-        }
         let owner = &self.owner;
-        owner.write_slice(buf.field.buffer(), 0, field_f32)?;
+        write_field_buffers(owner, buf, field_f32, 1)?;
         if !dynamic_words.is_empty() {
             owner.write_slice(buf.dynamic.buffer(), 0, dynamic_words)?;
         }
@@ -842,11 +1007,7 @@ impl FusedSensors {
         let mut grids: Vec<(&Pipeline, Grid)> = Vec::new();
 
         let transpose_groups = buf.levels_layout[0].cells.div_ceil(32);
-        bindings_storage.push(vec![
-            buf.field.buffer().reads(),
-            buf.transpose_params.buffer().reads(),
-            buf.moments_aos.buffer().writes(),
-        ]);
+        bindings_storage.push(transpose_bindings_for_buf(buf));
         grids.push((
             &self.transpose,
             Grid::linear(transpose_groups, BLOCK_THREADS),
@@ -854,7 +1015,7 @@ impl FusedSensors {
 
         if let Some(first_params) = buf.first_params.as_ref() {
             bindings_storage.push(vec![
-                buf.field.buffer().reads(),
+                buf.field_energy.buffer().reads(),
                 buf.moments_aos.buffer().reads(),
                 first_params.buffer().reads(),
                 buf.pyr_energy.buffer().writes(),
@@ -886,7 +1047,7 @@ impl FusedSensors {
 
         if job_count > 0 {
             bindings_storage.push(vec![
-                buf.field.buffer().reads(),
+                buf.field_energy.buffer().reads(),
                 buf.pyr_energy.buffer().reads(),
                 buf.sense_params.buffer().reads(),
                 buf.dynamic.buffer().reads(),
@@ -1004,11 +1165,7 @@ impl FusedSensors {
         };
 
         let transpose_groups = buf.levels_layout[0].cells.div_ceil(32);
-        let t_bindings = [
-            buf.field.buffer().reads(),
-            buf.transpose_params.buffer().reads(),
-            buf.moments_aos.buffer().writes(),
-        ];
+        let t_bindings = transpose_bindings_for_buf(buf);
         let t_rec = owner.submit_batch(&[Kernel {
             pipeline: &self.transpose,
             bindings: &t_bindings,
@@ -1019,7 +1176,7 @@ impl FusedSensors {
         let mut p_grids: Vec<(&Pipeline, Grid)> = Vec::new();
         if let Some(first_params) = buf.first_params.as_ref() {
             p_bindings.push(vec![
-                buf.field.buffer().reads(),
+                buf.field_energy.buffer().reads(),
                 buf.moments_aos.buffer().reads(),
                 first_params.buffer().reads(),
                 buf.pyr_energy.buffer().writes(),
@@ -1060,7 +1217,7 @@ impl FusedSensors {
         let p_rec = owner.submit_batch(&p_kernels)?;
 
         let e_bindings = [
-            buf.field.buffer().reads(),
+            buf.field_energy.buffer().reads(),
             buf.pyr_energy.buffer().reads(),
             buf.sense_params.buffer().reads(),
             buf.dynamic.buffer().reads(),
@@ -1136,7 +1293,8 @@ impl FusedSensors {
             prep_energy: &self.prep_energy,
             moments: &self.moments,
             reduce_accel: &self.reduce_accel,
-            field: buf.field.buffer(),
+            field_energy: buf.field_energy.buffer(),
+            field_moments: std::array::from_fn(|i| buf.field_moments[i].buffer()),
             moments_aos: buf.moments_aos.buffer(),
             pyr_energy: buf.pyr_energy.buffer(),
             pyr_moments: buf.pyr_moments.buffer(),
@@ -1306,7 +1464,7 @@ impl FusedSensors {
                 continue;
             }
             bindings_storage.push(vec![
-                buf.field.buffer().reads(),
+                buf.field_energy.buffer().reads(),
                 buf.moments_aos.buffer().reads(),
                 buf.chem_params.buffer().reads(),
                 traits_buf.reads(),
@@ -1335,7 +1493,7 @@ impl FusedSensors {
                 continue;
             }
             bindings_storage.push(vec![
-                buf.field.buffer().reads(),
+                buf.field_energy.buffer().reads(),
                 buf.moments_aos.buffer().reads(),
                 buf.chem_params.buffer().reads(),
                 traits_buf.reads(),
@@ -1397,7 +1555,7 @@ impl FusedSensors {
             });
         };
         let owner = &self.owner;
-        owner.write_slice(buf.field.buffer(), 0, field_f32)?;
+        write_field_buffers(owner, buf, field_f32, 1)?;
         let traits_buf = owner.zeroed_owned(traits_words.len().max(1))?;
         if !traits_words.is_empty() {
             owner.write_slice(traits_buf.buffer(), 0, traits_words)?;
@@ -1410,11 +1568,7 @@ impl FusedSensors {
         owner.write_slice(jobs_buf.buffer(), 0, &header_and_jobs)?;
 
         let transpose_groups = buf.levels_layout[0].cells.div_ceil(32);
-        let t_bindings = [
-            buf.field.buffer().reads(),
-            buf.transpose_params.buffer().reads(),
-            buf.moments_aos.buffer().writes(),
-        ];
+        let t_bindings = transpose_bindings_for_buf(buf);
         let _ = owner.submit_batch(&[Kernel {
             pipeline: &self.transpose,
             bindings: &t_bindings,

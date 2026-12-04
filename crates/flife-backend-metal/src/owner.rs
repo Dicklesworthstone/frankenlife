@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use flife_core::CoreError;
 use flife_core::ids::ResourceEpoch;
+use flife_core::pool;
 use ft_kernel_metal::Error as MetalError;
 use ft_kernel_metal::compute::{
     Argument, Batch as GatewayBatch, Gateway, Grid, Input, Library, MAX_ARGUMENTS, MathMode,
@@ -1644,6 +1645,129 @@ impl DeviceOwner {
         Ok(())
     }
 
+    fn acquire_disjoint_write_leases<'a>(
+        &self,
+        writes: &[HostWrite<'a>],
+    ) -> Result<(ScopedMultiWrite<'_>, Vec<AcquiredHostWrite<'a>>), CoreError> {
+        let mut handles = Vec::with_capacity(writes.len());
+        let mut memories = Vec::with_capacity(writes.len());
+        {
+            let mut table = self.shared.table();
+            // Validate every handle all-or-none before mutating any lease state.
+            for (idx, w) in writes.iter().enumerate() {
+                let h = w.handle();
+                if writes[..idx].iter().any(|prev| prev.handle() == h) {
+                    return Err(conflict(format!(
+                        "duplicate buffer handle #{} in disjoint write batch",
+                        h.index
+                    )));
+                }
+                let resident = table.resident(self.shared.id, h)?;
+                if resident.retiring {
+                    return Err(conflict(format!("buffer #{} is retiring", h.index)));
+                }
+                if resident.writer.is_some() || resident.readers() > 0 {
+                    return Err(conflict(format!(
+                        "buffer #{} is {:?}: a writer needs it unread and unwritten",
+                        h.index,
+                        resident.state()
+                    )));
+                }
+            }
+            for w in writes {
+                let h = w.handle();
+                let resident = table.resident(self.shared.id, h)?;
+                resident.writer = Some(Writer::Host);
+                handles.push(h);
+                memories.push(Arc::clone(&resident.memory));
+            }
+            table.write_leases += writes.len();
+        }
+        let scoped = ScopedMultiWrite {
+            shared: &self.shared,
+            handles,
+            committed: false,
+        };
+        let tasks = memories.into_iter().zip(writes.iter().copied()).collect();
+        Ok((scoped, tasks))
+    }
+
+    /// Overwrite multiple disjoint buffers from element `0` under ONE table
+    /// lock acquisition and ONE table lock release, running the copies across
+    /// the caller's stable `workers` cached thread pool with zero mutex
+    /// contention and zero extra worker pools.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] if any handle is duplicated, stale,
+    /// retiring, leased, or computing; [`CoreError::Device`] on out-of-range
+    /// write.
+    pub fn write_disjoint_batch(
+        &self,
+        writes: &[HostWrite<'_>],
+        workers: usize,
+    ) -> Result<(), CoreError> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let (mut scoped, mut tasks) = self.acquire_disjoint_write_leases(writes)?;
+        pool::try_parallel_tasks(
+            workers.max(1),
+            "metal parallel host writes",
+            &mut tasks,
+            |_, (memory, write)| {
+                let mut guard = memory.write().unwrap_or_else(PoisonError::into_inner);
+                match *write {
+                    HostWrite::F32 { data, .. } => f32::write(&mut guard, 0, data).map_err(metal),
+                    HostWrite::U32 { data, .. } => u32::write(&mut guard, 0, data).map_err(metal),
+                }
+            },
+        )?;
+        scoped.committed = true;
+        Ok(())
+    }
+
+    /// Overwrite multiple disjoint buffers from element `0` across up to
+    /// `max_copy_workers` background threads while executing `on_cpu(cpu_workers)`
+    /// concurrently inside the caller's single `workers` thread budget (zero
+    /// nested pools, one table lock acquire/release).
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] if any handle is duplicated, stale,
+    /// retiring, leased, or computing, or if the overlap worker scope fails.
+    pub fn write_disjoint_batch_overlapping<FB, RB>(
+        &self,
+        writes: &[HostWrite<'_>],
+        workers: usize,
+        max_copy_workers: usize,
+        on_cpu: FB,
+    ) -> Result<(Result<(), CoreError>, RB), CoreError>
+    where
+        FB: FnOnce(usize) -> RB,
+    {
+        if writes.is_empty() {
+            return Ok((Ok(()), on_cpu(workers.max(1))));
+        }
+        let (mut scoped, mut tasks) = self.acquire_disjoint_write_leases(writes)?;
+        let (write_res, cpu_res) = pool::overlap_tasks_and_cpu(
+            workers.max(1),
+            "metal parallel host writes overlapped with cpu",
+            &mut tasks,
+            max_copy_workers,
+            |_, (memory, write)| {
+                let mut guard = memory.write().unwrap_or_else(PoisonError::into_inner);
+                match *write {
+                    HostWrite::F32 { data, .. } => f32::write(&mut guard, 0, data).map_err(metal),
+                    HostWrite::U32 { data, .. } => u32::write(&mut guard, 0, data).map_err(metal),
+                }
+            },
+            on_cpu,
+        )?;
+        if write_res.is_ok() {
+            scoped.committed = true;
+        }
+        Ok((write_res, cpu_res))
+    }
+
     /// Gather contiguous `row_width`-element rows from `src` at each row index
     /// yielded by `rows` and write them sequentially into `buffer` starting at
     /// element `0`, under a single transient host write lease and single buffer
@@ -1802,6 +1926,37 @@ impl DeviceOwner {
     }
 }
 
+type AcquiredHostWrite<'a> = (Arc<RwLock<SharedBuffer>>, HostWrite<'a>);
+
+/// One disjoint host->device buffer write in [`DeviceOwner::write_disjoint_batch`].
+#[derive(Clone, Copy)]
+pub enum HostWrite<'a> {
+    /// Overwrite `buffer` from element `0` with `data`.
+    F32 {
+        /// Destination `f32` device buffer.
+        buffer: Buffer<f32>,
+        /// Host source slice.
+        data: &'a [f32],
+    },
+    /// Overwrite `buffer` from element `0` with `data`.
+    U32 {
+        /// Destination `u32` device buffer.
+        buffer: Buffer<u32>,
+        /// Host source slice.
+        data: &'a [u32],
+    },
+}
+
+impl HostWrite<'_> {
+    #[inline]
+    const fn handle(&self) -> Handle {
+        match self {
+            Self::F32 { buffer, .. } => buffer.handle,
+            Self::U32 { buffer, .. } => buffer.handle,
+        }
+    }
+}
+
 /// Stack-borrowed RAII guard releasing a transient host write lease on return
 /// or unwind while preserving the Level-1 (`table`) / Level-2 (`memory`) lock
 /// hierarchy. Marks the buffer defined and bumps its epoch only if the write
@@ -1825,6 +1980,31 @@ impl Drop for ScopedWrite<'_> {
         }
         table.write_leases = table.write_leases.saturating_sub(1);
         table.settle(self.handle);
+    }
+}
+
+/// Stack-borrowed RAII guard releasing all transient write leases from
+/// [`DeviceOwner::write_disjoint_batch`] under one table lock.
+struct ScopedMultiWrite<'a> {
+    shared: &'a Shared,
+    handles: Vec<Handle>,
+    committed: bool,
+}
+
+impl Drop for ScopedMultiWrite<'_> {
+    fn drop(&mut self) {
+        let mut table = self.shared.table();
+        for &handle in &self.handles {
+            if let Ok(resident) = table.resident(self.shared.id, handle) {
+                resident.writer = None;
+                if self.committed {
+                    resident.contents = Contents::Defined;
+                    resident.epoch = resident.epoch.saturating_add(1);
+                }
+            }
+            table.write_leases = table.write_leases.saturating_sub(1);
+            table.settle(handle);
+        }
     }
 }
 

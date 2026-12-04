@@ -14376,11 +14376,11 @@ fn decide_batched_flat_f32(
             field_f32: observed.as_slice(),
         };
         let compositions = &mut *ov.compositions;
-        let (upload_res, cpu_res) = flife_core::pool::overlap_off_cpu(
+        let mut packed: (Option<SpatialPartition>, Option<Vec<SpatialSubSpec>>) = (None, None);
+        let (upload_res, cpu_res) = device.preupload_fused_field_with_cpu_v1(
+            &fused_field,
             worker_budget,
-            "overlap fused field preupload and spatial pack",
-            || device.preupload_fused_field_v1(&fused_field),
-            |cpu_workers| -> Result<(Option<SpatialPartition>, Option<Vec<SpatialSubSpec>>), CoreError> {
+            &mut |cpu_workers: usize| -> Result<(), CoreError> {
                 let Some(part) = partition_spatial_tiles(
                     rules,
                     rows,
@@ -14391,7 +14391,8 @@ fn decide_batched_flat_f32(
                     spatial_tile_offsets,
                 )?
                 else {
-                    return Ok((None, None));
+                    packed = (None, None);
+                    return Ok(());
                 };
                 let tile_offsets = *spatial_tile_offsets;
                 let sub_specs = build_spatial_sub_specs(
@@ -14420,10 +14421,11 @@ fn decide_batched_flat_f32(
                         fused,
                         compositions,
                     )?;
-                    Ok((Some(part), Some(sub_specs)))
+                    packed = (Some(part), Some(sub_specs));
                 } else {
-                    Ok((Some(part), None))
+                    packed = (Some(part), None);
                 }
+                Ok(())
             },
         )?;
         if let Err(error) = upload_res {
@@ -14431,7 +14433,8 @@ fn decide_batched_flat_f32(
             ov.reset_for_fallback();
             return Ok(Batched::Device(error));
         }
-        cpu_res?
+        cpu_res?;
+        packed
     } else if try_spatial {
         (
             partition_spatial_tiles(

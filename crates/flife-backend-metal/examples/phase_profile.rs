@@ -638,6 +638,16 @@ impl ControllerBackend for TimedController {
         })
     }
 
+    fn preupload_fused_field_with_cpu_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        workers: usize,
+        on_cpu: &mut dyn FnMut(usize) -> Result<(), CoreError>,
+    ) -> Result<flife_neural::PreuploadOverlapOutcome, CoreError> {
+        self.inner
+            .preupload_fused_field_with_cpu_v1(field, workers, on_cpu)
+    }
+
     fn stage_fused_sensed_keys_v1<'a>(
         &mut self,
         field: &FusedSensorField<'_>,

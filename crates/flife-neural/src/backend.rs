@@ -247,6 +247,10 @@ impl BackendBudget {
     };
 }
 
+/// Outcome pair `(upload_result, cpu_result)` returned by
+/// [`ControllerBackend::preupload_fused_field_with_cpu_v1`].
+pub type PreuploadOverlapOutcome = (Result<bool, CoreError>, Result<(), CoreError>);
+
 /// A batch evaluator of the reference controller.
 pub trait ControllerBackend: Debug + Send {
     /// The backend and its device, for run records.
@@ -430,6 +434,30 @@ pub trait ControllerBackend: Debug + Send {
     /// Device or layout failure.
     fn preupload_fused_field_v1(&mut self, _field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
         Ok(false)
+    }
+
+    /// Optional overlap helper: upload `field` into the backend's fused-sensor
+    /// device buffers while running `on_cpu(cpu_workers)` concurrently inside
+    /// the caller's single `workers` thread budget (zero nested pools).
+    ///
+    /// Returns `(upload_result, cpu_result)`. Default runs
+    /// [`Self::preupload_fused_field_v1`] on one background worker via
+    /// [`flife_core::pool::overlap_off_cpu`].
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] if the overlap worker scope fails or panics.
+    fn preupload_fused_field_with_cpu_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+        workers: usize,
+        on_cpu: &mut dyn FnMut(usize) -> Result<(), CoreError>,
+    ) -> Result<PreuploadOverlapOutcome, CoreError> {
+        flife_core::pool::overlap_off_cpu(
+            workers,
+            "overlap fused field preupload and spatial pack",
+            || self.preupload_fused_field_v1(field),
+            on_cpu,
+        )
     }
 
     /// Optional steady-state fused plain-V1 staging path accepting compact

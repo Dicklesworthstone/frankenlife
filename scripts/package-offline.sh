@@ -40,7 +40,7 @@ set -euo pipefail
 # GNU bash 5.1+ writes small heredocs synchronously into a pipe before exec'ing the reader, which
 # self-deadlocks inside heredoc_write() on heredocs > 512 B. System /bin/bash (3.2) uses temp
 # files for heredocs and does not deadlock, so re-exec under /bin/bash when invoked via bash 5+.
-if [[ "$(uname -s)" == "Darwin" && "${BASH_VERSINFO[0]:-0}" -ge 5 && -x /bin/bash && "${FLIFE_REEXEC_SYSTEM_BASH:-0}" -eq 0 ]]; then
+if [[ "$(uname -s)" == "Darwin" && "${BASH_VERSINFO[0]:-0}" -ge 5 && -x /bin/bash && "${FLIFE_REEXEC_SYSTEM_BASH:-0}" != "1" ]]; then
   exec env FLIFE_REEXEC_SYSTEM_BASH=1 /bin/bash "$0" ${1+"$@"}
 fi
 

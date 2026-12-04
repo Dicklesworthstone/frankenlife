@@ -384,7 +384,7 @@ fn v6_gate_g4_cpu_metal_parity_across_layouts_and_batching() {
             "layout {layout}/{res_mode}: organism energy parity failed rel_oe={rel_oe:.3e}"
         );
 
-        // Full snapshot roundtrip sanity
+        // Full snapshot roundtrip sanity & targeted inspect_organism_weights bit-exactness
         let (_planes, next_id, full_orgs) = gpu.snapshot_full().expect("snapshot_full");
         assert_eq!(full_orgs.len(), gpu.population());
         assert!(next_id >= 321);
@@ -393,6 +393,21 @@ fn v6_gate_g4_cpu_metal_parity_across_layouts_and_batching() {
             assert!(o.radius.is_finite() && o.radius > 0.0);
             assert_eq!(o.weights_f16.len(), 1684);
         }
+        if let Some(sample) = full_orgs.first() {
+            let single = gpu
+                .inspect_organism_weights(sample.id)
+                .expect("inspect_organism_weights")
+                .expect("living v6 org must resolve");
+            assert_eq!(single.id, sample.id);
+            assert_eq!(single.lineage, sample.lineage);
+            assert_eq!(single.base_chem, sample.base_chem);
+            assert_eq!(single.weights_f16, sample.weights_f16);
+        }
+        assert!(
+            gpu.inspect_organism_weights(u64::MAX)
+                .expect("absent id")
+                .is_none()
+        );
     }
 }
 

@@ -281,6 +281,10 @@ struct Cli {
         ]
     )]
     list_features: bool,
+    /// Directory where live V3–V7 Studio saves `S` checkpoints and `P` PNG screenshots
+    /// (defaults to the current working directory; refused on V1/V2 sessions, which use `--run DIR`).
+    #[arg(long, visible_alias = "checkpoint-dir", value_name = "DIR", conflicts_with_all = ["resume", "list_features"])]
+    save_dir: Option<PathBuf>,
     /// Repeatable modular A/B switches (`KEY=VALUE`) when opening a
     /// `field-ecology-v7`, `v6`, `v5`, `v4`, or `v3` preset (refused on sealed checkpoints, `INV-14`).
     #[arg(long = "ab", value_name = "KEY=VALUE", conflicts_with = "resume")]
@@ -1277,7 +1281,7 @@ fn main() -> ExitCode {
                 } else {
                     parsed_field_layer
                 };
-                let show_barriers_override = if cli.no_barriers || cli.no_field {
+                let show_barriers_override = if cli.no_barriers {
                     Some(false)
                 } else {
                     None
@@ -1291,7 +1295,7 @@ fn main() -> ExitCode {
                     color_override,
                     field_layer_override,
                     show_barriers_override,
-                    checkpoint_dir: None,
+                    checkpoint_dir: cli.save_dir.clone(),
                     surface: cli
                         .offscreen
                         .map_or(Surface::Window, |_| Surface::Offscreen { scale: cli.scale }),
@@ -1325,6 +1329,14 @@ fn main() -> ExitCode {
         return fail(
             "missing-capability",
             "`--no-barriers` applies only to `field-ecology-v3`–`v7` worlds with physical barriers"
+                .to_owned(),
+            2,
+        );
+    }
+    if cli.save_dir.is_some() {
+        return fail(
+            "usage",
+            "`--save-dir` (`--checkpoint-dir`) applies to V3–V7 Studio sessions (`S` checkpoints / `P` PNGs); use `--run DIR` on V1/V2 sessions"
                 .to_owned(),
             2,
         );
@@ -3983,6 +3995,25 @@ mod tests {
                 !b_obj.contains_key(omitted),
                 "Bundle B inspection must omit {omitted}"
             );
+        }
+    }
+
+    #[test]
+    fn studio_cli_parses_save_dir_alias_and_no_barriers() {
+        for flag in ["--save-dir", "--checkpoint-dir"] {
+            let parsed = super::Cli::try_parse_from([
+                "flife-studio",
+                "presets/baffles-ecosystem-v7.toml",
+                flag,
+                "/tmp/flife_captures",
+                "--no-barriers",
+            ])
+            .expect("flife-studio must parse --save-dir / --checkpoint-dir and --no-barriers");
+            assert_eq!(
+                parsed.save_dir.as_deref(),
+                Some(std::path::Path::new("/tmp/flife_captures"))
+            );
+            assert!(parsed.no_barriers);
         }
     }
 }

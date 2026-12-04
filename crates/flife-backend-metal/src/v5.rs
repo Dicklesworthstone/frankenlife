@@ -1389,10 +1389,144 @@ impl V5MetalWorld {
         Ok((field, rows))
     }
 
+    fn decode_full_organism(
+        h_org: &[f32],
+        h_meta: &[u32],
+        h_bids: &[u32],
+        h_w: &[u32],
+        i: usize,
+        gslot_offset_words: usize,
+        total_params: usize,
+    ) -> V5MetalOrganism {
+        let ob = i * ORG_F32_STRIDE;
+        let mb = i * META_U32_STRIDE;
+        let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+        let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 7]) << 32);
+        let age_ticks = u64::from(h_meta[mb + 3]);
+        let cooldown_until = u64::from(h_meta[mb + 4]);
+        let generation = h_meta[mb + 6];
+        let w_words = total_params.div_ceil(2);
+
+        let mut bonds = [V5MetalBond::EMPTY; MAX_BONDS];
+        for k in 0..MAX_BONDS {
+            let lo = h_bids[i * BOND_ID_U32_STRIDE + k * 2];
+            let hi = h_bids[i * BOND_ID_U32_STRIDE + k * 2 + 1];
+            bonds[k] = V5MetalBond {
+                partner_slot: h_meta[mb + 8 + k],
+                partner_id: u64::from(lo) | (u64::from(hi) << 32),
+                rest_angle: h_org[ob + 36 + k],
+            };
+        }
+
+        let mut weights_f16 = Vec::with_capacity(total_params);
+        for k in 0..w_words {
+            let packed = h_w[gslot_offset_words + k];
+            weights_f16.push((packed & 0xffff) as u16);
+            if weights_f16.len() < total_params {
+                weights_f16.push((packed >> 16) as u16);
+            }
+        }
+
+        V5MetalOrganism {
+            id,
+            lineage,
+            generation,
+            age_ticks,
+            cooldown_until,
+            position: [f64::from(h_org[ob]), f64::from(h_org[ob + 1])],
+            velocity: [f64::from(h_org[ob + 2]), f64::from(h_org[ob + 3])],
+            heading: f64::from(h_org[ob + 4]),
+            energy: f64::from(h_org[ob + 5]),
+            prev_energy: f64::from(h_org[ob + 6]),
+            structural_energy: f64::from(h_org[ob + 7]),
+            recurrent: [h_org[ob + 8], h_org[ob + 9], h_org[ob + 10], h_org[ob + 11]],
+            expressed_chem: [h_org[ob + 12], h_org[ob + 13], h_org[ob + 14], h_org[ob + 15]],
+            base_chem: [h_org[ob + 16], h_org[ob + 17], h_org[ob + 18], h_org[ob + 19]],
+            epigenetic_kick: [h_org[ob + 20], h_org[ob + 21], h_org[ob + 22], h_org[ob + 23]],
+            base_bud_angle: h_org[ob + 24],
+            base_valence: h_org[ob + 25],
+            base_bond_bias: h_org[ob + 26],
+            base_role_bias: [h_org[ob + 27], h_org[ob + 35]],
+            muscle_stretch: h_org[ob + 28],
+            muscle_bend: h_org[ob + 29],
+            role: [h_org[ob + 30], h_org[ob + 31], h_org[ob + 32]],
+            bond_desire: h_org[ob + 33],
+            bond_detach: h_org[ob + 34],
+            bonds,
+            weights_f16,
+        }
+    }
+
+    /// Pure read-only single-organism full genome & F16 neural weight dump by stable `id` (`INV-09`).
+    ///
+    /// Skips the field download entirely, skips the weight slab when `id` is absent, and reads
+    /// only live population rows plus the `gslot` prefix in `weights_slab`.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on Metal readback failure or out-of-range weight slot.
+    pub fn inspect_organism_weights(&self, id: u64) -> Result<Option<V5MetalOrganism>, CoreError> {
+        let n = self.population;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut h_meta = vec![0_u32; n * META_U32_STRIDE];
+        self.owner
+            .read(self.meta_cur, Purpose::Readback)?
+            .read(&mut h_meta)?;
+        let mut found: Option<(usize, usize)> = None;
+        for i in 0..n {
+            let mb = i * META_U32_STRIDE;
+            let row_id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+            if row_id == id {
+                let gslot = h_meta[mb + 5] as usize;
+                if gslot >= self.max_pop {
+                    return Err(CoreError::LayoutMismatch {
+                        buffer: "v5 metal weight slot",
+                        detail: format!("gslot {gslot} out of range for max_pop {}", self.max_pop),
+                    });
+                }
+                found = Some((i, gslot));
+                break;
+            }
+        }
+        let Some((i, gslot)) = found else {
+            return Ok(None);
+        };
+        let mut h_org = vec![0.0_f32; n * ORG_F32_STRIDE];
+        let mut h_bids = vec![0_u32; n * BOND_ID_U32_STRIDE];
+        self.owner
+            .read(self.org_cur, Purpose::Readback)?
+            .read(&mut h_org)?;
+        self.owner
+            .read(self.bond_ids_cur, Purpose::Readback)?
+            .read(&mut h_bids)?;
+        let w_words = self.shape.total_params.div_ceil(2);
+        let prefix_words = gslot
+            .checked_add(1)
+            .and_then(|slots| slots.checked_mul(w_words))
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "v5 metal weights prefix",
+                detail: format!("overflowing word count for gslot {gslot}"),
+            })?;
+        let mut h_w = vec![0_u32; prefix_words];
+        self.owner
+            .read(self.weights_slab, Purpose::Readback)?
+            .read(&mut h_w)?;
+        Ok(Some(Self::decode_full_organism(
+            &h_org,
+            &h_meta,
+            &h_bids,
+            &h_w,
+            i,
+            gslot * w_words,
+            self.shape.total_params,
+        )))
+    }
+
     /// Download full snapshot (field + all organisms + bonds + F16 weights + next_id) for Checkpoint v7.
     ///
     /// # Errors
-    /// Returns [`CoreError`] on Metal readback failure.
+    /// Returns [`CoreError`] on Metal readback failure or out-of-range weight slot.
     pub fn download_full_snapshot(
         &self,
     ) -> Result<(u64, u64, Vec<f32>, Vec<V5MetalOrganism>), CoreError> {
@@ -1411,10 +1545,10 @@ impl V5MetalWorld {
             return Ok((self.tick, next_id, field, Vec::new()));
         }
 
-        let w_words = self.shape.total_params / 2;
-        let mut h_org = vec![0.0_f32; self.max_pop * ORG_F32_STRIDE];
-        let mut h_meta = vec![0_u32; self.max_pop * META_U32_STRIDE];
-        let mut h_bids = vec![0_u32; self.max_pop * BOND_ID_U32_STRIDE];
+        let w_words = self.shape.total_params.div_ceil(2);
+        let mut h_org = vec![0.0_f32; n * ORG_F32_STRIDE];
+        let mut h_meta = vec![0_u32; n * META_U32_STRIDE];
+        let mut h_bids = vec![0_u32; n * BOND_ID_U32_STRIDE];
         let mut h_w = vec![0_u32; self.max_pop * w_words];
         self.owner
             .read(self.org_cur, Purpose::Readback)?
@@ -1431,61 +1565,23 @@ impl V5MetalWorld {
 
         let mut orgs = Vec::with_capacity(n);
         for i in 0..n {
-            let ob = i * ORG_F32_STRIDE;
             let mb = i * META_U32_STRIDE;
-            let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
-            let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 7]) << 32);
-            let age_ticks = u64::from(h_meta[mb + 3]);
-            let cooldown_until = u64::from(h_meta[mb + 4]);
             let gslot = h_meta[mb + 5] as usize;
-            let generation = h_meta[mb + 6];
-
-            let mut bonds = [V5MetalBond::EMPTY; MAX_BONDS];
-            for k in 0..MAX_BONDS {
-                let lo = h_bids[i * BOND_ID_U32_STRIDE + k * 2];
-                let hi = h_bids[i * BOND_ID_U32_STRIDE + k * 2 + 1];
-                bonds[k] = V5MetalBond {
-                    partner_slot: h_meta[mb + 8 + k],
-                    partner_id: u64::from(lo) | (u64::from(hi) << 32),
-                    rest_angle: h_org[ob + 36 + k],
-                };
+            if gslot >= self.max_pop {
+                return Err(CoreError::LayoutMismatch {
+                    buffer: "v5 metal weight slot",
+                    detail: format!("gslot {gslot} out of range for max_pop {}", self.max_pop),
+                });
             }
-
-            let mut weights_f16 = Vec::with_capacity(self.shape.total_params);
-            let src_w = &h_w[gslot * w_words..(gslot + 1) * w_words];
-            for &packed in src_w {
-                weights_f16.push((packed & 0xffff) as u16);
-                weights_f16.push((packed >> 16) as u16);
-            }
-
-            orgs.push(V5MetalOrganism {
-                id,
-                lineage,
-                generation,
-                age_ticks,
-                cooldown_until,
-                position: [f64::from(h_org[ob]), f64::from(h_org[ob + 1])],
-                velocity: [f64::from(h_org[ob + 2]), f64::from(h_org[ob + 3])],
-                heading: f64::from(h_org[ob + 4]),
-                energy: f64::from(h_org[ob + 5]),
-                prev_energy: f64::from(h_org[ob + 6]),
-                structural_energy: f64::from(h_org[ob + 7]),
-                recurrent: [h_org[ob + 8], h_org[ob + 9], h_org[ob + 10], h_org[ob + 11]],
-                expressed_chem: [h_org[ob + 12], h_org[ob + 13], h_org[ob + 14], h_org[ob + 15]],
-                base_chem: [h_org[ob + 16], h_org[ob + 17], h_org[ob + 18], h_org[ob + 19]],
-                epigenetic_kick: [h_org[ob + 20], h_org[ob + 21], h_org[ob + 22], h_org[ob + 23]],
-                base_bud_angle: h_org[ob + 24],
-                base_valence: h_org[ob + 25],
-                base_bond_bias: h_org[ob + 26],
-                base_role_bias: [h_org[ob + 27], h_org[ob + 35]],
-                muscle_stretch: h_org[ob + 28],
-                muscle_bend: h_org[ob + 29],
-                role: [h_org[ob + 30], h_org[ob + 31], h_org[ob + 32]],
-                bond_desire: h_org[ob + 33],
-                bond_detach: h_org[ob + 34],
-                bonds,
-                weights_f16,
-            });
+            orgs.push(Self::decode_full_organism(
+                &h_org,
+                &h_meta,
+                &h_bids,
+                &h_w,
+                i,
+                gslot * w_words,
+                self.shape.total_params,
+            ));
         }
         Ok((self.tick, next_id, field, orgs))
     }

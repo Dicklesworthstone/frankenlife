@@ -640,12 +640,7 @@ pub fn init_v5_checkpoint(
     let (validated, _) = load_v5_config(preset_path, overrides)?;
     let world = V5World::new(validated)?;
     let bytes = world.encode_checkpoint_v7();
-    if let Some(parent) = out_ckpt.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
-    }
-    std::fs::write(out_ckpt, bytes).map_err(|e| io_err("write v5 checkpoint", out_ckpt, &e))?;
+    crate::write_bytes_atomic(out_ckpt, "write v5 checkpoint", &bytes)?;
     Ok((
         world.tick().get(),
         world.organisms().len(),
@@ -810,20 +805,14 @@ pub fn run_v5_world(
                 let w = metal_to_world(&metal, validated.clone())?;
                 let bytes = w.encode_checkpoint_v7();
                 let p = cdir.join(format!("ckpt_t{cur:07}.fl5"));
-                std::fs::write(&p, bytes).map_err(|e| io_err("write periodic ckpt", &p, &e))?;
+                crate::write_bytes_atomic(&p, "write periodic ckpt", &bytes)?;
             }
         }
 
         if let Some(ref out_p) = opts.out_ckpt {
             let w = metal_to_world(&metal, validated.clone())?;
             let bytes = w.encode_checkpoint_v7();
-            if let Some(parent) = out_p.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| io_err("create out_ckpt dir", parent, &e))?;
-            }
-            std::fs::write(out_p, bytes).map_err(|e| io_err("write out_ckpt", out_p, &e))?;
+            crate::write_bytes_atomic(out_p, "write out_ckpt", &bytes)?;
         }
 
         if let Some(rec) = last_record {
@@ -957,19 +946,13 @@ pub fn run_v5_world(
             {
                 let bytes = cpu_world.encode_checkpoint_v7();
                 let p = cdir.join(format!("ckpt_t{:07}.fl5", cpu_world.tick().get()));
-                std::fs::write(&p, bytes).map_err(|e| io_err("write periodic ckpt", &p, &e))?;
+                crate::write_bytes_atomic(&p, "write periodic ckpt", &bytes)?;
             }
         }
 
         if let Some(ref out_p) = opts.out_ckpt {
             let bytes = cpu_world.encode_checkpoint_v7();
-            if let Some(parent) = out_p.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| io_err("create out_ckpt dir", parent, &e))?;
-            }
-            std::fs::write(out_p, bytes).map_err(|e| io_err("write out_ckpt", out_p, &e))?;
+            crate::write_bytes_atomic(out_p, "write out_ckpt", &bytes)?;
         }
 
         if let Some(rec) = last_record {

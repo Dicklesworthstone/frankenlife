@@ -1456,11 +1456,24 @@ impl V7World {
         })
     }
 
-    /// Save self-contained Checkpoint v10 (`FLV7FILE` / `FLV7CK10`).
+    /// Save self-contained Checkpoint v10 (`FLV7FILE` / `FLV7CK10`) atomically via
+    /// `<name>.tmp.<pid>` + `sync_all` + `rename` (`INV-10`).
     ///
     /// # Errors
     /// Returns [`CoreError`] on IO failure.
     pub fn save_checkpoint_file(&self, path: &std::path::Path) -> Result<(), CoreError> {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+        let Some(base_name) = path.file_name() else {
+            return Err(CoreError::StorageFailed {
+                operation: "write v7 checkpoint",
+                path: path.display().to_string(),
+                reason: "checkpoint path has no file name".to_owned(),
+            });
+        };
+
         let payload = self.encode_checkpoint_bytes();
         let toml_text = self.validated.canonical_toml();
         let toml_bytes = toml_text.as_bytes();
@@ -1472,9 +1485,40 @@ impl V7World {
         out.extend_from_slice(&payload);
         let digest = Sha256Digest::of(&out);
         out.extend_from_slice(digest.as_bytes());
-        std::fs::write(path, &out).map_err(|e| CoreError::LayoutMismatch {
-            buffer: "v7 checkpoint write",
-            detail: e.to_string(),
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| CoreError::StorageFailed {
+                operation: "create v7 checkpoint directory",
+                path: parent.display().to_string(),
+                reason: e.to_string(),
+            })?;
+        }
+        let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_name = base_name.to_os_string();
+        tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
+        let staging = path.with_file_name(tmp_name);
+        let write_res = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&staging)?;
+            file.write_all(&out)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&staging);
+            return Err(CoreError::StorageFailed {
+                operation: "write v7 checkpoint",
+                path: staging.display().to_string(),
+                reason: err.to_string(),
+            });
+        }
+        std::fs::rename(&staging, path).map_err(|e| {
+            let _ = std::fs::remove_file(&staging);
+            CoreError::StorageFailed {
+                operation: "publish v7 checkpoint",
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            }
         })
     }
 

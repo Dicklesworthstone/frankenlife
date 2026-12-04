@@ -510,18 +510,7 @@ pub fn init_v6_checkpoint(
 ) -> Result<(u64, usize, String), CoreError> {
     let world = load_v6_world_from_path(preset, overrides)?;
     let bytes = world.encode_checkpoint_v8();
-    if let Some(parent) = out.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| CoreError::StateConflict {
-            operation: "v6 init-ckpt mkdir",
-            detail: format!("{e}"),
-        })?;
-    }
-    std::fs::write(out, &bytes).map_err(|e| CoreError::StateConflict {
-        operation: "v6 init-ckpt write",
-        detail: format!("{e}"),
-    })?;
+    crate::write_bytes_atomic(out, "v6 init-ckpt write", &bytes)?;
     Ok((
         world.tick().get(),
         world.organisms().len(),
@@ -1736,12 +1725,7 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
                 let (planes, next_id, orgs) = gpu.snapshot_full()?;
                 cpu.replace_state(Tick::new(t), next_id, planes, metal_to_cpu_orgs(orgs))?;
                 let p = dir.join(format!("ckpt_{t:08}.flv6"));
-                std::fs::write(&p, cpu.encode_checkpoint_v8()).map_err(|e| {
-                    CoreError::StateConflict {
-                        operation: "v6 periodic ckpt",
-                        detail: format!("{e}"),
-                    }
-                })?;
+                crate::write_bytes_atomic(&p, "v6 periodic ckpt", &cpu.encode_checkpoint_v8())?;
             }
         }
 
@@ -1828,12 +1812,7 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
                 && let Some(dir) = &opts.ckpt_dir
             {
                 let p = dir.join(format!("ckpt_{t:08}.flv6"));
-                std::fs::write(&p, cpu.encode_checkpoint_v8()).map_err(|e| {
-                    CoreError::StateConflict {
-                        operation: "v6 periodic ckpt",
-                        detail: format!("{e}"),
-                    }
-                })?;
+                crate::write_bytes_atomic(&p, "v6 periodic ckpt", &cpu.encode_checkpoint_v8())?;
             }
         }
     } else {
@@ -1844,20 +1823,7 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
     }
 
     if let Some(out_p) = &opts.out_ckpt {
-        if let Some(parent) = out_p.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| CoreError::StateConflict {
-                operation: "v6 out_ckpt mkdir",
-                detail: format!("{e}"),
-            })?;
-        }
-        std::fs::write(out_p, cpu.encode_checkpoint_v8()).map_err(|e| {
-            CoreError::StateConflict {
-                operation: "v6 out_ckpt write",
-                detail: format!("{e}"),
-            }
-        })?;
+        crate::write_bytes_atomic(out_p, "v6 out_ckpt write", &cpu.encode_checkpoint_v8())?;
     }
 
     Ok(cpu.state_digest().to_hex())

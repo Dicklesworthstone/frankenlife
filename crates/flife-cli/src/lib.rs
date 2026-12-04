@@ -170,3 +170,59 @@ pub use validate::{VALIDATE_SCHEMA, Validation};
 
 /// The schema of an error record.
 pub const ERROR_SCHEMA: &str = "frankenlife.error.v1";
+
+/// Write `bytes` atomically to `path` via `<name>.tmp.<pid>` + `sync_all` + `rename`,
+/// creating missing parent directories first (`INV-10` crash-safe checkpoint publication).
+pub(crate) fn write_bytes_atomic(
+    path: &std::path::Path,
+    operation: &'static str,
+    bytes: &[u8],
+) -> Result<(), flife_core::CoreError> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+    let Some(base_name) = path.file_name() else {
+        return Err(flife_core::CoreError::StorageFailed {
+            operation,
+            path: path.display().to_string(),
+            reason: "output path has no file name".to_owned(),
+        });
+    };
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| flife_core::CoreError::StorageFailed {
+            operation,
+            path: parent.display().to_string(),
+            reason: e.to_string(),
+        })?;
+    }
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = base_name.to_os_string();
+    tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    let staging = path.with_file_name(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&staging)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&staging);
+        return Err(flife_core::CoreError::StorageFailed {
+            operation,
+            path: staging.display().to_string(),
+            reason: err.to_string(),
+        });
+    }
+    std::fs::rename(&staging, path).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        flife_core::CoreError::StorageFailed {
+            operation,
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        }
+    })
+}

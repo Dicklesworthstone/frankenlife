@@ -498,12 +498,7 @@ pub fn init_v3_checkpoint(
     let config = load_v3_config(preset, overrides)?;
     let world = V3World::new(config)?;
     let bytes = world.encode_checkpoint_v4();
-    if let Some(parent) = out_ckpt.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| io_err("create output dir", parent, &e))?;
-    }
-    std::fs::write(out_ckpt, &bytes).map_err(|e| io_err("write checkpoint v4", out_ckpt, &e))?;
+    crate::write_bytes_atomic(out_ckpt, "write checkpoint v4", &bytes)?;
     Ok((world.organisms().len() as u32, world.state_digest().to_string()))
 }
 
@@ -604,13 +599,7 @@ pub fn run_v3_cpu(
     }
 
     if let Some(out) = out_ckpt {
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
-        }
-        std::fs::write(out, world.encode_checkpoint_v4())
-            .map_err(|e| io_err("write checkpoint v4", out, &e))?;
+        crate::write_bytes_atomic(out, "write checkpoint v4", &world.encode_checkpoint_v4())?;
     }
 
     Ok(world.state_digest().to_string())
@@ -859,13 +848,7 @@ pub fn run_v3_metal(
 
     if let Some(out) = out_ckpt {
         v3_apply_metal_snapshot(&mut world, &engine)?;
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
-        }
-        std::fs::write(out, world.encode_checkpoint_v4())
-            .map_err(|e| io_err("write checkpoint v4", out, &e))?;
+        crate::write_bytes_atomic(out, "write checkpoint v4", &world.encode_checkpoint_v4())?;
         Ok(world.state_digest().to_string())
     } else {
         Ok(format!("metal-tick-{}", engine.tick()))

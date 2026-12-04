@@ -711,3 +711,77 @@ fn inspected_weights_refuses_inconsistent_layer_shapes() {
         Err(flife_core::CoreError::StateConflict { .. })
     ));
 }
+
+#[test]
+fn cellular_checkpoint_inspect_and_v1_command_routing_refusal_end_to_end() {
+    let presets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+    let v7_preset = presets.join("baffles-ecosystem-v7.toml");
+    let dir = fresh("cellular_v7_e2e");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let ckpt = dir.join("tiny_v7.flv7");
+
+    // 1. Atomic V7 checkpoint creation via `flife v7 init-ckpt`
+    let (status, out, err) = flife(&[
+        "v7",
+        "init-ckpt",
+        text(&v7_preset),
+        "--out",
+        text(&ckpt),
+        "--pop",
+        "12",
+        "--max-pop",
+        "64",
+        "--grid",
+        "32",
+        "--world",
+        "64",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(out[0]["schema"], "frankenlife.v7.init_ckpt.v1");
+    let has_tmp = fs::read_dir(&dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+    assert!(!has_tmp, "atomic checkpoint write must leave no .tmp files");
+
+    // 2. `flife inspect <ckpt> --weights 1` emits cellular schema with 20 genome traits + F16 weights
+    let (status, out, err) = flife(&["inspect", text(&ckpt), "--weights", "1"]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["schema"], flife_cli::CELLULAR_INSPECT_SCHEMA);
+    assert_eq!(out[0]["checkpoint_format"], "v10-flv7");
+    assert_eq!(out[0]["population"], 12);
+    let weights = out[0]["weights"].as_array().expect("weights array");
+    assert_eq!(weights.len(), 1);
+    assert_eq!(weights[0]["id"], 1);
+    assert_eq!(
+        weights[0]["genome_traits"].as_array().expect("traits").len(),
+        20
+    );
+    assert!(
+        weights[0]["weights_f16_bits"]
+            .as_array()
+            .expect("bits")
+            .len()
+            >= 500
+    );
+
+    // 3. Unsupported V1/V2 flag `--field` on single-file cellular checkpoint refuses cleanly
+    let (status, _out, err) = flife(&["inspect", text(&ckpt), "--field"]);
+    assert_eq!(status, Some(2));
+    assert_eq!(err[0]["schema"], flife_cli::ERROR_SCHEMA);
+
+    // 4. Passing a V7 preset to top-level `flife run` refuses cleanly with routing guidance
+    let (status, _out, err) = flife(&["run", text(&v7_preset), "--ticks", "1"]);
+    assert_eq!(status, Some(2));
+    assert_eq!(err[0]["schema"], flife_cli::ERROR_SCHEMA);
+    assert_eq!(err[0]["kind"], "usage");
+    assert!(
+        err[0]["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("flife v7 run"),
+        "expected v7 routing hint, got: {:?}",
+        err[0]
+    );
+}

@@ -349,12 +349,7 @@ pub fn init_v4_checkpoint(
     let cfg = load_v4_config(preset_path, overrides)?;
     let world = V4World::new(cfg)?;
     let bytes = world.encode_checkpoint_v6();
-    if let Some(parent) = out_ckpt.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| io_err("create checkpoint dir", parent, &e))?;
-    }
-    std::fs::write(out_ckpt, &bytes).map_err(|e| io_err("write checkpoint v6", out_ckpt, &e))?;
+    crate::write_bytes_atomic(out_ckpt, "write checkpoint v6", &bytes)?;
     Ok((
         world.state_digest().to_string(),
         bytes.len(),
@@ -503,13 +498,7 @@ pub fn run_v4_cpu(
     }
 
     if let Some(out) = out_ckpt {
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
-        }
-        std::fs::write(out, world.encode_checkpoint_v6())
-            .map_err(|e| io_err("write checkpoint v6", out, &e))?;
+        crate::write_bytes_atomic(out, "write checkpoint v6", &world.encode_checkpoint_v6())?;
     }
     Ok(world.state_digest().to_string())
 }
@@ -802,13 +791,7 @@ pub fn run_v4_metal(
     v4_apply_metal_snapshot(&mut world, &engine)?;
 
     if let Some(out) = out_ckpt {
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| io_err("create ckpt dir", parent, &e))?;
-        }
-        std::fs::write(out, world.encode_checkpoint_v6())
-            .map_err(|e| io_err("write checkpoint v6", out, &e))?;
+        crate::write_bytes_atomic(out, "write checkpoint v6", &world.encode_checkpoint_v6())?;
     }
     Ok(world.state_digest().to_string())
 }

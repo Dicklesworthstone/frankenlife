@@ -481,6 +481,19 @@ impl Experiment {
         let validated_base = ValidatedConfig::from_toml_with_overrides(base_text, overrides)?;
         let base_hash = validated_base.config_hash();
         let base_model = validated_base.config().model.clone();
+        if base_model.starts_with("field-ecology-v3")
+            || base_model.starts_with("field-ecology-v4")
+            || base_model.starts_with("field-ecology-v5")
+            || base_model.starts_with("field-ecology-v6")
+            || base_model.starts_with("field-ecology-v7")
+        {
+            return Err(spec_error(
+                "base",
+                format!(
+                    "`{base_model}` is a cellular model; use `flife v7 tournament` or `flife v3..v7 run --ab ...` instead of V1/V2 `flife experiment`"
+                ),
+            ));
+        }
         let base_source = if is_v2_model(&base_model) || !overrides.is_empty() {
             validated_base.canonical_toml()
         } else {

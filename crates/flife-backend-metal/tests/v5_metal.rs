@@ -363,6 +363,21 @@ fn run_parity_case(layout: &str, gravity: f64, ticks: u64) {
 
     let gpu_sum = gpu.download_summary().expect("gpu summary");
     let (_gtick, _gnid, _gfield, gorgs) = gpu.download_full_snapshot().expect("gpu full");
+    if let Some(sample) = gorgs.first() {
+        let single = gpu
+            .inspect_organism_weights(sample.id)
+            .expect("v5 inspect_organism_weights")
+            .expect("living v5 org must resolve");
+        assert_eq!(single.id, sample.id);
+        assert_eq!(single.lineage, sample.lineage);
+        assert_eq!(single.base_chem, sample.base_chem);
+        assert_eq!(single.weights_f16, sample.weights_f16);
+    }
+    assert!(
+        gpu.inspect_organism_weights(u64::MAX)
+            .expect("absent v5 id")
+            .is_none()
+    );
 
     // Verify 100% bond symmetry & INV-07 on GPU readback!
     let gn = gorgs.len();

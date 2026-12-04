@@ -659,31 +659,45 @@ fn fold_v6_chem8_to_4(c: &[f32; 8]) -> [f32; 4] {
     v
 }
 
-fn tmp_path_for(out: &Path) -> PathBuf {
-    let mut tmp_name = out
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    tmp_name.push(format!(".tmp.{}", std::process::id()));
-    out.with_file_name(tmp_name)
-}
-
-fn publish_atomic(tmp: &Path, out: &Path) -> Result<(), CoreError> {
-    std::fs::rename(tmp, out).map_err(|e| CoreError::StorageFailed {
-        operation: "publish file atomically",
-        path: out.display().to_string(),
-        reason: e.to_string(),
-    })
+fn tmp_path_for(out: &Path) -> Result<PathBuf, CoreError> {
+    static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+    let Some(base_name) = out.file_name() else {
+        return Err(CoreError::StorageFailed {
+            operation: "stage file atomically",
+            path: out.display().to_string(),
+            reason: "output path has no file name".to_owned(),
+        });
+    };
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = base_name.to_os_string();
+    tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    Ok(out.with_file_name(tmp_name))
 }
 
 fn write_bytes_atomic(out: &Path, op: &'static str, bytes: &[u8]) -> Result<(), CoreError> {
-    let tmp = tmp_path_for(out);
-    std::fs::write(&tmp, bytes).map_err(|e| CoreError::StorageFailed {
-        operation: op,
-        path: tmp.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    publish_atomic(&tmp, out)
+    let tmp = tmp_path_for(out)?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CoreError::StorageFailed {
+            operation: op,
+            path: tmp.display().to_string(),
+            reason: err.to_string(),
+        });
+    }
+    std::fs::rename(&tmp, out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        CoreError::StorageFailed {
+            operation: "publish file atomically",
+            path: out.display().to_string(),
+            reason: e.to_string(),
+        }
+    })
 }
 
 fn save_rgba8_png_atomic(
@@ -4759,8 +4773,12 @@ mod tests {
         );
         let bytes = std::fs::read(&out).expect("read png");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "PNG signature must match");
+        let leftover_tmp = std::fs::read_dir(&dir)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
         assert!(
-            !tmp_path_for(&out).exists(),
+            !leftover_tmp,
             "atomic rename must leave no leftover .tmp staging file"
         );
         assert!(save_rgba8_png_atomic(&dir, "v7", 42, 0, 2, &[]).is_err());

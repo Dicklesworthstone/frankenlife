@@ -3533,6 +3533,9 @@ impl World {
                 grants_applied: false,
                 fused_flat_held: false,
                 fused_accel_prefix: None,
+                fully_settled_tiles: 0,
+                settled_intents: Vec::new(),
+                settled_fates: None,
             });
         let evaluated = decide_with(
             rules,
@@ -3562,21 +3565,54 @@ impl World {
             pre_settled_tiles,
             precomputed_grants_applied,
             fused_flat_held,
+            precomputed_fully_settled_tiles,
+            precomputed_settled_intents,
+            precomputed_split_fates,
         ) = match overlap {
-            Some(ov) => (
-                ov.uptake_result,
-                ov.fused_chem_done && !row_to_spatial.is_empty(),
-                ov.working_result,
-                ov.working_spatial,
-                if !row_to_spatial.is_empty() && ov.working_spatial {
-                    ov.pre_settled_tiles
+            Some(ov) => {
+                let valid_spatial = !row_to_spatial.is_empty() && ov.working_spatial;
+                let full_tiles = if valid_spatial {
+                    ov.fully_settled_tiles
                 } else {
                     0
-                },
-                ov.grants_applied,
-                ov.fused_flat_held && !row_to_spatial.is_empty() && ov.working_spatial,
+                };
+                (
+                    ov.uptake_result,
+                    ov.fused_chem_done && !row_to_spatial.is_empty(),
+                    ov.working_result,
+                    ov.working_spatial,
+                    if valid_spatial {
+                        ov.pre_settled_tiles
+                    } else {
+                        0
+                    },
+                    ov.grants_applied,
+                    ov.fused_flat_held && valid_spatial,
+                    full_tiles,
+                    if full_tiles > 0 {
+                        ov.settled_intents
+                    } else {
+                        Vec::new()
+                    },
+                    if full_tiles > 0 {
+                        ov.settled_fates
+                    } else {
+                        None
+                    },
+                )
+            }
+            None => (
+                None,
+                false,
+                None,
+                false,
+                0,
+                false,
+                false,
+                0,
+                Vec::new(),
+                None,
             ),
-            None => (None, false, None, false, 0, false, false),
         };
         let observed: &FieldState = &*next;
         let (sensed, sensed_state, sensed_trail, sensed_crowding, sensed_notch_delta) =
@@ -3691,30 +3727,42 @@ impl World {
         // The tick then takes each lane's ledger flows and staged emissions
         // in lane order: what one thread settling every organism in identity
         // order would have recorded, in its order.
-        let (active_settle_tiles, tick_intents, tick_toxicity_lysed) = settle_with(
-            rules,
-            population,
-            observed,
-            (by_demand, granted, grants.bins()),
-            (compositions, packet_compositions),
-            SpatialSettle {
-                rows: spatial_rows,
-                row_to_spatial,
-                tile_offsets: spatial_tile_offsets,
-                uptake: spatial_uptake,
-            },
-            precomputed_fused_chem,
-            pre_settled_tiles,
-            fused_flat_values,
-            from,
-            watch.organism,
-            decisions,
-            trail_gradients,
-            working,
-            lanes,
-            settle_tiles,
-            settle_state,
-        )?;
+        let (active_settle_tiles, tick_intents, tick_toxicity_lysed) =
+            if precomputed_fully_settled_tiles > 0
+                && settle_state.backend.is_none()
+                && watch.organism.is_none()
+            {
+                (
+                    precomputed_fully_settled_tiles,
+                    precomputed_settled_intents,
+                    Vec::new(),
+                )
+            } else {
+                settle_with(
+                    rules,
+                    population,
+                    observed,
+                    (by_demand, granted, grants.bins()),
+                    (compositions, packet_compositions),
+                    SpatialSettle {
+                        rows: spatial_rows,
+                        row_to_spatial,
+                        tile_offsets: spatial_tile_offsets,
+                        uptake: spatial_uptake,
+                    },
+                    precomputed_fused_chem,
+                    pre_settled_tiles,
+                    fused_flat_values,
+                    from,
+                    watch.organism,
+                    decisions,
+                    trail_gradients,
+                    working,
+                    lanes,
+                    settle_tiles,
+                    settle_state,
+                )?
+            };
         let mut total_emission_paid = CompensatedSum::ZERO;
         if trail_emissions.is_some() {
             for organism in working.iter() {
@@ -3830,7 +3878,46 @@ impl World {
         let mut emitted = 0_usize;
         let mut precomputed_fates: Option<PrecomputedFates> = None;
         let mut late_dies = false;
-        if working.len() >= 1_024 && lanes.len() > 1 {
+        if let Some(PrecomputedSplitFates {
+            tile_len,
+            mut tile_specs,
+            live_no_tiny,
+            emitted: pre_emitted,
+            mut total_survivors,
+            tiny_indices,
+            mut die_list,
+        }) = precomputed_split_fates
+        {
+            live = live_no_tiny;
+            emitted = pre_emitted;
+            for idx in tiny_indices {
+                let organism = &mut working[idx];
+                let cleared = clear_tiny(&rules.tiny, organism, &mut tick_ledger)?;
+                if let Some(record) = transactions
+                    .as_mut()
+                    .filter(|_| watch.organism == Some(organism.committed.id))
+                {
+                    record.tiny = cleared;
+                }
+                match organism.vitality.fate()? {
+                    Fate::Survives => {
+                        live += 1;
+                        tile_specs[idx / tile_len].2 += 1;
+                        total_survivors += 1;
+                    }
+                    Fate::Dies(stage) => {
+                        die_list.push((idx, stage));
+                        late_dies = true;
+                    }
+                }
+            }
+            precomputed_fates = Some(PrecomputedFates {
+                tile_len,
+                tile_specs,
+                total_survivors,
+                die_list,
+            });
+        } else if working.len() >= 1_024 && lanes.len() > 1 {
             let tiny_threshold = rules.tiny.threshold();
             let tile_count = lanes
                 .len()
@@ -6436,6 +6523,26 @@ struct OverlapPhase56<'a> {
     /// consumes the 32-byte metadata in a single pass over `rows`/`working`
     /// with zero `population.genomes` lookups.
     fused_accel_prefix: Option<usize>,
+    /// Number of `settle_tiles` whose full Stages 1–5 (including emission and
+    /// birth intents) and Phase-8 split/tiny pre-check completed in a single
+    /// fused pass over `working` (`0` when Stage 4–5 still runs in `settle_with`).
+    fully_settled_tiles: usize,
+    /// Ascending-identity birth intents produced when `fully_settled_tiles > 0`.
+    settled_intents: Vec<(usize, BirthIntent)>,
+    /// Precomputed Phase-8 `SplitTile` output produced when `fully_settled_tiles > 0`.
+    settled_fates: Option<PrecomputedSplitFates>,
+}
+
+/// Phase-8 split/tiny pre-check output produced either by the fused Stage 1–5
+/// GPU-dots pass or by Phase 8's standalone `SplitTile` pass.
+struct PrecomputedSplitFates {
+    tile_len: usize,
+    tile_specs: Vec<(usize, usize, usize)>,
+    live_no_tiny: u64,
+    emitted: usize,
+    total_survivors: usize,
+    tiny_indices: Vec<usize>,
+    die_list: Vec<(usize, BudgetStage)>,
 }
 
 impl OverlapPhase56<'_> {
@@ -6449,6 +6556,9 @@ impl OverlapPhase56<'_> {
         self.pre_settled_tiles = 0;
         self.fused_flat_held = false;
         self.fused_accel_prefix = None;
+        self.fully_settled_tiles = 0;
+        self.settled_intents.clear();
+        self.settled_fates = None;
     }
 }
 
@@ -9495,7 +9605,7 @@ fn gather_and_pre_settle_stage123_fused(
         .enumerate()
         .map(|(idx, ((row_run, sub_run), buf))| (idx * sub_len, row_run, sub_run, buf))
         .collect();
-    flife_core::pool::try_parallel_tasks(
+    let res = flife_core::pool::try_parallel_tasks(
         workers,
         "pre-settle stages 1-3",
         &mut tasks,
@@ -9513,8 +9623,447 @@ fn gather_and_pre_settle_stage123_fused(
                 buf,
             )
         },
-    )?;
+    );
+    res?;
     Ok(active_tiles)
+}
+
+/// Out-of-line hot tile runner fusing Working-gather, Stages 1–3 (chemistry,
+/// maintenance, motion), Stages 4–5 (emission, birth intents), and Phase-8
+/// split/tiny pre-check into ONE single pass over `working` when GPU chemistry
+/// dots and `flat_outputs` are both ready.
+///
+/// Stages all 6 random spatial gathers (`cells`, `dots`, `grants`, `meta`,
+/// `accels`, and `flat_rows`) across 4 organisms upfront so DRAM misses overlap
+/// concurrently, eliminating 2 full ~100 MB `Working` DRAM sweeps and 2 worker
+/// barriers while preserving 0-ULP bit-identical flows, emissions, intents, and
+/// split fates.
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "single-pass 4-way batched Stage 1-5 + split tile kernel keeping Working L1-resident"
+)]
+fn gather_and_settle_gpu_dots_stage1to5_split_tile(
+    rules: &Rules,
+    action_layout: &flife_neural::ActionLayout,
+    from: Tick,
+    dt: f64,
+    base_basal: f64,
+    min_attempt_energy: f64,
+    safe_repro_bounds: bool,
+    tiny_threshold: f64,
+    start: usize,
+    spatial_slice: &[u32],
+    decision_count: usize,
+    cell_quads: &[[u32; FUSED_CHEMISTRY_CELL_WORDS]],
+    dot_octs: &[[u32; FUSED_CHEMISTRY_DOT_WORDS]],
+    grants: &[[f64; 4]],
+    meta: &[[f64; 4]],
+    accels: &[[f64; 2]],
+    flat_rows: &[[f32; ACTION_WIDTH]],
+    row_run: &[Organism],
+    sub_run: &mut [Working],
+    buf: &mut SettleTileBuf,
+    intents: &mut Vec<(usize, BirthIntent)>,
+    tiny_indices: &mut Vec<usize>,
+    dies: &mut Vec<(usize, BudgetStage)>,
+) -> Result<(u64, usize, usize), CoreError> {
+    let mut emission_buf = Emission {
+        direction: [0.0; CHANNELS],
+        spend_fraction: 0.0,
+    };
+    let mut live_no_tiny = 0_u64;
+    let mut tile_emitted = 0_usize;
+    let mut tile_survivors = 0_usize;
+
+    let mut settle_one = |offset: usize,
+                          dec_idx: u32,
+                          committed_org: &Organism,
+                          cells: [u32; FUSED_CHEMISTRY_CELL_WORDS],
+                          dots: [f64; 4],
+                          grant: [f64; 4],
+                          m_row: [f64; 4],
+                          accel: [f64; 2],
+                          raw_arr: &[f32; ACTION_WIDTH],
+                          slot: &mut Working|
+     -> Result<(), CoreError> {
+        HeldOutput::check_v1_outputs_finite(raw_arr)?;
+        let mut budget = EnergyBudget::new(committed_org.energy)?;
+        let uptake = rules
+            .chemistry
+            .settle_from_dots_4(dots, grant, cells, &mut budget)?;
+        settle_stage123_one(
+            rules,
+            base_basal,
+            committed_org,
+            dec_idx,
+            uptake,
+            budget,
+            [m_row[2], m_row[3]],
+            accel,
+            slot,
+            &mut buf.flows,
+        )?;
+        let row_idx = start + offset;
+        if slot.vitality.is_alive() {
+            if safe_repro_bounds
+                && (from < slot.cooldown_deadline
+                    || slot.budget.remaining() < min_attempt_energy)
+            {
+                if decode_v1_emission_only_f32_finite_into(
+                    raw_arr,
+                    dt,
+                    &rules.decoding,
+                    &mut emission_buf,
+                )? {
+                    let mut em_budget = slot.budget;
+                    let emission = rules.emission.emit_v1_grid_cic(
+                        &rules.grid,
+                        slot.committed.id,
+                        slot.position,
+                        &emission_buf,
+                        &mut em_budget,
+                        &mut buf.emissions,
+                    )?;
+                    if emission.emitted() {
+                        slot.budget = em_budget;
+                        slot.emission_paid = emission.cost.paid;
+                        slot.emitted = true;
+                        let _ = slot.vitality.check(BudgetStage::Emission, &slot.budget)?;
+                    }
+                }
+            } else {
+                finish_pre_settled_stage45_fused_with_repro(
+                    rules,
+                    action_layout,
+                    from,
+                    min_attempt_energy,
+                    raw_arr,
+                    slot,
+                    row_idx,
+                    &mut buf.emissions,
+                    intents,
+                )?;
+            }
+        }
+        tile_emitted += usize::from(slot.emitted);
+        if slot.has_intent {
+            live_no_tiny += 1;
+        } else if slot.vitality.is_alive() {
+            slot.vitality.check(BudgetStage::Split, &slot.budget)?;
+            let remaining = slot.budget.remaining();
+            if !slot.budget.is_exhausted() && remaining < tiny_threshold {
+                tiny_indices.push(row_idx);
+            } else {
+                slot.vitality
+                    .check(BudgetStage::TinyReservoir, &slot.budget)?;
+                match slot.vitality.fate()? {
+                    Fate::Survives => {
+                        live_no_tiny += 1;
+                        tile_survivors += 1;
+                    }
+                    Fate::Dies(stage) => dies.push((row_idx, stage)),
+                }
+            }
+        } else {
+            match slot.vitality.fate()? {
+                Fate::Survives => tile_survivors += 1,
+                Fate::Dies(stage) => dies.push((row_idx, stage)),
+            }
+        }
+        Ok(())
+    };
+
+    let (sp_quads, sp_rem) = spatial_slice.as_chunks::<4>();
+    let (org_quads, org_rem) = row_run.as_chunks::<4>();
+    let (sub_quads, sub_rem) = sub_run.as_chunks_mut::<4>();
+    let mut base_off = 0_usize;
+    for ((&[d0, d1, d2, d3], org4), sub4) in sp_quads
+        .iter()
+        .zip(org_quads.iter())
+        .zip(sub_quads.iter_mut())
+    {
+        let s0 = d0 as usize;
+        let s1 = d1 as usize;
+        let s2 = d2 as usize;
+        let s3 = d3 as usize;
+        if s0 >= decision_count
+            || s1 >= decision_count
+            || s2 >= decision_count
+            || s3 >= decision_count
+        {
+            for dec_idx in [d0, d1, d2, d3] {
+                if (dec_idx as usize) >= decision_count {
+                    return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+                }
+            }
+        }
+        let c4 = [
+            cell_quads[s0],
+            cell_quads[s1],
+            cell_quads[s2],
+            cell_quads[s3],
+        ];
+        let dots4 = [
+            unpack_chem_dots_4(&dot_octs[s0]),
+            unpack_chem_dots_4(&dot_octs[s1]),
+            unpack_chem_dots_4(&dot_octs[s2]),
+            unpack_chem_dots_4(&dot_octs[s3]),
+        ];
+        let g4 = [grants[s0], grants[s1], grants[s2], grants[s3]];
+        let m4 = [meta[s0], meta[s1], meta[s2], meta[s3]];
+        let a4 = [accels[s0], accels[s1], accels[s2], accels[s3]];
+        let raw4 = [flat_rows[s0], flat_rows[s1], flat_rows[s2], flat_rows[s3]];
+        let dec4 = [d0, d1, d2, d3];
+        for k in 0..4 {
+            settle_one(
+                base_off + k,
+                dec4[k],
+                &org4[k],
+                c4[k],
+                dots4[k],
+                g4[k],
+                m4[k],
+                a4[k],
+                &raw4[k],
+                &mut sub4[k],
+            )?;
+        }
+        base_off += 4;
+    }
+    for (rem_idx, ((&dec_idx, committed_org), slot)) in sp_rem
+        .iter()
+        .zip(org_rem.iter())
+        .zip(sub_rem.iter_mut())
+        .enumerate()
+    {
+        let s_idx = dec_idx as usize;
+        if s_idx >= decision_count {
+            return Err(err_pre_settle_decision_index(dec_idx, decision_count));
+        }
+        settle_one(
+            base_off + rem_idx,
+            dec_idx,
+            committed_org,
+            cell_quads[s_idx],
+            unpack_chem_dots_4(&dot_octs[s_idx]),
+            grants[s_idx],
+            meta[s_idx],
+            accels[s_idx],
+            &flat_rows[s_idx],
+            slot,
+        )?;
+    }
+    Ok((live_no_tiny, tile_emitted, tile_survivors))
+}
+
+struct FusedSettledStages {
+    active_tiles: usize,
+    intents: Vec<(usize, BirthIntent)>,
+    fates: PrecomputedSplitFates,
+}
+
+/// Fused plain-V1 GPU-dots single-pass Working-gather + Stages 1–5 + Phase-8
+/// split/tiny pre-check.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "single-pass fused Stage 1-5 + split orchestration preserving lowest-identity error precedence"
+)]
+fn gather_and_settle_stage1to5_split_gpu_dots_fused(
+    rules: &Rules,
+    from: Tick,
+    rows: &[Organism],
+    row_to_spatial: &[u32],
+    chem_cells: &[u32],
+    chem_grants: &[[f64; 4]],
+    chem_dots_words: &[u32],
+    meta: &[[f64; 4]],
+    accels: &[[f64; 2]],
+    flat_values: &[f32],
+    working: &mut Vec<Working>,
+    settle_tiles: &mut [SettleTileBuf],
+    workers: usize,
+) -> Result<FusedSettledStages, CoreError> {
+    let n = rows.len();
+    if workers <= 1
+        || n < 1_024
+        || settle_tiles.is_empty()
+        || row_to_spatial.len() != n
+        || chem_grants.len() != n
+        || chem_cells.len() != n.saturating_mul(FUSED_CHEMISTRY_CELL_WORDS)
+        || chem_dots_words.len() != n.saturating_mul(FUSED_CHEMISTRY_DOT_WORDS)
+        || meta.len() != n
+        || accels.len() != n
+        || flat_values.len() != n.saturating_mul(ACTION_WIDTH)
+        || rules.v2.feature_bitmask() != 0
+        || rules.contact.is_some()
+        || rules.variant.decides_from_zero()
+        || !matches!(rules.exchange, ExchangeKernel::GridCicV1)
+        || u32::try_from(n).is_err()
+    {
+        return Err(CoreError::StateConflict {
+            operation: "settle stages 1-5 fused",
+            detail: "fused stage 1-5 preconditions not met".to_owned(),
+        });
+    }
+    let (sub_len, active_tiles) = settle_tile_layout(settle_tiles.len(), n);
+    if active_tiles == 0 || active_tiles > settle_tiles.len() {
+        return Err(CoreError::StateConflict {
+            operation: "settle stages 1-5 fused",
+            detail: "tile count exceeds pre-reserved tiles".to_owned(),
+        });
+    }
+    for tile in &mut settle_tiles[..active_tiles] {
+        if tile.rows < sub_len || tile.trail_emissions.is_some() || tile.byproducts.is_some() {
+            return Err(CoreError::StateConflict {
+                operation: "settle stages 1-5 fused",
+                detail: "settle tile buffer requires resize".to_owned(),
+            });
+        }
+        tile.clear();
+    }
+    let placeholder = Working {
+        committed: CommittedRow::from_organism(&rows[0]),
+        budget: EnergyBudget::new(0.0)?,
+        vitality: Vitality::new(),
+        decision_index: 0,
+        basal_multiplier: 1.0,
+        local_crowding: 0,
+        position: [0.0, 0.0],
+        velocity: [0.0, 0.0],
+        cooldown_deadline: Tick::new(0),
+        secretory_readiness: 0.0,
+        emission_cooldown_deadline: Tick::new(0),
+        emitted: false,
+        has_intent: false,
+        emission_paid: 0.0,
+        lysed_residual: 0.0,
+    };
+    set_len_reuse(working, n, placeholder);
+
+    let dt = rules.step.seconds_per_tick();
+    let base_basal = dt * rules.costs.coefficients().0;
+    let min_attempt_energy = rules.reproduction.rules().minimum_attempt_energy;
+    let safe_repro_bounds = rules.decoding.can_omit_reproduction_for_dt(dt);
+    let tiny_threshold = rules.tiny.threshold();
+    let action_layout = rules.v2.actions();
+    let cell_quads = chem_cells.as_chunks::<FUSED_CHEMISTRY_CELL_WORDS>().0;
+    let dot_octs = chem_dots_words.as_chunks::<FUSED_CHEMISTRY_DOT_WORDS>().0;
+    let flat_rows = flat_values.as_chunks::<ACTION_WIDTH>().0;
+
+    struct FusedTileTask<'a> {
+        start: usize,
+        row_run: &'a [Organism],
+        sub_run: &'a mut [Working],
+        buf: &'a mut SettleTileBuf,
+        intents: Vec<(usize, BirthIntent)>,
+        tiny_indices: Vec<usize>,
+        dies: Vec<(usize, BudgetStage)>,
+        live_no_tiny: u64,
+        emitted: usize,
+        survivors: usize,
+    }
+    let mut tasks: Vec<FusedTileTask<'_>> = rows
+        .chunks(sub_len)
+        .zip(working.chunks_mut(sub_len))
+        .zip(settle_tiles[..active_tiles].iter_mut())
+        .enumerate()
+        .map(|(idx, ((row_run, sub_run), buf))| FusedTileTask {
+            start: idx * sub_len,
+            row_run,
+            sub_run,
+            buf,
+            intents: Vec::new(),
+            tiny_indices: Vec::new(),
+            dies: Vec::new(),
+            live_no_tiny: 0,
+            emitted: 0,
+            survivors: 0,
+        })
+        .collect();
+
+    let res = flife_core::pool::try_parallel_tasks(
+        workers,
+        "settle stages 1-5 fused",
+        &mut tasks,
+        |_, task| {
+            let spatial_slice = &row_to_spatial[task.start..task.start + task.row_run.len()];
+            let (live_no_tiny, tile_emitted, tile_survivors) =
+                gather_and_settle_gpu_dots_stage1to5_split_tile(
+                    rules,
+                    &action_layout,
+                    from,
+                    dt,
+                    base_basal,
+                    min_attempt_energy,
+                    safe_repro_bounds,
+                    tiny_threshold,
+                    task.start,
+                    spatial_slice,
+                    n,
+                    cell_quads,
+                    dot_octs,
+                    chem_grants,
+                    meta,
+                    accels,
+                    flat_rows,
+                    task.row_run,
+                    task.sub_run,
+                    task.buf,
+                    &mut task.intents,
+                    &mut task.tiny_indices,
+                    &mut task.dies,
+                )?;
+            task.live_no_tiny = live_no_tiny;
+            task.emitted = tile_emitted;
+            task.survivors = tile_survivors;
+            Ok(())
+        },
+    );
+    if let Err(err) = res {
+        // Preserve exact Pass-2-before-Stage-4 canonical lowest-identity error
+        // precedence if any raw output was nonfinite.
+        for &dec_idx in row_to_spatial {
+            if let Some(raw_arr) = flat_rows.get(dec_idx as usize) {
+                HeldOutput::check_v1_outputs_finite(raw_arr)?;
+            }
+        }
+        return Err(err);
+    }
+
+    let total_intents: usize = tasks.iter().map(|t| t.intents.len()).sum();
+    let mut intents = Vec::new();
+    reserve_for(&mut intents, total_intents, "birth intents")?;
+    let mut tiny_indices = Vec::new();
+    let mut die_list = Vec::new();
+    let mut tile_specs = Vec::with_capacity(tasks.len());
+    let mut live_no_tiny = 0_u64;
+    let mut emitted = 0_usize;
+    let mut total_survivors = 0_usize;
+    for task in tasks {
+        intents.extend(task.intents);
+        live_no_tiny += task.live_no_tiny;
+        emitted += task.emitted;
+        total_survivors += task.survivors;
+        tile_specs.push((task.start, task.row_run.len(), task.survivors));
+        tiny_indices.extend(task.tiny_indices);
+        die_list.extend(task.dies);
+    }
+    Ok(FusedSettledStages {
+        active_tiles,
+        intents,
+        fates: PrecomputedSplitFates {
+            tile_len: sub_len,
+            tile_specs,
+            live_no_tiny,
+            emitted,
+            total_survivors,
+            tiny_indices,
+            die_list,
+        },
+    })
 }
 
 /// Legacy Stage 1–3 tile kernel reading full `Decision::gradients` when
@@ -13348,6 +13897,74 @@ fn try_decide_fused_sensed_v1(
             Ok(true) => {
                 device_nanoseconds =
                     device_nanoseconds.saturating_add(device.last_device_nanoseconds());
+                let can_fuse_all_stages = ov.run_fused_chem
+                    && ov.watch_organism.is_none()
+                    && n >= 1_024
+                    && worker_budget > 1
+                    && rules.v2.feature_bitmask() == 0
+                    && rules.contact.is_none()
+                    && rules.recurrent_state_width == 0
+                    && !rules.variant.decides_from_zero()
+                    && matches!(rules.exchange, ExchangeKernel::GridCicV1)
+                    && flat_outputs.output_width == ACTION_WIDTH
+                    && flat_outputs.values.len() == n.saturating_mul(ACTION_WIDTH);
+                if can_fuse_all_stages {
+                    match gather_and_settle_stage1to5_split_gpu_dots_fused(
+                        rules,
+                        from,
+                        rows,
+                        row_to_spatial,
+                        fused.chem_cells.as_slice(),
+                        fused.chem_grants.as_slice(),
+                        fused.chem_dots_words.as_slice(),
+                        meta_all,
+                        fused.accel.as_slice(),
+                        flat_outputs.values.as_slice(),
+                        ov.working,
+                        ov.settle_tiles,
+                        worker_budget,
+                    ) {
+                        Ok(FusedSettledStages {
+                            active_tiles,
+                            intents: settled_intents,
+                            fates: split_fates,
+                        }) if active_tiles > 0 => {
+                            ov.fused_chem_done = true;
+                            ov.working_spatial = true;
+                            ov.working_result = Some(Ok(()));
+                            ov.pre_settled_tiles = active_tiles;
+                            ov.fully_settled_tiles = active_tiles;
+                            ov.settled_intents = settled_intents;
+                            ov.settled_fates = Some(split_fates);
+                            ov.fused_accel_prefix = Some(comp_prefix);
+                            ov.fused_flat_held = true;
+                            return Ok(Some(Batched::Done {
+                                batched: count_u64(n),
+                                deferred: 0,
+                                device_nanoseconds,
+                            }));
+                        }
+                        Ok(_) => {
+                            let err = CoreError::StateConflict {
+                                operation: "fused sensed settle stages 1-5",
+                                detail: "fused settle did not complete; retrying canonical decide"
+                                    .to_owned(),
+                            };
+                            if ov.grants_applied {
+                                return Ok(Some(Batched::Fatal(err)));
+                            }
+                            ov.reset_for_fallback();
+                            return Err(err);
+                        }
+                        Err(err) => {
+                            if ov.grants_applied {
+                                return Ok(Some(Batched::Fatal(err)));
+                            }
+                            ov.reset_for_fallback();
+                            return Err(err);
+                        }
+                    }
+                }
                 match gather_and_pre_settle_stage123_fused(
                     rules,
                     rows,

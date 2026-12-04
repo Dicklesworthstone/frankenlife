@@ -320,7 +320,15 @@ submit from their collect. Each run below has its tallies equal to the rows abov
   5975WX, x86_64; sha256 `244f1a18…`) ends both worlds there with CPU controllers on 16 workers
   (`check-evolved-worlds.sh`, 2026-11-28 10:40–11:01). It is the first run on another host and architecture: the
   CPU route computes the Mac's bits on x86_64, as `flife-core`'s host-independent numerics intend. 06911d7's Metal
-  route is not covered: Linux has no Metal, and no Mac release `flife` has been built since 06911d7.
+  route was not covered by that Linux run.
+- **Observed (2026-12-03, Mac M5 Ultra):** A release `flife` built from commit:3dc252b (after 06911d7 and all
+  subsequent `flife-5ux` optimization waves; sha256 `a14178db…`) passed `check-evolved-worlds.sh` on Metal
+  controllers with 16 CPU workers (23:32–23:42, ending at host load 415):
+  - Interactive (8,192 ticks, 167.85 s / 48.81 t/s): `EQUAL` across all 8 checkpoints and digest
+    `595e2d90…3167b`, 171,539,139 batched Metal evaluations, 0 deferred, `|INV-03| = 3.253 × 10⁻⁹`.
+  - Desktop (8,192 ticks, 398.67 s / 20.55 t/s): `EQUAL` across all 32 checkpoints and digest
+    `4f7f1cf1…e7e8c9`, 718,710,484 batched Metal evaluations, 0 deferred, `|INV-03| = 2.125 × 10⁻⁹`.
+  This closes the post-06911d7 Mac Metal G4 parity gap across both evolved worlds.
 
 No simulation crate changed from 0fa85fb to commit:2219ec0.
 
@@ -328,6 +336,26 @@ To check another build, `experiments/fl034/check-evolved-worlds.sh FLIFE OUT_DIR
 both worlds for 8,192 ticks and compares them with these rows checkpoint by checkpoint. It prints EQUAL, or the
 first checkpoint where a world parts. A short probe misses such changes: d8a88aa's cone contraction left the
 Interactive world unchanged through tick 4,135.
+
+## Observed offscreen pipelined vs `--serial-frames` ABBA (not G6 evidence)
+
+Observed on 2026-12-03 on the Mac (M5 Ultra) with one release `flife-studio` binary built at commit:3dc252b
+(sha256 `9d221581…`), 3840 × 2160 (`--width 1920 --height 1080 --scale 2`), `--cpu-workers 16 --controllers metal
+--offscreen 8 --offscreen-zooms`, 4 interleaved ABBA rounds (`serial`, `pipelined`, `pipelined`, `serial`) from
+identical `flife branch` copies of evolved Interactive (tick 8,192, 22,559 live) and Desktop (tick 31,085, 92,692
+live) checkpoints:
+
+- **Interactive (~22.6k live, host load 38–47):** `serial` rendered 238 / 224 frames (`frame_times` p50 23.4 /
+  26.3 ms, `camera_latency_bound` p95 62.5 / 106.6 ms); `pipelined` rendered 240 / 240 frames (30.00 / 30.00 fps,
+  `frame_times` p50 9.3 / 8.6 ms, `frame_prepare` p50 5.9 / 5.4 ms, `frame_device` p50 7.6 / 7.8 ms,
+  `camera_latency` p95 76.0 / 75.4 ms, `camera_latency_bound` p95 86.2 / 80.9 ms).
+- **Desktop (~92.7k live, host load 42–203):** `serial` rendered 146 / 169 frames (`frame_times` p50 48.0 / 45.0 ms,
+  `frame_prepare` p50 20.6 / 17.7 ms, `frame_device` p50 8.7 / 9.3 ms, `camera_latency` p95 117.3 / 117.1 ms).
+  `pipelined #1` (load 57→51) lowered `frame_times` p50 to 27.4 ms (`frame_prepare` p50 18.6 ms, `frame_device`
+  p50 8.8 ms), below 33.3 ms even with 33.2 MB/frame offscreen readback, while shared-host CPU preemption caused
+  `frame_prepare` tail spikes (p99 613 ms; `pipelined #2` hit load 203 mid-run with `frame_prepare` p95 579 ms;
+  `frame_device` max stayed 16.5–19.3 ms across all rounds). A quiet-Mac Desktop ABBA and the operator-initiated
+  real-window `window_g6` run below remain required for G6.
 
 # FL-034 G6: the two profiles in a window (to run)
 

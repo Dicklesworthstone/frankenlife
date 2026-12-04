@@ -527,11 +527,11 @@ pub fn run_v3_cpu(
     if let Some(dir) = epoch_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
         let ep = V3RenderEpoch::from_world(&world);
-        std::fs::write(
-            dir.join(format!("epoch_{:06}.v3epoch", world.tick().get())),
-            ep.encode_bytes(),
-        )
-        .map_err(|e| io_err("write v3epoch", dir, &e))?;
+        crate::write_bytes_atomic(
+            &dir.join(format!("epoch_{:06}.v3epoch", world.tick().get())),
+            "write v3epoch",
+            &ep.encode_bytes(),
+        )?;
     }
     if let Some(dir) = render_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
@@ -583,11 +583,11 @@ pub fn run_v3_cpu(
             if let Some(dir) = epoch_dir
                 && want_epoch
             {
-                std::fs::write(
-                    dir.join(format!("epoch_{:06}.v3epoch", rep.tick.get())),
-                    epoch.encode_bytes(),
-                )
-                .map_err(|e| io_err("write v3epoch", dir, &e))?;
+                crate::write_bytes_atomic(
+                    &dir.join(format!("epoch_{:06}.v3epoch", rep.tick.get())),
+                    "write v3epoch",
+                    &epoch.encode_bytes(),
+                )?;
             }
             if let Some(dir) = render_dir
                 && want_png
@@ -776,11 +776,11 @@ pub fn run_v3_metal(
     if let Some(dir) = epoch_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
         let ep = V3RenderEpoch::from_world(&world);
-        std::fs::write(
-            dir.join(format!("epoch_{:06}.v3epoch", world.tick().get())),
-            ep.encode_bytes(),
-        )
-        .map_err(|e| io_err("write v3epoch", dir, &e))?;
+        crate::write_bytes_atomic(
+            &dir.join(format!("epoch_{:06}.v3epoch", world.tick().get())),
+            "write v3epoch",
+            &ep.encode_bytes(),
+        )?;
     }
     if let Some(dir) = render_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
@@ -832,11 +832,11 @@ pub fn run_v3_metal(
             if let Some(dir) = epoch_dir
                 && want_epoch
             {
-                std::fs::write(
-                    dir.join(format!("epoch_{:06}.v3epoch", ep.tick)),
-                    ep.encode_bytes(),
-                )
-                .map_err(|e| io_err("write v3epoch", dir, &e))?;
+                crate::write_bytes_atomic(
+                    &dir.join(format!("epoch_{:06}.v3epoch", ep.tick)),
+                    "write v3epoch",
+                    &ep.encode_bytes(),
+                )?;
             }
             if let Some(dir) = render_dir
                 && want_png
@@ -1093,37 +1093,34 @@ pub fn batch_render_v3_epochs_with_camera(
         }
         let pattern = out_dir.join("frame_%06d.png");
         let status = ProcessCommand::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-framerate"])
+            .arg(fps.max(1).to_string())
+            .arg("-i")
+            .arg(&pattern)
             .args([
-                "-y",
-                "-framerate",
-                &fps.max(1).to_string(),
-                "-i",
-                &pattern.to_string_lossy(),
                 "-vf",
-                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                crate::SRGB_TO_BT709_VF,
                 "-c:v",
                 "libx264",
+                "-pix_fmt",
+                "yuv420p",
                 "-crf",
                 "16",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "iec61966-2-1",
+                "-chroma_sample_location",
+                "left",
                 "-movflags",
                 "+faststart",
-                &mp4.to_string_lossy(),
             ])
+            .arg(mp4)
             .status()
             .map_err(|e| CoreError::MissingCapability {
                 capability: format!("ffmpeg video encoder unavailable: {e}"),
             })?;
         if !status.success() {
-            return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
-                path: mp4.display().to_string(),
-                problem: format!("ffmpeg exited with status {status}"),
-            }]));
+            return Err(CoreError::StateConflict {
+                operation: "ffmpeg v3 video encode",
+                detail: format!("ffmpeg exited with status {status}"),
+            });
         }
     }
 

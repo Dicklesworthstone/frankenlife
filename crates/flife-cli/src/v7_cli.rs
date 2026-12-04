@@ -1998,6 +1998,8 @@ pub fn batch_render_v7_video(
                 &fps.to_string(),
                 "-i",
                 "-",
+                "-vf",
+                crate::SRGB_TO_BT709_VF,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -2006,10 +2008,12 @@ pub fn batch_render_v7_video(
                 &crf.to_string(),
                 "-pix_fmt",
                 "yuv420p",
+                "-chroma_sample_location",
+                "left",
                 "-movflags",
                 "+faststart",
-                &vid.to_string_lossy(),
             ])
+            .arg(vid)
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| CoreError::StateConflict {

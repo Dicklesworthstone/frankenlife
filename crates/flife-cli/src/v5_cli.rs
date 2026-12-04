@@ -1002,7 +1002,7 @@ fn emit_v5_frame(
 ) -> Result<(), CoreError> {
     if let Some(ref edir) = opts.epoch_dir {
         let p = edir.join(format!("epoch_{frame_idx:06}.v5epoch"));
-        std::fs::write(&p, epoch.to_bytes()).map_err(|e| io_err("write v5epoch", &p, &e))?;
+        crate::write_bytes_atomic(&p, "write v5epoch", &epoch.to_bytes())?;
     }
     if let Some(ref rdir) = opts.render_dir {
         let p = rdir.join(format!("frame_{frame_idx:06}.png"));
@@ -1393,12 +1393,13 @@ pub fn batch_render_v5_epochs_with_camera(
         }
         let pattern = out_dir.join("frame_%06d.png");
         let status = ProcessCommand::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-framerate"])
+            .arg(fps.to_string())
+            .arg("-i")
+            .arg(&pattern)
             .args([
-                "-y",
-                "-framerate",
-                &fps.to_string(),
-                "-i",
-                &pattern.to_string_lossy(),
+                "-vf",
+                crate::SRGB_TO_BT709_VF,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -1407,6 +1408,8 @@ pub fn batch_render_v5_epochs_with_camera(
                 "16",
                 "-pix_fmt",
                 "yuv420p",
+                "-chroma_sample_location",
+                "left",
                 "-movflags",
                 "+faststart",
             ])

@@ -1625,10 +1625,7 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
             );
             if let Some(dir) = &opts.epoch_dir {
                 let p = dir.join(format!("tick_{start_tick:08}.v6epoch"));
-                std::fs::write(&p, epoch0.encode_bytes()).map_err(|e| CoreError::StateConflict {
-                    operation: "v6 write opening epoch",
-                    detail: format!("{e}"),
-                })?;
+                crate::write_bytes_atomic(&p, "v6 write opening epoch", &epoch0.encode_bytes())?;
             }
             if let Some(dir) = &opts.render_dir {
                 let p = dir.join(format!("frame_{start_tick:08}.png"));
@@ -1707,12 +1704,7 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
                     );
                     if let Some(dir) = &opts.epoch_dir {
                         let p = dir.join(format!("tick_{t:08}.v6epoch"));
-                        std::fs::write(&p, epoch.encode_bytes()).map_err(|e| {
-                            CoreError::StateConflict {
-                                operation: "v6 write epoch",
-                                detail: format!("{e}"),
-                            }
-                        })?;
+                        crate::write_bytes_atomic(&p, "v6 write epoch", &epoch.encode_bytes())?;
                     }
                     if let Some(dir) = &opts.render_dir {
                         let p = dir.join(format!("frame_{t:08}.png"));
@@ -1794,12 +1786,7 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
                 let epoch = V6RenderEpoch::from_cpu_world(&cpu, &opts.color_mode);
                 if let Some(dir) = &opts.epoch_dir {
                     let p = dir.join(format!("tick_{t:08}.v6epoch"));
-                    std::fs::write(&p, epoch.encode_bytes()).map_err(|e| {
-                        CoreError::StateConflict {
-                            operation: "v6 write epoch",
-                            detail: format!("{e}"),
-                        }
-                    })?;
+                    crate::write_bytes_atomic(&p, "v6 write epoch", &epoch.encode_bytes())?;
                 }
                 if let Some(dir) = &opts.render_dir {
                     let p = dir.join(format!("frame_{t:08}.png"));
@@ -1876,6 +1863,14 @@ fn write_v6_epoch_png_threads(
     camera: &V6CameraStyle,
     max_threads: usize,
 ) -> Result<(), CoreError> {
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| CoreError::StateConflict {
+            operation: "v6 png mkdir",
+            detail: format!("{e}"),
+        })?;
+    }
     let rgba = render_v6_rgba8_with_threads(epoch, *camera, max_threads);
     let png = fmn_codec::png::encode_rgba8(
         camera.width,
@@ -2015,12 +2010,13 @@ pub fn batch_render_v6_epochs_with_camera(
         }
         let pattern = out_dir.join("frame_%06d.png");
         let status = ProcessCommand::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-framerate"])
+            .arg(fps.to_string())
+            .arg("-i")
+            .arg(&pattern)
             .args([
-                "-y",
-                "-framerate",
-                &fps.to_string(),
-                "-i",
-                &pattern.to_string_lossy(),
+                "-vf",
+                crate::SRGB_TO_BT709_VF,
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -2029,10 +2025,12 @@ pub fn batch_render_v6_epochs_with_camera(
                 "16",
                 "-pix_fmt",
                 "yuv420p",
+                "-chroma_sample_location",
+                "left",
                 "-movflags",
                 "+faststart",
-                &vid.to_string_lossy(),
             ])
+            .arg(vid)
             .status()
             .map_err(|e| CoreError::StateConflict {
                 operation: "v6 ffmpeg spawn",

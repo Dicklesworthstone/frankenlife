@@ -11,6 +11,11 @@
 
 set -euo pipefail
 
+# Avoid GNU bash 5.1+ pipe heredoc self-deadlock under macOS XNU SMALL_PIPE_SIZE (512 B) pressure.
+if [[ "$(uname -s)" == "Darwin" && "${BASH_VERSINFO[0]:-0}" -ge 5 && -x /bin/bash && "${FLIFE_REEXEC_SYSTEM_BASH:-0}" != "1" ]]; then
+  exec env FLIFE_REEXEC_SYSTEM_BASH=1 /bin/bash "$0" ${1+"$@"}
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DIAGNOSTICS_PY="${SCRIPT_DIR}/diagnostics.py"

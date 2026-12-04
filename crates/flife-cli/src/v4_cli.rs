@@ -399,11 +399,11 @@ pub fn run_v4_cpu(
     if let Some(dir) = epoch_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
         let ep = V4RenderEpoch::from_world(&world);
-        std::fs::write(
-            dir.join(format!("epoch_{:07}.v4epoch", world.tick().get())),
-            ep.encode_bytes(),
-        )
-        .map_err(|e| io_err("write v4epoch", dir, &e))?;
+        crate::write_bytes_atomic(
+            &dir.join(format!("epoch_{:07}.v4epoch", world.tick().get())),
+            "write v4epoch",
+            &ep.encode_bytes(),
+        )?;
     }
     if let Some(dir) = render_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
@@ -479,11 +479,11 @@ pub fn run_v4_cpu(
             if let Some(dir) = epoch_dir
                 && want_epoch
             {
-                std::fs::write(
-                    dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
-                    ep.encode_bytes(),
-                )
-                .map_err(|e| io_err("write v4epoch", dir, &e))?;
+                crate::write_bytes_atomic(
+                    &dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
+                    "write v4epoch",
+                    &ep.encode_bytes(),
+                )?;
             }
             if let Some(dir) = render_dir
                 && want_png
@@ -705,11 +705,11 @@ pub fn run_v4_metal(
     if let Some(dir) = epoch_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create epoch dir", dir, &e))?;
         let ep = V4RenderEpoch::from_world(&world);
-        std::fs::write(
-            dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
-            ep.encode_bytes(),
-        )
-        .map_err(|e| io_err("write v4epoch", dir, &e))?;
+        crate::write_bytes_atomic(
+            &dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
+            "write v4epoch",
+            &ep.encode_bytes(),
+        )?;
     }
     if let Some(dir) = render_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
@@ -770,11 +770,11 @@ pub fn run_v4_metal(
             if let Some(dir) = epoch_dir
                 && want_epoch
             {
-                std::fs::write(
-                    dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
-                    ep.encode_bytes(),
-                )
-                .map_err(|e| io_err("write v4epoch", dir, &e))?;
+                crate::write_bytes_atomic(
+                    &dir.join(format!("epoch_{:07}.v4epoch", ep.base.tick)),
+                    "write v4epoch",
+                    &ep.encode_bytes(),
+                )?;
             }
             if let Some(dir) = render_dir
                 && want_png
@@ -999,24 +999,21 @@ pub fn batch_render_v4_epochs_with_camera(
         }
         let pattern = out_dir.join("frame_%06d.png");
         let status = ProcessCommand::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-framerate"])
+            .arg(fps.max(1).to_string())
+            .arg("-i")
+            .arg(&pattern)
             .args([
-                "-y",
-                "-framerate",
-                &fps.max(1).to_string(),
-                "-i",
-                &pattern.to_string_lossy(),
                 "-vf",
-                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                crate::SRGB_TO_BT709_VF,
                 "-c:v",
                 "libx264",
+                "-pix_fmt",
+                "yuv420p",
                 "-crf",
                 "16",
-                "-colorspace",
-                "bt709",
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "iec61966-2-1",
+                "-chroma_sample_location",
+                "left",
                 "-movflags",
                 "+faststart",
             ])

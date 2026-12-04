@@ -249,6 +249,13 @@ pub(crate) fn trailing_tick_sort_key(p: &std::path::Path) -> (Option<u64>, &std:
     (num, p.as_os_str())
 }
 
+/// Shared ffmpeg video filter converting sRGB frames (`PNG` or `rawvideo rgba`) into
+/// BT.709 limited-range `yuv420p` with left chroma siting and explicit BT.709 / sRGB VUI tags,
+/// matching [`PNG_TO_H264`] so QuickTime/Safari/Chrome never misread cellular MP4s as BT.601.
+pub(crate) const SRGB_TO_BT709_VF: &str = "scale=out_color_matrix=bt709:out_range=tv:\
+    out_chroma_loc=left,format=yuv420p,\
+    setparams=range=tv:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709";
+
 /// Verify `yuv420p` H.264 video parameters and `ffmpeg`/`libx264` availability before
 /// rendering frames or creating output directories (FL-051 capability honesty).
 pub(crate) fn preflight_video_encode(
@@ -321,5 +328,10 @@ mod cellular_helper_tests {
             preflight_video_encode(30, 128, 0),
             Err(flife_core::CoreError::InvalidConfig(_))
         ));
+    }
+
+    #[test]
+    fn srgb_to_bt709_vf_matches_canonical_png_to_h264_filter() {
+        assert_eq!(SRGB_TO_BT709_VF, PNG_TO_H264[1]);
     }
 }

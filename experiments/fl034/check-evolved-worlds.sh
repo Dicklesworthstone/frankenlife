@@ -9,6 +9,12 @@
 # first checkpoint where the world parts. Exit 0 when both are equal, 1 when either parts, 2 on usage errors.
 # On an M5 Ultra under load the Interactive world takes about 4 minutes and the Desktop world about 13.
 set -u
+
+# Avoid GNU bash 5.1+ pipe heredoc self-deadlock under macOS XNU SMALL_PIPE_SIZE (512 B) pressure.
+if [[ "$(uname -s)" == "Darwin" && "${BASH_VERSINFO[0]:-0}" -ge 5 && -x /bin/bash && "${FLIFE_REEXEC_SYSTEM_BASH:-0}" != "1" ]]; then
+  exec env FLIFE_REEXEC_SYSTEM_BASH=1 /bin/bash "$0" ${1+"$@"}
+fi
+
 FLIFE=${1:?usage: check-evolved-worlds.sh FLIFE OUT_DIR [CONTROLLERS] [WORKERS]}
 OUT=${2:?usage: check-evolved-worlds.sh FLIFE OUT_DIR [CONTROLLERS] [WORKERS]}
 if [[ "$(uname -s)" == Darwin ]]; then CONTROLLERS=${3:-metal}; else CONTROLLERS=${3:-cpu}; fi

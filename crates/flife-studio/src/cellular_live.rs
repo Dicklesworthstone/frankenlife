@@ -936,18 +936,14 @@ impl CellularEngine {
                 let mut tmp = V7World::new(engine.config().clone())?;
                 tmp.replace_state(Tick::new(tick), next_id, planes, v7_from_metal_orgs(orgs))?;
                 let out = dir.join(format!("studio_v7_tick_{tick:08}.flv7"));
-                let staging = tmp_path_for(&out);
-                tmp.save_checkpoint_file(&staging)?;
-                publish_atomic(&staging, &out)?;
+                tmp.save_checkpoint_file(&out)?;
                 Ok((tick, pop, out))
             }
             Self::V7Cpu { world } => {
                 let tick = world.tick().get();
                 let pop = world.organisms().len();
                 let out = dir.join(format!("studio_v7_tick_{tick:08}.flv7"));
-                let staging = tmp_path_for(&out);
-                world.save_checkpoint_file(&staging)?;
-                publish_atomic(&staging, &out)?;
+                world.save_checkpoint_file(&out)?;
                 Ok((tick, pop, out))
             }
             Self::V6Metal {
@@ -1059,8 +1055,7 @@ impl CellularEngine {
             }
             Self::V6Metal { engine, .. } => {
                 let tick = engine.tick();
-                let (_, _, orgs) = engine.snapshot_full()?;
-                Ok(orgs.into_iter().find(|o| o.id == id).map(|o| CellularWeightDump {
+                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
                     tick,
                     id: o.id,
                     lineage: o.lineage,
@@ -1083,8 +1078,8 @@ impl CellularEngine {
                 }))
             }
             Self::V5Metal { engine, .. } => {
-                let (tick, _, _, orgs) = engine.download_full_snapshot()?;
-                Ok(orgs.into_iter().find(|o| o.id == id).map(|o| CellularWeightDump {
+                let tick = engine.tick();
+                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
                     tick,
                     id: o.id,
                     lineage: o.lineage,
@@ -2569,17 +2564,39 @@ fn read_v7_req(shared: &SharedState) -> V7RenderRequest {
     }
 }
 
+struct WorkerGuard {
+    shared: Arc<SharedState>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl WorkerGuard {
+    fn stop_and_join(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.stop_and_join();
+    }
+}
+
 fn spawn_worker(
     mut engine: CellularEngine,
     shared: Arc<SharedState>,
-) -> Result<JoinHandle<()>, CoreError> {
+) -> Result<WorkerGuard, CoreError> {
     let initial = Arc::new(engine.snapshot(read_v7_req(&shared))?);
     if let Ok(mut guard) = shared.latest.lock() {
         *guard = Some(initial);
     }
-    thread::Builder::new()
+    let worker_shared = Arc::clone(&shared);
+    let handle = thread::Builder::new()
         .name("flife-cellular-sim".to_owned())
         .spawn(move || {
+            let shared = worker_shared;
             let mut inspect_seq: u64 = 0;
             while !shared.stop.load(Ordering::Relaxed) {
                 // Handle explicit `S` live checkpoint save on the owner thread (`INV-10` consistent boundary)
@@ -2743,7 +2760,11 @@ fn spawn_worker(
         .map_err(|err| CoreError::StateConflict {
             operation: "spawn cellular simulation worker",
             detail: err.to_string(),
-        })
+        })?;
+    Ok(WorkerGuard {
+        shared,
+        handle: Some(handle),
+    })
 }
 
 fn map_v7_render_request(
@@ -3151,7 +3172,7 @@ pub fn run_cellular_studio(
         ckpt_notice: Mutex::new(None),
         worker_error: Mutex::new(None),
     });
-    let worker = spawn_worker(engine, Arc::clone(&shared))?;
+    let mut worker = spawn_worker(engine, Arc::clone(&shared))?;
 
     emit_json(
         options.quiet,
@@ -4255,9 +4276,8 @@ pub fn run_cellular_studio(
         }
     }
 
-    // Clean shutdown of worker and window
-    shared.stop.store(true, Ordering::Relaxed);
-    let _ = worker.join();
+    // Clean shutdown of worker and window (WorkerGuard also enforces join on any early `?` error return)
+    worker.stop_and_join();
     if let RenderTarget::Window(mut preview) = target {
         let _ = preview.close();
     }
@@ -4556,6 +4576,27 @@ mod tests {
                 (metal_snap.tick, metal_snap.population),
                 (tick, pop),
                 "reloaded Metal {sub} checkpoint must preserve tick and population"
+            );
+            // Bit-exact `W` weight-dump parity between CPU and Metal across all 5 cellular generations!
+            if let Some(first_org) = cpu_snap.orgs.first() {
+                let d_cpu = reloaded_cpu
+                    .dump_weights_by_id(first_org.id)
+                    .expect("cpu dump_weights_by_id")
+                    .expect("live org on cpu");
+                let d_gpu = reloaded_metal
+                    .dump_weights_by_id(first_org.id)
+                    .expect("metal dump_weights_by_id")
+                    .expect("live org on metal");
+                assert_eq!((d_gpu.tick, d_gpu.id, d_gpu.lineage, d_gpu.generation), (d_cpu.tick, d_cpu.id, d_cpu.lineage, d_cpu.generation));
+                assert_eq!(d_gpu.genome_traits, d_cpu.genome_traits, "{sub} genome traits mismatch");
+                assert_eq!(d_gpu.weights_f16_bits, d_cpu.weights_f16_bits, "{sub} F16 weight bits mismatch");
+                assert!(!d_gpu.weights_f16_bits.is_empty());
+            }
+            assert!(
+                reloaded_metal
+                    .dump_weights_by_id(u64::MAX)
+                    .expect("absent id metal dump")
+                    .is_none()
             );
             reloaded_metal
                 .step_batch(1)

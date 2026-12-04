@@ -394,13 +394,13 @@ enum Command {
         #[arg(required = true, num_args = 2..)]
         experiments: Vec<PathBuf>,
     },
-    /// Print a run directory's committed state at one of its checkpoints
-    /// as NDJSON: a header, every live organism in identity order, with
-    /// `--field` the field's energy plane, with `--weights` an organism's
-    /// whole controller, and with `--diagnostics` read-only V2 tissue
-    /// geometry and `so2-motor` neural-agency diagnostics.
+    /// Print committed state as JSON/NDJSON from either a V1/V2 run directory
+    /// checkpoint (header, every live organism in identity order, plus optional
+    /// `--field`, `--weights`, and `--diagnostics`) or a sealed single-file
+    /// V3–V7 cellular checkpoint (`.flv7`/`.flv6`/`.flv5`/`.v6`/`.v4`, with
+    /// optional `--weights <ID>`).
     Inspect {
-        /// The run directory.
+        /// The V1/V2 run directory or sealed single-file V3–V7 checkpoint.
         run_dir: PathBuf,
         /// The committed tick of the checkpoint; the newest that restores
         /// if omitted.
@@ -1750,6 +1750,9 @@ fn main() -> ExitCode {
                 Ok(host) => host,
                 Err(code) => return code,
             };
+            if let Err(code) = reject_cellular_model_on_v1_command(&host, "flife transplant") {
+                return code;
+            }
             match flife_cli::transplant(
                 &package,
                 &host,

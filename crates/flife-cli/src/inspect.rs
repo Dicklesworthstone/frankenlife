@@ -627,7 +627,7 @@ pub struct CellularInspectedOrganism {
     pub energy: f64,
 }
 
-/// On-demand single-organism F16 controller weight dump from a sealed V3–V7 checkpoint (`INV-09`).
+/// On-demand single-organism genome & F16 controller weight dump from a sealed V3–V7 checkpoint (`INV-09`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CellularInspectedWeights {
     /// Record discriminator (`"weights"`).
@@ -640,6 +640,8 @@ pub struct CellularInspectedWeights {
     pub generation: u32,
     /// Number of stored F16 controller parameters.
     pub parameter_count: usize,
+    /// Heritable genome traits (e.g. V7 `[gene_id, interact_k]`, V4–V6 `base_chem`, V3 `affinity`).
+    pub genome_traits: Vec<f32>,
     /// Exact IEEE binary16 parameter bits.
     pub weights_f16_bits: Vec<u16>,
 }
@@ -692,7 +694,7 @@ fn summarize_cellular_orgs<T>(
     orgs: &[T],
     requested_weights: &[u64],
     mut extract: impl FnMut(&T) -> (u64, u64, u32, [f64; 2], f64),
-    mut extract_weights: impl FnMut(&T) -> Vec<u16>,
+    mut extract_weights: impl FnMut(&T) -> (Vec<f32>, Vec<u16>),
 ) -> Result<CellularOrgSummary, CoreError> {
     let mut lineages = BTreeSet::new();
     let mut max_gen = 0_u32;
@@ -712,9 +714,12 @@ fn summarize_cellular_orgs<T>(
         });
     }
     rows.sort_by(|a, b| {
-        b.energy
-            .total_cmp(&a.energy)
-            .then_with(|| a.id.cmp(&b.id))
+        match (a.energy.is_finite(), b.energy.is_finite()) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => b.energy.total_cmp(&a.energy),
+        }
+        .then_with(|| a.id.cmp(&b.id))
     });
     rows.truncate(16);
 
@@ -724,13 +729,14 @@ fn summarize_cellular_orgs<T>(
         for o in orgs {
             let (id, lineage, generation, _, _) = extract(o);
             if id == wanted_id {
-                let bits = extract_weights(o);
+                let (genome_traits, bits) = extract_weights(o);
                 found = Some(CellularInspectedWeights {
                     record: "weights",
                     id,
                     lineage,
                     generation,
                     parameter_count: bits.len(),
+                    genome_traits,
                     weights_f16_bits: bits,
                 });
                 break;
@@ -771,15 +777,27 @@ pub fn inspect_cellular_checkpoint(
     if !path.is_file() {
         return Ok(None);
     }
-    let raw = std::fs::read(path).map_err(|e| CoreError::StorageFailed {
-        operation: "read checkpoint",
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    if raw.len() < 8 {
-        return Ok(None);
+    let mut magic = [0_u8; 8];
+    {
+        use std::io::Read as _;
+        let mut f = std::fs::File::open(path).map_err(|e| CoreError::StorageFailed {
+            operation: "open checkpoint",
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        let mut n = 0;
+        while n < magic.len() {
+            let got = f.read(&mut magic[n..]).map_err(|e| CoreError::StorageFailed {
+                operation: "read checkpoint header",
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            })?;
+            if got == 0 {
+                return Ok(None);
+            }
+            n += got;
+        }
     }
-    let magic = &raw[..8];
     let format = if magic == V7_FILE_MAGIC {
         "v10-flv7"
     } else if magic == V6_FILE_MAGIC {
@@ -806,6 +824,14 @@ pub fn inspect_cellular_checkpoint(
         });
     }
 
+    let read_full = || {
+        std::fs::read(path).map_err(|e| CoreError::StorageFailed {
+            operation: "read checkpoint",
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })
+    };
+
     let req_ids: &[u64] = &options.weights;
     match format {
         "v10-flv7" => {
@@ -816,7 +842,12 @@ pub fn inspect_cellular_checkpoint(
                 world.organisms(),
                 req_ids,
                 |o| (o.id.get(), o.lineage.get(), o.generation, o.pos, o.energy),
-                |o| o.genome.weights_f16.clone(),
+                |o| {
+                    let mut traits = Vec::with_capacity(20);
+                    traits.extend_from_slice(&o.genome.gene_id);
+                    traits.extend_from_slice(&o.genome.interact_k);
+                    (traits, o.genome.weights_f16.clone())
+                },
             )?;
             Ok(Some(CellularCheckpointInspection {
                 schema: CELLULAR_INSPECT_SCHEMA,
@@ -837,6 +868,7 @@ pub fn inspect_cellular_checkpoint(
             }))
         }
         "v8-flv6" => {
+            let raw = read_full()?;
             let world = V6World::decode_checkpoint_v8(&raw)?;
             let cfg = world.validated().config();
             let field_energy = world.field.total_conserved_energy();
@@ -844,7 +876,7 @@ pub fn inspect_cellular_checkpoint(
                 world.organisms(),
                 req_ids,
                 |o| (o.id.get(), o.lineage.get(), o.generation, o.pos, o.energy),
-                |o| o.genome.weights_f16.clone(),
+                |o| (o.genome.base_chem.to_vec(), o.genome.weights_f16.clone()),
             )?;
             Ok(Some(CellularCheckpointInspection {
                 schema: CELLULAR_INSPECT_SCHEMA,
@@ -865,6 +897,7 @@ pub fn inspect_cellular_checkpoint(
             }))
         }
         "v7-flv5" => {
+            let raw = read_full()?;
             let world = V5World::decode_checkpoint_v7(&raw)?;
             let cfg = world.validated().config();
             let field_energy = world.field().total_energy();
@@ -880,7 +913,7 @@ pub fn inspect_cellular_checkpoint(
                         o.energy,
                     )
                 },
-                |o| o.genome.weights_f16.clone(),
+                |o| (o.genome.base_chem.to_vec(), o.genome.weights_f16.clone()),
             )?;
             Ok(Some(CellularCheckpointInspection {
                 schema: CELLULAR_INSPECT_SCHEMA,
@@ -901,6 +934,7 @@ pub fn inspect_cellular_checkpoint(
             }))
         }
         "v6-v4" => {
+            let raw = read_full()?;
             let world = V4World::decode_checkpoint_v6(&raw)?;
             let cfg = world.config().config();
             let field_energy: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
@@ -908,7 +942,7 @@ pub fn inspect_cellular_checkpoint(
                 world.organisms(),
                 req_ids,
                 |o| (o.id.get(), o.lineage.get(), 0, o.position, o.energy),
-                |o| o.genome.weights_f16.clone(),
+                |o| (o.genome.base_chem.to_vec(), o.genome.weights_f16.clone()),
             )?;
             Ok(Some(CellularCheckpointInspection {
                 schema: CELLULAR_INSPECT_SCHEMA,
@@ -929,6 +963,7 @@ pub fn inspect_cellular_checkpoint(
             }))
         }
         _ => {
+            let raw = read_full()?;
             let world = V3World::decode_checkpoint_v4(&raw)?;
             let cfg = world.config().config();
             let field_energy: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
@@ -944,7 +979,12 @@ pub fn inspect_cellular_checkpoint(
                         o.energy,
                     )
                 },
-                |o| o.genome.weights_f16.iter().map(|w| w.to_bits()).collect(),
+                |o| {
+                    (
+                        o.genome.affinity.iter().map(|&v| v as f32).collect(),
+                        o.genome.weights_f16.iter().map(|w| w.to_bits()).collect(),
+                    )
+                },
             )?;
             Ok(Some(CellularCheckpointInspection {
                 schema: CELLULAR_INSPECT_SCHEMA,
@@ -1018,6 +1058,7 @@ mod cellular_inspect_tests {
         assert_eq!(i7.population, w7.organisms().len());
         assert_eq!(i7.weights.len(), 1);
         assert_eq!(i7.weights[0].id, id7);
+        assert_eq!(i7.weights[0].genome_traits.len(), 20);
         assert!(!i7.weights[0].weights_f16_bits.is_empty());
 
         // Unsupported flag on single-file checkpoint must be refused explicitly.

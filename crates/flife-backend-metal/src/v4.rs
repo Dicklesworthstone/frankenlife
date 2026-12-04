@@ -1228,10 +1228,141 @@ impl MetalV4Engine {
         })
     }
 
+    fn decode_full_organism(
+        h_org: &[f32],
+        h_meta: &[u32],
+        h_weights: &[u32],
+        i: usize,
+        gslot_offset_words: usize,
+        total_params: usize,
+    ) -> V4MetalOrganism {
+        let ob = i * ORG_F32_STRIDE;
+        let mb = i * META_U32_STRIDE;
+        let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+        let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 6]) << 32);
+        let age_ticks = u64::from(h_meta[mb + 3]);
+        let cooldown_until = u64::from(h_meta[mb + 4]) | (u64::from(h_meta[mb + 7]) << 32);
+        let w_words_per_org = total_params.div_ceil(2);
+
+        let mut weights_f16 = Vec::with_capacity(total_params);
+        for k in 0..w_words_per_org {
+            let word = h_weights[gslot_offset_words + k];
+            weights_f16.push((word & 0xffff) as u16);
+            if weights_f16.len() < total_params {
+                weights_f16.push((word >> 16) as u16);
+            }
+        }
+
+        V4MetalOrganism {
+            id,
+            lineage,
+            age_ticks,
+            cooldown_until,
+            position: [f64::from(h_org[ob]), f64::from(h_org[ob + 1])],
+            velocity: [f64::from(h_org[ob + 2]), f64::from(h_org[ob + 3])],
+            heading: f64::from(h_org[ob + 4]),
+            energy: f64::from(h_org[ob + 5]),
+            prev_energy: f64::from(h_org[ob + 6]),
+            contact_count: h_org[ob + 7],
+            recurrent: [h_org[ob + 8], h_org[ob + 9], h_org[ob + 10], h_org[ob + 11]],
+            expressed_chem: [
+                h_org[ob + 12],
+                h_org[ob + 13],
+                h_org[ob + 14],
+                h_org[ob + 15],
+            ],
+            base_chem: [
+                h_org[ob + 16],
+                h_org[ob + 17],
+                h_org[ob + 18],
+                h_org[ob + 19],
+            ],
+            epigenetic_kick: [
+                h_org[ob + 20],
+                h_org[ob + 21],
+                h_org[ob + 22],
+                h_org[ob + 23],
+            ],
+            hetero_affinity: h_org[ob + 24],
+            base_polarity: h_org[ob + 25],
+            base_wedge: h_org[ob + 26],
+            base_adhesion: h_org[ob + 27],
+            adhesion: h_org[ob + 28],
+            contractile: h_org[ob + 29],
+            shear_crawl: h_org[ob + 30],
+            armor: h_org[ob + 31],
+            bite: h_org[ob + 32],
+            polarity_strength: h_org[ob + 33],
+            wedge: h_org[ob + 34],
+            weights_f16,
+        }
+    }
+
+    /// Pure read-only single-organism full genome & F16 neural weight dump by stable `id` (`INV-09`).
+    ///
+    /// Skips the field download entirely, skips the weight slab when `id` is absent, and reads
+    /// only live population rows plus the `gslot` prefix in `weights_slab`.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on Metal readback failure or out-of-range weight slot.
+    pub fn inspect_organism_weights(&self, id: u64) -> Result<Option<V4MetalOrganism>, CoreError> {
+        let n = self.population;
+        if n == 0 {
+            return Ok(None);
+        }
+        let mut h_meta = vec![0_u32; n * META_U32_STRIDE];
+        self.owner
+            .read(self.meta_cur, Purpose::Readback)?
+            .read(&mut h_meta)?;
+        let mut found: Option<(usize, usize)> = None;
+        for i in 0..n {
+            let mb = i * META_U32_STRIDE;
+            let row_id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
+            if row_id == id {
+                let gslot = h_meta[mb + 5] as usize;
+                if gslot >= self.max_pop {
+                    return Err(CoreError::LayoutMismatch {
+                        buffer: "v4 metal weight slot",
+                        detail: format!("gslot {gslot} out of range for max_pop {}", self.max_pop),
+                    });
+                }
+                found = Some((i, gslot));
+                break;
+            }
+        }
+        let Some((i, gslot)) = found else {
+            return Ok(None);
+        };
+        let mut h_org = vec![0.0_f32; n * ORG_F32_STRIDE];
+        self.owner
+            .read(self.org_cur, Purpose::Readback)?
+            .read(&mut h_org)?;
+        let w_words_per_org = self.shape.total_params.div_ceil(2);
+        let prefix_words = gslot
+            .checked_add(1)
+            .and_then(|slots| slots.checked_mul(w_words_per_org))
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "v4 metal weights prefix",
+                detail: format!("overflowing word count for gslot {gslot}"),
+            })?;
+        let mut h_weights = vec![0_u32; prefix_words];
+        self.owner
+            .read(self.weights_slab, Purpose::Readback)?
+            .read(&mut h_weights)?;
+        Ok(Some(Self::decode_full_organism(
+            &h_org,
+            &h_meta,
+            &h_weights,
+            i,
+            gslot * w_words_per_org,
+            self.shape.total_params,
+        )))
+    }
+
     /// Download the complete authoritative state (including F16 weights) for Checkpoint v6 or G4.
     ///
     /// # Errors
-    /// Returns [`CoreError`] on Metal readback failure.
+    /// Returns [`CoreError`] on Metal readback failure or out-of-range weight slot.
     pub fn download_snapshot(&self) -> Result<V4MetalSnapshot, CoreError> {
         let mut q = [0_u32; QUEUE_WORDS];
         self.owner
@@ -1247,7 +1378,7 @@ impl MetalV4Engine {
         let n = self.population;
         let mut organisms = Vec::with_capacity(n);
         if n > 0 {
-            let w_words_per_org = self.shape.total_params / 2;
+            let w_words_per_org = self.shape.total_params.div_ceil(2);
             let mut h_org = vec![0.0_f32; n * ORG_F32_STRIDE];
             let mut h_meta = vec![0_u32; n * META_U32_STRIDE];
             let mut h_weights = vec![0_u32; self.max_pop * w_words_per_org];
@@ -1262,63 +1393,22 @@ impl MetalV4Engine {
                 .read(&mut h_weights)?;
 
             for i in 0..n {
-                let ob = i * ORG_F32_STRIDE;
                 let mb = i * META_U32_STRIDE;
-                let id = u64::from(h_meta[mb]) | (u64::from(h_meta[mb + 1]) << 32);
-                let lineage = u64::from(h_meta[mb + 2]) | (u64::from(h_meta[mb + 6]) << 32);
-                let age_ticks = u64::from(h_meta[mb + 3]);
-                let cooldown_until = u64::from(h_meta[mb + 4]) | (u64::from(h_meta[mb + 7]) << 32);
                 let gslot = h_meta[mb + 5] as usize;
-                let w_src = &h_weights[gslot * w_words_per_org..(gslot + 1) * w_words_per_org];
-                let mut weights_f16 = Vec::with_capacity(self.shape.total_params);
-                for &word in w_src {
-                    weights_f16.push((word & 0xffff) as u16);
-                    weights_f16.push((word >> 16) as u16);
+                if gslot >= self.max_pop {
+                    return Err(CoreError::LayoutMismatch {
+                        buffer: "v4 metal weight slot",
+                        detail: format!("gslot {gslot} out of range for max_pop {}", self.max_pop),
+                    });
                 }
-
-                organisms.push(V4MetalOrganism {
-                    id,
-                    lineage,
-                    age_ticks,
-                    cooldown_until,
-                    position: [f64::from(h_org[ob]), f64::from(h_org[ob + 1])],
-                    velocity: [f64::from(h_org[ob + 2]), f64::from(h_org[ob + 3])],
-                    heading: f64::from(h_org[ob + 4]),
-                    energy: f64::from(h_org[ob + 5]),
-                    prev_energy: f64::from(h_org[ob + 6]),
-                    contact_count: h_org[ob + 7],
-                    recurrent: [h_org[ob + 8], h_org[ob + 9], h_org[ob + 10], h_org[ob + 11]],
-                    expressed_chem: [
-                        h_org[ob + 12],
-                        h_org[ob + 13],
-                        h_org[ob + 14],
-                        h_org[ob + 15],
-                    ],
-                    base_chem: [
-                        h_org[ob + 16],
-                        h_org[ob + 17],
-                        h_org[ob + 18],
-                        h_org[ob + 19],
-                    ],
-                    epigenetic_kick: [
-                        h_org[ob + 20],
-                        h_org[ob + 21],
-                        h_org[ob + 22],
-                        h_org[ob + 23],
-                    ],
-                    hetero_affinity: h_org[ob + 24],
-                    base_polarity: h_org[ob + 25],
-                    base_wedge: h_org[ob + 26],
-                    base_adhesion: h_org[ob + 27],
-                    adhesion: h_org[ob + 28],
-                    contractile: h_org[ob + 29],
-                    shear_crawl: h_org[ob + 30],
-                    armor: h_org[ob + 31],
-                    bite: h_org[ob + 32],
-                    polarity_strength: h_org[ob + 33],
-                    wedge: h_org[ob + 34],
-                    weights_f16,
-                });
+                organisms.push(Self::decode_full_organism(
+                    &h_org,
+                    &h_meta,
+                    &h_weights,
+                    i,
+                    gslot * w_words_per_org,
+                    self.shape.total_params,
+                ));
             }
             organisms.sort_unstable_by_key(|o| o.id);
         }

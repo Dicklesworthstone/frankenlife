@@ -1199,6 +1199,129 @@ impl MetalV3Engine {
         })
     }
 
+    fn decode_full_organism(
+        m: &[u32],
+        st: &[f32],
+        held_slice: &[f32],
+        weights_slice: &[u32],
+        total_params: usize,
+    ) -> V3MetalOrganism {
+        let mut held_raw = [0.0_f32; RAW_OUT_LEN];
+        held_raw.copy_from_slice(held_slice);
+        let mut rec = [0.0_f32; REC_LEN];
+        rec.copy_from_slice(&st[16..24]);
+        let mut epi_kick = [0.0_f32; REC_LEN];
+        epi_kick.copy_from_slice(&st[24..32]);
+        let mut affinity = [0.0_f64; MOMENTS];
+        for k in 0..MOMENTS {
+            affinity[k] = f64::from(st[8 + k]);
+        }
+        let mut weights_f16 = Vec::with_capacity(total_params);
+        for &word in weights_slice {
+            weights_f16.push(F16::from_bits((word & 0xffff) as u16));
+            if weights_f16.len() < total_params {
+                weights_f16.push(F16::from_bits((word >> 16) as u16));
+            }
+        }
+        V3MetalOrganism {
+            id: u64::from(m[1]) | (u64::from(m[2]) << 32),
+            lineage: u64::from(m[3]) | (u64::from(m[4]) << 32),
+            generation: m[5],
+            birth_tick: u64::from(m[6]) | (u64::from(m[7]) << 32),
+            cooldown_until: u64::from(m[8]) | (u64::from(m[9]) << 32),
+            phase: m[10],
+            held_valid: m[11] != 0,
+            position: [f64::from(st[0]), f64::from(st[1])],
+            velocity: [f64::from(st[2]), f64::from(st[3])],
+            heading: f64::from(st[4]),
+            energy: f64::from(st[5]),
+            recent_energy_delta: f64::from(st[6]),
+            held_raw,
+            recurrent_state: rec,
+            affinity,
+            epigenetic_kick_dir: epi_kick,
+            weights_f16,
+        }
+    }
+
+    /// Pure read-only single-organism full genome & F16 neural weight dump by stable `id` (`INV-09`).
+    ///
+    /// Skips the 20-plane fluid/morphogen field and derived buffers entirely, skips weights when
+    /// `id` is absent, and reads only through the organism's live slot `s` in each organism buffer.
+    ///
+    /// # Errors
+    /// Returns [`CoreError`] on Metal readback failure or overflowing slot offsets.
+    pub fn inspect_organism_weights(&self, id: u64) -> Result<Option<V3MetalOrganism>, CoreError> {
+        if self.cap == 0 {
+            return Ok(None);
+        }
+        let mut h_meta = vec![0_u32; self.cap * ORG_META_STRIDE];
+        self.owner
+            .read(self.org_meta, Purpose::Readback)?
+            .read(&mut h_meta)?;
+        let mut found_slot: Option<usize> = None;
+        for s in 0..self.cap {
+            let m = &h_meta[s * ORG_META_STRIDE..(s + 1) * ORG_META_STRIDE];
+            if m[0] == 0 {
+                continue;
+            }
+            let row_id = u64::from(m[1]) | (u64::from(m[2]) << 32);
+            if row_id == id {
+                found_slot = Some(s);
+                break;
+            }
+        }
+        let Some(s) = found_slot else {
+            return Ok(None);
+        };
+        let slots_needed = s.checked_add(1).ok_or_else(|| CoreError::LayoutMismatch {
+            buffer: "v3 metal slot prefix",
+            detail: format!("overflowing slot count for slot {s}"),
+        })?;
+        let state_prefix = slots_needed
+            .checked_mul(ORG_STATE_STRIDE)
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "v3 metal state prefix",
+                detail: format!("overflowing state length for slot {s}"),
+            })?;
+        let held_prefix = slots_needed
+            .checked_mul(RAW_OUT_LEN)
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "v3 metal held prefix",
+                detail: format!("overflowing held length for slot {s}"),
+            })?;
+        let weight_words = self.total_params.div_ceil(2);
+        let weights_prefix = slots_needed
+            .checked_mul(weight_words)
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "v3 metal weights prefix",
+                detail: format!("overflowing weight length for slot {s}"),
+            })?;
+        let mut h_state = vec![0.0_f32; state_prefix];
+        let mut h_held = vec![0.0_f32; held_prefix];
+        let mut h_weights = vec![0_u32; weights_prefix];
+        self.owner
+            .read(self.org_state, Purpose::Readback)?
+            .read(&mut h_state)?;
+        self.owner
+            .read(self.org_held_raw, Purpose::Readback)?
+            .read(&mut h_held)?;
+        self.owner
+            .read(self.weights_u32, Purpose::Readback)?
+            .read(&mut h_weights)?;
+        let m = &h_meta[s * ORG_META_STRIDE..(s + 1) * ORG_META_STRIDE];
+        let st = &h_state[s * ORG_STATE_STRIDE..(s + 1) * ORG_STATE_STRIDE];
+        let held_slice = &h_held[s * RAW_OUT_LEN..(s + 1) * RAW_OUT_LEN];
+        let weights_slice = &h_weights[s * weight_words..(s + 1) * weight_words];
+        Ok(Some(Self::decode_full_organism(
+            m,
+            st,
+            held_slice,
+            weights_slice,
+            self.total_params,
+        )))
+    }
+
     /// Download the complete committed GPU state (for Checkpoint v4, rendering, or Gate G4 parity).
     ///
     /// # Errors
@@ -1216,7 +1339,7 @@ impl MetalV3Engine {
         self.owner.read(self.org_state, Purpose::Checkpointing)?.read(&mut h_state)?;
         let mut h_held = vec![0.0_f32; self.cap * RAW_OUT_LEN];
         self.owner.read(self.org_held_raw, Purpose::Checkpointing)?.read(&mut h_held)?;
-        let weight_words = self.total_params / 2;
+        let weight_words = self.total_params.div_ceil(2);
         let mut h_weights = vec![0_u32; self.cap * weight_words];
         self.owner.read(self.weights_u32, Purpose::Checkpointing)?.read(&mut h_weights)?;
 
@@ -1228,40 +1351,15 @@ impl MetalV3Engine {
                 continue;
             }
             let st = &h_state[s * ORG_STATE_STRIDE..(s + 1) * ORG_STATE_STRIDE];
-            let mut held_raw = [0.0_f32; RAW_OUT_LEN];
-            held_raw.copy_from_slice(&h_held[s * RAW_OUT_LEN..(s + 1) * RAW_OUT_LEN]);
-            let mut rec = [0.0_f32; REC_LEN];
-            rec.copy_from_slice(&st[16..24]);
-            let mut epi_kick = [0.0_f32; REC_LEN];
-            epi_kick.copy_from_slice(&st[24..32]);
-            let mut affinity = [0.0_f64; MOMENTS];
-            for k in 0..MOMENTS {
-                affinity[k] = f64::from(st[8 + k]);
-            }
-            let mut weights_f16 = Vec::with_capacity(self.total_params);
-            for &word in &h_weights[s * weight_words..(s + 1) * weight_words] {
-                weights_f16.push(F16::from_bits((word & 0xffff) as u16));
-                weights_f16.push(F16::from_bits((word >> 16) as u16));
-            }
-            organisms.push(V3MetalOrganism {
-                id: u64::from(m[1]) | (u64::from(m[2]) << 32),
-                lineage: u64::from(m[3]) | (u64::from(m[4]) << 32),
-                generation: m[5],
-                birth_tick: u64::from(m[6]) | (u64::from(m[7]) << 32),
-                cooldown_until: u64::from(m[8]) | (u64::from(m[9]) << 32),
-                phase: m[10],
-                held_valid: m[11] != 0,
-                position: [f64::from(st[0]), f64::from(st[1])],
-                velocity: [f64::from(st[2]), f64::from(st[3])],
-                heading: f64::from(st[4]),
-                energy: f64::from(st[5]),
-                recent_energy_delta: f64::from(st[6]),
-                held_raw,
-                recurrent_state: rec,
-                affinity,
-                epigenetic_kick_dir: epi_kick,
-                weights_f16,
-            });
+            let held_slice = &h_held[s * RAW_OUT_LEN..(s + 1) * RAW_OUT_LEN];
+            let weights_slice = &h_weights[s * weight_words..(s + 1) * weight_words];
+            organisms.push(Self::decode_full_organism(
+                m,
+                st,
+                held_slice,
+                weights_slice,
+                self.total_params,
+            ));
         }
         organisms.sort_by_key(|o| o.id);
 

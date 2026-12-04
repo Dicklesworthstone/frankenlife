@@ -1116,16 +1116,14 @@ impl CellularEngine {
                 }))
             }
             Self::V4Metal { engine, .. } => {
-                let snap = engine.download_snapshot()?;
-                Ok(snap.organisms.into_iter().find(|o| o.id == id).map(|o| {
-                    CellularWeightDump {
-                        tick: snap.tick,
-                        id: o.id,
-                        lineage: o.lineage,
-                        generation: 0,
-                        genome_traits: o.base_chem.to_vec(),
-                        weights_f16_bits: o.weights_f16,
-                    }
+                let tick = engine.tick();
+                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
+                    tick,
+                    id: o.id,
+                    lineage: o.lineage,
+                    generation: 0,
+                    genome_traits: o.base_chem.to_vec(),
+                    weights_f16_bits: o.weights_f16,
                 }))
             }
             Self::V4Cpu { world } => {
@@ -1142,16 +1140,14 @@ impl CellularEngine {
                 }))
             }
             Self::V3Metal { engine, .. } => {
-                let snap = engine.download_snapshot()?;
-                Ok(snap.organisms.into_iter().find(|o| o.id == id).map(|o| {
-                    CellularWeightDump {
-                        tick: snap.tick,
-                        id: o.id,
-                        lineage: o.lineage,
-                        generation: o.generation,
-                        genome_traits: o.affinity.iter().map(|&v| v as f32).collect(),
-                        weights_f16_bits: o.weights_f16.iter().map(|w| w.to_bits()).collect(),
-                    }
+                let tick = engine.tick();
+                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
+                    tick,
+                    id: o.id,
+                    lineage: o.lineage,
+                    generation: o.generation,
+                    genome_traits: o.affinity.iter().map(|&v| v as f32).collect(),
+                    weights_f16_bits: o.weights_f16.iter().map(|w| w.to_bits()).collect(),
                 }))
             }
             Self::V3Cpu { world } => {

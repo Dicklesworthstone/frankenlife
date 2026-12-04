@@ -250,4 +250,23 @@ fn v4_gate_g4_active_mitosis_gap_predation_and_ablation_parity() {
     );
     assert!(tot_rel < 5e-3, "total energy diverged during active mitosis: {tot_rel}");
     assert!(pop_rel < 0.05, "population diverged during active mitosis: {pop_rel}");
+
+    // Targeted single-organism weight inspection matches full snapshot bit-for-bit without reading field.
+    let full = metal.download_snapshot().expect("v4 download_snapshot");
+    if let Some(sample) = full.organisms.first() {
+        let single = metal
+            .inspect_organism_weights(sample.id)
+            .expect("v4 inspect_organism_weights")
+            .expect("living v4 org must resolve");
+        assert_eq!(single.id, sample.id);
+        assert_eq!(single.lineage, sample.lineage);
+        assert_eq!(single.base_chem, sample.base_chem);
+        assert_eq!(single.weights_f16, sample.weights_f16);
+    }
+    assert!(
+        metal
+            .inspect_organism_weights(u64::MAX)
+            .expect("absent v4 id")
+            .is_none()
+    );
 }

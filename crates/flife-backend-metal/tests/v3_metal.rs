@@ -228,4 +228,24 @@ fn v3_1_metal_matches_cpu_with_weber_fechner_shading_tight_junctions_clonal_fide
     );
     assert!(tot_rel < 5e-3, "V3.1 total energy diverged: {tot_rel}");
     assert!(pop_rel < 0.05, "V3.1 population diverged: {pop_rel}");
+
+    // Targeted single-organism weight inspection matches full snapshot bit-for-bit without reading field.
+    let full = metal.download_snapshot().expect("v3 download_snapshot");
+    if let Some(sample) = full.organisms.first() {
+        let single = metal
+            .inspect_organism_weights(sample.id)
+            .expect("v3 inspect_organism_weights")
+            .expect("living v3 org must resolve");
+        assert_eq!(single.id, sample.id);
+        assert_eq!(single.lineage, sample.lineage);
+        assert_eq!(single.generation, sample.generation);
+        assert_eq!(single.affinity, sample.affinity);
+        assert_eq!(single.weights_f16, sample.weights_f16);
+    }
+    assert!(
+        metal
+            .inspect_organism_weights(u64::MAX)
+            .expect("absent v3 id")
+            .is_none()
+    );
 }

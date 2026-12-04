@@ -1,6 +1,6 @@
 # FL-045: Full-Evaluation 400k Screenshot-Scale Operating Profile (`presets/screenshot-world.toml`)
 
-> **Status:** **Observed (`5ee847f` baseline 2026-11-27; updated with GPU-resident fused Phase-3 sensing + Phase-4 controller chaining and 8,192-tick ecological carrying-capacity proof on `flife-ksj`, and Wave-26 non-GPU wall elimination + GPU chemistry dots on `flife-y6x`, 2026-11-30)** — complete energy/environment preset (`presets/screenshot-world.toml`), preflight memory admission, compact CPU/Metal parity tests (`crates/flife-cli/tests/screenshot_preset.rs`), real Apple M5 Ultra Metal full-evaluation 400k measurements, and 8,192-tick evolved-ecology stability check with explicit capacity-limit accounting per M4's exit decision (*"Publish full-profile measurements or a precise capacity limit"*, plan §22.1).
+> **Status:** **Observed (`5ee847f` baseline 2026-11-27; updated with GPU-resident fused Phase-3 sensing + Phase-4 controller chaining and 8,192-tick ecological carrying-capacity proof on `flife-ksj`, Wave-26 non-GPU wall elimination + GPU chemistry dots on `flife-y6x`, 2026-11-30, and Wave-27 L1D-striped Stage 1–5 + Phase-8 split fusion on `flife-5ux`, 2026-12-04)** — complete energy/environment preset (`presets/screenshot-world.toml`), preflight memory admission, compact CPU/Metal parity tests (`crates/flife-cli/tests/screenshot_preset.rs`), real Apple M5 Ultra Metal full-evaluation 400k measurements, and 8,192-tick evolved-ecology stability check with explicit capacity-limit accounting per M4's exit decision (*"Publish full-profile measurements or a precise capacity limit"*, plan §22.1).
 >
 > **Four-Claims discipline:** Performance measurements on named hardware establish none of the four scientific claims (Rules, Implementation, Visual, Ecological). Ledger residual `|INV-03|`, bit-exact 0-ULP digests, genome distinctness, and multi-generation lineage/topology diversity are reported alongside distinct simulation, wall, and GPU clocks.
 
@@ -72,6 +72,20 @@ Eliminating the top host-CPU bottlenecks outside Phase 3+4 without changing a si
 | `desktop-world` 100k, `128t`, `--every 1`, `w=16` (`flife-y6x`, 32 births) | **`39.59` median (`42.94` peak)** | **`25.26` median (`23.29` min)** | **`12.99`** | **`23.71s` / `8.16s`** (`real 5.33s`) | `2.22 GiB` | `0 / 12,800,521` | `9584bef6…` (exact) |
 
 - **Speedup vs prior baselines (`screenshot-world` 400k):** **`2.67×`** median (**`2.88×`** peak) vs FL-045 (`5ee847f`, `6.46 t/s`), **`1.31×`** median (**`1.36×`** peak) vs `flife-ksj` (`13.18 t/s`), cutting `w=16` total `user` CPU from `79.65s → 65.69s` (`-17.5%` total, `~-32.5%` steady CPU/tick) and delivering **`68.8–69.0 Gparam-evals/s`** median (**`74.2 Gparam-evals/s`** peak) end-to-end; `desktop-world` (100k, `1.00B` params/tick) crossed **`40 t/s` (`39.59–40.04` median, `43.46` peak)**.
+
+### Wave-27 L1D-Striped Stage 1–5 + Phase-8 Split Fusion (`flife-5ux`, 2026-12-04)
+
+Fusing plain-V1 GPU-dots `Working` gather, Stages 1–3, Stages 4–5 (emission + birth intents), and Phase-8 `SplitTile` pre-check into one parallel pass via 64-organism (`~15 KiB`) L1D stripes (`gather_and_settle_stage1to5_split_gpu_dots_fused` → `gather_and_pre_settle_gpu_dots_accel_tile` + out-of-line zero-copy `settle_stage45_and_split_chunk`, storing `PrecomputedSplitFates` on `OverlapPhase56`, `crates/flife-engine/src/world.rs`), alongside `#[inline]` on `Organism::check` and `Organism::lineage_key` (`crates/flife-engine/src/population.rs`), removes two full `~100 MB` `Working` DRAM sweeps and two Rayon worker barriers per tick (`0 B` scratch growth, `#![forbid(unsafe_code)]`, canonical lowest-identity finiteness error precedence preserved):
+
+| Interleaved ABBA (`Wave 26` `0ebc92f` → `Wave 27`, Apple M5 Ultra, `release`, `loadavg 39.0–42.5`) | Steady Latency (`ms/tick`) | Steady Throughput (`t/s`) | CPU `user` / `sys` (`time -p`) | Deferrals | 0-ULP Digest |
+|---|---|---|---|---|---|
+| `desktop-world` 100k, `128t`, `w=16` (A/B/B/A mean) | `28.12 →` **`26.48`** (**`-5.8%`**, every W27 round faster: `26.55/26.42` vs `28.38/27.86`) | `35.56 →` **`37.76`** (peak `39.37`) | `23.99→23.84s` / `9.04→` **`8.35s`** (`-7.6%`) | `0 / 12,800,521` | `9584bef6…` (exact, `\|INV-03\| 7.37e-11`) |
+| `screenshot-world` 400k, `64t`, `w=24` (A/B/B/A mean) | `61.50 →` **`59.02`** (**`-4.0%`**, best W27 median `57.83 ms` / `17.29 t/s` at load `40–42`) | `16.26 →` **`16.94`** (peak `17.58`) | `69.63→70.20s` / `28.56→30.01s` | `0 / 25,600,000` | `27bb8907…` (exact, `\|INV-03\| 1.77e-12`) |
+
+Lifecycle 0-ULP parity checks (`0` deferrals, `0` reference fallback ticks):
+- `screenshot-world` 400k `96t` (`27` births): exact digest `fec952fa569c72042e6b02ac5c9f5600a57be67fb7eb6d627cadde083da06fc0` (`|INV-03| = 3.271e-11`).
+- `desktop-world` seed `2022` `512t` (`87,500` deaths across chemistry/maintenance/motion, `2,766` births, `24` topology mutations across all 5 topologies): exact digest `5bcd030ff29c6a87564a62028789873ad4c14614f17d552699bc5d1376762318` matching Wave-26 `0ebc92f` bit-for-bit (`12.97 s` vs `13.77 s`, `-5.8%`, `|INV-03| = 1.245e-10`).
+- Independent scalar-oracle unit regressions: `test:flife-engine::src/world.rs::fused_gpu_dots_stage1to5_split_matches_reference_and_enforces_finiteness` (births, deaths, emissions, `0 B` steady scratch growth, multi-tile NaN fault refusal) and `test:flife-field::src/deposit.rs::reduce_run_const_multiplicity_1_2_3_4_plus_matches_scalar_oracle_bit_exact`.
 
 ---
 

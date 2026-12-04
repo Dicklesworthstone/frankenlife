@@ -3571,7 +3571,10 @@ impl World {
         ) = match overlap {
             Some(ov) => {
                 let valid_spatial = !row_to_spatial.is_empty() && ov.working_spatial;
-                let full_tiles = if valid_spatial {
+                let full_tiles = if valid_spatial
+                    && settle_state.backend.is_none()
+                    && watch.organism.is_none()
+                {
                     ov.fully_settled_tiles
                 } else {
                     0
@@ -9628,42 +9631,27 @@ fn gather_and_pre_settle_stage123_fused(
     Ok(active_tiles)
 }
 
-/// Out-of-line hot tile runner fusing Working-gather, Stages 1–3 (chemistry,
-/// maintenance, motion), Stages 4–5 (emission, birth intents), and Phase-8
-/// split/tiny pre-check into ONE single pass over `working` when GPU chemistry
-/// dots and `flat_outputs` are both ready.
-///
-/// Stages all 6 random spatial gathers (`cells`, `dots`, `grants`, `meta`,
-/// `accels`, and `flat_rows`) across 4 organisms upfront so DRAM misses overlap
-/// concurrently, eliminating 2 full ~100 MB `Working` DRAM sweeps and 2 worker
-/// barriers while preserving 0-ULP bit-identical flows, emissions, intents, and
-/// split fates.
+/// Out-of-line L1D-hot Stage 4–5 + Phase-8 split/tiny leaf runner operating on
+/// a small chunk of `Working` rows (`<= 64` organisms, ~15 KiB) written just
+/// beforehand by [`gather_and_pre_settle_gpu_dots_accel_tile`]. Keeping Stage
+/// 4–5 separate from Stage 1–3's 4-way gather arrays preserves tight ARM64/x86
+/// register allocation and avoids copying 144-byte `flat_rows` entries by value.
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "single-pass 4-way batched Stage 1-5 + split tile kernel keeping Working L1-resident"
+    reason = "compact L1D-hot Stage 4-5 + split leaf avoiding register spills with Stage 1-3"
 )]
-fn gather_and_settle_gpu_dots_stage1to5_split_tile(
+fn settle_stage45_and_split_chunk(
     rules: &Rules,
     action_layout: &flife_neural::ActionLayout,
     from: Tick,
     dt: f64,
-    base_basal: f64,
     min_attempt_energy: f64,
     safe_repro_bounds: bool,
     tiny_threshold: f64,
-    start: usize,
-    spatial_slice: &[u32],
-    decision_count: usize,
-    cell_quads: &[[u32; FUSED_CHEMISTRY_CELL_WORDS]],
-    dot_octs: &[[u32; FUSED_CHEMISTRY_DOT_WORDS]],
-    grants: &[[f64; 4]],
-    meta: &[[f64; 4]],
-    accels: &[[f64; 2]],
+    chunk_start: usize,
     flat_rows: &[[f32; ACTION_WIDTH]],
-    row_run: &[Organism],
-    sub_run: &mut [Working],
+    sub_chunk: &mut [Working],
     buf: &mut SettleTileBuf,
     intents: &mut Vec<(usize, BirthIntent)>,
     tiny_indices: &mut Vec<usize>,
@@ -9674,38 +9662,17 @@ fn gather_and_settle_gpu_dots_stage1to5_split_tile(
         spend_fraction: 0.0,
     };
     let mut live_no_tiny = 0_u64;
-    let mut tile_emitted = 0_usize;
-    let mut tile_survivors = 0_usize;
+    let mut chunk_emitted = 0_usize;
+    let mut chunk_survivors = 0_usize;
 
-    let mut settle_one = |offset: usize,
-                          dec_idx: u32,
-                          committed_org: &Organism,
-                          cells: [u32; FUSED_CHEMISTRY_CELL_WORDS],
-                          dots: [f64; 4],
-                          grant: [f64; 4],
-                          m_row: [f64; 4],
-                          accel: [f64; 2],
-                          raw_arr: &[f32; ACTION_WIDTH],
-                          slot: &mut Working|
-     -> Result<(), CoreError> {
+    for (offset, slot) in sub_chunk.iter_mut().enumerate() {
+        let s_idx = slot.decision_index as usize;
+        let raw_arr = flat_rows.get(s_idx).ok_or_else(|| CoreError::StateConflict {
+            operation: "settle stages 1-5 fused",
+            detail: format!("flat output index {s_idx} out of bounds"),
+        })?;
         HeldOutput::check_v1_outputs_finite(raw_arr)?;
-        let mut budget = EnergyBudget::new(committed_org.energy)?;
-        let uptake = rules
-            .chemistry
-            .settle_from_dots_4(dots, grant, cells, &mut budget)?;
-        settle_stage123_one(
-            rules,
-            base_basal,
-            committed_org,
-            dec_idx,
-            uptake,
-            budget,
-            [m_row[2], m_row[3]],
-            accel,
-            slot,
-            &mut buf.flows,
-        )?;
-        let row_idx = start + offset;
+        let row_idx = chunk_start + offset;
         if slot.vitality.is_alive() {
             if safe_repro_bounds
                 && (from < slot.cooldown_deadline
@@ -9747,7 +9714,7 @@ fn gather_and_settle_gpu_dots_stage1to5_split_tile(
                 )?;
             }
         }
-        tile_emitted += usize::from(slot.emitted);
+        chunk_emitted += usize::from(slot.emitted);
         if slot.has_intent {
             live_no_tiny += 1;
         } else if slot.vitality.is_alive() {
@@ -9761,99 +9728,94 @@ fn gather_and_settle_gpu_dots_stage1to5_split_tile(
                 match slot.vitality.fate()? {
                     Fate::Survives => {
                         live_no_tiny += 1;
-                        tile_survivors += 1;
+                        chunk_survivors += 1;
                     }
                     Fate::Dies(stage) => dies.push((row_idx, stage)),
                 }
             }
         } else {
             match slot.vitality.fate()? {
-                Fate::Survives => tile_survivors += 1,
+                Fate::Survives => chunk_survivors += 1,
                 Fate::Dies(stage) => dies.push((row_idx, stage)),
             }
         }
-        Ok(())
-    };
-
-    let (sp_quads, sp_rem) = spatial_slice.as_chunks::<4>();
-    let (org_quads, org_rem) = row_run.as_chunks::<4>();
-    let (sub_quads, sub_rem) = sub_run.as_chunks_mut::<4>();
-    let mut base_off = 0_usize;
-    for ((&[d0, d1, d2, d3], org4), sub4) in sp_quads
-        .iter()
-        .zip(org_quads.iter())
-        .zip(sub_quads.iter_mut())
-    {
-        let s0 = d0 as usize;
-        let s1 = d1 as usize;
-        let s2 = d2 as usize;
-        let s3 = d3 as usize;
-        if s0 >= decision_count
-            || s1 >= decision_count
-            || s2 >= decision_count
-            || s3 >= decision_count
-        {
-            for dec_idx in [d0, d1, d2, d3] {
-                if (dec_idx as usize) >= decision_count {
-                    return Err(err_pre_settle_decision_index(dec_idx, decision_count));
-                }
-            }
-        }
-        let c4 = [
-            cell_quads[s0],
-            cell_quads[s1],
-            cell_quads[s2],
-            cell_quads[s3],
-        ];
-        let dots4 = [
-            unpack_chem_dots_4(&dot_octs[s0]),
-            unpack_chem_dots_4(&dot_octs[s1]),
-            unpack_chem_dots_4(&dot_octs[s2]),
-            unpack_chem_dots_4(&dot_octs[s3]),
-        ];
-        let g4 = [grants[s0], grants[s1], grants[s2], grants[s3]];
-        let m4 = [meta[s0], meta[s1], meta[s2], meta[s3]];
-        let a4 = [accels[s0], accels[s1], accels[s2], accels[s3]];
-        let raw4 = [flat_rows[s0], flat_rows[s1], flat_rows[s2], flat_rows[s3]];
-        let dec4 = [d0, d1, d2, d3];
-        for k in 0..4 {
-            settle_one(
-                base_off + k,
-                dec4[k],
-                &org4[k],
-                c4[k],
-                dots4[k],
-                g4[k],
-                m4[k],
-                a4[k],
-                &raw4[k],
-                &mut sub4[k],
-            )?;
-        }
-        base_off += 4;
     }
-    for (rem_idx, ((&dec_idx, committed_org), slot)) in sp_rem
-        .iter()
-        .zip(org_rem.iter())
-        .zip(sub_rem.iter_mut())
-        .enumerate()
-    {
-        let s_idx = dec_idx as usize;
-        if s_idx >= decision_count {
-            return Err(err_pre_settle_decision_index(dec_idx, decision_count));
-        }
-        settle_one(
-            base_off + rem_idx,
-            dec_idx,
-            committed_org,
-            cell_quads[s_idx],
-            unpack_chem_dots_4(&dot_octs[s_idx]),
-            grants[s_idx],
-            meta[s_idx],
-            accels[s_idx],
-            &flat_rows[s_idx],
-            slot,
+    Ok((live_no_tiny, chunk_emitted, chunk_survivors))
+}
+
+/// Fused tile runner processing each tile in L1D-resident 64-organism mini-stripes
+/// (~15 KiB of `Working`): Stage 1–3 via [`gather_and_pre_settle_gpu_dots_accel_tile`]
+/// followed immediately on the same L1-hot slice by [`settle_stage45_and_split_chunk`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "L1D-striped Stage 1-3 + Stage 4-5 + split tile coordinator"
+)]
+fn gather_and_settle_gpu_dots_stage1to5_split_tile(
+    rules: &Rules,
+    action_layout: &flife_neural::ActionLayout,
+    from: Tick,
+    dt: f64,
+    base_basal: f64,
+    min_attempt_energy: f64,
+    safe_repro_bounds: bool,
+    tiny_threshold: f64,
+    start: usize,
+    spatial_slice: &[u32],
+    decision_count: usize,
+    cell_quads: &[[u32; FUSED_CHEMISTRY_CELL_WORDS]],
+    dot_octs: &[[u32; FUSED_CHEMISTRY_DOT_WORDS]],
+    grants: &[[f64; 4]],
+    meta: &[[f64; 4]],
+    accels: &[[f64; 2]],
+    flat_rows: &[[f32; ACTION_WIDTH]],
+    row_run: &[Organism],
+    sub_run: &mut [Working],
+    buf: &mut SettleTileBuf,
+    intents: &mut Vec<(usize, BirthIntent)>,
+    tiny_indices: &mut Vec<usize>,
+    dies: &mut Vec<(usize, BudgetStage)>,
+) -> Result<(u64, usize, usize), CoreError> {
+    const L1_STRIPE: usize = 64;
+    let mut live_no_tiny = 0_u64;
+    let mut tile_emitted = 0_usize;
+    let mut tile_survivors = 0_usize;
+    let mut off = 0_usize;
+    while off < row_run.len() {
+        let end = (off + L1_STRIPE).min(row_run.len());
+        gather_and_pre_settle_gpu_dots_accel_tile(
+            rules,
+            &spatial_slice[off..end],
+            decision_count,
+            cell_quads,
+            dot_octs,
+            grants,
+            meta,
+            accels,
+            base_basal,
+            &row_run[off..end],
+            &mut sub_run[off..end],
+            buf,
         )?;
+        let (l, e, s) = settle_stage45_and_split_chunk(
+            rules,
+            action_layout,
+            from,
+            dt,
+            min_attempt_energy,
+            safe_repro_bounds,
+            tiny_threshold,
+            start + off,
+            flat_rows,
+            &mut sub_run[off..end],
+            buf,
+            intents,
+            tiny_indices,
+            dies,
+        )?;
+        live_no_tiny += l;
+        tile_emitted += e;
+        tile_survivors += s;
+        off = end;
     }
     Ok((live_no_tiny, tile_emitted, tile_survivors))
 }
@@ -13899,6 +13861,7 @@ fn try_decide_fused_sensed_v1(
                     device_nanoseconds.saturating_add(device.last_device_nanoseconds());
                 let can_fuse_all_stages = ov.run_fused_chem
                     && ov.watch_organism.is_none()
+                    && !ov.settle_tiles.is_empty()
                     && n >= 1_024
                     && worker_budget > 1
                     && rules.v2.feature_bitmask() == 0
@@ -13957,7 +13920,9 @@ fn try_decide_fused_sensed_v1(
                             return Err(err);
                         }
                         Err(err) => {
-                            if ov.grants_applied {
+                            if ov.grants_applied
+                                || matches!(err, CoreError::NumericalInvalid { .. })
+                            {
                                 return Ok(Some(Batched::Fatal(err)));
                             }
                             ov.reset_for_fallback();
@@ -17850,6 +17815,415 @@ mod tests {
                 }
             ),
             "expected held controller output error, got: {err:?}"
+        );
+        assert_eq!(fault_world.tick(), before_tick);
+        assert_eq!(fault_world.digest(), before_digest);
+    }
+
+    #[test]
+    fn fused_gpu_dots_stage1to5_split_matches_reference_and_enforces_finiteness() {
+        use super::{
+            ACTION_WIDTH, Arrangement, BufferLimits, CHANNELS, ControllerBackend, ControllerJob,
+            ControllerScratch, CoreError, FUSED_CHEMISTRY_CELL_WORDS, FUSED_CHEMISTRY_DOT_WORDS,
+            FUSED_CHEMISTRY_SKIP_CELL, FieldGrid, FieldState, FlatOutputs, FusedSensorField,
+            Intrinsic, NumericalProfile, RawOutputs, SENSOR_WIDTH, SensedControllerJob,
+            SensedOrganismDynamic, SensorPyramid, Stepped, ValidatedConfig, World,
+            observe_for_controller,
+        };
+        use flife_field::pyramid::PLANES;
+        use std::num::NonZeroUsize;
+
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Debug)]
+        struct MockFusedGpuDotsBackend {
+            staged_field: Vec<f32>,
+            staged_cells: usize,
+            staged_affinities: Vec<[f64; CHANNELS]>,
+            staged_evals: Vec<[f32; ACTION_WIDTH]>,
+            staged_accels: Vec<[f64; 2]>,
+            poison_nans: Vec<(usize, usize)>,
+            dots_calls: Arc<AtomicUsize>,
+        }
+
+        impl MockFusedGpuDotsBackend {
+            fn new(poison_nans: Vec<(usize, usize)>, dots_calls: Arc<AtomicUsize>) -> Self {
+                Self {
+                    staged_field: Vec::new(),
+                    staged_cells: 0,
+                    staged_affinities: Vec::new(),
+                    staged_evals: Vec::new(),
+                    staged_accels: Vec::new(),
+                    poison_nans,
+                    dots_calls,
+                }
+            }
+        }
+
+        impl ControllerBackend for MockFusedGpuDotsBackend {
+            fn describe(&self) -> String {
+                "mock-fused-gpu-dots-v1".to_owned()
+            }
+            fn resident_bytes(&self) -> u64 {
+                0
+            }
+            fn forget(&mut self) {
+                self.staged_field.clear();
+                self.staged_affinities.clear();
+                self.staged_evals.clear();
+                self.staged_accels.clear();
+            }
+            fn supports_flat_f32(&self) -> bool {
+                true
+            }
+            fn prefers_cpu_overlap(&self) -> bool {
+                true
+            }
+            fn supports_fused_sensed_v1(&self) -> bool {
+                true
+            }
+            fn supports_fused_chemistry_dots_v1(&self) -> bool {
+                true
+            }
+            fn evaluate(
+                &mut self,
+                _jobs: &[ControllerJob<'_>],
+                _outputs: &mut Vec<Option<RawOutputs>>,
+            ) -> Result<(), CoreError> {
+                Err(CoreError::MissingCapability {
+                    capability: "legacy evaluate unused".to_owned(),
+                })
+            }
+            fn evaluate_flat_f32(
+                &mut self,
+                jobs: &[super::FlatControllerJob<'_>],
+                input_width: usize,
+                inputs_f32: &[f32],
+                _inputs_finite: &[u8],
+                outputs: &mut FlatOutputs,
+            ) -> Result<(), CoreError> {
+                outputs.prepare(jobs.len(), ACTION_WIDTH)?;
+                let mut scratch = ControllerScratch::default();
+                let mut wide = vec![0.0_f64; input_width];
+                for (i, job) in jobs.iter().enumerate() {
+                    let row = &inputs_f32[i * input_width..(i + 1) * input_width];
+                    for (dst, &v) in wide.iter_mut().zip(row) {
+                        *dst = f64::from(v);
+                    }
+                    let raw = job.controller.evaluate_raw(&wide, &mut scratch)?;
+                    outputs.values[i * ACTION_WIDTH..(i + 1) * ACTION_WIDTH]
+                        .copy_from_slice(raw.as_slice());
+                    outputs.valid[i] = 1;
+                }
+                Ok(())
+            }
+            fn stage_fused_sensed_keys_v1<'a>(
+                &mut self,
+                field: &FusedSensorField<'_>,
+                keys: &[super::SensedControllerKey],
+                dynamic: &[SensedOrganismDynamic],
+                outputs: &mut FlatOutputs,
+                resolve_job: &(dyn Fn(usize) -> Result<SensedControllerJob<'a>, CoreError> + Sync),
+            ) -> Result<bool, CoreError> {
+                outputs.prepare(keys.len(), ACTION_WIDTH)?;
+                let gw = usize::try_from(field.grid_width).expect("gw");
+                let gh = usize::try_from(field.grid_height).expect("gh");
+                let cells = gw * gh;
+                let grid = FieldGrid::new(
+                    field.grid_width,
+                    field.grid_height,
+                    field.world_width,
+                    field.world_height,
+                )
+                .expect("grid");
+                let limits = BufferLimits::host();
+                let mut state = FieldState::zeroed(grid, &limits).expect("field state");
+                state.energy_mut().copy_from_slice(&field.field_f32[..cells]);
+                state
+                    .moments_mut()
+                    .copy_from_slice(&field.field_f32[cells..(CHANNELS + 1) * cells]);
+                let mut pyramid =
+                    SensorPyramid::new(grid, field.levels, &limits).expect("pyramid");
+                pyramid.build(&state).expect("build pyramid");
+                let view = pyramid.view(&state).expect("pyramid view");
+
+                self.staged_field.clear();
+                self.staged_field.extend_from_slice(field.field_f32);
+                self.staged_cells = cells;
+                self.staged_affinities.clear();
+                self.staged_evals.clear();
+                self.staged_accels.clear();
+
+                let mut scratch = ControllerScratch::default();
+                let mut wide = [0.0_f64; SENSOR_WIDTH];
+                for (i, dyn_row) in dynamic.iter().enumerate() {
+                    let job = resolve_job(i)?;
+                    let raw = view
+                        .sample(dyn_row.position, job.sensing_scale)
+                        .expect("sense");
+                    let intrinsic = Intrinsic {
+                        energy: dyn_row.energy,
+                        age_seconds: dyn_row.age_seconds,
+                        velocity: dyn_row.velocity,
+                        energy_change_per_second: dyn_row.energy_change_per_second,
+                    };
+                    let obs = observe_for_controller(&raw, &intrinsic, &field.scales)
+                        .expect("observe");
+                    let mut ax = 0.0_f64;
+                    let mut ay = 0.0_f64;
+                    for p in 0..PLANES {
+                        let w = job.motion_response[p];
+                        let [gx, gy] = obs.gradients[p];
+                        ax += w * gx;
+                        ay += w * gy;
+                    }
+                    self.staged_accels.push([ax, ay]);
+                    self.staged_affinities.push(*job.affinity);
+                    for (dst, &v) in wide.iter_mut().zip(&obs.inputs) {
+                        *dst = f64::from(v as f32);
+                    }
+                    let raw = job.controller.evaluate_raw(&wide, &mut scratch)?;
+                    let mut arr = [0.0_f32; ACTION_WIDTH];
+                    arr.copy_from_slice(raw.as_slice());
+                    self.staged_evals.push(arr);
+                }
+                Ok(true)
+            }
+            fn finish_staged_fused_sensed_keys_v1(
+                &mut self,
+                _field: &FusedSensorField<'_>,
+                _dynamic: &[SensedOrganismDynamic],
+                outputs: &mut FlatOutputs,
+                accel_out: &mut [[f64; 2]],
+                sensor_valid_out: &mut [u8],
+            ) -> Result<(), CoreError> {
+                let n = self.staged_evals.len();
+                for i in 0..n {
+                    outputs.values[i * ACTION_WIDTH..(i + 1) * ACTION_WIDTH]
+                        .copy_from_slice(&self.staged_evals[i]);
+                    outputs.valid[i] = 1;
+                    accel_out[i] = self.staged_accels[i];
+                    sensor_valid_out[i] = 1;
+                }
+                for &(row, col) in &self.poison_nans {
+                    if row < n && col < ACTION_WIDTH {
+                        outputs.values[row * ACTION_WIDTH + col] = f32::NAN;
+                    }
+                }
+                Ok(())
+            }
+            fn run_fused_chemistry_dots_v1(
+                &mut self,
+                cells_words: &[u32],
+                dots_out_words: &mut [u32],
+            ) -> Result<bool, CoreError> {
+                let n = self.staged_affinities.len();
+                let cells = self.staged_cells;
+                for i in 0..n {
+                    let aff = &self.staged_affinities[i];
+                    for k in 0..FUSED_CHEMISTRY_CELL_WORDS {
+                        let cell = cells_words[i * FUSED_CHEMISTRY_CELL_WORDS + k];
+                        let dot = if cell == FUSED_CHEMISTRY_SKIP_CELL {
+                            0.0_f64
+                        } else {
+                            let c_idx = cell as usize;
+                            let e = f64::from(self.staged_field[c_idx]);
+                            if e > 0.0 {
+                                let mut acc = 0.0_f64;
+                                for ch in 0..CHANNELS {
+                                    let m = f64::from(self.staged_field[(ch + 1) * cells + c_idx]);
+                                    acc += aff[ch] * (m / e);
+                                }
+                                acc
+                            } else {
+                                0.0_f64
+                            }
+                        };
+                        let bits = dot.to_bits();
+                        let base = i * FUSED_CHEMISTRY_DOT_WORDS + k * 2;
+                        dots_out_words[base] = bits as u32;
+                        dots_out_words[base + 1] = (bits >> 32) as u32;
+                    }
+                }
+                self.dots_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(true)
+            }
+        }
+
+        const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
+        // Exercise deaths, tiny reservoirs, emissions, AND births in the same
+        // multi-step window on an 8,192-organism world with `settle_tiles` active.
+        let toml = PRESET
+            .replace("width = 128.0", "width = 256.0")
+            .replace("grid_width = 128", "grid_width = 256")
+            .replace("initial_count = 4096", "initial_count = 8192")
+            .replace("maximum_count = 16384", "maximum_count = 24576")
+            .replace("initial_energy = 2.0", "initial_energy = 0.09")
+            .replace(
+                "basal_energy_per_second = 0.8",
+                "basal_energy_per_second = 4.5",
+            )
+            .replace("birth_energy = 0.05", "birth_energy = 0.002")
+            .replace("minimum_child_energy = 0.3", "minimum_child_energy = 0.004")
+            .replace(
+                "minimum_parent_energy_after_split = 0.3",
+                "minimum_parent_energy_after_split = 0.004",
+            )
+            .replace(
+                "minimum_parent_energy_before_attempt = 3.0",
+                "minimum_parent_energy_before_attempt = 0.015",
+            )
+            .replace(
+                "maximum_attempt_rate_per_second = 1.0",
+                "maximum_attempt_rate_per_second = 32.0",
+            )
+            .replace("cooldown_seconds = 0.5", "cooldown_seconds = 0.0078125");
+        let validated = ValidatedConfig::from_toml(&toml).expect("validate config");
+        let profile = NumericalProfile::reference_f32().expect("profile");
+
+        let mut reference =
+            World::found(&validated, Arrangement::FreeList, profile).expect("ref world");
+        reference
+            .set_cpu_workers(NonZeroUsize::new(1).expect("1"))
+            .expect("1 worker");
+
+        let mut fused =
+            World::found(&validated, Arrangement::FreeList, profile).expect("fused world");
+        fused
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4 workers");
+        let dots_calls = Arc::new(AtomicUsize::new(0));
+        fused.set_controller_backend(Some(Box::new(MockFusedGpuDotsBackend::new(
+            Vec::new(),
+            Arc::clone(&dots_calls),
+        ))));
+        assert!(
+            !fused.scratch.settle_tiles.is_empty(),
+            "test world must activate settle_tiles for fused Stage 1-5 + split"
+        );
+        let founded_scratch = fused.allocated().scratch;
+
+        let mut steady_scratch = None;
+        let mut saw_death_fused = false;
+        let mut saw_birth_fused = false;
+        let mut saw_emission_fused = false;
+        let mut expected_fused_steps = 0_usize;
+        for step_idx in 0..4 {
+            let live_before = fused.population.len();
+            let dots_before = dots_calls.load(Ordering::Relaxed);
+            let Stepped::Published(ref_rep) = reference.step().expect("ref step") else {
+                panic!("ref paused");
+            };
+            let Stepped::Published(fused_rep) = fused.step().expect("fused step") else {
+                panic!("fused paused");
+            };
+            let used_fused = dots_calls.load(Ordering::Relaxed) > dots_before;
+            if live_before >= super::SPATIAL_PASS1_MIN_ROWS {
+                assert!(
+                    used_fused,
+                    "step {step_idx}: live {live_before} >= {} must execute GPU chemistry dots Stage 1-5 + split path",
+                    super::SPATIAL_PASS1_MIN_ROWS
+                );
+                expected_fused_steps += 1;
+                saw_death_fused |= !fused_rep.deaths.is_empty();
+                saw_birth_fused |= !fused_rep.births.is_empty();
+                saw_emission_fused |= fused_rep.emitted > 0;
+            }
+            let cur_scratch = fused.allocated().scratch;
+            assert!(
+                cur_scratch <= founded_scratch,
+                "step {step_idx}: fused GPU-dots Stage 1-5 + split must not exceed founded Scratch ({cur_scratch} > {founded_scratch})"
+            );
+            if used_fused {
+                if let Some(prev) = steady_scratch {
+                    assert_eq!(
+                        cur_scratch, prev,
+                        "step {step_idx}: steady-state Scratch footprint must not grow"
+                    );
+                } else {
+                    steady_scratch = Some(cur_scratch);
+                }
+            }
+            assert_eq!(
+                fused.digest(),
+                reference.digest(),
+                "step {step_idx}: 0-ULP digest mismatch"
+            );
+            assert_eq!(fused_rep.deaths, ref_rep.deaths, "step {step_idx}: deaths");
+            assert_eq!(
+                fused_rep.births.len(),
+                ref_rep.births.len(),
+                "step {step_idx}: births"
+            );
+            assert_eq!(
+                fused_rep.emitted, ref_rep.emitted,
+                "step {step_idx}: emitters"
+            );
+            assert_eq!(
+                fused.population.len(),
+                reference.population.len(),
+                "step {step_idx}: live count"
+            );
+        }
+        assert!(
+            expected_fused_steps >= 2,
+            "expected at least 2 fused GPU-dots steps, got {expected_fused_steps}"
+        );
+        assert_eq!(
+            dots_calls.load(Ordering::Relaxed),
+            expected_fused_steps,
+            "dots_calls must match fused steps"
+        );
+        assert!(
+            saw_death_fused,
+            "expected at least one death on fused Stage 1-5 + split"
+        );
+        assert!(
+            saw_birth_fused,
+            "expected at least one birth on fused Stage 1-5 + split"
+        );
+        assert!(
+            saw_emission_fused,
+            "expected at least one emission on fused Stage 1-5 + split"
+        );
+        assert_eq!(fused.controller_report().deferred, 0);
+        assert_eq!(fused.controller_report().reference_ticks, 0);
+
+        // Adversarial non-finite output in two different tiles must be refused
+        // with canonical `held controller output` error (not silently retried),
+        // preserving committed state.
+        let mut fault_world =
+            World::found(&validated, Arrangement::FreeList, profile).expect("fault world");
+        fault_world
+            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+            .expect("4 workers");
+        let before_digest = fault_world.digest();
+        let before_tick = fault_world.tick();
+        let fault_dots = Arc::new(AtomicUsize::new(0));
+        fault_world.set_controller_backend(Some(Box::new(MockFusedGpuDotsBackend::new(
+            vec![(3, 19), (4099, 5)],
+            Arc::clone(&fault_dots),
+        ))));
+        let err = fault_world
+            .advance()
+            .expect_err("NaN output on fused GPU-dots Stage 1-5 path must be refused");
+        assert!(
+            matches!(
+                err,
+                CoreError::NumericalInvalid {
+                    quantity: "held controller output",
+                    ..
+                }
+            ),
+            "expected held controller output error, got: {err:?}"
+        );
+        assert_eq!(
+            fault_dots.load(Ordering::Relaxed),
+            1,
+            "NaN fault test must exercise the fused GPU-dots Stage 1-5 path"
         );
         assert_eq!(fault_world.tick(), before_tick);
         assert_eq!(fault_world.digest(), before_digest);

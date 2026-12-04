@@ -2601,73 +2601,6 @@ fn scale_pending_rem<const M: usize>(
     }
 }
 
-/// Combine 2 two-packet deposit cells (4 random `directions` entries total)
-/// into their respective L1D-resident `accum` rows in interleaved 8-element
-/// strips so hardware overlaps all 4 random 256 B DRAM misses concurrently
-/// while preserving exact IEEE-754 order (`((0.0 + a0 * c0) + a1 * c1) * factor`).
-#[inline(always)]
-fn scale_pending2_2<const M: usize>(
-    accum: &mut [[f64; M]; REDUCE_BATCH],
-    directions: &[[f64; CHANNELS]],
-    pending: [(usize, usize, f64, usize, f64, f64); 2],
-) {
-    let [(b0, e0a, a0a, e0b, a0b, f0), (b1, e1a, a1a, e1b, a1b, f1)] = pending;
-    let d0a = &directions[e0a][..M];
-    let d0b = &directions[e0b][..M];
-    let d1a = &directions[e1a][..M];
-    let d1b = &directions[e1b][..M];
-    let mut c = 0_usize;
-    while c + 8 <= M {
-        for ((dst, &c0), &c1) in accum[b0][c..c + 8]
-            .iter_mut()
-            .zip(&d0a[c..c + 8])
-            .zip(&d0b[c..c + 8])
-        {
-            *dst = ((0.0 + a0a * c0) + a0b * c1) * f0;
-        }
-        for ((dst, &c0), &c1) in accum[b1][c..c + 8]
-            .iter_mut()
-            .zip(&d1a[c..c + 8])
-            .zip(&d1b[c..c + 8])
-        {
-            *dst = ((0.0 + a1a * c0) + a1b * c1) * f1;
-        }
-        c += 8;
-    }
-    if c < M {
-        for ((dst, &c0), &c1) in accum[b0][c..M]
-            .iter_mut()
-            .zip(&d0a[c..M])
-            .zip(&d0b[c..M])
-        {
-            *dst = ((0.0 + a0a * c0) + a0b * c1) * f0;
-        }
-        for ((dst, &c0), &c1) in accum[b1][c..M]
-            .iter_mut()
-            .zip(&d1a[c..M])
-            .zip(&d1b[c..M])
-        {
-            *dst = ((0.0 + a1a * c0) + a1b * c1) * f1;
-        }
-    }
-}
-
-/// Remainder flush for 1 pending two-packet deposit cell.
-#[inline(always)]
-fn scale_pending2_rem<const M: usize>(
-    accum: &mut [[f64; M]; REDUCE_BATCH],
-    directions: &[[f64; CHANNELS]],
-    pending: &[(usize, usize, f64, usize, f64, f64)],
-) {
-    for &(b, e0, a0, e1, a1, factor) in pending {
-        let d0 = &directions[e0][..M];
-        let d1 = &directions[e1][..M];
-        for ((dst, &c0), &c1) in accum[b].iter_mut().zip(d0).zip(d1) {
-            *dst = ((0.0 + a0 * c0) + a1 * c1) * factor;
-        }
-    }
-}
-
 /// Fixed-channel specialization of [`reduce_run`] iterating only occupied cells
 /// with compile-time channel count `M` (`32` single-carrier, `24` Carrier 0,
 /// `8` Carrier 1) and compile-time `HAS_SEQ` specialization (hoisting the
@@ -2695,8 +2628,6 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
     let mut moment = [0.0_f64; M];
     let mut pending = [(0_usize, 0_usize, 0.0_f64, 0.0_f64); 4];
     let mut pending_len = 0_usize;
-    let mut pending2 = [(0_usize, 0_usize, 0.0_f64, 0_usize, 0.0_f64, 0.0_f64); 2];
-    let mut pending2_len = 0_usize;
     let cell_base = run.cell_base;
     let energy_len = run.energy.len();
     let mut received_iter = run.received.iter_mut();
@@ -2756,10 +2687,6 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
                         scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
                         pending_len = 0;
                     }
-                    if pending2_len > 0 {
-                        scale_pending2_rem::<M>(&mut accum, directions, &pending2[..pending2_len]);
-                        pending2_len = 0;
-                    }
                     flush_moment_batch_const::<M>(
                         &mut run.moments[..M],
                         batch_len,
@@ -2773,9 +2700,9 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         }
 
         if slice.len() == 2 {
-            // Fast path for two-packet cells: batch pairs of 2-packet cells
-            // (4 random 256 B `directions` gathers overlapping concurrently)
-            // straight into `accum` in exact `((0.0 + a0 * c0) + a1 * c1) * factor`
+            // Fast path for two-packet cells: skip `moment.fill(0.0)` and
+            // `moment` store/reload by combining both directions straight into
+            // `accum[batch_len]` in exact `((0.0 + a0 * c0) + a1 * c1) * factor`
             // order, skipping `directions` entirely when `factor == 0.0`.
             let ord0 = slice[0] as usize;
             let ord1 = slice[1] as usize;
@@ -2808,112 +2735,11 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
             occupied += 1;
 
             if factor != 0.0 {
-                pending2[pending2_len] = (
-                    batch_len,
-                    p0.entry as usize,
-                    a0,
-                    p1.entry as usize,
-                    a1,
-                    factor,
-                );
-                pending2_len += 1;
-                cell_at[batch_len] = at;
-                batch_len += 1;
-                if pending2_len == 2 {
-                    scale_pending2_2::<M>(&mut accum, directions, pending2);
-                    pending2_len = 0;
-                }
-                if batch_len == REDUCE_BATCH {
-                    if pending_len > 0 {
-                        scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
-                        pending_len = 0;
-                    }
-                    if pending2_len > 0 {
-                        scale_pending2_rem::<M>(&mut accum, directions, &pending2[..pending2_len]);
-                        pending2_len = 0;
-                    }
-                    flush_moment_batch_const::<M>(
-                        &mut run.moments[..M],
-                        batch_len,
-                        &cell_at,
-                        &accum,
-                    );
-                    batch_len = 0;
-                }
-            }
-            continue;
-        }
-
-        if slice.len() == 3 {
-            // Fast path for three-packet cells: overlap all 3 random 256 B
-            // `directions` gathers straight into `accum[batch_len]` in exact
-            // `(((0.0 + a0 * c0) + a1 * c1) + a2 * c2) * factor` order,
-            // skipping `moment` fill/reload and skipping `directions` when
-            // `factor == 0.0`.
-            let ord0 = slice[0] as usize;
-            let ord1 = slice[1] as usize;
-            let ord2 = slice[2] as usize;
-            let idx0 = if HAS_SEQ {
-                sequence[ord0] as usize
-            } else {
-                ord0
-            };
-            let idx1 = if HAS_SEQ {
-                sequence[ord1] as usize
-            } else {
-                ord1
-            };
-            let idx2 = if HAS_SEQ {
-                sequence[ord2] as usize
-            } else {
-                ord2
-            };
-            let p0 = &packets[idx0];
-            let p1 = &packets[idx1];
-            let p2 = &packets[idx2];
-            let a0 = p0.amount;
-            let a1 = p1.amount;
-            let a2 = p2.amount;
-            let total = add_down(add_down(add_down(0.0, a0), a1), a2);
-            let after = round_down_f32(add_down(f64::from(before), total));
-            let received = f64::from(after) - f64::from(before);
-            let factor = if flife_core::numerics::is_finite_positive(total) {
-                received / total
-            } else {
-                0.0
-            };
-            run.energy[at] = after;
-            if let Some(rec_slot) = received_iter.next() {
-                *rec_slot = received;
-            }
-            occupied += 1;
-
-            if factor != 0.0 {
                 let d0 = &directions[p0.entry as usize][..M];
                 let d1 = &directions[p1.entry as usize][..M];
-                let d2 = &directions[p2.entry as usize][..M];
                 let dst_row = &mut accum[batch_len];
-                let mut c = 0_usize;
-                while c + 8 <= M {
-                    for (((dst, &c0), &c1), &c2) in dst_row[c..c + 8]
-                        .iter_mut()
-                        .zip(&d0[c..c + 8])
-                        .zip(&d1[c..c + 8])
-                        .zip(&d2[c..c + 8])
-                    {
-                        *dst = (((0.0 + a0 * c0) + a1 * c1) + a2 * c2) * factor;
-                    }
-                    c += 8;
-                }
-                if c < M {
-                    for (((dst, &c0), &c1), &c2) in dst_row[c..M]
-                        .iter_mut()
-                        .zip(&d0[c..M])
-                        .zip(&d1[c..M])
-                        .zip(&d2[c..M])
-                    {
-                        *dst = (((0.0 + a0 * c0) + a1 * c1) + a2 * c2) * factor;
-                    }
+                for ((dst, &c0), &c1) in dst_row.iter_mut().zip(d0).zip(d1) {
+                    *dst = ((0.0 + a0 * c0) + a1 * c1) * factor;
                 }
                 cell_at[batch_len] = at;
                 batch_len += 1;
@@ -2921,10 +2747,6 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
                     if pending_len > 0 {
                         scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
                         pending_len = 0;
-                    }
-                    if pending2_len > 0 {
-                        scale_pending2_rem::<M>(&mut accum, directions, &pending2[..pending2_len]);
-                        pending2_len = 0;
                     }
                     flush_moment_batch_const::<M>(
                         &mut run.moments[..M],
@@ -2938,16 +2760,18 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
             continue;
         }
 
-        // General >= 4 packets path: compute `total`/`factor` first so
-        // `factor == 0.0` skips all `directions` reads; otherwise process 4
-        // packets at a time in 8-element strips so 4 random `directions` DRAM
-        // misses overlap concurrently while preserving exact per-channel
-        // sequential IEEE-754 addition order.
         let mut total = 0.0_f64;
+        moment.fill(0.0);
         for &ord_u in slice {
             let ord = ord_u as usize;
             let pkt_idx = if HAS_SEQ { sequence[ord] as usize } else { ord };
-            total = add_down(total, packets[pkt_idx].amount);
+            let packet = &packets[pkt_idx];
+            let amount = packet.amount;
+            total = add_down(total, amount);
+            let dir = &directions[packet.entry as usize][..M];
+            for (slot, &component) in moment.iter_mut().zip(dir) {
+                *slot += amount * component;
+            }
         }
         let after = round_down_f32(add_down(f64::from(before), total));
         let received = f64::from(after) - f64::from(before);
@@ -2963,83 +2787,6 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
         occupied += 1;
 
         if factor != 0.0 {
-            moment.fill(0.0);
-            let (chunks, rem) = slice.as_chunks::<4>();
-            for &[u0, u1, u2, u3] in chunks {
-                let i0 = if HAS_SEQ {
-                    sequence[u0 as usize] as usize
-                } else {
-                    u0 as usize
-                };
-                let i1 = if HAS_SEQ {
-                    sequence[u1 as usize] as usize
-                } else {
-                    u1 as usize
-                };
-                let i2 = if HAS_SEQ {
-                    sequence[u2 as usize] as usize
-                } else {
-                    u2 as usize
-                };
-                let i3 = if HAS_SEQ {
-                    sequence[u3 as usize] as usize
-                } else {
-                    u3 as usize
-                };
-                let p0 = &packets[i0];
-                let p1 = &packets[i1];
-                let p2 = &packets[i2];
-                let p3 = &packets[i3];
-                let (a0, a1, a2, a3) = (p0.amount, p1.amount, p2.amount, p3.amount);
-                let d0 = &directions[p0.entry as usize][..M];
-                let d1 = &directions[p1.entry as usize][..M];
-                let d2 = &directions[p2.entry as usize][..M];
-                let d3 = &directions[p3.entry as usize][..M];
-                let mut c = 0_usize;
-                while c + 8 <= M {
-                    for ((((slot, &c0), &c1), &c2), &c3) in moment[c..c + 8]
-                        .iter_mut()
-                        .zip(&d0[c..c + 8])
-                        .zip(&d1[c..c + 8])
-                        .zip(&d2[c..c + 8])
-                        .zip(&d3[c..c + 8])
-                    {
-                        let mut m = *slot;
-                        m += a0 * c0;
-                        m += a1 * c1;
-                        m += a2 * c2;
-                        m += a3 * c3;
-                        *slot = m;
-                    }
-                    c += 8;
-                }
-                if c < M {
-                    for ((((slot, &c0), &c1), &c2), &c3) in moment[c..M]
-                        .iter_mut()
-                        .zip(&d0[c..M])
-                        .zip(&d1[c..M])
-                        .zip(&d2[c..M])
-                        .zip(&d3[c..M])
-                    {
-                        let mut m = *slot;
-                        m += a0 * c0;
-                        m += a1 * c1;
-                        m += a2 * c2;
-                        m += a3 * c3;
-                        *slot = m;
-                    }
-                }
-            }
-            for &ord_u in rem {
-                let ord = ord_u as usize;
-                let pkt_idx = if HAS_SEQ { sequence[ord] as usize } else { ord };
-                let packet = &packets[pkt_idx];
-                let amount = packet.amount;
-                let dir = &directions[packet.entry as usize][..M];
-                for (slot, &component) in moment.iter_mut().zip(dir) {
-                    *slot += amount * component;
-                }
-            }
             let dst_row = &mut accum[batch_len];
             for (dst, &m) in dst_row.iter_mut().zip(&moment) {
                 *dst = m * factor;
@@ -3051,10 +2798,6 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
                     scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
                     pending_len = 0;
                 }
-                if pending2_len > 0 {
-                    scale_pending2_rem::<M>(&mut accum, directions, &pending2[..pending2_len]);
-                    pending2_len = 0;
-                }
                 flush_moment_batch_const::<M>(&mut run.moments[..M], batch_len, &cell_at, &accum);
                 batch_len = 0;
             }
@@ -3063,9 +2806,6 @@ fn reduce_run_const_inner<const M: usize, const HAS_SEQ: bool>(
     if batch_len > 0 {
         if pending_len > 0 {
             scale_pending_rem::<M>(&mut accum, directions, &pending[..pending_len]);
-        }
-        if pending2_len > 0 {
-            scale_pending2_rem::<M>(&mut accum, directions, &pending2[..pending2_len]);
         }
         flush_moment_batch_const::<M>(&mut run.moments[..M], batch_len, &cell_at, &accum);
     }

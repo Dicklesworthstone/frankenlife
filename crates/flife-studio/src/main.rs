@@ -4019,6 +4019,44 @@ mod tests {
                 Some(std::path::Path::new("/tmp/flife_captures"))
             );
             assert!(parsed.no_barriers);
+            for conflicting in [
+                ["--run", "/tmp/flife_run"],
+                ["--export", "/tmp/flife_out.mp4"],
+                ["--resume", "/tmp/flife_ckpt.flv7"],
+            ] {
+                assert!(
+                    super::Cli::try_parse_from([
+                        "flife-studio",
+                        "presets/baffles-ecosystem-v7.toml",
+                        flag,
+                        "/tmp/flife_captures",
+                        conflicting[0],
+                        conflicting[1],
+                    ])
+                    .is_err(),
+                    "{flag} must conflict with {}",
+                    conflicting[0]
+                );
+            }
+        }
+        for conflicting in [
+            ["--run", "/tmp/flife_run"],
+            ["--export", "/tmp/flife_out.mp4"],
+            ["--resume", "/tmp/flife_ckpt.flv7"],
+        ] {
+            assert!(
+                super::Cli::try_parse_from([
+                    "flife-studio",
+                    "presets/baffles-ecosystem-v7.toml",
+                    "--ab",
+                    "split=1",
+                    conflicting[0],
+                    conflicting[1],
+                ])
+                .is_err(),
+                "--ab must conflict with {}",
+                conflicting[0]
+            );
         }
     }
 }

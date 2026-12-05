@@ -148,6 +148,8 @@ enum Change {
     Add,
     /// Fail after the grants, leaving damaged quanta behind.
     Fail,
+    PanicOnRequest,
+    PanicOnGrant,
 }
 
 /// The Metal uptake with one change at one tick.
@@ -173,7 +175,12 @@ impl UptakeBackend for Altered {
         requests: &mut Vec<f64>,
     ) -> Result<(), CoreError> {
         self.inner
-            .request(field, rule, stencils, densities, requests)
+            .request(field, rule, stencils, densities, requests)?;
+        assert!(
+            !(self.change == Change::PanicOnRequest && self.ticks + 1 == self.at),
+            "injected panic after density readback"
+        );
+        Ok(())
     }
 
     fn resolve(
@@ -189,6 +196,8 @@ impl UptakeBackend for Altered {
             return Ok(());
         }
         match self.change {
+            Change::PanicOnRequest => unreachable!("already interrupted in request"),
+            Change::PanicOnGrant => panic!("injected panic after grant readback"),
             Change::Move => {
                 // The first cell with two packets, one of them granted.
                 for cell in cells.iter().filter(|cell| cell.len > 1) {
@@ -249,6 +258,8 @@ fn a_failing_uptake_backend_hands_its_tick_to_the_reference_and_is_dropped() {
     for (change, at, cause) in [
         (Change::Fail, 5, "planted uptake failure"),
         (Change::Add, 6, "quanta, not its"),
+        (Change::PanicOnRequest, 5, "panicked during uptake requests"),
+        (Change::PanicOnGrant, 6, "panicked during cell grants"),
     ] {
         let Some(inner) = uptake() else { return };
         let mut reference = found();

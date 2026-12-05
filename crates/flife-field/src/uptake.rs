@@ -58,9 +58,7 @@ use flife_core::memory::{bytes_for, capacity_bytes, total};
 use flife_core::{CoreError, TimeStep};
 
 use crate::bins::Bins;
-use crate::exchange::{
-    ExchangeKernel, ExchangeScratch, ExchangeStencil, check_request, saturating_request,
-};
+use crate::exchange::{ExchangeKernel, ExchangeScratch, ExchangeStencil, saturating_request};
 use crate::footprint::BufferLimits;
 use crate::grid::FieldGrid;
 use crate::state::FieldState;
@@ -3538,6 +3536,16 @@ fn backend_conflict(detail: String) -> CoreError {
     }
 }
 
+/// Device code only receives immutable world inputs and disposable readback
+/// buffers. Convert an unwind into the same refusal as a failed dispatch.
+fn uptake_call(
+    stage: &'static str,
+    dispatch: impl FnOnce() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(dispatch))
+        .map_err(|_| backend_conflict(format!("device panicked during {stage}")))?
+}
+
 /// [`demands`] with each density and request computed on `backend`, the
 /// footprints and checks on the host: the same demands, bit for bit.
 ///
@@ -3570,7 +3578,13 @@ pub fn demands_on(
         requests,
         ..
     } = work;
-    backend.request(field, rule, stencils, densities, requests)?;
+    // Identically sized batches are common across consecutive ticks. An
+    // omitted readback must fail the length check even on a steady population.
+    densities.clear();
+    requests.clear();
+    uptake_call("uptake requests", || {
+        backend.request(field, rule, stencils, densities, requests)
+    })?;
     if densities.len() != demands.len() || requests.len() != demands.len() {
         return Err(backend_conflict(format!(
             "{} densities and {} requests for {} organisms",
@@ -3584,14 +3598,10 @@ pub fn demands_on(
         .zip(densities.iter())
         .zip(requests.iter())
     {
-        check_request(
-            rule.capacity_per_second,
-            rule.half_saturation_density,
-            density,
-        )?;
-        if !request.is_finite() || request < 0.0 {
+        let expected = rule.request(density)?;
+        if !request.is_finite() || request.to_bits() != expected.to_bits() {
             return Err(backend_conflict(format!(
-                "organism {} request {request} is not finite and nonnegative",
+                "organism {} returned request {request} for density {density}, expected {expected}",
                 demand.organism.get()
             )));
         }
@@ -3654,7 +3664,11 @@ fn resolve_on(
     }
     requested.clear();
     requested.extend(grants.packets.iter().map(|packet| packet.requested));
-    backend.resolve(cells, requested, demanded, quanta)?;
+    demanded.clear();
+    quanta.clear();
+    uptake_call("cell grants", || {
+        backend.resolve(cells, requested, demanded, quanta)
+    })?;
     if demanded.len() != cells.len() || quanta.len() != requested.len() {
         return Err(backend_conflict(format!(
             "{} demands and {} quanta for {} cells and {} packets",
@@ -3686,7 +3700,20 @@ fn resolve_on(
                 "cell {cell}'s packets are out of range"
             )));
         };
-        let granted: u64 = shares.iter().map(|&share| u64::from(share)).sum();
+        // A plausible but incorrect device total can agree with its own
+        // quanta. Check it against the staged requests in canonical order.
+        let mut expected_demand = CompensatedSum::ZERO;
+        let mut granted = 0_u64;
+        for (packet, &share) in group.iter().zip(shares) {
+            expected_demand.add(packet.requested);
+            granted += u64::from(share);
+        }
+        let expected_demand = expected_demand.value();
+        if demand.to_bits() != expected_demand.to_bits() {
+            return Err(backend_conflict(format!(
+                "cell {cell} reported demand {demand}, expected {expected_demand}"
+            )));
+        }
         if granted != at.target {
             return Err(backend_conflict(format!(
                 "cell {cell} granted {granted} quanta, not its {}",

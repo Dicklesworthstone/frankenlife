@@ -114,11 +114,11 @@ jobs:
               assert choice["measured"]["parameter_evaluations"] == 4096 * 9988
           PYTHON
 
-      - name: Test inspected source power against the field schedule
+      - name: Test field schedules and accelerator uptake recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-field --test v2_oases_and_tight_junctions
+          -p flife-field --test v2_oases_and_tight_junctions --test uptake_ledger
 
       - name: Test branch revisions and durable source interventions
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

@@ -1106,12 +1106,19 @@ fn resolve_uptake_refuses_f64_overflowing_cell_demand_without_hanging() {
 /// or `(-1.0) as u64 == 0`), so a faulty device backend triggers clean reference
 /// fallback instead of poisoning `Grants` / `UptakeSummary`.
 #[test]
-fn uptake_backend_nonfinite_and_negative_outputs_are_refused() {
+fn uptake_backend_invalid_and_stale_readbacks_are_refused() {
+    #[derive(Debug, Clone, Copy)]
+    enum Readback {
+        Complete,
+        Missing,
+        Interrupted,
+    }
     #[derive(Debug)]
     struct FaultyBackend {
         request_value: f64,
         demand_value: f64,
         quanta_value: u32,
+        readback: Readback,
     }
 
     impl UptakeBackend for FaultyBackend {
@@ -1127,6 +1134,14 @@ fn uptake_backend_nonfinite_and_negative_outputs_are_refused() {
             densities: &mut Vec<f64>,
             requests: &mut Vec<f64>,
         ) -> Result<(), CoreError> {
+            match self.readback {
+                Readback::Complete => {}
+                Readback::Missing => return Ok(()),
+                Readback::Interrupted => {
+                    densities.push(1.0);
+                    panic!("device lost during request readback");
+                }
+            }
             densities.clear();
             densities.resize(stencils.len(), 1.0);
             requests.clear();
@@ -1141,6 +1156,14 @@ fn uptake_backend_nonfinite_and_negative_outputs_are_refused() {
             demanded: &mut Vec<f64>,
             quanta: &mut Vec<u32>,
         ) -> Result<(), CoreError> {
+            match self.readback {
+                Readback::Complete => {}
+                Readback::Missing => return Ok(()),
+                Readback::Interrupted => {
+                    quanta.push(1);
+                    panic!("device lost during grant readback");
+                }
+            }
             demanded.clear();
             demanded.resize(cells.len(), self.demand_value);
             quanta.clear();
@@ -1170,11 +1193,12 @@ fn uptake_backend_nonfinite_and_negative_outputs_are_refused() {
     };
     let mut work = UptakeWork::new();
     let mut out_demands = Vec::new();
-    for bad_req in [f64::NAN, -0.5, f64::INFINITY] {
+    for bad_req in [f64::NAN, -0.5, f64::INFINITY, 0.25] {
         let mut backend = FaultyBackend {
             request_value: bad_req,
             demand_value: 0.0,
             quanta_value: 0,
+            readback: Readback::Complete,
         };
         let err = demands_on(
             &mut backend,
@@ -1201,11 +1225,16 @@ fn uptake_backend_nonfinite_and_negative_outputs_are_refused() {
         (f64::NAN, full_quanta),
         (-1.0, 0),
         (f64::INFINITY, full_quanta),
+        // Finite, internally consistent device totals still have to match
+        // the staged request of 0.5, including in an undergrant to zero.
+        (0.0, 0),
+        (1.0, full_quanta),
     ] {
         let mut backend = FaultyBackend {
             request_value: 0.5,
             demand_value: bad_demand,
             quanta_value: matching_quanta,
+            readback: Readback::Complete,
         };
         let err = resolve_uptake_on(&mut backend, &state, &demands, &mut work, &mut grants)
             .expect_err("faulty backend demand sum must be refused");
@@ -1216,4 +1245,59 @@ fn uptake_backend_nonfinite_and_negative_outputs_are_refused() {
         assert!(grants.packets().is_empty(), "grants reset on error");
         assert!(grants.debits().is_empty(), "debits reset on error");
     }
+
+    // Populate both sets of buffers with a successful read. The next call
+    // has the exact same shape but the device never writes its outputs.
+    let mut backend = FaultyBackend {
+        request_value: 1.0 / 120.0,
+        demand_value: 0.5,
+        quanta_value: full_quanta / 2,
+        readback: Readback::Complete,
+    };
+    let requesters = [(OrganismId::new(1), [0.5, 0.5])];
+    demands_on(
+        &mut backend,
+        &state,
+        &rule,
+        requesters,
+        &mut work,
+        &mut out_demands,
+    )
+    .expect("first request");
+    resolve_uptake_on(&mut backend, &state, &demands, &mut work, &mut grants).expect("first grant");
+    backend.readback = Readback::Missing;
+    let error = demands_on(
+        &mut backend,
+        &state,
+        &rule,
+        requesters,
+        &mut work,
+        &mut out_demands,
+    )
+    .expect_err("same-size omitted request");
+    assert!(error.to_string().contains("0 densities and 0 requests"));
+    let error = resolve_uptake_on(&mut backend, &state, &demands, &mut work, &mut grants)
+        .expect_err("same-size omitted grant");
+    assert!(error.to_string().contains("0 demands and 0 quanta"));
+    assert!(grants.debits().is_empty() && grants.packets().is_empty());
+
+    backend.readback = Readback::Interrupted;
+    let error = demands_on(
+        &mut backend,
+        &state,
+        &rule,
+        requesters,
+        &mut work,
+        &mut out_demands,
+    )
+    .expect_err("interrupted request");
+    assert!(
+        error
+            .to_string()
+            .contains("panicked during uptake requests")
+    );
+    let error = resolve_uptake_on(&mut backend, &state, &demands, &mut work, &mut grants)
+        .expect_err("interrupted grant");
+    assert!(error.to_string().contains("panicked during cell grants"));
+    assert!(grants.debits().is_empty() && grants.packets().is_empty());
 }

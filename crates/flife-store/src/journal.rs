@@ -858,6 +858,35 @@ impl CommandJournal {
         })
     }
 
+    /// The bound session's checkpoint sequences with this exact tick and
+    /// container digest, newest first. The caller verifies retained files.
+    ///
+    /// # Errors
+    /// As [`CommandJournal::checkpoints`].
+    pub fn matching_checkpoints(
+        &self,
+        tick: Tick,
+        container: Sha256Digest,
+    ) -> Result<Vec<u64>, CoreError> {
+        let session = self.bound()?;
+        block_on_inline(async {
+            let rows = self
+                .connection
+                .query_with_params(
+                    "SELECT sequence FROM checkpoints WHERE session = ?1 \
+                     AND tick = ?2 AND digest = ?3 ORDER BY sequence DESC",
+                    &[
+                        int(session.get()),
+                        int(tick.get()),
+                        blob(container.as_bytes()),
+                    ],
+                )
+                .await
+                .map_err(|error| storage("find ancestor checkpoint", &self.path, &error))?;
+            rows.iter().map(|row| integer(row, 0)).collect()
+        })
+    }
+
     /// Record branch `session` running configuration `revision`, forked
     /// through `lineage` (root first; the last fork is its own) at
     /// `origin`, and start its journal with `history`, the commands and

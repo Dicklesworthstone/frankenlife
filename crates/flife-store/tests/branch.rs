@@ -716,6 +716,51 @@ fn a_branch_catalog_records_its_lineage_and_starts_with_its_inherited_history() 
 }
 
 #[test]
+fn ancestor_checkpoint_candidates_match_session_tick_and_digest() {
+    let revision = Sha256Digest::of(b"configuration");
+    let mut journal = CommandJournal::open(&catalog("ancestor-index")).expect("catalog");
+    let saved = IndexedCheckpoint {
+        sequence: 1,
+        tick: Tick::new(4),
+        epoch: ResourceEpoch::new(4),
+        digest: Sha256Digest::of(b"exact fork"),
+    };
+    journal.open_run(BRANCH, revision).expect("other session");
+    journal
+        .index_checkpoint(saved)
+        .expect("other session checkpoint");
+    journal.open_run(PARENT, revision).expect("parent");
+    for checkpoint in [
+        IndexedCheckpoint {
+            sequence: 2,
+            ..saved
+        },
+        IndexedCheckpoint {
+            sequence: 3,
+            tick: Tick::new(5),
+            ..saved
+        },
+        IndexedCheckpoint {
+            sequence: 4,
+            digest: Sha256Digest::of(b"other state"),
+            ..saved
+        },
+        IndexedCheckpoint {
+            sequence: 5,
+            ..saved
+        },
+    ] {
+        journal.index_checkpoint(checkpoint).expect("checkpoint");
+    }
+    assert_eq!(
+        journal
+            .matching_checkpoints(saved.tick, saved.digest)
+            .expect("matches"),
+        [5, 2]
+    );
+}
+
+#[test]
 fn journal_snapshots_preserve_pending_history_and_accept_independent_writes() {
     let revision = Sha256Digest::of(b"snapshot configuration");
     let source_path = catalog("snapshot-source");

@@ -15,14 +15,13 @@ use flife_core::ids::SessionId;
 use flife_core::{CoreError, Sha256Digest, Tick, branch_config_changes};
 use flife_engine::World;
 use flife_runtime::Fork;
-use flife_store::{ChunkStore, CommandJournal};
+use flife_store::ChunkStore;
 use serde::Serialize;
 
 use crate::branch::ForkRecord;
 use crate::inspect::InspectedCheckpoint;
 use crate::persist::{
-    CATALOG_FILE, STORE_DIR, StoreDurability, on_plain_thread, read_config, recover_at,
-    run_identity,
+    STORE_DIR, StoreDurability, read_config, read_run_catalog, recover_at, run_identity,
 };
 use crate::run::{CheckpointAt, JournalMarks, SkippedCheckpoint};
 
@@ -281,23 +280,16 @@ fn verify_ancestor(
         return Err(refused("the ancestor has no saved checkpoint store"));
     }
     let store = ChunkStore::open(store_path, StoreDurability::ProcessCrash)?;
-    let (actual_session, actual_lineage) = run_identity(run_dir, revision)?;
-    if actual_session != session || actual_lineage != lineage {
-        return Err(refused(
-            "the ancestor's identity changed while verifying the shared checkpoint",
-        ));
-    }
-    let catalog = run_dir.join(CATALOG_FILE);
-    let checkpoints = on_plain_thread("read the ancestor's checkpoint index", || {
-        let mut journal = CommandJournal::open(&catalog)?;
-        journal.open_run(session, revision)?;
-        journal.checkpoints()
+    let sequences = read_run_catalog(run_dir, revision, |actual_session, journal| {
+        if actual_session != session || journal.lineage()? != lineage {
+            return Err(refused(
+                "the ancestor's identity changed while verifying the shared checkpoint",
+            ));
+        }
+        journal.matching_checkpoints(fork.tick, fork.checkpoint)
     })?;
-    for checkpoint in checkpoints {
-        if checkpoint.tick == fork.tick
-            && checkpoint.digest == fork.checkpoint
-            && store.verify(checkpoint.sequence).ok() == Some(fork.checkpoint)
-        {
+    for sequence in sequences {
+        if store.verify(sequence).ok() == Some(fork.checkpoint) {
             return Ok(());
         }
     }

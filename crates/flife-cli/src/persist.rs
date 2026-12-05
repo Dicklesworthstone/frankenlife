@@ -1453,6 +1453,17 @@ pub(crate) fn run_identity(
     run_dir: &Path,
     revision: Sha256Digest,
 ) -> Result<(SessionId, Vec<Fork>), CoreError> {
+    read_run_catalog(run_dir, revision, |session, journal| {
+        Ok((session, journal.lineage()?))
+    })
+}
+
+/// Read from the run's single revision-checked session on its catalog thread.
+pub(crate) fn read_run_catalog<T: Send>(
+    run_dir: &Path,
+    revision: Sha256Digest,
+    read: impl FnOnce(SessionId, &CommandJournal) -> Result<T, CoreError> + Send,
+) -> Result<T, CoreError> {
     let catalog = run_dir.join(CATALOG_FILE);
     on_plain_thread("read the run catalog", || {
         let mut journal = CommandJournal::open(&catalog)?;
@@ -1468,7 +1479,7 @@ pub(crate) fn run_identity(
             });
         };
         journal.open_run(*session, revision)?;
-        Ok((*session, journal.lineage()?))
+        read(*session, &journal)
     })
 }
 

@@ -38,11 +38,11 @@ use flife_core::{CoreError, Tick, V2Feature, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, Stepped, World};
 use flife_manim::{
     ColorMapping, FieldMapping, HudFont, Look, Particles, Region, RegionEffect, RegionShape, Style,
-    hex_rgb,
+    WorldView, hex_rgb,
 };
 use flife_render::{AffinityProjection, Lease, Publication, Publisher, Viewer};
 use flife_runtime::{CommandStatus, Outcome, SessionClosed};
-use fmn_frame::FrameBuffer;
+use fmn_frame::{FrameBuffer, FrameLayout, PixelFormat};
 use fmn_render::metal::MetalRenderer;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -1227,6 +1227,7 @@ pub(crate) struct ReplayConfig<'a> {
     pub target_resolution: Option<([u32; 2], f64)>,
     pub extra_render_bytes: u64,
     pub camera: Option<&'a CameraPath>,
+    pub cpu_raster_threads: Option<NonZeroUsize>,
     pub simulation_frames: Option<&'a [crate::export::Planned]>,
 }
 
@@ -1281,6 +1282,7 @@ pub fn replay(
         target_resolution: None,
         extra_render_bytes: 0,
         camera: None,
+        cpu_raster_threads: None,
         simulation_frames: None,
     };
     let (replayed, _admitted, ()) =
@@ -1323,7 +1325,7 @@ pub(crate) fn replay_with<S>(
             quantity: "presentation background",
             detail: format!("`{}` is not #rrggbb", model.presentation.background),
         })?;
-    if !MetalRenderer::is_available() {
+    if options.cpu_raster_threads.is_none() && !MetalRenderer::is_available() {
         return Err(CoreError::MissingCapability {
             capability: "a Metal device to replay a studio timeline".into(),
         });
@@ -1369,13 +1371,13 @@ pub(crate) fn replay_with<S>(
         validated.initial_style,
         background,
     )?;
-    let peak_observers = peak_observer_bytes_for(
-        &world,
+    let peak_observers = replay_observer_bytes(
         &standalone,
         &view,
         validated.size,
         records,
         options.target_resolution,
+        options.cpu_raster_threads,
     )?;
     let admitted = world.admit_memory(
         false,
@@ -1383,11 +1385,15 @@ pub(crate) fn replay_with<S>(
         peak_observers.saturating_add(options.extra_render_bytes),
     )?;
     drop(standalone);
-    let mut renderer = MetalRenderer::new().map_err(|error| CoreError::MissingCapability {
-        capability: format!("a Metal renderer to replay a studio timeline: {error}"),
-    })?;
-    // Notify caller only after validation, restore, admission, and Metal
-    // initialization all succeeded.
+    let mut renderer = match options.cpu_raster_threads {
+        Some(threads) => ReplayRenderer::Cpu(threads),
+        None => ReplayRenderer::Metal(Box::new(MetalRenderer::new().map_err(|error| {
+            CoreError::MissingCapability {
+                capability: format!("a Metal renderer to replay a studio timeline: {error}"),
+            }
+        })?)),
+    };
+    // Output starts only after validation, restore, admission and renderer setup.
     let mut sink = on_admitted(&admitted)?;
 
     // A prior, a current and one being written, and one to spare.
@@ -1510,10 +1516,7 @@ pub(crate) fn replay_with<S>(
             if let Some(selected) = pending_select.take() {
                 view.select(selected)?;
             }
-            let job = view.job()?;
-            let (pixels, _) = renderer
-                .render_three_d_rgba8(&job)
-                .map_err(|error| conflict(format!("render frame {}: {error}", sample.frame)))?;
+            let pixels = renderer.draw(&view, sample.frame)?;
             let vp = view.viewport();
             drawn(
                 &mut sink,
@@ -1684,10 +1687,7 @@ pub(crate) fn replay_with<S>(
                         }
                         epochs.retain(|t, _| last_use.get(t).is_some_and(|&last| last > index));
                     }
-                    let job = view.job()?;
-                    let (pixels, _) = renderer
-                        .render_three_d_rgba8(&job)
-                        .map_err(|error| conflict(format!("render frame {frame}: {error}")))?;
+                    let pixels = renderer.draw(&view, *frame)?;
                     let vp = view.viewport();
                     drawn(
                         &mut sink,
@@ -1732,6 +1732,37 @@ pub(crate) fn replay_with<S>(
         admitted,
         sink,
     ))
+}
+
+/// Recorded live frames must use the Studio's Metal rasterizer. A simulation
+/// sample may use FrankenManim's offline CPU route on a host without Metal.
+enum ReplayRenderer {
+    Metal(Box<MetalRenderer>),
+    Cpu(NonZeroUsize),
+}
+
+impl ReplayRenderer {
+    fn draw(&mut self, view: &WorldView, index: u64) -> Result<FrameBuffer, CoreError> {
+        let job = view.job()?;
+        match self {
+            Self::Metal(renderer) => renderer
+                .render_three_d_rgba8(&job)
+                .map(|(pixels, _)| pixels)
+                .map_err(|error| conflict(format!("render frame {index}: {error}"))),
+            Self::Cpu(threads) => {
+                let linear = job
+                    .render(threads.get())
+                    .map_err(|error| conflict(format!("render frame {index}: {error}")))?;
+                let [width, height] = view.viewport().drawable();
+                let layout = FrameLayout::tight(PixelFormat::Rgba8, width, height)
+                    .map_err(|error| conflict(format!("size frame {index}: {error}")))?;
+                let mut pixels = FrameBuffer::new(layout);
+                fmn_frame::convert::rgba16f_to_rgba8(&linear, &mut pixels)
+                    .map_err(|error| conflict(format!("convert frame {index}: {error}")))?;
+                Ok(pixels)
+            }
+        }
+    }
 }
 
 /// Whether `record` depends on the view's current `(drawable,
@@ -1786,31 +1817,54 @@ pub fn peak_observer_bytes_for(
     records: &[TimelineRecord],
     target_resolution: Option<([u32; 2], f64)>,
 ) -> Result<u64, CoreError> {
+    replay_observer_bytes(
+        restored,
+        view,
+        initial_size,
+        records,
+        target_resolution,
+        None,
+    )
+}
+
+fn replay_observer_bytes(
+    restored: &flife_render::Epoch,
+    view: &WorldView,
+    initial_size: [u32; 2],
+    records: &[TimelineRecord],
+    target_resolution: Option<([u32; 2], f64)>,
+    cpu_raster_threads: Option<NonZeroUsize>,
+) -> Result<u64, CoreError> {
     let feed_bytes = restored
         .reserved_bytes()
         .saturating_mul(REPLAY_SLOTS as u64);
+    let observer_bytes = |size, scale| {
+        if let Some(threads) = cpu_raster_threads {
+            let viewport = view
+                .viewport()
+                .resized(size)?
+                .with_pixels_per_point(scale)?;
+            Ok(flife_core::memory::total([
+                feed_bytes,
+                view.reserved_bytes_for(&viewport),
+                view.frame_bytes(),
+                view.offline_bytes_for(size, threads.get()),
+            ]))
+        } else {
+            crate::memory::observer_bytes_for_resize(feed_bytes, view, size, scale)
+        }
+    };
     let mut cur_drawable = initial_size;
     let mut cur_scale = 1.0_f64;
     let mut geometry_dirty = false;
-    let mut peak =
-        crate::memory::observer_bytes_for_resize(feed_bytes, view, cur_drawable, cur_scale)?;
+    let mut peak = observer_bytes(cur_drawable, cur_scale)?;
     if let Some((target_drawable, target_scale)) = target_resolution {
-        let target_bytes = crate::memory::observer_bytes_for_resize(
-            feed_bytes,
-            view,
-            target_drawable,
-            target_scale,
-        )?;
+        let target_bytes = observer_bytes(target_drawable, target_scale)?;
         return Ok(peak.max(target_bytes));
     }
     for record in records {
         if geometry_dirty && flushes_geometry(record) {
-            let required = crate::memory::observer_bytes_for_resize(
-                feed_bytes,
-                view,
-                cur_drawable,
-                cur_scale,
-            )?;
+            let required = observer_bytes(cur_drawable, cur_scale)?;
             peak = peak.max(required);
             geometry_dirty = false;
         }
@@ -1829,8 +1883,7 @@ pub fn peak_observer_bytes_for(
         }
     }
     if geometry_dirty {
-        let final_bytes =
-            crate::memory::observer_bytes_for_resize(feed_bytes, view, cur_drawable, cur_scale)?;
+        let final_bytes = observer_bytes(cur_drawable, cur_scale)?;
         peak = peak.max(final_bytes);
     }
     Ok(peak)

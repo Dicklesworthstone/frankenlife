@@ -228,6 +228,7 @@ struct Cli {
     export_size: Option<[u32; 2]>,
     /// Export in exact simulation-time mode (FL-050, plan §13.8): sample one
     /// frame every N committed ticks (0 dropped, 0 repeated video slots).
+    /// Uses the FrankenManim CPU renderer on hosts without Metal.
     #[arg(long, value_name = "TICKS", requires = "export")]
     export_every_ticks: Option<NonZeroU64>,
     /// Sample only this inclusive absolute tick range. Frame zero shows START.

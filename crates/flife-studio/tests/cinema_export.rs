@@ -1469,10 +1469,6 @@ fn simulation_time_export_preserves_selection_of_newly_introduced_organism() {
     use flife_engine::{Intervention, Stepped};
     use flife_studio::{AppliedCommand, TimelineIntervention};
 
-    if !MetalRenderer::is_available() {
-        println!("no Metal device: skipped");
-        return;
-    }
     let toml = preset_with(
         &[
             ("width", "16.0"),
@@ -1572,16 +1568,29 @@ fn simulation_time_export_preserves_selection_of_newly_introduced_organism() {
         export_cinema(&config, &with_select_text, &sim_opts, &out_sim_with).expect("sim with");
     let sim_without = export_cinema(&config, &without_select_text, &sim_opts, &out_sim_without)
         .expect("sim without");
-    let live_with =
-        export_cinema(&config, &with_select_text, &live_opts, &out_live_with).expect("live with");
 
     assert_eq!(sim_with.frames.len(), 2);
     assert_eq!(sim_without.frames.len(), 2);
-    assert_eq!(live_with.frames.len(), 2);
+    assert_eq!(sim_with.digest, digest);
+    assert_eq!(sim_with.frames[1].tick, 1);
+    assert_eq!(sim_with.video.as_ref().expect("y4m").slots, 2);
+    let bytes = std::fs::read(out_sim_with.join(&sim_with.frames[1].file)).expect("PNG");
+    assert_eq!(sim_with.frames[1].sha256, Sha256Digest::of(&bytes).to_hex());
     assert_ne!(
         sim_with.frames[1].sha256, sim_without.frames[1].sha256,
         "SimulationTime frame 1 must draw the selection ring around the newly introduced organism"
     );
+    let live = export_cinema(&config, &with_select_text, &live_opts, &out_live_with);
+    if !MetalRenderer::is_available() {
+        assert!(sim_with.renderer.contains("CPU"));
+        assert!(sim_with.tone_mapping.contains("rgba16f_to_rgba8"));
+        assert!(matches!(live, Err(CoreError::MissingCapability { .. })));
+        assert!(!out_live_with.exists());
+        return;
+    }
+    let live_with = live.expect("live with");
+    assert_eq!(sim_with.renderer, live_with.renderer);
+    assert_eq!(live_with.frames.len(), 2);
     assert_eq!(
         sim_with.frames[1].sha256, live_with.frames[1].sha256,
         "SimulationTime frame 1 with newborn selection must match LiveCapture bit-for-bit"

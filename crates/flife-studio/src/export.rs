@@ -549,8 +549,9 @@ pub fn export(
 /// - [`CoreError::BudgetExhausted`] before creating `out` when the export's
 ///   world, observers, and encoder scratch exceed `[execution]
 ///   maximum_total_bytes` (`INV-15`).
-/// - [`CoreError::MissingCapability`] before creating `out` without a Metal
-///   device or without a runnable ffmpeg listing libx264 (when `mp4` is set).
+/// - [`CoreError::MissingCapability`] before creating `out` for live capture
+///   without Metal, or without a runnable ffmpeg listing libx264 when `mp4`
+///   is requested. Simulation-time samples use the CPU renderer without Metal.
 pub fn export_cinema(
     config: &ValidatedConfig,
     text: &str,
@@ -696,7 +697,15 @@ pub fn export_cinema(
     let mut color_mappings: Vec<String> = Vec::new();
     let mut field_mappings: Vec<String> = Vec::new();
 
+    let cpu_raster_threads =
+        if sample_every_ticks.is_some() && !fmn_render::metal::MetalRenderer::is_available() {
+            // Keep the independent frame raster within the requested worker count.
+            Some(options.cpu_workers.unwrap_or(NonZeroUsize::MIN))
+        } else {
+            None
+        };
     let replay_cfg = ReplayConfig {
+        cpu_raster_threads,
         cpu_workers: options.cpu_workers,
         target_resolution,
         extra_render_bytes,
@@ -849,10 +858,19 @@ pub fn export_cinema(
         seconds_per_tick,
         digest: replayed.digest,
         commands: replayed.commands,
-        renderer: "fmn-render Metal render_three_d_rgba8".to_owned(),
-        tone_mapping: "linear Rgba16F, clamped and sRGB-encoded to RGBA8 on the device \
-                       (fmn-render srgb8_from_f16)"
-            .to_owned(),
+        renderer: if cpu_raster_threads.is_some() {
+            "fmn-render CPU ThreeDJob::render"
+        } else {
+            "fmn-render Metal render_three_d_rgba8"
+        }
+        .to_owned(),
+        tone_mapping: if cpu_raster_threads.is_some() {
+            "linear Rgba16F to sRGB RGBA8 (fmn-frame rgba16f_to_rgba8)"
+        } else {
+            "linear Rgba16F, clamped and sRGB-encoded to RGBA8 on the device \
+             (fmn-render srgb8_from_f16)"
+        }
+        .to_owned(),
         projection: AffinityProjection::fixed().into(),
         color_mappings,
         field_mappings,

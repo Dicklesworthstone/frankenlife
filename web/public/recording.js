@@ -15,9 +15,11 @@ async function openRecording(selection) {
   const manifestFile = files.get("manifest.json");
   if (!manifestFile) throw new Error("This folder has no manifest.json.");
   const manifest = JSON.parse(await manifestFile.text());
-  if (manifest?.schema !== "frankenlife.export.v1" ||
-      !["live-capture", "simulation-time"].includes(manifest.mode)) {
-    throw new Error("Choose a FrankenLife Studio Cinema export.");
+  const studio = manifest?.schema === "frankenlife.export.v1" &&
+    ["live-capture", "simulation-time"].includes(manifest.mode);
+  const headless = manifest?.schema === "frankenlife.render-recording.v1" && manifest.mode === "simulation-time";
+  if (!studio && !headless) {
+    throw new Error("Choose a FrankenLife Studio Cinema export or a flife render --recording folder.");
   }
   if (!Array.isArray(manifest.frames) || !manifest.frames.length) throw new Error("This export contains no frames.");
   if (typeof manifest.name !== "string" || !isCount(manifest.end_tick) ||
@@ -30,6 +32,7 @@ async function openRecording(selection) {
     const name = "frame-" + String(index).padStart(6, "0") + ".png";
     if (!frame || frame.file !== name || !isDigest(frame.sha256) ||
         !isCount(frame.frame) || !isCount(frame.tick) || frame.tick < lastTick || frame.tick > manifest.end_tick ||
+        (frame.live != null && !isCount(frame.live)) ||
         !Number.isFinite(frame.wall_seconds) || frame.wall_seconds < lastTime) {
       throw new Error("Invalid frame record at index " + index + ".");
     }
@@ -58,6 +61,18 @@ function inspectionView(zoom, x = 0.5, y = 0.5) {
   const half = 0.5 / zoom;
   const clamp = (center) => Math.min(1 - half, Math.max(half, center));
   return { zoom, x: clamp(x), y: clamp(y) };
+}
+
+// Return the latest frame due on the recorded clock. Decoding a large PNG
+// can span several presentation times, including equal-time live captures.
+function frameDue(frames, current, wallSeconds) {
+  let low = current + 1, high = frames.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (frames[middle].wall_seconds <= wallSeconds) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
 }
 
 function startViewer() {
@@ -138,6 +153,21 @@ function startViewer() {
     play.textContent = "Play";
   }
 
+  function schedule() {
+    if (!playing) return;
+    const frames = recording.manifest.frames;
+    if (index === frames.length - 1) { pause(); return; }
+    const delay = playOrigin + frames[index + 1].wall_seconds * 1000 - performance.now();
+    // setTimeout accepts signed 32-bit milliseconds. Recheck the clock
+    // after early or throttled callbacks as well as after a long hold.
+    timer = setTimeout(() => {
+      if (!playing) return;
+      const next = frameDue(frames, index, (performance.now() - playOrigin) / 1000);
+      if (next === index) schedule();
+      else choose(next);
+    }, Math.max(0, Math.min(2 ** 31 - 1, Math.ceil(delay))));
+  }
+
   // Only one file is hashed and decoded at a time. While that runs, scrubs
   // and folder changes supersede the pending display, including its readout.
   async function display() {
@@ -165,16 +195,12 @@ function startViewer() {
           url = undefined;
           describe(readout, [
             ["Frame", frame.frame], ["Tick", frame.tick], ["Simulation seconds", frame.sim_seconds],
+            ["Living organisms", frame.live],
             ["Organism mapping", frame.mapping], ["Field mapping", frame.field_mapping],
             ["Camera center", frame.camera_center?.join(", ")], ["Camera zoom", frame.camera_zoom],
           ]);
           status.textContent = "";
-          if (playing && index < frames.length - 1) {
-            const due = playOrigin + frames[index + 1].wall_seconds * 1000;
-            timer = setTimeout(() => choose(index + 1), Math.max(0, due - performance.now()));
-          } else {
-            pause();
-          }
+          schedule();
         } catch (error) {
           if (request !== version) continue;
           pause();
@@ -222,7 +248,7 @@ function startViewer() {
       byId("summary").textContent = manifest.mode + " · " + manifest.frames.length + " recorded frames";
       describe(byId("provenance"), [
         ["Model", manifest.model], ["Configuration SHA-256", manifest.config_hash],
-        ["Replay end tick", manifest.end_tick], ["Replay end digest", manifest.digest],
+        ["Run end tick", manifest.end_tick], ["Run end digest", manifest.digest],
       ]);
       seek.max = String(manifest.frames.length - 1);
       play.disabled = seek.disabled = manifest.frames.length === 1;
@@ -242,10 +268,11 @@ function startViewer() {
     playing = true;
     play.textContent = "Pause";
     playOrigin = performance.now() - frames[from].wall_seconds * 1000;
-    choose(from);
+    if (from === index && displayedUrl && !loading) schedule();
+    else choose(from);
   };
   document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView, frameDue };

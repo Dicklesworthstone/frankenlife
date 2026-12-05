@@ -36,6 +36,17 @@ test("rejects missing, nested or redirected frames and unsupported manifests", a
   await assert.rejects(openRecording(selection({ ...manifest, frames: [] })), /no frames/);
 });
 
+test("opens a headless simulation-time recording and verifies its historical first frame", async () => {
+  const record = { ...manifest, schema: "frankenlife.render-recording.v1", mode: "simulation-time",
+    frames: [{ ...frame, frame: 0, live: 4, wall_seconds: 0 }, { ...next, frame: 1, live: 0, tick: 108, wall_seconds: 1 / 60 }] };
+  const selected = [new File([png], frame.file), new File([png], next.file)];
+  const opened = await openRecording(selection(record, ...selected));
+  assert.deepEqual(opened.manifest, record);
+  assert.deepEqual(Buffer.from(await (await verifiedPng(opened.manifest.frames[0], opened.files.get(frame.file))).arrayBuffer()), png);
+  await assert.rejects(openRecording(selection({ ...record, mode: "live-capture" }, ...selected)), /Cinema export/);
+  await assert.rejects(openRecording(selection({ ...record, frames: [{ ...record.frames[0], live: -1 }] }, ...selected)), /Invalid frame/);
+});
+
 test("refuses bytes changed since export and non-PNG data even under a matching digest", async () => {
   const damaged = new File(["other bytes"], frame.file);
   await assert.rejects(verifiedPng(frame, damaged), /SHA-256/);
@@ -48,4 +59,13 @@ test("inspection zoom bounds the viewport on all image edges and fit restores th
   const focused = viewer.inspectionView(4, 0.8, 0.25);
   assert.deepEqual(focused, { zoom: 4, x: 0.8, y: 0.25 });
   assert.deepEqual(viewer.inspectionView(2, focused.x, focused.y), { zoom: 2, x: 0.75, y: 0.25 });
+});
+
+test("playback catches up to the recorded clock and keeps the last equal-time frame", () => {
+  const frames = [80, 80.125, 80.125, 80.25, 85].map((wall_seconds) => ({ wall_seconds }));
+  assert.equal(viewer.frameDue(frames, 0, 80.124), 0);
+  assert.equal(viewer.frameDue(frames, 0, 80.125), 2);
+  assert.equal(viewer.frameDue(frames, 0, 84.99), 3);
+  assert.equal(viewer.frameDue(frames, 3, 84.99), 3);
+  assert.equal(viewer.frameDue(frames, 3, 100), 4);
 });

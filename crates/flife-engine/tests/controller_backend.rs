@@ -172,7 +172,16 @@ fn race(reference: &mut World, batched: &mut World, ticks: u64) -> (Option<u64>,
         let expected = reference.step().expect("the reference steps");
         let got = batched.step().expect("the batched world steps");
         match (expected, got) {
-            (Stepped::Published(_), Stepped::Published(report)) => {
+            (Stepped::Published(reference_report), Stepped::Published(report)) => {
+                // Equal input worlds must charge the same work, even if the backend
+                // defers jobs or fails after staging them and the tick is replayed.
+                if first_difference.is_none() {
+                    assert_eq!(report.evaluated, reference_report.evaluated);
+                    assert_eq!(
+                        report.evaluated_parameters,
+                        reference_report.evaluated_parameters
+                    );
+                }
                 evaluated += report.evaluated as u64;
                 births += report.births.len();
             }

@@ -91,6 +91,22 @@ jobs:
           cargo -Z git=shallow-deps test --locked
           -p flife-engine --test ablation --test controller_backend --test branch_parameters --test source_edit
 
+      - name: Check measured controller work on both CPU routes
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test multirate_preset
+          cargo -Z git=shallow-deps run --locked -p flife-backend-metal --example tick_throughput -- 1 1 1 1 cpu,torch > "$RUNNER_TEMP/tick-work.json"
+          python3 - "$RUNNER_TEMP/tick-work.json" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1]) as output:
+              run = json.load(output)
+          assert run["digests_compared"] and run["digests_equal"]
+          assert len(run["choices"]) == 2
+          for choice in run["choices"]:
+              assert choice["measured"]["evaluations"] == 4096
+              assert choice["measured"]["parameter_evaluations"] == 4096 * 9988
+          PYTHON
+
       - name: Test inspected source power against the field schedule
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >

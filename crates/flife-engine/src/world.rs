@@ -303,6 +303,8 @@ pub struct TickReport {
     pub live: usize,
     /// Controller evaluations, regular and forced.
     pub evaluated: usize,
+    /// Canonical parameters in these evaluations, counting each due controller once.
+    pub evaluated_parameters: u64,
     /// Organisms that emitted.
     pub emitted: usize,
     /// Viable birth attempts.
@@ -3646,7 +3648,7 @@ impl World {
             pre_settled_tiles: 0,
             grants_applied: false,
         });
-        let evaluated = decide_with(
+        let work = decide_with(
             rules,
             population,
             pyramid,
@@ -4991,7 +4993,8 @@ impl World {
             epoch: next_epoch,
             events: *events..end,
             live: survivors.len() + entrants.len(),
-            evaluated,
+            evaluated: work.organisms,
+            evaluated_parameters: work.parameters,
             emitted,
             attempted,
             births: born_events,
@@ -9435,6 +9438,28 @@ fn reserve_for<T>(
         })
 }
 
+/// Scientific work completed, independent of which backend served it.
+#[derive(Clone, Copy, Default)]
+struct EvaluationWork {
+    organisms: usize,
+    parameters: u64,
+}
+
+impl EvaluationWork {
+    fn record(&mut self, evaluated: bool, genome: &Genome) {
+        if evaluated {
+            self.organisms += 1;
+            self.parameters += genome.parameters().len() as u64;
+        }
+    }
+
+    fn merge(mut self, other: Self) -> Self {
+        self.organisms += other.organisms;
+        self.parameters += other.parameters;
+        self
+    }
+}
+
 /// Phases 3 and 4 for every row on the reference, each lane's decisions
 /// following its run (see [`in_runs`]). An organism's decision reads only
 /// committed state, so the split cannot change any result.
@@ -9452,11 +9477,11 @@ fn decide_all(
     ticks: [Tick; 2],
     decisions: &mut Vec<Decision>,
     lanes: &mut [DecisionLane],
-) -> Result<usize, CoreError> {
+) -> Result<EvaluationWork, CoreError> {
     let dual_carrier = rules.v2.dual_carrier().is_some();
     if rows.is_empty() {
         decisions.clear();
-        return Ok(0);
+        return Ok(EvaluationWork::default());
     }
     reserve_for(
         decisions,
@@ -9480,7 +9505,7 @@ fn decide_all(
         start: usize,
         run: &'a [Organism],
         dec_out: &'a mut [Decision],
-        evaluated: usize,
+        evaluated: EvaluationWork,
     }
     let mut tiles: Vec<DecideTile<'_>> = rows
         .chunks(tile_len)
@@ -9490,7 +9515,7 @@ fn decide_all(
             start: idx * tile_len,
             run,
             dec_out,
-            evaluated: 0,
+            evaluated: EvaluationWork::default(),
         })
         .collect();
     flife_core::pool::try_parallel_tasks_with_lanes(
@@ -9502,7 +9527,7 @@ fn decide_all(
             let start = tile.start;
             let run = tile.run;
             let dec_out = &mut *tile.dec_out;
-            let mut local_eval = 0_usize;
+            let mut local_eval = EvaluationWork::default();
             let DecisionLane { controller, .. } = lane;
             let mut live = run.first().map(|first| population.ascending_from(first.id));
             if dual_carrier {
@@ -9530,7 +9555,7 @@ fn decide_all(
                             ticks,
                             controller,
                         )?;
-                        local_eval += usize::from(slot.evaluated);
+                        local_eval.record(slot.evaluated, genome);
                     }
                     tile.evaluated = local_eval;
                     return Ok(());
@@ -9575,7 +9600,7 @@ fn decide_all(
                             ticks,
                             controller,
                         )?;
-                        local_eval += usize::from(dec.evaluated);
+                        local_eval.record(dec.evaluated, genome);
                         dec_chunk[i] = dec;
                         Ok(())
                     })?;
@@ -9608,7 +9633,7 @@ fn decide_all(
                         &mut f16_tile,
                         slot,
                     )?;
-                    local_eval += usize::from(slot.evaluated);
+                    local_eval.record(slot.evaluated, genome);
                 }
                 tile.evaluated = local_eval;
                 return Ok(());
@@ -9655,7 +9680,7 @@ fn decide_all(
                         &mut f16_tile,
                         &mut dec_chunk[i],
                     )?;
-                    local_eval += usize::from(dec_chunk[i].evaluated);
+                    local_eval.record(dec_chunk[i].evaluated, genome);
                     Ok(())
                 })?;
             }
@@ -9663,7 +9688,10 @@ fn decide_all(
             Ok(())
         },
     )?;
-    Ok(tiles.iter().map(|t| t.evaluated).sum())
+    Ok(tiles
+        .iter()
+        .map(|t| t.evaluated)
+        .fold(EvaluationWork::default(), EvaluationWork::merge))
 }
 
 /// The backend owns only its device state and batch scratch. On unwind the
@@ -9747,6 +9775,7 @@ enum Batched {
     Done {
         batched: u64,
         deferred: u64,
+        parameters: u64,
         device_nanoseconds: u64,
     },
     /// The backend failed after overlapped `apply_grants_on` had already
@@ -9754,7 +9783,7 @@ enum Batched {
     /// bit-identically on the CPU reference from Pass 1's `flat_inputs_f32`.
     Recovered {
         failure: CoreError,
-        evaluated: usize,
+        work: EvaluationWork,
     },
     /// Reference replay failed after debit, or a concurrent CPU phase failed
     /// with an unknown partial state. Discard the candidate in either case.
@@ -9949,7 +9978,7 @@ fn decide_all_spatial(
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
     lanes: &mut [DecisionLane],
-) -> Result<Option<usize>, CoreError> {
+) -> Result<Option<EvaluationWork>, CoreError> {
     const SAMPLE_BATCH: usize = 512;
 
     let worker_budget = lanes.len().max(1);
@@ -9991,7 +10020,7 @@ fn decide_all_spatial(
     struct SpatialRefTile<'a> {
         row_indices: &'a [u32],
         dec_out: &'a mut [Decision],
-        evaluated: usize,
+        evaluated: EvaluationWork,
     }
     let mut tiles: Vec<SpatialRefTile<'_>> = Vec::with_capacity(SPATIAL_TILES);
     let mut rem_dec = decisions.as_mut_slice();
@@ -10008,7 +10037,7 @@ fn decide_all_spatial(
             tiles.push(SpatialRefTile {
                 row_indices: &spatial_rows[base + off..base + off + sub_len],
                 dec_out: my_dec,
-                evaluated: 0,
+                evaluated: EvaluationWork::default(),
             });
             off += sub_len;
         }
@@ -10023,7 +10052,7 @@ fn decide_all_spatial(
         |_, tile, lane| {
             let DecisionLane { controller, .. } = lane;
             let mut f16_tile = new_f16_tile_scratch();
-            let mut local_eval = 0_usize;
+            let mut local_eval = EvaluationWork::default();
             let mut queries = [SensorQuery {
                 position: [0.0, 0.0],
                 scale: 1.0,
@@ -10071,7 +10100,7 @@ fn decide_all_spatial(
                             ticks,
                             controller,
                         )?;
-                        local_eval += usize::from(dec.evaluated);
+                        local_eval.record(dec.evaluated, genome);
                         dec_chunk[i] = dec;
                         Ok(())
                     })?;
@@ -10092,7 +10121,7 @@ fn decide_all_spatial(
                             &mut f16_tile,
                             &mut dec_chunk[i],
                         )?;
-                        local_eval += usize::from(dec_chunk[i].evaluated);
+                        local_eval.record(dec_chunk[i].evaluated, genome);
                         Ok(())
                     })?;
                 }
@@ -10101,7 +10130,12 @@ fn decide_all_spatial(
             Ok(())
         },
     )?;
-    Ok(Some(tiles.iter().map(|t| t.evaluated).sum()))
+    Ok(Some(
+        tiles
+            .iter()
+            .map(|t| t.evaluated)
+            .fold(EvaluationWork::default(), EvaluationWork::merge),
+    ))
 }
 
 /// Phases 3 and 4 for every row, with the due evaluations batched on the
@@ -10128,7 +10162,7 @@ fn decide_with(
     lanes: &mut [DecisionLane],
     controllers: &mut Controllers,
     overlap: Option<&mut OverlapPhase56<'_>>,
-) -> Result<usize, CoreError> {
+) -> Result<EvaluationWork, CoreError> {
     let Controllers {
         backend,
         report,
@@ -10224,21 +10258,28 @@ fn decide_with(
         Ok(Batched::Done {
             batched,
             deferred,
+            parameters,
             device_nanoseconds,
         }) => {
             report.batched = report.batched.saturating_add(batched);
             report.deferred = report.deferred.saturating_add(deferred);
             report.device_nanoseconds =
                 report.device_nanoseconds.saturating_add(device_nanoseconds);
-            usize::try_from(batched.saturating_add(deferred)).map_err(|_| CoreError::Overflow {
-                quantity: "evaluated organisms",
+            let organisms = usize::try_from(batched.saturating_add(deferred)).map_err(|_| {
+                CoreError::Overflow {
+                    quantity: "evaluated organisms",
+                }
+            })?;
+            Ok(EvaluationWork {
+                organisms,
+                parameters,
             })
         }
-        Ok(Batched::Recovered { failure, evaluated }) => {
+        Ok(Batched::Recovered { failure, work }) => {
             report.failure = Some(failure.to_string());
             *backend = None;
             report.reference_ticks = report.reference_ticks.saturating_add(1);
-            Ok(evaluated)
+            Ok(work)
         }
         Ok(Batched::Fatal(error)) => {
             report.reference_ticks = report.reference_ticks.saturating_add(1);
@@ -10310,7 +10351,7 @@ fn pass1_flat_f32<'p>(
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut Vec<FlatControllerJob<'p>>,
-) -> Result<(), CoreError> {
+) -> Result<u64, CoreError> {
     const FLAT_SAMPLE_BATCH: usize = 512;
     const NOT_DUE: u32 = u32::MAX;
 
@@ -10358,14 +10399,16 @@ fn pass1_flat_f32<'p>(
         *finite_slot = u8::from(all_f32_finite(dst));
     };
 
-    let build_job = |organism: &Organism,
-                     genome: &'p Genome,
-                     slot: Option<ArenaSlot>|
+    let mut parameters = 0_u64;
+    let mut build_job = |organism: &Organism,
+                         genome: &'p Genome,
+                         slot: Option<ArenaSlot>|
      -> Result<FlatControllerJob<'p>, CoreError> {
         let arena_slot = slot.ok_or_else(|| CoreError::StateConflict {
             operation: "controller batch",
             detail: format!("{} holds no arena slot", organism.id),
         })?;
+        parameters += genome.parameters().len() as u64;
         Ok(FlatControllerJob {
             genome: organism.genome,
             slot: arena_slot,
@@ -10437,7 +10480,7 @@ fn pass1_flat_f32<'p>(
                     decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
                 }
             }
-            return Ok(());
+            return Ok(parameters);
         }
         let mut queries = [SensorQuery {
             position: [0.0, 0.0],
@@ -10552,7 +10595,7 @@ fn pass1_flat_f32<'p>(
             }
             local_due += chunk_due;
         }
-        return Ok(());
+        return Ok(parameters);
     }
 
     if let Some(Sampled::Single(samples)) = sampled {
@@ -10610,7 +10653,7 @@ fn pass1_flat_f32<'p>(
                 decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
             }
         }
-        return Ok(());
+        return Ok(parameters);
     }
 
     let mut queries = [SensorQuery {
@@ -10712,7 +10755,7 @@ fn pass1_flat_f32<'p>(
         }
         local_due += chunk_due;
     }
-    Ok(())
+    Ok(parameters)
 }
 
 /// Branchless IEEE-754 finiteness check over an F32 slice (`v.is_finite()`
@@ -10760,7 +10803,7 @@ fn pass1_flat_f32_spatial<'p>(
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut [FlatControllerJob<'p>],
-) -> Result<(), CoreError> {
+) -> Result<u64, CoreError> {
     const FLAT_SAMPLE_BATCH: usize = 512;
     const NOT_DUE: u32 = u32::MAX;
 
@@ -10807,14 +10850,16 @@ fn pass1_flat_f32_spatial<'p>(
         *finite_slot = u8::from(all_f32_finite(dst));
     };
 
-    let build_job = |organism: &Organism,
-                     genome: &'p Genome,
-                     slot: Option<ArenaSlot>|
+    let mut parameters = 0_u64;
+    let mut build_job = |organism: &Organism,
+                         genome: &'p Genome,
+                         slot: Option<ArenaSlot>|
      -> Result<FlatControllerJob<'p>, CoreError> {
         let arena_slot = slot.ok_or_else(|| CoreError::StateConflict {
             operation: "controller batch",
             detail: format!("{} holds no arena slot", organism.id),
         })?;
+        parameters += genome.parameters().len() as u64;
         Ok(FlatControllerJob {
             genome: organism.genome,
             slot: arena_slot,
@@ -10984,7 +11029,7 @@ fn pass1_flat_f32_spatial<'p>(
         }
         local_due += chunk_due;
     }
-    Ok(())
+    Ok(parameters)
 }
 
 /// The zero-copy flat-F32 batched path for backends with
@@ -11034,6 +11079,7 @@ fn decide_batched_flat_f32(
         flat_outputs.clear();
         return Ok(Batched::Done {
             batched: 0,
+            parameters: 0,
             deferred: 0,
             device_nanoseconds: 0,
         });
@@ -11195,7 +11241,7 @@ fn decide_batched_flat_f32(
             }
         }
 
-        {
+        let parameters = {
             let view = pyramid.view(&*observed)?;
             struct Pass1SpatialTile<'a, 'p> {
                 row_indices: &'a [u32],
@@ -11203,6 +11249,7 @@ fn decide_batched_flat_f32(
                 in_f32: &'a mut [f32],
                 in_fin: &'a mut [u8],
                 jobs: &'a mut [FlatControllerJob<'p>],
+                parameters: u64,
             }
             let mut tiles: Vec<Pass1SpatialTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
             let mut rem_dec = decisions.as_mut_slice();
@@ -11224,6 +11271,7 @@ fn decide_batched_flat_f32(
                     in_f32: my_f32,
                     in_fin: my_fin,
                     jobs: my_jobs,
+                    parameters: 0,
                 });
             }
             flife_core::pool::try_parallel_tasks(
@@ -11231,7 +11279,7 @@ fn decide_batched_flat_f32(
                 "decide spatial",
                 &mut tiles,
                 |_, tile| {
-                    pass1_flat_f32_spatial(
+                    tile.parameters = pass1_flat_f32_spatial(
                         rules,
                         population,
                         ordered_slots,
@@ -11244,10 +11292,12 @@ fn decide_batched_flat_f32(
                         tile.in_f32,
                         tile.in_fin,
                         tile.jobs,
-                    )
+                    )?;
+                    Ok(())
                 },
             )?;
-        }
+            tiles.iter().map(|tile| tile.parameters).sum()
+        };
 
         let mut device_nanoseconds = 0_u64;
         let mut grants_applied = false;
@@ -11479,7 +11529,10 @@ fn decide_batched_flat_f32(
         if let Some(failure) = recovered_failure {
             return Ok(Batched::Recovered {
                 failure,
-                evaluated: flat_jobs.len(),
+                work: EvaluationWork {
+                    organisms: flat_jobs.len(),
+                    parameters,
+                },
             });
         }
         let deferred = flat_outputs.valid.iter().filter(|&&v| v == 0).count();
@@ -11487,6 +11540,7 @@ fn decide_batched_flat_f32(
         return Ok(Batched::Done {
             batched: count(flat_jobs.len().saturating_sub(deferred)),
             deferred: count(deferred),
+            parameters,
             device_nanoseconds,
         });
     }
@@ -11536,12 +11590,12 @@ fn decide_batched_flat_f32(
     )?;
     set_len_reuse(flat_inputs_finite, total_due, 0_u8);
 
-    let flat_jobs = {
+    let (flat_jobs, parameters) = {
         let view = pyramid.view(&*observed)?;
         if tile_due_info.len() == 1 {
             let mut jobs = Vec::new();
             reserve_for(&mut jobs, total_due, "controller jobs")?;
-            pass1_flat_f32(
+            let parameters = pass1_flat_f32(
                 rules,
                 population,
                 &view,
@@ -11555,7 +11609,7 @@ fn decide_batched_flat_f32(
                 flat_inputs_finite.as_mut_slice(),
                 &mut jobs,
             )?;
-            jobs
+            (jobs, parameters)
         } else {
             struct Pass1Tile<'a, 'p> {
                 start: usize,
@@ -11564,6 +11618,7 @@ fn decide_batched_flat_f32(
                 in_f32: &'a mut [f32],
                 in_fin: &'a mut [u8],
                 jobs: Vec<FlatControllerJob<'p>>,
+                parameters: u64,
             }
             let mut tiles: Vec<Pass1Tile<'_, '_>> = Vec::with_capacity(tile_due_info.len());
             let mut rem_f32 = flat_inputs_f32.as_mut_slice();
@@ -11587,6 +11642,7 @@ fn decide_batched_flat_f32(
                     in_f32: my_f32,
                     in_fin: my_fin,
                     jobs,
+                    parameters: 0,
                 });
             }
             flife_core::pool::try_parallel_tasks(
@@ -11594,7 +11650,7 @@ fn decide_batched_flat_f32(
                 "decide",
                 &mut tiles,
                 |_, tile| {
-                    pass1_flat_f32(
+                    tile.parameters = pass1_flat_f32(
                         rules,
                         population,
                         &view,
@@ -11607,15 +11663,18 @@ fn decide_batched_flat_f32(
                         tile.in_f32,
                         tile.in_fin,
                         &mut tile.jobs,
-                    )
+                    )?;
+                    Ok(())
                 },
             )?;
             let mut merged = Vec::new();
             reserve_for(&mut merged, total_due, "controller jobs")?;
+            let mut parameters = 0;
             for mut tile in tiles {
+                parameters += tile.parameters;
                 merged.append(&mut tile.jobs);
             }
-            merged
+            (merged, parameters)
         }
     };
 
@@ -11770,6 +11829,7 @@ fn decide_batched_flat_f32(
     Ok(Batched::Done {
         batched: count(flat_jobs.len().saturating_sub(deferred)),
         deferred: count(deferred),
+        parameters,
         device_nanoseconds,
     })
 }
@@ -12102,6 +12162,10 @@ fn decide_batched(
             }));
         }
     }
+    let parameters = jobs
+        .iter()
+        .map(|job| job.controller.parameters().len() as u64)
+        .sum();
     drop(jobs);
 
     if rows.is_empty() {
@@ -12197,6 +12261,7 @@ fn decide_batched(
     Ok(Batched::Done {
         batched: count(outputs.len() - deferred),
         deferred: count(deferred),
+        parameters,
         device_nanoseconds,
     })
 }

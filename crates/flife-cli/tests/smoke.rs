@@ -387,6 +387,9 @@ fn the_smoke_run_shows_births_deaths_emissions_and_heritable_variation_in_raw_st
             peak_live: 4096,
             least_live: Some(478),
             normalized_residual: Some(7.267_934_839_627_371e-10),
+            // Independently counted against each due genome in multirate_preset.
+            controller_evaluations: tally.controller_evaluations,
+            parameter_evaluations: tally.parameter_evaluations,
         }
     );
     assert_eq!(

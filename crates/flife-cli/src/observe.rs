@@ -32,6 +32,12 @@ use serde::Serialize;
 pub struct Tally {
     /// Published ticks.
     pub ticks: u64,
+    /// Individual controller evaluations in committed ticks, including forced first evaluations.
+    #[serde(serialize_with = "serialize_work")]
+    pub controller_evaluations: u128,
+    /// Sum of the actual parameter counts of the controllers evaluated in committed ticks.
+    #[serde(serialize_with = "serialize_work")]
+    pub parameter_evaluations: u128,
     /// Births committed.
     pub births: u64,
     /// Births assigned a genome inherited from another reproductive parent.
@@ -72,10 +78,21 @@ pub struct Tally {
     pub normalized_residual: Option<f64>,
 }
 
+/// JSON numbers within u64, then exact decimal strings for long runs that
+/// exceed serde_json::Value's integer range.
+fn serialize_work<S: serde::Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
+    match u64::try_from(*value) {
+        Ok(n) => serializer.serialize_u64(n),
+        Err(_) => serializer.collect_str(value),
+    }
+}
+
 impl Tally {
     /// Fold one published tick's report.
     pub fn record(&mut self, report: &TickReport) {
         self.ticks += 1;
+        self.controller_evaluations += report.evaluated as u128;
+        self.parameter_evaluations += u128::from(report.evaluated_parameters);
         self.births += count(report.births.len());
         self.rejected_births += count(report.rejected.len());
         self.refused_births += count(report.refused.len());

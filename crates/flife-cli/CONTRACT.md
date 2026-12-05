@@ -448,6 +448,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
 - `frankenlife.run.v1` records, in order:
   - `start`: name, hash, seed, founders, grid, Δt and the requested ticks;
   - one `progress` every K published ticks: tick, live count and the tally so far;
+    `tally.controller_evaluations` counts individual decisions and `tally.parameter_evaluations` sums
+    the actual controller sizes for those decisions. Forced first evaluations count, held actions do not,
+    and retries contribute once at publication. Each counter is a JSON integer through `u64::MAX`
+    and an exact decimal string above it.
   - `end`: why the run stopped (`reached`, `capacity-paused` or `failed` with the error's kind), the committed tick
     and world digest, the whole tally, and the survey of the committed world.
   - FL-037, for a run kept in a run directory:

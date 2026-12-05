@@ -20,7 +20,9 @@
 //! (`ControllerReport::device_nanoseconds`; 0 off the device), and
 //! `phase_commands` and `phase_device_nanoseconds` are the commands and
 //! device time of the Metal phases a `+` adds, from their owners
-//! (`DeviceOwner::device_time`), over the same span.
+//! (`DeviceOwner::device_time`), over the same span. `measured` excludes warm-up:
+//! controller and parameter evaluations count committed decisions, including CPU reference
+//! and forced first evaluations. Wall time sums timed blocks for this choice only.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -108,13 +110,23 @@ fn found(
     Ok((world, owners))
 }
 
-/// Step `ticks` published ticks; the seconds taken and the last live count.
-fn block(world: &mut World, ticks: u64) -> Result<(f64, usize), CoreError> {
+#[derive(Default)]
+struct Measured {
+    seconds: f64,
+    evaluations: u128,
+    parameter_evaluations: u128,
+}
+
+/// Step exactly the requested number of committed ticks and count the work they published.
+fn block(world: &mut World, ticks: u64) -> Result<Measured, CoreError> {
     let start = Instant::now();
-    let mut live = 0;
+    let mut work = Measured::default();
     for _ in 0..ticks {
         match world.step()? {
-            Stepped::Published(report) => live = report.live,
+            Stepped::Published(report) => {
+                work.evaluations += report.evaluated as u128;
+                work.parameter_evaluations += u128::from(report.evaluated_parameters);
+            }
             other => {
                 return Err(CoreError::StateConflict {
                     operation: "tick_throughput",
@@ -123,7 +135,8 @@ fn block(world: &mut World, ticks: u64) -> Result<(f64, usize), CoreError> {
             }
         }
     }
-    Ok((start.elapsed().as_secs_f64(), live))
+    work.seconds = start.elapsed().as_secs_f64();
+    Ok(work)
 }
 
 fn median(samples: &[f64]) -> f64 {
@@ -140,29 +153,48 @@ fn cv(samples: &[f64]) -> f64 {
     100.0 * variance.sqrt() / mean
 }
 
+fn phase_time(owners: &[DeviceOwner]) -> DeviceTime {
+    owners
+        .iter()
+        .map(DeviceOwner::device_time)
+        .fold(DeviceTime::default(), |sum, time| DeviceTime {
+            commands: sum.commands + time.commands,
+            nanoseconds: sum.nanoseconds + time.nanoseconds,
+        })
+}
+
 struct Entry {
     name: String,
     world: World,
     /// The Metal phases' owners, apart from the controllers'.
     owners: Vec<DeviceOwner>,
+    warm_controller_ns: u64,
+    warm_phases: DeviceTime,
     rates: Vec<f64>,
+    measured: Measured,
 }
 
 fn main() -> Result<(), CoreError> {
     let mut args = std::env::args().skip(1);
-    let mut next = |default: usize| -> usize {
-        args.next()
-            .and_then(|arg| arg.parse().ok())
-            .unwrap_or(default)
+    let argument = |name: &'static str, value: Option<String>, default, allow_zero| {
+        let parsed = match value {
+            Some(raw) => raw.parse::<usize>().ok(),
+            None => Some(default),
+        };
+        parsed
+            .filter(|&n| allow_zero || n != 0)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "tick_throughput",
+                detail: format!("invalid {name}"),
+            })
     };
-    let workers = NonZeroUsize::new(next(1)).unwrap_or(NonZeroUsize::MIN);
-    let ticks = next(20) as u64;
-    let blocks = next(8);
-    let warm = next(40) as u64;
-    let choices = std::env::args()
-        .nth(5)
-        .unwrap_or_else(|| "cpu,torch,metal".to_owned());
-    let config = match std::env::args().nth(6) {
+    let workers =
+        NonZeroUsize::new(argument("workers", args.next(), 1, false)?).unwrap_or(NonZeroUsize::MIN);
+    let ticks = argument("ticks per block", args.next(), 20, false)? as u64;
+    let blocks = argument("blocks", args.next(), 8, false)?;
+    let warm = argument("warm-up ticks", args.next(), 40, true)? as u64;
+    let choices = args.next().unwrap_or_else(|| "cpu,torch,metal".to_owned());
+    let config = match args.next() {
         Some(path) => {
             let text =
                 std::fs::read_to_string(&path).map_err(|error| CoreError::StateConflict {
@@ -181,16 +213,24 @@ fn main() -> Result<(), CoreError> {
                 block(&mut world, warm)?;
                 entries.push(Entry {
                     name: name.to_owned(),
+                    warm_controller_ns: world.controller_report().device_nanoseconds,
+                    warm_phases: phase_time(&owners),
                     world,
                     owners,
                     rates: Vec::new(),
+                    measured: Measured::default(),
                 });
             }
             Err(error) => eprintln!("{name}: left out: {error}"),
         }
     }
+    if entries.is_empty() {
+        return Err(CoreError::StateConflict {
+            operation: "tick_throughput",
+            detail: "no requested controller choice could run".to_owned(),
+        });
+    }
     let mut equal = true;
-    let mut live = 0;
     for index in 0..blocks {
         // Rotate which world goes first, so none always runs warm.
         let count = entries.len();
@@ -198,9 +238,11 @@ fn main() -> Result<(), CoreError> {
             let Some(entry) = entries.get_mut((index + offset) % count) else {
                 continue;
             };
-            let (seconds, now) = block(&mut entry.world, ticks)?;
-            entry.rates.push(ticks as f64 / seconds);
-            live = now;
+            let work = block(&mut entry.world, ticks)?;
+            entry.rates.push(ticks as f64 / work.seconds);
+            entry.measured.seconds += work.seconds;
+            entry.measured.evaluations += work.evaluations;
+            entry.measured.parameter_evaluations += work.parameter_evaluations;
         }
         if let Some((first, rest)) = entries.split_first() {
             let digest = first.world.digest();
@@ -217,17 +259,14 @@ fn main() -> Result<(), CoreError> {
             let (sensors, field) = (entry.world.sensor_report(), entry.world.field_report());
             let uptake = entry.world.uptake_report();
             let settle = entry.world.settle_report();
-            let phases = entry.owners.iter().map(DeviceOwner::device_time).fold(
-                DeviceTime::default(),
-                |sum, time| DeviceTime {
-                    commands: sum.commands + time.commands,
-                    nanoseconds: sum.nanoseconds + time.nanoseconds,
-                },
-            );
+            let phases = phase_time(&entry.owners);
             let rate = median(&entry.rates);
             format!(
                 "{{\"choice\":\"{}\",\"ticks_per_s\":{rate:.3},\"cv_percent\":{:.2},\
-                 \"ratio_to_first\":{:.3},\"samples\":{:?},\"batched\":{},\"deferred\":{},\
+                 \"ratio_to_first\":{:.3},\"samples\":{:?},\
+                 \"measured\":{{\"wall_seconds\":{},\"evaluations\":{},\"parameter_evaluations\":{},\
+                 \"controller_device_nanoseconds\":{},\"phase_commands\":{},\"phase_device_nanoseconds\":{}}},\
+                 \"batched\":{},\"deferred\":{},\
                  \"reference_ticks\":{},\"controller_device_nanoseconds\":{},\
                  \"phase_commands\":{},\"phase_device_nanoseconds\":{},\
                  \"sensor_ticks\":[{},{}],\"field_steps\":[{},{}],\
@@ -237,6 +276,12 @@ fn main() -> Result<(), CoreError> {
                 cv(&entry.rates),
                 rate / baseline,
                 entry.rates,
+                entry.measured.seconds,
+                entry.measured.evaluations,
+                entry.measured.parameter_evaluations,
+                report.device_nanoseconds - entry.warm_controller_ns,
+                phases.commands - entry.warm_phases.commands,
+                phases.nanoseconds - entry.warm_phases.nanoseconds,
                 report.batched,
                 report.deferred,
                 report.reference_ticks,
@@ -258,13 +303,23 @@ fn main() -> Result<(), CoreError> {
             )
         })
         .collect();
+    let live = entries
+        .first()
+        .map_or(0, |entry| entry.world.population().len());
+    let compared = entries.len() > 1;
     let digest = entries
         .first()
         .map_or_else(String::new, |entry| entry.world.digest().to_hex());
     println!(
         "{{\"workers\":{workers},\"ticks_per_block\":{ticks},\"blocks\":{blocks},\"warm_up\":{warm},\
-         \"live\":{live},\"digests_equal\":{equal},\"digest\":\"{digest}\",\"choices\":[{}]}}",
+         \"live\":{live},\"digests_compared\":{compared},\"digests_equal\":{equal},\"digest\":\"{digest}\",\"choices\":[{}]}}",
         rows.join(",")
     );
+    if !equal {
+        return Err(CoreError::StateConflict {
+            operation: "tick_throughput",
+            detail: "controller choices reached different world digests".to_owned(),
+        });
+    }
     Ok(())
 }

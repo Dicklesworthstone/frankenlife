@@ -23,6 +23,9 @@
 //! (`DeviceOwner::device_time`), over the same span. `measured` excludes warm-up:
 //! controller and parameter evaluations count committed decisions, including CPU reference
 //! and forced first evaluations. Wall time sums timed blocks for this choice only.
+//! Each world's controller budget follows the same headless preflight as `flife run`.
+//! Extra Metal phase owners are experimental and outside that admission. The process
+//! keeps every choice's world alive and has no aggregate memory admission.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -31,6 +34,7 @@ use flife_backend_metal::{
     BackendBudget, ControllerChoice, DeviceOwner, DeviceTime, MetalBackend, MetalField,
     MetalSensors, MetalSettle, MetalUptake,
 };
+use flife_core::memory::MemoryAdmission;
 use flife_core::{CoreError, ValidatedConfig};
 use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
 
@@ -42,7 +46,7 @@ fn found(
     workers: NonZeroUsize,
     name: &str,
     config: &ValidatedConfig,
-) -> Result<(World, Vec<DeviceOwner>), CoreError> {
+) -> Result<(World, Vec<DeviceOwner>, MemoryAdmission), CoreError> {
     let refused = |detail: String| CoreError::StateConflict {
         operation: "tick_throughput",
         detail,
@@ -55,10 +59,22 @@ fn found(
         NumericalProfile::reference_f32()?,
     )?;
     world.set_cpu_workers(workers)?;
+    // A slots override selects a flat-F32 Metal controller even with a CPU prefix.
+    let flat =
+        choice != ControllerChoice::Cpu || parts.clone().any(|part| part.starts_with("slots="));
+    let memory = if flat {
+        world.admit_memory_flat_f32(0, 0)?
+    } else {
+        world.admit_memory(false, 0, 0)?
+    };
+    let budget = BackendBudget {
+        bytes: memory.backend,
+        organisms: world.population().capacity() as u64,
+    };
     world.set_controller_backend(choice.backend(
         workers.get(),
         world.population().len(),
-        BackendBudget::UNBOUNDED,
+        budget,
     )?);
     let mut owners = Vec::new();
     for phase in parts {
@@ -102,12 +118,13 @@ fn found(
                              `slots=N`"
                         ))
                     })?;
-                world
-                    .set_controller_backend(Some(Box::new(MetalBackend::with_shard_slots(slots)?)));
+                world.set_controller_backend(Some(Box::new(MetalBackend::with_budget(
+                    slots, budget,
+                )?)));
             }
         }
     }
-    Ok((world, owners))
+    Ok((world, owners, memory))
 }
 
 #[derive(Default)]
@@ -142,7 +159,12 @@ fn block(world: &mut World, ticks: u64) -> Result<Measured, CoreError> {
 fn median(samples: &[f64]) -> f64 {
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    sorted.get(sorted.len() / 2).copied().unwrap_or(f64::NAN)
+    let mid = sorted.len() / 2;
+    match sorted.get(mid) {
+        None => f64::NAN,
+        Some(&hi) if sorted.len().is_multiple_of(2) => sorted[mid - 1].midpoint(hi),
+        Some(&value) => value,
+    }
 }
 
 /// The coefficient of variation, in percent.
@@ -168,6 +190,7 @@ struct Entry {
     world: World,
     /// The Metal phases' owners, apart from the controllers'.
     owners: Vec<DeviceOwner>,
+    memory: MemoryAdmission,
     warm_controller_ns: u64,
     warm_phases: DeviceTime,
     rates: Vec<f64>,
@@ -209,10 +232,11 @@ fn main() -> Result<(), CoreError> {
     let mut entries = Vec::new();
     for name in choices.split(',') {
         match found(workers, name, &config) {
-            Ok((mut world, owners)) => {
+            Ok((mut world, owners, memory)) => {
                 block(&mut world, warm)?;
                 entries.push(Entry {
                     name: name.to_owned(),
+                    memory,
                     warm_controller_ns: world.controller_report().device_nanoseconds,
                     warm_phases: phase_time(&owners),
                     world,
@@ -264,6 +288,9 @@ fn main() -> Result<(), CoreError> {
             format!(
                 "{{\"choice\":\"{}\",\"ticks_per_s\":{rate:.3},\"cv_percent\":{:.2},\
                  \"ratio_to_first\":{:.3},\"samples\":{:?},\
+                 \"headless_world_admission\":{{\"budget_bytes\":{},\"fixed_bytes\":{},\
+                 \"backend_budget_bytes\":{},\"peak_bytes\":{}}},\
+                 \"backend_resident_peak_bytes\":{},\"unbudgeted_phase_owners\":{},\
                  \"measured\":{{\"wall_seconds\":{},\"evaluations\":{},\"parameter_evaluations\":{},\
                  \"controller_device_nanoseconds\":{},\"phase_commands\":{},\"phase_device_nanoseconds\":{}}},\
                  \"batched\":{},\"deferred\":{},\
@@ -276,6 +303,12 @@ fn main() -> Result<(), CoreError> {
                 cv(&entry.rates),
                 rate / baseline,
                 entry.rates,
+                entry.memory.budget_bytes,
+                entry.memory.fixed_bytes(),
+                entry.memory.backend,
+                entry.memory.peak_bytes,
+                report.resident_peak_bytes,
+                entry.owners.len(),
                 entry.measured.seconds,
                 entry.measured.evaluations,
                 entry.measured.parameter_evaluations,
@@ -312,7 +345,9 @@ fn main() -> Result<(), CoreError> {
         .map_or_else(String::new, |entry| entry.world.digest().to_hex());
     println!(
         "{{\"workers\":{workers},\"ticks_per_block\":{ticks},\"blocks\":{blocks},\"warm_up\":{warm},\
+         \"co_resident_worlds\":{},\"process_memory_admitted\":false,\
          \"live\":{live},\"digests_compared\":{compared},\"digests_equal\":{equal},\"digest\":\"{digest}\",\"choices\":[{}]}}",
+        entries.len(),
         rows.join(",")
     );
     if !equal {
@@ -322,4 +357,16 @@ fn main() -> Result<(), CoreError> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::median;
+
+    #[test]
+    fn median_averages_both_middle_samples_for_even_blocks() {
+        assert_eq!(median(&[20.0, 100.0, 10.0, 30.0]), 25.0);
+        assert_eq!(median(&[20.0, 10.0, 40.0]), 20.0);
+        assert_eq!(median(&[3.0]), 3.0);
+    }
 }

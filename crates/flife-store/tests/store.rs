@@ -657,6 +657,32 @@ fn damage_falls_back_to_the_last_valid_checkpoint_and_publishing_repairs_it() {
     );
 }
 
+#[test]
+fn reading_a_tick_checks_the_whole_environment_without_loading_unrelated_payloads() {
+    let [(bytes, _)] = <[_; 1]>::try_from(checkpoints(&ecology(), &[8]))
+        .unwrap_or_else(|_| panic!("one checkpoint"));
+    let root = fresh("environment-prefix");
+    let mut store = open_store(&root, Durability::ProcessCrash).expect("creates");
+    let sequence = store.publish(&bytes).expect("publishes").sequence;
+    let field = store.chunk_path(&chunk_digest(&bytes, ChunkFamily::Field));
+    flip(&field, 0);
+    assert!(store.load(sequence).is_err(), "candidate cannot restore");
+    assert_eq!(
+        store
+            .chunk_prefix(sequence, ChunkFamily::Environment)
+            .expect("verified tick"),
+        (1, 8_u64.to_le_bytes()),
+    );
+    let environment = store.chunk_path(&chunk_digest(&bytes, ChunkFamily::Environment));
+    flip(&environment, 12);
+    assert!(
+        store
+            .chunk_prefix::<8>(sequence, ChunkFamily::Environment)
+            .is_err(),
+        "damage beyond the tick still invalidates its metadata"
+    );
+}
+
 /// The newest checkpoint that restores with its genome chunk streamed
 /// (FL-043), and why each newer one did not, as [`latest`] gives them.
 fn latest_streaming(store: &ChunkStore) -> (Option<(u64, Restored)>, Vec<String>) {

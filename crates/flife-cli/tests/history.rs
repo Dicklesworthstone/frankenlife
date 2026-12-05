@@ -432,6 +432,39 @@ fn volatile_replay_uses_the_newest_intact_book_and_the_nearest_eligible_world() 
     }
 }
 
+// An ineligible checkpoint can contain gigabytes of field and genome data.
+// Its environment alone decides whether any of that payload is needed.
+#[test]
+fn replay_skips_a_future_field_and_validates_it_when_eligible() {
+    use flife_core::checkpoint::{CheckpointManifest, ChunkFamily};
+
+    let recorded = recorded(Durability::WriteAhead, &[0, 4, 8, 12]);
+    let sequence = recorded.checkpoints[&12];
+    let store = ChunkStore::open(recorded.dir.join(STORE_DIR), StoreDurability::ProcessCrash)
+        .expect("store");
+    let sealed = fs::read(store.manifest_path(sequence)).expect("sealed manifest");
+    let manifest = CheckpointManifest::parse(&sealed).expect("valid manifest");
+    let field = manifest
+        .entries()
+        .iter()
+        .find(|entry| entry.family == ChunkFamily::Field)
+        .expect("field");
+    let path = store.chunk_path(&field.digest);
+    let mut payload = fs::read(&path).expect("field payload");
+    payload[0] ^= 1;
+    fs::write(&path, payload).expect("same-length damage");
+    drop(store);
+
+    let earlier = recover_at(&recorded.dir, 7).expect("historical tick");
+    assert_eq!(earlier.world.digest(), recorded.digests[&7]);
+    assert_eq!(earlier.skipped[0].sequence, sequence);
+    assert!(earlier.skipped[0].reason.contains("after requested tick"));
+    let latest = recover_at(&recorded.dir, 12).expect("earlier valid state plus replay");
+    assert_eq!(latest.world.digest(), recorded.digests[&12]);
+    assert_eq!(latest.from.expect("fallback checkpoint").tick, 8);
+    assert!(latest.skipped[0].reason.contains("hash mismatch"));
+}
+
 #[test]
 fn damaged_old_state_falls_back_without_losing_newer_history() {
     for mode in [Durability::Volatile, Durability::WriteAhead] {

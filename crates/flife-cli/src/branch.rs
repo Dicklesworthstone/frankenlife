@@ -36,18 +36,16 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flife_core::canonical::Sha256Digest;
-use flife_core::checkpoint::ChunkFamily;
 use flife_core::ids::SessionId;
 use flife_core::{CoreError, Tick, ValidatedConfig, branch_config_changes};
-use flife_engine::NumericalProfile;
 use flife_runtime::{Admission, Durability, JournalContents, SessionConfig};
 use flife_store::{BranchOrigin, ChunkStore, CommandJournal};
 use serde::Serialize;
 
 use crate::persist::{
     CATALOG_FILE, CONFIG_FILE, Checkpoints, Persistence, STORE_DIR, ScheduledCommand,
-    StoreDurability, build_manifest, create, on_plain_thread, read_config, restorable,
-    run_identity, scheduled, write_manifest,
+    StoreDurability, build_manifest, create, on_plain_thread, read_config, run_identity, scheduled,
+    select_checkpoint, write_manifest,
 };
 use crate::run::{CheckpointAt, RUN_SCHEMA, Record};
 
@@ -212,19 +210,8 @@ pub fn branch_with_config(
     let parameter_changes = branch_config_changes(&parent_config, config)?;
     let revision = config.config_hash();
     let (parent_session, _) = run_identity(parent, parent_revision)?;
-    let profile = NumericalProfile::reference_f32()?;
     let donor = ChunkStore::open(parent.join(STORE_DIR), options.durability)?;
-    // The genome chunk is streamed, never held whole; the container's
-    // digest is the store's, hashed from its files a buffer at a time.
-    let recovered =
-        donor.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
-            let restored = restorable(held, genomes, profile, parent_revision, parent_session)?;
-            let tick = restored.world.tick().get();
-            if options.at.is_some_and(|at| at != tick) {
-                return Err(conflict(format!("it holds tick {tick}")));
-            }
-            Ok((restored, donor.verify(sequence)?))
-        })?;
+    let recovered = select_checkpoint(&donor, options.at, parent_revision, parent_session)?;
     let Some((sequence, (restored, digest))) = recovered.latest else {
         return Err(conflict(format!(
             "{} holds no checkpoint that restores{}",

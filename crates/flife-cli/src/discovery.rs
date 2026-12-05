@@ -53,10 +53,9 @@ use std::str::FromStr;
 
 use flife_backend_metal::ControllerChoice;
 use flife_core::canonical::Sha256Digest;
-use flife_core::checkpoint::ChunkFamily;
 use flife_core::memory::total;
 use flife_core::{CoreError, ValidatedConfig};
-use flife_engine::{NumericalProfile, RegionMeasurement, World};
+use flife_engine::{RegionMeasurement, World};
 use flife_manim::{Region, RegionEffect, RegionShape, Style, Viewport, WorldView, hex_rgb};
 use flife_render::Epoch;
 use flife_store::ChunkStore;
@@ -67,7 +66,7 @@ use crate::branch::{BRANCH_NAME_MAX_BYTES, BranchOptions, branch};
 use crate::checkpointing::CHECKPOINT_FIXED_BYTES;
 use crate::memory::{MemoryAdmission, admit};
 use crate::package::{PACKAGE_DIR, Package, PackageSource, write_package};
-use crate::persist::{STORE_DIR, StoreDurability, read_config, restorable, run_identity};
+use crate::persist::{STORE_DIR, StoreDurability, read_config, run_identity, select_checkpoint};
 use crate::render::{RenderProjection, encoding_bytes};
 use crate::run::Record;
 
@@ -441,23 +440,12 @@ pub fn discover(
     )?;
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
-    let profile = NumericalProfile::reference_f32()?;
     // The store stays open, its writer's lock held, from the choice of the
     // checkpoint to its pin, so no other process's retention can take the
     // checkpoint between the two.
     let mut store = ChunkStore::open(run_dir.join(STORE_DIR), options.durability)?;
-    // The genome chunk is streamed, never held whole; the container's
-    // digest is the store's, hashed from its files a buffer at a time.
-    let recovered =
-        store.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
-            let restored = restorable(held, genomes, profile, revision, session)?;
-            let tick = restored.world.tick().get();
-            if options.at.is_some_and(|at| at != tick) {
-                return Err(conflict(format!("it holds tick {tick}")));
-            }
-            Ok((restored.world, store.verify(sequence)?))
-        })?;
-    let Some((sequence, (world, checkpoint))) = recovered.latest else {
+    let recovered = select_checkpoint(&store, options.at, revision, session)?;
+    let Some((sequence, (restored, checkpoint))) = recovered.latest else {
         return Err(conflict(format!(
             "{} holds no checkpoint that restores{}",
             run_dir.display(),
@@ -466,6 +454,7 @@ pub fn discover(
                 .map_or_else(String::new, |at| format!(" at tick {at}"))
         )));
     };
+    let world = restored.world;
     let tick = world.tick().get();
     let epoch = Epoch::standalone(&world)?;
     let selection = selected(&world, &epoch, options.selection)?;

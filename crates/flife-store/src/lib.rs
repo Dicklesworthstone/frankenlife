@@ -1450,6 +1450,61 @@ impl ChunkStore {
         self.assemble(sequence, None).map(|(bytes, _)| bytes)
     }
 
+    /// Read the schema version and first `N` bytes of one chunk. Verify its
+    /// entire digest before returning the prefix. This lets readers select a
+    /// checkpoint by metadata without loading its field or genome bank.
+    ///
+    /// # Errors
+    /// As [`Self::load`] for the manifest and the requested chunk, or
+    /// [`CoreError::IncompatibleCheckpoint`] if the chunk is absent or too short.
+    pub fn chunk_prefix<const N: usize>(
+        &self,
+        sequence: u64,
+        family: ChunkFamily,
+    ) -> Result<(u16, [u8; N]), CoreError> {
+        let sealed = self.sealed_prefix(sequence)?;
+        let manifest = CheckpointManifest::parse(&sealed)?;
+        let entry = manifest
+            .entries()
+            .iter()
+            .find(|entry| entry.family == family)
+            .ok_or_else(|| {
+                refuse(format!(
+                    "checkpoint {sequence} has no {} chunk",
+                    family.name()
+                ))
+            })?;
+        let mut head = [0; N];
+        let path = self.chunk_path(&entry.digest);
+        let mut file = File::open(&path).map_err(|error| storage("read chunk", &path, &error))?;
+        if entry.length < N as u64 || read_full(&mut file, &path, &mut head)? != N {
+            return Err(refuse(format!(
+                "chunk {} is shorter than {N} bytes",
+                family.name()
+            )));
+        }
+        let mut hash = Sha256Stream::new();
+        hash.update(&head);
+        let mut remaining = entry.length - N as u64;
+        let mut buffer = [0; 8192];
+        while remaining > 0 {
+            let count = remaining.min(buffer.len() as u64) as usize;
+            if read_full(&mut file, &path, &mut buffer[..count])? != count {
+                return Err(refuse(format!("chunk {} ended early", family.name())));
+            }
+            hash.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        if hash.finish() != entry.digest {
+            return Err(refuse(format!(
+                "chunk {} ({}) hash mismatch",
+                family.name(),
+                entry.digest
+            )));
+        }
+        Ok((entry.version, head))
+    }
+
     /// Checkpoint `sequence` as [`ChunkStore::load`] reassembles it, but
     /// for `streamed`'s chunk, which stays in the store: the sealed prefix
     /// and every other chunk in manifest order, each verified, and that
@@ -1744,7 +1799,11 @@ impl ChunkStore {
 
     /// The newest checkpoint for which `attempt` succeeds, with the reason
     /// each newer one was passed over.
-    fn newest<T>(
+    ///
+    /// # Errors
+    /// Returns a storage error if the checkpoint directory cannot be listed.
+    /// Each error from `attempt` is recorded against that candidate.
+    pub fn newest<T>(
         &self,
         mut attempt: impl FnMut(u64) -> Result<T, CoreError>,
     ) -> Result<Recovered<T>, CoreError> {

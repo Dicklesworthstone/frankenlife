@@ -58,9 +58,7 @@ use asupersync::Cx;
 
 use flife_backend_metal::ControllerChoice;
 use flife_core::canonical::Sha256Digest;
-use flife_core::checkpoint::{
-    ByteReader, CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _,
-};
+use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _};
 use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
@@ -1329,41 +1327,12 @@ pub(crate) fn restorable(
     revision: Sha256Digest,
     session: SessionId,
 ) -> Result<Restored, CoreError> {
-    restorable_before(held, genomes, profile, revision, session, None)
-}
-
-/// Reject a future checkpoint before restoring its genome bank. Every
-/// supported environment format starts with the committed tick; parsing
-/// the streamed container has already verified this held chunk.
-fn restorable_before(
-    held: &[u8],
-    genomes: Option<io::Take<File>>,
-    profile: NumericalProfile,
-    revision: Sha256Digest,
-    session: SessionId,
-    not_after: Option<u64>,
-) -> Result<Restored, CoreError> {
     let reader = CheckpointReader::parse_streamed(
         held,
         &SESSION_CHECKPOINT_CHUNKS,
         ChunkFamily::Genomes,
         genomes.map(|file| Box::new(file) as Box<dyn io::Read>),
     )?;
-    if let Some(at) = not_after {
-        let environment = reader.chunk(ChunkFamily::Environment)?;
-        if !matches!(environment.version, 1 | 3..=5) {
-            return Err(CoreError::IncompatibleCheckpoint {
-                reason: format!(
-                    "historical replay does not support environment version {}",
-                    environment.version
-                ),
-            });
-        }
-        let tick = ByteReader::new(environment.bytes, "environment chunk").u64()?;
-        if tick > at {
-            return Err(after_requested_tick(tick, at));
-        }
-    }
     let restored = restore_from(&reader, profile)?;
     if restored.world.config().config_hash() != revision {
         return Err(CoreError::StateConflict {
@@ -1381,6 +1350,53 @@ fn restorable_before(
         });
     }
     Ok(restored)
+}
+
+/// All supported environment layouts start with the committed tick. Check
+/// its authenticated bytes before opening the rest of a candidate's world.
+fn checkpoint_tick(store: &ChunkStore, sequence: u64) -> Result<u64, CoreError> {
+    let (version, bytes) = store.chunk_prefix(sequence, ChunkFamily::Environment)?;
+    if !matches!(version, 1 | 3..=5) {
+        return Err(CoreError::IncompatibleCheckpoint {
+            reason: format!("unknown checkpoint environment version {version}"),
+        });
+    }
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn restore_sequence(
+    store: &ChunkStore,
+    sequence: u64,
+    profile: NumericalProfile,
+    revision: Sha256Digest,
+    session: SessionId,
+) -> Result<Restored, CoreError> {
+    let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
+    restorable(&held, genomes, profile, revision, session)
+}
+
+/// Select an exact checkpoint for a branch or discovery. Multiple
+/// checkpoints can share a tick (a paused intervention, for instance).
+pub(crate) fn select_checkpoint(
+    store: &ChunkStore,
+    at: Option<u64>,
+    revision: Sha256Digest,
+    session: SessionId,
+) -> Result<flife_store::Recovered<(Restored, Sha256Digest)>, CoreError> {
+    let profile = NumericalProfile::reference_f32()?;
+    store.newest(|sequence| {
+        if let Some(at) = at {
+            let tick = checkpoint_tick(store, sequence)?;
+            if tick != at {
+                return Err(CoreError::StateConflict {
+                    operation: "select checkpoint",
+                    detail: format!("checkpoint tick {tick} differs from requested tick {at}"),
+                });
+            }
+        }
+        let restored = restore_sequence(store, sequence, profile, revision, session)?;
+        Ok((restored, store.verify(sequence)?))
+    })
 }
 
 fn after_requested_tick(tick: u64, at: u64) -> CoreError {
@@ -2179,23 +2195,25 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
     };
 
     let mut history_from = None;
-    let recovered =
-        store.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
-            if history.is_some() {
-                return restorable_before(held, genomes, profile, revision, session, Some(at));
-            }
-            // The first restorable volatile checkpoint supplies all known commands.
-            // Reuse its world if eligible. Otherwise keep only the history when
-            // moving on to the next, older checkpoint.
-            let restored = restorable(held, genomes, profile, revision, session)?;
-            let tick = restored.world.tick().get();
-            history = Some(restored.book.history());
-            history_from = Some(CheckpointAt { sequence, tick });
+    let recovered = store.newest(|sequence| {
+        if history.is_some() {
+            let tick = checkpoint_tick(&store, sequence)?;
             if tick > at {
                 return Err(after_requested_tick(tick, at));
             }
-            Ok(restored)
-        })?;
+            return restore_sequence(&store, sequence, profile, revision, session);
+        }
+        // Volatile history must come from a fully restorable checkpoint,
+        // even when it is too new to supply the requested scientific state.
+        let restored = restore_sequence(&store, sequence, profile, revision, session)?;
+        let tick = restored.world.tick().get();
+        history = Some(restored.book.history());
+        history_from = Some(CheckpointAt { sequence, tick });
+        if tick > at {
+            return Err(after_requested_tick(tick, at));
+        }
+        Ok(restored)
+    })?;
     let history = history.ok_or_else(|| CoreError::StateConflict {
         operation: "restore historical run",
         detail: format!(

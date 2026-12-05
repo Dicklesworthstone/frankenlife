@@ -33,15 +33,14 @@
 
 use std::path::Path;
 
-use flife_core::checkpoint::ChunkFamily;
 use flife_core::ids::OrganismId;
 use flife_core::{CoreError, V2Feature};
-use flife_engine::{ControllerWeights, NumericalProfile, Organism, World};
+use flife_engine::{ControllerWeights, Organism, World};
 use flife_genome::{CADHERIN_TERMS, Genome};
 use flife_store::{ChunkStore, Durability};
 use serde::Serialize;
 
-use crate::persist::{STORE_DIR, read_config, recover_at, restorable, run_identity};
+use crate::persist::{STORE_DIR, read_config, recover_at, run_identity, select_checkpoint};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
 /// The inspection records' schema.
@@ -424,21 +423,16 @@ pub fn inspect(run_dir: &Path, mut options: InspectOptions) -> Result<Inspection
     let config = read_config(run_dir)?;
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
-    let profile = NumericalProfile::reference_f32()?;
     let store = ChunkStore::open(run_dir.join(STORE_DIR), Durability::ProcessCrash)?;
-    // The genome chunk is streamed, never held whole; the container's
-    // digest is the store's, hashed from its files a buffer at a time.
-    let recovered =
-        store.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
-            let restored = restorable(held, genomes, profile, revision, session)?;
-            Ok((restored.world, store.verify(sequence)?))
-        })?;
-    let Some((sequence, (world, sha256))) = recovered.latest else {
+    let recovered = select_checkpoint(&store, None, revision, session)?;
+    let Some((sequence, (restored, sha256))) = recovered.latest else {
         return Err(conflict(format!(
             "{} holds no checkpoint that restores",
             run_dir.display()
         )));
     };
+    drop(restored.book);
+    let world = restored.world;
     // FL-043: admit the restored world against `[execution] maximum_total_bytes`.
     world.admit_memory(false, 0, 0)?;
     let checkpoint = InspectedCheckpoint {

@@ -454,6 +454,7 @@ pub fn discover(
                 .map_or_else(String::new, |at| format!(" at tick {at}"))
         )));
     };
+    drop(restored.book);
     let world = restored.world;
     let tick = world.tick().get();
     let epoch = Epoch::standalone(&world)?;

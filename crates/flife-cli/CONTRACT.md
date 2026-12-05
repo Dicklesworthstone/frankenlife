@@ -829,9 +829,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - Every restore from a run's store (`resume`, `render --run-dir`, `branch`, `discover`, `inspect`) streams the
     checkpoint's genome chunk (FL-043, `ChunkStore::latest_valid_streaming`, or `load_streaming` for a named
     sequence): it holds the world it builds, the rest of the checkpoint and one window, never the chunk whole.
-    The chunk is hashed as it is read and the restore refused unless it matches, so a damaged genome chunk passes
-    its checkpoint over as before. The container SHA-256 a branch's session, a discovery's identity and an
-    inspection name is the store's `verify`, hashed from its files a buffer at a time once the restore succeeds.
+    The decoder verifies the genome chunk as it reads. A branch, discovery or inspection hashes the sealed
+    prefix and the held and streamed bytes in manifest order during restore to recover the exact container SHA-256.
+    When choosing a tick it first verifies the environment chunk of each candidate. Historical replay of a
+    volatile run also restores the newest valid command book, even when that checkpoint is later than the target.
   - A branch is a new session, `branch_session(SHA-256 of the parent checkpoint, name)`. Making the same branch again
     gives the same session and the same founding checkpoint bytes; siblings with different names differ (tested).
     A session already in the lineage is refused.

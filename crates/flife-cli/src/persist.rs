@@ -47,7 +47,7 @@
 //! it is safe while the session runs.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -57,7 +57,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use asupersync::Cx;
 
 use flife_backend_metal::ControllerChoice;
-use flife_core::canonical::Sha256Digest;
+use flife_core::canonical::{Sha256Digest, Sha256Stream};
 use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _};
 use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
@@ -1320,9 +1320,9 @@ pub fn open_session(
 /// The genome chunk, nearly all of a world's checkpoint, is decoded from a
 /// window as it is read and verified at its end, never held whole
 /// (FL-043).
-pub(crate) fn restorable(
+fn restorable<R: Read>(
     held: &[u8],
-    genomes: Option<io::Take<File>>,
+    genomes: Option<R>,
     profile: NumericalProfile,
     revision: Sha256Digest,
     session: SessionId,
@@ -1331,7 +1331,7 @@ pub(crate) fn restorable(
         held,
         &SESSION_CHECKPOINT_CHUNKS,
         ChunkFamily::Genomes,
-        genomes.map(|file| Box::new(file) as Box<dyn io::Read>),
+        genomes.map(|source| Box::new(source) as Box<dyn Read + '_>),
     )?;
     let restored = restore_from(&reader, profile)?;
     if restored.world.config().config_hash() != revision {
@@ -1364,15 +1364,52 @@ fn checkpoint_tick(store: &ChunkStore, sequence: u64) -> Result<u64, CoreError> 
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn restore_sequence(
+/// Hash the bytes the genome decoder actually consumes, including short reads.
+struct HashingReader<'a, R> {
+    input: R,
+    digest: &'a mut Sha256Stream,
+}
+
+impl<R: Read> Read for HashingReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.input.read(buffer)?;
+        self.digest.update(&buffer[..read]);
+        Ok(read)
+    }
+}
+
+/// Compute the same container SHA as the store's full verification in the
+/// restore pass. The genome bytes go between the two held slices in their
+/// canonical manifest order. The decoder still verifies each chunk digest.
+fn identified_checkpoint(
     store: &ChunkStore,
     sequence: u64,
     profile: NumericalProfile,
     revision: Sha256Digest,
     session: SessionId,
-) -> Result<Restored, CoreError> {
+) -> Result<(Restored, Sha256Digest), CoreError> {
     let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
-    restorable(&held, genomes, profile, revision, session)
+    let manifest = CheckpointManifest::parse(&held)?;
+    let split = manifest
+        .entries()
+        .iter()
+        .find(|entry| entry.family == ChunkFamily::Genomes)
+        .and_then(|entry| usize::try_from(entry.offset).ok())
+        .and_then(|offset| manifest.sealed_length().checked_add(offset))
+        .and_then(|offset| held.split_at_checked(offset))
+        .ok_or_else(|| CoreError::IncompatibleCheckpoint {
+            reason: "missing or invalid genome chunk offset".into(),
+        })?;
+    let (before, after) = split;
+    let mut digest = Sha256Stream::new();
+    digest.update(before);
+    let reader = genomes.map(|input| HashingReader {
+        input,
+        digest: &mut digest,
+    });
+    let restored = restorable(&held, reader, profile, revision, session)?;
+    digest.update(after);
+    Ok((restored, digest.finish()))
 }
 
 /// Select an exact checkpoint for a branch or discovery. Multiple
@@ -1394,8 +1431,7 @@ pub(crate) fn select_checkpoint(
                 });
             }
         }
-        let restored = restore_sequence(store, sequence, profile, revision, session)?;
-        Ok((restored, store.verify(sequence)?))
+        identified_checkpoint(store, sequence, profile, revision, session)
     })
 }
 
@@ -2196,23 +2232,25 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
 
     let mut history_from = None;
     let recovered = store.newest(|sequence| {
-        if history.is_some() {
-            let tick = checkpoint_tick(&store, sequence)?;
-            if tick > at {
-                return Err(after_requested_tick(tick, at));
-            }
-            return restore_sequence(&store, sequence, profile, revision, session);
-        }
-        // Volatile history must come from a fully restorable checkpoint,
-        // even when it is too new to supply the requested scientific state.
-        let restored = restore_sequence(&store, sequence, profile, revision, session)?;
-        let tick = restored.world.tick().get();
-        history = Some(restored.book.history());
-        history_from = Some(CheckpointAt { sequence, tick });
+        let tick = checkpoint_tick(&store, sequence)?;
         if tick > at {
+            if history.is_none() {
+                // A volatile checkpoint can supply later commands even when
+                // it is too new to supply the requested scientific state.
+                let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
+                let restored = restorable(&held, genomes, profile, revision, session)?;
+                history = Some(restored.book.history());
+                history_from = Some(CheckpointAt { sequence, tick });
+            }
             return Err(after_requested_tick(tick, at));
         }
-        Ok(restored)
+        let (restored, digest) =
+            identified_checkpoint(&store, sequence, profile, revision, session)?;
+        if history.is_none() {
+            history = Some(restored.book.history());
+            history_from = Some(CheckpointAt { sequence, tick });
+        }
+        Ok((restored, digest))
     })?;
     let history = history.ok_or_else(|| CoreError::StateConflict {
         operation: "restore historical run",
@@ -2230,13 +2268,13 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             reason: entry.reason,
         })
         .collect();
-    let (mut world, mut book, from) = match recovered.latest {
-        Some((sequence, restored)) => {
+    let (mut world, mut book, from, from_sha256) = match recovered.latest {
+        Some((sequence, (restored, digest))) => {
             let from = CheckpointAt {
                 sequence,
                 tick: restored.world.tick().get(),
             };
-            (restored.world, restored.book, Some(from))
+            (restored.world, restored.book, Some(from), Some(digest))
         }
         None if !lineage.is_empty() => {
             return Err(CoreError::StateConflict {
@@ -2264,10 +2302,10 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             found(&config)?,
             CommandBook::new(limits.session, limits.revision, limits.command_capacity),
             None,
+            None,
         ),
     };
     book.set_durability(limits.durability);
-    let from_sha256 = from.map(|from| store.verify(from.sequence)).transpose()?;
     drop(store);
     world.admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
     let mut replay = JournalReplay::new(&world, &mut book, &history)?;

@@ -432,6 +432,45 @@ fn volatile_replay_uses_the_newest_intact_book_and_the_nearest_eligible_world() 
     }
 }
 
+#[test]
+fn inspection_identifies_the_streamed_container_and_rejects_damaged_genomes() {
+    use flife_core::checkpoint::{CheckpointManifest, ChunkFamily};
+
+    let recorded = recorded(Durability::Volatile, &[8]);
+    let sequence = recorded.checkpoints[&8];
+    let store_path = recorded.dir.join(STORE_DIR);
+    let store = ChunkStore::open(&store_path, StoreDurability::ProcessCrash).expect("store");
+    let expected = store
+        .verify(sequence)
+        .expect("independent container digest");
+    let sealed = fs::read(store.manifest_path(sequence)).expect("sealed manifest");
+    let manifest = CheckpointManifest::parse(&sealed).expect("valid manifest");
+    let genome = manifest
+        .entries()
+        .iter()
+        .find(|entry| entry.family == ChunkFamily::Genomes)
+        .expect("genome entry");
+    let path = store.chunk_path(&genome.digest);
+    drop(store);
+    let inspected = inspect(&recorded.dir, InspectOptions::default()).expect("latest state");
+    assert_eq!(
+        inspected.inspected.checkpoint.expect("source").sha256,
+        expected.to_hex()
+    );
+    assert_eq!(
+        recover_at(&recorded.dir, 8)
+            .expect("exact tick")
+            .from_sha256,
+        Some(expected)
+    );
+
+    let mut bytes = fs::read(&path).expect("genome bytes");
+    *bytes.last_mut().expect("genomes of live founders") ^= 1;
+    fs::write(path, bytes).expect("same-length damage");
+    assert!(inspect(&recorded.dir, InspectOptions::default()).is_err());
+    assert!(recover_at(&recorded.dir, 8).is_err());
+}
+
 // An ineligible checkpoint can contain gigabytes of field and genome data.
 // Its environment alone decides whether any of that payload is needed.
 #[test]

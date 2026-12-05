@@ -529,6 +529,7 @@ fn an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks()
     let mut args = render_args(&run_dir, &earlier, 16, 8);
     args.extend(
         [
+            "--recording",
             "--at",
             "24",
             "--camera",
@@ -577,6 +578,38 @@ fn an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks()
         .iter()
         .filter(|record| record["record"] == "frame")
         .collect();
+    let manifest_path = earlier.join("manifest.json");
+    let bytes = fs::read(&manifest_path).expect("finished recording");
+    let recording: Value = serde_json::from_slice(&bytes).expect("portable manifest");
+    assert_eq!(recording["schema"], "frankenlife.render-recording.v1");
+    assert_eq!(recording["mode"], "simulation-time");
+    assert_eq!(recording["run"], *start);
+    assert_eq!(recording["end_tick"], 40);
+    assert_eq!(recording["digest"], reference_digest);
+    assert_eq!(recording["frames"].as_array().expect("frames").len(), 3);
+    for (i, frame) in historical_frames.iter().enumerate() {
+        let row = &recording["frames"][i];
+        assert_eq!(row["tick"], frame["tick"]);
+        assert_eq!(row["camera_center"], frame["view"]["center"]);
+        assert_eq!(row["camera_zoom"], frame["view"]["zoom"]);
+        assert_eq!(row["wall_seconds"].as_f64(), Some(i as f64 / 30.0));
+        assert_eq!(row["sim_seconds"].as_f64(), Some((24 + 8 * i) as f64 / 128.0));
+        assert_eq!(row["file"], format!("recording-{i:06}.png"));
+        let png = fs::read(earlier.join(row["file"].as_str().expect("filename"))).expect("PNG");
+        assert_eq!(row["sha256"], Sha256Digest::of(&png).to_hex());
+    }
+    // A second export cannot invalidate a published recording.
+    let (status, _, _) = flife(&strs(&args));
+    assert_eq!(status, Some(1));
+    let mut regular = render_args(&run_dir, &earlier, 0, 1);
+    regular.extend(["--look".to_owned(), "glow".to_owned()]);
+    let (status, _, err) = flife(&strs(&regular));
+    assert_eq!(status, Some(0), "{err:?}");
+    let first = &recording["frames"][0];
+    let png = fs::read(earlier.join("recording-000000.png")).expect("preserved PNG");
+    assert_eq!(first["sha256"], Sha256Digest::of(&png).to_hex());
+    assert_eq!(fs::read(manifest_path).expect("original manifest"), bytes);
+    assert!(!founded.join("manifest.json").exists());
     let reference_frames: Vec<_> = uninterrupted
         .iter()
         .filter(|record| record["record"] == "frame" && record["tick"].as_u64().is_some_and(|tick| tick >= 24))
@@ -684,6 +717,7 @@ fn options(out: PathBuf, ticks: u64, every: u64) -> RenderOptions {
         controllers: ControllerChoice::Cpu,
         render_threads: NonZeroUsize::MIN,
         video: None,
+        recording: false,
         fps: 30,
         style: Style::default(),
         camera: None,

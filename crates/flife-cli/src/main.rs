@@ -735,7 +735,11 @@ enum Command {
         /// Encode the frames into this MP4 with ffmpeg.
         #[arg(long)]
         video: Option<PathBuf>,
-        /// The video's frames per second.
+        /// Publish a hash-verified recording for the offline browser viewer.
+        /// --out must name a new directory.
+        #[arg(long)]
+        recording: bool,
+        /// Playback frames per second for the video or recording.
         #[arg(long, default_value_t = 30)]
         fps: u32,
         /// What the organisms' colour means: `lineage`, `energy`,
@@ -916,6 +920,7 @@ fn main() -> ExitCode {
             controllers,
             render_threads,
             video,
+            recording,
             fps,
             color,
             look,
@@ -938,6 +943,7 @@ fn main() -> ExitCode {
                 (cpu_workers, controllers),
                 render_threads,
                 (video, camera),
+                recording,
                 fps,
                 (
                     color,
@@ -1407,6 +1413,7 @@ fn render(
     (cpu_workers, controllers): (NonZeroUsize, ControllerChoice),
     render_threads: NonZeroUsize,
     (video, camera): (Option<PathBuf>, Option<PathBuf>),
+    recording: bool,
     fps: u32,
     (color, style): (Option<ColorMapping>, Style),
 ) -> ExitCode {
@@ -1448,6 +1455,7 @@ fn render(
         controllers,
         render_threads,
         video,
+        recording,
         fps,
         style,
         camera,

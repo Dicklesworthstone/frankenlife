@@ -38,11 +38,15 @@ test("rejects missing, nested or redirected frames and unsupported manifests", a
 
 test("opens a headless simulation-time recording and verifies its historical first frame", async () => {
   const record = { ...manifest, schema: "frankenlife.render-recording.v1", mode: "simulation-time",
-    frames: [{ ...frame, frame: 0, live: 4, wall_seconds: 0 }, { ...next, frame: 1, live: 0, tick: 108, wall_seconds: 1 / 60 }] };
-  const selected = [new File([png], frame.file), new File([png], next.file)];
+    frames: [{ ...frame, file: "recording-000000.png", frame: 0, live: 4, wall_seconds: 0 },
+      { ...next, file: "recording-000001.png", frame: 1, live: 0, tick: 108, wall_seconds: 1 / 60 }] };
+  const selected = record.frames.map((row) => new File([png], row.file));
+  // Ordinary CLI renders can coexist with a recording in the same folder.
+  selected.push(new File(["new render"], frame.file));
   const opened = await openRecording(selection(record, ...selected));
   assert.deepEqual(opened.manifest, record);
-  assert.deepEqual(Buffer.from(await (await verifiedPng(opened.manifest.frames[0], opened.files.get(frame.file))).arrayBuffer()), png);
+  const first = opened.manifest.frames[0];
+  assert.deepEqual(Buffer.from(await (await verifiedPng(first, opened.files.get(first.file))).arrayBuffer()), png);
   await assert.rejects(openRecording(selection({ ...record, mode: "live-capture" }, ...selected)), /Cinema export/);
   await assert.rejects(openRecording(selection({ ...record, frames: [{ ...record.frames[0], live: -1 }] }, ...selected)), /Invalid frame/);
 });

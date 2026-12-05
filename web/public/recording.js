@@ -28,8 +28,9 @@ async function openRecording(selection) {
   }
   let lastTime = 0;
   let lastTick = 0;
+  const prefix = headless ? "recording-" : "frame-";
   for (const [index, frame] of manifest.frames.entries()) {
-    const name = "frame-" + String(index).padStart(6, "0") + ".png";
+    const name = prefix + String(index).padStart(6, "0") + ".png";
     if (!frame || frame.file !== name || !isDigest(frame.sha256) ||
         !isCount(frame.frame) || !isCount(frame.tick) || frame.tick < lastTick || frame.tick > manifest.end_tick ||
         (frame.live != null && !isCount(frame.live)) ||

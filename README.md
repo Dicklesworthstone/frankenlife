@@ -200,6 +200,10 @@ later than that checkpoint and recorded cancellations retain their original timi
 journal; volatile runs use the newest restorable checkpoint's book. An ordinary founded run can reconstruct from
 tick 0 if earlier checkpoints were retained away, but a branch or transplant requires a suitable saved state.
 An evolved world can therefore be watched from an earlier interval without changing where its next resume starts.
+To share a playable recording, add `--recording` and use a new output directory. For example,
+`flife render --run-dir DIR --at 120 --ticks 128 --every 4 --out clip --recording` writes the sampled PNGs
+and a manifest with their SHA-256 digests, absolute ticks, camera settings and checkpoint provenance.
+Open the offline package’s `recording.html` and select `clip` to play or inspect the frames.
 FL-020 gives the Studio a camera (zoom about the pointer, pan across the seams, reset) and selection by stable
 identity. FL-021 reads a selected organism back from the session as a bounded snapshot at its committed boundary,
 printed as an `inspected` record and drawn under the overlay's lines (its energy, age, motion, controller and held

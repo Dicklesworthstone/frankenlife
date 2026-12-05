@@ -12,13 +12,16 @@
 //! tick instead, reconstructing it from a qualified checkpoint and retaining
 //! later recorded outcomes while the requested interval is rendered.
 
+use std::io::{BufWriter, Write as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use flife_backend_metal::ControllerChoice;
 use flife_core::memory::total;
-use flife_core::{ConfigIssue, CoreError, V2Feature, ValidatedConfig};
+use flife_core::{
+    ConfigIssue, CoreError, Sha256Digest, TickSpan, TimeStep, V2Feature, ValidatedConfig,
+};
 use flife_engine::{Intervention, Stepped, World};
 use flife_manim::{ColorMapping, FieldMapping, Style, WorldView, hex_rgb};
 use flife_render::{AffinityProjection, Publisher};
@@ -57,7 +60,10 @@ pub struct RenderOptions {
     pub render_threads: NonZeroUsize,
     /// An MP4 to encode the frames into with `ffmpeg`, at `fps`.
     pub video: Option<PathBuf>,
-    /// The video's frames per second.
+    /// Write a browser-playable recording and verified frame manifest into
+    /// a newly created output directory.
+    pub recording: bool,
+    /// Frames per second for the video and portable recording.
     pub fps: u32,
     /// How the frames are drawn: colour mapping, look, points or density,
     /// and the field.
@@ -65,6 +71,18 @@ pub struct RenderOptions {
     /// A keyframed pan and zoom; `None` shows the whole torus. Presentation
     /// only: it changes no result.
     pub camera: Option<CameraPath>,
+}
+
+impl RenderOptions {
+    // Preserve a published recording when rendering ordinary frames to the
+    // same directory. Both the encoder and the manifest use this sequence.
+    fn frame_prefix(&self) -> &'static str {
+        if self.recording { "recording" } else { "frame" }
+    }
+
+    fn frame_name(&self, index: u64) -> String {
+        format!("{}-{index:06}.png", self.frame_prefix())
+    }
 }
 
 /// Plan §13.4: "A fixed high-dimensional projection has a recorded matrix
@@ -167,6 +185,9 @@ pub enum RenderRecord {
         view: CameraView,
         /// The PNG.
         path: String,
+        /// The encoded PNG digest when producing a portable recording.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
         /// Seconds rendering and encoding it took.
         render_seconds: f64,
     },
@@ -494,14 +515,24 @@ fn draw(
     drop(founding);
     let (memory, encoders) = admit(&world, options, &publisher, &view)?;
     install(&mut world, options.controllers, memory.backend)?;
+    let mut recording = if options.recording {
+        Some(Recording::create(
+            config,
+            options,
+            run.as_deref(),
+            world.tick().get(),
+        )?)
+    } else {
+        std::fs::create_dir_all(&options.out)
+            .map_err(|error| io("create the frame directory", &options.out, &error))?;
+        None
+    };
     emit(&RenderRecord::Start {
         schema: RENDER_SCHEMA,
         memory,
         encoders,
         run,
     });
-    std::fs::create_dir_all(&options.out)
-        .map_err(|error| io("create the frame directory", &options.out, &error))?;
     let every = options.every.max(1);
     let mut frames = 0;
     // PNG encoding is the largest part of a frame and independent of every
@@ -528,9 +559,9 @@ fn draw(
                 let (mean_speed, top_speed) = speeds(lease.velocities());
                 drop(lease);
                 let rgba = view.render_rgba8(options.render_threads.get())?;
-                let path = options.out.join(format!("frame-{frames:06}.png"));
+                let path = options.out.join(options.frame_name(frames));
                 if encoding.len() >= encoders {
-                    finish(encoding.pop_front(), &mut emit)?;
+                    finish(encoding.pop_front(), recording.as_mut(), &mut emit)?;
                 }
                 let [width, height] = options.size;
                 let tick = world.tick().get();
@@ -538,6 +569,7 @@ fn draw(
                 encoding.push_back(scope.spawn(move || {
                     let png =
                         fmn_codec::png::encode_rgba8(width, height, &rgba, CompressionLevel::Fast);
+                    let sha256 = options.recording.then(|| Sha256Digest::of(&png).to_hex());
                     std::fs::write(&path, png)
                         .map_err(|error| io("write a frame", &path, &error))?;
                     Ok(RenderRecord::Frame {
@@ -549,6 +581,7 @@ fn draw(
                         top_speed,
                         view: shown,
                         path: path.display().to_string(),
+                        sha256,
                         render_seconds: started.elapsed().as_secs_f64(),
                     })
                 }));
@@ -559,22 +592,26 @@ fn draw(
             }
         }
         while let Some(handle) = encoding.pop_front() {
-            finish(Some(handle), &mut emit)?;
+            finish(Some(handle), recording.as_mut(), &mut emit)?;
         }
         Ok(())
     })?;
     let video = match &options.video {
         Some(video) => {
-            encode(&options.out, video, options.fps, frames)?;
+            encode(options, video, frames)?;
             Some(video.display().to_string())
         }
         None => None,
     };
+    let digest = world.digest().to_hex();
+    if let Some(recording) = recording {
+        recording.publish(world.tick().get(), &digest)?;
+    }
     emit(&RenderRecord::End {
         schema: RENDER_SCHEMA,
         frames,
         tick: world.tick().get(),
-        digest: world.digest().to_hex(),
+        digest,
         video,
         mapping: options.style.mapping.name(),
         meaning: options.style.mapping.meaning(),
@@ -682,6 +719,7 @@ fn admit(
 /// Wait for one frame's encoder and pass on its result.
 fn finish(
     handle: Option<std::thread::ScopedJoinHandle<'_, Result<RenderRecord, CoreError>>>,
+    recording: Option<&mut Recording<'_>>,
     emit: &mut impl FnMut(&RenderRecord),
 ) -> Result<(), CoreError> {
     if let Some(handle) = handle {
@@ -689,9 +727,105 @@ fn finish(
             operation: "encode a frame",
             detail: "a frame encoder panicked".to_owned(),
         })??;
+        if let Some(recording) = recording {
+            recording.frame(&record)?;
+        }
         emit(&record);
     }
     Ok(())
+}
+
+/// Stream in encoder completion order (the queue is drained oldest first).
+/// Only a completed render, including any requested video, gets a manifest.
+struct Recording<'a> {
+    file: BufWriter<tempfile::NamedTempFile>,
+    options: &'a RenderOptions,
+    timestep: TimeStep,
+}
+
+impl<'a> Recording<'a> {
+    fn create(
+        config: &ValidatedConfig,
+        options: &'a RenderOptions,
+        run: Option<&RenderedRun>,
+        tick: u64,
+    ) -> Result<Self, CoreError> {
+        let dir = &options.out;
+        let failed = |err| io("create the recording", dir, &err);
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::create_dir(dir).map_err(failed)?;
+        let mut file = BufWriter::new(tempfile::NamedTempFile::new_in(dir).map_err(failed)?);
+        let timestep = config.report().timestep;
+        let header = serde_json::json!({
+            "schema": "frankenlife.render-recording.v1", "mode": "simulation-time",
+            "config_hash": config.config_hash().to_hex(), "name": config.config().name,
+            "seed": config.config().seed, "model": config.config().model, "run": run,
+            "start_tick": tick, "seconds_per_tick": timestep.seconds_per_tick(), "sample_every_ticks": options.every.max(1),
+            "frames_per_second": options.fps.max(1), "size": options.size,
+            "renderer": "FrankenManim CPU reference", "camera": options.camera,
+            "look": options.style.look.name(), "particles": options.style.particles.name(),
+            "field": options.style.field, "projection": RenderProjection::of(config),
+        });
+        // Write the known fields before opening the unbounded frames array.
+        file.write_all(b"{").map_err(failed)?;
+        if let serde_json::Value::Object(fields) = header {
+            for (key, value) in fields {
+                write!(file, "\"{key}\":{value},").map_err(failed)?;
+            }
+        }
+        file.write_all(b"\"frames\":[").map_err(failed)?;
+        Ok(Self {
+            file,
+            options,
+            timestep,
+        })
+    }
+
+    fn frame(&mut self, record: &RenderRecord) -> Result<(), CoreError> {
+        let RenderRecord::Frame {
+            frame,
+            tick,
+            live,
+            view,
+            sha256: Some(sha256),
+            ..
+        } = record
+        else {
+            return Err(CoreError::StateConflict {
+                operation: "write a recording frame",
+                detail: "a recorded PNG must have its digest".into(),
+            });
+        };
+        let failed = |err| io("write a recording frame", &self.options.out, &err);
+        let row = serde_json::json!({
+            "frame": frame, "tick": tick, "live": live,
+            "wall_seconds": *frame as f64 / f64::from(self.options.fps.max(1)),
+            "sim_seconds": self.timestep.seconds(TickSpan::new(*tick)), "slots": 1,
+            "camera_center": view.center, "camera_zoom": view.zoom,
+            "mapping": self.options.style.mapping.name(), "field_mapping": self.options.style.field_mapping.name(),
+            "file": self.options.frame_name(*frame), "sha256": sha256,
+        });
+        if *frame != 0 {
+            self.file.write_all(b",").map_err(failed)?;
+        }
+        serde_json::to_writer(&mut self.file, &row).map_err(|err| failed(err.into()))
+    }
+
+    fn publish(mut self, tick: u64, digest: &str) -> Result<(), CoreError> {
+        let path = self.options.out.join("manifest.json");
+        let failed = |err| io("publish the recording", &path, &err);
+        writeln!(self.file, "],\"end_tick\":{tick},\"digest\":\"{digest}\"}}").map_err(failed)?;
+        let file = self
+            .file
+            .into_inner()
+            .map_err(|err| failed(err.into_error()))?;
+        file.as_file().sync_all().map_err(failed)?;
+        file.persist_noclobber(&path)
+            .map_err(|err| failed(err.error))?;
+        Ok(())
+    }
 }
 
 /// The mean and largest of `velocities`' magnitudes; zeros when empty.
@@ -752,13 +886,17 @@ pub fn video_encoder() -> Result<String, CoreError> {
 
 /// Encode `frames/frame-%06d.png` into an H.264 MP4 with `ffmpeg`
 /// ([`PNG_TO_H264`]).
-fn encode(frames: &Path, video: &Path, fps: u32, count: u64) -> Result<(), CoreError> {
+fn encode(options: &RenderOptions, video: &Path, count: u64) -> Result<(), CoreError> {
     let mut command = std::process::Command::new("ffmpeg");
     command
         .args(["-y", "-loglevel", "error", "-framerate"])
-        .arg(fps.max(1).to_string())
+        .arg(options.fps.max(1).to_string())
         .arg("-i")
-        .arg(frames.join("frame-%06d.png"))
+        .arg(
+            options
+                .out
+                .join(format!("{}-%06d.png", options.frame_prefix())),
+        )
         .arg("-frames:v")
         .arg(count.to_string())
         .args(PNG_TO_H264)

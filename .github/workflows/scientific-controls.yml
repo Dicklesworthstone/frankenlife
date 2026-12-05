@@ -121,7 +121,7 @@ jobs:
         run: >
           cargo -Z git=shallow-deps test --locked
           -p flife-cli --test compare --test experiment --test v2_toggles
-          --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions
+          --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
 
       - name: Test source commands through branch and resume
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

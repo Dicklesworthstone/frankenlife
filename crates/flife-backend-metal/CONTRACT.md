@@ -1424,7 +1424,12 @@ The default rotating schedule still interleaves co-resident worlds to distribute
 exclude founding, warm-up and hashing from measured rates. Each row reports committed ticks and simulation
 seconds, the actual mean tick and controller-work rates, the population range including the opening boundary,
 and births and deaths. `fully_evaluated_ticks` counts ticks whose evaluated count equals their input population;
-`input_organism_ticks` is the sum of those populations. The controller budget applies per world. Experimental
+`input_organism_ticks` is the sum of those populations. `input_parameter_ticks` sums the live canonical
+parameter bank at the same committed inputs, counting individual parameters in both F16 and F32. The two
+tick-mean banks divide these sums by committed ticks. Full-population-equivalent and parameter-equivalent
+sweeps/s each divide their measured evaluations/s by the corresponding tick-mean bank (plan B.4). An empty bank
+returns `null`. The record's `controller` object declares the configured interval, canonical weight dtype and
+accumulation dtype. The controller budget applies per world. Experimental
 Metal phase owners, process RSS, frame presentation and input latency require separate measurement.
 
 **The whole tick's frontier and profile (FL-032).** `tick_throughput`'s `+settle` puts phases 6 to 8 on

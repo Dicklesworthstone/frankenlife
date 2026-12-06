@@ -136,6 +136,7 @@ struct Measured {
     seconds: f64,
     committed_ticks: u64,
     input_organism_ticks: u128,
+    input_parameter_ticks: u128,
     fully_evaluated_ticks: u64,
     evaluations: u128,
     parameter_evaluations: u128,
@@ -157,15 +158,19 @@ impl Measured {
 
 /// Time exactly the requested committed ticks. The caller hashes outside this interval.
 fn block(world: &mut World, ticks: u64, measured: &mut Measured) -> Result<f64, CoreError> {
-    let mut input_live = world.population().len();
+    let bytes_per_parameter = world.quota().dtype().bytes();
     let start = Instant::now();
     for _ in 0..ticks {
+        // At the committed input boundary the quota contains only live genomes.
+        // Births and retirements in this candidate change the next tick's bank.
+        let input_live = world.population().len();
+        let input_parameters = world.quota().logical_bytes() / bytes_per_parameter;
         match world.step()? {
             Stepped::Published(report) => {
                 measured.committed_ticks += 1;
                 measured.input_organism_ticks += input_live as u128;
                 measured.fully_evaluated_ticks += u64::from(report.evaluated == input_live);
-                input_live = report.live;
+                measured.input_parameter_ticks += u128::from(input_parameters);
                 measured.evaluations += report.evaluated as u128;
                 measured.parameter_evaluations += u128::from(report.evaluated_parameters);
                 measured.population_min = measured.population_min.min(report.live);
@@ -227,6 +232,15 @@ struct Entry {
     measured: Measured,
 }
 
+// B.4: a sweep is the complete tick-mean eligible population or parameter bank.
+// Emit a JSON null for an empty bank.
+fn equivalent_sweeps_per_s(evaluations: u128, mean_bank: f64, seconds: f64) -> String {
+    if mean_bank == 0.0 {
+        return "null".to_owned();
+    }
+    (evaluations as f64 / seconds / mean_bank).to_string()
+}
+
 fn result_row(entry: &Entry, rate: f64, baseline: f64) -> String {
     let report = entry.world.controller_report();
     let (sensors, field) = (entry.world.sensor_report(), entry.world.field_report());
@@ -234,6 +248,8 @@ fn result_row(entry: &Entry, rate: f64, baseline: f64) -> String {
     let settle = entry.world.settle_report();
     let phases = phase_time(&entry.owners);
     let work = &entry.measured;
+    let mean_input_population = work.input_organism_ticks as f64 / work.committed_ticks as f64;
+    let mean_input_parameters = work.input_parameter_ticks as f64 / work.committed_ticks as f64;
     let simulated_seconds = entry
         .world
         .config()
@@ -249,6 +265,9 @@ fn result_row(entry: &Entry, rate: f64, baseline: f64) -> String {
          \"measured\":{{\"wall_seconds\":{},\"committed_ticks\":{},\"simulated_seconds\":{},\
          \"mean_ticks_per_s\":{},\"evaluations_per_s\":{},\"parameter_evaluations_per_s\":{},\
          \"population_min\":{},\"population_max\":{},\"births\":{},\"deaths\":{},\
+         \"mean_input_population\":{mean_input_population},\"full_population_equivalent_sweeps_per_s\":{},\
+         \"input_parameter_ticks\":{},\"mean_input_parameters\":{mean_input_parameters},\
+         \"parameter_equivalent_sweeps_per_s\":{},\
          \"input_organism_ticks\":{},\"fully_evaluated_ticks\":{},\
          \"evaluations\":{},\"parameter_evaluations\":{},\
          \"controller_device_nanoseconds\":{},\"phase_commands\":{},\"phase_device_nanoseconds\":{}}},\
@@ -278,6 +297,13 @@ fn result_row(entry: &Entry, rate: f64, baseline: f64) -> String {
         work.population_max,
         work.births,
         work.deaths,
+        equivalent_sweeps_per_s(work.evaluations, mean_input_population, work.seconds),
+        work.input_parameter_ticks,
+        equivalent_sweeps_per_s(
+            work.parameter_evaluations,
+            mean_input_parameters,
+            work.seconds
+        ),
         work.input_organism_ticks,
         work.fully_evaluated_ticks,
         work.evaluations,
@@ -436,9 +462,13 @@ fn main() -> Result<(), CoreError> {
     println!(
         "{{\"workers\":{workers},\"ticks_per_block\":{ticks},\"blocks\":{blocks},\"warm_up\":{warm},\
          \"schedule\":\"{schedule}\",\"config_sha256\":\"{}\",\
+         \"controller\":{{\"evaluation_interval_ticks\":{},\"canonical_weight_dtype\":\"{}\",\"accumulation_dtype\":\"{}\"}},\
          \"co_resident_worlds\":{co_resident_worlds},\"process_memory_admitted\":false,\
          \"live\":{live},\"digests_compared\":{compared},\"digests_equal\":{equal},\"digest\":\"{digest}\",\"choices\":[{}]}}",
         config.config_hash().to_hex(),
+        config.config().controller.evaluation_interval_ticks,
+        config.config().controller.canonical_weight_dtype,
+        config.config().controller.accumulation_dtype,
         rows.join(",")
     );
     if let Some(detail) = mismatch {
@@ -452,12 +482,77 @@ fn main() -> Result<(), CoreError> {
 
 #[cfg(test)]
 mod tests {
-    use super::median;
+    use super::{Measured, PRESET, block, equivalent_sweeps_per_s, median};
+    use flife_core::{RunConfig, validate};
+    use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
 
     #[test]
     fn median_averages_both_middle_samples_for_even_blocks() {
         assert_eq!(median(&[20.0, 100.0, 10.0, 30.0]), 25.0);
         assert_eq!(median(&[20.0, 10.0, 40.0]), 20.0);
         assert_eq!(median(&[3.0]), 3.0);
+    }
+
+    #[test]
+    fn sweep_rates_use_the_input_banks_across_births_and_topology_changes() {
+        let mut model = RunConfig::from_toml(PRESET).expect("preset");
+        model.world.width = 32.0;
+        model.world.height = 32.0;
+        model.world.grid_width = 32;
+        model.world.grid_height = 32;
+        model.sources.count = 1;
+        model.sources.sigma_world_units = 3.0;
+        model.population.initial_count = 4;
+        model.population.maximum_count = 128;
+        model.population.initial_energy = 8.0;
+        model.controller.evaluation_interval_ticks = 4;
+        model.controller.canonical_weight_dtype = "f16".to_owned();
+        model.reproduction.maximum_attempt_rate_per_second = 1_000_000.0;
+        model.reproduction.cooldown_seconds = 0.0;
+        model.architecture_mutation.probability_per_birth = 1.0;
+        let config = validate(model).expect("turnover config");
+        let make_world = || {
+            World::found(
+                &config,
+                Arrangement::FreeList,
+                NumericalProfile::reference_f32().expect("profile"),
+            )
+            .expect("world")
+        };
+        let mut oracle = make_world();
+        let mut expected_organisms = 0_u128;
+        let mut expected_parameters = 0_u128;
+        for _ in 0..4 {
+            for id in oracle.population().ids() {
+                expected_organisms += 1;
+                expected_parameters += oracle
+                    .population()
+                    .genome(id)
+                    .expect("live genome")
+                    .parameters()
+                    .len() as u128;
+            }
+            assert!(matches!(
+                oracle.step().expect("turnover tick"),
+                Stepped::Published(_)
+            ));
+        }
+        let mut world = make_world();
+        let opening_live = world.population().len();
+        let opening_parameters = world.quota().logical_bytes() / world.quota().dtype().bytes();
+        let mut measured = Measured::starting_at(opening_live);
+        block(&mut world, 4, &mut measured).expect("measured block");
+        assert!(measured.births > 0);
+        // Both denominators changed, and treating all genomes as founder-sized is wrong.
+        assert_ne!(expected_organisms, 4 * opening_live as u128);
+        assert_ne!(
+            expected_parameters * opening_live as u128,
+            expected_organisms * u128::from(opening_parameters)
+        );
+        assert_eq!(measured.input_organism_ticks, expected_organisms);
+        assert_eq!(measured.input_parameter_ticks, expected_parameters);
+        assert_eq!(world.digest(), oracle.digest());
+        assert_eq!(equivalent_sweeps_per_s(150, 100.0, 2.0), "0.75");
+        assert_eq!(equivalent_sweeps_per_s(0, 0.0, 2.0), "null");
     }
 }

@@ -340,7 +340,9 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `--import DIR` transfers a retained world's exact experiment ending into its own writable run
     directory. It streams the selected checkpoint under its original sequence, verifies its container,
     scientific digest, tick, epoch and configuration, pins it, and rebuilds that boundary's command
-    journal, including pending scheduled commands. The coordinator reads the donor catalog and
+    journal, including pending scheduled commands. Each admitted command's canonical payload,
+    order, effective boundary and durability must match the condition's protocol. Reported
+    intervention receipts must match the checkpoint's command outcomes. The coordinator reads the donor catalog and
     checkpoint through its existing lock on read-only storage. Later continuations on the shard are independent.
     The imported run can replay earlier ticks from founding and command history, branch at the
     retained checkpoint, and continue with the shard offline. An import stages every requested

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use flife_core::{CoreError, Sha256Digest};
+use flife_core::{CoreError, Sha256Digest, ValidatedConfig};
 use flife_engine::NumericalProfile;
 use flife_runtime::{CommandBook, Durability, Journal, JournalRecord, SessionConfig};
 use flife_store::{CatalogedRun, ChunkStore, CommandJournal, IndexedCheckpoint};
@@ -12,7 +12,7 @@ use flife_store::{CatalogedRun, ChunkStore, CommandJournal, IndexedCheckpoint};
 use super::{RecordFile, RetainedWorld, retained_conflict, retained_input, verify_retained_world};
 use crate::RUN_SESSION;
 use crate::persist::{
-    CATALOG_FILE, CONFIG_FILE, MANIFEST_FILE, STORE_DIR, StoreDurability, create,
+    CATALOG_FILE, CONFIG_FILE, MANIFEST_FILE, STORE_DIR, ScheduledCommand, StoreDurability, create,
     identified_checkpoint, on_plain_thread, write_manifest,
 };
 
@@ -55,11 +55,83 @@ fn write_catalog(
     })
 }
 
+/// A shared seed and scientific digest can still have a different future:
+/// verify the schedule and receipts against the checkpoint's actual book.
+fn checked_book(
+    store: &ChunkStore,
+    config: &ValidatedConfig,
+    indexed: IndexedCheckpoint,
+    world: &RetainedWorld,
+    protocol: &[ScheduledCommand],
+    manifest: &serde_json::Value,
+) -> Result<(CommandBook, Durability), CoreError> {
+    let (restored, digest) = identified_checkpoint(
+        store,
+        world.checkpoint,
+        NumericalProfile::reference_f32()?,
+        config.config_hash(),
+        RUN_SESSION,
+    )?;
+    restored
+        .world
+        .admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
+    if digest != indexed.digest
+        || restored.world.tick() != indexed.tick
+        || restored.world.epoch() != indexed.epoch
+        || restored.world.digest().to_hex() != world.world_digest
+        || !restored.book.lineage().is_empty()
+        || restored.book.is_closed()
+    {
+        return Err(retained_conflict(format!(
+            "{} has an inconsistent experiment ending",
+            world.path
+        )));
+    }
+    drop(restored.world);
+    let book = restored.book;
+    let durability = SessionConfig::from_config(RUN_SESSION, config)?.durability;
+    let expected = crate::persist::commands(protocol);
+    if book.admitted() != expected.len() as u64
+        || expected
+            .iter()
+            .zip(protocol)
+            .enumerate()
+            .any(|(order, (command, scheduled))| {
+                book.command(command.id)
+                    .is_none_or(|actual| actual.content_hash() != command.content_hash())
+                    || book.accepted(command.id).is_none_or(|accepted| {
+                        accepted.order != order as u64
+                            || accepted.effective.get() != scheduled.tick()
+                            || accepted.retargeted
+                            || accepted.durability != durability
+                    })
+            })
+    {
+        return Err(retained_conflict(format!(
+            "{} checkpoint command history disagrees with the intervention protocol",
+            world.path
+        )));
+    }
+    let provenance = &manifest["provenance"];
+    if provenance["interventions"].as_u64() != Some(book.admitted())
+        || ((!protocol.is_empty() || provenance.get("intervention_outcomes").is_some())
+            && provenance["intervention_outcomes"]
+                != serde_json::json!(super::intervention_outcomes(&book)))
+    {
+        return Err(retained_conflict(format!(
+            "{} checkpoint command outcomes disagree with its manifest",
+            world.path
+        )));
+    }
+    Ok((book, durability))
+}
+
 pub(super) fn stage(
     source: &Path,
     dest_runs: &Path,
     row: &CatalogedRun,
     world: &RetainedWorld,
+    protocol: &[ScheduledCommand],
     job_id: Sha256Digest,
     already_cataloged: bool,
 ) -> Result<Option<StagedWorld>, CoreError> {
@@ -84,8 +156,12 @@ pub(super) fn stage(
             ));
         }
     };
+    let mut manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+        .map_err(|error| retained_conflict(error.to_string()))?;
+    let (donor, config, indexed) = retained_input(source, row, world)?;
     if already_cataloged && exists {
-        verify_retained_world(source, row, world)?;
+        checked_book(&donor, &config, indexed, world, protocol, &manifest)?;
+        drop(donor);
         verify_retained_world(dest_root, row, world)?;
         return Ok(None);
     }
@@ -107,7 +183,6 @@ pub(super) fn stage(
         }
         verify_retained_world(dest_root, row, world)?;
     }
-    let (donor, config, indexed) = retained_input(source, row, world)?;
     let directory = tempfile::Builder::new()
         .prefix(".flife-world-import-")
         .tempdir_in(dest_runs)
@@ -116,36 +191,11 @@ pub(super) fn stage(
     let mut store = ChunkStore::open(directory.path().join(STORE_DIR), StoreDurability::PowerLoss)?;
     store.copy_checkpoint_from(&donor, world.checkpoint)?;
     drop(donor);
-    let (restored, digest) = identified_checkpoint(
-        &store,
-        world.checkpoint,
-        NumericalProfile::reference_f32()?,
-        config.config_hash(),
-        RUN_SESSION,
-    )?;
-    restored
-        .world
-        .admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
-    if digest != indexed.digest
-        || restored.world.tick() != indexed.tick
-        || restored.world.epoch() != indexed.epoch
-        || restored.world.digest().to_hex() != world.world_digest
-        || !restored.book.lineage().is_empty()
-        || restored.book.is_closed()
-    {
-        return Err(retained_conflict(format!(
-            "run {} has an inconsistent experiment ending",
-            row.ordinal
-        )));
-    }
-    drop(restored.world);
+    let (book, durability) = checked_book(&store, &config, indexed, world, protocol, &manifest)?;
     store.pin(world.checkpoint, &job_id)?;
     drop(store);
-    let durability = SessionConfig::from_config(RUN_SESSION, &config)?.durability;
-    write_catalog(directory.path(), &restored.book, indexed, durability)?;
+    write_catalog(directory.path(), &book, indexed, durability)?;
     // Keep the original execution provenance and point only to local artifacts.
-    let mut manifest: serde_json::Value = serde_json::from_str(&row.manifest)
-        .map_err(|error| retained_conflict(error.to_string()))?;
     manifest["identity"]["job_id"] = serde_json::json!(job_id.to_hex());
     manifest["identity"]["session"] = serde_json::json!(RUN_SESSION.get());
     manifest["artifacts"] = serde_json::json!([

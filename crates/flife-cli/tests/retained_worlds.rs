@@ -377,7 +377,76 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
         assert!(!retried.closed.book.is_closed());
         let pending_again = commands(&run_dir, &CommandsOptions::default()).expect("future pulse");
         assert_eq!(pending_again.commands[0].status, CommandState::Pending);
+        reject_swapped_pending_world(&root, &out, &exp, row);
     }
+}
+
+/// A pulse and its paired control can stop at *identical* scientific state
+/// before the pulse is due. Only one ending contains that future commitment.
+fn reject_swapped_pending_world(
+    root: &Path,
+    source: &Path,
+    exp: &Experiment,
+    mut pulse: CatalogedRun,
+) {
+    let control = rows(source)
+        .into_iter()
+        .find(|row| row.condition == "control")
+        .expect("control");
+    let control_world = manifest_world(&control);
+    let pulse_world = manifest_world(&pulse);
+    assert_eq!(control.config_hash, pulse.config_hash);
+    assert_eq!(control_world.world_digest, pulse_world.world_digest);
+    assert_eq!(control_world.tick, pulse_world.tick);
+    assert_ne!(
+        control_world.checkpoint_sha256,
+        pulse_world.checkpoint_sha256
+    );
+
+    let shard = root.join("swapped-shard");
+    let runs = shard.join(RUNS_DIR);
+    fs::create_dir_all(&runs).expect("shard runs");
+    fs::rename(
+        source.join(&control_world.path),
+        shard.join(&pulse_world.path),
+    )
+    .expect("swap checkpoint closure");
+    let records = format!("run-{:06}.ndjson", pulse.ordinal);
+    fs::copy(source.join(RUNS_DIR).join(&records), runs.join(records))
+        .expect("original pulse observations");
+    let mut manifest: Value = serde_json::from_str(&pulse.manifest).expect("pulse manifest");
+    let reference = manifest["artifacts"]
+        .as_array_mut()
+        .expect("artifacts")
+        .iter_mut()
+        .find(|item| item["kind"] == "world")
+        .expect("world");
+    reference["checkpoint"] = serde_json::json!(control_world.checkpoint);
+    reference["checkpoint_sha256"] = serde_json::json!(control_world.checkpoint_sha256);
+    pulse.manifest = serde_json::to_string(&manifest).expect("updated reference");
+    let mut catalog = ExperimentCatalog::open(
+        &shard.join(EXPERIMENT_CATALOG_FILE),
+        &exp.identity().to_hex(),
+        exp.design(),
+    )
+    .expect("independent shard catalog");
+    catalog.record(&pulse).expect("catalog swapped closure");
+    drop(catalog);
+    let destination = root.join("rejected-swap");
+    let error = import_shards(exp, &destination, &[shard]).expect_err("wrong pending treatment");
+    assert!(
+        error
+            .to_string()
+            .contains("command history disagrees with the intervention protocol"),
+        "{error}"
+    );
+    assert!(rows(&destination).is_empty());
+    assert_eq!(
+        fs::read_dir(destination.join(RUNS_DIR))
+            .expect("staging cleaned")
+            .count(),
+        0
+    );
 }
 
 #[test]

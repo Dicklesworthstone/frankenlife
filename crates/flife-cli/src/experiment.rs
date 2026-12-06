@@ -1694,21 +1694,23 @@ fn manifest(
         manifest["provenance"]["interventions"] =
             serde_json::json!(execution.book.map(CommandBook::admitted));
         manifest["provenance"]["intervention_outcomes"] =
-            serde_json::json!(execution.book.map(|book| {
-                book.history()
-                    .accepted
-                    .into_iter()
-                    .map(|(command, accepted)| {
-                        serde_json::json!({
-                            "id": command.id.get(),
-                            "effective_tick": accepted.effective.get(),
-                            "status": book.status(command.id).map(CommandState::from),
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            }));
+            serde_json::json!(execution.book.map(intervention_outcomes));
     }
     manifest
+}
+
+fn intervention_outcomes(book: &CommandBook) -> Vec<serde_json::Value> {
+    book.history()
+        .accepted
+        .into_iter()
+        .map(|(command, accepted)| {
+            serde_json::json!({
+                "id": command.id.get(),
+                "effective_tick": accepted.effective.get(),
+                "status": book.status(command.id).map(CommandState::from),
+            })
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ running
@@ -2935,6 +2937,7 @@ fn verify_import_row<'a>(
             dest_runs_dir,
             row,
             &world,
+            &condition.interventions,
             experiment.job_id(
                 planned.ordinal,
                 &condition.name,

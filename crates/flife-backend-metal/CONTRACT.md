@@ -1416,6 +1416,17 @@ every packet, as the reference does. Two synchronous commands are added, with th
 and about 16,000 packets uploaded and the results read back. So nothing selects it. Like phases 2 and 3, it pays
 only once the field stays on the device between phases (FL-032).
 
+**Comparing routes near the memory frontier (FL-044/045).** Run
+`tick_throughput --sequential W T B U choices config.toml` to keep one world resident for its warm-up and
+all measured blocks, then release its genome bank and backend before founding the next route. The first admitted
+route supplies a digest for each of the `B` block boundaries. Every subsequent route must reproduce every digest.
+The default rotating schedule still interleaves co-resident worlds to distribute order effects. Both schedules
+exclude founding, warm-up and hashing from measured rates. Each row reports committed ticks and simulation
+seconds, the actual mean tick and controller-work rates, the population range including the opening boundary,
+and births and deaths. `fully_evaluated_ticks` counts ticks whose evaluated count equals their input population;
+`input_organism_ticks` is the sum of those populations. The controller budget applies per world. Experimental
+Metal phase owners, process RSS, frame presentation and input latency require separate measurement.
+
 **The whole tick's frontier and profile (FL-032).** `tick_throughput`'s `+settle` puts phases 6 to 8 on
 `MetalSettle`. `+all` puts the field, sensors, uptake and settlement on one owner. Measured 2026-11-13 on the M5
 Ultra under other load, digests equal after every block.

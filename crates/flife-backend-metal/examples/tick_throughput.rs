@@ -1,10 +1,12 @@
 //! Whole-tick throughput of the reference small-world preset, or of the
 //! configuration a sixth argument names, under each `--controllers` choice,
-//! the worlds stepped in rotating blocks in one process (the reference live
-//! in the same invocation), every world's digest compared with the first's
-//! after every block.
+//! with each world's digest compared with the first route at every block
+//! boundary. By default all routes stay resident and the first route to step
+//! rotates between blocks. Pass `--sequential`
+//! to warm, measure and release each world before founding the next route.
+//! Both schedules leave digest calculation outside each timed block.
 //!
-//! `cargo run --release -p flife-backend-metal --example tick_throughput -- [workers] [ticks per block] [blocks] [warm-up ticks] [choices] [config]`,
+//! `cargo run --release -p flife-backend-metal --example tick_throughput -- [--sequential] [workers] [ticks per block] [blocks] [warm-up ticks] [choices] [config]`,
 //! for example `-- 1 20 8 40 cpu,torch,metal`. A choice may add phases on
 //! Metal after a `+`: `cpu+sensors` samples phase 3 on `MetalSensors`, and
 //! `cpu+field` steps phase 2 on `MetalField`, and `cpu+uptake` computes
@@ -25,7 +27,9 @@
 //! and forced first evaluations. Wall time sums timed blocks for this choice only.
 //! Each world's controller budget follows the same headless preflight as `flife run`.
 //! Extra Metal phase owners are experimental and outside that admission. The process
-//! keeps every choice's world alive and has no aggregate memory admission.
+//! does not preflight its aggregate footprint in either schedule. Population
+//! min/max cover the opening boundary and every published tick. Rates and
+//! simulated time cover only the measured interval.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -35,7 +39,7 @@ use flife_backend_metal::{
     MetalSensors, MetalSettle, MetalUptake,
 };
 use flife_core::memory::MemoryAdmission;
-use flife_core::{CoreError, ValidatedConfig};
+use flife_core::{CoreError, Sha256Digest, TickSpan, ValidatedConfig};
 use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
@@ -53,12 +57,12 @@ fn found(
     };
     let mut parts = name.split('+');
     let choice: ControllerChoice = parts.next().unwrap_or_default().parse().map_err(refused)?;
-    let mut world = World::found(
+    let mut world = World::found_on(
         config,
         Arrangement::FreeList,
         NumericalProfile::reference_f32()?,
+        workers,
     )?;
-    world.set_cpu_workers(workers)?;
     // A slots override selects a flat-F32 Metal controller even with a CPU prefix.
     let flat =
         choice != ControllerChoice::Cpu || parts.clone().any(|part| part.starts_with("slots="));
@@ -130,19 +134,44 @@ fn found(
 #[derive(Default)]
 struct Measured {
     seconds: f64,
+    committed_ticks: u64,
+    input_organism_ticks: u128,
+    fully_evaluated_ticks: u64,
     evaluations: u128,
     parameter_evaluations: u128,
+    population_min: usize,
+    population_max: usize,
+    births: u128,
+    deaths: u128,
 }
 
-/// Step exactly the requested number of committed ticks and count the work they published.
-fn block(world: &mut World, ticks: u64) -> Result<Measured, CoreError> {
+impl Measured {
+    fn starting_at(population: usize) -> Self {
+        Self {
+            population_min: population,
+            population_max: population,
+            ..Self::default()
+        }
+    }
+}
+
+/// Time exactly the requested committed ticks. The caller hashes outside this interval.
+fn block(world: &mut World, ticks: u64, measured: &mut Measured) -> Result<f64, CoreError> {
+    let mut input_live = world.population().len();
     let start = Instant::now();
-    let mut work = Measured::default();
     for _ in 0..ticks {
         match world.step()? {
             Stepped::Published(report) => {
-                work.evaluations += report.evaluated as u128;
-                work.parameter_evaluations += u128::from(report.evaluated_parameters);
+                measured.committed_ticks += 1;
+                measured.input_organism_ticks += input_live as u128;
+                measured.fully_evaluated_ticks += u64::from(report.evaluated == input_live);
+                input_live = report.live;
+                measured.evaluations += report.evaluated as u128;
+                measured.parameter_evaluations += u128::from(report.evaluated_parameters);
+                measured.population_min = measured.population_min.min(report.live);
+                measured.population_max = measured.population_max.max(report.live);
+                measured.births += report.births.len() as u128;
+                measured.deaths += report.deaths.len() as u128;
             }
             other => {
                 return Err(CoreError::StateConflict {
@@ -152,8 +181,9 @@ fn block(world: &mut World, ticks: u64) -> Result<Measured, CoreError> {
             }
         }
     }
-    work.seconds = start.elapsed().as_secs_f64();
-    Ok(work)
+    let seconds = start.elapsed().as_secs_f64();
+    measured.seconds += seconds;
+    Ok(seconds)
 }
 
 fn median(samples: &[f64]) -> f64 {
@@ -197,8 +227,103 @@ struct Entry {
     measured: Measured,
 }
 
+fn result_row(entry: &Entry, rate: f64, baseline: f64) -> String {
+    let report = entry.world.controller_report();
+    let (sensors, field) = (entry.world.sensor_report(), entry.world.field_report());
+    let uptake = entry.world.uptake_report();
+    let settle = entry.world.settle_report();
+    let phases = phase_time(&entry.owners);
+    let work = &entry.measured;
+    let simulated_seconds = entry
+        .world
+        .config()
+        .report()
+        .timestep
+        .seconds(TickSpan::new(work.committed_ticks));
+    format!(
+        "{{\"choice\":\"{}\",\"ticks_per_s\":{rate:.3},\"cv_percent\":{:.2},\
+         \"ratio_to_first\":{:.3},\"samples\":{:?},\
+         \"headless_world_admission\":{{\"budget_bytes\":{},\"fixed_bytes\":{},\
+         \"backend_budget_bytes\":{},\"peak_bytes\":{}}},\
+         \"backend_resident_peak_bytes\":{},\"unbudgeted_phase_owners\":{},\
+         \"measured\":{{\"wall_seconds\":{},\"committed_ticks\":{},\"simulated_seconds\":{},\
+         \"mean_ticks_per_s\":{},\"evaluations_per_s\":{},\"parameter_evaluations_per_s\":{},\
+         \"population_min\":{},\"population_max\":{},\"births\":{},\"deaths\":{},\
+         \"input_organism_ticks\":{},\"fully_evaluated_ticks\":{},\
+         \"evaluations\":{},\"parameter_evaluations\":{},\
+         \"controller_device_nanoseconds\":{},\"phase_commands\":{},\"phase_device_nanoseconds\":{}}},\
+         \"batched\":{},\"deferred\":{},\
+         \"reference_ticks\":{},\"controller_device_nanoseconds\":{},\
+         \"phase_commands\":{},\"phase_device_nanoseconds\":{},\
+         \"sensor_ticks\":[{},{}],\"field_steps\":[{},{}],\
+         \"uptake_ticks\":[{},{}],\"field_reductions\":[{},{}],\
+         \"field_checks\":[{},{}],\"settle_ticks\":[{},{}]}}",
+        entry.name,
+        cv(&entry.rates),
+        rate / baseline,
+        entry.rates,
+        entry.memory.budget_bytes,
+        entry.memory.fixed_bytes(),
+        entry.memory.backend,
+        entry.memory.peak_bytes,
+        report.resident_peak_bytes,
+        entry.owners.len(),
+        work.seconds,
+        work.committed_ticks,
+        simulated_seconds,
+        work.committed_ticks as f64 / work.seconds,
+        work.evaluations as f64 / work.seconds,
+        work.parameter_evaluations as f64 / work.seconds,
+        work.population_min,
+        work.population_max,
+        work.births,
+        work.deaths,
+        work.input_organism_ticks,
+        work.fully_evaluated_ticks,
+        work.evaluations,
+        work.parameter_evaluations,
+        report.device_nanoseconds - entry.warm_controller_ns,
+        phases.commands - entry.warm_phases.commands,
+        phases.nanoseconds - entry.warm_phases.nanoseconds,
+        report.batched,
+        report.deferred,
+        report.reference_ticks,
+        report.device_nanoseconds,
+        phases.commands,
+        phases.nanoseconds,
+        sensors.ticks,
+        sensors.reference_ticks,
+        field.steps,
+        field.reference_steps,
+        uptake.ticks,
+        uptake.reference_ticks,
+        field.reductions,
+        field.reference_reductions,
+        field.checks,
+        field.reference_checks,
+        settle.ticks,
+        settle.reference_ticks
+    )
+}
+
 fn main() -> Result<(), CoreError> {
-    let mut args = std::env::args().skip(1);
+    let mut sequential = false;
+    let mut positional = Vec::new();
+    for arg in std::env::args().skip(1) {
+        if arg == "--sequential" {
+            sequential = true;
+        } else {
+            positional.push(arg);
+        }
+    }
+    if positional.len() > 6 {
+        return Err(CoreError::StateConflict {
+            operation: "tick_throughput",
+            detail: "expected workers, ticks, blocks, warm-up, choices and one optional config"
+                .into(),
+        });
+    }
+    let mut args = positional.into_iter();
     let argument = |name: &'static str, value: Option<String>, default, allow_zero| {
         let parsed = match value {
             Some(raw) => raw.parse::<usize>().ok(),
@@ -229,131 +354,97 @@ fn main() -> Result<(), CoreError> {
         None => ValidatedConfig::from_toml(PRESET)?,
     };
 
-    let mut entries = Vec::new();
-    for name in choices.split(',') {
-        match found(workers, name, &config) {
-            Ok((mut world, owners, memory)) => {
-                block(&mut world, warm)?;
-                entries.push(Entry {
-                    name: name.to_owned(),
-                    memory,
-                    warm_controller_ns: world.controller_report().device_nanoseconds,
-                    warm_phases: phase_time(&owners),
-                    world,
-                    owners,
-                    rates: Vec::new(),
-                    measured: Measured::default(),
-                });
+    let names: Vec<_> = choices.split(',').collect();
+    let group_size = if sequential { 1 } else { names.len() };
+    let mut rows = Vec::new();
+    let mut co_resident_worlds = 0;
+    let mut baseline = None;
+    let mut live = 0;
+    let mut digests: Vec<Sha256Digest> = Vec::new();
+    let mut mismatch = None;
+    for group in names.chunks(group_size) {
+        let mut entries = Vec::new();
+        for &name in group {
+            let (mut world, owners, memory) = match found(workers, name, &config) {
+                Ok(found) => found,
+                Err(error) => {
+                    eprintln!("{name}: left out: {error}");
+                    continue;
+                }
+            };
+            let mut warm_work = Measured::starting_at(world.population().len());
+            block(&mut world, warm, &mut warm_work)?;
+            entries.push(Entry {
+                name: name.to_owned(),
+                memory,
+                warm_controller_ns: world.controller_report().device_nanoseconds,
+                warm_phases: phase_time(&owners),
+                measured: Measured::starting_at(world.population().len()),
+                world,
+                owners,
+                rates: Vec::new(),
+            });
+        }
+        let count = entries.len();
+        if count == 0 {
+            continue;
+        }
+        co_resident_worlds = co_resident_worlds.max(count);
+        for index in 0..blocks {
+            let (early, late) = entries.split_at_mut(index % count);
+            for entry in late.iter_mut().chain(early) {
+                let seconds = block(&mut entry.world, ticks, &mut entry.measured)?;
+                entry.rates.push(ticks as f64 / seconds);
             }
-            Err(error) => eprintln!("{name}: left out: {error}"),
+            // The first admitted route supplies one digest per boundary. These
+            // survive its world and its parameter banks in sequential runs.
+            for entry in &entries {
+                let digest = entry.world.digest();
+                if let Some(&expected) = digests.get(index) {
+                    if digest != expected && mismatch.is_none() {
+                        mismatch = Some(format!(
+                            "{} diverged at tick {}: expected {}, got {}",
+                            entry.name,
+                            entry.world.tick().get(),
+                            expected.to_hex(),
+                            digest.to_hex()
+                        ));
+                    }
+                } else {
+                    digests.push(digest);
+                }
+            }
+        }
+        for entry in entries {
+            let rate = median(&entry.rates);
+            if rows.is_empty() {
+                live = entry.world.population().len();
+            }
+            rows.push(result_row(&entry, rate, *baseline.get_or_insert(rate)));
         }
     }
-    if entries.is_empty() {
+    let Some(last) = digests.last() else {
         return Err(CoreError::StateConflict {
             operation: "tick_throughput",
             detail: "no requested controller choice could run".to_owned(),
         });
-    }
-    let mut equal = true;
-    for index in 0..blocks {
-        // Rotate which world goes first, so none always runs warm.
-        let count = entries.len();
-        for offset in 0..count {
-            let Some(entry) = entries.get_mut((index + offset) % count) else {
-                continue;
-            };
-            let work = block(&mut entry.world, ticks)?;
-            entry.rates.push(ticks as f64 / work.seconds);
-            entry.measured.seconds += work.seconds;
-            entry.measured.evaluations += work.evaluations;
-            entry.measured.parameter_evaluations += work.parameter_evaluations;
-        }
-        if let Some((first, rest)) = entries.split_first() {
-            let digest = first.world.digest();
-            equal &= rest.iter().all(|entry| entry.world.digest() == digest);
-        }
-    }
-    let baseline = entries
-        .first()
-        .map_or(f64::NAN, |entry| median(&entry.rates));
-    let rows: Vec<String> = entries
-        .iter()
-        .map(|entry| {
-            let report = entry.world.controller_report();
-            let (sensors, field) = (entry.world.sensor_report(), entry.world.field_report());
-            let uptake = entry.world.uptake_report();
-            let settle = entry.world.settle_report();
-            let phases = phase_time(&entry.owners);
-            let rate = median(&entry.rates);
-            format!(
-                "{{\"choice\":\"{}\",\"ticks_per_s\":{rate:.3},\"cv_percent\":{:.2},\
-                 \"ratio_to_first\":{:.3},\"samples\":{:?},\
-                 \"headless_world_admission\":{{\"budget_bytes\":{},\"fixed_bytes\":{},\
-                 \"backend_budget_bytes\":{},\"peak_bytes\":{}}},\
-                 \"backend_resident_peak_bytes\":{},\"unbudgeted_phase_owners\":{},\
-                 \"measured\":{{\"wall_seconds\":{},\"evaluations\":{},\"parameter_evaluations\":{},\
-                 \"controller_device_nanoseconds\":{},\"phase_commands\":{},\"phase_device_nanoseconds\":{}}},\
-                 \"batched\":{},\"deferred\":{},\
-                 \"reference_ticks\":{},\"controller_device_nanoseconds\":{},\
-                 \"phase_commands\":{},\"phase_device_nanoseconds\":{},\
-                 \"sensor_ticks\":[{},{}],\"field_steps\":[{},{}],\
-                 \"uptake_ticks\":[{},{}],\"field_reductions\":[{},{}],\
-                 \"field_checks\":[{},{}],\"settle_ticks\":[{},{}]}}",
-                entry.name,
-                cv(&entry.rates),
-                rate / baseline,
-                entry.rates,
-                entry.memory.budget_bytes,
-                entry.memory.fixed_bytes(),
-                entry.memory.backend,
-                entry.memory.peak_bytes,
-                report.resident_peak_bytes,
-                entry.owners.len(),
-                entry.measured.seconds,
-                entry.measured.evaluations,
-                entry.measured.parameter_evaluations,
-                report.device_nanoseconds - entry.warm_controller_ns,
-                phases.commands - entry.warm_phases.commands,
-                phases.nanoseconds - entry.warm_phases.nanoseconds,
-                report.batched,
-                report.deferred,
-                report.reference_ticks,
-                report.device_nanoseconds,
-                phases.commands,
-                phases.nanoseconds,
-                sensors.ticks,
-                sensors.reference_ticks,
-                field.steps,
-                field.reference_steps,
-                uptake.ticks,
-                uptake.reference_ticks,
-                field.reductions,
-                field.reference_reductions,
-                field.checks,
-                field.reference_checks,
-                settle.ticks,
-                settle.reference_ticks
-            )
-        })
-        .collect();
-    let live = entries
-        .first()
-        .map_or(0, |entry| entry.world.population().len());
-    let compared = entries.len() > 1;
-    let digest = entries
-        .first()
-        .map_or_else(String::new, |entry| entry.world.digest().to_hex());
+    };
+    let digest = last.to_hex();
+    let equal = mismatch.is_none();
+    let compared = rows.len() > 1;
+    let schedule = if sequential { "sequential" } else { "rotating" };
     println!(
         "{{\"workers\":{workers},\"ticks_per_block\":{ticks},\"blocks\":{blocks},\"warm_up\":{warm},\
-         \"co_resident_worlds\":{},\"process_memory_admitted\":false,\
+         \"schedule\":\"{schedule}\",\"config_sha256\":\"{}\",\
+         \"co_resident_worlds\":{co_resident_worlds},\"process_memory_admitted\":false,\
          \"live\":{live},\"digests_compared\":{compared},\"digests_equal\":{equal},\"digest\":\"{digest}\",\"choices\":[{}]}}",
-        entries.len(),
+        config.config_hash().to_hex(),
         rows.join(",")
     );
-    if !equal {
+    if let Some(detail) = mismatch {
         return Err(CoreError::StateConflict {
             operation: "tick_throughput",
-            detail: "controller choices reached different world digests".to_owned(),
+            detail,
         });
     }
     Ok(())

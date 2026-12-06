@@ -14,11 +14,14 @@
     button, input::file-selector-button { padding: .45rem .9rem; border: 1px solid #496051; border-radius: .5rem; color: inherit; background: #183224; cursor: pointer; }
     button:disabled { opacity: .55; cursor: default; } input[type=range] { width: 100%; accent-color: #76e39b; }
     .frame { background: #040705; margin: 1rem 0; min-height: 7rem; display: grid; place-items: center; }
-    #picture { max-width: 100%; min-width: 0; overflow: hidden; }
-    #picture img { display: block; max-width: 100%; max-height: 65vh; transform-origin: top left; user-select: none; }
-    #picture.zoomed { cursor: grab; touch-action: none; }
-    #picture.zoomed:active { cursor: grabbing; }
-    #picture:focus-visible { outline: 2px solid #76e39b; }
+    #panels.paired { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    @media (max-width: 42rem) { #panels.paired { grid-template-columns: 1fr; } }
+    figure { margin: 0; min-width: 0; } figcaption { font-weight: bold; overflow-wrap: anywhere; }
+    .picture { max-width: 100%; min-width: 0; overflow: hidden; }
+    .picture img { display: block; max-width: 100%; max-height: 65vh; transform-origin: top left; user-select: none; }
+    .picture.zoomed { cursor: grab; touch-action: none; }
+    .picture.zoomed:active { cursor: grabbing; }
+    .picture:focus-visible { outline: 2px solid #76e39b; }
     .controls { align-items: center; }
     .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
     output { display: block; margin: .8rem 0; } dt { font-size: .85rem; } dd { margin: 0; overflow-wrap: anywhere; }
@@ -39,8 +42,24 @@
     <section hidden id="recording">
       <h2 id="name"></h2>
       <p id="summary"></p>
-      <div class="frame">
-        <div id="picture" tabindex="0" role="region" aria-label="Recorded frame viewer" aria-describedby="pan-hint"></div>
+      <details id="comparison-picker">
+        <summary>Compare recordings</summary>
+        <p>Choose another simulation-time export with the same tick duration. Playback shows ticks recorded in both folders.</p>
+        <label>Second export folder <input id="comparison-folder" type="file" webkitdirectory multiple></label>
+        <button hidden type="button" id="remove-comparison">Remove comparison</button>
+        <output id="comparison-status" role="status"></output>
+      </details>
+      <div id="panels">
+        <figure>
+          <figcaption hidden id="primary-name"></figcaption>
+          <div class="frame"><div id="picture" class="picture" tabindex="0" role="region" aria-label="First recorded frame" aria-describedby="pan-hint"></div></div>
+          <dl id="readout"></dl>
+        </figure>
+        <figure hidden id="comparison-panel">
+          <figcaption id="comparison-name"></figcaption>
+          <div class="frame"><div id="comparison-picture" class="picture" tabindex="0" role="region" aria-label="Second recorded frame" aria-describedby="pan-hint"></div></div>
+          <dl id="comparison-readout"></dl>
+        </figure>
       </div>
       <div class="controls" role="group" aria-label="Frame magnification">
         <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
@@ -55,8 +74,7 @@
         <button type="button" id="play">Play</button>
         <button type="button" id="next">Next frame</button>
       </div>
-      <dl id="readout"></dl>
-      <details><summary>Recording provenance</summary><dl id="provenance"></dl></details>
+      <details><summary>Recording provenance</summary><dl id="provenance"></dl><dl id="comparison-provenance"></dl></details>
     </section>
   </main>
 </body>

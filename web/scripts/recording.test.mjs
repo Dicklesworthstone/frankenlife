@@ -73,3 +73,27 @@ test("playback catches up to the recorded clock and keeps the last equal-time fr
   assert.equal(viewer.frameDue(frames, 3, 84.99), 3);
   assert.equal(viewer.frameDue(frames, 3, 100), 4);
 });
+
+test("comparison aligns shared simulation ticks across different starts, strides and playback clocks", () => {
+  const recording = (ticks, fps) => ({ mode: "simulation-time", seconds_per_tick: 1 / 128,
+    frames: ticks.map((tick, index) => ({ tick, frame: index, wall_seconds: index / fps })) });
+  const left = recording([4, 6, 8, 10, 12, 14, 16], 24);
+  const right = recording([1, 4, 7, 10, 13, 16, 19], 60);
+  const aligned = viewer.alignRecordings(left, right);
+  assert.deepEqual(aligned.primary, [left.frames[0], left.frames[3], left.frames[6]]);
+  assert.deepEqual(aligned.comparison, [right.frames[1], right.frames[3], right.frames[5]]);
+  assert.equal(viewer.frameDue(aligned.primary, 0, 3 / 24), 1);
+});
+
+test("comparison refuses incompatible clocks, ambiguous ticks, and disjoint recordings", () => {
+  const first = { mode: "simulation-time", seconds_per_tick: 1 / 128, frames: [{ tick: 5 }] };
+  assert.deepEqual(viewer.alignRecordings(first, first).primary, first.frames);
+  for (const [change, error] of [
+    [{ mode: "live-capture" }, /simulation-time/],
+    [{ seconds_per_tick: 1 / 64 }, /tick duration/],
+    [{ frames: [{ tick: 5 }, { tick: 5 }] }, /one sample/],
+    [{ frames: [{ tick: 4 }, { tick: 6 }] }, /no sampled tick/],
+  ]) {
+    assert.throws(() => viewer.alignRecordings(first, { ...first, ...change }), error);
+  }
+});

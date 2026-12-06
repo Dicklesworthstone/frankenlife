@@ -76,11 +76,46 @@ function frameDue(frames, current, wallSeconds) {
   return low - 1;
 }
 
+// A simulation-time export samples committed ticks. Match the exact boundaries
+// even when the exports start at different ticks or sample at different strides.
+function alignRecordings(first, second) {
+  if (first.mode !== "simulation-time" || second.mode !== "simulation-time") {
+    throw new Error("Comparison requires two simulation-time exports.");
+  }
+  if (!Number.isFinite(first.seconds_per_tick) || first.seconds_per_tick <= 0 ||
+      first.seconds_per_tick !== second.seconds_per_tick) {
+    throw new Error("The recordings need the same positive tick duration.");
+  }
+  for (const { frames } of [first, second]) {
+    if (frames.some((frame, i) => i > 0 && frame.tick <= frames[i - 1].tick)) {
+      throw new Error("Comparison requires one sample per recorded tick.");
+    }
+  }
+  const primary = [], comparison = [];
+  let i = 0, j = 0;
+  while (i < first.frames.length && j < second.frames.length) {
+    const left = first.frames[i], right = second.frames[j];
+    if (left.tick < right.tick) i++;
+    else if (right.tick < left.tick) j++;
+    else {
+      primary.push(left);
+      comparison.push(right);
+      i++;
+      j++;
+    }
+  }
+  if (!primary.length) throw new Error("The recordings have no sampled tick in common.");
+  return { primary, comparison };
+}
+
 function startViewer() {
   const byId = (id) => document.getElementById(id);
   const folder = byId("folder"), seek = byId("seek"), play = byId("play");
   const picture = byId("picture"), readout = byId("readout"), status = byId("status");
-  let recording, displayedUrl, index = 0;
+  const comparisonFolder = byId("comparison-folder"), otherPicture = byId("comparison-picture");
+  const otherReadout = byId("comparison-readout");
+  let recording, other, frames = [], peers = [], displayedUrls = [], index = 0;
+  let folderVersion = 0;
   let version = 0, loading = false, timer, playing = false, playOrigin = 0;
 
   let view = inspectionView(1), drag;
@@ -88,11 +123,13 @@ function startViewer() {
   function showView(next) {
     view = next;
     const { zoom, x, y } = view;
-    const image = picture.firstElementChild;
-    if (image) {
-      image.style.transform = `translate(${(0.5 - x * zoom) * 100}%, ${(0.5 - y * zoom) * 100}%) scale(${zoom})`;
+    for (const pane of [picture, otherPicture]) {
+      const image = pane.firstElementChild;
+      if (image) {
+        image.style.transform = `translate(${(0.5 - x * zoom) * 100}%, ${(0.5 - y * zoom) * 100}%) scale(${zoom})`;
+      }
+      pane.classList.toggle("zoomed", zoom > 1);
     }
-    picture.classList.toggle("zoomed", zoom > 1);
     byId("magnification").textContent = zoom + "×";
     byId("zoom-in").disabled = zoom === MAX_ZOOM;
     byId("zoom-out").disabled = byId("fit").disabled = zoom === 1;
@@ -105,28 +142,30 @@ function startViewer() {
   byId("zoom-in").onclick = () => showView(inspectionView(view.zoom * 2, view.x, view.y));
   byId("zoom-out").onclick = () => showView(inspectionView(view.zoom / 2, view.x, view.y));
   byId("fit").onclick = () => showView(inspectionView(1));
-  picture.onkeydown = (event) => {
-    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
-    if (direction && view.zoom > 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      pan(direction[0] / 4, direction[1] / 4);
-    }
-  };
-  picture.onpointerdown = (event) => {
-    if (view.zoom === 1 || !event.isPrimary || event.button !== 0) return;
-    picture.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  };
-  picture.onpointermove = (event) => {
-    if (drag?.id !== event.pointerId) return;
-    const bounds = picture.getBoundingClientRect();
-    if (bounds.width && bounds.height) {
-      pan((drag.x - event.clientX) / bounds.width, (drag.y - event.clientY) / bounds.height);
-    }
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-  };
-  picture.onlostpointercapture = () => { drag = undefined; };
+  for (const pane of [picture, otherPicture]) {
+    pane.onkeydown = (event) => {
+      const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (direction && view.zoom > 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        pan(direction[0] / 4, direction[1] / 4);
+      }
+    };
+    pane.onpointerdown = (event) => {
+      if (view.zoom === 1 || !event.isPrimary || event.button !== 0) return;
+      pane.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    };
+    pane.onpointermove = (event) => {
+      if (drag?.id !== event.pointerId) return;
+      const bounds = pane.getBoundingClientRect();
+      if (bounds.width && bounds.height) {
+        pan((drag.x - event.clientX) / bounds.width, (drag.y - event.clientY) / bounds.height);
+      }
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+    };
+    pane.onlostpointercapture = () => { drag = undefined; };
+  }
 
   function describe(list, pairs) {
     list.replaceChildren();
@@ -144,8 +183,10 @@ function startViewer() {
   function clearFrame() {
     picture.replaceChildren();
     readout.replaceChildren();
-    if (displayedUrl) URL.revokeObjectURL(displayedUrl);
-    displayedUrl = undefined;
+    otherPicture.replaceChildren();
+    otherReadout.replaceChildren();
+    for (const url of displayedUrls) URL.revokeObjectURL(url);
+    displayedUrls = [];
   }
 
   function pause() {
@@ -156,7 +197,6 @@ function startViewer() {
 
   function schedule() {
     if (!playing) return;
-    const frames = recording.manifest.frames;
     if (index === frames.length - 1) { pause(); return; }
     const delay = playOrigin + frames[index + 1].wall_seconds * 1000 - performance.now();
     // setTimeout accepts signed 32-bit milliseconds. Recheck the clock
@@ -177,29 +217,38 @@ function startViewer() {
     try {
       while (recording) {
         const request = version;
-        const frames = recording.manifest.frames, frame = frames[index];
-        let url;
+        const sides = [[recording, frames[index], picture, readout]];
+        if (other) sides.push([other, peers[index], otherPicture, otherReadout]);
+        const urls = [], images = [];
         try {
-          const blob = await verifiedPng(frame, recording.files.get(frame.file));
-          if (request !== version) continue;
-          url = URL.createObjectURL(blob);
-          const image = new Image();
-          image.draggable = false;
-          image.alt = "Recorded world at tick " + frame.tick;
-          image.src = url;
-          await image.decode();
-          if (request !== version) continue;
+          for (const [source, frame] of sides) {
+            const blob = await verifiedPng(frame, source.files.get(frame.file));
+            if (version !== request) break;
+            const url = URL.createObjectURL(blob);
+            urls.push(url);
+            const image = new Image();
+            image.draggable = false;
+            image.alt = source.manifest.name + " at tick " + frame.tick;
+            image.src = url;
+            await image.decode();
+            if (version !== request) break;
+            images.push(image);
+          }
+          if (version !== request) continue;
+          // Publish together: a damaged second frame must never appear beside
+          // a verified first frame from a different tick.
           clearFrame();
-          picture.append(image);
+          sides.forEach(([, frame, pane, details], i) => {
+            pane.append(images[i]);
+            describe(details, [
+              ["Frame", frame.frame], ["Tick", frame.tick], ["Simulation seconds", frame.sim_seconds],
+              ["Living organisms", frame.live],
+              ["Organism mapping", frame.mapping], ["Field mapping", frame.field_mapping],
+              ["Camera center", frame.camera_center?.join(", ")], ["Camera zoom", frame.camera_zoom],
+            ]);
+          });
+          displayedUrls = urls.splice(0);
           showView(view);
-          displayedUrl = url;
-          url = undefined;
-          describe(readout, [
-            ["Frame", frame.frame], ["Tick", frame.tick], ["Simulation seconds", frame.sim_seconds],
-            ["Living organisms", frame.live],
-            ["Organism mapping", frame.mapping], ["Field mapping", frame.field_mapping],
-            ["Camera center", frame.camera_center?.join(", ")], ["Camera zoom", frame.camera_zoom],
-          ]);
           status.textContent = "";
           schedule();
         } catch (error) {
@@ -208,7 +257,7 @@ function startViewer() {
           clearFrame();
           status.textContent = "Cannot show frame. " + error.message;
         } finally {
-          if (url) URL.revokeObjectURL(url);
+          for (const url of urls) URL.revokeObjectURL(url);
         }
         break;
       }
@@ -218,7 +267,6 @@ function startViewer() {
   }
 
   function choose(to) {
-    const frames = recording.manifest.frames;
     index = to;
     seek.value = String(to);
     seek.setAttribute("aria-valuetext", "Frame " + frames[to].frame + ", tick " + frames[to].tick);
@@ -228,13 +276,50 @@ function startViewer() {
     display();
   }
 
+  function provenance(list, manifest, label) {
+    describe(list, [
+      ["Recording", label], ["Model", manifest.model], ["Configuration SHA-256", manifest.config_hash],
+      ["Seconds per tick", manifest.seconds_per_tick], ["Run end tick", manifest.end_tick], ["Run end digest", manifest.digest],
+    ]);
+  }
+
+  function setComparison(next, aligned, tick) {
+    pause();
+    clearFrame();
+    other = next;
+    frames = next ? aligned.primary : recording.manifest.frames;
+    peers = next ? aligned.comparison : [];
+    const paired = Boolean(next);
+    byId("panels").classList.toggle("paired", paired);
+    byId("primary-name").hidden = byId("comparison-panel").hidden = byId("remove-comparison").hidden = !paired;
+    byId("primary-name").textContent = "First · " + recording.manifest.name;
+    byId("name").textContent = paired ? "Recording comparison" : recording.manifest.name;
+    byId("summary").textContent = paired ? frames.length + " shared ticks · playback uses the first recording’s clock" :
+      recording.manifest.mode + " · " + frames.length + " recorded frames";
+    provenance(byId("provenance"), recording.manifest, paired ? byId("primary-name").textContent : undefined);
+    if (paired) {
+      byId("comparison-name").textContent = "Second · " + next.manifest.name;
+      provenance(byId("comparison-provenance"), next.manifest, byId("comparison-name").textContent);
+    } else {
+      byId("comparison-provenance").replaceChildren();
+    }
+    byId("comparison-status").textContent = "";
+    byId("comparison-picker").hidden = recording.manifest.mode !== "simulation-time";
+    seek.max = String(frames.length - 1);
+    play.disabled = seek.disabled = frames.length === 1;
+    const at = frames.findIndex(frame => frame.tick >= tick);
+    choose(at < 0 ? frames.length - 1 : at);
+  }
+
   folder.onchange = async () => {
-    const request = ++version;
+    if (!folder.files.length) return;
+    const request = ++folderVersion;
+    version++;
     const selected = Array.from(folder.files);
     folder.value = "";
     pause();
     clearFrame();
-    recording = undefined;
+    recording = other = undefined;
     drag = undefined;
     showView(inspectionView(1));
     byId("recording").hidden = true;
@@ -242,38 +327,50 @@ function startViewer() {
     try {
       if (!globalThis.crypto?.subtle) throw new Error("Use HTTPS or open the packaged viewer locally to verify frame hashes.");
       const result = await openRecording(selected);
-      if (request !== version) return;
+      if (request !== folderVersion) return;
       recording = result;
-      const manifest = result.manifest;
-      byId("name").textContent = manifest.name;
-      byId("summary").textContent = manifest.mode + " · " + manifest.frames.length + " recorded frames";
-      describe(byId("provenance"), [
-        ["Model", manifest.model], ["Configuration SHA-256", manifest.config_hash],
-        ["Run end tick", manifest.end_tick], ["Run end digest", manifest.digest],
-      ]);
-      seek.max = String(manifest.frames.length - 1);
-      play.disabled = seek.disabled = manifest.frames.length === 1;
       byId("recording").hidden = false;
-      choose(0);
+      setComparison(undefined, undefined, result.manifest.frames[0].tick);
     } catch (error) {
-      if (request === version) status.textContent = "Cannot open recording. " + error.message;
+      if (request === folderVersion) status.textContent = "Cannot open recording. " + error.message;
     }
+  };
+
+  comparisonFolder.onchange = async () => {
+    if (!recording || !comparisonFolder.files.length) return;
+    const request = ++folderVersion;
+    const selected = Array.from(comparisonFolder.files);
+    comparisonFolder.value = "";
+    pause();
+    byId("comparison-status").textContent = "Opening comparison…";
+    try {
+      const result = await openRecording(selected);
+      if (request !== folderVersion) return;
+      const aligned = alignRecordings(recording.manifest, result.manifest);
+      setComparison(result, aligned, frames[index].tick);
+    } catch (error) {
+      if (request === folderVersion) byId("comparison-status").textContent = "Cannot compare. " + error.message;
+    }
+  };
+
+  byId("remove-comparison").onclick = () => {
+    folderVersion++;
+    setComparison(undefined, undefined, frames[index].tick);
   };
   seek.oninput = () => { pause(); choose(Number(seek.value)); };
   byId("previous").onclick = () => { pause(); choose(index - 1); };
   byId("next").onclick = () => { pause(); choose(index + 1); };
   play.onclick = () => {
     if (playing) { pause(); return; }
-    const frames = recording.manifest.frames;
     const from = index === frames.length - 1 ? 0 : index;
     playing = true;
     play.textContent = "Pause";
     playOrigin = performance.now() - frames[from].wall_seconds * 1000;
-    if (from === index && displayedUrl && !loading) schedule();
+    if (from === index && displayedUrls.length && !loading) schedule();
     else choose(from);
   };
   document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView, frameDue };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView, frameDue, alignRecordings };

@@ -114,6 +114,13 @@ jobs:
               assert choice["measured"]["parameter_evaluations"] == 4096 * 9988
           PYTHON
 
+      - name: Test historical Cinema recordings
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          node --test web/scripts/recording.test.mjs
+          cargo -Z git=shallow-deps test --locked -p flife-cli --bin flife historical_render_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test render_run
+
       - name: Test field schedules and accelerator uptake recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >

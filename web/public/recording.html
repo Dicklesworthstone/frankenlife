@@ -26,6 +26,9 @@
     .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
     output { display: block; margin: .8rem 0; } dt { font-size: .85rem; } dd { margin: 0; overflow-wrap: anywhere; }
     dl { display: flex; flex-wrap: wrap; gap: .6rem 2rem; font-variant-numeric: tabular-nums; }
+    #metrics { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: .4rem .6rem; border-bottom: 1px solid #314239; text-align: right; }
+    th:first-child { text-align: left; }
     section { border-top: 1px solid #314239; margin-top: 1rem; padding-top: 1.25rem; }
   </style>
   <script defer src="./recording.js"></script>
@@ -74,6 +77,13 @@
         <button type="button" id="play">Play</button>
         <button type="button" id="next">Next frame</button>
       </div>
+      <details hidden id="metrics-panel">
+        <summary>Paired measurements</summary>
+        <p>Load the JSON from <code>flife compare</code> ending at the recordings’ final tick. Measurements are shown at ticks sampled by the report.</p>
+        <label>Branch comparison report <input type="file" id="metrics-file" accept=".json,application/json"></label>
+        <output id="metrics-status" role="status"></output>
+        <div id="metrics"></div>
+      </details>
       <details><summary>Recording provenance</summary><dl id="provenance"></dl><dl id="comparison-provenance"></dl></details>
     </section>
   </main>

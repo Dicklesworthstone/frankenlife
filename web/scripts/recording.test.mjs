@@ -97,3 +97,27 @@ test("comparison refuses incompatible clocks, ambiguous ticks, and disjoint reco
     assert.throws(() => viewer.alignRecordings(first, { ...first, ...change }), error);
   }
 });
+
+test("pairs native measurements by final world identity and exact tick, including reversed folders", () => {
+  const control = { ...manifest, seconds_per_tick: 1 / 128, end_tick: 10 };
+  const treatment = { ...control, digest: "c".repeat(64) };
+  const source = recording => ({ end_digest: recording.digest, config_hash: recording.config_hash });
+  const counts = n => ({ live: n, lineages_alive: n, neural_parameters: n });
+  const energy = n => ({ organisms: n, field: n, injected: n, dissipated: n });
+  const sample = tick => ({ tick, control: { counts: counts(3), energy: energy(0.25) },
+    treatment: { counts: counts(2), energy: energy(0.5) },
+    count_difference: counts(-1), energy_difference: energy(0.25) });
+  const report = { record: "comparison", schema: "frankenlife.branch-comparison.v1", at: 4,
+    until: 10, timestep: [1, 128], control: source(control), treatment: source(treatment), samples: [sample(4), sample(10)] };
+  const matched = viewer.matchComparison(report, treatment, control);
+  assert.equal(matched.firstIsControl, false);
+  assert.equal(matched.samples.get(10).count_difference.live, -1);
+  assert.equal(matched.samples.has(6), false);
+  assert.throws(() => viewer.matchComparison(report, control, { ...treatment, end_tick: 12 }), /digests differ/);
+  assert.throws(() => viewer.matchComparison(report, control, { ...treatment, digest: "d".repeat(64) }), /digests differ/);
+  assert.throws(() => viewer.matchComparison({ ...report, treatment: report.control }, control, control), /distinguish/);
+  assert.throws(() => viewer.matchComparison({ ...report, samples: [sample(4), sample(4)] }, control, treatment), /repeated/);
+  const bad = sample(10);
+  bad.count_difference.live = 1;
+  assert.throws(() => viewer.matchComparison({ ...report, samples: [sample(4), bad] }, control, treatment), /measurement/);
+});

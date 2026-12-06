@@ -108,6 +108,54 @@ function alignRecordings(first, second) {
   return { primary, comparison };
 }
 
+const metrics = [
+  ["counts", "live", "Living organisms"], ["counts", "lineages_alive", "Living lineages"],
+  ["counts", "neural_parameters", "Controller parameters"], ["energy", "organisms", "Organism energy"],
+  ["energy", "field", "Field energy"], ["energy", "injected", "Cumulative energy injected"],
+  ["energy", "dissipated", "Cumulative energy dissipated"],
+];
+
+// Native comparisons identify both scientific trajectories at their final tick.
+// Configuration hashes alone are shared by many sibling branches.
+function matchComparison(report, first, second) {
+  if (report?.schema !== "frankenlife.branch-comparison.v1" || report.record !== "comparison" ||
+      !Array.isArray(report.timestep) || report.timestep.length !== 2 ||
+      !report.timestep.every(n => isCount(n) && n > 0) ||
+      report.timestep[0] / report.timestep[1] !== first.seconds_per_tick ||
+      first.seconds_per_tick !== second.seconds_per_tick ||
+      !isCount(report.at) || !isCount(report.until) || report.at > report.until ||
+      !Array.isArray(report.samples) || !report.samples.length || report.samples.length > 4096) {
+    throw new Error("Choose a native branch comparison with the recordings’ simulation clock.");
+  }
+  const matches = (source, recording) => source && report.until === recording.end_tick &&
+    isDigest(source.end_digest) && source.end_digest === recording.digest &&
+    source.config_hash === recording.config_hash &&
+    (recording.run?.tick !== report.at || recording.run.digest === source.start_digest);
+  const forward = matches(report.control, first) && matches(report.treatment, second);
+  const reversed = matches(report.control, second) && matches(report.treatment, first);
+  if (!forward && !reversed) throw new Error("The configurations, final tick or world digests differ from these recordings.");
+  if (forward && reversed) throw new Error("The recorded states do not distinguish control from treatment.");
+  const samples = new Map();
+  let previous = -1;
+  for (const sample of report.samples) {
+    if (!isCount(sample?.tick) || sample.tick < report.at || sample.tick > report.until || sample.tick <= previous) {
+      throw new Error("The report has invalid or repeated sample ticks.");
+    }
+    for (const [group, key] of metrics) {
+      const left = sample.control?.[group]?.[key], right = sample.treatment?.[group]?.[key];
+      const difference = (group === "counts" ? sample.count_difference : sample.energy_difference)?.[key];
+      const valid = group === "counts" ? isCount : Number.isFinite;
+      if (!valid(left) || !valid(right) || !Number.isFinite(difference) || right - left !== difference) {
+        throw new Error("Invalid paired measurement at tick " + sample.tick + ".");
+      }
+    }
+    previous = sample.tick;
+    samples.set(sample.tick, sample);
+  }
+  if (!samples.has(report.at) || !samples.has(report.until)) throw new Error("The report is missing an interval endpoint.");
+  return { samples, firstIsControl: forward };
+}
+
 function startViewer() {
   const byId = (id) => document.getElementById(id);
   const folder = byId("folder"), seek = byId("seek"), play = byId("play");
@@ -115,7 +163,7 @@ function startViewer() {
   const comparisonFolder = byId("comparison-folder"), otherPicture = byId("comparison-picture");
   const otherReadout = byId("comparison-readout");
   let recording, other, frames = [], peers = [], displayedUrls = [], index = 0;
-  let folderVersion = 0;
+  let folderVersion = 0, reportVersion = 0, pairedReport, shownTick;
   let version = 0, loading = false, timer, playing = false, playOrigin = 0;
 
   let view = inspectionView(1), drag;
@@ -180,7 +228,42 @@ function startViewer() {
     }
   }
 
+  function showMetrics() {
+    const area = byId("metrics");
+    area.replaceChildren();
+    if (!pairedReport || shownTick === undefined) return;
+    const sample = pairedReport.samples.get(shownTick);
+    if (!sample) {
+      area.textContent = "No paired measurements at tick " + shownTick + ".";
+      return;
+    }
+    const table = document.createElement("table");
+    table.createCaption().textContent = "Paired measurements at tick " + shownTick;
+    const header = table.createTHead().insertRow();
+    for (const label of ["Measurement", "Control", "Treatment", "Treatment − control"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = label;
+      header.append(th);
+    }
+    const body = table.createTBody();
+    for (const [group, key, label] of metrics) {
+      const row = body.insertRow();
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = label;
+      row.append(th);
+      const delta = group === "counts" ? sample.count_difference : sample.energy_difference;
+      for (const value of [sample.control[group][key], sample.treatment[group][key], delta[key]]) {
+        row.insertCell().textContent = String(value);
+      }
+    }
+    area.append(table);
+  }
+
   function clearFrame() {
+    shownTick = undefined;
+    showMetrics();
     picture.replaceChildren();
     readout.replaceChildren();
     otherPicture.replaceChildren();
@@ -247,6 +330,8 @@ function startViewer() {
               ["Camera center", frame.camera_center?.join(", ")], ["Camera zoom", frame.camera_zoom],
             ]);
           });
+          shownTick = sides[0][1].tick;
+          showMetrics();
           displayedUrls = urls.splice(0);
           showView(view);
           status.textContent = "";
@@ -287,6 +372,10 @@ function startViewer() {
     pause();
     clearFrame();
     other = next;
+    reportVersion++;
+    pairedReport = undefined;
+    byId("metrics-panel").hidden = !next;
+    byId("metrics-status").textContent = "";
     frames = next ? aligned.primary : recording.manifest.frames;
     peers = next ? aligned.comparison : [];
     const paired = Boolean(next);
@@ -353,6 +442,34 @@ function startViewer() {
     }
   };
 
+  byId("metrics-file").onchange = async event => {
+    const input = event.currentTarget, file = input.files[0];
+    if (!file || !other) return;
+    const request = ++reportVersion;
+    const pair = folderVersion;
+    input.value = "";
+    try {
+      const data = JSON.parse(await file.text());
+      if (request !== reportVersion || pair !== folderVersion) return;
+      const result = matchComparison(data, recording.manifest, other.manifest);
+      pairedReport = result;
+      const roles = result.firstIsControl ? ["Control", "Treatment"] : ["Treatment", "Control"];
+      for (const [i, [id, source, details]] of [
+        ["primary-name", recording, "provenance"], ["comparison-name", other, "comparison-provenance"],
+      ].entries()) {
+        byId(id).textContent = roles[i] + " · " + source.manifest.name;
+        provenance(byId(details), source.manifest, byId(id).textContent);
+      }
+      byId("metrics-status").textContent = file.name + " · " + result.samples.size + " measured ticks";
+      showMetrics();
+    } catch (error) {
+      if (request === reportVersion && pair === folderVersion) {
+        byId("metrics-status").textContent = "Cannot load report. " + error.message +
+          (pairedReport ? " The prior report is still displayed." : "");
+      }
+    }
+  };
+
   byId("remove-comparison").onclick = () => {
     folderVersion++;
     setComparison(undefined, undefined, frames[index].tick);
@@ -373,4 +490,4 @@ function startViewer() {
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView, frameDue, alignRecordings };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView, frameDue, alignRecordings, matchComparison };

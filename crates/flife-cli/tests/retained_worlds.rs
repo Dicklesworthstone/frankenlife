@@ -28,6 +28,8 @@ use serde_json::Value;
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
 const HORIZON: u64 = 8;
 const ENERGY: &str = r#"
+[[conditions]]
+name = "pulse"
 [[conditions.interventions]]
 kind = "inject-energy"
 tick = 3
@@ -188,7 +190,7 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
             1
         );
     }
-    assert_eq!(worlds(&records).len(), 2);
+    assert_eq!(worlds(&records).len(), 4);
     let kept_rows = rows(&kept);
     for row in &kept_rows {
         let artifact = manifest_world(row);
@@ -202,10 +204,15 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
         assert_eq!(restored.world.digest().to_hex(), artifact.world_digest);
         drop(restored);
 
+        let condition = exp
+            .conditions
+            .iter()
+            .position(|condition| condition.name == row.condition)
+            .expect("cataloged condition");
         let mut oracle =
-            found(&exp.configuration(0, row.seed).expect("condition")).expect("oracle");
+            found(&exp.configuration(condition, row.seed).expect("condition")).expect("oracle");
         while oracle.tick().get() < HORIZON + 4 {
-            let interventions: Vec<_> = exp.conditions[0]
+            let interventions: Vec<_> = exp.conditions[condition]
                 .interventions
                 .iter()
                 .filter(|command| command.tick() == oracle.tick().get())
@@ -262,7 +269,7 @@ fn retained_worlds_preserve_reports_and_support_inspection_branching_and_continu
         skipped.push(record.clone())
     })
     .expect("cataloged results verify against original endings");
-    assert_eq!(worlds(&skipped).len(), 2);
+    assert_eq!(worlds(&skipped).len(), 4);
     assert!(
         !skipped
             .iter()
@@ -303,9 +310,13 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
             emitted.push(record.clone())
         })
         .expect("retained capacity stop");
-        let row = rows(&out).pop().expect("one result");
+        let row = rows(&out)
+            .into_iter()
+            .find(|row| row.condition == "pulse")
+            .expect("pulse result");
         assert_eq!(row.status, "capacity-paused");
-        let artifact = worlds(&emitted).pop().expect("usable stopped world");
+        let artifact = manifest_world(&row);
+        assert!(worlds(&emitted).contains(&artifact));
         assert_eq!(artifact.tick, 1, "full capacity stops the first birth tick");
         let run_dir = out.join(&artifact.path);
         let pending = commands(
@@ -319,6 +330,13 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
         assert_eq!(pending.commands.len(), 1);
         assert_eq!(pending.commands[0].effective_tick, 3);
         assert!(matches!(pending.commands[0].status, CommandState::Pending));
+        let imported = root.join("imported");
+        import_shards(&exp, &imported, std::slice::from_ref(&out)).expect("import paused worlds");
+        let imported_pending = commands(&imported.join(&artifact.path), &CommandsOptions {
+            pending: true,
+            ..CommandsOptions::default()
+        }).expect("imported pending interventions");
+        assert_eq!(imported_pending.commands, pending.commands);
 
         let mut oracle = found(&exp.configuration(0, 13).expect("condition")).expect("oracle");
         assert!(matches!(
@@ -395,15 +413,16 @@ fn an_uncataloged_attempt_is_preserved_and_retry_keeps_a_new_complete_world() {
         records.push(record.clone())
     })
     .expect("fresh retry");
-    let artifact = worlds(&records).pop().expect("retry's world");
+    let artifact = manifest_world(&rows(&out)[0]);
+    assert!(worlds(&records).contains(&artifact));
     assert_eq!(artifact.path, "runs/world-000001-000002");
     assert_eq!(artifact.world_digest, original.digest);
     let unchanged = inspect(&first, InspectOptions::default()).expect("old attempt preserved");
     assert_eq!(unchanged.inspected, original);
     assert_eq!(
         rows(&out).len(),
-        1,
-        "only the completed cataloged attempt is reported"
+        2,
+        "only the completed attempt for each condition is reported"
     );
 }
 
@@ -430,7 +449,7 @@ fn missing_or_changed_retained_checkpoints_are_not_silently_skipped() {
     );
     assert_eq!(
         rows(&out).len(),
-        1,
+        2,
         "a broken artifact never reruns or replaces its result"
     );
 
@@ -491,19 +510,104 @@ fn cancellation_never_catalogs_a_partial_world_and_retry_does_not_overwrite_it()
 }
 
 #[test]
-fn shard_import_refuses_to_claim_worlds_it_cannot_copy() {
-    let (root, base) = fixture("import", "volatile-in-memory", 64);
+fn shard_import_preserves_the_exact_ending_and_supports_independent_continuation() {
+    let (root, base) = fixture("import", "write-ahead-before-apply", 64);
     let exp = experiment(&base, HORIZON, ENERGY, &[23]);
     let source = root.join("source");
     run_ensemble(&exp, &source, &options(true), |_| {}).expect("source result");
+    let pulse = rows(&source)
+        .into_iter()
+        .find(|row| row.condition == "pulse")
+        .expect("pulse");
+    let ending = manifest_world(&pulse);
+    let source_tip = resume(
+        &source.join(&ending.path),
+        &resume_options(HORIZON + 3),
+        |_| {},
+    )
+    .expect("advance shard beyond the experiment ending")
+    .closed
+    .world
+    .digest();
+    let donor_temporary = source
+        .join(&ending.path)
+        .join(STORE_DIR)
+        .join("tmp/import-sentinel");
+    fs::write(&donor_temporary, b"pending donor cleanup").expect("donor temporary");
     let destination = root.join("destination");
-    assert!(matches!(
-        import_shards(&exp, &destination, &[source]),
-        Err(CoreError::MissingCapability { .. })
-    ));
+    let shards = std::slice::from_ref(&source);
+    assert_eq!(
+        import_shards(&exp, &destination, shards)
+            .expect("import")
+            .imported,
+        2
+    );
     assert!(
-        rows(&destination).is_empty(),
-        "no dangling retained-world reference is imported"
+        donor_temporary.is_file(),
+        "import leaves donor recovery work untouched"
+    );
+    assert_eq!(rows(&source), rows(&destination));
+    let local = destination.join(&ending.path);
+    let at = inspect(&local, InspectOptions::default()).expect("inspect exact imported ending");
+    assert_eq!(at.inspected.digest, ending.world_digest);
+    assert_eq!(at.inspected.tick, HORIZON);
+    let outcomes = commands(&local, &CommandsOptions::default()).expect("imported command closure");
+    assert_eq!(outcomes.commands.len(), 1);
+    let continued = resume(&local, &resume_options(HORIZON + 3), |_| {}).expect("continue locally");
+    assert_eq!(continued.closed.world.digest(), source_tip);
+    assert_eq!(
+        import_shards(&exp, &destination, shards)
+            .expect("idempotent import")
+            .skipped_existing,
+        2
+    );
+    fs::rename(&source, root.join("offline-shard"))
+        .expect("remove source from its original location");
+    let branch_path = root.join("local-branch");
+    branch(
+        &local,
+        &branch_path,
+        &BranchOptions {
+            at: Some(HORIZON),
+            name: Some("imported-ending".into()),
+            commands: Vec::new(),
+            durability: StoreDurability::ProcessCrash,
+        },
+    )
+    .expect("branch original pinned ending with the shard offline");
+    assert_eq!(
+        resume(&branch_path, &resume_options(HORIZON + 3), |_| {})
+            .expect("continue branch")
+            .closed
+            .world
+            .digest(),
+        source_tip
+    );
+}
+
+#[test]
+fn a_damaged_later_shard_world_publishes_neither_worlds_nor_rows() {
+    let (root, base) = fixture("damaged-import", "volatile-in-memory", 64);
+    let exp = experiment(&base, HORIZON, ENERGY, &[23]);
+    let source = root.join("source");
+    run_ensemble(&exp, &source, &options(true), |_| {}).expect("source worlds");
+    let damaged = manifest_world(&rows(&source)[1]);
+    let store = ChunkStore::open(
+        source.join(&damaged.path).join(STORE_DIR),
+        StoreDurability::ProcessCrash,
+    )
+    .expect("source store");
+    let path = store.manifest_path(damaged.checkpoint);
+    drop(store);
+    fs::write(path, b"broken manifest").expect("damage source fixture");
+    let destination = root.join("destination");
+    assert!(import_shards(&exp, &destination, &[source]).is_err());
+    assert!(rows(&destination).is_empty());
+    assert_eq!(
+        fs::read_dir(destination.join(RUNS_DIR))
+            .expect("destination runs")
+            .count(),
+        0
     );
 }
 

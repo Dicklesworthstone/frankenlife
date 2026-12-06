@@ -544,6 +544,38 @@ fn flip(path: &Path, at: usize) {
     fs::write(path, bytes).expect("writes");
 }
 
+#[test]
+fn a_retained_copy_retries_in_place_and_never_replaces_a_published_ending() {
+    let snapshots = checkpoints(&ecology(), &[1, 2]);
+    let first = &snapshots[0].0;
+    let second = &snapshots[1].0;
+    let mut donor = open_store(fresh("copy-donor"), Durability::ProcessCrash).expect("donor");
+    donor.publish(first).expect("first");
+    donor.publish(second).expect("second");
+    let path = donor.chunk_path(&chunk_digest(second, ChunkFamily::Particles));
+    flip(&path, 0);
+    let mut target = open_store(fresh("copy-target"), Durability::ProcessCrash).expect("target");
+    assert!(target.copy_checkpoint_from(&donor, 2).is_err());
+    assert!(
+        target
+            .sequences()
+            .expect("no partial publications")
+            .is_empty()
+    );
+    flip(&path, 0);
+    assert_eq!(
+        target
+            .copy_checkpoint_from(&donor, 2)
+            .expect("retry")
+            .sequence,
+        2
+    );
+    assert_eq!(target.sequences().expect("original numbering"), [2]);
+    assert!(target.copy_checkpoint_from(&donor, 1).is_err());
+    flip(&path, 0);
+    assert_eq!(target.load(2).expect("independent chunks"), *second);
+}
+
 /// §16.7, B.2: a damaged or missing chunk or manifest makes its
 /// checkpoint invalid, never a different world; recovery names why and
 /// falls back; republishing repairs a damaged shared chunk.

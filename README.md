@@ -144,8 +144,18 @@ Add `--retain-worlds` to keep each completed experiment population as an ordinar
 relative run directory and exact final checkpoint. That checkpoint is pinned so continuing the population does
 not replace the experiment's original result. Retention is opt-in and requires
 `persistence.preserve_pinned_discoveries = true`; default reports and records-only storage are unchanged.
-Interrupted jobs restart from founding in a new attempt directory, preserving partial attempts. Importing shards
-with retained worlds is explicitly unavailable; ordinary record/report imports remain supported.
+Interrupted jobs restart from founding in a new attempt directory, preserving partial attempts. Import a
+completed set of shards with the same specification to keep their records and independently writable
+worlds. The destination restores each pinned experiment ending and its command history, even if the
+shard has since advanced. For example, for a first-attempt run whose reported ending was tick 512, run
+
+```sh
+flife experiment experiments/perturbation-recovery/spec.toml --out collected --import shard-a --import shard-b --report-only
+flife branch collected/runs/world-000001-000001 follow-up --at 512
+```
+
+Use the run directory and tick from the chosen `experiment-world` record for other endings.
+
 `frozen-decisions` tests responses to changing inputs: each organism keeps the raw action outputs from its
 first evaluation for its lifetime. Controllers still evaluate and pay their normal costs; recurrent state keeps
 evolving, and every newborn gets its own first evaluation. Use `ablation = "frozen-decisions"` on a condition

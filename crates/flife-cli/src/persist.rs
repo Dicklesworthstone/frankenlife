@@ -1381,7 +1381,7 @@ impl<R: Read> Read for HashingReader<'_, R> {
 /// Compute the same container SHA as the store's full verification in the
 /// restore pass. The genome bytes go between the two held slices in their
 /// canonical manifest order. The decoder still verifies each chunk digest.
-fn identified_checkpoint(
+pub(crate) fn identified_checkpoint(
     store: &ChunkStore,
     sequence: u64,
     profile: NumericalProfile,

@@ -66,11 +66,13 @@ use crate::commands::CommandState;
 use crate::metrics::Metrics;
 use crate::observe::{Survey, Tally};
 use crate::persist::{
-    CATALOG_FILE, Persistence, STORE_DIR, ScheduledCommand, StoreDurability, on_plain_thread,
-    read_config, run_identity,
+    CATALOG_FILE, CONFIG_FILE, Persistence, STORE_DIR, ScheduledCommand, StoreDurability,
+    on_plain_thread, read_config,
 };
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
 use crate::v2_diagnostics::{self, V2Diagnostics};
+
+mod retained_import;
 
 /// The schema of an experiment specification and of the records
 /// `flife experiment` prints.
@@ -1953,15 +1955,15 @@ fn retained_from_manifest(row: &CatalogedRun) -> Result<Option<RetainedWorld>, C
     Ok(Some(world))
 }
 
-/// Verify a content-addressed reference, without restoring another genome bank
-/// or substituting the run's latest checkpoint for the experiment's original.
-fn verify_retained_world(
+/// Bind the reference to this run's configuration and exact cataloged checkpoint.
+fn retained_input(
     directory: &Path,
     row: &CatalogedRun,
     world: &RetainedWorld,
-) -> Result<(), CoreError> {
+) -> Result<(ChunkStore, ValidatedConfig, flife_store::IndexedCheckpoint), CoreError> {
     let run_dir = directory.join(&world.path);
-    if !std::fs::symlink_metadata(&run_dir).is_ok_and(|metadata| metadata.is_dir())
+    if !std::fs::symlink_metadata(directory.join(RUNS_DIR)).is_ok_and(|metadata| metadata.is_dir())
+        || !std::fs::symlink_metadata(&run_dir).is_ok_and(|metadata| metadata.is_dir())
         || !std::fs::symlink_metadata(run_dir.join(STORE_DIR))
             .is_ok_and(|metadata| metadata.is_dir())
     {
@@ -1971,6 +1973,15 @@ fn verify_retained_world(
             run_dir.display()
         )));
     }
+    for file in [CONFIG_FILE, CATALOG_FILE] {
+        let path = run_dir.join(file);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            return Err(retained_conflict(format!(
+                "invalid retained world file {}",
+                path.display()
+            )));
+        }
+    }
     let config = read_config(&run_dir)?;
     if config.config_hash().to_hex() != row.config_hash {
         return Err(retained_conflict(format!(
@@ -1978,28 +1989,42 @@ fn verify_retained_world(
             row.ordinal
         )));
     }
-    let (session, _) = run_identity(&run_dir, config.config_hash())?;
-    let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
-    let digest = store.verify(world.checkpoint)?;
-    if digest.to_hex() != world.checkpoint_sha256 {
+    let store = ChunkStore::open_existing(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
+    let indexed =
+        crate::persist::read_run_catalog(&run_dir, config.config_hash(), |session, journal| {
+            if session != crate::RUN_SESSION {
+                return Err(retained_conflict(
+                    "a retained experiment run must be a founding session",
+                ));
+            }
+            journal.checkpoints()
+        })?;
+    let checkpoint = indexed
+        .into_iter()
+        .find(|checkpoint| {
+            checkpoint.sequence == world.checkpoint
+                && checkpoint.tick.get() == world.tick
+                && checkpoint.digest.to_hex() == world.checkpoint_sha256
+        })
+        .ok_or_else(|| {
+            retained_conflict(format!(
+                "run {} retained checkpoint is absent from its run catalog",
+                row.ordinal
+            ))
+        })?;
+    Ok((store, config, checkpoint))
+}
+
+fn verify_retained_world(
+    directory: &Path,
+    row: &CatalogedRun,
+    world: &RetainedWorld,
+) -> Result<(), CoreError> {
+    let (store, _, indexed) = retained_input(directory, row, world)?;
+    if store.verify(world.checkpoint)? != indexed.digest {
         return Err(retained_conflict(format!(
             "run {} retained checkpoint {} changed",
             row.ordinal, world.checkpoint
-        )));
-    }
-    let indexed = on_plain_thread("verify retained world index", || {
-        let mut journal = CommandJournal::open(&run_dir.join(CATALOG_FILE))?;
-        journal.open_run(session, config.config_hash())?;
-        journal.checkpoints()
-    })?;
-    if !indexed.iter().any(|checkpoint| {
-        checkpoint.sequence == world.checkpoint
-            && checkpoint.tick.get() == world.tick
-            && checkpoint.digest == digest
-    }) {
-        return Err(retained_conflict(format!(
-            "run {} retained checkpoint is absent from its run catalog",
-            row.ordinal
         )));
     }
     Ok(())
@@ -2575,6 +2600,7 @@ struct VerifiedImport<'a> {
     row: &'a CatalogedRun,
     file_name: String,
     staged: Option<tempfile::TempPath>,
+    world: Option<retained_import::StagedWorld>,
     already_cataloged: bool,
 }
 
@@ -2854,17 +2880,6 @@ fn verify_import_row<'a>(
             "manifest result disagrees with cataloged result".to_owned(),
         ));
     }
-    // Records-only imports must not claim a world whose writable journal and
-    // checkpoint closure they did not copy. Ordinary shard imports are unchanged.
-    if retained_from_manifest(row)?.is_some() {
-        return Err(CoreError::MissingCapability {
-            capability: format!(
-                "importing retained experiment worlds from {}; use the source experiment's \
-                 run directory for inspect, resume, branch and discover",
-                shard_dir.display()
-            ),
-        });
-    }
     let artifact_sha = manifest_val
         .get("artifacts")
         .and_then(serde_json::Value::as_array)
@@ -2913,10 +2928,33 @@ fn verify_import_row<'a>(
 
     let staged =
         stage_import_records(&src_records, dest_runs_dir, &file_name, &row.records_sha256)?;
+    let world = match retained_from_manifest(row)? {
+        Some(world) if staged_by_ordinal.contains_key(&row.ordinal) => {
+            // The identical ordinal already has a staged destination. Verify
+            // that this shard still holds its own claimed checkpoint.
+            verify_retained_world(shard_dir, row, &world)?;
+            None
+        }
+        Some(world) => retained_import::stage(
+            shard_dir,
+            dest_runs_dir,
+            row,
+            &world,
+            experiment.job_id(
+                planned.ordinal,
+                &condition.name,
+                planned.split,
+                planned.seed,
+            ),
+            already_cataloged,
+        )?,
+        None => None,
+    };
     Ok(VerifiedImport {
         row,
         file_name,
         staged,
+        world,
         already_cataloged,
     })
 }
@@ -2931,7 +2969,18 @@ fn commit_verified_imports(
     let mut skipped_existing = 0_usize;
     for item in verified {
         let dest_records = dest_runs_dir.join(&item.file_name);
+        let new_artifact = item.staged.is_some() || item.world.is_some();
+        if let Some(world) = item.world {
+            world.publish()?;
+        }
         publish_import_records(item.staged, &dest_records, &item.row.records_sha256)?;
+        if new_artifact {
+            std::fs::File::open(dest_runs_dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|error| {
+                    RecordFile::storage_error(dest_runs_dir, "sync imported artifacts", &error)
+                })?;
+        }
         if item.already_cataloged || existing_by_ordinal.contains_key(&item.row.ordinal) {
             skipped_existing += 1;
         } else {

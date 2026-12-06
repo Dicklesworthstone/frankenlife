@@ -1259,8 +1259,16 @@ impl CommandJournal {
         }
         // Flush the rebuilt WAL before its staging directory is published;
         // unlike Drop, report a close/checkpoint failure to the caller.
-        block_on_inline(snapshot.connection.close_in_place())
-            .map_err(|error| storage("close journal snapshot", destination, &error))
+        snapshot.close()
+    }
+
+    /// Flush and close a run catalog before publishing its containing directory.
+    ///
+    /// # Errors
+    /// Returns a storage error if the journal cannot be closed durably.
+    pub fn close(mut self) -> Result<(), CoreError> {
+        block_on_inline(self.connection.close_in_place())
+            .map_err(|error| storage("close run catalog", &self.path, &error))
     }
 
     /// The sessions the catalog records, with the configuration hash each

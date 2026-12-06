@@ -76,8 +76,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flife_core::checkpoint::{
-    CheckpointManifest, CheckpointReader, ChunkFamily, MANIFEST_MAX_BYTES, MODEL_MAX_BYTES,
-    ManifestEntry,
+    CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink, MANIFEST_MAX_BYTES,
+    MODEL_MAX_BYTES, ManifestEntry,
 };
 use flife_core::{CoreError, Sha256Digest, Sha256Stream};
 
@@ -813,11 +813,51 @@ impl ChunkStore {
     /// [`CoreError::SchemaMismatch`] for another store format;
     /// [`CoreError::StorageFailed`] if the host refuses an operation.
     pub fn open(root: impl AsRef<Path>, durability: Durability) -> Result<Self, CoreError> {
-        let root = root.as_ref().to_path_buf();
-        create_directory(&root)?;
+        Self::open_at(root.as_ref(), durability, false)
+    }
+
+    /// Open an existing store for inspection or import without initializing
+    /// missing components or sweeping a donor's unfinished temporary files.
+    /// Takes the same writer lock as a normal open to stabilize the read.
+    ///
+    /// # Errors
+    /// As [`Self::open`], or [`CoreError::IncompatibleCheckpoint`] if any
+    /// required store directory or file is missing or is a symbolic link.
+    pub fn open_existing(
+        root: impl AsRef<Path>,
+        durability: Durability,
+    ) -> Result<Self, CoreError> {
+        Self::open_at(root.as_ref(), durability, true)
+    }
+
+    fn open_at(root: &Path, durability: Durability, existing: bool) -> Result<Self, CoreError> {
+        let root = root.to_path_buf();
+        if existing {
+            for path in std::iter::once(root.clone())
+                .chain([CHECKPOINTS, CHUNKS, PINS, TEMPORARY].map(|directory| root.join(directory)))
+            {
+                if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                    return Err(refuse(format!(
+                        "missing or invalid store directory {}",
+                        path.display()
+                    )));
+                }
+            }
+            for name in [MARKER, LOCK] {
+                let path = root.join(name);
+                if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                    return Err(refuse(format!(
+                        "missing or invalid store file {}",
+                        path.display()
+                    )));
+                }
+            }
+        } else {
+            create_directory(&root)?;
+        }
         let lock_path = root.join(LOCK);
         let lock = OpenOptions::new()
-            .create(true)
+            .create(!existing)
             .truncate(false)
             .write(true)
             .open(&lock_path)
@@ -846,7 +886,7 @@ impl ChunkStore {
                     });
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if !existing && error.kind() == io::ErrorKind::NotFound => {
                 let mut foreign = false;
                 for entry in
                     fs::read_dir(&root).map_err(|error| storage("list store", &root, &error))?
@@ -882,24 +922,27 @@ impl ChunkStore {
             }
             Err(error) => return Err(storage("read store marker", &marker, &error)),
         }
-        for directory in [CHUNKS, CHECKPOINTS, PINS, TEMPORARY] {
-            create_directory(&root.join(directory))?;
-        }
-        if durability.flushes() {
-            flush_directory(&root)?;
-        }
-
-        let temporary = root.join(TEMPORARY);
         let mut swept = 0;
-        for entry in fs::read_dir(&temporary)
-            .map_err(|error| storage("list temporaries", &temporary, &error))?
-        {
-            let entry = entry.map_err(|error| storage("list temporaries", &temporary, &error))?;
-            let path = entry.path();
-            if path.is_file() {
-                fs::remove_file(&path)
-                    .map_err(|error| storage("remove temporary file", &path, &error))?;
-                swept += 1;
+        if !existing {
+            for directory in [CHUNKS, CHECKPOINTS, PINS, TEMPORARY] {
+                create_directory(&root.join(directory))?;
+            }
+            if durability.flushes() {
+                flush_directory(&root)?;
+            }
+
+            let temporary = root.join(TEMPORARY);
+            for entry in fs::read_dir(&temporary)
+                .map_err(|error| storage("list temporaries", &temporary, &error))?
+            {
+                let entry =
+                    entry.map_err(|error| storage("list temporaries", &temporary, &error))?;
+                let path = entry.path();
+                if path.is_file() {
+                    fs::remove_file(&path)
+                        .map_err(|error| storage("remove temporary file", &path, &error))?;
+                    swept += 1;
+                }
             }
         }
 
@@ -1143,6 +1186,72 @@ impl ChunkStore {
             sequence,
             observe,
         ))
+    }
+
+    /// Copy a donor checkpoint under its original sequence into a new store.
+    /// The destination owns the chunk bytes. A donor and a destination can
+    /// therefore be moved, modified, or pruned independently after import.
+    ///
+    /// # Errors
+    /// Refuses a used destination, a missing or corrupt donor checkpoint, or
+    /// an I/O failure. The manifest is published only after the copied bytes
+    /// match every length and digest in the donor's sealed manifest.
+    pub fn copy_checkpoint_from(
+        &mut self,
+        donor: &Self,
+        sequence: u64,
+    ) -> Result<Publication, CoreError> {
+        if self.next != 1 || sequence == 0 {
+            return Err(CoreError::StateConflict {
+                operation: "copy retained checkpoint",
+                detail: "a new destination store and positive checkpoint sequence are required"
+                    .into(),
+            });
+        }
+        let sealed = donor.sealed_prefix(sequence)?;
+        let manifest = CheckpointManifest::parse(&sealed)?;
+        let next = sequence.checked_add(1).ok_or(CoreError::Overflow {
+            quantity: "checkpoint sequence",
+        })?;
+        let mut stream = Stream::new(
+            self.root.clone(),
+            self.durability,
+            sequence,
+            Box::new(|_| Flow::Continue),
+        );
+        let mut page = vec![0; LANE_BUFFER_BYTES];
+        for (index, entry) in manifest.entries().iter().enumerate() {
+            let path = donor.chunk_path(&entry.digest);
+            let mut input =
+                File::open(&path).map_err(|e| storage("open donor chunk", &path, &e))?;
+            stream.begin(index, entry.family)?;
+            let mut hash = Sha256Stream::new();
+            let mut remaining = entry.length;
+            while remaining != 0 {
+                let take = remaining.min(page.len() as u64) as usize;
+                input
+                    .read_exact(&mut page[..take])
+                    .map_err(|e| storage("read donor chunk", &path, &e))?;
+                hash.update(&page[..take]);
+                stream.page(&page[..take])?;
+                remaining -= take as u64;
+            }
+            let actual = hash.finish();
+            if actual != entry.digest {
+                return Err(refuse(format!(
+                    "checkpoint {sequence} has a corrupt {} chunk",
+                    entry.family.name()
+                )));
+            }
+            stream.end(entry.length, actual)?;
+        }
+        let publication = self.commit(stream, &sealed);
+        // An error flushing the directory can occur after publication. Keep
+        // that sequence reserved, but allow retry of any unpublished copy.
+        if publication.is_ok() || self.manifest_path(sequence).exists() {
+            self.next = next;
+        }
+        publication
     }
 
     /// Publish the checkpoint `stream` stored, whose header, manifest and

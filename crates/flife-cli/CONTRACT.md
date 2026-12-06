@@ -337,13 +337,16 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     crash or retry preserves any old attempt directory and starts the entire uncataloged job from founding
     in a new attempt. Mid-job resumption of the full metrics history is not implemented. Already completed
     records-only jobs cannot be retrofitted by adding the flag; use a new experiment output directory.
-  - Shard import currently refuses retained-world manifests before copying or cataloging those results:
-    the ordinary records import does not transport a normal run's complete mutable journal and chunk
-    closure. Ordinary records-only shard imports remain supported. Retained worlds can still be created
-    on a shard and opened directly in that shard's directory.
+  - `--import DIR` transfers a retained world's exact experiment ending into its own writable run
+    directory. It streams the selected checkpoint under its original sequence, verifies its container,
+    scientific digest, tick, epoch and configuration, pins it, and rebuilds that boundary's command
+    journal, including pending scheduled commands. Later continuations on the shard are independent.
+    The imported run can replay earlier ticks from founding and command history, branch at the
+    retained checkpoint, and continue with the shard offline. An import stages every requested
+    result before publishing any catalog rows. An identical retry preserves local continuation.
   - `tests/retained_worlds.rs` exercises real inspect/branch/continuation, original-checkpoint retention,
     parallel/default report parity, capacity-paused pending commands in both durability modes, preserved
-    interrupted attempts, cancellation, corrupt references, explicit pin-policy refusal and import refusal.
+    interrupted attempts, cancellation, corrupt references, pin policy and portable shard results.
 - `flife analyze DIR DIR...` (plan §14.6, §15.2–§15.5; bead flife-t9t) reads two or more experiment directories'
   catalogs (`ExperimentCatalog::read`, FrankenSQLite's read-only open: nothing is created or written, nothing
   runs) and prints one
@@ -2022,8 +2025,7 @@ also at `write-ahead-before-apply`, one process per run directory, on local file
   - By default jobs have no run directory or checkpoints, so `write-ahead-before-apply` conditions are refused
     and cataloged as such. `--retain-worlds` supplies normal persistence and retains final worlds for follow-up.
     An interrupted uncataloged job still restarts from founding; mid-job resumption of its complete metrics is
-    not implemented. Retained-world shard import is explicitly unavailable; ordinary distributed records and
-    report imports remain supported.
+    not implemented. Imports retain the exact completed endpoint and its command history for follow-up.
   - `shuffled-decisions` implements §15.3's action-shuffling control within each tick's due cohort. It preserves
     that cohort's exact raw-action multiset and evaluates each controller against its own sensors and recurrent
     state before reassigning actions. Non-due and singleton cohorts are unchanged. Actions are held until the

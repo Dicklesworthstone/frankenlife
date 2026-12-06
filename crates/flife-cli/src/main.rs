@@ -703,7 +703,12 @@ enum Command {
         run_dir: Option<PathBuf>,
         /// Start at this exact committed tick of the run, reconstructing
         /// it from an earlier checkpoint and its recorded commands.
-        #[arg(long, value_name = "TICK", requires = "run_dir", conflicts_with = "config")]
+        #[arg(
+            long,
+            value_name = "TICK",
+            requires = "run_dir",
+            conflicts_with = "config"
+        )]
         at: Option<u64>,
         /// Ticks to run after the first frame.
         #[arg(long, default_value_t = 1280)]
@@ -1794,7 +1799,12 @@ mod tests {
                 "--recording",
             ])
             .expect("a historical run render");
-            let Some(Command::Render { at: parsed_at, recording, .. }) = parsed.command else {
+            let Some(Command::Render {
+                at: parsed_at,
+                recording,
+                ..
+            }) = parsed.command
+            else {
                 panic!("the render command");
             };
             assert_eq!(parsed_at, at.parse().ok());

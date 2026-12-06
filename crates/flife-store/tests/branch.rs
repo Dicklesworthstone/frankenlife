@@ -761,6 +761,43 @@ fn ancestor_checkpoint_candidates_match_session_tick_and_digest() {
 }
 
 #[test]
+fn checkpoint_sequence_high_water_is_unsigned_and_session_local() {
+    let path = catalog("sequence-high-water");
+    let revision = Sha256Digest::of(b"revision");
+    let mut journal = CommandJournal::open(&path).expect("catalog");
+    assert!(journal.bind_existing_run(PARENT, revision).is_err());
+    assert!(journal.runs().expect("runs").is_empty());
+    for (session, sequences) in [(PARENT, &[4, 9][..]), (BRANCH, &[1, 1 << 63, u64::MAX][..])] {
+        journal.open_run(session, revision).expect("run");
+        assert_eq!(journal.highest_checkpoint_sequence().expect("empty"), None);
+        for &sequence in sequences {
+            journal
+                .index_checkpoint(IndexedCheckpoint {
+                    sequence,
+                    tick: Tick::new(1),
+                    epoch: ResourceEpoch::new(1),
+                    digest: revision,
+                })
+                .expect("index");
+        }
+    }
+    drop(journal);
+    let mut reopened = CommandJournal::open(&path).expect("reopen");
+    assert!(
+        reopened
+            .bind_existing_run(PARENT, Sha256Digest::of(b"wrong revision"))
+            .is_err()
+    );
+    for (session, expected) in [(PARENT, 9), (BRANCH, u64::MAX)] {
+        reopened.bind_existing_run(session, revision).expect("bind");
+        assert_eq!(
+            reopened.highest_checkpoint_sequence().expect("sequence"),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn journal_snapshots_preserve_pending_history_and_accept_independent_writes() {
     let revision = Sha256Digest::of(b"snapshot configuration");
     let source_path = catalog("snapshot-source");

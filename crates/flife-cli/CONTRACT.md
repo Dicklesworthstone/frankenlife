@@ -810,6 +810,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     of it runs on the session's task, inside the take: the session takes no step and sends its journal nothing
     until it returns, so a checkpoint may be taken while the session runs (FL-024's Studio). The store passes
     through a slot, so it comes back whether or not the take ran.
+  - Writable recovery hashes the streamed container and checks its restored tick, epoch and SHA-256 against
+    the catalog. It repairs a missing row when a process stopped between manifest publication and indexing.
+    A conflicting row refuses recovery. Future checkpoints advance past every indexed sequence, even when the
+    corresponding manifest has disappeared. Read-only command and render queries leave catalog rows unchanged.
   - `bounded-background`: the encoder's pages go through a `Queue` to a writer thread that stores, commits and
     verifies them. The queue holds at most `[execution] checkpoint_retained_bytes` of pages, counting the one
     being written, and the encoder waits while it is full; the session resumes once the last page is queued.

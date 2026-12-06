@@ -34,7 +34,7 @@ use crate::camera::{CameraPath, CameraView};
 use crate::found_on;
 use crate::memory::MemoryAdmission;
 use crate::persist::{
-    CATALOG_FILE, HistoricalRun, Recovered, on_plain_thread, recover, recover_at,
+    CATALOG_FILE, HistoricalRun, Recovered, load_saved_run, on_plain_thread, recover_at,
 };
 use crate::run::{CheckpointAt, ControllerSummary, JournalMarks, SkippedCheckpoint, install};
 
@@ -335,7 +335,7 @@ pub fn render(
 ///
 /// # Errors
 /// [`video_encoder`]'s, before the run is read, when a video is asked for.
-/// [`recover`]'s: not a run directory, another process holding its store, a
+/// [`crate::recover`]'s: not a run directory, another process holding its store, a
 /// branch or transplant none of whose checkpoints restores. The journal's
 /// errors and [`replay_journal`]'s; then as [`render`].
 pub fn render_run(
@@ -362,7 +362,7 @@ pub fn render_run(
         mut book,
         from,
         skipped,
-    } = recover(run_dir, |_| {})?;
+    } = load_saved_run(run_dir, |_| {})?;
     // Nothing more is read from the store, and nothing is written to it.
     drop(checkpoints);
     validate_v2_visual_style(&config, options.style.mapping, options.style.field_mapping)?;

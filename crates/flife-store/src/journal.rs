@@ -858,6 +858,94 @@ impl CommandJournal {
         })
     }
 
+    async fn recorded_run(
+        connection: &Connection,
+        path: &Path,
+        session: SessionId,
+        revision: Sha256Digest,
+    ) -> Result<bool, CoreError> {
+        let rows = connection
+            .query_with_params(
+                "SELECT revision, command_schema FROM runs WHERE session = ?1",
+                &[int(session.get())],
+            )
+            .await
+            .map_err(|error| storage("read run catalog", path, &error))?;
+        let Some(row) = rows.first() else {
+            return Ok(false);
+        };
+        let recorded = digest(row, 0)?;
+        let schema = string(row, 1)?.unwrap_or_default();
+        if recorded != revision || schema != COMMAND_SCHEMA {
+            return Err(CoreError::StateConflict {
+                operation: "open run",
+                detail: format!(
+                    "session {session} is recorded running configuration {} \
+                     with {schema}, not {} with {COMMAND_SCHEMA}",
+                    recorded.to_hex(),
+                    revision.to_hex()
+                ),
+            });
+        }
+        Ok(true)
+    }
+
+    /// Bind catalog operations to an existing, revision-checked run without
+    /// materializing its entire command history. Replay uses [`Journal::open_run`].
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a missing run or incompatible revision
+    /// or command schema; the catalog's read errors.
+    pub fn bind_existing_run(
+        &mut self,
+        session: SessionId,
+        revision: Sha256Digest,
+    ) -> Result<(), CoreError> {
+        if !block_on_inline(Self::recorded_run(
+            &self.connection,
+            &self.path,
+            session,
+            revision,
+        ))? {
+            return Err(CoreError::StateConflict {
+                operation: "bind run catalog",
+                detail: format!("no catalog entry for session {session}"),
+            });
+        }
+        self.session = Some(session);
+        Ok(())
+    }
+
+    /// Highest sequence ever indexed for the bound session, including retired checkpoints.
+    ///
+    /// # Errors
+    /// As [`CommandJournal::checkpoints`].
+    pub fn highest_checkpoint_sequence(&self) -> Result<Option<u64>, CoreError> {
+        let session = self.bound()?;
+        block_on_inline(async {
+            // The (session, sequence) primary key uses signed SQL integers.
+            // Probe its upper u64 half first to avoid sorting an entire run.
+            for sql in [
+                "SELECT sequence FROM checkpoints WHERE session = ?1 AND sequence < 0 \
+                 ORDER BY sequence DESC LIMIT 1",
+                "SELECT sequence FROM checkpoints WHERE session = ?1 \
+                 ORDER BY sequence DESC LIMIT 1",
+            ] {
+                let rows = self
+                    .connection
+                    .query_with_params(sql, &[int(session.get())])
+                    .await
+                    .map_err(|error| {
+                        storage("read highest checkpoint sequence", &self.path, &error)
+                    })?;
+                if let Some(row) = rows.first() {
+                    return integer(row, 0).map(Some);
+                }
+            }
+            Ok(None)
+        })
+    }
+
     /// The bound session's checkpoint sequences with this exact tick and
     /// container digest, newest first. The caller verifies retained files.
     ///
@@ -1203,43 +1291,19 @@ impl Journal for CommandJournal {
         let path = self.path.clone();
         block_on_inline(async {
             self.transaction("open run", async |connection| {
-                let held = connection
-                    .query_with_params(
-                        "SELECT revision, command_schema FROM runs WHERE session = ?1",
-                        &[int(session.get())],
-                    )
-                    .await
-                    .map_err(|error| storage("read run catalog", &path, &error))?;
-                match held.first() {
-                    Some(row) => {
-                        let recorded = digest(row, 0)?;
-                        let schema = string(row, 1)?.unwrap_or_default();
-                        if recorded != revision || schema != COMMAND_SCHEMA {
-                            return Err(CoreError::StateConflict {
-                                operation: "open run",
-                                detail: format!(
-                                    "session {session} is recorded running configuration {} \
-                                     with {schema}, not {} with {COMMAND_SCHEMA}",
-                                    recorded.to_hex(),
-                                    revision.to_hex()
-                                ),
-                            });
-                        }
-                    }
-                    None => {
-                        connection
-                            .execute_with_params(
-                                "INSERT INTO runs (session, revision, command_schema) \
-                                 VALUES (?1, ?2, ?3)",
-                                &[
-                                    int(session.get()),
-                                    blob(revision.as_bytes()),
-                                    text(COMMAND_SCHEMA),
-                                ],
-                            )
-                            .await
-                            .map_err(|error| storage("record run", &path, &error))?;
-                    }
+                if !Self::recorded_run(connection, &path, session, revision).await? {
+                    connection
+                        .execute_with_params(
+                            "INSERT INTO runs (session, revision, command_schema) \
+                             VALUES (?1, ?2, ?3)",
+                            &[
+                                int(session.get()),
+                                blob(revision.as_bytes()),
+                                text(COMMAND_SCHEMA),
+                            ],
+                        )
+                        .await
+                        .map_err(|error| storage("record run", &path, &error))?;
                 }
                 Ok(())
             })

@@ -512,6 +512,108 @@ fn step(run_dir: &Path, ticks: u64, every: Option<u64>) -> (Option<i32>, Vec<Val
     flife(&args)
 }
 
+/// Publications and their index rows live in different durable stores. Exercise both
+/// crash boundaries using real sealed manifests, including a retry at the same tick.
+#[test]
+fn checkpoint_catalog_recovers_orphan_publications_without_reusing_lost_sequences() {
+    let config = ecology("write-ahead-before-apply");
+    let revision = ValidatedConfig::from_toml(&fs::read_to_string(&config).expect("config"))
+        .expect("valid")
+        .config_hash();
+    let run_dir = fresh("checkpoint-catalog-recovery");
+    let args = run_args(&config, &run_dir, 8, 0);
+    let (status, out, err) = flife(&strs(&args));
+    assert_eq!(status, Some(0), "{err:?}");
+    let expected = one(&out, "end")["digest"].clone();
+    let checkpoint = checkpoint_at(&out, 8);
+    let newest = checkpoint["sequence"].as_u64().expect("sequence");
+    let orphan = newest + 1;
+    let (indexed_path, orphan_path) = {
+        let store = common::open_store(run_dir.join("store"), Durability::ProcessCrash)
+            .expect("checkpoint store");
+        let indexed = store.manifest_path(newest);
+        let unindexed = store.manifest_path(orphan);
+        fs::copy(&indexed, &unindexed).expect("published before indexing");
+        (indexed, unindexed)
+    };
+    let index = || {
+        let mut catalog = CommandJournal::open(&run_dir.join("catalog.db")).expect("catalog");
+        catalog
+            .bind_existing_run(flife_cli::RUN_SESSION, revision)
+            .expect("bind");
+        catalog.checkpoints().expect("checkpoint index")
+    };
+    let before = index();
+    let (status, _, err) = flife(&["commands", text(&run_dir)]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(
+        index(),
+        before,
+        "read-only command must leave the index alone"
+    );
+    for _ in 0..2 {
+        let (status, records, err) = step(&run_dir, 0, None);
+        assert_eq!(status, Some(0), "{err:?}");
+        assert_eq!(one(&records, "end")["digest"], expected);
+        assert_eq!(one(&records, "resume")["checkpoint"]["sequence"], orphan);
+        assert!(all(&records, "checkpoint").is_empty());
+        let rows = index();
+        assert_eq!(rows.len(), before.len() + 1);
+        let row = rows
+            .iter()
+            .find(|row| row.sequence == orphan)
+            .expect("repaired index row");
+        assert_eq!(row.tick.get(), 8);
+        assert_eq!(
+            row.digest.to_hex(),
+            checkpoint["sha256"].as_str().expect("digest")
+        );
+    }
+
+    fs::remove_file(orphan_path).expect("lose the most recent manifest");
+    fs::remove_file(indexed_path).expect("lose its duplicate");
+    let (status, records, err) = step(&run_dir, 1, None);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(one(&records, "resume")["checkpoint"]["tick"], 7);
+    assert_eq!(one(&records, "end")["digest"], expected);
+    assert_eq!(checkpoint_at(&records, 8)["sequence"], orphan + 1);
+}
+
+/// Swapping two intact manifests must not silently relabel the world with an
+/// indexed SHA from the old sequence, even on a zero-step resume.
+#[test]
+fn checkpoint_catalog_refuses_an_intact_manifest_with_conflicting_provenance() {
+    let config = ecology("write-ahead-before-apply");
+    let run_dir = fresh("conflicting-checkpoint-index");
+    let args = run_args(&config, &run_dir, 8, 0);
+    let (status, records, err) = flife(&strs(&args));
+    assert_eq!(status, Some(0), "{err:?}");
+    let earlier = checkpoint_at(&records, 7)["sequence"]
+        .as_u64()
+        .expect("earlier");
+    let later = checkpoint_at(&records, 8)["sequence"]
+        .as_u64()
+        .expect("later");
+    let manifest = fs::read(run_dir.join("manifest.json")).expect("run manifest");
+    {
+        let store = common::open_store(run_dir.join("store"), Durability::ProcessCrash)
+            .expect("checkpoint store");
+        fs::copy(store.manifest_path(earlier), store.manifest_path(later)).expect("swap contents");
+    }
+    let (status, _, errors) = step(&run_dir, 0, None);
+    assert_ne!(status, Some(0));
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.to_string().contains("indexed with other values")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        fs::read(run_dir.join("manifest.json")).expect("unchanged run manifest"),
+        manifest
+    );
+}
+
 /// `flife step` advances a run past its newest durable tick, which only the
 /// replay knows (plan §12.3, §14.6): a run stopped at tick 152 whose newest
 /// checkpoint is damaged resumes from 147, replays command 3's outcome

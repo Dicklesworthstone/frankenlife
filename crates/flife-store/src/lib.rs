@@ -943,6 +943,19 @@ impl ChunkStore {
         self.next
     }
 
+    /// Keep a missing manifest's cataloged sequence from being reused.
+    /// This only advances the allocator while this store's writer lock is held.
+    ///
+    /// # Errors
+    /// [`CoreError::Overflow`] when the catalog has exhausted the sequence space.
+    pub fn advance_past(&mut self, sequence: u64) -> Result<(), CoreError> {
+        let next = sequence.checked_add(1).ok_or(CoreError::Overflow {
+            quantity: "checkpoint sequence",
+        })?;
+        self.next = self.next.max(next);
+        Ok(())
+    }
+
     /// Every manifest's sequence number, ascending, valid or not.
     ///
     /// # Errors

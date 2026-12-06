@@ -18,7 +18,7 @@ use flife_runtime::{
 use flife_store::CommandJournal;
 use serde::Serialize;
 
-use crate::persist::{CATALOG_FILE, Recovered, on_plain_thread, recover};
+use crate::persist::{CATALOG_FILE, Recovered, load_saved_run, on_plain_thread};
 use crate::run::{CheckpointAt, SkippedCheckpoint};
 
 /// The saved-command listing's schema.
@@ -374,7 +374,7 @@ pub fn commands(run_dir: &Path, options: &CommandsOptions) -> Result<CommandList
         from,
         skipped,
         ..
-    } = recover(run_dir, |_| {})?;
+    } = load_saved_run(run_dir, |_| {})?;
     world.admit_memory(false, crate::checkpointing::CHECKPOINT_FIXED_BYTES, 0)?;
     if limits.durability == Durability::WriteAhead {
         let history = on_plain_thread("read saved commands", || {

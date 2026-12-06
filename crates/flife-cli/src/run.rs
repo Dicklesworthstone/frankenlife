@@ -1174,7 +1174,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
         tally,
         closed,
         mut emit,
-        mut checkpoints,
+        checkpoints,
     } = driven;
     let survey = Survey::of(&closed.world);
     let controllers = ControllerSummary::of(&closed.world);
@@ -1182,10 +1182,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
     let digest = closed.world.digest().to_hex();
     let checkpoint = checkpoints.as_ref().and_then(Checkpoints::last);
     if let Some(target) = target {
-        let sha256 = match &mut checkpoints {
-            Some(checkpoints) => checkpoints.resolve_last_sha256()?,
-            None => None,
-        };
+        let sha256 = checkpoints.as_ref().and_then(Checkpoints::last_sha256);
         let last = checkpoint.map(|at| (at, sha256));
         crate::persist::write_run_manifest(
             target,

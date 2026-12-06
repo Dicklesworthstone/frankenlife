@@ -1550,7 +1550,7 @@ impl Filing {
         let (catalog, session, revision) = (&self.catalog, self.session, self.revision);
         on_plain_thread("index checkpoint", move || {
             let mut journal = CommandJournal::open(catalog)?;
-            journal.open_run(session, revision)?;
+            journal.bind_existing_run(session, revision)?;
             journal.index_checkpoint(indexed)
         })
     }
@@ -1561,21 +1561,6 @@ impl Filing {
         self.index(&committed)?;
         let retired = store.prune_excess_intact(self.keep, Some(committed.publication.sequence))?;
         Ok(Filed { committed, retired })
-    }
-
-    /// Look up the indexed container digest for `sequence` in `catalog.db`, if
-    /// present, without re-reading the checkpoint container from disk.
-    fn indexed_digest(&self, sequence: u64) -> Result<Option<Sha256Digest>, CoreError> {
-        let (catalog, session, revision) = (&self.catalog, self.session, self.revision);
-        on_plain_thread("read checkpoint digest", move || {
-            let mut journal = CommandJournal::open(catalog)?;
-            journal.open_run(session, revision)?;
-            Ok(journal
-                .checkpoints()?
-                .into_iter()
-                .find(|entry| entry.sequence == sequence)
-                .map(|entry| entry.digest))
-        })
     }
 }
 
@@ -1694,11 +1679,10 @@ impl Checkpoints {
     fn recover(&mut self) -> Result<(Option<Restored>, Vec<SkippedCheckpoint>), CoreError> {
         let (profile, revision, session) =
             (self.profile, self.filing.revision, self.filing.session);
-        let recovered = self
-            .store()?
-            .latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
-                restorable(held, genomes, profile, revision, session)
-            })?;
+        let store = self.store()?;
+        let recovered = store.newest(|sequence| {
+            identified_checkpoint(store, sequence, profile, revision, session)
+        })?;
         let skipped = recovered
             .skipped
             .into_iter()
@@ -1709,16 +1693,12 @@ impl Checkpoints {
             })
             .collect();
         let restored = match recovered.latest {
-            Some((sequence, restored)) => {
+            Some((sequence, (restored, digest))) => {
                 self.last = Some(CheckpointAt {
                     sequence,
                     tick: restored.world.tick().get(),
                 });
-                // Avoid re-reading the full checkpoint container here: runs that
-                // take a newer checkpoint overwrite `last_sha256`, and zero-step
-                // resumes resolve the digest lazily from `catalog.db` (or store
-                // verification if unindexed) via `resolve_last_sha256`.
-                self.last_sha256 = None;
+                self.last_sha256 = Some(digest);
                 Some(restored)
             }
             None => None,
@@ -1748,25 +1728,6 @@ impl Checkpoints {
     #[must_use]
     pub const fn last_sha256(&self) -> Option<Sha256Digest> {
         self.last_sha256
-    }
-
-    /// Resolve the verified container SHA-256 of [`Checkpoints::last`]: returns
-    /// the cached digest from this run if one was written, otherwise looks it
-    /// up in `catalog.db`, falling back to chunk-store verification only for
-    /// unindexed checkpoints.
-    pub(crate) fn resolve_last_sha256(&mut self) -> Result<Option<Sha256Digest>, CoreError> {
-        if let Some(digest) = self.last_sha256 {
-            return Ok(Some(digest));
-        }
-        let Some(last) = self.last else {
-            return Ok(None);
-        };
-        let digest = match self.filing.indexed_digest(last.sequence)? {
-            Some(digest) => digest,
-            None => self.store()?.verify(last.sequence)?,
-        };
-        self.last_sha256 = Some(digest);
-        Ok(Some(digest))
     }
 
     /// The tick of [`Checkpoints::last`].
@@ -2095,7 +2056,8 @@ pub struct Recovered {
 /// Recover the run in `run_dir`: its configuration, the session its catalog
 /// records, and the newest checkpoint that loads and restores to both (the
 /// founding world if none does), with its checkpoints opened under
-/// [`Persistence::new`]'s settings as `adjust` leaves them.
+/// [`Persistence::new`]'s settings as `adjust` leaves them. Repairs a missing
+/// index row for the verified checkpoint and reserves all previously indexed sequences.
 ///
 /// # Errors
 /// [`CoreError::StateConflict`] when `run_dir` is not a run directory, its
@@ -2104,6 +2066,41 @@ pub struct Recovered {
 /// any other run of a session other than [`RUN_SESSION`] (a transplant);
 /// the store's and catalog's errors.
 pub fn recover(
+    run_dir: &Path,
+    adjust: impl FnOnce(&mut Persistence),
+) -> Result<Recovered, CoreError> {
+    let mut run = load_saved_run(run_dir, adjust)?;
+    // A process can stop after publishing the sealed manifest and before
+    // indexing it. Reconcile only a fully verified restore, under the store
+    // lock. index_checkpoint is idempotent and refuses a conflicting row.
+    let selected = run
+        .checkpoints
+        .last
+        .zip(run.checkpoints.last_sha256)
+        .map(|(at, digest)| IndexedCheckpoint {
+            sequence: at.sequence,
+            tick: run.world.tick(),
+            epoch: run.world.epoch(),
+            digest,
+        });
+    let catalog = run_dir.join(CATALOG_FILE);
+    let limits = &run.limits;
+    let highest = on_plain_thread("reconcile checkpoint index", || {
+        let mut journal = CommandJournal::open(&catalog)?;
+        journal.bind_existing_run(limits.session, limits.revision)?;
+        if let Some(checkpoint) = selected {
+            journal.index_checkpoint(checkpoint)?;
+        }
+        journal.highest_checkpoint_sequence()
+    })?;
+    if let Some(highest) = highest {
+        run.checkpoints.store()?.advance_past(highest)?;
+    }
+    Ok(run)
+}
+
+/// Open a saved run for observation without reconciling or changing catalog rows.
+pub(crate) fn load_saved_run(
     run_dir: &Path,
     adjust: impl FnOnce(&mut Persistence),
 ) -> Result<Recovered, CoreError> {

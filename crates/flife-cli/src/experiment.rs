@@ -1990,28 +1990,23 @@ fn retained_input(
         )));
     }
     let store = ChunkStore::open_existing(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
-    let indexed =
-        crate::persist::read_run_catalog(&run_dir, config.config_hash(), |session, journal| {
-            if session != crate::RUN_SESSION {
-                return Err(retained_conflict(
-                    "a retained experiment run must be a founding session",
-                ));
-            }
-            journal.checkpoints()
-        })?;
-    let checkpoint = indexed
-        .into_iter()
-        .find(|checkpoint| {
-            checkpoint.sequence == world.checkpoint
-                && checkpoint.tick.get() == world.tick
-                && checkpoint.digest.to_hex() == world.checkpoint_sha256
-        })
-        .ok_or_else(|| {
-            retained_conflict(format!(
-                "run {} retained checkpoint is absent from its run catalog",
-                row.ordinal
-            ))
-        })?;
+    let checkpoint = on_plain_thread("read retained checkpoint", || {
+        CommandJournal::read_indexed_checkpoint(
+            &run_dir.join(CATALOG_FILE),
+            crate::RUN_SESSION,
+            config.config_hash(),
+            world.checkpoint,
+        )
+    })?
+    .filter(|checkpoint| {
+        checkpoint.tick.get() == world.tick && checkpoint.digest.to_hex() == world.checkpoint_sha256
+    })
+    .ok_or_else(|| {
+        retained_conflict(format!(
+            "run {} retained checkpoint is absent from its run catalog",
+            row.ordinal
+        ))
+    })?;
     Ok((store, config, checkpoint))
 }
 

@@ -859,7 +859,8 @@ impl ChunkStore {
         let lock = OpenOptions::new()
             .create(!existing)
             .truncate(false)
-            .write(true)
+            .read(existing)
+            .write(!existing)
             .open(&lock_path)
             .map_err(|error| storage("open store lock", &lock_path, &error))?;
         let lock = match lock.try_lock() {

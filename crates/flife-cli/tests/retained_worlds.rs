@@ -332,10 +332,14 @@ fn capacity_paused_worlds_keep_future_interventions_in_both_durability_modes() {
         assert!(matches!(pending.commands[0].status, CommandState::Pending));
         let imported = root.join("imported");
         import_shards(&exp, &imported, std::slice::from_ref(&out)).expect("import paused worlds");
-        let imported_pending = commands(&imported.join(&artifact.path), &CommandsOptions {
-            pending: true,
-            ..CommandsOptions::default()
-        }).expect("imported pending interventions");
+        let imported_pending = commands(
+            &imported.join(&artifact.path),
+            &CommandsOptions {
+                pending: true,
+                ..CommandsOptions::default()
+            },
+        )
+        .expect("imported pending interventions");
         assert_eq!(imported_pending.commands, pending.commands);
 
         let mut oracle = found(&exp.configuration(0, 13).expect("condition")).expect("oracle");
@@ -529,6 +533,12 @@ fn shard_import_preserves_the_exact_ending_and_supports_independent_continuation
     .closed
     .world
     .digest();
+    let history_tick = HORIZON - 1;
+    let historical = || InspectOptions {
+        at: Some(history_tick),
+        ..InspectOptions::default()
+    };
+    let source_history = inspect(&source.join(&ending.path), historical()).expect("donor history");
     let donor_temporary = source
         .join(&ending.path)
         .join(STORE_DIR)
@@ -536,18 +546,39 @@ fn shard_import_preserves_the_exact_ending_and_supports_independent_continuation
     fs::write(&donor_temporary, b"pending donor cleanup").expect("donor temporary");
     let destination = root.join("destination");
     let shards = std::slice::from_ref(&source);
-    assert_eq!(
-        import_shards(&exp, &destination, shards)
-            .expect("import")
-            .imported,
-        2
-    );
+    // A distributed worker can expose completed results read-only. Keep the
+    // source run directory, its database and its lock file unwritable.
+    #[cfg(unix)]
+    let original_permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let source_run = source.join(&ending.path);
+        [
+            source_run.clone(),
+            source_run.join("catalog.db"),
+            source_run.join(STORE_DIR).join("lock"),
+        ]
+        .map(|path| {
+            let metadata = fs::metadata(&path).expect("donor permissions");
+            let permissions = metadata.permissions();
+            let mode = permissions.mode() & !0o222;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("read-only donor");
+            (path, permissions)
+        })
+    };
+    let imported = import_shards(&exp, &destination, shards);
+    #[cfg(unix)]
+    for (path, permissions) in original_permissions {
+        fs::set_permissions(path, permissions).expect("restore fixture permissions");
+    }
+    assert_eq!(imported.expect("import from read-only donor").imported, 2);
     assert!(
         donor_temporary.is_file(),
         "import leaves donor recovery work untouched"
     );
     assert_eq!(rows(&source), rows(&destination));
     let local = destination.join(&ending.path);
+    let earlier = inspect(&local, historical()).expect("replay before the imported checkpoint");
+    assert_eq!(earlier.inspected.digest, source_history.inspected.digest);
     let at = inspect(&local, InspectOptions::default()).expect("inspect exact imported ending");
     assert_eq!(at.inspected.digest, ending.world_digest);
     assert_eq!(at.inspected.tick, HORIZON);

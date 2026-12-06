@@ -829,6 +829,78 @@ impl CommandJournal {
         }))
     }
 
+    /// Read one checkpoint from a saved single-session run without writing
+    /// its database or opening its command history. The caller must hold the
+    /// store lock while checking the indexed checkpoint bytes.
+    ///
+    /// # Errors
+    /// Refuses a foreign catalog, session, revision or command schema. A
+    /// missing index row yields `None`. Storage and decoding errors propagate.
+    pub fn read_indexed_checkpoint(
+        path: &Path,
+        session: SessionId,
+        revision: Sha256Digest,
+        sequence: u64,
+    ) -> Result<Option<IndexedCheckpoint>, CoreError> {
+        let connection = block_on_inline(fsqlite::compat::open_with_flags(
+            &path.display().to_string(),
+            fsqlite::compat::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ))
+        .map_err(|error| storage("open saved run catalog", path, &error))?;
+        let journal = Self {
+            connection,
+            path: path.to_path_buf(),
+            session: None,
+        };
+        block_on_inline(async {
+            let connection = &journal.connection;
+            let format = connection
+                .query("SELECT value FROM catalog WHERE key = 'format'")
+                .await
+                .map_err(|error| storage("read catalog format", path, &error))?;
+            let found = format
+                .first()
+                .and_then(|row| row.get(0))
+                .and_then(SqliteValue::as_text);
+            if found != Some(CATALOG_FORMAT) {
+                return Err(CoreError::SchemaMismatch {
+                    expected: CATALOG_FORMAT.into(),
+                    found: found.unwrap_or_default().to_owned(),
+                });
+            }
+            let runs = connection
+                .query("SELECT session FROM runs LIMIT 2")
+                .await
+                .map_err(|error| storage("read run catalog", path, &error))?;
+            let [run] = runs.as_slice() else {
+                return Err(malformed("expected a single recorded run"));
+            };
+            if integer(run, 0)? != session.get()
+                || !Self::recorded_run(connection, path, session, revision).await?
+            {
+                return Err(malformed("recorded run differs from the retained session"));
+            }
+            let rows = connection
+                .query_with_params(
+                    "SELECT sequence, tick, epoch, digest FROM checkpoints \
+                     WHERE session = ?1 AND sequence = ?2",
+                    &[int(session.get()), int(sequence)],
+                )
+                .await
+                .map_err(|error| storage("read checkpoint index", path, &error))?;
+            rows.first().map(Self::indexed_checkpoint).transpose()
+        })
+    }
+
+    fn indexed_checkpoint(row: &fsqlite::Row) -> Result<IndexedCheckpoint, CoreError> {
+        Ok(IndexedCheckpoint {
+            sequence: integer(row, 0)?,
+            tick: Tick::new(integer(row, 1)?),
+            epoch: ResourceEpoch::new(integer(row, 2)?),
+            digest: digest(row, 3)?,
+        })
+    }
+
     /// The bound session's indexed checkpoints, in sequence order.
     ///
     /// # Errors
@@ -845,16 +917,7 @@ impl CommandJournal {
                 )
                 .await
                 .map_err(|error| storage("read checkpoint index", &self.path, &error))?;
-            rows.iter()
-                .map(|row| {
-                    Ok(IndexedCheckpoint {
-                        sequence: integer(row, 0)?,
-                        tick: Tick::new(integer(row, 1)?),
-                        epoch: ResourceEpoch::new(integer(row, 2)?),
-                        digest: digest(row, 3)?,
-                    })
-                })
-                .collect()
+            rows.iter().map(Self::indexed_checkpoint).collect()
         })
     }
 

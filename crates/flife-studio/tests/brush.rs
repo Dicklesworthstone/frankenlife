@@ -1393,10 +1393,8 @@ fn cloning_previews_the_selected_donor_count_and_external_endowment() {
     assert_eq!(supplies.settings.amount(Brush::Cloning), None);
     let region = [[5.0, 5.5], [26.0, 28.0]];
     for density in [1, 2, 3] {
-        let viewport = Viewport::fit([32.0, 32.0], [800 * density, 600 * density])
-            .expect("fits")
-            .with_view([5.0, 27.0], 1.7)
-            .expect("views");
+        let fitted = Viewport::fit([32.0, 32.0], [800 * density, 600 * density]).expect("fits");
+        let viewport = fitted.with_view([5.0, 27.0], 1.7).expect("views");
         let logical = [800.0, 600.0];
         let cells = [64, 16];
         let at = [400.0, 300.0];
@@ -1446,14 +1444,21 @@ fn cloning_previews_the_selected_donor_count_and_external_endowment() {
             Preview::NoDonor
         );
         assert_eq!(preview_region(&Preview::NoDonor), None);
+        // The fitted square leaves a 100-point margin, which the zoomed torus fills.
+        let left = [10.0, 300.0];
+        assert_eq!(
+            stroke(Brush::Cloning, &viewport, logical, cells, left, &supplies)
+                .and_then(|stroke| stroke.cell()),
+            Some([49, 13])
+        );
         for supplied in [&supplies, &absent] {
             assert_eq!(
                 preview(
                     Brush::Cloning,
-                    &viewport,
+                    &fitted,
                     Some(logical),
                     cells,
-                    Some([10.0, 300.0]),
+                    Some(left),
                     supplied,
                 ),
                 Preview::OffWorld

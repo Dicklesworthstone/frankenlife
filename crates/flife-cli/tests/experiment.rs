@@ -1216,6 +1216,14 @@ fn spec(text: &str) -> Spec {
     toml::from_str(text).expect("parses")
 }
 
+const CONTACT: &str = "
+[contact]
+diameter = 0.25
+stiffness = 0.5
+adhesion = 0.25
+adhesion_range = 2.0
+";
+
 #[test]
 fn contact_ablations_preserve_every_rule_except_the_named_control() {
     let conditions = r#"
@@ -1242,7 +1250,7 @@ ablation = "fresh-offspring"
         ("field-ecology-v1-contact-sorting", "repulsion = 0.6\n"),
     ] {
         let base = format!(
-            "{}\n[contact]\ndiameter = 0.25\nstiffness = 0.5\nadhesion = 0.25\nadhesion_range = 2.0\n{extra}",
+            "{}{CONTACT}{extra}",
             appendix_a().replacen(
                 "model = \"field-ecology-v1\"",
                 &format!("model = \"{model}\""),
@@ -1291,11 +1299,15 @@ fn ablations_refuse_to_silently_replace_other_model_rules() {
         ("field-ecology-v1-shuffled-inheritance", "chemistry-only"),
         ("field-ecology-v2-shuffled-inheritance", "fresh-offspring"),
     ] {
-        let base = appendix_a().replacen(
+        let mut base = appendix_a().replacen(
             "model = \"field-ecology-v1\"",
             &format!("model = \"{model}\""),
             1,
         );
+        if model == "field-ecology-v1-contact" {
+            base.push_str(CONTACT);
+        }
+        flife_core::ValidatedConfig::from_toml(&base).expect("valid base for ablation");
         let text = format!(
             "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
              [[conditions]]\nname = \"control\"\n\

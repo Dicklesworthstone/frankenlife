@@ -137,7 +137,7 @@ jobs:
       - name: Test Studio source controls and command delivery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
-          cargo -Z git=shallow-deps test --locked -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export
           cargo -Z git=shallow-deps test --locked -p flife-studio --test offscreen --no-run
 
       - name: Test independent run catalog snapshots
@@ -149,7 +149,7 @@ jobs:
       - name: Test laboratory comparisons and experiments
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
-          cargo -Z git=shallow-deps test --locked
+          cargo -Z git=shallow-deps test --locked --no-fail-fast
           -p flife-cli --test compare --test experiment --test v2_toggles
           --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
 

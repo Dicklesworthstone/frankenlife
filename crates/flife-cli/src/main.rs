@@ -21,8 +21,8 @@ use flife_cli::{
     BranchOptions, CancelToken, CheckpointMode, CloneIntroduction, ColorMapping, CompareOptions,
     ControllerChoice, DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome,
     EnsembleStage, Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look,
-    Material, Particles, Persistence, RegionInjection, RegionMaterial, Removal, ResumeCommands,
-    ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, SourceShift,
+    Material, Particles, Persistence, RegionInjection, RegionMaterial, RegionTrail, Removal,
+    ResumeCommands, ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, SourceShift,
     Stop, StoreDurability, Style, TransplantOptions, Until, Validation,
 };
 
@@ -131,6 +131,15 @@ struct RegionBrushFlags {
     /// chemistry. Repeatable; numbered after clone commands.
     #[arg(long = "shift-source", value_name = "TICK:SOURCE:DX,DY")]
     source_shifts: Vec<SourceShift>,
+    /// Share AMOUNT external energy and an eight-component trail signal
+    /// across a periodic disk. Requires a world with the trail carrier;
+    /// K is 0..7 and direction norm is at most one (0=0 gives energy only).
+    /// Repeatable; numbered after every existing command group.
+    #[arg(
+        long = "inject-trail-region",
+        value_name = "TICK:X,Y:RADIUS:AMOUNT:K=V,..."
+    )]
+    trail_regions: Vec<RegionTrail>,
 }
 
 impl RegionBrushFlags {
@@ -157,6 +166,7 @@ impl RegionBrushFlags {
                 .copied()
                 .map(ScheduledCommand::from),
         );
+        commands.extend(self.trail_regions.iter().copied().map(ScheduledCommand::from));
         commands
     }
 }
@@ -1720,6 +1730,8 @@ mod tests {
             vec!["flife", "step", "run"],
         ] {
             argv.extend([
+                "--inject-trail-region",
+                "10:1,2:0.5:2:7=-1",
                 "--shift-source",
                 "9:0:-4,8",
                 "--clone",
@@ -1754,7 +1766,7 @@ mod tests {
                 }
                 _ => panic!("run, branch, resume or step"),
             };
-            assert_eq!(commands.len(), 5);
+            assert_eq!(commands.len(), 6);
             assert!(matches!(commands[0], ScheduledCommand::Inject(_)));
             assert!(matches!(commands[1], ScheduledCommand::EditSource(_)));
             assert!(matches!(
@@ -1781,6 +1793,10 @@ mod tests {
                     displacement: [-4.0, 8.0],
                 })
             );
+            assert!(matches!(
+                commands[5],
+                ScheduledCommand::TrailRegion(RegionTrail { tick: 10, .. })
+            ));
         }
     }
 

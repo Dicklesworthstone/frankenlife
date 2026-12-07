@@ -2459,3 +2459,77 @@ fn saved_command_queries_replay_cancellations_and_keep_branch_history_separate()
     assert_eq!(one(&replayed, "command-cancelled")["retry"], true);
     assert_eq!(one(&replayed, "end")["digest"], one(&out, "end")["digest"]);
 }
+
+#[test]
+fn trail_regions_resume_and_retry_without_reapplying_energy() {
+    let source = ecology("write-ahead-before-apply");
+    let mut raw = flife_core::RunConfig::from_toml(
+        &fs::read_to_string(source).expect("base configuration"),
+    )
+    .expect("configuration");
+    raw.model = "field-ecology-v2".into();
+    raw.v2 = Default::default();
+    raw.v2.profile = "minimal".into();
+    raw.v2.carriers.enabled = Some(true);
+    raw.population.initial_count = 4;
+    raw.population.maximum_count = 64;
+    raw.reproduction.maximum_attempt_rate_per_second = 0.0;
+    let config = scratch().join("trail-resume.toml");
+    write_whole(
+        &config,
+        &flife_core::validate(raw).expect("dual-carrier world").canonical_toml(),
+    );
+    let control = fresh("trail-uninterrupted");
+    let kept = fresh("trail-resumed");
+    let brushes = [
+        "--inject-trail-region",
+        "3:0.5,0.5:1:2:0=0.6,7=-0.8",
+        "--inject-trail-region",
+        "6:31.5,0.5:1:1.25:0=0",
+    ];
+    let run = |directory: &Path, ticks: &str| {
+        let mut args = vec![
+            "run", text(&config), "--ticks", ticks, "--run-dir", text(directory),
+            "--controllers", "cpu", "--checkpoint-every", "0",
+            "--checkpoint-durability", "process-crash",
+        ];
+        args.extend(brushes);
+        let (status, out, err) = flife(&args);
+        assert_eq!(status, Some(0), "{err:?}");
+        out
+    };
+    let expected = run(&control, "8");
+    let partial = run(&kept, "2");
+    assert_eq!(one(&partial, "end")["tick"], 2);
+    let mut retry = vec![
+        "step", text(&kept), "--ticks", "0", "--controllers", "cpu",
+        "--command-id-start", "1", "--checkpoint-every", "0",
+        "--checkpoint-durability", "process-crash",
+    ];
+    retry.extend(brushes);
+    let (status, retried, err) = flife(&retry);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(one(&retried, "end")["tick"], 2);
+    let accepted = all(&retried, "command-accepted");
+    assert_eq!(accepted.len(), 2);
+    for command in accepted {
+        assert_eq!(command["retry"], true);
+    }
+    let (status, resumed, err) = flife(&[
+        "resume", text(&kept), "--until", "8", "--controllers", "cpu",
+        "--checkpoint-every", "0", "--checkpoint-durability", "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(one(&resumed, "end")["digest"], one(&expected, "end")["digest"]);
+    assert_eq!(checkpoint_at(&resumed, 8)["sha256"], checkpoint_at(&expected, 8)["sha256"]);
+    let (status, history, err) = flife(&["commands", text(&kept)]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let commands = history[0]["commands"].as_array().expect("commands");
+    assert_eq!(commands.len(), 2);
+    for (command, tick) in commands.iter().zip([3, 6]) {
+        assert_eq!(command["intervention"]["kind"], "inject-trail-region");
+        assert_eq!(command["intervention"]["direction"].as_array().expect("channels").len(), 8);
+        assert_eq!(command["status"]["state"], "applied");
+        assert_eq!(command["status"]["tick"], tick);
+    }
+}

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use flife_core::CoreError;
 use flife_core::ids::CommandId;
-use flife_engine::Intervention;
+use flife_engine::{Intervention, TRAIL_CHANNELS};
 use flife_runtime::{
     CancelReason, CommandStatus, Durability, Journal, Outcome, Target, VOLATILE_IN_MEMORY,
     WRITE_AHEAD_BEFORE_APPLY, replay_journal,
@@ -168,6 +168,17 @@ pub enum CommandIntervention {
         /// All 32 chemical components per unit energy.
         direction: [f64; 32],
     },
+    /// Energy and signed trail components distributed over a periodic disk.
+    InjectTrailRegion {
+        /// Disk centre in world units.
+        center: [f64; 2],
+        /// Disk radius in world units.
+        radius: f64,
+        /// Total external energy.
+        amount: f64,
+        /// All eight local trail components per unit energy.
+        direction: [f64; TRAIL_CHANNELS],
+    },
     /// Replacement source power and composition.
     EditSource {
         /// The source's stable identity.
@@ -243,6 +254,17 @@ impl From<Intervention> for CommandIntervention {
                 amount,
                 direction,
             } => Self::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            },
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => Self::InjectTrailRegion {
                 center,
                 radius,
                 amount,

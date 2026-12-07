@@ -35,7 +35,7 @@ use flife_cli::CameraPath;
 use flife_core::ids::OrganismId;
 use flife_core::memory::MemoryAdmission;
 use flife_core::{CoreError, Tick, V2Feature, ValidatedConfig};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, Stepped, World};
+use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, Stepped, TRAIL_CHANNELS, World};
 use flife_manim::{
     ColorMapping, FieldMapping, HudFont, Look, Particles, Region, RegionEffect, RegionShape, Style,
     WorldView, hex_rgb,
@@ -217,6 +217,17 @@ pub enum TimelineIntervention {
         /// The composition, [`MATERIAL_CHANNELS`] components.
         direction: Vec<Exact>,
     },
+    /// [`Intervention::InjectTrailRegion`].
+    InjectTrailRegion {
+        /// The disk's centre in world units.
+        center: [Exact; 2],
+        /// The disk's radius in world units.
+        radius: Exact,
+        /// Total energy distributed over the region.
+        amount: Exact,
+        /// The composition, [`TRAIL_CHANNELS`] local components.
+        direction: Vec<Exact>,
+    },
     /// [`Intervention::EditSource`].
     EditSource {
         /// The stable zero-based source index.
@@ -295,6 +306,17 @@ impl From<&Intervention> for TimelineIntervention {
                 amount,
                 ref direction,
             } => Self::InjectMaterialRegion {
+                center: center.map(Exact),
+                radius: Exact(radius),
+                amount: Exact(amount),
+                direction: direction.iter().copied().map(Exact).collect(),
+            },
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => Self::InjectTrailRegion {
                 center: center.map(Exact),
                 radius: Exact(radius),
                 amount: Exact(amount),
@@ -413,6 +435,27 @@ impl TimelineIntervention {
                         ))
                     })?;
                 Intervention::InjectMaterialRegion {
+                    center: center.map(|coordinate| coordinate.0),
+                    radius: radius.0,
+                    amount: amount.0,
+                    direction,
+                }
+            }
+            Self::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => {
+                let components: Vec<f64> = direction.iter().map(|component| component.0).collect();
+                let direction: [f64; TRAIL_CHANNELS] =
+                    components.try_into().map_err(|components: Vec<f64>| {
+                        invalid(format!(
+                            "a trail composition of {} components, not {TRAIL_CHANNELS}",
+                            components.len()
+                        ))
+                    })?;
+                Intervention::InjectTrailRegion {
                     center: center.map(|coordinate| coordinate.0),
                     radius: radius.0,
                     amount: amount.0,

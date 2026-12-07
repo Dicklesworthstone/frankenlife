@@ -634,6 +634,48 @@ fn region_brush_timeline_records_preserve_exact_payloads() {
     );
 }
 
+#[test]
+fn trail_region_timeline_preserves_exact_payload_and_carrier() {
+    let mut direction = [0.0; flife_engine::TRAIL_CHANNELS];
+    direction[0] = 0.6;
+    direction[3] = -0.0;
+    direction[7] = -0.8;
+    let command = Intervention::InjectTrailRegion {
+        center: [0.25, -0.0],
+        radius: 2.5,
+        amount: 0.1,
+        direction,
+    };
+    let record = TimelineIntervention::from(&command);
+    let line = serde_json::to_string(&record).expect("written");
+    let json: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(json["kind"], "inject-trail-region");
+    assert_eq!(json["center"][1], "8000000000000000");
+    assert_eq!(json["amount"], "3fb999999999999a");
+    assert_eq!(json["direction"][0], "3fe3333333333333");
+    assert_eq!(json["direction"][3], "8000000000000000");
+    assert_eq!(json["direction"][7], "bfe999999999999a");
+    let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+    let restored = read.intervention().expect("trail brush");
+    assert_eq!(TimelineIntervention::from(&restored), record);
+    assert!(matches!(restored, Intervention::InjectTrailRegion { .. }));
+    for count in [7, 9, MATERIAL_CHANNELS] {
+        let invalid = TimelineIntervention::InjectTrailRegion {
+            center: [Exact(1.0), Exact(2.0)],
+            radius: Exact(3.0),
+            amount: Exact(4.0),
+            direction: vec![Exact(0.0); count],
+        };
+        assert!(matches!(
+            invalid.intervention(),
+            Err(CoreError::NumericalInvalid {
+                quantity: "timeline intervention",
+                ..
+            })
+        ));
+    }
+}
+
 /// A material region's channel count is part of its ABI; a shortened or
 /// extended direction never silently becomes a different composition.
 #[test]

@@ -91,10 +91,9 @@ jobs:
 
       - name: Test engine decisions and backend recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: >
-          cargo -Z git=shallow-deps test --locked
-          -p flife-engine --test ablation --test controller_backend --test branch_parameters --test source_edit
-          --test region_brush
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test ablation --test controller_backend --test branch_parameters --test source_edit --test region_brush
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib intervention::tests
 
       - name: Check measured controller work on both CPU routes
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

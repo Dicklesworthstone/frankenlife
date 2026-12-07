@@ -36,6 +36,10 @@
 //! records the energy actually added. Increasing the radius or refining the
 //! grid never multiplies the declared energy. Material targets Carrier 0;
 //! a dual-carrier world's trail energy and moments are left unchanged.
+//! `InjectTrailRegion` applies that same conservative disk brush to Carrier 1
+//! instead, with eight local trail components. It requires `dual-carrier-trails`;
+//! a zero direction injects unstructured trail energy. Carrier 0 is unchanged,
+//! and the added trail energy is recorded as external `command-injection`.
 //!
 //! `EditSource` replaces an existing source's power and admissible chemical
 //! direction at the boundary, preserving its path and Gaussian support. Zero
@@ -99,6 +103,7 @@ use flife_core::ids::{Generation, GenomeId, LineageId, OrganismId};
 use flife_core::ledger::{CompensatedSum, Flow, TickLedger, add_down, sub_down};
 use flife_core::rng::SemanticRng;
 use flife_core::{CoreError, Tick};
+use flife_field::grid::{CARRIER1_MOMENT_CHANNELS, CarrierLayout};
 use flife_field::sources::squared_norm;
 use flife_field::state::CHANNELS;
 use flife_field::{Deposits, ExchangeKernel, FieldGrid, FieldState};
@@ -114,6 +119,9 @@ use crate::world::{founder_draws, founder_polarity};
 /// The components of a material brush's direction: one per moment channel
 /// of the field.
 pub const MATERIAL_CHANNELS: usize = CHANNELS;
+
+/// The local chemical components of the independent Carrier-1 trail field.
+pub const TRAIL_CHANNELS: usize = CARRIER1_MOMENT_CHANNELS as usize;
 
 /// The most organisms one introduction may add: the reference preset's
 /// founder count.
@@ -168,6 +176,21 @@ pub enum Intervention {
         amount: f64,
         /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
+    },
+    /// External energy and signed trail material distributed over a toroidal
+    /// disk in a world with `dual-carrier-trails`. Only Carrier 1 changes.
+    /// A zero direction injects trail energy without a chemical signature.
+    InjectTrailRegion {
+        /// The disk's centre in `[0, L_x) × [0, L_y)` world units.
+        center: [f64; 2],
+        /// Positive radius, at most half the shorter world side.
+        radius: f64,
+        /// Total external trail energy for the whole brush, finite,
+        /// positive and at most `f32::MAX`; never an amount per cell.
+        amount: f64,
+        /// Carrier-local trail composition: eight finite components with
+        /// `||direction||₂ ≤ 1`, in trail channel order `0..8`.
+        direction: [f64; TRAIL_CHANNELS],
     },
     /// Replace an existing source's power and chemical direction at this
     /// boundary. The source's path and Gaussian support are preserved; an
@@ -276,6 +299,16 @@ impl Intervention {
                 check_energy(amount, "injection amount")?;
                 check_direction(direction)
             }
+            Self::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => {
+                check_region(grid, center, radius)?;
+                check_energy(amount, "injection amount")?;
+                check_direction(direction)
+            }
             Self::EditSource {
                 power,
                 ref direction,
@@ -359,7 +392,8 @@ impl Intervention {
             Self::InjectEnergy { amount, .. }
             | Self::InjectMaterial { amount, .. }
             | Self::InjectEnergyRegion { amount, .. }
-            | Self::InjectMaterialRegion { amount, .. } => amount,
+            | Self::InjectMaterialRegion { amount, .. }
+            | Self::InjectTrailRegion { amount, .. } => amount,
             Self::EditSource { .. } | Self::ShiftSource { .. } | Self::RemoveOrganisms { .. } => {
                 0.0
             }
@@ -380,6 +414,7 @@ impl Intervention {
             | Self::InjectMaterial { .. }
             | Self::InjectEnergyRegion { .. }
             | Self::InjectMaterialRegion { .. }
+            | Self::InjectTrailRegion { .. }
             | Self::EditSource { .. }
             | Self::ShiftSource { .. }
             | Self::IntroduceOrganisms { .. }
@@ -563,6 +598,17 @@ pub(crate) fn apply(
                 amount,
                 ref direction,
             } => inject_region(field, center, radius, amount, Some(direction))?,
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => {
+                let carrier = field.carrier1().ok_or_else(|| CoreError::MissingCapability {
+                    capability: "trail injection requires a dual-carrier-trails field".into(),
+                })?;
+                inject_region_into(field, center, radius, amount, Some(direction), carrier)?
+            }
             Intervention::EditSource { .. }
             | Intervention::ShiftSource { .. }
             | Intervention::RemoveOrganisms { .. }
@@ -820,7 +866,7 @@ fn copy_genome(
 }
 
 /// An admissible material packet, shared by the cell and region brushes.
-fn check_direction(direction: &[f64; MATERIAL_CHANNELS]) -> Result<(), CoreError> {
+fn check_direction(direction: &[f64]) -> Result<(), CoreError> {
     // A nonfinite component makes the sum of squares NaN or infinite,
     // outside the interval, so this test refuses it as well.
     let norm_squared = squared_norm(direction);
@@ -896,6 +942,16 @@ fn inject_energy(
     cell: [u32; 2],
     amount: f64,
 ) -> Result<(usize, f64), CoreError> {
+    let carrier = field.carrier0();
+    inject_energy_into(field, cell, amount, carrier)
+}
+
+fn inject_energy_into(
+    field: &mut FieldState,
+    cell: [u32; 2],
+    amount: f64,
+    carrier: CarrierLayout,
+) -> Result<(usize, f64), CoreError> {
     let index =
         field
             .grid()
@@ -904,7 +960,12 @@ fn inject_energy(
                 quantity: "injection cell",
                 detail: format!("{cell:?} is outside the grid"),
             })?;
-    let plane = field.energy_mut();
+    let plane = field.plane_mut(carrier.energy_plane).ok_or_else(|| {
+        CoreError::LayoutMismatch {
+            buffer: "field",
+            detail: format!("carrier energy plane {} is missing", carrier.energy_plane),
+        }
+    })?;
     let before = plane[index];
     // The F64 addition itself can round up exactly to the next F32 cell
     // value. Round it down first so even a sub-ULP request never adds more
@@ -937,15 +998,25 @@ fn inject_packet(
     amount: f64,
     direction: Option<&[f64; MATERIAL_CHANNELS]>,
 ) -> Result<(usize, f64), CoreError> {
-    let (index, energy) = inject_energy(field, cell, amount)?;
+    let carrier = field.carrier0();
+    inject_packet_into(field, cell, amount, direction.map(|values| &values[..]), carrier)
+}
+
+fn inject_packet_into(
+    field: &mut FieldState,
+    cell: [u32; 2],
+    amount: f64,
+    direction: Option<&[f64]>,
+    carrier: CarrierLayout,
+) -> Result<(usize, f64), CoreError> {
+    let (index, energy) = inject_energy_into(field, cell, amount, carrier)?;
     if let Some(direction) = direction {
-        let active = field.carrier0_moments_count();
-        for (channel, &component) in (0_u32..).zip(direction.iter().take(active)) {
+        for (channel, &component) in (0..carrier.moment_count).zip(direction.iter()) {
             if component == 0.0 {
                 continue;
             }
             let plane = field
-                .moment_mut(channel)
+                .plane_mut(carrier.first_moment_plane + channel)
                 .ok_or_else(|| CoreError::LayoutMismatch {
                     buffer: "field",
                     detail: format!("moment channel {channel} is missing"),
@@ -979,6 +1050,25 @@ fn inject_region(
     amount: f64,
     direction: Option<&[f64; MATERIAL_CHANNELS]>,
 ) -> Result<f64, CoreError> {
+    let carrier = field.carrier0();
+    inject_region_into(
+        field,
+        center,
+        radius,
+        amount,
+        direction.map(|values| &values[..]),
+        carrier,
+    )
+}
+
+fn inject_region_into(
+    field: &mut FieldState,
+    center: [f64; 2],
+    radius: f64,
+    amount: f64,
+    direction: Option<&[f64]>,
+    carrier: CarrierLayout,
+) -> Result<f64, CoreError> {
     let grid = *field.grid();
     let mut count = 0_u64;
     crate::measure::visit_disk_cells(&grid, center, radius, |_, _| {
@@ -999,7 +1089,7 @@ fn inject_region(
             cell[0].min(grid.cells_x() - 1),
             cell[1].min(grid.cells_y() - 1),
         ];
-        return Ok(inject_packet(field, cell, amount, direction)?.1);
+        return Ok(inject_packet_into(field, cell, amount, direction, carrier)?.1);
     }
 
     #[expect(
@@ -1020,9 +1110,18 @@ fn inject_region(
                 buffer: "field",
                 detail: format!("region cell ({x}, {y}) is outside the grid"),
             })?;
-        let before = f64::from(field.energy()[index]);
-        let (_, added) = inject_packet(field, [x, y], allocation, direction)?;
-        let after = f64::from(field.energy()[index]);
+        let energy_at = |field: &FieldState| {
+            field
+                .plane(carrier.energy_plane)
+                .map(|plane| f64::from(plane[index]))
+                .ok_or_else(|| CoreError::LayoutMismatch {
+                    buffer: "field",
+                    detail: format!("carrier energy plane {} is missing", carrier.energy_plane),
+                })
+        };
+        let before = energy_at(field)?;
+        let (_, added) = inject_packet_into(field, [x, y], allocation, direction, carrier)?;
+        let after = energy_at(field)?;
         // Ceiling(after - before) covers any rounding of the reported
         // F64 delta. Rounding the remaining budget down then guarantees
         // that the actual sum of cell gains never exceeds `amount`.
@@ -1043,7 +1142,9 @@ mod tests {
     use flife_core::{Flow, Holdings, ResidualBudget, Tick, TickClosure, TickLedger};
     use flife_field::{BufferLimits, ConeTolerance, FieldGrid, FieldState};
 
-    use super::{AppliedIntervention, Intervention, MATERIAL_CHANNELS, apply, inject_region};
+    use super::{
+        AppliedIntervention, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS, apply, inject_region,
+    };
 
     /// A cell of the 4 × 3 grid other than the first.
     const CELL: [u32; 2] = [2, 1];
@@ -1079,7 +1180,7 @@ mod tests {
     }
 
     fn total(field: &FieldState) -> f64 {
-        field.energy().iter().map(|&energy| f64::from(energy)).sum()
+        field.energy_total()
     }
 
     /// `interventions` applied at tick 0, closed exactly against the field's
@@ -1298,6 +1399,125 @@ mod tests {
         field
             .check_invariants(ConeTolerance::EXACT)
             .expect("both cones");
+    }
+
+    #[test]
+    fn trail_regions_deposit_signed_packets_without_changing_carrier_zero() {
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        field.energy_mut().fill(17.0);
+        field.moment_mut(0).expect("moment").fill(3.0);
+        field.moment_mut(23).expect("moment").fill(-2.0);
+        for y in 0..4 {
+            for x in 0..4 {
+                let mut moments = [0.0; TRAIL_CHANNELS];
+                moments[4] = -0.0;
+                moments[7] = -0.25;
+                field.set_trail_cell(x, y, 1.0, &moments).expect("trail");
+            }
+        }
+        let before = field.clone();
+        let mut direction = [0.0; TRAIL_CHANNELS];
+        direction[0] = 0.6;
+        direction[7] = -0.8;
+        let brush = Intervention::InjectTrailRegion {
+            center: [0.0, 0.0],
+            radius: 0.8,
+            amount: 0.4,
+            direction,
+        };
+        let (records, closure) = applied(&mut field, &[brush]);
+        let delta = f64::from(1.1_f32.next_down()) - 1.0;
+        for plane in 0..25 {
+            assert_eq!(field.plane(plane), before.plane(plane), "Carrier-0 plane {plane}");
+        }
+        for index in 0..16 {
+            let selected = [0, 3, 12, 15].contains(&index);
+            assert_eq!(
+                field.trail_energy().expect("trail")[index],
+                if selected { 1.1_f32.next_down() } else { 1.0 }
+            );
+            assert_eq!(
+                field.trail_moment(0).expect("first trail channel")[index],
+                if selected { (0.6 * delta) as f32 } else { 0.0 }
+            );
+            assert_eq!(
+                field.trail_moment(7).expect("last trail channel")[index],
+                if selected { (-0.25 - 0.8 * delta) as f32 } else { -0.25 }
+            );
+            assert_eq!(
+                field.trail_moment(4).expect("untouched trail channel")[index].to_bits(),
+                (-0.0_f32).to_bits()
+            );
+        }
+        assert_eq!(records[0].intervention, brush);
+        assert_eq!(records[0].applied, 4.0 * delta);
+        assert_eq!(closure.flow(Flow::CommandInjection), 4.0 * delta);
+        assert!(records[0].applied < brush.declared_energy());
+        field.check_invariants(ConeTolerance::EXACT).expect("both cones");
+    }
+
+    #[test]
+    fn trail_region_energy_is_one_total_under_refinement_and_subcell_fallback() {
+        for (side, expected_cells) in [(4, 4), (8, 12)] {
+            let grid = FieldGrid::new(side, side, 4.0, 4.0).expect("grid");
+            let mut field =
+                FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+            let (records, closure) = applied(
+                &mut field,
+                &[Intervention::InjectTrailRegion {
+                    center: [2.0, 2.0],
+                    radius: 1.0,
+                    amount: 12.0,
+                    direction: [0.0; TRAIL_CHANNELS],
+                }],
+            );
+            assert_eq!(
+                field.trail_energy().expect("trail").iter().filter(|&&value| value > 0.0).count(),
+                expected_cells
+            );
+            assert!(field.energy().iter().all(|&value| value == 0.0));
+            assert_eq!(total(&field), 12.0);
+            assert_eq!(records[0].applied, 12.0);
+            assert_eq!(closure.flow(Flow::CommandInjection), 12.0);
+            field.check_invariants(ConeTolerance::EXACT).expect("neutral trail");
+        }
+
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        field.trail_energy_mut().expect("trail")[9] = 1.0;
+        let mut direction = [0.0; TRAIL_CHANNELS];
+        direction[7] = -1.0;
+        let (records, closure) = applied(
+            &mut field,
+            &[Intervention::InjectTrailRegion {
+                center: [1.25, 2.2],
+                radius: 0.01,
+                amount: f64::from(f32::EPSILON).next_down(),
+                direction,
+            }],
+        );
+        assert_eq!(field.trail_energy().expect("trail")[9], 1.0);
+        assert_eq!(records[0].applied, 0.0, "a sub-quantum request cannot round up");
+        assert_eq!(closure.flow(Flow::CommandInjection), 0.0);
+        assert!(field.trail_moment(7).expect("trail moment").iter().all(|&value| value == 0.0));
+
+        let (records, closure) = applied(
+            &mut field,
+            &[Intervention::InjectTrailRegion {
+                center: [1.25, 2.2],
+                radius: 0.01,
+                amount: 3.0,
+                direction,
+            }],
+        );
+        assert_eq!(field.trail_energy().expect("trail")[9], 4.0);
+        assert_eq!(field.trail_moment(7).expect("trail moment")[9], -3.0);
+        assert_eq!(records[0].applied, 3.0);
+        assert_eq!(closure.flow(Flow::CommandInjection), 3.0);
+        assert!(field.energy().iter().all(|&value| value == 0.0));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use flife_core::canonical::Sha256Digest;
 use flife_core::checkpoint::ByteReader;
 use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
 
 /// The canonical command record's schema.
 pub const COMMAND_SCHEMA: &str = "frankenlife.command.v1";
@@ -66,6 +66,8 @@ impl Command {
     /// components in channel order; `inject-energy-region`, the centre,
     /// radius and total amount; `inject-material-region`, the same region
     /// and amount followed by its 32 direction components;
+    /// `inject-trail-region`, the same region and amount followed by its
+    /// eight local Carrier-1 direction components;
     /// `edit-source`, the zero-based source index, power and 32 direction
     /// components; `shift-source`, the zero-based source index and the
     /// two signed world-coordinate displacements;
@@ -136,6 +138,20 @@ impl Command {
             } => {
                 bytes.extend_from_slice(b"inject-material-region");
                 bytes.push(0);
+                for value in [center[0], center[1], radius, amount] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+                for component in direction {
+                    bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => {
+                bytes.extend_from_slice(b"inject-trail-region\0");
                 for value in [center[0], center[1], radius, amount] {
                     bytes.extend_from_slice(&value.to_bits().to_le_bytes());
                 }
@@ -269,6 +285,21 @@ impl Command {
                     *component = input.f64()?;
                 }
                 Intervention::InjectMaterialRegion {
+                    center,
+                    radius,
+                    amount,
+                    direction,
+                }
+            }
+            b"inject-trail-region" => {
+                let center = [input.f64()?, input.f64()?];
+                let radius = input.f64()?;
+                let amount = input.f64()?;
+                let mut direction = [0.0; TRAIL_CHANNELS];
+                for component in &mut direction {
+                    *component = input.f64()?;
+                }
+                Intervention::InjectTrailRegion {
                     center,
                     radius,
                     amount,

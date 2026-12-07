@@ -1240,11 +1240,17 @@ impl Durable {
 struct AdmissionRules {
     grid: FieldGrid,
     sources: u32,
+    dual_carrier: bool,
 }
 
 impl AdmissionRules {
     fn check(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(&self.grid)?;
+        if matches!(intervention, Intervention::InjectTrailRegion { .. }) && !self.dual_carrier {
+            return Err(CoreError::MissingCapability {
+                capability: "trail injection requires a dual-carrier-trails field".into(),
+            });
+        }
         if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =
             intervention
             && *source >= self.sources
@@ -1827,6 +1833,7 @@ fn build(
     let admission_rules = AdmissionRules {
         grid: *world.field().grid(),
         sources: world.config().config().sources.count,
+        dual_carrier: world.field().is_dual_carrier(),
     };
     let owner = SessionOwner {
         world,

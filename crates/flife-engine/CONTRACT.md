@@ -1458,8 +1458,12 @@ velocity, first-order splitting at the configured fixed timestep.
 - Phase 1 applies what `flife-runtime` seals: single-cell `InjectEnergy` (FL-014) and `InjectMaterial` (FL-022),
 - Region energy/material brushes select periodic disk cell centres once in row-major order and share a total
   energy budget; an empty subcell disk falls back to its containing cell. They apply in phase 2 and leave
-  Carrier 1 untouched. `tests/region_brush.rs` checks candidate cancellation, checkpoint replay and worker
-  neutrality; `intervention` unit tests independently pin the seam, refinement and conservative arithmetic.
+  Carrier 1 untouched. `InjectTrailRegion` targets Carrier 1 with the same conservative allocator and eight
+  local chemical components, leaving every Carrier-0 plane untouched. Its actual added energy is external
+  `command-injection`; a zero direction adds trail energy without a chemical signature. A single-carrier
+  world refuses it before preparing anything. `tests/region_brush.rs` checks candidate cancellation,
+  checkpoint replay, worker neutrality and unsupported-carrier refusal; `intervention` unit tests independently
+  pin signed packets, carrier isolation, seam wrapping, refinement and conservative arithmetic.
 - Chosen genomes can be introduced from a donor present at the command's committed boundary. Importing a
   standalone archived genotype is not yet supported. Exhibition-mode stable-ID birth rejection is registered as
   `refuse-excess-births-v1` (`CapacityPolicy::RefuseExcessBirths`).

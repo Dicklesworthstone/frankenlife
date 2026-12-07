@@ -530,9 +530,11 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   the library calls `checkpoint`/`restore` remain the only checkpoint paths here.
 - `block_on_inline` must not run on an Asupersync runtime thread (FrankenSQLite reaches for the thread's runtime
   while it parks, and an open never completes), so journal I/O runs on the writer thread or a plain thread.
-- Area `InjectEnergyRegion` and `InjectMaterialRegion` commands use distinct canonical payload tags and retain
-  their exact centre, radius, total energy and composition through admission, cancellation and checkpoint/journal
-  replay (`tests/region_brush.rs`). Studio's E/M drag gestures emit these same region commands.
+- Area `InjectEnergyRegion`, `InjectMaterialRegion` and `InjectTrailRegion` commands use distinct canonical
+  payload tags and retain their exact centre, radius, total energy and composition through admission, cancellation
+  and checkpoint/journal replay (`tests/region_brush.rs`). Trail injections carry eight local Carrier-1
+  components and require a dual-carrier world; session admission and checkpoint recovery refuse them otherwise
+  before changing the command book or scientific state. Studio's E/M drag gestures emit the Carrier-0 commands.
   Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
   payloads alongside `EditSource`, which durably replaces source power and chemistry, and `ShiftSource`, which

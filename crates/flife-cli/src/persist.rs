@@ -61,7 +61,9 @@ use flife_core::canonical::{Sha256Digest, Sha256Stream};
 use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _};
 use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
+use flife_engine::{
+    Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS, World,
+};
 use flife_runtime::{
     Admission, Boundary, CancelReason, Cancellation, Command, CommandBook, Durability, Fork,
     Journal, JournalReplay, JournalWriter, Restored, SESSION_CHECKPOINT_CHUNKS, SessionConfig,
@@ -303,6 +305,46 @@ impl FromStr for RegionMaterial {
     }
 }
 
+/// A total-energy disk brush for the eight-component V2 trail carrier.
+/// Written `TICK:X,Y:RADIUS:AMOUNT:K=V,…`; `0=0` adds neutral trail energy.
+/// Admission checks geometry, energy, direction and the world's carrier layout.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionTrail {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Total energy to add across the disk.
+    pub amount: f64,
+    /// Local trail components per unit energy.
+    pub direction: [f64; TRAIL_CHANNELS],
+}
+
+impl FromStr for RegionTrail {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:X,Y:RADIUS:AMOUNT:K=V,… \
+                 (trail channels K below {TRAIL_CHANNELS}, each at most once)"
+            )
+        };
+        let (region, channels) = text.rsplit_once(':').ok_or_else(bad)?;
+        let region: RegionInjection = region.parse().map_err(|_| bad())?;
+        Ok(Self {
+            tick: region.tick,
+            center: region.center,
+            radius: region.radius,
+            amount: region.amount,
+            direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
 /// A source edit scheduled at a committed boundary, written
 /// `TICK:SOURCE:POWER:K=V,…`. `SOURCE` is the stable zero-based source index;
 /// `power` replaces its energy per second and `direction` replaces all
@@ -392,9 +434,9 @@ impl FromStr for SourceShift {
 
 /// Parse each explicitly named channel once. Semantic limits are checked
 /// against the world at command admission, just as for numeric CLI fields.
-fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
-    let mut direction = [0.0; MATERIAL_CHANNELS];
-    let mut named = [false; MATERIAL_CHANNELS];
+fn parse_direction<const N: usize>(channels: &str) -> Option<[f64; N]> {
+    let mut direction = [0.0; N];
+    let mut named = [false; N];
     for entry in channels.split(',') {
         let (channel, value) = entry.split_once('=')?;
         let channel: usize = channel.trim().parse().ok()?;
@@ -588,6 +630,9 @@ pub enum ScheduledCommand {
     /// Total energy with a composition across a disk.
     #[serde(rename = "inject-material-region")]
     MaterialRegion(RegionMaterial),
+    /// Total energy and eight local components in the trail carrier.
+    #[serde(rename = "inject-trail-region")]
+    TrailRegion(RegionTrail),
     /// Replace one source's power and composition at a tick boundary.
     #[serde(rename = "edit-source")]
     EditSource(SourceEdit),
@@ -614,6 +659,7 @@ impl ScheduledCommand {
             Self::Material(material) => material.tick,
             Self::InjectRegion(region) => region.tick,
             Self::MaterialRegion(region) => region.tick,
+            Self::TrailRegion(region) => region.tick,
             Self::EditSource(edit) => edit.tick,
             Self::ShiftSource(shift) => shift.tick,
             Self::Remove(removal) => removal.tick,
@@ -656,6 +702,18 @@ impl ScheduledCommand {
                 direction,
                 ..
             }) => Intervention::InjectMaterialRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            },
+            Self::TrailRegion(RegionTrail {
+                center,
+                radius,
+                amount,
+                direction,
+                ..
+            }) => Intervention::InjectTrailRegion {
                 center,
                 radius,
                 amount,
@@ -797,6 +855,12 @@ impl From<RegionInjection> for ScheduledCommand {
 impl From<RegionMaterial> for ScheduledCommand {
     fn from(region: RegionMaterial) -> Self {
         Self::MaterialRegion(region)
+    }
+}
+
+impl From<RegionTrail> for ScheduledCommand {
+    fn from(region: RegionTrail) -> Self {
+        Self::TrailRegion(region)
     }
 }
 
@@ -2679,9 +2743,9 @@ pub fn resume_with(
 mod tests {
     use super::{
         CloneIntroduction, Injection, Introduction, Material, RegionInjection, RegionMaterial,
-        Removal, ScheduledCommand, SourceEdit, SourceShift,
+        RegionTrail, Removal, ScheduledCommand, SourceEdit, SourceShift,
     };
-    use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+    use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
 
     /// JSON designs are read back by pooled analysis. The wire representation
     /// must retain the exact runtime payload, including signed zero, all 32
@@ -2708,6 +2772,11 @@ mod tests {
                 "3:-0.0,1.0000000000000002:0.5:1.25:0=-0.0,7=0.6"
                     .parse::<RegionMaterial>()
                     .expect("material region"),
+            ),
+            ScheduledCommand::from(
+                "3:-0.0,1.0000000000000002:0.5:1.25:0=-0.0,7=0.6"
+                    .parse::<RegionTrail>()
+                    .expect("trail region"),
             ),
             ScheduledCommand::from(
                 "4:0:1.0000000000000002:0=-0.0,7=0.6"
@@ -2972,6 +3041,49 @@ mod tests {
             "1:2,3:4:5:0=1:6",
         ] {
             assert!(bad.parse::<RegionMaterial>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn trail_regions_parse_exactly_eight_local_channels() {
+        let region: RegionTrail = "40:3.5,-0.0:2:12.5:0=0.6,7=-0.8"
+            .parse()
+            .expect("trail region");
+        let mut direction = [0.0; TRAIL_CHANNELS];
+        direction[0] = 0.6;
+        direction[7] = -0.8;
+        assert_eq!(region.direction, direction);
+        assert_eq!(region.center[1].to_bits(), (-0.0_f64).to_bits());
+        let scheduled = ScheduledCommand::from(region);
+        assert_eq!(scheduled.tick(), 40);
+        assert_eq!(
+            scheduled.intervention(),
+            Intervention::InjectTrailRegion {
+                center: [3.5, -0.0],
+                radius: 2.0,
+                amount: 12.5,
+                direction,
+            }
+        );
+        let encoded = serde_json::to_value(scheduled).expect("encode");
+        assert_eq!(encoded["kind"], "inject-trail-region");
+        assert_eq!(encoded["direction"].as_array().expect("channels").len(), 8);
+        let neutral: RegionTrail = "0:0,0:1:1:0=0".parse().expect("neutral energy");
+        assert_eq!(neutral.direction, [0.0; TRAIL_CHANNELS]);
+        for bad in [
+            "1:2,3:4:5",
+            "1:2,3:4:5:",
+            "1:2,3:4:5:8=1",
+            "1:2,3:4:5:31=1",
+            "1:2,3:4:5:0=0.5,0=0.5",
+            "1:2,3:4:5:0=1:6",
+        ] {
+            assert!(bad.parse::<RegionTrail>().is_err(), "{bad}");
+        }
+        for count in [7, 9, MATERIAL_CHANNELS] {
+            let mut invalid = encoded.clone();
+            invalid["direction"] = serde_json::json!(vec![0.0; count]);
+            assert!(serde_json::from_value::<ScheduledCommand>(invalid).is_err());
         }
     }
 

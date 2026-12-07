@@ -11,8 +11,8 @@
 mod common;
 
 use common::{SESSION, advance, at, command, cx, ecology, found, lab, reference};
-use flife_core::{CoreError, Tick};
-use flife_engine::{Intervention, MATERIAL_CHANNELS, NumericalProfile};
+use flife_core::{CoreError, Tick, ValidatedConfig, validate};
+use flife_engine::{Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS};
 use flife_runtime::{
     Admission, Cancellation, Command, CommandBook, CommandStatus, Outcome, Rejection, RunEnd,
     checkpoint, replay_journal, restore,
@@ -301,4 +301,161 @@ fn the_session_applies_regions_at_their_boundaries_and_honors_cancellation() {
             ));
         }
     }
+}
+
+fn trail_config() -> ValidatedConfig {
+    let mut config = ecology(&[]).config().clone();
+    config.model = "field-ecology-v2".into();
+    config.v2 = Default::default();
+    config.v2.profile = "minimal".into();
+    config.v2.carriers.enabled = Some(true);
+    validate(config).expect("dual-carrier ecology")
+}
+
+fn trail(center: [f64; 2], radius: f64, amount: f64) -> Intervention {
+    let mut direction = [0.0; TRAIL_CHANNELS];
+    direction[0] = 0.6;
+    direction[1] = -0.0;
+    direction[7] = -0.8;
+    Intervention::InjectTrailRegion {
+        center,
+        radius,
+        amount,
+        direction,
+    }
+}
+
+#[test]
+fn trail_command_records_pin_the_carrier_and_all_eight_local_components() {
+    let brushing = command(4, at(7), trail([0.25, 1.5], 2.5, 7.0));
+    let mut expected = b"frankenlife.command.v1\0".to_vec();
+    expected.extend_from_slice(&7_u64.to_le_bytes());
+    expected.extend_from_slice(&4_u64.to_le_bytes());
+    expected.push(1);
+    expected.extend_from_slice(&7_u64.to_le_bytes());
+    expected.extend_from_slice(&[0, 0]);
+    expected.extend_from_slice(b"inject-trail-region\0");
+    for number in [0.25_f64, 1.5, 2.5, 7.0, 0.6, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8] {
+        expected.extend_from_slice(&number.to_le_bytes());
+    }
+    assert_eq!(brushing.canonical_bytes(), expected);
+    let decoded = Command::from_canonical_bytes(&expected).expect("decode");
+    assert_eq!(decoded.canonical_bytes(), expected);
+    assert_eq!(decoded.content_hash(), brushing.content_hash());
+    assert_ne!(
+        brushing.content_hash(),
+        command(4, at(7), material([0.25, 1.5], 2.5, 7.0)).content_hash()
+    );
+    let mut extended = expected.clone();
+    extended.push(0);
+    for malformed in [expected[..expected.len() - 1].to_vec(), extended] {
+        assert!(matches!(
+            Command::from_canonical_bytes(&malformed),
+            Err(CoreError::IncompatibleCheckpoint { .. })
+        ));
+    }
+}
+
+#[test]
+fn session_trail_admission_requires_carrier_one_without_reserving_a_rejected_id() {
+    let single = ecology(&[]);
+    let invalid = command(1, at(0), trail([0.0, 0.0], 1.0, 4.0));
+    let ordinary = command(1, at(0), energy([0.0, 0.0], 1.0, 4.0));
+    for seed in [1, 41] {
+        let (_, closed) = lab(seed, &single, |handle| {
+            vec![Box::pin(async move {
+                let cx = cx();
+                assert!(matches!(
+                    handle.submit(&cx, invalid).await.expect("answer"),
+                    Admission::Rejected(Rejection::Invalid(CoreError::MissingCapability { .. }))
+                ));
+                assert_eq!(handle.status(&cx, invalid.id).await.expect("status"), None);
+                assert!(matches!(
+                    handle.submit(&cx, ordinary).await.expect("corrected"),
+                    Admission::Accepted { retry: false, .. }
+                ));
+                assert!(matches!(
+                    handle.run_until(&cx, Tick::new(2)).await.expect("run"),
+                    RunEnd::Reached(_)
+                ));
+                handle.close(&cx).await.expect("close");
+            })]
+        });
+        assert_eq!(closed.book.admitted(), 1);
+        assert_eq!(
+            closed.world.digest(),
+            reference(&single, 2, &[(0, ordinary.intervention)]).digest()
+        );
+    }
+
+    let dual = trail_config();
+    let later = command(2, at(3), trail([31.75, 0.25], 2.0, 9.0));
+    let cancelled = command(3, at(1), trail([16.0, 16.0], 4.0, 1000.0));
+    let expected = reference(&dual, 5, &[(0, invalid.intervention), (3, later.intervention)]);
+    for seed in [1, 41] {
+        let (_, closed) = lab(seed, &dual, |handle| {
+            vec![Box::pin(async move {
+                let cx = cx();
+                for command in [invalid, later, cancelled] {
+                    assert!(matches!(
+                        handle.submit(&cx, command).await.expect("submit"),
+                        Admission::Accepted { retry: false, .. }
+                    ));
+                }
+                assert!(matches!(
+                    handle.cancel(&cx, cancelled.id).await.expect("cancel"),
+                    Cancellation::Cancelled { .. }
+                ));
+                assert!(matches!(
+                    handle.run_until(&cx, Tick::new(5)).await.expect("run"),
+                    RunEnd::Reached(_)
+                ));
+                assert!(matches!(
+                    handle.submit(&cx, invalid).await.expect("retry"),
+                    Admission::Accepted { retry: true, .. }
+                ));
+                handle.close(&cx).await.expect("close");
+            })]
+        });
+        assert_eq!(closed.world.digest(), expected.digest());
+        assert_eq!(closed.book.outcome_cursor(), 3);
+    }
+}
+
+#[test]
+fn pending_trail_commands_and_cancellations_replay_from_a_checkpoint() {
+    let config = trail_config();
+    let mut world = found(&config);
+    let mut book = CommandBook::new(SESSION, config.config_hash(), 16);
+    let early = command(1, at(0), trail([0.0, 0.0], 2.0, 7.5));
+    let late = command(2, at(5), trail([15.5, 7.5], 1.0, 12.0));
+    let cancelled = command(3, at(3), trail([16.0, 16.0], 3.0, 100.0));
+    for command in [early, late, cancelled] {
+        world.check_intervention(&command.intervention).expect("supported");
+        assert!(matches!(
+            book.admit(command, world.tick(), world.field().grid(), false),
+            Admission::Accepted { retry: false, .. }
+        ));
+    }
+    while world.tick().get() < 2 {
+        advance(&mut world, &mut book);
+    }
+    let bytes = checkpoint(&world, &book).expect("checkpoint");
+    let mut restored =
+        restore(&bytes, NumericalProfile::reference_f32().expect("profile")).expect("restore");
+    assert_eq!(restored.book.status(late.id), Some(&CommandStatus::Pending));
+    assert_eq!(checkpoint(&restored.world, &restored.book).expect("re-encode"), bytes);
+    assert!(matches!(
+        book.cancel(cancelled.id, world.tick()),
+        Cancellation::Cancelled { sealed: false, .. }
+    ));
+    while world.tick().get() < 6 {
+        advance(&mut world, &mut book);
+    }
+    replay_journal(&mut restored.world, &mut restored.book, &book.history()).expect("replay");
+    let expected = reference(&config, 6, &[(0, early.intervention), (5, late.intervention)]);
+    assert_eq!(world.digest(), expected.digest());
+    assert_eq!(restored.world.digest(), expected.digest());
+    assert_eq!(restored.book.outcome_stream(), book.outcome_stream());
+    assert_eq!(restored.book.history(), book.history());
 }

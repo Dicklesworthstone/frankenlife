@@ -720,3 +720,68 @@ energy = 3.0
             .all(|record| record["record"] != "metrics")
     );
 }
+
+#[test]
+fn trail_protocols_match_direct_dual_carrier_worlds_and_record_their_energy() {
+    let (root, base) = fixture("trails");
+    let mut raw = RunConfig::from_toml(&base).expect("configuration");
+    raw.model = "field-ecology-v2".into();
+    raw.v2 = Default::default();
+    raw.v2.profile = "minimal".into();
+    raw.v2.carriers.enabled = Some(true);
+    let base = validate(raw).expect("dual-carrier world").canonical_toml();
+    let protocol = r#"
+[[conditions.interventions]]
+kind = "inject-trail-region"
+tick = 3
+center = [0.5, 0.5]
+radius = 1.0
+amount = 2.0
+direction = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8]
+"#;
+    let experiment = resolve(&base, &specification(&treatment(protocol), &[11], &[21]));
+    let out = root.join("recorded");
+    complete(&experiment, &out, &options(1));
+    let rows = ExperimentCatalog::read(&out.join(EXPERIMENT_CATALOG_FILE))
+        .expect("catalog").runs().expect("runs");
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let condition = experiment.conditions.iter()
+            .position(|condition| condition.name == row.condition).expect("condition");
+        let config = experiment.configuration(condition, row.seed).expect("configuration");
+        let mut world = found(&config).expect("direct world");
+        // Independent of ScheduledCommand and the experiment runner's adapter.
+        let command = Intervention::InjectTrailRegion {
+            center: [0.5, 0.5], radius: 1.0, amount: 2.0,
+            direction: [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8],
+        };
+        let mut actual = None;
+        for tick in 0..HORIZON {
+            let commands = if row.condition == "treated" && tick == 3 {
+                std::slice::from_ref(&command)
+            } else {
+                &[]
+            };
+            let Stepped::Published(report) = world.step_with(commands).expect("direct step") else {
+                panic!("direct world paused");
+            };
+            if !commands.is_empty() {
+                actual = Some(report.interventions[0].applied);
+            }
+        }
+        let result: RunResult = serde_json::from_str(&row.result).expect("result");
+        assert_eq!(result.status, "reached");
+        let digest = world.digest().to_hex();
+        assert_eq!(result.digest.as_deref(), Some(digest.as_str()));
+        let manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        let provenance = &manifest["provenance"];
+        if let Some(applied) = actual {
+            assert!(applied > 0.0 && applied <= 2.0);
+            assert_eq!(provenance["scheduled_interventions"][0]["kind"], "inject-trail-region");
+            assert_eq!(provenance["scheduled_interventions"][0]["direction"].as_array().expect("channels").len(), 8);
+            assert_eq!(provenance["intervention_outcomes"][0]["status"]["applied"], applied);
+        } else {
+            assert_eq!(provenance["interventions"], 0);
+        }
+    }
+}

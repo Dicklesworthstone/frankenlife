@@ -59,19 +59,23 @@ jobs:
           crates/flife-engine/src/world/checkpoint.rs crates/flife-engine/src/world/crop.rs
           crates/flife-engine/tests/ablation.rs crates/flife-engine/tests/controller_backend.rs
           crates/flife-engine/tests/branch_parameters.rs crates/flife-engine/tests/source_edit.rs
+          crates/flife-engine/tests/region_brush.rs
           crates/flife-runtime/src/book.rs crates/flife-runtime/src/command.rs crates/flife-runtime/src/session.rs
           crates/flife-runtime/tests/branch.rs crates/flife-runtime/tests/source_admission.rs
           crates/flife-runtime/tests/source_command_codec.rs crates/flife-runtime/tests/journal_replay.rs
           crates/flife-runtime/tests/inspect.rs
+          crates/flife-runtime/tests/region_brush.rs
           crates/flife-store/src/journal.rs crates/flife-store/tests/branch.rs
           crates/flife-cli/src/branch.rs crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
           crates/flife-cli/src/persist.rs crates/flife-cli/src/commands.rs crates/flife-cli/src/run.rs
           crates/flife-cli/src/metrics.rs crates/flife-cli/src/observe.rs
+          crates/flife-cli/src/trajectories.rs
           crates/flife-cli/src/lib.rs crates/flife-cli/src/main.rs
           crates/flife-cli/tests/compare.rs crates/flife-cli/tests/experiment.rs
           crates/flife-cli/tests/retained_worlds.rs crates/flife-cli/tests/metrics.rs
           crates/flife-cli/tests/smoke.rs crates/flife-cli/tests/branch.rs crates/flife-cli/tests/resume.rs
           crates/flife-cli/tests/history.rs crates/flife-cli/tests/experiment_interventions.rs
+          crates/flife-cli/tests/trajectories.rs
           crates/flife-studio/src/timeline.rs crates/flife-studio/tests/timeline.rs
           crates/flife-studio/src/brush.rs crates/flife-studio/src/controls.rs crates/flife-studio/src/session.rs
           crates/flife-studio/src/sources.rs crates/flife-studio/src/host.rs crates/flife-studio/src/overlay.rs
@@ -90,6 +94,7 @@ jobs:
         run: >
           cargo -Z git=shallow-deps test --locked
           -p flife-engine --test ablation --test controller_backend --test branch_parameters --test source_edit
+          --test region_brush
 
       - name: Check measured controller work on both CPU routes
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -141,7 +146,7 @@ jobs:
         run: >
           cargo -Z git=shallow-deps test --locked
           -p flife-runtime --test branch --test source_command_codec --test source_admission --test journal_replay
-          --test inspect
+          --test inspect --test region_brush
 
       - name: Test Studio source controls and command delivery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -161,18 +166,21 @@ jobs:
           cargo -Z git=shallow-deps test --locked --no-fail-fast
           -p flife-cli --test compare --test experiment --test v2_toggles
           --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
+          --test trajectories
 
       - name: Test source commands and interrupted checkpoint recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           cargo -Z git=shallow-deps test --locked -p flife-cli --test branch --test resume source_
           cargo -Z git=shallow-deps test --locked -p flife-cli --test resume checkpoint_catalog_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume trail_
 
       - name: Test command parsing and source timeline payloads
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           cargo -Z git=shallow-deps test --locked -p flife-cli --lib --bin flife
           cargo -Z git=shallow-deps test --locked -p flife-studio --test timeline source_
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test timeline trail_
 
       - name: Lint libraries and the exercised targets
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -181,9 +189,11 @@ jobs:
           -p flife-core -p flife-field -p flife-engine -p flife-runtime -p flife-store -p flife-cli -p flife-studio
           --lib --bin flife --test core_fixtures --test rng --test branching
           --test ablation --test controller_backend --test branch_parameters --test source_edit
+          --test region_brush
           --test branch --test source_command_codec --test source_admission --test journal_replay
           --test inspect --test v2_oases_and_tight_junctions
           --test compare --test experiment --test v2_toggles --test retained_worlds
           --test metrics --test smoke --test resume --test history --test experiment_interventions
+          --test trajectories
           --bin flife-studio --test controls --test brush --test overlay --test offscreen
           --test timeline -- -D warnings

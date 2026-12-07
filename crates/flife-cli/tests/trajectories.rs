@@ -663,6 +663,91 @@ fn an_experiment_without_recorded_metrics_is_refused_without_output() {
     rejected_without_output(&root.join("experiment"));
 }
 
+#[test]
+fn retained_worlds_keep_trajectories_readable_and_validate_recorded_checkpoints() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("retained-worlds");
+    let experiment = design(small_config(), 7, 2, TREATMENTS, SEEDS);
+    let ordinary = root.join("ordinary");
+    run(&experiment, &ordinary);
+    let kept = root.join("kept");
+    let outcome = flife_cli::experiment::run_ensemble(
+        &experiment,
+        &kept,
+        &flife_cli::EnsembleOptions {
+            cpu_workers: Some(NonZeroUsize::MIN),
+            controllers: ControllerChoice::Cpu,
+            retain_worlds: true,
+            ..flife_cli::EnsembleOptions::default()
+        },
+        |_| {},
+    )
+    .expect("real ensemble with retained worlds");
+    assert!(matches!(outcome, flife_cli::EnsembleOutcome::Complete(_)));
+    let before = snapshot(&kept);
+    let records = read(&kept);
+    let (_, samples) = raw_samples(&kept);
+    verify_points(&experiment, &records, &samples);
+    let points = |records: Vec<Value>| {
+        records
+            .into_iter()
+            .filter(|record| record["record"] == "point")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(points(records), points(read(&ordinary)));
+    assert_eq!(snapshot(&kept), before);
+
+    // The trajectory consumes the verified NDJSON. Its independent metric
+    // archive does not require the much larger retained world directories.
+    let archive = root.join("records-only");
+    copy_catalog(&experiment, &kept, &archive, |_, _| true);
+    assert_eq!(points(read(&archive)), points(read(&ordinary)));
+
+    let duplicated = root.join("duplicate-artifact");
+    copy_catalog(&experiment, &kept, &duplicated, |row, _| {
+        let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        let records = manifest["artifacts"][0].clone();
+        manifest["artifacts"]
+            .as_array_mut()
+            .expect("artifacts")
+            .push(records);
+        row.manifest = serde_json::to_string(&manifest).expect("manifest JSON");
+        true
+    });
+    rejected_without_output(&duplicated);
+
+    let malformed = root.join("invalid-checkpoint");
+    let mut altered = false;
+    copy_catalog(&experiment, &kept, &malformed, |row, bytes| {
+        if altered {
+            return true;
+        }
+        let mut lines: Vec<Value> = std::str::from_utf8(bytes)
+            .expect("UTF-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("record"))
+            .collect();
+        let checkpoint = lines
+            .iter_mut()
+            .find(|record| record["record"] == "checkpoint")
+            .expect("retained run publishes a checkpoint");
+        checkpoint["tick"] = json!(8);
+        bytes.clear();
+        for line in lines {
+            bytes.extend_from_slice(&serde_json::to_vec(&line).expect("record JSON"));
+            bytes.push(b'\n');
+        }
+        row.records_sha256 = Sha256Digest::of(bytes).to_hex();
+        let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        manifest["artifacts"][0]["sha256"] = json!(row.records_sha256);
+        row.manifest = serde_json::to_string(&manifest).expect("manifest JSON");
+        altered = true;
+        true
+    });
+    assert!(altered);
+    rejected_without_output(&malformed);
+}
+
 fn reader_peak(directory: &Path) -> (usize, u64) {
     let base = ALLOC.current_usage();
     ALLOC.reset_peak_usage();

@@ -1,6 +1,6 @@
 //! Paired recovery trajectories from finalized experiment records.
 //!
-//! Every cataloged artifact is hashed and structurally checked before the
+//! Every cataloged records artifact is hashed and structurally checked before the
 //! first callback. Comparisons use exact committed ticks, including valid
 //! history from runs that later paused or failed. Missing observations and
 //! undefined entropy are reported separately, never filled or interpolated.
@@ -365,6 +365,8 @@ fn validate_records(
     let mut started = false;
     let mut ended = false;
     let mut errored = false;
+    let mut keeps_checkpoints = false;
+    let mut last_checkpoint = None;
     while let Some(record) = records.next()? {
         if record.get("record").is_none() && text(&record, "schema")? == ERROR_SCHEMA {
             if errored || ended || row.status != "error" {
@@ -416,7 +418,36 @@ fn validate_records(
                         row.ordinal
                     )));
                 }
+                keeps_checkpoints = record.get("checkpoints").is_some_and(Value::is_object);
                 started = true;
+            }
+            "checkpoint" => {
+                let tick = integer(&record, "tick")?;
+                let sequence = integer(&record, "sequence")?;
+                let digest = text(&record, "sha256")?;
+                integer(&record, "epoch")?;
+                integer(&record, "bytes")?;
+                if !started
+                    || !keeps_checkpoints
+                    || tick > design.ticks
+                    || last_checkpoint.is_some_and(|(previous_tick, previous_sequence)| {
+                        tick < previous_tick || sequence <= previous_sequence
+                    })
+                    || digest.len() != 64
+                    || !digest.bytes().all(|byte| {
+                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                    })
+                    || !matches!(
+                        text(&record, "mode")?,
+                        "pause-and-stream" | "bounded-background"
+                    )
+                {
+                    return Err(refused(format!(
+                        "run {} has an invalid checkpoint record",
+                        row.ordinal
+                    )));
+                }
+                last_checkpoint = Some((tick, sequence));
             }
             "metrics" => {
                 if !started {
@@ -449,6 +480,7 @@ fn validate_records(
                 if !started
                     || tick > design.ticks
                     || observations.last.is_some_and(|last| last > tick)
+                    || last_checkpoint.is_some_and(|(last, _)| last > tick)
                     || !matches!(stop, "reached" | "capacity-paused" | "failed")
                     || (stop == "reached" && tick != design.ticks)
                     || (tick > 0 && observations.last != Some(tick))
@@ -582,20 +614,23 @@ fn validate_manifest(
             )));
         }
     }
-    let artifact = manifest
+    let records_path = format!("runs/run-{:06}.ndjson", row.ordinal);
+    let artifacts = manifest
         .get("artifacts")
         .and_then(Value::as_array)
-        .filter(|artifacts| artifacts.len() == 1)
-        .and_then(|artifacts| artifacts.first())
-        .ok_or_else(|| {
-            refused(format!(
-                "run {} must declare its one records artifact",
-                row.ordinal
-            ))
-        })?;
-    if text(artifact, "path")? != format!("runs/run-{:06}.ndjson", row.ordinal)
-        || text(artifact, "sha256")? != row.records_sha256
-    {
+        .ok_or_else(|| refused(format!("run {} has no artifact list", row.ordinal)))?;
+    // Retained experiments also declare a world checkpoint. Trajectories
+    // consume the records alone, so they do not need that world's files.
+    let mut matching = artifacts
+        .iter()
+        .filter(|artifact| artifact.get("path").and_then(Value::as_str) == Some(records_path.as_str()));
+    let artifact = matching.next().ok_or_else(|| {
+        refused(format!(
+            "run {} does not declare its records artifact",
+            row.ordinal
+        ))
+    })?;
+    if matching.next().is_some() || text(artifact, "sha256")? != row.records_sha256 {
         return Err(refused(format!(
             "run {} records artifact disagrees with its catalog",
             row.ordinal

@@ -3,7 +3,9 @@
 //! Every cataloged records artifact is hashed and structurally checked before the
 //! first callback. Comparisons use exact committed ticks, including valid
 //! history from runs that later paused or failed. Missing observations and
-//! undefined entropy are reported separately, never filled or interpolated.
+//! undefined measures are reported separately, never filled or interpolated.
+//! Selected motility, clustering and resource diagnostics come from recorded
+//! render epochs, with their sampling basis kept distinct from complete state.
 //!
 //! Only one sample per active run is retained. Readers have bounded buffers
 //! and bounded record sizes; neither record histories nor output are collected.
@@ -42,6 +44,87 @@ pub const MEASURES: [&str; 5] = [
     "lineage_entropy",
 ];
 
+// Name, sampled group and recorded field. Windowed births/deaths need
+// matching intervals, not merely matching endpoints.
+const SAMPLED_MEASURES: [(&str, &str, &str); 8] = [
+    ("mean_speed", "motility", "mean_speed"),
+    ("moving_fraction", "motility", "moving"),
+    ("occupied_fraction", "dispersion", "occupied"),
+    ("organism_morisita", "dispersion", "morisita"),
+    ("organism_morans_i", "dispersion", "morans_i"),
+    ("field_gini", "resources", "gini"),
+    ("field_morans_i", "resources", "morans_i"),
+    ("field_top_decile_share", "resources", "top_decile_share"),
+];
+const MEASURE_COUNT: usize = MEASURES.len() + SAMPLED_MEASURES.len();
+
+/// Interpretation of a selected trajectory measure.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct MeasureDefinition {
+    /// The measure's stable name.
+    pub name: &'static str,
+    /// Complete committed state or the stated render-epoch sampling rule.
+    pub basis: &'static str,
+    /// Units of each value and paired difference.
+    pub units: &'static str,
+}
+
+fn definition(index: usize) -> MeasureDefinition {
+    if index < MEASURES.len() {
+        let (basis, units) = match index {
+            0 => ("complete: committed live population", "organisms"),
+            1 | 2 => ("complete: committed energy holdings", "ecological energy"),
+            3 => ("complete: committed living lineages", "lineages"),
+            _ => ("complete: committed lineage shares", "nats"),
+        };
+        MeasureDefinition {
+            name: MEASURES[index],
+            basis,
+            units,
+        }
+    } else {
+        let (name, group, field) = SAMPLED_MEASURES[index - MEASURES.len()];
+        let basis = match group {
+            "motility" => "sampled: F32 velocities from the zero-lag render epoch",
+            "dispersion" => "sampled: F32 positions on the recorded periodic bin grid",
+            _ => "sampled: field energy density averaged over recorded render-epoch texel blocks",
+        };
+        MeasureDefinition {
+            name,
+            basis,
+            units: if field == "mean_speed" {
+                "world length per simulation-second"
+            } else {
+                "dimensionless"
+            },
+        }
+    }
+}
+
+fn selection(names: &[String]) -> Result<Vec<usize>, CoreError> {
+    if names.is_empty() {
+        return Ok((0..MEASURES.len()).collect());
+    }
+    let mut selected = Vec::new();
+    for name in names {
+        let index = (0..MEASURE_COUNT)
+            .find(|&index| definition(index).name == name.as_str())
+            .ok_or_else(|| {
+                refused(format!(
+                    "unknown trajectory measure {name:?}; available: {}",
+                    (0..MEASURE_COUNT)
+                        .map(|index| definition(index).name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+        if !selected.contains(&index) {
+            selected.push(index);
+        }
+    }
+    Ok(selected)
+}
+
 /// The provenance and interpretation of an entire trajectory stream.
 #[derive(Debug, Clone, Serialize)]
 pub struct Start {
@@ -61,8 +144,10 @@ pub struct Start {
     pub seeds: Seeds,
     /// Resolved treatments, including their ordered intervention protocols.
     pub conditions: Vec<DesignedCondition>,
-    /// Complete-state measures in output order; entropy uses nats.
-    pub measures: [&'static str; 5],
+    /// Selected measures in output order; the default remains [`MEASURES`].
+    pub measures: Vec<&'static str>,
+    /// Basis and units in the same order as `measures`.
+    pub definitions: Vec<MeasureDefinition>,
     /// The exact-tick alignment policy, with no interpolation or zero fill.
     pub alignment: &'static str,
     /// Status filtering policy: valid historical observations remain usable.
@@ -98,6 +183,12 @@ pub struct Run {
     pub first_tick: Option<u64>,
     /// Last observed committed tick, absent when there are no samples.
     pub last_tick: Option<u64>,
+    /// First verified source epoch when sampled diagnostics are selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_epoch: Option<u64>,
+    /// Last verified source epoch; every intervening epoch advances strictly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_epoch: Option<u64>,
 }
 
 /// One measure at one exact committed tick for one treatment and split.
@@ -113,8 +204,10 @@ pub struct Point {
     pub split: String,
     /// The observed committed tick.
     pub tick: u64,
-    /// One of the complete-state measures.
+    /// One of the selected measures.
     pub measure: &'static str,
+    /// The complete or sampled basis declared in the stream's start.
+    pub basis: &'static str,
     /// Number of pairs with both values defined.
     pub n: usize,
     /// Mean control value over precisely these pairs.
@@ -183,12 +276,15 @@ struct Observations {
     samples: u64,
     first: Option<u64>,
     last: Option<u64>,
+    first_epoch: Option<u64>,
+    last_epoch: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
 struct Sample {
     tick: u64,
-    values: [Option<f64>; 5],
+    epoch: Option<u64>,
+    values: [Option<f64>; MEASURE_COUNT],
 }
 
 struct PairPlan {
@@ -247,7 +343,47 @@ fn finite(value: &Value, key: &str) -> Result<f64, CoreError> {
         .ok_or_else(|| refused(format!("missing, negative or non-finite measure {key}")))
 }
 
-fn parse_sample(record: &Value) -> Result<Sample, CoreError> {
+fn sampled_value(sampled: &Value, index: usize, live: u64) -> Result<Option<f64>, CoreError> {
+    let (name, group, field) = SAMPLED_MEASURES[index - MEASURES.len()];
+    let value = match object(sampled, group)?.get(field) {
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| refused(format!("invalid sampled measure {name}")))?,
+        ),
+        None => return Err(refused(format!("missing sampled measure {name}"))),
+    };
+    let invalid = match field {
+        "mean_speed" | "moving" => value.is_none() != (live == 0),
+        "morisita" => value.is_none() != (live < 2),
+        "occupied" => value.is_none() || (value == Some(0.0)) != (live == 0),
+        _ => false,
+    };
+    if invalid {
+        return Err(refused(format!(
+            "sampled measure {name} disagrees with the live population"
+        )));
+    }
+    if let Some(number) = value {
+        let valid = match field {
+            "moving" | "occupied" | "top_decile_share" => (0.0..=1.0).contains(&number),
+            // Correlations are signed; the Gini formula can also record a
+            // small negative roundoff residue on uniform F32 texels. Preserve
+            // either statistic as recorded, leaving room for finite paired
+            // subtraction without clipping or inventing a tolerance.
+            "gini" | "morans_i" => number.abs() <= f64::MAX / 2.0,
+            _ => number >= 0.0,
+        };
+        if !valid {
+            return Err(refused(format!("sampled measure {name} is out of range")));
+        }
+    }
+    Ok(value)
+}
+
+fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError> {
     let population = object(record, "population")?;
     let lineages = object(record, "lineages")?;
     let holdings = object(object(record, "window")?, "holdings")?;
@@ -265,16 +401,33 @@ fn parse_sample(record: &Value) -> Result<Sample, CoreError> {
             ));
         }
     };
-    Ok(Sample {
-        tick: integer(record, "tick")?,
-        values: [
-            Some(live as f64),
-            Some(finite(holdings, "field")?),
-            Some(finite(holdings, "organisms")?),
-            Some(alive as f64),
-            entropy,
-        ],
-    })
+    let tick = integer(record, "tick")?;
+    let mut values = [None; MEASURE_COUNT];
+    values[..MEASURES.len()].copy_from_slice(&[
+        Some(live as f64),
+        Some(finite(holdings, "field")?),
+        Some(finite(holdings, "organisms")?),
+        Some(alive as f64),
+        entropy,
+    ]);
+    let epoch = if selected.iter().any(|&index| index >= MEASURES.len()) {
+        let sampled = object(record, "sampled")?;
+        if integer(sampled, "source_tick")? != tick || integer(sampled, "lag")? != 0 {
+            return Err(refused(format!(
+                "sampled diagnostics at tick {tick} do not come from its exact committed epoch"
+            )));
+        }
+        let epoch = integer(sampled, "epoch")?;
+        for &index in selected {
+            if index >= MEASURES.len() {
+                values[index] = sampled_value(sampled, index, live)?;
+            }
+        }
+        Some(epoch)
+    } else {
+        None
+    };
+    Ok(Sample { tick, epoch, values })
 }
 
 /// The line buffer never exceeds MAX_RECORD_BYTES, even for a corrupt file.
@@ -360,6 +513,7 @@ fn validate_records(
     row: &CatalogedRun,
     result: &RunResult,
     design: &Design,
+    selected: &[usize],
 ) -> Result<Observations, CoreError> {
     let mut observations = Observations::default();
     let mut started = false;
@@ -456,7 +610,7 @@ fn validate_records(
                         row.ordinal
                     )));
                 }
-                let sample = parse_sample(&record)?;
+                let sample = parse_sample(&record, selected)?;
                 let previous = observations.last.unwrap_or(0);
                 let window = object(&record, "window")?;
                 if sample.tick <= previous
@@ -468,6 +622,19 @@ fn validate_records(
                         "run {} has unordered or inconsistent metric windows at tick {}",
                         row.ordinal, sample.tick
                     )));
+                }
+                if let Some(epoch) = sample.epoch {
+                    if observations
+                        .last_epoch
+                        .is_some_and(|previous| epoch <= previous)
+                    {
+                        return Err(refused(format!(
+                            "run {} sampled source epochs do not advance at tick {}",
+                            row.ordinal, sample.tick
+                        )));
+                    }
+                    observations.first_epoch.get_or_insert(epoch);
+                    observations.last_epoch = Some(epoch);
                 }
                 observations.samples += 1;
                 observations.first.get_or_insert(sample.tick);
@@ -816,25 +983,25 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn open(source: &Source, design: &Design) -> Result<Self, CoreError> {
+    fn open(source: &Source, design: &Design, selected: &[usize]) -> Result<Self, CoreError> {
         let mut records = Records::open(&source.path)?;
         // Recheck then rewind this very handle: a replaced path cannot swap in
         // unverified bytes between validation and the bounded comparison.
-        validate_records(&mut records, &source.row, &source.result, design)?;
+        validate_records(&mut records, &source.row, &source.result, design, selected)?;
         records.rewind()?;
         let mut cursor = Self {
             records,
             pending: None,
         };
-        cursor.advance()?;
+        cursor.advance(selected)?;
         Ok(cursor)
     }
 
-    fn advance(&mut self) -> Result<(), CoreError> {
+    fn advance(&mut self, selected: &[usize]) -> Result<(), CoreError> {
         self.pending = None;
         while let Some(record) = self.records.next()? {
             if record.get("record").and_then(Value::as_str) == Some("metrics") {
-                self.pending = Some(parse_sample(&record)?);
+                self.pending = Some(parse_sample(&record, selected)?);
                 break;
             }
         }
@@ -892,6 +1059,7 @@ fn compare(
     comparison: &Comparison,
     design: &Design,
     sources: &[Source],
+    selected: &[usize],
     emit: &mut impl FnMut(&Record) -> Result<(), CoreError>,
 ) -> Result<u64, CoreError> {
     let mut pairs = Vec::with_capacity(comparison.pairs.len());
@@ -900,11 +1068,11 @@ fn compare(
             seed: pair.seed,
             control: pair
                 .control
-                .map(|index| Cursor::open(&sources[index], design))
+                .map(|index| Cursor::open(&sources[index], design, selected))
                 .transpose()?,
             condition: pair
                 .condition
-                .map(|index| Cursor::open(&sources[index], design))
+                .map(|index| Cursor::open(&sources[index], design, selected))
                 .transpose()?,
         });
     }
@@ -917,7 +1085,8 @@ fn compare(
             .filter_map(|cursor| cursor.pending.map(|sample| sample.tick))
             .min();
         let Some(tick) = tick else { break };
-        for (measure_index, &measure) in MEASURES.iter().enumerate() {
+        for &measure_index in selected {
+            let measure = definition(measure_index);
             let mut statistics = Statistics::default();
             let mut paired_seeds = Vec::new();
             let mut unpaired_seeds = Vec::new();
@@ -948,7 +1117,8 @@ fn compare(
                 control: design.control.clone(),
                 split: comparison.split.to_owned(),
                 tick,
-                measure,
+                measure: measure.name,
+                basis: measure.basis,
                 n: statistics.n,
                 control_mean: (statistics.n > 0).then_some(statistics.control),
                 condition_mean: (statistics.n > 0).then_some(statistics.condition),
@@ -967,7 +1137,7 @@ fn compare(
                 .flatten()
             {
                 if cursor.pending.is_some_and(|sample| sample.tick == tick) {
-                    cursor.advance()?;
+                    cursor.advance(selected)?;
                 }
             }
         }
@@ -991,8 +1161,30 @@ fn compare(
 /// Propagates the callback's error without continuing output.
 pub fn trajectories(
     directory: &Path,
+    emit: impl FnMut(&Record) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    trajectories_with_measures(directory, &[], emit)
+}
+
+/// Stream selected complete-state or sampled diagnostic trajectories.
+///
+/// An empty selection retains [`trajectories`]' five default measures. Names
+/// are emitted in request order, with duplicates removed. Sampled diagnostics
+/// require a render epoch at the exact metric tick, zero lag and strictly
+/// increasing epoch identities; missing selected fields are refused before
+/// output, while a recorded null remains an explicitly undefined observation.
+/// Every selected measure declares its basis and units in the start record.
+///
+/// # Errors
+/// [`trajectories`]' refusals, unknown measure names, or invalid selected
+/// sampled values or their source epochs. Complete-state defaults do not
+/// require sampled diagnostics that they do not consume.
+pub fn trajectories_with_measures(
+    directory: &Path,
+    measures: &[String],
     mut emit: impl FnMut(&Record) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
+    let selected = selection(measures)?;
     let (identity, design, mut sources) = load(directory)?;
     let comparisons = comparisons(&design, &sources)?;
     // Reject oversized comparisons before scanning potentially long files.
@@ -1003,6 +1195,7 @@ pub fn trajectories(
             &source.row,
             &source.result,
             &design,
+            &selected,
         )?;
     }
     if !sources.iter().any(|source| source.observations.samples > 0) {
@@ -1019,7 +1212,8 @@ pub fn trajectories(
         metrics_every: design.metrics_every,
         seeds: design.seeds.clone(),
         conditions: design.conditions.clone(),
-        measures: MEASURES,
+        measures: selected.iter().map(|&index| definition(index).name).collect(),
+        definitions: selected.iter().map(|&index| definition(index)).collect(),
         alignment: "union of recorded committed ticks; exact seed pairs; no interpolation",
         history: "all validated historical observations, regardless of final run status",
     }))?;
@@ -1038,11 +1232,13 @@ pub fn trajectories(
             samples: source.observations.samples,
             first_tick: source.observations.first,
             last_tick: source.observations.last,
+            first_epoch: source.observations.first_epoch,
+            last_epoch: source.observations.last_epoch,
         }))?;
     }
     let mut points = 0;
     for comparison in &comparisons {
-        points += compare(comparison, &design, &sources, &mut emit)?;
+        points += compare(comparison, &design, &sources, &selected, &mut emit)?;
     }
     emit(&Record::End(End {
         schema: SCHEMA,

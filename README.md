@@ -182,6 +182,8 @@ and how to run it. It contains no claimed experimental results.
 population, field and organism energy, live lineages and lineage entropy at the committed ticks actually
 observed. It streams paired differences with missing and undefined seeds explicitly listed, keeps earlier
 observations from runs that later stopped, and verifies record hashes and schemas before output.
+Select `--measure mean_speed,organism_morisita,field_gini` to follow motility, clustering and resource
+concentration through the same interventions; each diagnostic declares its sampled basis.
 FL-042 saves discoveries: `flife discover DIR BUNDLE --at T --region X,Y,R --description TEXT` (or `--lineage L`)
 writes a bundle with the run/checkpoint reference, the selection measured in the committed world, a thumbnail framed
 on the region, the presentation settings and the description. It also writes the full-world export `world/`, a
@@ -691,6 +693,15 @@ step from tick 400 to 401; existing field material stays where it was. Shifts co
 survive checkpoint, branch and journal replay. The flag works on `run`, `branch`, `resume` and `step`;
 experiment protocols accept `kind = "shift-source"`, `tick`, `source` and `displacement = [dx, dy]`.
 
+V2 worlds with the trail carrier enabled also accept
+`--inject-trail-region 'TICK:X,Y:RADIUS:AMOUNT:K=V,...'` on `run`, `branch`, `resume` and `step`.
+For example, `--inject-trail-region '400:64,64:8:10:0=1'` adds a total of ten units of external energy
+with channel-zero composition to an eight-world-unit-radius periodic disk. Channels run from 0 through 7,
+and the composition's norm cannot exceed one; `0=0` requests energy without a directional moment.
+This changes the trail carrier while leaving nutrient material alone. The exact command survives checkpoint,
+journal, branch and timeline replay. Experiment schedules use `kind = "inject-trail-region"` with
+`tick`, `center`, `radius`, `amount` and an eight-element `direction` array.
+
 S opens the source editor. `[` and `]` select an existing source; its cyan ring marks the sampled
 one-sigma radius of the next deposit, with the observation tick and power shown in the overlay.
 `-` and `=` change a local power draft, bounded to eight halvings/doublings of the inspected power;
@@ -955,6 +966,7 @@ For recovery curves across an experiment's seeds, use its existing recorded obse
 ```bash
 flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair --controllers cpu
 flife trajectories runs/repair > repair-trajectories.ndjson
+flife trajectories runs/repair --measure population,mean_speed,organism_morisita,field_gini > recovery-diagnostics.ndjson
 ```
 
 The trajectory command reads the experiment catalog and run records without rerunning worlds or changing the
@@ -967,8 +979,26 @@ experiment directory. Its `frankenlife.trajectories.v1` NDJSON stream contains:
 | `point` | One condition versus its control, split, committed tick and measure, with paired means and differences |
 | `end` | The numbers of comparisons and points emitted |
 
-The five measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and
-`lineage_entropy`. Each point carries `n`, `control_mean`, `condition_mean`, `delta_mean`,
+The five default measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and
+`lineage_entropy`. Repeatable, comma-delimited `--measure` selects the measures to emit, in the requested
+order; repeated names appear once. Every measure's `definitions` entry gives its basis and units, and
+each point repeats that basis. The following diagnostics are also available:
+
+| Measure | Recorded observation |
+|---|---|
+| `mean_speed`, `moving_fraction` | Mean speed and moving fraction from F32 render-epoch velocities |
+| `occupied_fraction`, `organism_morisita`, `organism_morans_i` | Occupancy and clustering of F32 positions on the recorded periodic bin grid |
+| `field_gini`, `field_morans_i`, `field_top_decile_share` | Inequality, spatial correlation and concentration of field densities averaged into render texels |
+
+These spatial and motion diagnostics are sampled observations. They are kept distinct from complete
+population and energy accounting. A selected diagnostic must come from the exact metric tick with zero
+lag, and source epoch identities must increase; missing selected fields or inconsistent source metadata
+are refused before output. A recorded undefined value remains undefined, including an extinct world's
+mean speed. The `run` records identify the first and last verified source epochs when these diagnostics
+are selected. Speed uses world length per simulation-second; the other added measures are dimensionless.
+Signed correlations and finite Gini roundoff are preserved as recorded.
+
+Each point carries `n`, `control_mean`, `condition_mean`, `delta_mean`,
 `delta_min` and `delta_max`; differences are condition minus control. `paired_seeds`,
 `unpaired_seeds` and `undefined_seeds` expose coverage against the full declared seed split.
 When no usable pair exists, `n` is zero and all aggregates are `null`.
@@ -980,7 +1010,11 @@ retains that ending. Discovery and held-out splits stay separate. These are desc
 the complete condition, including its declared interventions; the command reports no significance test
 or p-value.
 
-Before the first record, the reader verifies finalized artifacts, SHA-256 hashes and schemas. It refuses
+The same command reads experiments made with `--retain-worlds`. Their checkpoint records are validated
+but do not become observations; their additional saved-world artifact does not prevent analysis. A catalog
+and its exact run records suffice for a separate analysis archive without copying the larger world stores.
+
+Before the first record, the reader verifies finalized records, SHA-256 hashes and schemas. It refuses
 metrics-disabled experiments or experiments with no observations. A comparison admits at most 256 actual
 control/treatment record files (128 fully present pairs), and each NDJSON record is bounded to 8 MiB.
 The reader keeps current observations and catalog metadata, so memory does not grow with trajectory length.

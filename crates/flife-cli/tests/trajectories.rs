@@ -42,6 +42,16 @@ const MEASURES: [&str; 5] = [
     "live_lineages",
     "lineage_entropy",
 ];
+const SAMPLED_MEASURES: [&str; 8] = [
+    "mean_speed",
+    "moving_fraction",
+    "occupied_fraction",
+    "organism_morisita",
+    "organism_morans_i",
+    "field_gini",
+    "field_morans_i",
+    "field_top_decile_share",
+];
 const TREATMENTS: &str = r#"
 [[conditions]]
 name = "injury"
@@ -157,6 +167,17 @@ fn read(directory: &Path) -> Vec<Value> {
     records
 }
 
+fn read_selected(directory: &Path, names: &[&str]) -> Vec<Value> {
+    let names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+    let mut records = Vec::new();
+    trajectories::trajectories_with_measures(directory, &names, |record| {
+        records.push(serde_json::to_value(record).expect("selected trajectory JSON"));
+        Ok(())
+    })
+    .expect("read selected trajectories");
+    records
+}
+
 fn cli(directory: &Path) -> std::process::Output {
     common::output(
         Command::new(env!("CARGO_BIN_EXE_flife"))
@@ -205,6 +226,14 @@ fn value(sample: &Value, measure: &str) -> Option<f64> {
         "organism_energy" => sample["window"]["holdings"]["organisms"].as_f64(),
         "live_lineages" => sample["lineages"]["alive"].as_f64(),
         "lineage_entropy" => sample["lineages"]["entropy"].as_f64(),
+        "mean_speed" => sample["sampled"]["motility"]["mean_speed"].as_f64(),
+        "moving_fraction" => sample["sampled"]["motility"]["moving"].as_f64(),
+        "occupied_fraction" => sample["sampled"]["dispersion"]["occupied"].as_f64(),
+        "organism_morisita" => sample["sampled"]["dispersion"]["morisita"].as_f64(),
+        "organism_morans_i" => sample["sampled"]["dispersion"]["morans_i"].as_f64(),
+        "field_gini" => sample["sampled"]["resources"]["gini"].as_f64(),
+        "field_morans_i" => sample["sampled"]["resources"]["morans_i"].as_f64(),
+        "field_top_decile_share" => sample["sampled"]["resources"]["top_decile_share"].as_f64(),
         _ => panic!("unexpected measure {measure}"),
     }
 }
@@ -234,7 +263,7 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
         let split = point["split"].as_str().expect("split");
         let tick = point["tick"].as_u64().expect("tick");
         let measure = point["measure"].as_str().expect("measure");
-        assert!(MEASURES.contains(&measure));
+        assert!(MEASURES.contains(&measure) || SAMPLED_MEASURES.contains(&measure));
         let seeds = match split {
             DISCOVERY => &experiment.spec.seeds.discovery,
             HELD_OUT => &experiment.spec.seeds.held_out,
@@ -348,6 +377,176 @@ fn rejected_without_output(directory: &Path) {
     let output = cli(directory);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty(), "no partial scientific NDJSON");
+}
+
+fn rewrite_metric_records(
+    row: &mut CatalogedRun,
+    bytes: &mut Vec<u8>,
+    mut edit: impl FnMut(&mut Value),
+) {
+    let mut records: Vec<Value> = std::str::from_utf8(bytes)
+        .expect("source UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("source JSON"))
+        .collect();
+    bytes.clear();
+    for record in &mut records {
+        if record["record"] == "metrics" {
+            edit(record);
+        }
+        bytes.extend_from_slice(&serde_json::to_vec(record).expect("rewritten JSON"));
+        bytes.push(b'\n');
+    }
+    row.records_sha256 = Sha256Digest::of(bytes).to_hex();
+    let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+    manifest["artifacts"][0]["sha256"] = json!(row.records_sha256);
+    row.manifest = serde_json::to_string(&manifest).expect("updated manifest");
+}
+
+#[test]
+fn sampled_diagnostics_match_raw_pairs_and_cli_selection_preserves_order() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("sampled");
+    let out = root.join("experiment");
+    let experiment = design(small_config(), 7, 2, TREATMENTS, SEEDS);
+    run(&experiment, &out);
+    let before = snapshot(&out);
+    let (_, samples) = raw_samples(&out);
+    let records = read_selected(&out, &SAMPLED_MEASURES);
+    verify_points(&experiment, &records, &samples);
+    assert_eq!(records[0]["measures"], json!(SAMPLED_MEASURES));
+    let definitions = records[0]["definitions"].as_array().expect("definitions");
+    assert_eq!(definitions.len(), SAMPLED_MEASURES.len());
+    for (name, definition) in SAMPLED_MEASURES.iter().zip(definitions) {
+        assert_eq!(definition["name"], *name);
+        assert!(definition["basis"].as_str().expect("basis").starts_with("sampled:"));
+        assert_eq!(
+            definition["units"],
+            if *name == "mean_speed" {
+                "world length per simulation-second"
+            } else {
+                "dimensionless"
+            }
+        );
+    }
+    for record in &records {
+        if record["record"] == "run" {
+            let key = (
+                record["condition"].as_str().expect("condition").to_owned(),
+                record["split"].as_str().expect("split").to_owned(),
+                record["seed"].as_u64().expect("seed"),
+            );
+            let samples = &samples[&key];
+            assert_eq!(record["first_epoch"], samples.values().next().expect("first")["sampled"]["epoch"]);
+            assert_eq!(record["last_epoch"], samples.values().next_back().expect("last")["sampled"]["epoch"]);
+        } else if record["record"] == "point" {
+            let definition = definitions.iter().find(|entry| entry["name"] == record["measure"]).expect("measure definition");
+            assert_eq!(record["basis"], definition["basis"]);
+        }
+    }
+    assert_eq!(read(&out), read_selected(&out, &MEASURES));
+    let selected = ["population", "field_gini", "mean_speed"];
+    let expected = read_selected(&out, &selected);
+    assert_eq!(expected[0]["measures"], json!(selected));
+    assert_eq!(
+        expected,
+        read_selected(&out, &["population", "field_gini", "mean_speed", "field_gini"])
+    );
+    let output = common::output(
+        Command::new(env!("CARGO_BIN_EXE_flife"))
+            .arg("trajectories")
+            .arg(&out)
+            .args(["--measure", "population,field_gini", "--measure", "mean_speed,field_gini"]),
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let actual: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("CLI selected record"))
+        .collect();
+    assert_eq!(actual, expected);
+    let mut emitted = 0;
+    let error = trajectories::trajectories_with_measures(
+        &root.join("does-not-exist"),
+        &["not_a_measure".to_owned()],
+        |_| { emitted += 1; Ok(()) },
+    ).expect_err("unknown names are rejected before opening the catalog");
+    assert!(error.to_string().contains("unknown trajectory measure"));
+    assert_eq!(emitted, 0);
+    assert_eq!(snapshot(&out), before);
+}
+
+#[test]
+fn sampled_metadata_is_verified_before_output_and_signed_statistics_are_preserved() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("sampled-validation");
+    let out = root.join("experiment");
+    let experiment = design(
+        small_config(), 4, 2,
+        "[[conditions]]\nname = \"treatment\"",
+        "discovery = [11]\nheld_out = []",
+    );
+    run(&experiment, &out);
+    type Mutation = (&'static str, fn(&mut Value));
+    let mutations: [Mutation; 7] = [
+        ("stale-source", |record| record["sampled"]["source_tick"] = json!(0)),
+        ("lagged", |record| record["sampled"]["lag"] = json!(1)),
+        ("reused-epoch", |record| record["sampled"]["epoch"] = json!(0)),
+        ("missing", |record| {
+            record["sampled"]["resources"].as_object_mut().expect("resources").remove("gini");
+        }),
+        ("invalid-number", |record| record["sampled"]["resources"]["gini"] = json!("invalid")),
+        ("invalid-fraction", |record| record["sampled"]["motility"]["moving"] = json!(1.1)),
+        ("undefined-live-speed", |record| record["sampled"]["motility"]["mean_speed"] = Value::Null),
+    ];
+    let names: Vec<_> = ["field_gini", "moving_fraction", "mean_speed"]
+        .map(str::to_owned)
+        .into();
+    for (label, mutation) in mutations {
+        let malformed = root.join(label);
+        copy_catalog(&experiment, &out, &malformed, |row, bytes| {
+            rewrite_metric_records(row, bytes, mutation);
+            true
+        });
+        let mut emitted = 0;
+        let result = trajectories::trajectories_with_measures(&malformed, &names, |_| {
+            emitted += 1;
+            Ok(())
+        });
+        assert!(result.is_err(), "{label} must be refused even with consistent hashes");
+        assert_eq!(emitted, 0, "{label}: validation precedes output");
+        assert!(!read(&malformed).is_empty(), "defaults do not consume sampled fields");
+    }
+    let signed = root.join("signed-statistics");
+    let uniform = vec![f64::from(1.234_567_f32); 512 * 512];
+    let residue = flife_cli::metrics::gini(&uniform).expect("finite uniform-grid statistic");
+    assert!(residue < 0.0, "source estimator's real rounding residue");
+    // The reader must preserve recorded statistics. This fixture uses hand-set
+    // signed correlations and an actual producer residue, then rebinds hashes.
+    copy_catalog(&experiment, &out, &signed, |row, bytes| {
+        let control = row.condition == "control";
+        let correlation = if control { -0.25 } else { 0.5 };
+        let gini = if control { 0.0 } else { residue };
+        rewrite_metric_records(row, bytes, |record| {
+            record["sampled"]["resources"]["morans_i"] = json!(correlation);
+            record["sampled"]["resources"]["gini"] = json!(gini);
+        });
+        true
+    });
+    let records = read_selected(&signed, &["field_morans_i", "field_gini"]);
+    let points: Vec<_> = records.iter().filter(|record| record["record"] == "point").collect();
+    assert_eq!(points.len(), 4);
+    for point in points {
+        let (control, condition) = if point["measure"] == "field_morans_i" {
+            (-0.25, 0.5)
+        } else {
+            (0.0, residue)
+        };
+        assert_eq!(point["control_mean"], control);
+        assert_eq!(point["condition_mean"], condition);
+        assert_eq!(point["delta_mean"], condition - control);
+        assert_eq!(point["paired_seeds"], json!([11]));
+    }
 }
 
 #[test]
@@ -528,6 +727,22 @@ name = "unavailable"
     assert_eq!(population["n"], 1);
     assert_eq!(population["paired_seeds"], json!([11]));
     assert_eq!(population["unpaired_seeds"], json!([12]));
+    let selected = read_selected(&partial, &["mean_speed", "organism_morisita", "occupied_fraction"]);
+    verify_points(&experiment, &selected, &partial_samples);
+    for point in selected.iter().filter(|record| {
+        record["record"] == "point" && record["condition"] == "starved"
+            && record["split"] == DISCOVERY && record["tick"] == 7
+    }) {
+        assert_eq!(point["unpaired_seeds"], json!([12]));
+        if point["measure"] == "occupied_fraction" {
+            assert_eq!(point["n"], 1);
+            assert_eq!(point["condition_mean"], 0.0);
+        } else {
+            assert_eq!(point["n"], 0);
+            assert_eq!(point["undefined_seeds"], json!([11]));
+            assert!(point["condition_mean"].is_null());
+        }
+    }
 }
 
 #[test]
@@ -695,6 +910,9 @@ fn retained_worlds_keep_trajectories_readable_and_validate_recorded_checkpoints(
             .collect::<Vec<_>>()
     };
     assert_eq!(points(records), points(read(&ordinary)));
+    let selected = read_selected(&kept, &SAMPLED_MEASURES);
+    verify_points(&experiment, &selected, &samples);
+    assert_eq!(points(selected), points(read_selected(&ordinary, &SAMPLED_MEASURES)));
     assert_eq!(snapshot(&kept), before);
 
     // The trajectory consumes the verified NDJSON. Its independent metric

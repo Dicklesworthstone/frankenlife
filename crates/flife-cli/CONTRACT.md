@@ -152,6 +152,15 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     are refused before creating a run/branch or accepting a resume batch. Applied offsets and future commands
     survive checkpoint recovery, historical inspection and branching (`tests/resume.rs`, `tests/history.rs`,
     `tests/branch.rs`).
+  - `--inject-trail-region TICK:X,Y:RADIUS:AMOUNT:K=V,…`, repeatable on `run`, `branch`, `resume` and
+    `step`, injects external energy and an optional signed eight-channel composition into a periodic
+    world-space disk of the V2 trail carrier. It requires `field-ecology-v2` with the trail-carrier feature
+    enabled. AMOUNT is the total ecological energy, not a per-cell amount. Sparse channel indices are
+    0 through 7, each at most once; the direction must be finite with norm at most one. `0=0` explicitly
+    injects trail energy with zero moment. The nutrient carrier is unchanged. Commands follow all older
+    CLI command groups and retain their exact payload through journal, checkpoint, branch, command-history
+    and timeline replay. Experiment protocols use `kind = "inject-trail-region"`, `tick`, `center`,
+    `radius`, `amount` and an eight-element `direction`.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
   It also accepts the founding command's intervention flags: `--inject`, `--inject-material`, `--remove`,
   `--introduce`, `--inject-region`, `--inject-material-region`, `--edit-source`, `--clone`, and `--shift-source`. Targets are absolute
@@ -376,35 +385,58 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     `schema-mismatch`.
   - The record depends on the catalogs alone (no path, host or time): the same catalogs print the same bytes.
 
-- `flife trajectories DIR` (plan §14.4, §14.6, §15.2–§15.5) reads one experiment directory's catalog and
-  finalized run records, then streams `frankenlife.trajectories.v1` NDJSON:
-  - `start` declares experiment provenance/design, seed splits and the measure definitions.
+- `flife trajectories DIR [--measure NAME,...]` (plan §14.4, §14.6, §15.2–§15.5) reads one experiment
+  directory's catalog and finalized run records, then streams `frankenlife.trajectories.v1` NDJSON:
+  - `start` declares experiment provenance/design, seed splits, selected measure names and a matching
+    `definitions` list declaring each measure's complete or sampled basis and units.
   - `run` retains every cataloged run's final status/tick and records hash, its metrics count and its first/last
-    observed tick, including runs that did not reach their intended horizon.
-  - `point` names `condition`, `control`, `split`, `tick` and `measure`. It carries `n`,
+    observed tick, including runs that did not reach their intended horizon. Selected sampled diagnostics
+    additionally report the first and last verified source epoch.
+  - `point` names `condition`, `control`, `split`, `tick`, `measure` and its `basis`. It carries `n`,
     `control_mean`, `condition_mean`, `delta_mean`, `delta_min`, `delta_max`, `paired_seeds`,
     `unpaired_seeds` and `undefined_seeds`. Deltas are condition minus control, with mean and range over
     the usable seed pairs. All five aggregates are nullable and are null when `n = 0`.
   - `end` reports comparison and point counts. A failed callback or output write does not report successful
     completion.
-  - Measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and `lineage_entropy`.
-    A comparison exists only when its non-control condition has a cataloged row in that split; its coverage
+  - The default complete-state measures remain `population`, `field_energy`, `organism_energy`,
+    `live_lineages` and `lineage_entropy`. Repeatable, comma-delimited `--measure` selects an ordered
+    subset; duplicates appear once and unknown names refuse before reading any source.
+  - Additional measures are `mean_speed`, `moving_fraction`, `occupied_fraction`,
+    `organism_morisita`, `organism_morans_i`, `field_gini`, `field_morans_i` and
+    `field_top_decile_share`. Motility uses recorded F32 velocities; dispersion uses recorded F32
+    positions on the periodic bin grid; resource diagnostics use field densities averaged into render
+    texels. They are sampled diagnostics, not exact full-state spatial statistics. Speed uses world
+    length per simulation-second; the other added measures are dimensionless. Signed correlations and
+    finite Gini roundoff are preserved as recorded rather than clipped.
+  - Each consumed sampled observation must have `source_tick == tick`, `lag == 0` and an unsigned epoch
+    strictly later than that run's previous sampled epoch. Missing or invalid selected fields refuse
+    before output; a legitimately undefined value remains null and its pair goes in `undefined_seeds`.
+    Complete-state selections do not require sampled fields they do not consume. Windowed birth/death
+    totals are not exposed as instantaneous measures because equal endpoints need not mean equal windows.
+  - A comparison exists only when its non-control condition has a cataloged row in that split; its coverage
     still uses the full declared discovery or held-out seed list. Splits remain separate.
   - Alignment uses the exact union of committed metric ticks. Both members of a seed pair must have an actual
     observation at that tick; there is no interpolation or carried-forward value. Earlier samples from a run
     that later failed, stopped or went extinct are retained. Undefined values are named by seed. The output
     is descriptive and includes no significance test or p-value.
-  - Every cataloged artifact's SHA-256/schema and record framing are verified before the first callback.
+  - Every cataloged records artifact's SHA-256/schema and record framing are verified before the first callback.
     Metrics disabled for the experiment, or no metric observations, is an error before any output. The reader
     admits at most 256 actual control/treatment record files per comparison (128 fully present pairs) and
     bounds each NDJSON record to 8 MiB before output. Working memory depends on active runs and catalog
     metadata, not the number of historical ticks.
   - In the library: `trajectories(directory: &Path, emit: impl FnMut(&trajectories::Record) ->
     Result<(), CoreError>) -> Result<(), CoreError>`; the root re-exports `TrajectoryRecord`,
-    `TRAJECTORY_SCHEMA` and `trajectories`. The callback is fallible. The CLI writes JSON and its newline
+    `TRAJECTORY_SCHEMA` and `trajectories`. `trajectories::trajectories_with_measures(directory,
+    measures: &[String], emit)` selects diagnostics; an empty list retains the defaults. The callback is
+    fallible. The CLI writes JSON and its newline
     through a checked writer and propagates final stdout flush errors as `state-conflict` with operation
     `write trajectory output`, exit 2. It creates no output file and changes no source artifact; shell
     redirection may save its stdout.
+  - Experiments created with `--retain-worlds` are supported. Their extra world artifact does not replace
+    the single canonical records artifact. Checkpoint records are checked for declared persistence,
+    ordered ticks/sequences, valid digests and supported checkpoint modes; they are not metric samples.
+    Trajectories need no retained world files, so a catalog plus its exact recorded NDJSON can be archived
+    independently for analysis.
 - FL-042: `flife discover DIR BUNDLE --at T --name NAME --description TEXT (--region X,Y,R | --lineage L) --width W
   --height H --no-world --no-package --render-threads N --color C --look L --density --no-field --field-mapping F
   --checkpoint-durability D`.

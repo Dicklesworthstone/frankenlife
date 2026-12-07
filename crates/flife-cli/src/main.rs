@@ -550,6 +550,14 @@ enum Command {
     Trajectories {
         /// The experiment directory that `flife experiment` created.
         directory: PathBuf,
+        /// Select measures in output order; repeat or separate names with commas.
+        /// Defaults to population, field_energy, organism_energy, live_lineages,
+        /// and lineage_entropy. Sampled choices include mean_speed,
+        /// moving_fraction, occupied_fraction, organism_morisita,
+        /// organism_morans_i, field_gini, field_morans_i, and
+        /// field_top_decile_share.
+        #[arg(long = "measure", value_name = "NAME", value_delimiter = ',')]
+        measures: Vec<String>,
     },
     /// Print a run directory's committed state at an exact historical tick
     /// as NDJSON: a header, every live organism in identity order, with
@@ -1282,11 +1290,16 @@ fn main() -> ExitCode {
                 Err(error) => fail(error.kind(), error.to_string()),
             }
         }
-        Command::Trajectories { directory } => {
+        Command::Trajectories {
+            directory,
+            measures,
+        } => {
             let mut output = std::io::stdout().lock();
-            let result = flife_cli::trajectories(&directory, |record| {
-                write_trajectory_record(&mut output, record)
-            })
+            let result = flife_cli::trajectories::trajectories_with_measures(
+                &directory,
+                &measures,
+                |record| write_trajectory_record(&mut output, record),
+            )
             .and_then(|()| output.flush().map_err(trajectory_output_error));
             match result {
                 Ok(()) => ExitCode::SUCCESS,
@@ -1692,11 +1705,20 @@ mod tests {
             .expect("trajectory command");
         assert!(matches!(
             parsed.command,
-            Some(Command::Trajectories { directory })
-                if directory == PathBuf::from("saved-ensemble")
+            Some(Command::Trajectories { directory, measures })
+                if directory == PathBuf::from("saved-ensemble") && measures.is_empty()
         ));
         assert!(Cli::try_parse_from(["flife", "trajectories"]).is_err());
         assert!(Cli::try_parse_from(["flife", "trajectories", "first", "second"]).is_err());
+        let selected = Cli::try_parse_from([
+            "flife", "trajectories", "saved-ensemble", "--measure",
+            "field_energy,mean_speed", "--measure", "field_gini",
+        ])
+        .expect("repeatable and comma-delimited measures");
+        let Some(Command::Trajectories { measures, .. }) = selected.command else {
+            panic!("trajectory command");
+        };
+        assert_eq!(measures, ["field_energy", "mean_speed", "field_gini"]);
     }
 
     #[test]

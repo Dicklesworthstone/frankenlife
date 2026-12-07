@@ -777,6 +777,7 @@ impl Studio {
         let mut controls = Controls::new();
         controls.set_style(options.style);
         controls.set_v2_visual_enabled(config.is_v2_feature_enabled(V2Feature::V2VisualMappings));
+        controls.set_trail_enabled(config.is_v2_feature_enabled(V2Feature::DualCarrierTrails));
         controls.reserve_moves(INPUT_QUEUE_CAPACITY)?;
         Ok(Self {
             target,
@@ -1513,28 +1514,31 @@ impl Studio {
             .pointer()
             .map(|pointer| [pointer.x, pointer.y]);
         let settings = self.controls.settings();
-        let preview = self
-            .controls
-            .brush()
-            .filter(|brush| *brush != Brush::Source)
-            .map(|brush| match self.controls.drawing() {
-                Some(center) => brush::drawing_brush(
-                    brush,
-                    self.view.viewport(),
-                    logical,
-                    [center.x, center.y],
-                    pointer,
-                    &self.supplies(settings),
-                ),
-                None => brush::preview(
-                    brush,
-                    self.view.viewport(),
-                    logical,
-                    self.current.field().cells(),
-                    pointer,
-                    &self.supplies(settings),
-                ),
-            });
+        let preview = if self.controls.trail_unavailable() {
+            Some(Preview::TrailUnavailable)
+        } else {
+            self.controls
+                .brush()
+                .filter(|brush| *brush != Brush::Source)
+                .map(|brush| match self.controls.drawing() {
+                    Some(center) => brush::drawing_brush(
+                        brush,
+                        self.view.viewport(),
+                        logical,
+                        [center.x, center.y],
+                        pointer,
+                        &self.supplies(settings),
+                    ),
+                    None => brush::preview(
+                        brush,
+                        self.view.viewport(),
+                        logical,
+                        self.current.field().cells(),
+                        pointer,
+                        &self.supplies(settings),
+                    ),
+                })
+        };
         // The measuring tool's disk, placed or about to be, in the
         // measurement colour (plan §14.3); never with a brush armed.
         let measuring = self.controls.measuring().then(|| {

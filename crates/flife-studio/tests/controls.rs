@@ -516,6 +516,112 @@ fn energy_and_material_drags_capture_one_disk_at_release() {
     }
 }
 
+#[test]
+fn trail_brush_arming_uses_model_capability_independently_of_display_mappings() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for visual in [false, true] {
+        let mut controls = Controls::new();
+        controls.set_v2_visual_enabled(visual);
+        tap(&mut controls, KEY_M);
+        assert_eq!(controls.brush(), Some(Brush::Material));
+        controls.apply(&button(true, point(30.0, 40.0)));
+        assert_eq!(controls.apply(&key(KEY_M, true, false, shift)), None);
+        assert!(!controls.trail_enabled());
+        assert!(controls.trail_unavailable());
+        assert_eq!(controls.brush(), None);
+        controls.apply(&button(false, point(30.0, 40.0)));
+        assert!(moves(&mut controls).is_empty(), "unavailable trails never fall back to nutrients");
+        tap(&mut controls, KEY_M);
+        assert_eq!(controls.brush(), Some(Brush::Material));
+        assert!(!controls.trail_unavailable());
+
+        controls.set_trail_enabled(true);
+        controls.apply(&key(KEY_M, true, false, shift));
+        assert!(controls.trail_enabled());
+        assert_eq!(controls.brush(), Some(Brush::Trail));
+        assert!(!controls.trail_unavailable());
+        assert_eq!(controls.v2_visual_enabled(), visual);
+        // Auto-repeat, release and Command+Shift+M do not change the tool.
+        controls.apply(&key(KEY_M, true, true, shift));
+        controls.apply(&key(KEY_M, false, false, shift));
+        controls.apply(&key(KEY_M, true, false, Modifiers { command: true, ..shift }));
+        assert_eq!(controls.brush(), Some(Brush::Trail));
+        controls.set_v2_visual_enabled(!visual);
+        assert_eq!(controls.brush(), Some(Brush::Trail));
+        controls.apply(&key(KEY_M, true, false, shift));
+        assert_eq!(controls.brush(), None);
+        tap(&mut controls, KEY_M);
+        assert_eq!(controls.brush(), Some(Brush::Material), "plain M keeps its original meaning");
+        tap(&mut controls, KEY_T);
+        assert_eq!(moves(&mut controls), [CameraMove::Track]);
+    }
+}
+
+#[test]
+fn trail_brush_clicks_and_drags_capture_one_total_amount_without_panning() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    let mut controls = Controls::new();
+    controls.set_trail_enabled(true);
+    controls.apply(&key(KEY_M, true, false, shift));
+    controls.apply(&button(true, point(100.0, 100.0)));
+    controls.apply(&button(false, point(101.0, 101.0)));
+    assert_eq!(moves(&mut controls), [CameraMove::Brush {
+        at: point(100.0, 100.0),
+        brush: Brush::Trail,
+        settings: BrushSettings::default(),
+    }]);
+    controls.apply(&button(true, point(100.0, 100.0)));
+    controls.apply(&drag_to(point(110.0, 110.0)));
+    controls.apply(&drag_to(point(130.0, 140.0)));
+    assert_eq!(controls.drawing(), Some(point(100.0, 100.0)));
+    assert!(moves(&mut controls).is_empty(), "a held trail disk neither pans nor paints repeatedly");
+    tap(&mut controls, KEY_EQUAL);
+    let captured = controls.settings();
+    controls.apply(&button(false, point(130.0, 140.0)));
+    tap(&mut controls, KEY_MINUS);
+    assert_eq!(moves(&mut controls), [CameraMove::DrawnRegion {
+        center: point(100.0, 100.0),
+        edge: point(130.0, 140.0),
+        brush: Brush::Trail,
+        settings: captured,
+    }]);
+    assert_eq!(captured.amount(Brush::Trail), Some(BRUSH_ENERGY * 2.0));
+    assert_eq!(controls.settings().amount(Brush::Trail), Some(BRUSH_ENERGY));
+    assert_eq!(controls.settings().amount(Brush::Material), Some(BRUSH_ENERGY));
+    controls.apply(&button(false, point(130.0, 140.0)));
+    assert!(moves(&mut controls).is_empty(), "repeated release cannot inject twice");
+}
+
+#[test]
+fn trail_gestures_cannot_survive_tool_changes_or_loss_of_the_press() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for dragged in [false, true] {
+        for cancel in 0..7 {
+            let mut controls = Controls::new();
+            controls.set_trail_enabled(true);
+            controls.apply(&key(KEY_M, true, false, shift));
+            controls.apply(&button(true, point(40.0, 50.0)));
+            if dragged {
+                controls.apply(&drag_to(point(60.0, 50.0)));
+            }
+            match cancel {
+                0 => { tap(&mut controls, KEY_M); }
+                1 => { tap(&mut controls, KEY_E); }
+                2 => { tap(&mut controls, KEY_G); }
+                3 => { controls.apply(&key(KEY_M, true, false, shift)); }
+                4 => controls.set_trail_enabled(false),
+                5 => { controls.apply(&InputEvent::FocusLost); }
+                _ => { controls.apply(&InputEvent::PointerCaptureLost {
+                    released: ButtonSet::EMPTY.with(PointerButton::Primary),
+                }); }
+            }
+            assert_eq!(controls.drawing(), None);
+            controls.apply(&button(false, point(60.0, 50.0)));
+            assert!(moves(&mut controls).is_empty(), "cancel {cancel}, dragged {dragged}");
+        }
+    }
+}
+
 /// A disk belongs to the tool that began drawing it. Changing tools,
 /// losing focus or losing pointer capture cannot apply it on release.
 #[test]

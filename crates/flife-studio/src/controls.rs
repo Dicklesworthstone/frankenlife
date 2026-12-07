@@ -10,8 +10,8 @@
 //! presentation owner maps through its viewport to a world-space
 //! [`Stroke`](crate::Stroke) and offers the session as
 //! [`Intent::Intervene`] (FL-022). A drag of the armed removal brush is a
-//! [`CameraMove::Drawn`], the disk it drew, mapped the same way. An energy
-//! or material drag is [`CameraMove::DrawnRegion`], adding its total amount
+//! [`CameraMove::Drawn`], the disk it drew, mapped the same way. An energy,
+//! material or trail drag is [`CameraMove::DrawnRegion`], adding its total amount
 //! across that disk. With the
 //! measuring tool armed, a click or a drag places a disk to measure
 //! instead, [`CameraMove::Measure`] (plan §14.3's temporary measurement
@@ -37,10 +37,11 @@
 //! | E | arm the energy brush, or disarm it (FL-022) |
 //! | X | arm the removal brush, or disarm it (FL-022) |
 //! | M | arm the material brush, or disarm it (FL-022) |
+//! | Shift+M | arm the trail-carrier brush when `dual-carrier-trails` is enabled; otherwise report its unavailability |
 //! | I | arm the introduction brush, or disarm it (FL-022) |
 //! | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
 //! | S | arm the source editor; click applies its draft, drag translates its path |
-//! | `-` or `=` | halve or double the armed energy or material brush's amount, or the introduction or cloning brush's own count, within [`ENERGY_STEPS`](crate::brush::ENERGY_STEPS) or [`INTRODUCTION_STEPS`](crate::brush::INTRODUCTION_STEPS) of its default (FL-022) |
+//! | `-` or `=` | halve or double the armed energy, material or trail brush's amount, or the introduction or cloning brush's own count, within [`ENERGY_STEPS`](crate::brush::ENERGY_STEPS) or [`INTRODUCTION_STEPS`](crate::brush::INTRODUCTION_STEPS) of its default (FL-022) |
 //! | `/` | with the removal brush armed, send what it removes to the next disposition: recycled as a death's, dissipated, or taken out of the world ([`BrushSettings::next_disposition`]) (FL-022) |
 //! | G | arm the measuring tool, or put it and its disk away (plan §14.3) |
 //! | W | dump the selected organism's whole controller (FL-021) |
@@ -216,14 +217,14 @@ pub enum CameraMove {
         /// Where the removal brush sent what it removes at the release.
         disposition: Disposition,
     },
-    /// Add the energy or material brush's total amount across the disk
+    /// Add the energy, material or trail brush's total amount across the disk
     /// drawn by a drag, with the same geometry as [`Self::Drawn`].
     DrawnRegion {
         /// Where the drag pressed.
         center: LogicalPoint,
         /// Where it was released: on the disk's edge.
         edge: LogicalPoint,
-        /// The energy or material brush that drew it.
+        /// The energy, material or trail brush that drew it.
         brush: Brush,
         /// The total amount at release, unaffected by later keys in the poll.
         settings: BrushSettings,
@@ -409,6 +410,12 @@ pub struct Controls {
     /// field overlays are enabled for this world. Always `false` on v1 or
     /// when `--disable v2-visual-mappings` is set.
     v2_visual_enabled: bool,
+    /// Whether this world's model has the Carrier-1 trail field. Independent
+    /// of the optional V2 presentation mappings.
+    trail_enabled: bool,
+    /// The last trail-brush request was unavailable. The host presents this
+    /// through the normal brush preview until another tool is selected.
+    trail_unavailable: bool,
 }
 
 impl Controls {
@@ -502,6 +509,20 @@ impl Controls {
                         self.arm(Brush::Removal);
                         None
                     }
+                    KEY_M if modifiers.shift => {
+                        // Never reinterpret an in-flight nutrient stroke as
+                        // a trail stroke, or leave an older tool armed after
+                        // refusing the requested carrier.
+                        self.lose_press();
+                        if self.trail_enabled {
+                            self.arm(Brush::Trail);
+                        } else {
+                            self.brush = None;
+                            self.measuring = false;
+                            self.trail_unavailable = true;
+                        }
+                        None
+                    }
                     KEY_M => {
                         self.arm(Brush::Material);
                         None
@@ -554,10 +575,11 @@ impl Controls {
                         None
                     }
                     KEY_G => {
-                        if self.brush == Some(Brush::Source) {
+                        if matches!(self.brush, Some(Brush::Source | Brush::Trail)) {
                             self.lose_press();
                         }
                         self.measuring = !self.measuring;
+                        self.trail_unavailable = false;
                         if self.measuring {
                             self.brush = None;
                         }
@@ -647,7 +669,7 @@ impl Controls {
                         edge: position,
                         disposition: self.settings.disposition(),
                     }),
-                    Brush::Energy | Brush::Material => self.push(CameraMove::DrawnRegion {
+                    Brush::Energy | Brush::Material | Brush::Trail => self.push(CameraMove::DrawnRegion {
                         center: at,
                         edge: position,
                         brush,
@@ -672,9 +694,10 @@ impl Controls {
     /// Arm `brush`, putting the measuring tool away, or disarm it if it is
     /// the one armed.
     fn arm(&mut self, brush: Brush) {
-        if self.brush == Some(Brush::Source) {
+        if matches!(self.brush, Some(Brush::Source | Brush::Trail)) {
             self.lose_press();
         }
+        self.trail_unavailable = false;
         self.measuring = false;
         self.brush = if self.brush == Some(brush) {
             None
@@ -742,7 +765,7 @@ impl Controls {
             self.dragging = true;
             self.drawing = match (self.brush, self.measuring) {
                 (
-                    Some(brush @ (Brush::Energy | Brush::Material | Brush::Removal | Brush::Source)),
+                    Some(brush @ (Brush::Energy | Brush::Material | Brush::Trail | Brush::Removal | Brush::Source)),
                     _,
                 ) => Some(Drawer::Brush(brush)),
                 (None, true) => Some(Drawer::Measuring),
@@ -808,6 +831,7 @@ impl Controls {
             (Some(Drawer::Brush(Brush::Removal)), Some(Brush::Removal), _)
             | (Some(Drawer::Brush(Brush::Energy)), Some(Brush::Energy), _)
             | (Some(Drawer::Brush(Brush::Material)), Some(Brush::Material), _)
+            | (Some(Drawer::Brush(Brush::Trail)), Some(Brush::Trail), _)
             | (Some(Drawer::Measuring), None, true) => self.press,
             _ => None,
         }
@@ -880,6 +904,31 @@ impl Controls {
     #[must_use]
     pub const fn v2_visual_enabled(&self) -> bool {
         self.v2_visual_enabled
+    }
+
+    /// Whether this world supports scientific trail-carrier interventions.
+    #[must_use]
+    pub const fn trail_enabled(&self) -> bool {
+        self.trail_enabled
+    }
+
+    /// Whether the preview should explain an unavailable trail-brush request.
+    #[must_use]
+    pub const fn trail_unavailable(&self) -> bool {
+        self.trail_unavailable
+    }
+
+    /// Configure trail-brush capability from the world's `dual-carrier-trails`
+    /// model feature. Disabling an armed trail brush discards its held gesture.
+    pub fn set_trail_enabled(&mut self, enabled: bool) {
+        self.trail_enabled = enabled;
+        if enabled {
+            self.trail_unavailable = false;
+        } else if self.brush == Some(Brush::Trail) {
+            self.lose_press();
+            self.brush = None;
+            self.trail_unavailable = true;
+        }
     }
 
     /// Enable or disable `V2-16` (`v2-visual-mappings`) key bindings.

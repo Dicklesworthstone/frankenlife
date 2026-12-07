@@ -894,8 +894,8 @@ struct Payload {
     displacement: Option<[f64; 2]>,
     cell: Option<[u32; 2]>,
     amount: Option<f64>,
-    /// The material's composition per unit energy.
-    direction: Option<[f64; 32]>,
+    /// Local composition per unit energy: 32 material or eight trail components.
+    direction: Option<Vec<f64>>,
     center: Option<[f64; 2]>,
     radius: Option<f64>,
     /// Where a removal sends the removed organisms' energy: `recycle`,
@@ -912,7 +912,7 @@ impl Payload {
             Stroke::SourceEdit { source, power, direction } => Self {
                 source: Some(source),
                 power: Some(power),
-                direction: Some(direction),
+                direction: Some(direction.to_vec()),
                 ..Self::default()
             },
             Stroke::SourceShift { source, displacement } => Self {
@@ -952,7 +952,7 @@ impl Payload {
             } => Self {
                 cell: Some(cell),
                 amount: Some(amount),
-                direction: Some(direction),
+                direction: Some(direction.to_vec()),
                 ..Self::default()
             },
             Stroke::MaterialRegion {
@@ -964,7 +964,19 @@ impl Payload {
                 center: Some(center),
                 radius: Some(radius),
                 amount: Some(amount),
-                direction: Some(direction),
+                direction: Some(direction.to_vec()),
+                ..Self::default()
+            },
+            Stroke::TrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => Self {
+                center: Some(center),
+                radius: Some(radius),
+                amount: Some(amount),
+                direction: Some(direction.to_vec()),
                 ..Self::default()
             },
             Stroke::Introduction {
@@ -2518,6 +2530,18 @@ mod tests {
                 radius: 3.0,
                 amount: 64.0,
                 direction,
+            })),
+            expected
+        );
+        let trail_direction = [0.6, 0.0, 0.0, -0.0, 0.0, 0.0, 0.0, -0.8];
+        expected["brush"] = json!("trail");
+        expected["direction"] = json!(trail_direction);
+        assert_eq!(
+            line(&submitted(Stroke::TrailRegion {
+                center: [1.5, 2.5],
+                radius: 3.0,
+                amount: 64.0,
+                direction: trail_direction,
             })),
             expected
         );

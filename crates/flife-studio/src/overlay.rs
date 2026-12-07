@@ -490,6 +490,15 @@ pub fn preview_line(preview: &BrushPreview) -> String {
         Preview::DrawnNoMaterial => {
             return "a release does nothing: select an organism for its material".to_owned();
         }
+        Preview::TrailUnavailable => {
+            return "trail brush unavailable: this world has no trail carrier".to_owned();
+        }
+        Preview::NoTrailMaterial => {
+            return "a click does nothing: select an organism with a nonzero affinity in trail channels".to_owned();
+        }
+        Preview::DrawnNoTrailMaterial => {
+            return "a release does nothing: select an organism with a nonzero affinity in trail channels".to_owned();
+        }
     };
     match stroke {
         Stroke::SourceEdit { source, power, .. } => format!(
@@ -522,6 +531,29 @@ pub fn preview_line(preview: &BrushPreview) -> String {
             decimal(amount, 1),
             decimal(radius, places(radius))
         ),
+        Stroke::TrailRegion {
+            radius,
+            amount,
+            direction,
+            ..
+        } => {
+            let composition = [0, 4].map(|first| {
+                direction[first..first + 4]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, value)| format!("{}={value:+.3}", first + offset))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            format!(
+                "{gesture} adds {} total trail energy within {} world units of {about}\n\
+                 Carrier 1, selected affinity tail: {}\ntrail channels: {}",
+                decimal(amount, 1),
+                decimal(radius, places(radius)),
+                composition[0],
+                composition[1],
+            )
+        }
         Stroke::Introduction {
             cell,
             count,

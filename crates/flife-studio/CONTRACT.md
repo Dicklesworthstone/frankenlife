@@ -136,6 +136,7 @@ directory, with its pending commands and its checkpoint chain.
     | E | arm the energy brush, or disarm it (FL-022) |
     | X | arm the removal brush, or disarm it (FL-022) |
     | M | arm the material brush, or disarm it (FL-022) |
+    | Shift+M | arm the trail brush when `dual-carrier-trails` is enabled; otherwise explain its unavailability |
     | I | arm the introduction brush, or disarm it (FL-022) |
     | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
     | S | arm the source editor; brackets choose a source, minus/equal edit draft power, slash copies inspected affinity; click applies the draft, drag shifts the selected path |
@@ -253,7 +254,7 @@ directory, with its pending commands and its checkpoint chain.
   `Studio::resumed()` is `Some(Resumed { checkpoint, skipped, tick })` for a resumed Studio: the checkpoint it
   restored (`None` when only the founding world and journal were there), the checkpoints skipped as invalid, and
   the tick it opened at.
-- `brush` (FL-022): `Brush::{Energy, Removal, Material, Introduction}` and `Stroke`, a click's world-space payload.
+- `brush` (FL-022): `Brush::{Energy, Removal, Material, Trail, Introduction, Cloning, Source}` and `Stroke`, a click's world-space payload.
   `preview(brush, viewport, logical, cells, pointer, supplies)` is plan §14.3's preview: `Preview::Stroke` with
   exactly the stroke `stroke` makes for a click at the pointer and, for a cell, that cell's world rectangle
   (`cell_region`), or `OffWorld` (no pointer or content area, or the margin), or `NoMaterial` (the material brush
@@ -283,6 +284,23 @@ directory, with its pending commands and its checkpoint chain.
   means no stroke. `drawing_brush` previews exactly that release, `preview_region` outlines its disk in the
   adding colour, and the line names the total energy and radius. `DrawnNoMaterial` explains that the release
   needs a selected organism. Clicks retain their single-cell payloads; introduction and cloning drags still pan.
+  `Brush::Trail` makes a `Stroke::TrailRegion` on both click and drag, mapped directly to
+  `InjectTrailRegion` with eight local Carrier-1 components. A click shares removal's 12-screen-point disk;
+  a drag shares `drawn`'s geometry. Its independent amount step uses the same 1–4,096 energy range, initially
+  64, and is a total across the disk. `trail_for` extracts components 24–31 of the already inspected
+  effective-affinity template in `Supplies::material`, normalizes them independently through the existing
+  conservative unit-direction routine, and returns no direction for a zero or invalid tail. This is an
+  affinity-based composition template, not a claim to copy the organism's controller-chosen emission.
+  Nutrient channels do not enter that normalization. No additional genome readback or simulation path is added.
+  `NoTrailMaterial` and `DrawnNoTrailMaterial` explain a missing direction; their previews never outline an
+  injection. A valid preview names the total energy, world radius and Carrier 1, with the eight signed local
+  components displayed in two bounded rows. The disk has the existing adding colour.
+  The host enables Shift+M from `V2Feature::DualCarrierTrails`, independently of `V2VisualMappings`.
+  Without that capability, the key cancels a held gesture, disarms the previous tool, and displays
+  `Preview::TrailUnavailable`; it never falls back to nutrient injection. Choosing another tool clears that
+  notice. Switching into or out of the trail brush, disabling its capability, or losing focus/capture discards
+  its held gesture. One release queues one stroke with the amount captured at release, through the existing
+  `Intent::Intervene` owner path and its durable command/timeline payload. Plain M and T retain their meanings.
   `stroke(brush, viewport, logical, cells, at, supplies)` maps the logical point `at` through the viewport to the
   world point under it, `None` in the letterbox margin or while the content area is empty. `Supplies::settings`
   is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and separate counts
@@ -714,6 +732,8 @@ presentation state, not scientific state.
     unchanged (3), each the direct world's dump at tick 4, none for the unknown one; the closed world the direct
     one.
 - `tests/brush.rs` (12 tests, FL-022, no window):
+  - Trail-brush regressions cover signed affinity-tail normalization, Carrier-0 exclusion, periodic click/drag
+    geometry, independent amount settings, exact canonical payloads, and applying the stroke to a real V2 world.
   - the preview at every point of the lattice, for every brush with and without a material, at fit, zoomed 2.75
     and across the seams, is `Preview::Stroke` of exactly `stroke`'s stroke there, a cell's region holding the
     world point, outlined (`preview_region`) as that cell, or the removal's disc, adding energy except for a
@@ -801,6 +821,10 @@ presentation state, not scientific state.
     advanced (at least one a tick, as the preset evaluates every organism every tick); once paused a window reads
     0 ticks and 0 evaluations.
 - `tests/overlay.rs` (10 tests, FL-024, FL-022, FL-021, FL-019 and plan §14.3, no window):
+  - Trail previews identify Carrier 1, total external energy, world radius and the captured signed template;
+    unavailable capability and missing direction have explicit messages. The bounded-font test includes every
+    trail energy setting and its two composition rows. These are added regression targets, not a claim that
+    native-window or GPU qualification was performed in this change.
   - each preview's line exactly: the energy, material and introduction brushes' cell and bounds, the removal's
     radius and recycled share, three significant digits of a fine grid's cell (`250.000 to 250.250`) and of a deep
     zoom's radius (`0.000123`), `1.23e5` from 100,000, 100% and 0% recycled, a removal dissipated and one taken

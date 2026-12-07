@@ -702,6 +702,16 @@ This changes the trail carrier while leaving nutrient material alone. The exact 
 journal, branch and timeline replay. Experiment schedules use `kind = "inject-trail-region"` with
 `tick`, `center`, `radius`, `amount` and an eight-element `direction` array.
 
+In the Studio, **Shift+M** arms the trail brush when the world has the trail carrier enabled.
+Select an organism, then click for a disk of radius 12 screen points or drag its radius. The brush uses
+the normalized eight trail-channel components of the inspected organism's affinity as its composition
+template; this is separate from the direction that its controller chooses to emit. The preview names
+Carrier 1, the total external energy, radius and all eight signed composition values. `-` and `=` adjust
+its own amount from 1 to 4,096 energy units, initially 64. A missing or zero trail-channel affinity
+produces an explanation and no injection. Unsupported worlds report that the trail brush is unavailable.
+Plain M retains the nutrient-material brush, and T retains camera tracking. Trail interaction is independent
+of the optional `v2-visual-mappings` feature; with those mappings enabled, C can display `trail-carrier`.
+
 S opens the source editor. `[` and `]` select an existing source; its cyan ring marks the sampled
 one-sigma radius of the next deposit, with the observation tick and power shown in the overlay.
 `-` and `=` change a local power draft, bounded to eight halvings/doublings of the inspected power;

@@ -16,7 +16,7 @@ use flife_core::{LedgerReport, Tick, ValidatedConfig};
 use flife_engine::{
     Ancestor, Arrangement, Descendants, Disposition, ExchangeCell, LocalChemistry,
     MATERIAL_CHANNELS, NumericalProfile, OrganismSnapshot, RECENT_STEPS, RegionMeasurement,
-    ReproductionOutcome, Split, Stepped, Unviable, World,
+    ReproductionOutcome, Split, Stepped, TRAIL_CHANNELS, Unviable, World,
 };
 use flife_manim::{
     COMPONENT_PALETTE, FieldComponent, FieldMapping, HUD_MAX_SWATCHES, HUD_MAX_TRIANGLES,
@@ -190,6 +190,12 @@ fn widest_preview(brush: Brush, settings: BrushSettings) -> BrushPreview {
             cell,
             amount: settings.amount(brush).expect("an amount"),
             direction: [0.0; MATERIAL_CHANNELS],
+        },
+        Brush::Trail => Stroke::TrailRegion {
+            center: [0.0; 2],
+            radius: 1.0e-7,
+            amount: settings.amount(brush).expect("trail amount"),
+            direction: [-0.25; TRAIL_CHANNELS],
         },
         Brush::Introduction => Stroke::Introduction {
             cell,
@@ -1326,6 +1332,7 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         Brush::Energy,
         Brush::Removal,
         Brush::Material,
+        Brush::Trail,
         Brush::Introduction,
         Brush::Cloning,
     ]
@@ -1333,7 +1340,10 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     .flat_map(|brush| {
         every_setting(brush)
             .into_iter()
-            .map(move |settings| (Some(brush), Some(widest_preview(brush, settings)), None, 25))
+            .map(move |settings| {
+                let lines = if brush == Brush::Trail { 27 } else { 25 };
+                (Some(brush), Some(widest_preview(brush, settings)), None, lines)
+            })
     })
     .chain(Disposition::ALL.map(|disposition| {
         (
@@ -1350,7 +1360,7 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     .collect();
     // 13 amounts of each energy brush, 7 counts of each introduction,
     // 3 dispositions clicked and 3 drawn, and the measuring tool's 2.
-    assert_eq!(tools.len(), 13 + 3 + 13 + 7 + 7 + 3 + 2);
+    assert_eq!(tools.len(), 13 + 3 + 13 + 13 + 7 + 7 + 3 + 2);
     let mut most = (0, 0);
     for ((mapping, legend), (brush, preview, measuring, lines)) in keys
         .iter()
@@ -2183,4 +2193,43 @@ fn a_clone_preview_names_the_donor_and_declared_energy() {
         preview_line(&preview(Preview::NoDonor)),
         "a click does nothing: select an organism to clone its genome"
     );
+}
+
+#[test]
+fn trail_previews_identify_carrier_total_energy_and_the_captured_affinity_template() {
+    let mut direction = [0.0; TRAIL_CHANNELS];
+    direction[0] = 0.6;
+    direction[1] = -0.0;
+    direction[7] = -0.8;
+    let stroke = Stroke::TrailRegion {
+        center: [3.0, 4.0],
+        radius: 2.0,
+        amount: 8.0,
+        direction,
+    };
+    let preview = |preview| BrushPreview { preview, recycle_fraction: 0.5 };
+    let suffix = "Carrier 1, selected affinity tail: 0=+0.600, 1=-0.000, 2=+0.000, 3=+0.000\n\
+                  trail channels: 4=+0.000, 5=+0.000, 6=+0.000, 7=-0.800";
+    for (shown, gesture, about) in [
+        (Preview::Stroke { stroke, region: None }, "a click", "the pointer"),
+        (Preview::Drawn { stroke: Some(stroke) }, "a release", "the press"),
+    ] {
+        assert_eq!(
+            preview_line(&preview(shown)),
+            format!("{gesture} adds 8.0 total trail energy within 2.00 world units of {about}\n{suffix}")
+        );
+    }
+    for (shown, text) in [
+        (Preview::TrailUnavailable, "trail brush unavailable: this world has no trail carrier"),
+        (Preview::NoTrailMaterial, "a click does nothing: select an organism with a nonzero affinity in trail channels"),
+        (Preview::DrawnNoTrailMaterial, "a release does nothing: select an organism with a nonzero affinity in trail channels"),
+    ] {
+        assert_eq!(preview_line(&preview(shown)), text);
+    }
+    let legend = ColorMapping::Lineage.legend(&[]);
+    let text = overlay_text(&OverlayState {
+        preview: Some(preview(Preview::TrailUnavailable)),
+        ..state(&legend)
+    });
+    assert!(text.ends_with("trail brush unavailable: this world has no trail carrier"));
 }

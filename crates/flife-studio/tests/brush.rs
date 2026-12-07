@@ -20,13 +20,14 @@
 use std::time::{Duration, Instant};
 
 use flife_core::ids::{CommandId, OrganismId, SessionId};
-use flife_core::{Tick, ValidatedConfig};
+use flife_core::{Tick, ValidatedConfig, validate};
 use flife_engine::{
-    AppliedIntervention, Arrangement, Disposition, Intervention, NumericalProfile, Stepped, World,
+    AppliedIntervention, Arrangement, Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile,
+    Stepped, TRAIL_CHANNELS, World,
 };
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 use flife_runtime::Outcome;
-use flife_studio::brush::{drawing_brush, drawn_brush};
+use flife_studio::brush::{drawing_brush, drawn_brush, trail_for};
 use flife_studio::{
     BRUSH_ENERGY, BRUSH_INTRODUCTION, BRUSH_RADIUS_POINTS, Brush, BrushSettings, Intent,
     OUTCOME_POLL, Preview, SessionThread, Status, Stroke, Supplies, cell_region, drawing, drawn,
@@ -840,7 +841,7 @@ fn each_setting_scales_its_brush_and_sends_the_removal() {
         all
     };
     let amounts: Vec<f64> = (-6..=6).map(|step| 64.0 * 2.0_f64.powi(step)).collect();
-    for brush in [Brush::Energy, Brush::Material] {
+    for brush in [Brush::Energy, Brush::Material, Brush::Trail] {
         let seen: Vec<_> = every(brush)
             .iter()
             .map(|settings| settings.amount(brush).expect("an amount"))
@@ -875,8 +876,15 @@ fn each_setting_scales_its_brush_and_sends_the_removal() {
     // A brush's settings move only its own amount.
     let doubled = BrushSettings::DEFAULT.scaled(Brush::Energy, true);
     assert_eq!(doubled.amount(Brush::Material), Some(BRUSH_ENERGY));
+    assert_eq!(doubled.amount(Brush::Trail), Some(BRUSH_ENERGY));
     assert_eq!(doubled.count(), BRUSH_INTRODUCTION);
     assert_eq!(doubled.disposition(), Disposition::Recycle);
+    let trail_doubled = BrushSettings::DEFAULT.scaled(Brush::Trail, true);
+    assert_eq!(trail_doubled.amount(Brush::Trail), Some(2.0 * BRUSH_ENERGY));
+    assert_eq!(trail_doubled.amount(Brush::Energy), Some(BRUSH_ENERGY));
+    assert_eq!(trail_doubled.amount(Brush::Material), Some(BRUSH_ENERGY));
+    assert_eq!(trail_doubled.count(), BRUSH_INTRODUCTION);
+    assert_eq!(trail_doubled.clone_count(), BRUSH_INTRODUCTION);
 
     let settings = [Brush::Energy, Brush::Material, Brush::Introduction].map(every);
     let mut made = 0;
@@ -1838,4 +1846,210 @@ fn invalid_source_strokes_are_refused_without_changing_the_world() {
     let closed = session.close().expect("closes");
     assert_eq!(closed.boundary.tick, Tick::ZERO);
     assert_eq!(closed.world.digest(), direct.digest());
+}
+
+/// The inspected affinity's tail is an explicit trail template. Metabolic
+/// components never enter it, and an absent direction never becomes neutral
+/// energy or material on the other carrier.
+#[test]
+fn trail_templates_normalize_only_the_eight_trail_components() {
+    let mut material = [0.0; MATERIAL_CHANNELS];
+    material[0] = 0.125;
+    material[23] = -0.25;
+    material[24] = 0.3;
+    material[27] = -0.0;
+    material[31] = -0.4;
+    let expected: [f64; TRAIL_CHANNELS] = [0.6, 0.0, 0.0, -0.0, 0.0, 0.0, 0.0, -0.8];
+    assert_eq!(
+        trail_for(&material).expect("the 3-4-5 direction").map(f64::to_bits),
+        expected.map(f64::to_bits)
+    );
+    material[0] = -0.5;
+    material[23] = 0.125;
+    assert_eq!(
+        trail_for(&material).expect("metabolic channels are independent").map(f64::to_bits),
+        expected.map(f64::to_bits)
+    );
+    material[24..].fill(0.0);
+    assert_eq!(trail_for(&material), None, "no fallback to the metabolic prefix");
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        material[31] = bad;
+        assert_eq!(trail_for(&material), None);
+    }
+}
+
+/// Known camera geometry fixes the radius independently of the brush helper:
+/// at this square view, one logical point spans 1/(10*zoom) world units.
+#[test]
+fn trail_clicks_and_drags_capture_periodic_disks_and_one_total_energy() {
+    let logical = [320.0, 320.0];
+    let at = [160.0, 160.0];
+    let center = [31.75, 0.25];
+    let mut material = [0.0; MATERIAL_CHANNELS];
+    material[0] = 0.125;
+    material[24] = 0.3;
+    material[27] = -0.0;
+    material[31] = -0.4;
+    let direction: [f64; TRAIL_CHANNELS] = [0.6, 0.0, 0.0, -0.0, 0.0, 0.0, 0.0, -0.8];
+    let supplies = Supplies {
+        material: Some(material),
+        settings: BrushSettings::DEFAULT
+            .scaled(Brush::Trail, true)
+            .scaled(Brush::Material, false),
+        ..NONE
+    };
+    assert_eq!(Brush::Trail.name(), "trail");
+    for density in [1, 2] {
+        let fit = Viewport::fit([32.0, 32.0], [320 * density, 320 * density]).expect("fit");
+        for zoom in [1.0, 2.0, 8.0] {
+            let viewport = fit.with_view(center, zoom).expect("periodic camera");
+            let radius = BRUSH_RADIUS_POINTS / (10.0 * zoom);
+            let expected = Stroke::TrailRegion {
+                center,
+                radius,
+                amount: 128.0,
+                direction,
+            };
+            for cells in [[1, 1], [64, 16]] {
+                let made = stroke(Brush::Trail, &viewport, logical, cells, at, &supplies)
+                    .expect("a trail disk");
+                assert_eq!(made, expected, "density {density}, zoom {zoom}");
+                assert_eq!(made.cell(), None);
+                assert_eq!(made.brush(), Brush::Trail);
+                assert_eq!(made.disposed(Disposition::Remove), made);
+                assert_eq!(
+                    made.intervention(),
+                    Intervention::InjectTrailRegion { center, radius, amount: 128.0, direction }
+                );
+                let Intervention::InjectTrailRegion { direction: recorded, .. } = made.intervention() else {
+                    panic!("the trail carrier");
+                };
+                assert_eq!(recorded.map(f64::to_bits), direction.map(f64::to_bits));
+                let shown = preview(Brush::Trail, &viewport, Some(logical), cells, Some(at), &supplies);
+                assert_eq!(shown, Preview::Stroke { stroke: expected, region: None });
+                assert_eq!(
+                    preview_region(&shown),
+                    Some(Region { shape: RegionShape::Disc { center, radius }, effect: RegionEffect::Adds })
+                );
+            }
+            for points in [BRUSH_RADIUS_POINTS, 20.0, 2000.0] {
+                let radius = (points / (10.0 * zoom)).min(16.0);
+                let edge = [at[0] + points, at[1]];
+                let expected = Stroke::TrailRegion { center, radius, amount: 128.0, direction };
+                assert_eq!(
+                    drawn_brush(Brush::Trail, &viewport, logical, at, edge, &supplies),
+                    Some(expected)
+                );
+                let shown = drawing_brush(Brush::Trail, &viewport, Some(logical), at, Some(edge), &supplies);
+                assert_eq!(shown, Preview::Drawn { stroke: Some(expected) });
+                assert_eq!(
+                    preview_region(&shown),
+                    Some(Region { shape: RegionShape::Disc { center, radius }, effect: RegionEffect::Adds })
+                );
+            }
+            let Some(Stroke::Material { direction: unchanged, amount, .. }) =
+                stroke(Brush::Material, &viewport, logical, [32, 32], at, &supplies)
+            else {
+                panic!("ordinary material is still a cell brush");
+            };
+            assert_eq!(unchanged.map(f64::to_bits), material.map(f64::to_bits));
+            assert_eq!(amount, 32.0);
+        }
+    }
+}
+
+#[test]
+fn unavailable_trail_compositions_never_produce_a_stroke_or_outline() {
+    let logical = [800.0, 600.0];
+    let viewport = Viewport::fit([32.0, 32.0], [1600, 1200]).expect("fit");
+    let at = [400.0, 300.0];
+    let edge = [440.0, 300.0];
+    let mut metabolic_only = [0.0; MATERIAL_CHANNELS];
+    metabolic_only[0] = 1.0;
+    let mut invalid_tail = metabolic_only;
+    invalid_tail[31] = f64::NAN;
+    for material in [None, Some(metabolic_only), Some(invalid_tail)] {
+        let supplies = Supplies { material, ..NONE };
+        assert_eq!(stroke(Brush::Trail, &viewport, logical, [32, 32], at, &supplies), None);
+        assert_eq!(drawn_brush(Brush::Trail, &viewport, logical, at, edge, &supplies), None);
+        let click = preview(Brush::Trail, &viewport, Some(logical), [32, 32], Some(at), &supplies);
+        let drawing = drawing_brush(Brush::Trail, &viewport, Some(logical), at, Some(edge), &supplies);
+        assert_eq!(click, Preview::NoTrailMaterial);
+        assert_eq!(drawing, Preview::DrawnNoTrailMaterial);
+        assert_eq!(preview_region(&click), None);
+        assert_eq!(preview_region(&drawing), None);
+        assert_eq!(
+            preview(Brush::Trail, &viewport, Some(logical), [32, 32], Some([10.0, 300.0]), &supplies),
+            Preview::OffWorld
+        );
+        for bad_edge in [at, [f64::NAN, 300.0], [f64::INFINITY, 300.0]] {
+            assert_eq!(
+                drawing_brush(Brush::Trail, &viewport, Some(logical), at, Some(bad_edge), &supplies),
+                Preview::Drawn { stroke: None }
+            );
+        }
+    }
+    assert_eq!(preview_region(&Preview::TrailUnavailable), None);
+}
+
+/// The UI mapping has no model dependency; the session owns admission and
+/// the exact application boundary. Direct-world oracles use hand-set payloads.
+#[test]
+fn trail_strokes_apply_on_the_real_dual_carrier_session_and_refuse_single_carrier() {
+    let mut raw = small().config().clone();
+    raw.model = "field-ecology-v2".into();
+    raw.v2 = Default::default();
+    raw.v2.profile = "minimal".into();
+    raw.v2.carriers.enabled = Some(true);
+    let config = validate(raw).expect("dual-carrier world");
+    let mut direct = found(&config);
+    let viewport = Viewport::fit([32.0, 32.0], [640, 640]).expect("fits");
+    let mut material = [0.0; MATERIAL_CHANNELS];
+    material[24] = 0.3;
+    material[31] = -0.4;
+    let supplies = Supplies { material: Some(material), ..NONE };
+    let direction: [f64; TRAIL_CHANNELS] = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8];
+    let strokes = [
+        stroke(Brush::Trail, &viewport, [640.0, 640.0], [32, 32], [5.0, 5.0], &supplies)
+            .expect("clicked trail"),
+        drawn_brush(Brush::Trail, &viewport, [640.0, 640.0], [630.0, 5.0], [670.0, 5.0], &supplies)
+            .expect("drawn trail across a seam"),
+    ];
+    let oracle = [
+        Intervention::InjectTrailRegion { center: [0.25, 0.25], radius: 0.6, amount: 64.0, direction },
+        Intervention::InjectTrailRegion { center: [31.5, 0.25], radius: 2.0, amount: 64.0, direction },
+    ];
+    let session = spawn(&config);
+    for stroke in strokes {
+        session.send(Intent::Intervene { stroke, seen: Tick::ZERO }).expect("offered");
+    }
+    let statuses = gather(&session, Vec::new(), |statuses| count(statuses, is_submitted) == 2);
+    assert_eq!(count(&statuses, is_finished), 0);
+    for (index, (_, stroke, seen, effective)) in submissions(&statuses).iter().enumerate() {
+        assert_eq!(*stroke, strokes[index]);
+        assert_eq!((*seen, *effective), (Tick::ZERO, Tick::ZERO));
+    }
+    session.send(Intent::Step).expect("offered");
+    let statuses = gather(&session, statuses, |statuses| count(statuses, is_finished) == 2);
+    let reports = step_with(&mut direct, &oracle);
+    for ((_, tick, published, energy), report) in applied(&statuses).iter().zip(&reports) {
+        assert_eq!((*tick, *published), (Tick::ZERO, Tick::new(1)));
+        assert_eq!(energy.to_bits(), report.applied.to_bits());
+        assert!(*energy > 0.0 && *energy <= BRUSH_ENERGY);
+    }
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::new(1));
+    assert_eq!(closed.world.digest(), direct.digest());
+
+    let single = small();
+    let before = found(&single).digest();
+    let session = spawn(&single);
+    session.send(Intent::Intervene { stroke: strokes[0], seen: Tick::ZERO }).expect("offered");
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        statuses.iter().any(|status| matches!(status, Status::Refused { .. }))
+    });
+    assert_eq!(count(&statuses, is_submitted), 0);
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.boundary.tick, Tick::ZERO);
+    assert_eq!(closed.world.digest(), before);
 }

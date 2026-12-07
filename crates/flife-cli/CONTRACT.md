@@ -161,9 +161,23 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     CLI command groups and retain their exact payload through journal, checkpoint, branch, command-history
     and timeline replay. Experiment protocols use `kind = "inject-trail-region"`, `tick`, `center`,
     `radius`, `amount` and an eight-element `direction`.
+  - `--remove-field-region TICK:CARRIER:X,Y:RADIUS:FRACTION`, repeatable on `run`, `branch`,
+    `resume` and `step`, depletes the `nutrient` or `trail` carrier inside a periodic world-space disk.
+    FRACTION is finite in `0..=1`: zero is an exact no-op and one erases the selected carrier.
+    Energy and every local moment scale together; organisms and the other carrier are unchanged by the
+    intervention. It runs after transport and source deposition, in sealed command order with field
+    injections, before organisms sense the field. The ledger records the actual external energy removed
+    as `command-removal`. This supports local starvation and trail-erasure/recovery experiments without
+    removing organisms. Trail removal requires `dual-carrier-trails`, including for a zero fraction.
+    A disk with no cell centre uses its containing cell, as the region injection brushes do. Commands
+    are numbered after all older CLI groups, preserving their identities. Experiment tables use
+    `kind = "remove-field-region"`, `tick`, `carrier = "nutrient"` or `"trail"`, `center`, `radius`
+    and `fraction`; invalid fractions and missing trail capability refuse before jobs are created.
+    Checkpoints, journals, retries and `flife commands` retain the exact carrier and fractional payload.
 - `flife resume DIR --until T --every K --cpu-workers W --controllers C`, with the same two checkpoint flags.
   It also accepts the founding command's intervention flags: `--inject`, `--inject-material`, `--remove`,
-  `--introduce`, `--inject-region`, `--inject-material-region`, `--edit-source`, `--clone`, and `--shift-source`. Targets are absolute
+  `--introduce`, `--inject-region`, `--inject-material-region`, `--edit-source`, `--clone`, `--shift-source`,
+  `--inject-trail-region` and `--remove-field-region`. Targets are absolute
   committed boundaries. A new command may target the current boundary when it is still open, or a future one.
   The complete requested batch is validated against the journal-replayed world before accepting any new command
   or cancellation. Invalid invocations suspend the saved owner before releasing its final client handle, so a

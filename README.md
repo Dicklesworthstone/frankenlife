@@ -702,6 +702,42 @@ This changes the trail carrier while leaving nutrient material alone. The exact 
 journal, branch and timeline replay. Experiment schedules use `kind = "inject-trail-region"` with
 `tick`, `center`, `radius`, `amount` and an eight-element `direction` array.
 
+To deplete existing material, use
+`--remove-field-region 'TICK:CARRIER:X,Y:RADIUS:FRACTION'`, where `CARRIER` is
+`nutrient` or `trail`. This enables local resource-depletion and signal-erasure experiments
+while preserving the organisms in the region. For example:
+
+```bash
+flife branch runs/colony runs/trail-erased --at 400 \
+  --remove-field-region '400:trail:64,64:8:1'
+flife compare runs/colony runs/trail-erased --at 400 --until 512 --every 16
+```
+
+A fraction of `1` clears that carrier's energy and signed moments in the periodic disk;
+`0.5` removes half, subject to F32 rounding, and `0` leaves every field bit unchanged.
+Fractions must be finite and between zero and one. The command uses cell centres and the same
+containing-cell fallback as injection brushes. It runs after transport and source deposits, before
+organisms sense and consume the field. Field injections and removals at that phase follow their
+sealed command order. Future sources, emissions and transport can replenish the cleared region.
+The actual energy removed is recorded as `command-removal`; the other carrier is unchanged.
+Nutrient depletion works in both model families, while trail erasure requires `dual-carrier-trails`.
+
+The flag works on `run`, `branch`, `resume` and `step`; retries retain their command identity.
+Experiment schedules use the same operation:
+
+```toml
+[[conditions.interventions]]
+kind = "remove-field-region"
+tick = 128
+carrier = "nutrient"
+center = [16.0, 16.0]
+radius = 6.0
+fraction = 0.5
+```
+
+Command outcomes report the energy actually removed. Pair treated runs with their controls using
+`flife trajectories` to inspect subsequent population, energy and spatial recovery.
+
 In the Studio, **Shift+M** arms the trail brush when the world has the trail carrier enabled.
 Select an organism, then click for a disk of radius 12 screen points or drag its radius. The brush uses
 the normalized eight trail-channel components of the inspected organism's affinity as its composition

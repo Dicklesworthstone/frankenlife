@@ -179,6 +179,17 @@ pub enum CommandIntervention {
         /// All eight local trail components per unit energy.
         direction: [f64; TRAIL_CHANNELS],
     },
+    /// A proportional removal of one carrier's energy and composition.
+    RemoveFieldRegion {
+        /// `nutrient` or `trail`.
+        carrier: &'static str,
+        /// Disk centre in world units.
+        center: [f64; 2],
+        /// Disk radius in world units.
+        radius: f64,
+        /// Fraction of the selected carrier removed, in `0..=1`.
+        fraction: f64,
+    },
     /// Replacement source power and composition.
     EditSource {
         /// The source's stable identity.
@@ -269,6 +280,17 @@ impl From<Intervention> for CommandIntervention {
                 radius,
                 amount,
                 direction,
+            },
+            Intervention::RemoveFieldRegion {
+                carrier,
+                center,
+                radius,
+                fraction,
+            } => Self::RemoveFieldRegion {
+                carrier: carrier.name(),
+                center,
+                radius,
+                fraction,
             },
             Intervention::EditSource {
                 source,

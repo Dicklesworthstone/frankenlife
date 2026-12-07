@@ -12,6 +12,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  interventions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
+      RUSTFLAGS: -Z unstable-options --jobs=1 -Z fewer-names=yes
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # These regressions use small worlds. Avoid optimizing the entire
+      # dependency graph before finding command, replay or brush failures.
+      # The full scientific suite below retains its optimized profile.
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CARGO_HTTP_USER_AGENT: OpenAI File Downloader, XaiImageApiFetch/1.0
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: http.userAgent
+      GIT_CONFIG_VALUE_0: OpenAI File Downloader, XaiImageApiFetch/1.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly-2026-08-31 --profile minimal
+      - name: Test field commands, replay, laboratory protocols and Studio tools
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-engine -p flife-runtime -p flife-cli -p flife-studio --test region_brush --test brush --test controls --test overlay --test timeline --test experiment_interventions --test trajectories
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib intervention::tests
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume field_removal_
+          cargo -Z git=shallow-deps test --locked -p flife-cli -p flife-studio --bin flife --bin flife-studio
+
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -172,7 +204,7 @@ jobs:
         run: |
           cargo -Z git=shallow-deps test --locked -p flife-cli --test branch --test resume source_
           cargo -Z git=shallow-deps test --locked -p flife-cli --test resume checkpoint_catalog_
-          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume trail_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume field_removal_
 
       - name: Test command parsing and source timeline payloads
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

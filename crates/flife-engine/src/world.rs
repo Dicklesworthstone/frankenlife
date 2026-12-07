@@ -143,7 +143,7 @@ use crate::inspect::{
     Activations, ControllerWeights, ExchangeCell, LocalChemistry, OrganismSnapshot, RECENT_STEPS,
     ReproductionOutcome, Sensed, SourceSnapshot, Transactions,
 };
-use crate::intervention::{self, AppliedIntervention, Intervention};
+use crate::intervention::{self, AppliedIntervention, FieldCarrier, Intervention};
 use crate::lifecycle::{BudgetStage, Death, Fate, Recycling, TinyEnergyPolicy, Vitality};
 use crate::measure::{RegionMeasurement, measure};
 use crate::motion::{Motion, MotionResponse, MotionSettlement, RESPONSE_TERMS, uptake_ratio};
@@ -3250,14 +3250,20 @@ impl World {
     /// # Errors
     /// [`Intervention::check`]'s errors, or [`CoreError::NumericalInvalid`]
     /// when an edit names a source outside `0..sources.count`, or
-    /// [`CoreError::MissingCapability`] for trail injection without Carrier 1.
+    /// [`CoreError::MissingCapability`] for a trail intervention without Carrier 1.
     pub fn check_intervention(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(self.field.current().grid())?;
-        if matches!(intervention, Intervention::InjectTrailRegion { .. })
-            && !self.field.current().is_dual_carrier()
+        if matches!(
+            intervention,
+            Intervention::InjectTrailRegion { .. }
+                | Intervention::RemoveFieldRegion {
+                    carrier: FieldCarrier::Trail,
+                    ..
+                }
+        ) && !self.field.current().is_dual_carrier()
         {
             return Err(CoreError::MissingCapability {
-                capability: "trail injection requires a dual-carrier-trails field".into(),
+                capability: "trail interventions require a dual-carrier-trails field".into(),
             });
         }
         if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =
@@ -3409,7 +3415,7 @@ impl World {
 
         // Phase 1 sealed `interventions` at this boundary. The removals take
         // their organisms out here, before anything senses or acts; the
-        // injections apply below, with phase 2's external sources.
+        // field injections and removals apply below, after phase 2's external sources.
         // These are the preceding publication's measured closing holdings.
         // The committed field and population are immutable between ticks;
         // founding, restore, crop and graft establish the same ledger/state

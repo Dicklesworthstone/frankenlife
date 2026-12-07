@@ -85,7 +85,8 @@ pub use inspect::{
     ReproductionOutcome, Sensed, SourceSnapshot, Transactions,
 };
 pub use intervention::{
-    AppliedIntervention, Intervention, MATERIAL_CHANNELS, MAXIMUM_INTRODUCTION, TRAIL_CHANNELS,
+    AppliedIntervention, FieldCarrier, Intervention, MATERIAL_CHANNELS, MAXIMUM_INTRODUCTION,
+    TRAIL_CHANNELS,
 };
 pub use lifecycle::{
     BudgetStage, DISSIPATE_AND_RECORD, Death, DeathCause, DeathSettlement, Disposition, Fate,

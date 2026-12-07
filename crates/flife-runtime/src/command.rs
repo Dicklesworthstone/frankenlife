@@ -11,7 +11,7 @@ use flife_core::canonical::Sha256Digest;
 use flife_core::checkpoint::ByteReader;
 use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
+use flife_engine::{Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
 
 /// The canonical command record's schema.
 pub const COMMAND_SCHEMA: &str = "frankenlife.command.v1";
@@ -68,6 +68,8 @@ impl Command {
     /// and amount followed by its 32 direction components;
     /// `inject-trail-region`, the same region and amount followed by its
     /// eight local Carrier-1 direction components;
+    /// `remove-field-region`, a NUL-terminated carrier name (`nutrient` or
+    /// `trail`), the centre, radius and removal fraction;
     /// `edit-source`, the zero-based source index, power and 32 direction
     /// components; `shift-source`, the zero-based source index and the
     /// two signed world-coordinate displacements;
@@ -157,6 +159,19 @@ impl Command {
                 }
                 for component in direction {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => {
+                bytes.extend_from_slice(b"remove-field-region\0");
+                bytes.extend_from_slice(carrier.name().as_bytes());
+                bytes.push(0);
+                for value in [center[0], center[1], radius, fraction] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
                 }
             }
             Intervention::EditSource {
@@ -304,6 +319,19 @@ impl Command {
                     radius,
                     amount,
                     direction,
+                }
+            }
+            b"remove-field-region" => {
+                let name = tag(&mut input)?;
+                let carrier = std::str::from_utf8(&name)
+                    .ok()
+                    .and_then(FieldCarrier::from_name)
+                    .ok_or_else(|| refuse("unknown field carrier"))?;
+                Intervention::RemoveFieldRegion {
+                    carrier,
+                    center: [input.f64()?, input.f64()?],
+                    radius: input.f64()?,
+                    fraction: input.f64()?,
                 }
             }
             b"edit-source" => {

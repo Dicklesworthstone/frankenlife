@@ -62,7 +62,8 @@ use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, 
 use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{
-    Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS, World,
+    Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS,
+    World,
 };
 use flife_runtime::{
     Admission, Boundary, CancelReason, Cancellation, Command, CommandBook, Durability, Fork,
@@ -341,6 +342,89 @@ impl FromStr for RegionTrail {
             radius: region.radius,
             amount: region.amount,
             direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
+/// Remove a fraction of one carrier's energy and moments inside a periodic disk.
+/// Written `TICK:CARRIER:X,Y:RADIUS:FRACTION`, with `nutrient` or `trail` as the
+/// carrier. Zero leaves the field unchanged; one erases that carrier in the disk.
+/// Actual removed energy is recorded as external removal, without removing organisms.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionFieldRemoval {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The independent field carrier to deplete.
+    #[serde(with = "field_carrier")]
+    pub carrier: FieldCarrier,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Finite fraction of each selected cell's carrier to remove, in `0..=1`.
+    pub fraction: f64,
+}
+
+mod field_carrier {
+    use flife_engine::FieldCarrier;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde field serializers require a borrowed value"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        carrier: &FieldCarrier,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(carrier.name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<FieldCarrier, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        FieldCarrier::from_name(&name)
+            .ok_or_else(|| serde::de::Error::unknown_variant(&name, &["nutrient", "trail"]))
+    }
+}
+
+impl FromStr for RegionFieldRemoval {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:CARRIER:X,Y:RADIUS:FRACTION \
+                 (CARRIER nutrient or trail; finite FRACTION in 0..=1)"
+            )
+        };
+        let mut parts = text.split(':');
+        let (Some(tick), Some(carrier), Some(center), Some(radius), Some(fraction), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(bad());
+        };
+        let (x, y) = center.split_once(',').ok_or_else(bad)?;
+        let fraction: f64 = fraction.trim().parse().map_err(|_| bad())?;
+        if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
+            return Err(bad());
+        }
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            carrier: FieldCarrier::from_name(carrier.trim()).ok_or_else(bad)?,
+            center: [
+                x.trim().parse().map_err(|_| bad())?,
+                y.trim().parse().map_err(|_| bad())?,
+            ],
+            radius: radius.trim().parse().map_err(|_| bad())?,
+            fraction,
         })
     }
 }
@@ -633,6 +717,9 @@ pub enum ScheduledCommand {
     /// Total energy and eight local components in the trail carrier.
     #[serde(rename = "inject-trail-region")]
     TrailRegion(RegionTrail),
+    /// Remove a fraction of one carrier without removing organisms.
+    #[serde(rename = "remove-field-region")]
+    RemoveFieldRegion(RegionFieldRemoval),
     /// Replace one source's power and composition at a tick boundary.
     #[serde(rename = "edit-source")]
     EditSource(SourceEdit),
@@ -660,6 +747,7 @@ impl ScheduledCommand {
             Self::InjectRegion(region) => region.tick,
             Self::MaterialRegion(region) => region.tick,
             Self::TrailRegion(region) => region.tick,
+            Self::RemoveFieldRegion(region) => region.tick,
             Self::EditSource(edit) => edit.tick,
             Self::ShiftSource(shift) => shift.tick,
             Self::Remove(removal) => removal.tick,
@@ -718,6 +806,18 @@ impl ScheduledCommand {
                 radius,
                 amount,
                 direction,
+            },
+            Self::RemoveFieldRegion(RegionFieldRemoval {
+                carrier,
+                center,
+                radius,
+                fraction,
+                ..
+            }) => Intervention::RemoveFieldRegion {
+                carrier,
+                center,
+                radius,
+                fraction,
             },
             Self::EditSource(SourceEdit {
                 source,
@@ -861,6 +961,12 @@ impl From<RegionMaterial> for ScheduledCommand {
 impl From<RegionTrail> for ScheduledCommand {
     fn from(region: RegionTrail) -> Self {
         Self::TrailRegion(region)
+    }
+}
+
+impl From<RegionFieldRemoval> for ScheduledCommand {
+    fn from(region: RegionFieldRemoval) -> Self {
+        Self::RemoveFieldRegion(region)
     }
 }
 
@@ -2742,10 +2848,12 @@ pub fn resume_with(
 #[cfg(test)]
 mod tests {
     use super::{
-        CloneIntroduction, Injection, Introduction, Material, RegionInjection, RegionMaterial,
-        RegionTrail, Removal, ScheduledCommand, SourceEdit, SourceShift,
+        CloneIntroduction, Injection, Introduction, Material, RegionFieldRemoval, RegionInjection,
+        RegionMaterial, RegionTrail, Removal, ScheduledCommand, SourceEdit, SourceShift,
     };
-    use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
+    use flife_engine::{
+        Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS,
+    };
 
     /// JSON designs are read back by pooled analysis. The wire representation
     /// must retain the exact runtime payload, including signed zero, all 32
@@ -2777,6 +2885,16 @@ mod tests {
                 "3:-0.0,1.0000000000000002:0.5:1.25:0=-0.0,7=0.6"
                     .parse::<RegionTrail>()
                     .expect("trail region"),
+            ),
+            ScheduledCommand::from(
+                "3:trail:-0.0,1.0000000000000002:0.5:0.30000000000000004"
+                    .parse::<RegionFieldRemoval>()
+                    .expect("trail removal"),
+            ),
+            ScheduledCommand::from(
+                "3:nutrient:1,2:0.5:-0.0"
+                    .parse::<RegionFieldRemoval>()
+                    .expect("nutrient no-op"),
             ),
             ScheduledCommand::from(
                 "4:0:1.0000000000000002:0=-0.0,7=0.6"
@@ -3084,6 +3202,68 @@ mod tests {
             let mut invalid = encoded.clone();
             invalid["direction"] = serde_json::json!(vec![0.0; count]);
             assert!(serde_json::from_value::<ScheduledCommand>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn field_removal_regions_name_the_carrier_and_a_bounded_fraction() {
+        let region: RegionFieldRemoval = " 40 : trail : 3.5 , -0.0 : 2 : 0.25 "
+            .parse()
+            .expect("trail removal");
+        let command = ScheduledCommand::from(region);
+        assert_eq!(command.tick(), 40);
+        assert_eq!(region.center[1].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            command.intervention(),
+            Intervention::RemoveFieldRegion {
+                carrier: FieldCarrier::Trail,
+                center: [3.5, -0.0],
+                radius: 2.0,
+                fraction: 0.25,
+            }
+        );
+        let encoded = serde_json::to_value(command).expect("encoded command");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "kind": "remove-field-region", "tick": 40, "carrier": "trail",
+                "center": [3.5, -0.0], "radius": 2.0, "fraction": 0.25,
+            })
+        );
+        for fraction in ["0", "-0.0", "1"] {
+            let removal: RegionFieldRemoval = format!("0:nutrient:0,0:1:{fraction}")
+                .parse()
+                .expect("inclusive fraction endpoints");
+            assert_eq!(removal.carrier, FieldCarrier::Nutrient);
+            assert_eq!(
+                removal.fraction.to_bits(),
+                fraction.parse::<f64>().expect("fraction").to_bits()
+            );
+        }
+        for invalid in [
+            "",
+            "1:trail:2,3:4",
+            "1:trail:2,3:4:0.5:extra",
+            "-1:trail:2,3:4:0.5",
+            "1:trail:2,3,4:1:0.5",
+            "1:unknown:2,3:4:0.5",
+            "1:0:2,3:4:0.5",
+            "1:trail:2,3:4:-0.1",
+            "1:trail:2,3:4:1.0000000000000002",
+            "1:trail:2,3:4:NaN",
+            "1:trail:2,3:4:inf",
+            "1:trail:2,3:4:-inf",
+        ] {
+            assert!(invalid.parse::<RegionFieldRemoval>().is_err(), "{invalid}");
+        }
+        for invalid in [
+            serde_json::json!("unknown"),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+        ] {
+            let mut malformed = encoded.clone();
+            malformed["carrier"] = invalid;
+            assert!(serde_json::from_value::<ScheduledCommand>(malformed).is_err());
         }
     }
 

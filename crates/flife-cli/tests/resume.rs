@@ -2461,13 +2461,15 @@ fn saved_command_queries_replay_cancellations_and_keep_branch_history_separate()
 }
 
 #[test]
-fn trail_regions_resume_and_retry_without_reapplying_energy() {
+fn field_removal_regions_resume_and_retry_without_reapplying_injection_or_removal() {
     let source = ecology("write-ahead-before-apply");
     let mut raw = flife_core::RunConfig::from_toml(
         &fs::read_to_string(source).expect("base configuration"),
     )
     .expect("configuration");
     raw.model = "field-ecology-v2".into();
+    // Keep nutrient depletion independent of the seeded sources' footprints.
+    raw.field_initialization.energy_per_cell = 8.0;
     raw.v2 = Some(flife_core::V2Config {
         profile: "minimal".into(),
         enabled_features: vec!["dual-carrier-trails".into()],
@@ -2488,6 +2490,10 @@ fn trail_regions_resume_and_retry_without_reapplying_energy() {
         "3:0.5,0.5:1:2:0=0.6,7=-0.8",
         "--inject-trail-region",
         "6:31.5,0.5:1:1.25:0=0",
+        "--remove-field-region",
+        "4:trail:0.5,0.5:1:1",
+        "--remove-field-region",
+        "5:nutrient:0.5,0.5:1:0.5",
     ];
     let run = |directory: &Path, ticks: &str| {
         let mut args = vec![
@@ -2513,7 +2519,7 @@ fn trail_regions_resume_and_retry_without_reapplying_energy() {
     assert_eq!(status, Some(0), "{err:?}");
     assert_eq!(one(&retried, "end")["tick"], 2);
     let accepted = all(&retried, "command-accepted");
-    assert_eq!(accepted.len(), 2);
+    assert_eq!(accepted.len(), 4);
     for command in accepted {
         assert_eq!(command["retry"], true);
     }
@@ -2524,14 +2530,32 @@ fn trail_regions_resume_and_retry_without_reapplying_energy() {
     assert_eq!(status, Some(0), "{err:?}");
     assert_eq!(one(&resumed, "end")["digest"], one(&expected, "end")["digest"]);
     assert_eq!(checkpoint_at(&resumed, 8)["sha256"], checkpoint_at(&expected, 8)["sha256"]);
+    let (status, applied_retry, err) = flife(&retry);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(one(&applied_retry, "end")["tick"], 8);
+    assert_eq!(one(&applied_retry, "end")["digest"], one(&expected, "end")["digest"]);
+    let accepted = all(&applied_retry, "command-accepted");
+    assert_eq!(accepted.len(), 4);
+    assert!(accepted.iter().all(|command| command["retry"] == true));
     let (status, history, err) = flife(&["commands", text(&kept)]);
     assert_eq!(status, Some(0), "{err:?}");
     let commands = history[0]["commands"].as_array().expect("commands");
-    assert_eq!(commands.len(), 2);
-    for (command, tick) in commands.iter().zip([3, 6]) {
+    assert_eq!(commands.len(), 4);
+    for (command, tick) in commands[..2].iter().zip([3, 6]) {
         assert_eq!(command["intervention"]["kind"], "inject-trail-region");
         assert_eq!(command["intervention"]["direction"].as_array().expect("channels").len(), 8);
         assert_eq!(command["status"]["state"], "applied");
         assert_eq!(command["status"]["tick"], tick);
+    }
+    for (command, (carrier, fraction, tick)) in commands[2..].iter().zip([
+        ("trail", 1.0, 4),
+        ("nutrient", 0.5, 5),
+    ]) {
+        assert_eq!(command["intervention"]["kind"], "remove-field-region");
+        assert_eq!(command["intervention"]["carrier"], carrier);
+        assert_eq!(command["intervention"]["fraction"], fraction);
+        assert_eq!(command["status"]["state"], "applied");
+        assert_eq!(command["status"]["tick"], tick);
+        assert!(command["status"]["applied"].as_f64().expect("removed energy") > 0.0);
     }
 }

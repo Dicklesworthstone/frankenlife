@@ -81,8 +81,8 @@ use flife_core::canonical::Sha256Digest;
 use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{
-    Advance, CapacityShortfall, ControllerWeights, Followed, Intervention, OrganismSnapshot,
-    RegionMeasurement, SourceSnapshot, TickReport, World,
+    Advance, CapacityShortfall, ControllerWeights, FieldCarrier, Followed, Intervention,
+    OrganismSnapshot, RegionMeasurement, SourceSnapshot, TickReport, World,
 };
 use flife_field::FieldGrid;
 use flife_render::{Feed, Publisher, RenderStats};
@@ -1246,9 +1246,16 @@ struct AdmissionRules {
 impl AdmissionRules {
     fn check(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(&self.grid)?;
-        if matches!(intervention, Intervention::InjectTrailRegion { .. }) && !self.dual_carrier {
+        if matches!(
+            intervention,
+            Intervention::InjectTrailRegion { .. }
+                | Intervention::RemoveFieldRegion {
+                    carrier: FieldCarrier::Trail,
+                    ..
+                }
+        ) && !self.dual_carrier {
             return Err(CoreError::MissingCapability {
-                capability: "trail injection requires a dual-carrier-trails field".into(),
+                capability: "trail interventions require a dual-carrier-trails field".into(),
             });
         }
         if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =

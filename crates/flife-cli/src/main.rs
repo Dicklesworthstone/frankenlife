@@ -21,9 +21,10 @@ use flife_cli::{
     BranchOptions, CancelToken, CheckpointMode, CloneIntroduction, ColorMapping, CompareOptions,
     ControllerChoice, DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome,
     EnsembleStage, Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look,
-    Material, Particles, Persistence, RegionInjection, RegionMaterial, RegionTrail, Removal,
-    ResumeCommands, ResumeOptions, RunOptions, ScheduledCommand, Selection, ShardSpec, SourceEdit, SourceShift,
-    Stop, StoreDurability, Style, TransplantOptions, Until, Validation,
+    Material, Particles, Persistence, RegionFieldRemoval, RegionInjection, RegionMaterial,
+    RegionTrail, Removal, ResumeCommands, ResumeOptions, RunOptions, ScheduledCommand, Selection,
+    ShardSpec, SourceEdit, SourceShift, Stop, StoreDurability, Style, TransplantOptions, Until,
+    Validation,
 };
 
 /// `flife discover`'s one record: the [`Discovery`] its bundle's
@@ -140,6 +141,15 @@ struct RegionBrushFlags {
         value_name = "TICK:X,Y:RADIUS:AMOUNT:K=V,..."
     )]
     trail_regions: Vec<RegionTrail>,
+    /// Remove FRACTION (0..=1) of the nutrient or trail carrier from a
+    /// periodic disk, scaling energy and composition together. Zero is a
+    /// no-op; one erases the carrier. Keeps organisms and the other carrier.
+    /// Repeatable; numbered after every existing command group.
+    #[arg(
+        long = "remove-field-region",
+        value_name = "TICK:CARRIER:X,Y:RADIUS:FRACTION"
+    )]
+    field_removals: Vec<RegionFieldRemoval>,
 }
 
 impl RegionBrushFlags {
@@ -167,6 +177,12 @@ impl RegionBrushFlags {
                 .map(ScheduledCommand::from),
         );
         commands.extend(self.trail_regions.iter().copied().map(ScheduledCommand::from));
+        commands.extend(
+            self.field_removals
+                .iter()
+                .copied()
+                .map(ScheduledCommand::from),
+        );
         commands
     }
 }
@@ -1752,6 +1768,8 @@ mod tests {
             vec!["flife", "step", "run"],
         ] {
             argv.extend([
+                "--remove-field-region",
+                "11:trail:1,2:0.5:0.25",
                 "--inject-trail-region",
                 "10:1,2:0.5:2:7=-1",
                 "--shift-source",
@@ -1788,7 +1806,7 @@ mod tests {
                 }
                 _ => panic!("run, branch, resume or step"),
             };
-            assert_eq!(commands.len(), 6);
+            assert_eq!(commands.len(), 7);
             assert!(matches!(commands[0], ScheduledCommand::Inject(_)));
             assert!(matches!(commands[1], ScheduledCommand::EditSource(_)));
             assert!(matches!(
@@ -1819,6 +1837,16 @@ mod tests {
                 commands[5],
                 ScheduledCommand::TrailRegion(RegionTrail { tick: 10, .. })
             ));
+            assert_eq!(
+                commands[6],
+                ScheduledCommand::RemoveFieldRegion(RegionFieldRemoval {
+                    tick: 11,
+                    carrier: flife_engine::FieldCarrier::Trail,
+                    center: [1.0, 2.0],
+                    radius: 0.5,
+                    fraction: 0.25,
+                })
+            );
         }
     }
 

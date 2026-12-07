@@ -24,7 +24,7 @@ use flife_cli::{
 };
 use flife_core::ids::OrganismId;
 use flife_core::{CoreError, RunConfig, Sha256Digest, ValidatedConfig, validate};
-use flife_engine::{Disposition, Intervention, Stepped};
+use flife_engine::{Disposition, FieldCarrier, Intervention, Stepped};
 use flife_store::ExperimentCatalog;
 use serde_json::{Value, json};
 
@@ -122,6 +122,16 @@ tick = 1
 center = [0.0, 0.5]
 radius = 0.5
 amount = 1.0
+"#;
+
+const FIELD_REMOVAL: &str = r#"
+[[conditions.interventions]]
+kind = "remove-field-region"
+tick = 3
+carrier = "nutrient"
+center = [0.5, 0.5]
+radius = 1.0
+fraction = 0.5
 "#;
 
 fn fixture(label: &str) -> (PathBuf, String) {
@@ -606,6 +616,12 @@ fn invalid_protocols_are_rejected_before_any_run_directory_is_created() {
         REGION.replace("amount = 1.0", "amount = -1.0"),
         REGION.replace("amount = 1.0", "amount = nan"),
         REGION.replace("amount = 1.0", "amount = 1.0\nunrecognized = true"),
+        FIELD_REMOVAL.replace("fraction = 0.5", "fraction = -0.1"),
+        FIELD_REMOVAL.replace("fraction = 0.5", "fraction = 1.1"),
+        FIELD_REMOVAL.replace("fraction = 0.5", "fraction = nan"),
+        FIELD_REMOVAL.replace("\"nutrient\"", "\"trail\""),
+        FIELD_REMOVAL.replace("\"nutrient\"", "\"unknown\""),
+        "[[conditions.interventions]]\nkind = \"inject-trail-region\"\ntick = 0\ncenter = [0.5, 0.5]\nradius = 1.0\namount = 1.0\ndirection = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]".into(),
         "[[conditions.interventions]]\nkind = \"inject-energy\"\ntick = 0\ncell = [16, 0]\namount = 1.0".into(),
         format!("[[conditions.interventions]]\nkind = \"inject-material\"\ntick = 0\ncell = [0, 0]\namount = 1.0\ndirection = {direction}"),
         format!("[[conditions.interventions]]\nkind = \"edit-source\"\ntick = 0\nsource = 2\npower = 0.0\ndirection = [{}]", vec!["0.0"; 32].join(", ")),
@@ -722,10 +738,12 @@ energy = 3.0
 }
 
 #[test]
-fn trail_protocols_match_direct_dual_carrier_worlds_and_record_their_energy() {
+fn field_removal_protocols_match_direct_depletion_and_recovery_in_dual_carrier_worlds() {
     let (root, base) = fixture("trails");
     let mut raw = RunConfig::from_toml(&base).expect("configuration");
     raw.model = "field-ecology-v2".into();
+    // Depletion must encounter nutrient energy independently of source locations.
+    raw.field_initialization.energy_per_cell = 8.0;
     raw.v2 = Some(flife_core::V2Config {
         profile: "minimal".into(),
         enabled_features: vec!["dual-carrier-trails".into()],
@@ -735,7 +753,31 @@ fn trail_protocols_match_direct_dual_carrier_worlds_and_record_their_energy() {
     let protocol = r#"
 [[conditions.interventions]]
 kind = "inject-trail-region"
+tick = 1
+center = [0.5, 0.5]
+radius = 1.0
+amount = 2.0
+direction = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8]
+
+[[conditions.interventions]]
+kind = "remove-field-region"
 tick = 3
+carrier = "trail"
+center = [0.5, 0.5]
+radius = 1.0
+fraction = 1.0
+
+[[conditions.interventions]]
+kind = "remove-field-region"
+tick = 4
+carrier = "nutrient"
+center = [0.5, 0.5]
+radius = 1.0
+fraction = 0.5
+
+[[conditions.interventions]]
+kind = "inject-trail-region"
+tick = 6
 center = [0.5, 0.5]
 radius = 1.0
 amount = 2.0
@@ -745,30 +787,72 @@ direction = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8]
     let out = root.join("recorded");
     complete(&experiment, &out, &options(1));
     let rows = ExperimentCatalog::read(&out.join(EXPERIMENT_CATALOG_FILE))
-        .expect("catalog").runs().expect("runs");
+        .expect("catalog")
+        .runs()
+        .expect("runs");
     assert_eq!(rows.len(), 4);
     for row in rows {
-        let condition = experiment.conditions.iter()
-            .position(|condition| condition.name == row.condition).expect("condition");
-        let config = experiment.configuration(condition, row.seed).expect("configuration");
+        let condition = experiment
+            .conditions
+            .iter()
+            .position(|condition| condition.name == row.condition)
+            .expect("condition");
+        let config = experiment
+            .configuration(condition, row.seed)
+            .expect("configuration");
         let mut world = found(&config).expect("direct world");
         // Independent of ScheduledCommand and the experiment runner's adapter.
-        let command = Intervention::InjectTrailRegion {
-            center: [0.5, 0.5], radius: 1.0, amount: 2.0,
+        let injection = Intervention::InjectTrailRegion {
+            center: [0.5, 0.5],
+            radius: 1.0,
+            amount: 2.0,
             direction: [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8],
         };
-        let mut actual = None;
+        let actions = [
+            (1, injection),
+            (
+                3,
+                Intervention::RemoveFieldRegion {
+                    carrier: FieldCarrier::Trail,
+                    center: [0.5, 0.5],
+                    radius: 1.0,
+                    fraction: 1.0,
+                },
+            ),
+            (
+                4,
+                Intervention::RemoveFieldRegion {
+                    carrier: FieldCarrier::Nutrient,
+                    center: [0.5, 0.5],
+                    radius: 1.0,
+                    fraction: 0.5,
+                },
+            ),
+            (6, injection),
+        ];
+        let mut actual = Vec::new();
         for tick in 0..HORIZON {
-            let commands = if row.condition == "treated" && tick == 3 {
-                std::slice::from_ref(&command)
-            } else {
-                &[]
-            };
-            let Stepped::Published(report) = world.step_with(commands).expect("direct step") else {
+            let commands: Vec<_> = actions
+                .iter()
+                .filter(|(at, _)| row.condition == "treated" && *at == tick)
+                .map(|(_, command)| *command)
+                .collect();
+            let Stepped::Published(report) = world.step_with(&commands).expect("direct step")
+            else {
                 panic!("direct world paused");
             };
             if !commands.is_empty() {
-                actual = Some(report.interventions[0].applied);
+                let applied = report.interventions[0].applied;
+                assert!(applied > 0.0);
+                if matches!(commands[0], Intervention::RemoveFieldRegion { .. }) {
+                    assert_eq!(
+                        report.closure.flow(flife_core::ledger::Flow::CommandRemoval),
+                        applied
+                    );
+                } else {
+                    assert!(applied <= 2.0);
+                }
+                actual.push((tick, applied));
             }
         }
         let result: RunResult = serde_json::from_str(&row.result).expect("result");
@@ -777,11 +861,31 @@ direction = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8]
         assert_eq!(result.digest.as_deref(), Some(digest.as_str()));
         let manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
         let provenance = &manifest["provenance"];
-        if let Some(applied) = actual {
-            assert!(applied > 0.0 && applied <= 2.0);
-            assert_eq!(provenance["scheduled_interventions"][0]["kind"], "inject-trail-region");
-            assert_eq!(provenance["scheduled_interventions"][0]["direction"].as_array().expect("channels").len(), 8);
-            assert_eq!(provenance["intervention_outcomes"][0]["status"]["applied"], applied);
+        if row.condition == "treated" {
+            assert_eq!(actual.len(), 4);
+            assert_eq!(
+                provenance["scheduled_interventions"][0]["kind"],
+                "inject-trail-region"
+            );
+            assert_eq!(
+                provenance["scheduled_interventions"][0]["direction"]
+                    .as_array()
+                    .expect("channels")
+                    .len(),
+                8
+            );
+            assert_eq!(provenance["scheduled_interventions"][1]["carrier"], "trail");
+            assert_eq!(provenance["scheduled_interventions"][1]["fraction"], 1.0);
+            assert_eq!(provenance["scheduled_interventions"][2]["carrier"], "nutrient");
+            assert_eq!(provenance["scheduled_interventions"][2]["fraction"], 0.5);
+            let outcomes = provenance["intervention_outcomes"]
+                .as_array()
+                .expect("outcomes");
+            assert_eq!(outcomes.len(), actual.len());
+            for (outcome, (tick, applied)) in outcomes.iter().zip(actual) {
+                assert_eq!(outcome["status"]["tick"], tick);
+                assert_eq!(outcome["status"]["applied"], applied);
+            }
         } else {
             assert_eq!(provenance["interventions"], 0);
         }

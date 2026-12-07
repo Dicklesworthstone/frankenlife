@@ -64,6 +64,13 @@ brush cannot write an `m` that breaks `||m||₂ ≤ e`. And it adds `Interventio
 introduction (§12.3, §14.3): `count` new organisms, each endowed with declared energy, placed in one cell at the end
 of the tick, each drawn exactly as a founder with its identity would be.
 
+`Intervention::RemoveFieldRegion` depletes existing nutrient or trail material independently of organisms.
+It scales the chosen carrier's energy and signed moments in a periodic disk by `1 - fraction`, after
+transport and source deposition and in sealed order with the field injections. This supports nutrient
+withdrawal and trail erasure while keeping the other carrier untouched. `AppliedIntervention::applied`
+and `Flow::CommandRemoval` report actual energy removed from that observation field, not a requested
+fraction of the earlier committed field.
+
 Chosen-genome introduction (`Intervention::IntroduceClones { donor, cell, count, energy }`, FL-022)
 uses the same end-of-tick transaction, but each new genome copies the donor's topology, stored F32/F16
 parameter bits and complete heritable traits into a separate, fully quota-charged allocation. The donor is
@@ -229,6 +236,8 @@ each runs and owns the field.
 - FL-022: `Intervention::InjectMaterial { cell, amount, direction }` and `MATERIAL_CHANNELS` (32, one component
   per moment channel). `flife_field::sources::squared_norm` is now public, the one norm rule for a source's and a
   material's direction.
+- `Intervention::RemoveFieldRegion { center, radius, fraction, carrier }`, with `FieldCarrier::Nutrient`
+  and `FieldCarrier::Trail`; `name`/`from_name` use the exact `nutrient` and `trail` protocol tags.
 - FL-022: `Intervention::IntroduceOrganisms { cell, count, energy }` and `MAXIMUM_INTRODUCTION` (4096, the reference
   preset's founder count); `AppliedIntervention::introduced`, the organisms an introduction introduced (zero for
   anything else); `TickReport::introductions`, an `IntroductionEvent { organism, genome, topology }` per introduced
@@ -560,6 +569,17 @@ each runs and owns the field.
   `command-injection`: never more than declared, and within one `f32` ulp of the cell.
 - The interventions are checked before anything is prepared. A refused one changes nothing and does not stop the
   run. A non-finite cell after an admitted injection is a numerical fault like any other.
+- `RemoveFieldRegion` accepts finite fractions in `[0, 1]`. It uses the region injection's periodic cell-centre
+  disk and containing-cell fallback. Every selected energy and moment is multiplied by the same F64 retained
+  fraction and rounded once to F32; no energy correction is hidden in the ledger. Zero leaves every bit intact,
+  including signed-zero moments; one writes exact positive zero to all selected carrier planes. Very small
+  fractions can round to no stored change. Nutrient removal works in both field layouts; trail removal requires
+  a dual-carrier world even at fraction zero and is refused before preparation otherwise. The command itself
+  removes no organism, so `removed` and `introduced` are zero. Its effect on subsequent sensing and uptake is
+  ordinary model evolution. Injection followed by removal differs intentionally from removal followed by
+  injection, and both flows remain visible. `intervention` tests pin independent raw-cell values, wrapped and
+  subcell geometry, full/zero limits, carrier isolation and actual energy accounting; `tests/region_brush.rs`
+  exercises cancellation, worker neutrality, checkpoint continuation and unsupported-carrier refusal.
 - FL-022: a `RemoveOrganisms` applies at the boundary itself, before transport. It takes out every organism whose
   committed position lies within `radius` of `center` by the minimum-image distance, the circle included. The
   removed sense nothing, ask for nothing, pay nothing and leave no offspring in tick `n`. Each dies once, at its
@@ -570,7 +590,7 @@ each runs and owns the field.
 - An organism in two removals' disks at one boundary dies by the first in sealed order. A disk that holds no
   organism removes nothing, still applies, and leaves the tick exactly as it would be without it. The tick's
   deaths list phase 1's removals first, in sealed and then identity order. Its `interventions` list every
-  intervention in its sealed position, though removals apply before injections.
+  intervention in its sealed position, though organism removals apply before field commands.
 - A centre outside `[0, L_x) × [0, L_y)`, or a radius that is not finite, not strictly positive or above half the
   shorter world side, is refused before anything changes. Half the world is admitted.
 - FL-022: an `InjectMaterial` applies where and when an injection does, in sealed order with them. Its energy is

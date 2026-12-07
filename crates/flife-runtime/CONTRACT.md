@@ -535,6 +535,12 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   and checkpoint/journal replay (`tests/region_brush.rs`). Trail injections carry eight local Carrier-1
   components and require a dual-carrier world; session admission and checkpoint recovery refuse them otherwise
   before changing the command book or scientific state. Studio's E/M drag gestures emit the Carrier-0 commands.
+  `RemoveFieldRegion` uses `remove-field-region\0`, the exact NUL-terminated carrier name (`nutrient` or `trail`),
+  then centre x/y, radius and removal fraction as little-endian F64 bits. A finite fraction in `[0, 1]` scales
+  the chosen carrier's existing observation field after transport and sources, in sealed field-command order;
+  terminal applied energy is its actual F32 energy loss. Admission refuses unsupported trail removal before
+  reserving an identity, including for a zero fraction. Checkpoint and journal replay retain the carrier and
+  every payload bit, while retries never remove twice (`tests/region_brush.rs`).
   Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
   payloads alongside `EditSource`, which durably replaces source power and chemistry, and `ShiftSource`, which

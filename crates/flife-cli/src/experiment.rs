@@ -56,7 +56,7 @@ use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
     Sha256Stream, ValidatedConfig,
 };
-use flife_engine::{Intervention, World};
+use flife_engine::{FieldCarrier, Intervention, World};
 use flife_field::FieldGrid;
 use flife_runtime::{CommandBook, Journal};
 use flife_store::{CatalogedRun, ChunkStore, CommandJournal, ExperimentCatalog};
@@ -796,6 +796,24 @@ impl Experiment {
             intervention
                 .check(&grid)
                 .map_err(|error| spec_error(&path, error.to_string()))?;
+            if matches!(
+                intervention,
+                Intervention::InjectTrailRegion { .. }
+                    | Intervention::RemoveFieldRegion {
+                        carrier: FieldCarrier::Trail,
+                        ..
+                    }
+            ) && !config
+                .config()
+                .v2
+                .as_ref()
+                .is_some_and(|v2| v2.is_enabled(flife_core::V2Feature::DualCarrierTrails))
+            {
+                return Err(spec_error(
+                    &path,
+                    "trail intervention requires dual-carrier-trails",
+                ));
+            }
             if let Intervention::EditSource { source, .. }
             | Intervention::ShiftSource { source, .. } = intervention
                 && source >= config.config().sources.count

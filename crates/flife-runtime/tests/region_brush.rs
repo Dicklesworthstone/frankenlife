@@ -12,7 +12,7 @@ mod common;
 
 use common::{SESSION, advance, at, command, cx, ecology, found, lab, reference};
 use flife_core::{CoreError, Tick, ValidatedConfig, validate};
-use flife_engine::{Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS};
+use flife_engine::{FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS};
 use flife_runtime::{
     Admission, Cancellation, Command, CommandBook, CommandStatus, Outcome, Rejection, RunEnd,
     checkpoint, replay_journal, restore,
@@ -460,4 +460,179 @@ fn pending_trail_commands_and_cancellations_replay_from_a_checkpoint() {
     assert_eq!(restored.world.digest(), expected.digest());
     assert_eq!(restored.book.outcome_stream(), book.outcome_stream());
     assert_eq!(restored.book.history(), book.history());
+}
+
+fn field_removal(carrier: FieldCarrier, fraction: f64) -> Intervention {
+    Intervention::RemoveFieldRegion {
+        center: [-0.0, 1.5],
+        radius: 2.5,
+        fraction,
+        carrier,
+    }
+}
+
+#[test]
+fn field_removal_records_pin_carrier_fraction_and_signed_zero() {
+    for (carrier, tag) in [
+        (FieldCarrier::Nutrient, "nutrient"),
+        (FieldCarrier::Trail, "trail"),
+    ] {
+        let removing = command(4, at(7), field_removal(carrier, -0.0));
+        let mut expected = b"frankenlife.command.v1\0".to_vec();
+        expected.extend_from_slice(&7_u64.to_le_bytes());
+        expected.extend_from_slice(&4_u64.to_le_bytes());
+        expected.push(1);
+        expected.extend_from_slice(&7_u64.to_le_bytes());
+        expected.extend_from_slice(&[0, 0]);
+        expected.extend_from_slice(b"remove-field-region\0");
+        let carrier_at = expected.len();
+        expected.extend_from_slice(tag.as_bytes());
+        expected.push(0);
+        for scalar in [-0.0_f64, 1.5, 2.5, -0.0] {
+            expected.extend_from_slice(&scalar.to_le_bytes());
+        }
+        assert_eq!(removing.canonical_bytes(), expected);
+        let decoded = Command::from_canonical_bytes(&expected).expect("decode");
+        assert_eq!(decoded.canonical_bytes(), expected);
+        assert_eq!(decoded.content_hash(), removing.content_hash());
+        assert_ne!(
+            removing.content_hash(),
+            command(4, at(7), field_removal(carrier, 0.0)).content_hash(),
+            "a retry preserves the sign bit even when both fractions are no-ops"
+        );
+        let mut unknown_carrier = expected.clone();
+        unknown_carrier[carrier_at] = b'X';
+        let mut extended = expected.clone();
+        extended.push(0);
+        for damaged in [expected[..expected.len() - 1].to_vec(), unknown_carrier, extended] {
+            assert!(matches!(
+                Command::from_canonical_bytes(&damaged),
+                Err(CoreError::IncompatibleCheckpoint { .. })
+            ));
+        }
+    }
+    assert_ne!(
+        command(4, at(7), field_removal(FieldCarrier::Nutrient, 0.5)).content_hash(),
+        command(4, at(7), field_removal(FieldCarrier::Trail, 0.5)).content_hash()
+    );
+}
+
+#[test]
+fn session_field_removal_refuses_unsupported_carriers_without_reserving_the_id() {
+    let mut raw = ecology(&[]).config().clone();
+    raw.population.initial_count = 8;
+    raw.population.maximum_count = 64;
+    let config = validate(raw).expect("small ecology");
+    let valid = command(1, at(0), field_removal(FieldCarrier::Nutrient, 0.5));
+    for seed in [1, 41] {
+        let (_, closed) = lab(seed, &config, |handle| {
+            vec![Box::pin(async move {
+                let cx = cx();
+                for fraction in [0.0, 1.0] {
+                    let invalid = command(1, at(0), field_removal(FieldCarrier::Trail, fraction));
+                    assert!(matches!(
+                        handle.submit(&cx, invalid).await.expect("submit unsupported"),
+                        Admission::Rejected(Rejection::Invalid(CoreError::MissingCapability { .. }))
+                    ));
+                }
+                assert_eq!(handle.status(&cx, valid.id).await.expect("status"), None);
+                assert!(matches!(
+                    handle.submit(&cx, valid).await.expect("submit nutrient removal"),
+                    Admission::Accepted { retry: false, .. }
+                ));
+                assert!(matches!(
+                    handle.run_until(&cx, Tick::new(2)).await.expect("run"),
+                    RunEnd::Reached(_)
+                ));
+                assert!(matches!(
+                    handle.submit(&cx, valid).await.expect("retry"),
+                    Admission::Accepted { retry: true, .. }
+                ));
+                handle.close(&cx).await.expect("close");
+            })]
+        });
+        assert_eq!(closed.book.admitted(), 1);
+        assert_eq!(closed.book.outcome_cursor(), 1);
+        assert_eq!(
+            closed.world.digest(),
+            reference(&config, 2, &[(0, valid.intervention)]).digest()
+        );
+    }
+}
+
+#[test]
+fn field_removal_pending_commands_cancel_and_replay_once_from_checkpoints() {
+    for (base, carrier, injection) in [
+        (
+            ecology(&[]),
+            FieldCarrier::Nutrient,
+            energy([0.25, 1.5], 2.5, 8.0),
+        ),
+        (
+            trail_config(),
+            FieldCarrier::Trail,
+            trail([0.25, 1.5], 2.5, 8.0),
+        ),
+    ] {
+        let mut raw = base.config().clone();
+        raw.population.initial_count = 8;
+        raw.population.maximum_count = 64;
+        let config = validate(raw).expect("small ecology");
+        let mut world = found(&config);
+        let mut book = CommandBook::new(SESSION, config.config_hash(), 16);
+        let inject = command(1, at(0), injection);
+        let early = command(2, at(0), field_removal(carrier, 0.25));
+        let late = command(3, at(5), field_removal(carrier, 1.0));
+        let cancelled = command(4, at(3), field_removal(carrier, 0.75));
+        for command in [inject, early, late, cancelled] {
+            world
+                .check_intervention(&command.intervention)
+                .expect("supported");
+            assert!(matches!(
+                book.admit(command, world.tick(), world.field().grid(), false),
+                Admission::Accepted { retry: false, .. }
+            ));
+        }
+        while world.tick().get() < 2 {
+            advance(&mut world, &mut book);
+        }
+        let bytes = checkpoint(&world, &book).expect("checkpoint");
+        let mut restored = restore(&bytes, NumericalProfile::reference_f32().expect("profile"))
+            .expect("restore");
+        assert_eq!(
+            checkpoint(&restored.world, &restored.book).expect("re-encode"),
+            bytes
+        );
+        assert!(matches!(
+            book.cancel(cancelled.id, world.tick()),
+            Cancellation::Cancelled { .. }
+        ));
+        while world.tick().get() < 6 {
+            advance(&mut world, &mut book);
+        }
+        replay_journal(&mut restored.world, &mut restored.book, &book.history()).expect("replay");
+        let expected = reference(
+            &config,
+            6,
+            &[(0, inject.intervention), (0, early.intervention), (5, late.intervention)],
+        );
+        assert_eq!(world.digest(), expected.digest());
+        assert_eq!(restored.world.digest(), expected.digest());
+        assert_eq!(restored.book.history(), book.history());
+        for removing in [early, late, cancelled] {
+            assert!(matches!(
+                restored.book.admit(
+                    removing,
+                    restored.world.tick(),
+                    restored.world.field().grid(),
+                    false
+                ),
+                Admission::Accepted { retry: true, .. }
+            ));
+        }
+        let next = advance(&mut world, &mut book);
+        let replayed = advance(&mut restored.world, &mut restored.book);
+        assert_eq!(next, replayed);
+        assert!(next.interventions.is_empty());
+    }
 }

@@ -676,6 +676,67 @@ fn trail_region_timeline_preserves_exact_payload_and_carrier() {
     }
 }
 
+/// A field depletion is replayed on its recorded carrier with the exact
+/// fraction and world-space disk, independently of the viewer's mappings.
+#[test]
+fn field_depletion_timeline_preserves_exact_fraction_geometry_and_carrier() {
+    for (carrier, name) in [
+        (flife_engine::FieldCarrier::Nutrient, "nutrient"),
+        (flife_engine::FieldCarrier::Trail, "trail"),
+    ] {
+        let command = Intervention::RemoveFieldRegion {
+            center: [0.25, -0.0],
+            radius: 2.5,
+            fraction: 0.1,
+            carrier,
+        };
+        let record = TimelineIntervention::from(&command);
+        let line = serde_json::to_string(&record).expect("written");
+        assert_eq!(
+            line,
+            format!(
+                "{{\"kind\":\"remove-field-region\",\"center\":[\"3fd0000000000000\",\"8000000000000000\"],\"radius\":\"4004000000000000\",\"fraction\":\"3fb999999999999a\",\"carrier\":\"{name}\"}}"
+            )
+        );
+        let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+        let restored = read.intervention().expect("field depletion");
+        assert_eq!(TimelineIntervention::from(&restored), record);
+        let Intervention::RemoveFieldRegion {
+            center,
+            radius,
+            fraction,
+            carrier: restored_carrier,
+        } = restored else {
+            panic!("field depletion stays a field operation");
+        };
+        assert_eq!(center.map(f64::to_bits), [0x3fd0_0000_0000_0000, 0x8000_0000_0000_0000]);
+        assert_eq!(radius.to_bits(), 0x4004_0000_0000_0000);
+        assert_eq!(fraction.to_bits(), 0x3fb9_9999_9999_999a);
+        assert_eq!(restored_carrier, carrier);
+    }
+    for carrier in ["", "organisms", "0", "trails"] {
+        let record = TimelineIntervention::RemoveFieldRegion {
+            center: [Exact(0.0), Exact(0.0)],
+            radius: Exact(1.0),
+            fraction: Exact(1.0),
+            carrier: carrier.into(),
+        };
+        assert!(matches!(
+            record.intervention(),
+            Err(CoreError::NumericalInvalid {
+                quantity: "timeline intervention",
+                ..
+            })
+        ));
+    }
+    for malformed in [
+        r#"{"kind":"remove-field-region","center":["0000000000000000","0000000000000000"],"radius":"3ff0000000000000","fraction":"3ff0000000000000"}"#,
+        r#"{"kind":"remove-field-region","center":["0000000000000000","0000000000000000"],"radius":"3ff0000000000000","fraction":0.5,"carrier":"nutrient"}"#,
+    ] {
+        assert!(serde_json::from_str::<TimelineIntervention>(malformed).is_err());
+    }
+}
+
 /// A material region's channel count is part of its ABI; a shortened or
 /// extended direction never silently becomes a different composition.
 #[test]

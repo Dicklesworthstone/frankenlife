@@ -8,8 +8,8 @@ use std::num::NonZeroUsize;
 use flife_core::checkpoint::{CheckpointReader, CheckpointWriter};
 use flife_core::{CoreError, Flow, RunConfig, ValidatedConfig, validate};
 use flife_engine::{
-    Advance, Arrangement, Intervention, MATERIAL_CHANNELS, NumericalProfile, Stepped, TRAIL_CHANNELS,
-    TickReport, WORLD_CHECKPOINT_CHUNKS, World,
+    Advance, Arrangement, FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile,
+    Stepped, TRAIL_CHANNELS, TickReport, WORLD_CHECKPOINT_CHUNKS, World,
 };
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
@@ -131,6 +131,35 @@ fn trail_brush_candidates_cancel_cleanly_and_replay_across_workers_and_checkpoin
     );
 }
 
+#[test]
+fn field_removal_candidates_cancel_and_replay_with_both_carriers() {
+    for (base, carrier, injection) in [
+        (ecology(), FieldCarrier::Nutrient, brush(None)),
+        (
+            trail_ecology(),
+            FieldCarrier::Trail,
+            trail([0.0; TRAIL_CHANNELS]),
+        ),
+    ] {
+        let mut raw = base.config().clone();
+        raw.population.initial_count = 8;
+        raw.population.maximum_count = 64;
+        let config = validate(raw).expect("small removal ecology");
+        cancellation_and_replay(
+            &config,
+            [
+                injection,
+                Intervention::RemoveFieldRegion {
+                    center: [0.0, 31.75],
+                    radius: 3.5,
+                    fraction: 0.5,
+                    carrier,
+                },
+            ],
+        );
+    }
+}
+
 fn cancellation_and_replay(config: &ValidatedConfig, commands: [Intervention; 2]) {
     let mut direct = found(config, 1);
     let mut cancelled = found(config, 4);
@@ -152,12 +181,25 @@ fn cancellation_and_replay(config: &ValidatedConfig, commands: [Intervention; 2]
     let actual = published(cancelled.step_with(&commands).expect("retried tick"));
     assert_eq!(actual, expected);
     assert_eq!(cancelled.digest(), direct.digest());
-    assert_eq!(
-        actual.closure.flow(Flow::CommandInjection),
-        actual.interventions.iter().map(|record| record.applied).sum::<f64>()
-    );
+    for (flow, removal) in [(Flow::CommandInjection, false), (Flow::CommandRemoval, true)] {
+        assert_eq!(
+            actual.closure.flow(flow),
+            actual
+                .interventions
+                .iter()
+                .filter(|record| {
+                    matches!(record.intervention, Intervention::RemoveFieldRegion { .. })
+                        == removal
+                })
+                .map(|record| record.applied)
+                .sum::<f64>()
+        );
+    }
     for record in &actual.interventions {
-        assert!(record.applied > 0.0 && record.applied <= record.intervention.declared_energy());
+        assert!(record.applied > 0.0);
+        if !matches!(record.intervention, Intervention::RemoveFieldRegion { .. }) {
+            assert!(record.applied <= record.intervention.declared_energy());
+        }
     }
 
     let mut writer = CheckpointWriter::new(&config.config().model);
@@ -220,6 +262,77 @@ fn trail_capability_and_payload_refusals_leave_the_world_running() {
     let report = published(dual.step_with(&[command]).expect("valid trail after refusal"));
     assert!(report.interventions[0].applied > 0.0);
     assert_eq!(report.closure.flow(Flow::CommandInjection), report.interventions[0].applied);
+}
+
+#[test]
+fn field_removal_refusals_and_zero_fraction_leave_the_world_running() {
+    let mut raw = ecology().config().clone();
+    raw.population.initial_count = 8;
+    raw.population.maximum_count = 64;
+    let config = validate(raw).expect("small removal ecology");
+    let mut world = found(&config, 1);
+    let before = world.digest();
+    for fraction in [0.0, 1.0] {
+        assert!(matches!(
+            world.advance_with(&[Intervention::RemoveFieldRegion {
+                center: [0.0, 0.0],
+                radius: 1.0,
+                fraction,
+                carrier: FieldCarrier::Trail,
+            }]),
+            Err(CoreError::MissingCapability { .. })
+        ));
+        assert_eq!(world.digest(), before);
+    }
+    for fraction in [-f64::EPSILON, 1.0_f64.next_up(), f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            world.advance_with(&[Intervention::RemoveFieldRegion {
+                center: [0.0, 0.0],
+                radius: 1.0,
+                fraction,
+                carrier: FieldCarrier::Nutrient,
+            }]),
+            Err(CoreError::NumericalInvalid { .. })
+        ));
+        assert_eq!(world.digest(), before);
+    }
+    let mut control = found(&config, 1);
+    let expected = published(control.step().expect("control"));
+    let actual = published(
+        world
+            .step_with(&[Intervention::RemoveFieldRegion {
+                center: [0.0, 0.0],
+                radius: 1.0,
+                fraction: -0.0,
+                carrier: FieldCarrier::Nutrient,
+            }])
+            .expect("zero removal"),
+    );
+    assert_eq!(world.digest(), control.digest());
+    assert_eq!(actual.closure, expected.closure);
+    assert_eq!(actual.interventions[0].applied, 0.0);
+    let report = published(
+        world
+            .step_with(&[
+                Intervention::InjectEnergyRegion {
+                    center: [0.0, 0.0],
+                    radius: 1.0,
+                    amount: 8.0,
+                },
+                Intervention::RemoveFieldRegion {
+                    center: [0.0, 0.0],
+                    radius: 1.0,
+                    fraction: 1.0,
+                    carrier: FieldCarrier::Nutrient,
+                },
+            ])
+            .expect("full nutrient removal after refusals"),
+    );
+    assert!(report.interventions[1].applied > 0.0);
+    assert_eq!(
+        report.closure.flow(Flow::CommandRemoval),
+        report.interventions[1].applied
+    );
 }
 
 #[test]

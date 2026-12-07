@@ -2055,3 +2055,127 @@ fn trail_strokes_apply_on_the_real_dual_carrier_session_and_refuse_single_carrie
     assert_eq!(closed.boundary.tick, Tick::ZERO);
     assert_eq!(closed.world.digest(), before);
 }
+
+#[test]
+fn field_depletion_disks_capture_fraction_without_needing_a_selected_organism() {
+    let viewport = Viewport::fit([32.0, 32.0], [640, 640]).expect("fit");
+    for (brush, carrier) in [
+        (Brush::DepleteNutrient, flife_engine::FieldCarrier::Nutrient),
+        (Brush::DepleteTrail, flife_engine::FieldCarrier::Trail),
+    ] {
+        let settings = BrushSettings::DEFAULT
+            .adjusted_depletion(brush, false)
+            .adjusted_depletion(brush, false);
+        let supplies = Supplies { settings, ..NONE };
+        let clicked = stroke(brush, &viewport, [640.0, 640.0], [32, 32], [5.0, 5.0], &supplies)
+            .expect("click needs no composition or donor");
+        let expected = Stroke::DepleteField {
+            center: [0.25, 0.25], radius: 0.6, fraction: 0.5, carrier,
+        };
+        assert_eq!(clicked, expected);
+        assert_eq!(clicked.cell(), None);
+        assert_eq!(clicked.brush(), brush);
+        assert_eq!(clicked.disposed(Disposition::Recycle), expected);
+        assert_eq!(clicked.intervention(), Intervention::RemoveFieldRegion {
+            center: [0.25, 0.25], radius: 0.6, fraction: 0.5, carrier,
+        });
+        let shown = preview(brush, &viewport, Some([640.0, 640.0]), [32, 32], Some([5.0, 5.0]), &supplies);
+        assert_eq!(shown, Preview::Stroke { stroke: expected, region: None });
+        assert_eq!(preview_region(&shown), Some(Region {
+            shape: RegionShape::Disc { center: [0.25, 0.25], radius: 0.6 },
+            effect: RegionEffect::Removes,
+        }));
+        let drawn = drawn_brush(brush, &viewport, [640.0, 640.0], [630.0, 5.0], [670.0, 5.0], &supplies);
+        assert_eq!(drawn, Some(Stroke::DepleteField {
+            center: [31.5, 0.25], radius: 2.0, fraction: 0.5, carrier,
+        }));
+        assert_eq!(settings.scaled(brush, true), settings);
+        assert_eq!(settings.amount(brush), None);
+    }
+    assert_eq!(preview_region(&Preview::TrailDepletionUnavailable), None);
+}
+
+#[test]
+fn field_depletion_strokes_match_the_real_session_and_preserve_carrier_admission() {
+    let viewport = Viewport::fit([32.0, 32.0], [640, 640]).expect("fit");
+    for (brush, carrier) in [
+        (Brush::DepleteNutrient, flife_engine::FieldCarrier::Nutrient),
+        (Brush::DepleteTrail, flife_engine::FieldCarrier::Trail),
+    ] {
+        let mut raw = small().config().clone();
+        if carrier == flife_engine::FieldCarrier::Trail {
+            raw.model = "field-ecology-v2".into();
+            raw.v2 = Some(flife_core::V2Config {
+                profile: "minimal".into(),
+                enabled_features: vec!["dual-carrier-trails".into()],
+                ..Default::default()
+            });
+        }
+        let config = validate(raw).expect("world");
+        let mut direct = found(&config);
+        let injection = if carrier == flife_engine::FieldCarrier::Nutrient {
+            Stroke::EnergyRegion { center: [0.25, 0.25], radius: 2.0, amount: 64.0 }
+        } else {
+            Stroke::TrailRegion {
+                center: [0.25, 0.25], radius: 2.0, amount: 64.0, direction: [0.0; TRAIL_CHANNELS],
+            }
+        };
+        let supplies = Supplies {
+            settings: BrushSettings::DEFAULT
+                .adjusted_depletion(brush, false)
+                .adjusted_depletion(brush, false),
+            ..NONE
+        };
+        let strokes = [
+            injection,
+            stroke(brush, &viewport, [640.0, 640.0], [32, 32], [5.0, 5.0], &supplies).expect("click"),
+            drawn_brush(brush, &viewport, [640.0, 640.0], [630.0, 5.0], [670.0, 5.0], &NONE).expect("drawn disk"),
+        ];
+        // Independent world-space payloads: the UI conversion does not
+        // compute the oracle's geometry or captured removal fractions.
+        let oracle = [
+            injection.intervention(),
+            Intervention::RemoveFieldRegion {
+                center: [0.25, 0.25], radius: 0.6, fraction: 0.5, carrier,
+            },
+            Intervention::RemoveFieldRegion {
+                center: [31.5, 0.25], radius: 2.0, fraction: 1.0, carrier,
+            },
+        ];
+        let session = spawn(&config);
+        for stroke in strokes {
+            session.send(Intent::Intervene { stroke, seen: Tick::ZERO }).expect("offered");
+        }
+        let statuses = gather(&session, Vec::new(), |statuses| count(statuses, is_submitted) == 3);
+        assert_eq!(count(&statuses, is_finished), 0);
+        session.send(Intent::Step).expect("step offered");
+        let statuses = gather(&session, statuses, |statuses| count(statuses, is_finished) == 3);
+        let reports = step_with(&mut direct, &oracle);
+        for ((_, tick, published, energy), report) in applied(&statuses).iter().zip(&reports) {
+            assert_eq!((*tick, *published), (Tick::ZERO, Tick::new(1)));
+            assert_eq!(energy.to_bits(), report.applied.to_bits());
+            assert!(*energy > 0.0);
+            assert_eq!(report.removed, 0, "field depletion removes no organisms");
+        }
+        let closed = session.close().expect("closes");
+        assert_eq!(closed.boundary.tick, Tick::new(1));
+        assert_eq!(closed.world.digest(), direct.digest());
+    }
+    let config = small();
+    let before = found(&config).digest();
+    let session = spawn(&config);
+    session.send(Intent::Intervene {
+        stroke: Stroke::DepleteField {
+            center: [0.25, 0.25], radius: 0.6, fraction: 1.0,
+            carrier: flife_engine::FieldCarrier::Trail,
+        },
+        seen: Tick::ZERO,
+    }).expect("offered");
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        statuses.iter().any(|status| matches!(status, Status::Refused { .. }))
+    });
+    assert_eq!(count(&statuses, is_submitted), 0);
+    let closed = session.close().expect("closes");
+    assert_eq!(closed.world.digest(), before);
+    assert_eq!(closed.boundary.tick, Tick::ZERO);
+}

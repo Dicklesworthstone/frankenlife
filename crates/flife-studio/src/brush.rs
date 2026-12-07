@@ -8,6 +8,8 @@
 //! | removal | X | `RemoveOrganisms` in a disk [`BRUSH_RADIUS_POINTS`] in radius on screen about the click, `recycle`d as deaths are; a drag draws the disk instead ([`drawn`]) |
 //! | material | M | `InjectMaterial` of [`BRUSH_ENERGY`] into the cell under the click, its composition the selected organism's affinity direction ([`material_for`]) |
 //! | trail | Shift+M | `InjectTrailRegion` of [`BRUSH_ENERGY`] over a [`BRUSH_RADIUS_POINTS`] disk, using the selected affinity's eight trail components ([`trail_for`]) |
+//! | nutrient depletion | Shift+E | `RemoveFieldRegion` removes a chosen fraction of nutrient field energy and moments in a disk |
+//! | trail depletion | Shift+R | `RemoveFieldRegion` removes a chosen fraction of trail field energy and moments in a disk |
 //! | introduction | I | `IntroduceOrganisms`: [`BRUSH_INTRODUCTION`] founder-drawn organisms in the cell under the click, each with a founder's endowment |
 //! | cloning | K | `IntroduceClones`: exact copies of the selected organism's genome in the cell under the click, with fresh founder state and external endowments |
 //! | source | S | `EditSource` applies the selected source's draft power and composition; a drag translates its path with `ShiftSource` |
@@ -18,6 +20,9 @@
 //! `/` keys change; a stroke carries what they were at its click or release.
 //! Energy, material and trail drags draw the same disk as removal ([`drawn_brush`]);
 //! their amount is the total energy spread over that disk, not per cell.
+//! Depletion brushes use the same disks and remove 25%, 50%, 75% or 100%
+//! of the chosen carrier at the command boundary; `[` and `]` select the
+//! fraction. They do not remove organisms or turn off sources.
 //!
 //! The payload is world-space: a cell index on the field grid, or a world
 //! centre and a radius in world units, with the material's composition and
@@ -34,7 +39,7 @@
 //! whether the stroke adds energy or removes it.
 
 use flife_core::ids::OrganismId;
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
+use flife_engine::{Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
 use flife_field::sources::unit_direction;
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 
@@ -63,6 +68,10 @@ pub enum Brush {
     /// Adds declared trail energy over a periodic disk, with composition
     /// templated from the selected affinity's last eight components.
     Trail,
+    /// Removes nutrient field energy and moments within a periodic disk.
+    DepleteNutrient,
+    /// Removes trail field energy and moments within a periodic disk.
+    DepleteTrail,
     /// Introduces founder-drawn organisms in the field cell under a click.
     Introduction,
     /// Introduces exact copies of the selected organism's genome in the
@@ -82,6 +91,8 @@ impl Brush {
             Self::Removal => "removal",
             Self::Material => "material",
             Self::Trail => "trail",
+            Self::DepleteNutrient => "deplete-nutrient",
+            Self::DepleteTrail => "deplete-trail",
             Self::Introduction => "introduction",
             Self::Cloning => "cloning",
             Self::Source => "source",
@@ -151,6 +162,17 @@ pub enum Stroke {
         /// The eight Carrier-1 components per unit energy, `‖direction‖₂ ≤ 1`.
         direction: [f64; TRAIL_CHANNELS],
     },
+    /// Removes a fraction of one carrier's field energy and moments in a disk.
+    DepleteField {
+        /// A world position in `[0, L_x) × [0, L_y)`.
+        center: [f64; 2],
+        /// In world units.
+        radius: f64,
+        /// The fraction removed from each affected cell, in `[0, 1]`.
+        fraction: f64,
+        /// The field reservoir being depleted; organisms are not removed.
+        carrier: FieldCarrier,
+    },
     /// Founder-drawn organisms into one field cell.
     Introduction {
         /// The cell's `[x, y]` index on the field grid.
@@ -205,6 +227,7 @@ impl Stroke {
             Self::EnergyRegion { .. }
             | Self::MaterialRegion { .. }
             | Self::TrailRegion { .. }
+            | Self::DepleteField { .. }
             | Self::Removal { .. }
             | Self::SourceEdit { .. }
             | Self::SourceShift { .. } => None,
@@ -219,6 +242,10 @@ impl Stroke {
             Self::Removal { .. } => Brush::Removal,
             Self::Material { .. } | Self::MaterialRegion { .. } => Brush::Material,
             Self::TrailRegion { .. } => Brush::Trail,
+            Self::DepleteField { carrier, .. } => match carrier {
+                FieldCarrier::Nutrient => Brush::DepleteNutrient,
+                FieldCarrier::Trail => Brush::DepleteTrail,
+            },
             Self::Introduction { .. } => Brush::Introduction,
             Self::Cloning { .. } => Brush::Cloning,
             Self::SourceEdit { .. } | Self::SourceShift { .. } => Brush::Source,
@@ -243,7 +270,7 @@ impl Stroke {
     /// [`Intervention::InjectEnergyRegion`],
     /// [`Intervention::RemoveOrganisms`] with its disposition,
     /// [`Intervention::InjectMaterial`], [`Intervention::InjectMaterialRegion`],
-    /// [`Intervention::InjectTrailRegion`], or
+    /// [`Intervention::InjectTrailRegion`], [`Intervention::RemoveFieldRegion`], or
     /// [`Intervention::IntroduceOrganisms`] or [`Intervention::IntroduceClones`].
     #[must_use]
     pub const fn intervention(self) -> Intervention {
@@ -297,6 +324,17 @@ impl Stroke {
                 radius,
                 amount,
                 direction,
+            },
+            Self::DepleteField {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => Intervention::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
             },
             Self::Introduction {
                 cell,
@@ -375,6 +413,8 @@ pub struct BrushSettings {
     energy: i8,
     material: i8,
     trail: i8,
+    nutrient_depletion: u8,
+    trail_depletion: u8,
     introduction: i8,
     cloning: i8,
     disposition: Disposition,
@@ -393,6 +433,8 @@ impl BrushSettings {
         energy: 0,
         material: 0,
         trail: 0,
+        nutrient_depletion: 4,
+        trail_depletion: 4,
         introduction: 0,
         cloning: 0,
         disposition: Disposition::Recycle,
@@ -406,9 +448,50 @@ impl BrushSettings {
             Brush::Energy => self.energy,
             Brush::Material => self.material,
             Brush::Trail => self.trail,
-            Brush::Removal | Brush::Introduction | Brush::Cloning | Brush::Source => return None,
+            Brush::Removal
+            | Brush::DepleteNutrient
+            | Brush::DepleteTrail
+            | Brush::Introduction
+            | Brush::Cloning
+            | Brush::Source => return None,
         };
         Some(BRUSH_ENERGY * 2.0_f64.powi(i32::from(step)))
+    }
+
+    /// The fraction of field energy removed by a depletion brush: one to four
+    /// quarters, independently for each carrier. `None` for other brushes.
+    #[must_use]
+    pub fn fraction(self, brush: Brush) -> Option<f64> {
+        let quarters = match brush {
+            Brush::DepleteNutrient => self.nutrient_depletion,
+            Brush::DepleteTrail => self.trail_depletion,
+            _ => return None,
+        };
+        Some(f64::from(quarters) * 0.25)
+    }
+
+    /// Move one quarter through a depletion brush's `[25%, 100%]` range.
+    /// Other brush settings are unchanged, including at the end of the range.
+    #[must_use]
+    pub fn adjusted_depletion(self, brush: Brush, up: bool) -> Self {
+        let adjust = |value: u8| {
+            if up {
+                value.saturating_add(1).min(4)
+            } else {
+                value.saturating_sub(1).max(1)
+            }
+        };
+        match brush {
+            Brush::DepleteNutrient => Self {
+                nutrient_depletion: adjust(self.nutrient_depletion),
+                ..self
+            },
+            Brush::DepleteTrail => Self {
+                trail_depletion: adjust(self.trail_depletion),
+                ..self
+            },
+            _ => self,
+        }
     }
 
     /// The organisms a click of the introduction brush introduces:
@@ -472,7 +555,7 @@ impl BrushSettings {
                 cloning: step(self.cloning, INTRODUCTION_STEPS),
                 ..self
             },
-            Brush::Removal | Brush::Source => self,
+            Brush::Removal | Brush::DepleteNutrient | Brush::DepleteTrail | Brush::Source => self,
         }
     }
 
@@ -530,7 +613,7 @@ pub fn trail_for(material: &[f64; MATERIAL_CHANNELS]) -> Option<[f64; TRAIL_CHAN
 ///
 /// - Energy, material and either introduction: the cell whose square holds the
 ///   world point under the click, `⌊x / (L / cells)⌋` on each axis.
-/// - Removal and trail: centred on that world point, [`BRUSH_RADIUS_POINTS`] on
+/// - Removal, trail and field depletion: centred on that world point, [`BRUSH_RADIUS_POINTS`] on
 ///   screen at the drawable's density and the view's zoom, in world units,
 ///   and at most half the shorter world side.
 #[must_use]
@@ -577,6 +660,23 @@ pub fn stroke(
                 radius,
                 amount: settings.amount(Brush::Trail)?,
                 direction: trail_for(&supplies.material?)?,
+            })
+        }
+        Brush::DepleteNutrient | Brush::DepleteTrail => {
+            let Stroke::Removal { center, radius, .. } =
+                removal(viewport, logical, world, BRUSH_RADIUS_POINTS)?
+            else {
+                return None;
+            };
+            Some(Stroke::DepleteField {
+                center,
+                radius,
+                fraction: settings.fraction(brush)?,
+                carrier: if brush == Brush::DepleteNutrient {
+                    FieldCarrier::Nutrient
+                } else {
+                    FieldCarrier::Trail
+                },
             })
         }
         Brush::Introduction => Some(Stroke::Introduction {
@@ -641,7 +741,7 @@ pub fn drawn(
     )
 }
 
-/// A disk drawn by the energy, material, trail or removal brush, with exactly
+/// A disk drawn by an energy, material, trail, depletion or removal brush, with exactly
 /// [`drawn`]'s geometry. Energy, material and trail add the supplied amount once
 /// across the disk's cell centres, with the containing cell as fallback
 /// for a disk too small to reach any centre. The material's direction and
@@ -676,6 +776,16 @@ pub fn drawn_brush(
             radius,
             amount: supplies.settings.amount(brush)?,
             direction: trail_for(&supplies.material?)?,
+        }),
+        Brush::DepleteNutrient | Brush::DepleteTrail => Some(Stroke::DepleteField {
+            center,
+            radius,
+            fraction: supplies.settings.fraction(brush)?,
+            carrier: if brush == Brush::DepleteNutrient {
+                FieldCarrier::Nutrient
+            } else {
+                FieldCarrier::Trail
+            },
         }),
         Brush::Removal => Some(Stroke::Removal {
             center,
@@ -727,6 +837,8 @@ pub enum Preview {
     /// The current world has no trail carrier. Set by the presentation
     /// controller before a trail tool can be armed; no stroke is submitted.
     TrailUnavailable,
+    /// A trail-depletion request in a world without the trail carrier.
+    TrailDepletionUnavailable,
     /// No selected affinity with a nonzero, finite eight-component trail tail.
     NoTrailMaterial,
     /// Cloning over the world with no selected donor. No command is made.
@@ -866,7 +978,8 @@ pub fn preview_region(preview: &Preview) -> Option<Region> {
             Stroke::Removal { center, radius, .. }
             | Stroke::EnergyRegion { center, radius, .. }
             | Stroke::MaterialRegion { center, radius, .. }
-            | Stroke::TrailRegion { center, radius, .. },
+            | Stroke::TrailRegion { center, radius, .. }
+            | Stroke::DepleteField { center, radius, .. },
             None,
         ) => RegionShape::Disc {
             center: *center,
@@ -876,7 +989,7 @@ pub fn preview_region(preview: &Preview) -> Option<Region> {
     };
     Some(Region {
         shape,
-        effect: if matches!(stroke, Stroke::Removal { .. }) {
+        effect: if matches!(stroke, Stroke::Removal { .. } | Stroke::DepleteField { .. }) {
             RegionEffect::Removes
         } else {
             RegionEffect::Adds

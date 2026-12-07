@@ -1514,7 +1514,9 @@ impl Studio {
             .pointer()
             .map(|pointer| [pointer.x, pointer.y]);
         let settings = self.controls.settings();
-        let preview = if self.controls.trail_unavailable() {
+        let preview = if self.controls.trail_depletion_unavailable() {
+            Some(Preview::TrailDepletionUnavailable)
+        } else if self.controls.trail_unavailable() {
             Some(Preview::TrailUnavailable)
         } else {
             self.controls

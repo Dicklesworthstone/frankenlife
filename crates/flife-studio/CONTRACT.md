@@ -134,12 +134,15 @@ directory, with its pending commands and its checkpoint chain.
     | `[` or `]` | show the field's chosen component, then choose the previous or next of its 32 channels, wrapping (FL-019) |
     | 0 | the whole torus again (a `CameraMove::Reset`) |
     | E | arm the energy brush, or disarm it (FL-022) |
+    | Shift+E | arm nutrient-field depletion |
+    | Shift+R | arm trail-field depletion when `dual-carrier-trails` is enabled |
     | X | arm the removal brush, or disarm it (FL-022) |
     | M | arm the material brush, or disarm it (FL-022) |
     | Shift+M | arm the trail brush when `dual-carrier-trails` is enabled; otherwise explain its unavailability |
     | I | arm the introduction brush, or disarm it (FL-022) |
     | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
     | S | arm the source editor; brackets choose a source, minus/equal edit draft power, slash copies inspected affinity; click applies the draft, drag shifts the selected path |
+    | `[` or `]` with a depletion brush | decrease or increase the removed fraction through 25%, 50%, 75%, 100% |
     | W (without ⌘) | dump the selected organism's whole controller (a `CameraMove::Weights`, FL-021) |
     | T | track the selected organism, or stop (a `CameraMove::Track`, plan §14.3) |
     | G | arm the measuring tool, or put it and its disk away (plan §14.3's temporary measurement region) |
@@ -254,7 +257,7 @@ directory, with its pending commands and its checkpoint chain.
   `Studio::resumed()` is `Some(Resumed { checkpoint, skipped, tick })` for a resumed Studio: the checkpoint it
   restored (`None` when only the founding world and journal were there), the checkpoints skipped as invalid, and
   the tick it opened at.
-- `brush` (FL-022): `Brush::{Energy, Removal, Material, Trail, Introduction, Cloning, Source}` and `Stroke`, a click's world-space payload.
+- `brush` (FL-022): `Brush::{Energy, Removal, Material, Trail, DepleteNutrient, DepleteTrail, Introduction, Cloning, Source}` and `Stroke`, a click's world-space payload.
   `preview(brush, viewport, logical, cells, pointer, supplies)` is plan §14.3's preview: `Preview::Stroke` with
   exactly the stroke `stroke` makes for a click at the pointer and, for a cell, that cell's world rectangle
   (`cell_region`), or `OffWorld` (no pointer or content area, or the margin), or `NoMaterial` (the material brush
@@ -301,6 +304,18 @@ directory, with its pending commands and its checkpoint chain.
   notice. Switching into or out of the trail brush, disabling its capability, or losing focus/capture discards
   its held gesture. One release queues one stroke with the amount captured at release, through the existing
   `Intent::Intervene` owner path and its durable command/timeline payload. Plain M and T retain their meanings.
+  `DepleteNutrient` (Shift+E) and `DepleteTrail` (Shift+R) make `Stroke::DepleteField` on click and drag,
+  with the same periodic disk geometry and a separately remembered fraction per carrier. Brackets choose
+  25%, 50%, 75% or 100%, initially 100%; they resume their field-channel function with another brush armed.
+  Depletion needs no selected organism or composition. Its preview states the chosen carrier, percentage and
+  radius, and that organisms remain; its disk uses the removal colour. The command is `RemoveFieldRegion`,
+  removing that fraction of the chosen field reservoir and proportionally scaling its moments at the sealed
+  boundary. It does not delete organisms or disable sources. Actual removed energy is returned by the session.
+  Nutrient depletion is available on both models. Trail depletion uses the same scientific capability gate
+  as trail injection and explains `TrailDepletionUnavailable` when absent, with the previous tool disarmed.
+  Tool changes, focus/capture loss and loss of the trail capability cancel held gestures. Each release submits
+  one exact carrier/fraction payload; JSON records include both fields, and the timeline preserves geometry
+  and fraction bits while refusing unknown or missing carrier names. Plain E and R keep their original behavior.
   `stroke(brush, viewport, logical, cells, at, supplies)` maps the logical point `at` through the viewport to the
   world point under it, `None` in the letterbox margin or while the content area is empty. `Supplies::settings`
   is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and separate counts
@@ -734,6 +749,9 @@ presentation state, not scientific state.
 - `tests/brush.rs` (12 tests, FL-022, no window):
   - Trail-brush regressions cover signed affinity-tail normalization, Carrier-0 exclusion, periodic click/drag
     geometry, independent amount settings, exact canonical payloads, and applying the stroke to a real V2 world.
+  - Field-depletion regressions cover independent quarter-step settings, periodic click/drag geometry and
+    removal outlines without a selected organism, real V1 nutrient and V2 trail session applications matching
+    hand-specified direct-world commands, exact returned energy, and refusal of trail depletion on V1.
   - the preview at every point of the lattice, for every brush with and without a material, at fit, zoomed 2.75
     and across the seams, is `Preview::Stroke` of exactly `stroke`'s stroke there, a cell's region holding the
     world point, outlined (`preview_region`) as that cell, or the removal's disc, adding energy except for a
@@ -825,6 +843,10 @@ presentation state, not scientific state.
     unavailable capability and missing direction have explicit messages. The bounded-font test includes every
     trail energy setting and its two composition rows. These are added regression targets, not a claim that
     native-window or GPU qualification was performed in this change.
+  - Depletion previews state the carrier and removed percentage; all four fractions of both brushes join the
+    existing longest-overlay budget check. `tests/controls.rs` covers captured fractions, unchanged ordinary
+    shortcuts, capability refusals and gesture cancellation. The timeline's exact-bit format is covered by
+    `tests/timeline.rs::field_depletion_timeline_preserves_exact_fraction_geometry_and_carrier`.
   - each preview's line exactly: the energy, material and introduction brushes' cell and bounds, the removal's
     radius and recycled share, three significant digits of a fine grid's cell (`250.000 to 250.250`) and of a deep
     zoom's radius (`0.000123`), `1.23e5` from 100,000, 100% and 0% recycled, a removal dissipated and one taken

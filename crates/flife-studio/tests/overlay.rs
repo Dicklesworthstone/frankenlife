@@ -161,6 +161,14 @@ fn every_setting(brush: Brush) -> Vec<BrushSettings> {
         }
         return settings;
     }
+    if matches!(brush, Brush::DepleteNutrient | Brush::DepleteTrail) {
+        let mut settings = vec![BrushSettings::default()];
+        for _ in 1..4 {
+            let next = settings[settings.len() - 1].adjusted_depletion(brush, false);
+            settings.push(next);
+        }
+        return settings;
+    }
     let mut lowest = BrushSettings::default();
     while lowest.scaled(brush, false) != lowest {
         lowest = lowest.scaled(brush, false);
@@ -196,6 +204,16 @@ fn widest_preview(brush: Brush, settings: BrushSettings) -> BrushPreview {
             radius: 1.0e-7,
             amount: settings.amount(brush).expect("trail amount"),
             direction: [-0.25; TRAIL_CHANNELS],
+        },
+        Brush::DepleteNutrient | Brush::DepleteTrail => Stroke::DepleteField {
+            center: [0.0; 2],
+            radius: 1.0e-7,
+            fraction: settings.fraction(brush).expect("depletion fraction"),
+            carrier: if brush == Brush::DepleteNutrient {
+                flife_engine::FieldCarrier::Nutrient
+            } else {
+                flife_engine::FieldCarrier::Trail
+            },
         },
         Brush::Introduction => Stroke::Introduction {
             cell,
@@ -1333,6 +1351,8 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         Brush::Removal,
         Brush::Material,
         Brush::Trail,
+        Brush::DepleteNutrient,
+        Brush::DepleteTrail,
         Brush::Introduction,
         Brush::Cloning,
     ]
@@ -1360,7 +1380,7 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     .collect();
     // 13 amounts of each energy brush, 7 counts of each introduction,
     // 3 dispositions clicked and 3 drawn, and the measuring tool's 2.
-    assert_eq!(tools.len(), 13 + 3 + 13 + 13 + 7 + 7 + 3 + 2);
+    assert_eq!(tools.len(), 13 + 3 + 13 + 13 + 4 + 4 + 7 + 7 + 3 + 2);
     let mut most = (0, 0);
     for ((mapping, legend), (brush, preview, measuring, lines)) in keys
         .iter()
@@ -2232,4 +2252,32 @@ fn trail_previews_identify_carrier_total_energy_and_the_captured_affinity_templa
         ..state(&legend)
     });
     assert!(text.ends_with("trail brush unavailable: this world has no trail carrier"));
+}
+
+#[test]
+fn field_depletion_previews_name_the_carrier_and_fraction_without_organism_removal() {
+    for (carrier, name) in [
+        (flife_engine::FieldCarrier::Nutrient, "nutrient"),
+        (flife_engine::FieldCarrier::Trail, "trail"),
+    ] {
+        let stroke = Stroke::DepleteField {
+            center: [3.0, 4.0], radius: 2.0, fraction: 0.5, carrier,
+        };
+        for (preview, gesture, about) in [
+            (Preview::Stroke { stroke, region: None }, "a click", "the pointer"),
+            (Preview::Drawn { stroke: Some(stroke) }, "a release", "the press"),
+        ] {
+            assert_eq!(
+                preview_line(&BrushPreview { preview, recycle_fraction: 0.5 }),
+                format!("{gesture} removes 50% of {name} field energy and moments within 2.00 world units of {about}; organisms stay")
+            );
+        }
+    }
+    assert_eq!(
+        preview_line(&BrushPreview {
+            preview: Preview::TrailDepletionUnavailable,
+            recycle_fraction: 0.5,
+        }),
+        "trail depletion unavailable: this world has no trail carrier"
+    );
 }

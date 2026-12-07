@@ -493,6 +493,9 @@ pub fn preview_line(preview: &BrushPreview) -> String {
         Preview::TrailUnavailable => {
             return "trail brush unavailable: this world has no trail carrier".to_owned();
         }
+        Preview::TrailDepletionUnavailable => {
+            return "trail depletion unavailable: this world has no trail carrier".to_owned();
+        }
         Preview::NoTrailMaterial => {
             return "a click does nothing: select an organism with a nonzero affinity in trail channels".to_owned();
         }
@@ -554,6 +557,17 @@ pub fn preview_line(preview: &BrushPreview) -> String {
                 composition[1],
             )
         }
+        Stroke::DepleteField {
+            radius,
+            fraction,
+            carrier,
+            ..
+        } => format!(
+            "{gesture} removes {}% of {} field energy and moments within {} world units of {about}; organisms stay",
+            decimal(fraction * 100.0, 0),
+            carrier.name(),
+            decimal(radius, places(radius))
+        ),
         Stroke::Introduction {
             cell,
             count,

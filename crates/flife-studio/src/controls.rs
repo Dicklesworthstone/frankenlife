@@ -35,6 +35,8 @@
 //! | Esc, or ⌘W | close |
 //! | 0 | the whole torus again (zoom 1, centred) |
 //! | E | arm the energy brush, or disarm it (FL-022) |
+//! | Shift+E | arm nutrient-field depletion, without removing organisms |
+//! | Shift+R | arm trail-field depletion when `dual-carrier-trails` is enabled |
 //! | X | arm the removal brush, or disarm it (FL-022) |
 //! | M | arm the material brush, or disarm it (FL-022) |
 //! | Shift+M | arm the trail-carrier brush when `dual-carrier-trails` is enabled; otherwise report its unavailability |
@@ -43,6 +45,7 @@
 //! | S | arm the source editor; click applies its draft, drag translates its path |
 //! | `-` or `=` | halve or double the armed energy, material or trail brush's amount, or the introduction or cloning brush's own count, within [`ENERGY_STEPS`](crate::brush::ENERGY_STEPS) or [`INTRODUCTION_STEPS`](crate::brush::INTRODUCTION_STEPS) of its default (FL-022) |
 //! | `/` | with the removal brush armed, send what it removes to the next disposition: recycled as a death's, dissipated, or taken out of the world ([`BrushSettings::next_disposition`]) (FL-022) |
+//! | `[` or `]` with a depletion brush | decrease or increase the removed fraction in 25% steps |
 //! | G | arm the measuring tool, or put it and its disk away (plan §14.3) |
 //! | W | dump the selected organism's whole controller (FL-021) |
 //! | T | track the selected organism, the camera keeping it centred, or stop (plan §14.3) |
@@ -217,16 +220,17 @@ pub enum CameraMove {
         /// Where the removal brush sent what it removes at the release.
         disposition: Disposition,
     },
-    /// Add the energy, material or trail brush's total amount across the disk
-    /// drawn by a drag, with the same geometry as [`Self::Drawn`].
+    /// Apply a field brush across the disk drawn by a drag, with the same
+    /// geometry as [`Self::Drawn`]. Adds one total energy amount or removes
+    /// the captured fraction of the chosen carrier.
     DrawnRegion {
         /// Where the drag pressed.
         center: LogicalPoint,
         /// Where it was released: on the disk's edge.
         edge: LogicalPoint,
-        /// The energy, material or trail brush that drew it.
+        /// The field brush that drew it.
         brush: Brush,
-        /// The total amount at release, unaffected by later keys in the poll.
+        /// The amount or fraction at release, unaffected by later keys in the poll.
         settings: BrushSettings,
     },
     /// Dump the selected organism's whole controller (FL-021, plan §14.2's
@@ -415,7 +419,7 @@ pub struct Controls {
     trail_enabled: bool,
     /// The last trail-brush request was unavailable. The host presents this
     /// through the normal brush preview until another tool is selected.
-    trail_unavailable: bool,
+    unavailable_trail: Option<Brush>,
 }
 
 impl Controls {
@@ -501,6 +505,15 @@ impl Controls {
                         self.push(CameraMove::Reset);
                         None
                     }
+                    KEY_E if modifiers.shift => {
+                        self.lose_press();
+                        self.arm(Brush::DepleteNutrient);
+                        None
+                    }
+                    KEY_R if modifiers.shift => {
+                        self.arm_trail(Brush::DepleteTrail);
+                        None
+                    }
                     KEY_E => {
                         self.arm(Brush::Energy);
                         None
@@ -510,17 +523,7 @@ impl Controls {
                         None
                     }
                     KEY_M if modifiers.shift => {
-                        // Never reinterpret an in-flight nutrient stroke as
-                        // a trail stroke, or leave an older tool armed after
-                        // refusing the requested carrier.
-                        self.lose_press();
-                        if self.trail_enabled {
-                            self.arm(Brush::Trail);
-                        } else {
-                            self.brush = None;
-                            self.measuring = false;
-                            self.trail_unavailable = true;
-                        }
+                        self.arm_trail(Brush::Trail);
                         None
                     }
                     KEY_M => {
@@ -574,12 +577,25 @@ impl Controls {
                         });
                         None
                     }
+                    KEY_LEFT_BRACKET | KEY_RIGHT_BRACKET
+                        if matches!(self.brush, Some(Brush::DepleteNutrient | Brush::DepleteTrail)) =>
+                    {
+                        if let Some(brush) = self.brush {
+                            self.settings = self
+                                .settings
+                                .adjusted_depletion(brush, *code == KEY_RIGHT_BRACKET);
+                        }
+                        None
+                    }
                     KEY_G => {
-                        if matches!(self.brush, Some(Brush::Source | Brush::Trail)) {
+                        if matches!(
+                            self.brush,
+                            Some(Brush::Source | Brush::Trail | Brush::DepleteNutrient | Brush::DepleteTrail)
+                        ) {
                             self.lose_press();
                         }
                         self.measuring = !self.measuring;
-                        self.trail_unavailable = false;
+                        self.unavailable_trail = None;
                         if self.measuring {
                             self.brush = None;
                         }
@@ -669,7 +685,11 @@ impl Controls {
                         edge: position,
                         disposition: self.settings.disposition(),
                     }),
-                    Brush::Energy | Brush::Material | Brush::Trail => self.push(CameraMove::DrawnRegion {
+                    Brush::Energy
+                    | Brush::Material
+                    | Brush::Trail
+                    | Brush::DepleteNutrient
+                    | Brush::DepleteTrail => self.push(CameraMove::DrawnRegion {
                         center: at,
                         edge: position,
                         brush,
@@ -694,16 +714,32 @@ impl Controls {
     /// Arm `brush`, putting the measuring tool away, or disarm it if it is
     /// the one armed.
     fn arm(&mut self, brush: Brush) {
-        if matches!(self.brush, Some(Brush::Source | Brush::Trail)) {
+        if matches!(
+            self.brush,
+            Some(Brush::Source | Brush::Trail | Brush::DepleteNutrient | Brush::DepleteTrail)
+        ) {
             self.lose_press();
         }
-        self.trail_unavailable = false;
+        self.unavailable_trail = None;
         self.measuring = false;
         self.brush = if self.brush == Some(brush) {
             None
         } else {
             Some(brush)
         };
+    }
+
+    /// A missing carrier disarms the previous tool and cancels its gesture.
+    /// The preview names the operation that was actually requested.
+    fn arm_trail(&mut self, brush: Brush) {
+        self.lose_press();
+        if self.trail_enabled {
+            self.arm(brush);
+        } else {
+            self.brush = None;
+            self.measuring = false;
+            self.unavailable_trail = Some(brush);
+        }
     }
 
     /// Whether the measuring tool is armed (plan §14.3).
@@ -765,7 +801,7 @@ impl Controls {
             self.dragging = true;
             self.drawing = match (self.brush, self.measuring) {
                 (
-                    Some(brush @ (Brush::Energy | Brush::Material | Brush::Trail | Brush::Removal | Brush::Source)),
+                    Some(brush @ (Brush::Energy | Brush::Material | Brush::Trail | Brush::DepleteNutrient | Brush::DepleteTrail | Brush::Removal | Brush::Source)),
                     _,
                 ) => Some(Drawer::Brush(brush)),
                 (None, true) => Some(Drawer::Measuring),
@@ -832,6 +868,8 @@ impl Controls {
             | (Some(Drawer::Brush(Brush::Energy)), Some(Brush::Energy), _)
             | (Some(Drawer::Brush(Brush::Material)), Some(Brush::Material), _)
             | (Some(Drawer::Brush(Brush::Trail)), Some(Brush::Trail), _)
+            | (Some(Drawer::Brush(Brush::DepleteNutrient)), Some(Brush::DepleteNutrient), _)
+            | (Some(Drawer::Brush(Brush::DepleteTrail)), Some(Brush::DepleteTrail), _)
             | (Some(Drawer::Measuring), None, true) => self.press,
             _ => None,
         }
@@ -915,7 +953,13 @@ impl Controls {
     /// Whether the preview should explain an unavailable trail-brush request.
     #[must_use]
     pub const fn trail_unavailable(&self) -> bool {
-        self.trail_unavailable
+        matches!(self.unavailable_trail, Some(Brush::Trail))
+    }
+
+    /// Whether a requested trail-depletion operation lacks its field carrier.
+    #[must_use]
+    pub const fn trail_depletion_unavailable(&self) -> bool {
+        matches!(self.unavailable_trail, Some(Brush::DepleteTrail))
     }
 
     /// Configure trail-brush capability from the world's `dual-carrier-trails`
@@ -923,11 +967,11 @@ impl Controls {
     pub fn set_trail_enabled(&mut self, enabled: bool) {
         self.trail_enabled = enabled;
         if enabled {
-            self.trail_unavailable = false;
-        } else if self.brush == Some(Brush::Trail) {
+            self.unavailable_trail = None;
+        } else if matches!(self.brush, Some(Brush::Trail | Brush::DepleteTrail)) {
             self.lose_press();
+            self.unavailable_trail = self.brush;
             self.brush = None;
-            self.trail_unavailable = true;
         }
     }
 

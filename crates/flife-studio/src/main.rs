@@ -892,6 +892,10 @@ struct Payload {
     power: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     displacement: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carrier: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fraction: Option<f64>,
     cell: Option<[u32; 2]>,
     amount: Option<f64>,
     /// Local composition per unit energy: 32 material or eight trail components.
@@ -977,6 +981,18 @@ impl Payload {
                 radius: Some(radius),
                 amount: Some(amount),
                 direction: Some(direction.to_vec()),
+                ..Self::default()
+            },
+            Stroke::DepleteField {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => Self {
+                center: Some(center),
+                radius: Some(radius),
+                fraction: Some(fraction),
+                carrier: Some(carrier.name()),
                 ..Self::default()
             },
             Stroke::Introduction {
@@ -2789,6 +2805,32 @@ mod tests {
                     "affinity_limit": limit
                 })
             );
+        }
+    }
+
+    #[test]
+    fn field_depletion_submission_records_include_the_explicit_carrier_and_fraction() {
+        for (carrier, name, brush) in [
+            (flife_engine::FieldCarrier::Nutrient, "nutrient", "deplete-nutrient"),
+            (flife_engine::FieldCarrier::Trail, "trail", "deplete-trail"),
+        ] {
+            let record = line(&Status::Submitted {
+                command: CommandId::new(7),
+                stroke: Stroke::DepleteField {
+                    center: [1.5, 2.5], radius: 3.0, fraction: 0.5, carrier,
+                },
+                seen: Tick::new(40),
+                effective: Tick::new(41),
+            });
+            assert_eq!(record, json!({
+                "record": "submitted", "schema": "frankenlife.studio.v1",
+                "command": 7, "brush": brush,
+                "carrier": name, "fraction": 0.5,
+                "cell": null, "amount": null, "direction": null,
+                "center": [1.5, 2.5], "radius": 3.0, "disposition": null,
+                "count": null, "endowment": null,
+                "seen_tick": 40, "effective_tick": 41,
+            }));
         }
     }
 

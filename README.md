@@ -748,6 +748,13 @@ produces an explanation and no injection. Unsupported worlds report that the tra
 Plain M retains the nutrient-material brush, and T retains camera tracking. Trail interaction is independent
 of the optional `v2-visual-mappings` feature; with those mappings enabled, C can display `trail-carrier`.
 
+**Shift+E** arms nutrient-field depletion. **Shift+R** arms trail-field depletion when its carrier is
+enabled. Click for a 12-point-radius disk or drag to draw the radius; these tools require no selected
+organism. `[` and `]` choose 25%, 50%, 75% or 100% removal, initially 100%, with a separate remembered
+setting for each carrier. The preview shows the carrier, fraction and world-space radius, and the disk
+uses the removal outline. Each release submits one recorded field-removal command with those settings.
+Changing tools or losing pointer capture cancels an unfinished gesture.
+
 S opens the source editor. `[` and `]` select an existing source; its cyan ring marks the sampled
 one-sigma radius of the next deposit, with the observation tick and power shown in the overlay.
 `-` and `=` change a local power draft, bounded to eight halvings/doublings of the inspected power;

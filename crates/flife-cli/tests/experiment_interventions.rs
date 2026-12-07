@@ -726,9 +726,11 @@ fn trail_protocols_match_direct_dual_carrier_worlds_and_record_their_energy() {
     let (root, base) = fixture("trails");
     let mut raw = RunConfig::from_toml(&base).expect("configuration");
     raw.model = "field-ecology-v2".into();
-    raw.v2 = Default::default();
-    raw.v2.profile = "minimal".into();
-    raw.v2.carriers.enabled = Some(true);
+    raw.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
     let base = validate(raw).expect("dual-carrier world").canonical_toml();
     let protocol = r#"
 [[conditions.interventions]]

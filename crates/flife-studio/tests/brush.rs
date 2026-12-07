@@ -1998,9 +1998,11 @@ fn unavailable_trail_compositions_never_produce_a_stroke_or_outline() {
 fn trail_strokes_apply_on_the_real_dual_carrier_session_and_refuse_single_carrier() {
     let mut raw = small().config().clone();
     raw.model = "field-ecology-v2".into();
-    raw.v2 = Default::default();
-    raw.v2.profile = "minimal".into();
-    raw.v2.carriers.enabled = Some(true);
+    raw.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
     let config = validate(raw).expect("dual-carrier world");
     let mut direct = found(&config);
     let viewport = Viewport::fit([32.0, 32.0], [640, 640]).expect("fits");

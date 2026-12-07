@@ -306,9 +306,11 @@ fn the_session_applies_regions_at_their_boundaries_and_honors_cancellation() {
 fn trail_config() -> ValidatedConfig {
     let mut config = ecology(&[]).config().clone();
     config.model = "field-ecology-v2".into();
-    config.v2 = Default::default();
-    config.v2.profile = "minimal".into();
-    config.v2.carriers.enabled = Some(true);
+    config.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
     validate(config).expect("dual-carrier ecology")
 }
 

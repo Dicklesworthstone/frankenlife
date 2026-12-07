@@ -31,9 +31,11 @@ fn ecology() -> ValidatedConfig {
 fn trail_ecology() -> ValidatedConfig {
     let mut config = ecology().config().clone();
     config.model = "field-ecology-v2".into();
-    config.v2 = Default::default();
-    config.v2.profile = "minimal".into();
-    config.v2.carriers.enabled = Some(true);
+    config.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
     validate(config).expect("dual-carrier ecology")
 }
 

@@ -2468,9 +2468,11 @@ fn trail_regions_resume_and_retry_without_reapplying_energy() {
     )
     .expect("configuration");
     raw.model = "field-ecology-v2".into();
-    raw.v2 = Default::default();
-    raw.v2.profile = "minimal".into();
-    raw.v2.carriers.enabled = Some(true);
+    raw.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
     raw.population.initial_count = 4;
     raw.population.maximum_count = 64;
     raw.reproduction.maximum_attempt_rate_per_second = 0.0;

@@ -39,6 +39,8 @@ jobs:
       - name: Test field commands, replay, laboratory protocols and Studio tools
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-field -p flife-engine -p flife-render -p flife-cli -p flife-studio --test field_layout --test measure --test epochs --test metrics --test compare --test inspect --test trajectories carrier_
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib measure::tests::carrier_breakdown_preserves_the_interleaved_region_total -- --exact
           cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-engine -p flife-runtime -p flife-cli -p flife-studio --test region_brush --test brush --test controls --test overlay --test timeline --test experiment_interventions --test trajectories
           cargo -Z git=shallow-deps test --locked -p flife-engine --lib intervention::tests
           cargo -Z git=shallow-deps test --locked -p flife-cli --test resume field_removal_

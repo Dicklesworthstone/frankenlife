@@ -1522,6 +1522,14 @@ fn the_measuring_tool_measures_what_a_removal_of_its_disk_takes() {
         );
         assert_eq!(a.organism_energy.to_bits(), b.organism_energy.to_bits());
         assert_eq!(a.field_energy.to_bits(), b.field_energy.to_bits());
+        assert_eq!(
+            a.carrier_energy.nutrient.to_bits(),
+            b.carrier_energy.nutrient.to_bits()
+        );
+        assert_eq!(
+            a.carrier_energy.trail.map(f64::to_bits),
+            b.carrier_energy.trail.map(f64::to_bits)
+        );
     };
 
     tap(&mut studio, KEY_G, "g");

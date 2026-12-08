@@ -567,6 +567,23 @@ impl ProjectionRecord {
     }
 }
 
+/// Exact holdings of each field carrier, independently of the aggregate's
+/// summation order. An unavailable trail carrier is null, an empty one zero.
+#[derive(Serialize)]
+struct FieldCarriersRecord {
+    nutrient: f64,
+    trail: Option<f64>,
+}
+
+impl From<flife_field::CarrierEnergy> for FieldCarriersRecord {
+    fn from(energy: flife_field::CarrierEnergy) -> Self {
+        Self {
+            nutrient: energy.nutrient,
+            trail: energy.trail,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case", tag = "record")]
 enum Record<'a> {
@@ -713,6 +730,7 @@ enum Record<'a> {
         lineages: u64,
         cells: u64,
         field_energy: f64,
+        field_carriers: FieldCarriersRecord,
     },
     /// A follow's answer (plan §2.2): the session's world follows the line
     /// of descent from `origin`, selected on the epoch of `seen_tick`, from
@@ -755,6 +773,9 @@ enum Record<'a> {
         schema: &'static str,
         shown_tick: u64,
         live: u64,
+        organism_energy: f64,
+        field_energy: f64,
+        field_carriers: FieldCarriersRecord,
         parameters: u64,
         genome_logical_bytes: u64,
         genome_allocated_bytes: u64,
@@ -2030,6 +2051,7 @@ fn status_record(status: &Status) -> Record<'static> {
             lineages: measurement.lineages,
             cells: measurement.cells,
             field_energy: measurement.field_energy,
+            field_carriers: measurement.carrier_energy.into(),
         },
         Status::Following { seen, line } => Record::Following {
             schema: STUDIO_SCHEMA,
@@ -2091,6 +2113,9 @@ fn telemetry_record(
         schema: STUDIO_SCHEMA,
         shown_tick: metrics.tick.get(),
         live: metrics.live,
+        organism_energy: metrics.organism_energy,
+        field_energy: metrics.field_energy,
+        field_carriers: metrics.carrier_energy.into(),
         parameters: metrics.parameters,
         genome_logical_bytes: metrics.genome_logical_bytes,
         genome_allocated_bytes: metrics.genome_allocated_bytes,
@@ -2731,35 +2756,61 @@ mod tests {
     /// measurement's own.
     #[test]
     fn measured_records_carry_the_disk_and_what_it_holds() {
-        let measurement = flife_engine::RegionMeasurement {
-            tick: Tick::new(5_120),
-            center: [12.3, 45.6],
-            radius: 4.56,
-            organisms: 17,
-            organism_energy: 41.23,
-            lineages: 3,
-            cells: 1_064,
-            field_energy: 812.46,
-        };
-        assert_eq!(
-            line(&Status::Measured {
-                seen: Tick::new(5_118),
-                measurement,
-            }),
-            json!({
-                "record": "measured",
-                "schema": "frankenlife.studio.v1",
-                "seen_tick": 5_118,
-                "tick": 5_120,
-                "center": [12.3, 45.6],
-                "radius": 4.56,
-                "organisms": 17,
-                "organism_energy": 41.23,
-                "lineages": 3,
-                "cells": 1_064,
-                "field_energy": 812.46
-            })
-        );
+        for (carrier_energy, carriers) in [
+            (
+                flife_field::CarrierEnergy {
+                    nutrient: 812.46,
+                    trail: None,
+                },
+                json!({ "nutrient": 812.46, "trail": null }),
+            ),
+            (
+                flife_field::CarrierEnergy {
+                    nutrient: 812.46,
+                    trail: Some(0.0),
+                },
+                json!({ "nutrient": 812.46, "trail": 0.0 }),
+            ),
+            (
+                flife_field::CarrierEnergy {
+                    nutrient: 700.21,
+                    trail: Some(112.25),
+                },
+                json!({ "nutrient": 700.21, "trail": 112.25 }),
+            ),
+        ] {
+            let measurement = flife_engine::RegionMeasurement {
+                tick: Tick::new(5_120),
+                center: [12.3, 45.6],
+                radius: 4.56,
+                organisms: 17,
+                organism_energy: 41.23,
+                lineages: 3,
+                cells: 1_064,
+                field_energy: 812.46,
+                carrier_energy,
+            };
+            assert_eq!(
+                line(&Status::Measured {
+                    seen: Tick::new(5_118),
+                    measurement,
+                }),
+                json!({
+                    "record": "measured",
+                    "schema": "frankenlife.studio.v1",
+                    "seen_tick": 5_118,
+                    "tick": 5_120,
+                    "center": [12.3, 45.6],
+                    "radius": 4.56,
+                    "organisms": 17,
+                    "organism_energy": 41.23,
+                    "lineages": 3,
+                    "cells": 1_064,
+                    "field_energy": 812.46,
+                    "field_carriers": carriers
+                })
+            );
+        }
     }
 
     /// Plan §13.4: the `open` record carries the affinity projection's
@@ -3270,6 +3321,10 @@ mod tests {
             live: 10,
             organism_energy: 20.0,
             field_energy: 30.0,
+            carrier_energy: flife_field::CarrierEnergy {
+                nutrient: 24.5,
+                trail: Some(5.5),
+            },
             max_generation: 2,
             events: 0,
             parameters: 1024,
@@ -3329,6 +3384,29 @@ mod tests {
         .expect("serializes telemetry");
         assert_eq!(telemetry["rejected_births"], 3);
         assert_eq!(telemetry["refused_births"], 7);
+        assert_eq!(telemetry["organism_energy"], 20.0);
+        assert_eq!(telemetry["field_energy"], 30.0);
+        assert_eq!(
+            telemetry["field_carriers"],
+            json!({ "nutrient": 24.5, "trail": 5.5 })
+        );
+        for (trail, expected) in [(None, Value::Null), (Some(0.0), json!(0.0))] {
+            let metrics = flife_render::Metrics {
+                carrier_energy: flife_field::CarrierEnergy {
+                    nutrient: 30.0,
+                    trail,
+                },
+                ..telemetry_metrics
+            };
+            let telemetry =
+                serde_json::to_value(super::telemetry_record(&metrics, None, &memory, 0))
+                    .expect("serializes telemetry");
+            assert_eq!(telemetry["field_energy"], 30.0);
+            assert_eq!(
+                telemetry["field_carriers"],
+                json!({ "nutrient": 30.0, "trail": expected })
+            );
+        }
 
         let recurrent_toml = include_str!("../../../presets/reference-small-world.toml")
             .replace(

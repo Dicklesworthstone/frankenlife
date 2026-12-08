@@ -18,6 +18,7 @@ use flife_engine::{
     MATERIAL_CHANNELS, NumericalProfile, OrganismSnapshot, RECENT_STEPS, RegionMeasurement,
     ReproductionOutcome, Split, Stepped, TRAIL_CHANNELS, Unviable, World,
 };
+use flife_field::CarrierEnergy;
 use flife_manim::{
     COMPONENT_PALETTE, FieldComponent, FieldMapping, HUD_MAX_SWATCHES, HUD_MAX_TRIANGLES,
     HUD_MAX_VERTICES, HUD_SWATCH, HUD_TEXT_POINTS, HudFont, Legend, affinity_rgb8,
@@ -98,6 +99,10 @@ const fn metrics() -> Metrics {
         live: 4_608,
         organism_energy: 0.0,
         field_energy: 0.0,
+        carrier_energy: CarrierEnergy {
+            nutrient: 0.0,
+            trail: None,
+        },
         max_generation: 7,
         events: 0,
         parameters: 9_124_000,
@@ -1321,6 +1326,10 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         lineages: 999_999_999_999,
         cells: 999_999_999_999,
         field_energy: 99_999.94,
+        carrier_energy: CarrierEnergy {
+            nutrient: 99_999.94,
+            trail: None,
+        },
     };
     let placed = Measuring {
         preview: MeasurePreview::Placed(disk),
@@ -1328,9 +1337,24 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     };
     assert_eq!(
         measuring_lines(&placed),
-        "radius 0.000000100 world units at tick 999,999,999,999: 999,999,999,999 organisms of \
-         99999.9 energy, 999,999,999,999 lineages\nfield 99999.9 energy in 999,999,999,999 cells"
+        "r 0.000000100 world units  tick 999,999,999,999  999,999,999,999 lineages  \
+         999,999,999,999 cells\nenergy: 999,999,999,999 organisms = 99999.9  nutrient 99999.9  trail off"
     );
+    let empty_trail = RegionMeasurement {
+        carrier_energy: CarrierEnergy {
+            nutrient: 99_999.94,
+            trail: Some(0.0),
+        },
+        ..held
+    };
+    let both_carriers = RegionMeasurement {
+        field_energy: 199_999.88,
+        carrier_energy: CarrierEnergy {
+            nutrient: 99_999.94,
+            trail: Some(99_999.94),
+        },
+        ..held
+    };
     let clicked = Measuring {
         preview: MeasurePreview::Click(Some(disk)),
         measurement: None,
@@ -1376,11 +1400,30 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     .chain([
         (None, None, Some(clicked), 25),
         (None, None, Some(placed), 26),
+        (
+            None,
+            None,
+            Some(Measuring {
+                measurement: Some(&empty_trail),
+                ..placed
+            }),
+            26,
+        ),
+        (
+            None,
+            None,
+            Some(Measuring {
+                measurement: Some(&both_carriers),
+                ..placed
+            }),
+            26,
+        ),
     ])
     .collect();
     // 13 amounts of each energy brush, 7 counts of each introduction,
-    // 3 dispositions clicked and 3 drawn, and the measuring tool's 2.
-    assert_eq!(tools.len(), 13 + 3 + 13 + 13 + 4 + 4 + 7 + 7 + 3 + 2);
+    // 3 dispositions clicked and 3 drawn, and the measuring tool's 4:
+    // a click plus a placed disk with absent, empty, and populated trails.
+    assert_eq!(tools.len(), 13 + 3 + 13 + 13 + 4 + 4 + 7 + 7 + 3 + 4);
     let mut most = (0, 0);
     for ((mapping, legend), (brush, preview, measuring, lines)) in keys
         .iter()
@@ -1684,10 +1727,30 @@ fn a_measurement_says_what_its_disk_holds() {
         lineages: 3,
         cells: 1_064,
         field_energy: 812.46,
+        carrier_energy: CarrierEnergy {
+            nutrient: 700.21,
+            trail: Some(112.25),
+        },
     };
-    let full = "radius 4.56 world units at tick 5,120: 17 organisms of 41.2 energy, 3 \
-                lineages\nfield 812.5 energy in 1,064 cells";
+    let full = "r 4.56 world units  tick 5,120  3 lineages  1,064 cells\n\
+                energy: 17 organisms = 41.2  nutrient 700.2  trail 112.2";
     assert_eq!(lines(MeasurePreview::Placed(disk), Some(&held)), full);
+    for (trail, text) in [(None, "off"), (Some(0.0), "0.0")] {
+        let measured = RegionMeasurement {
+            carrier_energy: CarrierEnergy {
+                nutrient: 812.46,
+                trail,
+            },
+            ..held
+        };
+        assert_eq!(
+            lines(MeasurePreview::Placed(disk), Some(&measured)),
+            format!(
+                "r 4.56 world units  tick 5,120  3 lineages  1,064 cells\n\
+                 energy: 17 organisms = 41.2  nutrient 812.5  trail {text}"
+            )
+        );
+    }
     // The measurement of another disk, as a disk placed again has until its
     // own answers, is not shown: neither another centre nor another radius.
     for other in [

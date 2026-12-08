@@ -20,8 +20,9 @@
 use std::time::{Duration, Instant};
 
 use flife_core::ids::SessionId;
-use flife_core::{Tick, ValidatedConfig};
-use flife_engine::{Arrangement, NumericalProfile, RegionMeasurement, Stepped, World};
+use flife_core::{Tick, ValidatedConfig, validate};
+use flife_engine::{Arrangement, Intervention, NumericalProfile, RegionMeasurement, Stepped, World};
+use flife_field::CarrierEnergy;
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 use flife_studio::{
     BRUSH_ENERGY, Brush, BrushSettings, Disk, Intent, MeasurePreview, SessionThread, Status,
@@ -104,6 +105,14 @@ fn exactly(a: &RegionMeasurement, b: &RegionMeasurement) {
     );
     assert_eq!(a.organism_energy.to_bits(), b.organism_energy.to_bits());
     assert_eq!(a.field_energy.to_bits(), b.field_energy.to_bits());
+    assert_eq!(
+        a.carrier_energy.nutrient.to_bits(),
+        b.carrier_energy.nutrient.to_bits()
+    );
+    assert_eq!(
+        a.carrier_energy.trail.map(f64::to_bits),
+        b.carrier_energy.trail.map(f64::to_bits)
+    );
 }
 
 /// A click measures the disk a click of the removal brush there removes,
@@ -328,4 +337,142 @@ fn a_studio_session_measures_its_committed_world() {
     let closed = session.close().expect("closes");
     assert_eq!(closed.boundary.tick, Tick::new(4));
     assert_eq!(closed.world.digest(), direct.digest());
+}
+
+/// Known carrier holdings cross the actual intent/status path. A one-cell
+/// disk starts with 2 nutrient units. With no organisms, sources, diffusion
+/// or decay, adding 4 nutrient and (when enabled) 8 trail units leaves exact
+/// independent answers: 6 nutrient, and either no trail carrier or 8 trail.
+/// Before injection, an enabled trail carrier is present with zero energy.
+#[test]
+fn carrier_session_measurements_distinguish_absent_empty_and_populated_trails() {
+    let center = [0.5, 0.5];
+    let radius = 0.25;
+    for dual in [false, true] {
+        let mut raw = config().config().clone();
+        raw.world.width = 32.0;
+        raw.world.height = 32.0;
+        raw.world.grid_width = 32;
+        raw.world.grid_height = 32;
+        raw.world.diffusion = 0.0;
+        raw.world.decay_per_second = 0.0;
+        raw.population.initial_count = 0;
+        raw.population.maximum_count = 16;
+        raw.sources.count = 0;
+        raw.field_initialization.energy_per_cell = 2.0;
+        if dual {
+            raw.model = "field-ecology-v2".into();
+            let mut v2 = flife_core::V2Config {
+                profile: "minimal".into(),
+                enabled_features: vec!["dual-carrier-trails".into()],
+                ..Default::default()
+            };
+            v2.carriers.trail_diffusion = Some(0.0);
+            v2.carriers.trail_decay_per_second = Some(0.0);
+            raw.v2 = Some(v2);
+        }
+        let config = validate(raw).expect("a fixed field with no organisms");
+        let mut direct = found(&config);
+        let session = spawn(&config);
+        session
+            .send(Intent::Measure {
+                center,
+                radius,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+        let statuses = gather(&session, Vec::new(), |statuses| measured(statuses).len() == 1);
+        let (seen, initial) = measured(&statuses)[0];
+        assert_eq!(
+            (seen, initial.tick, initial.cells),
+            (Tick::ZERO, Tick::ZERO, 1)
+        );
+        assert_eq!(initial.organisms, 0);
+        assert_eq!(initial.field_energy.to_bits(), 2.0_f64.to_bits());
+        assert_eq!(
+            initial.carrier_energy,
+            CarrierEnergy {
+                nutrient: 2.0,
+                trail: dual.then_some(0.0),
+            }
+        );
+
+        session
+            .send(Intent::Intervene {
+                stroke: Stroke::Energy {
+                    cell: [0, 0],
+                    amount: 4.0,
+                },
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+        let mut interventions = vec![Intervention::InjectEnergy {
+            cell: [0, 0],
+            amount: 4.0,
+        }];
+        if dual {
+            let direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            session
+                .send(Intent::Intervene {
+                    stroke: Stroke::TrailRegion {
+                        center,
+                        radius,
+                        amount: 8.0,
+                        direction,
+                    },
+                    seen: Tick::ZERO,
+                })
+                .expect("offered");
+            interventions.push(Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount: 8.0,
+                direction,
+            });
+        }
+        let statuses = gather(&session, statuses, |statuses| {
+            statuses
+                .iter()
+                .filter(|status| matches!(status, Status::Submitted { .. }))
+                .count()
+                == interventions.len()
+        });
+        session.send(Intent::Step).expect("offered");
+        session
+            .send(Intent::Measure {
+                center,
+                radius,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
+        let statuses = gather(&session, statuses, |statuses| measured(statuses).len() == 2);
+        let (seen, held) = measured(&statuses)[1];
+        assert_eq!(
+            (seen, held.tick, held.cells),
+            (Tick::ZERO, Tick::new(1), 1)
+        );
+        assert_eq!(
+            held.carrier_energy,
+            CarrierEnergy {
+                nutrient: 6.0,
+                trail: dual.then_some(8.0),
+            }
+        );
+        let total: f64 = if dual { 14.0 } else { 6.0 };
+        assert_eq!(held.field_energy.to_bits(), total.to_bits());
+        assert!(refusals(&statuses).is_empty(), "{statuses:?}");
+        assert!(matches!(
+            direct.step_with(&interventions).expect("steps"),
+            Stepped::Published(_)
+        ));
+        exactly(&held, &direct.measure_region(center, radius).expect("measures"));
+
+        let closed = session.close().expect("closes");
+        assert_eq!(closed.boundary.tick, Tick::new(1));
+        assert_eq!(
+            closed.world.digest(),
+            direct.digest(),
+            "measurement changes no state"
+        );
+    }
 }

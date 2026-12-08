@@ -25,7 +25,7 @@
 use flife_core::CoreError;
 use flife_core::clock::Tick;
 use flife_core::ids::LineageId;
-use flife_field::{FieldGrid, FieldState};
+use flife_field::{CarrierEnergy, FieldGrid, FieldState};
 
 use crate::intervention::Intervention;
 use crate::lifecycle::Disposition;
@@ -49,8 +49,12 @@ pub struct RegionMeasurement {
     pub lineages: u64,
     /// Field cells whose centres lie in the disk.
     pub cells: u64,
-    /// Those cells' committed energies, summed in cell-index order.
+    /// Those cells' committed energies, summed in cell-index order with
+    /// nutrient then trail at each cell, preserving the original total.
     pub field_energy: f64,
+    /// Each carrier's holdings over those cells, summed separately in
+    /// cell-index order. Their sum may round differently from `field_energy`.
+    pub carrier_energy: CarrierEnergy,
 }
 
 /// Whether cell `(x, y)`'s centre lies within `radius` of `center` by the
@@ -157,6 +161,10 @@ pub(crate) fn measure(
     let trail_energy = field.trail_energy();
     let mut cells = 0_u64;
     let mut field_energy = 0.0;
+    let mut carrier_energy = CarrierEnergy {
+        nutrient: 0.0,
+        trail: trail_energy.map(|_| 0.0),
+    };
     visit_disk_cells(grid, center, radius, |x, y| {
         let index = grid
             .cell_index(x, y)
@@ -170,8 +178,13 @@ pub(crate) fn measure(
         })?;
         cells += 1;
         field_energy += f64::from(*value);
-        if let Some(trail) = trail_energy.and_then(|plane| plane.get(index)) {
+        carrier_energy.nutrient += f64::from(*value);
+        if let (Some(trail), Some(total)) = (
+            trail_energy.and_then(|plane| plane.get(index)),
+            carrier_energy.trail.as_mut(),
+        ) {
             field_energy += f64::from(*trail);
+            *total += f64::from(*trail);
         }
         Ok(())
     })?;
@@ -185,6 +198,7 @@ pub(crate) fn measure(
         lineages,
         cells,
         field_energy,
+        carrier_energy,
     })
 }
 
@@ -215,8 +229,36 @@ fn distinct_lineages(
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_in_disk, visit_disk_cells};
-    use flife_field::FieldGrid;
+    use super::{cell_in_disk, measure, visit_disk_cells};
+    use crate::population::{Arrangement, Population};
+    use flife_core::Tick;
+    use flife_field::{BufferLimits, CarrierEnergy, FieldGrid, FieldState};
+
+    #[test]
+    fn carrier_breakdown_preserves_the_interleaved_region_total() {
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let population = Population::new(Arrangement::Compact, 0).expect("empty population");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        field.energy_mut()[0] = f32::from_bits(0x5a80_0000); // 2^54 exactly.
+        field.trail_energy_mut().expect("trail")[..2].copy_from_slice(&[2.0, 2.0]);
+        let before = field.clone();
+        let measured = measure(Tick::new(0), &grid, &population, &field, [0.5, 0.5], 1.0)
+            .expect("measurement");
+        assert_eq!(measured.cells, 5);
+        assert_eq!(
+            measured.carrier_energy,
+            CarrierEnergy {
+                nutrient: 18_014_398_509_481_984.0,
+                trail: Some(4.0),
+            }
+        );
+        // Each trail contribution rounds away when interleaved with the
+        // large nutrient cell; summing the trail separately retains it.
+        assert_eq!(measured.field_energy, 18_014_398_509_481_984.0);
+        assert_eq!(measured.carrier_energy.total(), 18_014_398_509_481_988.0);
+        assert_eq!(field, before);
+    }
 
     #[test]
     fn bounded_disk_visits_match_a_full_scan_in_cell_order() {

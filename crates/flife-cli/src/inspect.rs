@@ -129,6 +129,8 @@ pub struct Inspected {
     pub live: usize,
     /// Energy the field holds.
     pub field_energy: f64,
+    /// Complete nutrient and optional trail holdings at the inspected tick.
+    pub field_carriers: crate::metrics::CarrierHoldings,
     /// Energy the organisms hold.
     pub organism_energy: f64,
     /// When the saved ancestry trace began, absent for an untraced world.
@@ -661,6 +663,7 @@ fn of(
     let state = world.field();
     let grid = state.grid();
     let cells = [grid.cells_x(), grid.cells_y()];
+    let carrier_energy = state.carrier_energy();
     let inspected = Inspected {
         record: "inspect",
         schema: INSPECT_SCHEMA,
@@ -677,7 +680,8 @@ fn of(
             cells,
         },
         live: population.len(),
-        field_energy: state.energy_total(),
+        field_energy: carrier_energy.total(),
+        field_carriers: carrier_energy.into(),
         organism_energy: population.energy_sum_ordered_f64(),
         ancestry_since,
     };

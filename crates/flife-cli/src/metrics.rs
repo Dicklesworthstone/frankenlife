@@ -161,8 +161,29 @@ pub struct Window {
 pub struct Holdings {
     /// In the field.
     pub field: f64,
+    /// Complete holdings of each field carrier at the same committed tick.
+    pub field_carriers: CarrierHoldings,
     /// In live organisms.
     pub organisms: f64,
+}
+
+/// Field energy separated by scientific carrier, never by display mapping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct CarrierHoldings {
+    /// Carrier 0: nutrient energy.
+    pub nutrient: f64,
+    /// Carrier 1: trail energy. `None` means the carrier is unavailable;
+    /// an enabled but empty carrier has `Some(0.0)`.
+    pub trail: Option<f64>,
+}
+
+impl From<flife_field::CarrierEnergy> for CarrierHoldings {
+    fn from(energy: flife_field::CarrierEnergy) -> Self {
+        Self {
+            nutrient: energy.nutrient,
+            trail: energy.trail,
+        }
+    }
 }
 
 /// Uptake over a window.
@@ -473,7 +494,11 @@ impl Tracker {
             self.live.insert(organism.id, member);
             self.admit(member);
         }
-        self.open_window();
+        self.open_window(Holdings {
+            field: world.ledger().holdings().field(),
+            field_carriers: world.field().carrier_energy().into(),
+            organisms: world.ledger().holdings().organisms(),
+        });
         Ok(())
     }
 
@@ -704,6 +729,7 @@ impl Tracker {
             .zip(self.transfers)
             .map(|(transfer, total)| (transfer.name(), total))
             .collect();
+        let holdings = window.holdings;
         let metrics = Metrics {
             schema: crate::run::RUN_SCHEMA,
             tick: self.tick,
@@ -713,14 +739,15 @@ impl Tracker {
             sampled,
             sample_seconds: started.elapsed().as_secs_f64(),
         };
-        self.open_window();
+        self.open_window(holdings);
         Ok(metrics)
     }
 
-    fn open_window(&mut self) {
+    fn open_window(&mut self, holdings: Holdings) {
         self.window = Window {
             from: self.tick,
             to: self.tick,
+            holdings,
             ..Window::default()
         };
         self.flows = [0.0; Flow::ALL.len()];
@@ -761,6 +788,7 @@ impl Tracker {
         window.dissipated += closure.dissipated();
         window.holdings = Holdings {
             field: closure.closing().field(),
+            field_carriers: report.field.carrier_energy.into(),
             organisms: closure.closing().organisms(),
         };
         let uptake = &report.uptake;

@@ -702,6 +702,135 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
     }
 }
 
+/// Carrier holdings survive saved checkpoints and historical replay, with
+/// absence distinct from an enabled empty trail and from an injected trail.
+#[test]
+fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
+    for dual in [false, true] {
+        let label = if dual { "dual" } else { "single" };
+        let mut raw = flife_core::RunConfig::from_toml(&ecology_text()).expect("ecology");
+        raw.world.width = 16.0;
+        raw.world.height = 16.0;
+        raw.world.grid_width = 16;
+        raw.world.grid_height = 16;
+        raw.population.initial_count = 8;
+        raw.population.maximum_count = 16;
+        raw.population.initial_energy = 10.0;
+        raw.field_initialization.energy_per_cell = 0.5;
+        raw.sources.count = 0;
+        raw.sources.sigma_world_units = 1.5;
+        raw.reproduction.maximum_attempt_rate_per_second = 0.0;
+        raw.emission.maximum_fractional_rate_per_second = 0.0;
+        raw.execution.cpu_workers = 1;
+        if dual {
+            raw.model = "field-ecology-v2".into();
+            raw.v2 = Some(flife_core::V2Config {
+                profile: "minimal".into(),
+                enabled_features: vec!["dual-carrier-trails".into()],
+                ..Default::default()
+            });
+        }
+        let config = flife_core::validate(raw).expect("small carrier world");
+        let path = scratch().join(format!("carrier-inspect-{label}.toml"));
+        fs::write(&path, config.canonical_toml()).expect("configuration");
+        let run_dir = fresh(&format!("carrier-inspect-{label}"));
+        let mut args = vec![
+            "run",
+            text(&path),
+            "--ticks",
+            "4",
+            "--every",
+            "0",
+            "--controllers",
+            "cpu",
+            "--run-dir",
+            text(&run_dir),
+            "--checkpoint-every",
+            "2",
+            "--checkpoint-durability",
+            "process-crash",
+        ];
+        if dual {
+            args.extend(["--inject-trail-region", "1:0.5,0.5:1:2:0=0"]);
+        }
+        let (status, records, err) = flife(&args);
+        assert_eq!(status, Some(0), "{label}: {err:?}");
+        assert!(records.iter().any(|record| {
+            record["record"] == "checkpoint" && record["tick"] == 2
+        }));
+
+        let mut world = flife_cli::found(&config).expect("independent world");
+        for tick in [0_u64, 2, 3] {
+            while world.tick().get() < tick {
+                let injection = [flife_engine::Intervention::InjectTrailRegion {
+                    center: [0.5, 0.5],
+                    radius: 1.0,
+                    amount: 2.0,
+                    direction: [0.0; 8],
+                }];
+                let commands = if dual && world.tick().get() == 1 {
+                    injection.as_slice()
+                } else {
+                    &[]
+                };
+                assert!(matches!(
+                    world.step_with(commands).expect("independent tick"),
+                    Stepped::Published(_)
+                ));
+            }
+            let at = tick.to_string();
+            let (status, inspected, err) =
+                flife(&["inspect", text(&run_dir), "--at", &at]);
+            assert_eq!(status, Some(0), "{label} at {tick}: {err:?}");
+            let header = &inspected[0];
+            assert_eq!(header["tick"], tick);
+            assert_eq!(header["digest"], world.digest().to_hex());
+            if tick >= 2 {
+                assert_eq!(header["checkpoint"]["tick"], 2);
+            }
+            // Sum the raw planes independently of the reporting API.
+            let nutrient: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
+            let trail = world
+                .field()
+                .trail_energy()
+                .map(|plane| plane.iter().map(|&v| f64::from(v)).sum::<f64>());
+            let carriers = &header["field_carriers"];
+            assert_eq!(
+                carriers["nutrient"].as_f64().expect("nutrient").to_bits(),
+                nutrient.to_bits()
+            );
+            let reported_trail = carriers.get("trail").expect("explicit trail availability");
+            match trail {
+                Some(value) => {
+                    assert_eq!(
+                        reported_trail.as_f64().expect("trail").to_bits(),
+                        value.to_bits()
+                    );
+                    if tick == 0 {
+                        assert_eq!(value, 0.0);
+                    } else {
+                        assert!(value > 0.0, "the real injection remains observable");
+                    }
+                }
+                None => assert!(reported_trail.is_null()),
+            }
+            let total = trail.map_or(nutrient, |value| nutrient + value);
+            assert_eq!(
+                header["field_energy"].as_f64().expect("total").to_bits(),
+                total.to_bits()
+            );
+            let (status, summary, err) =
+                flife(&["inspect", text(&run_dir), "--at", &at, "--summary"]);
+            assert_eq!(status, Some(0), "{err:?}");
+            assert_eq!(
+                summary,
+                inspected[..1],
+                "summary preserves the complete header"
+            );
+        }
+    }
+}
+
 /// A directory that holds no run is refused and left as it was: no store
 /// is created in it.
 #[test]

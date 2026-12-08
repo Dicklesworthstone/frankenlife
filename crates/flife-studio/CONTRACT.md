@@ -376,9 +376,13 @@ directory, with its pending commands and its checkpoint chain.
   pointer would measure (`None` off the world). `overlay::measuring_lines` says it: `a click measures within 1.23
   world units of the pointer; a drag draws the disk`, `a release measures within 4.56 world units of the press`
   (or that it measures nothing off the world), and for the disk placed, `radius 4.56 world units: measuring`
-  until the measurement of that disk (its centre and radius equal) is in, then `radius 4.56 world units at tick
-  5,120: 17 organisms of 41.2 energy, 3 lineages` and `field 812.5 energy in 1,064 cells`. The lines leave the
-  centre out, as a brush's preview does: the outline shows where, and the `measured` record says it exactly. In
+  until the measurement of that disk (its centre and radius equal) is in, then `r 4.56 world units  tick 5,120
+  3 lineages  1,064 cells` and `energy: 17 organisms = 41.2  nutrient 700.2  trail 112.2`. Here `r` is the radius,
+  and the energy line gives the organisms' total energy and each field carrier's energy, with double spaces
+  separating the readings to fit the existing HUD budget. Trail energy reads `off` without that carrier and
+  `0.0` when enabled but empty. The aggregate field energy remains in the `measured` record; the two-line HUD
+  shows the carrier breakdown instead. The lines leave
+  the centre out, as a brush's preview does: the outline shows where, and the record says it exactly. In
   the overlay `measuring` joins the line naming the brush and the selection, and the lines follow it where a
   brush's preview would.
 - `Studio` is the main-thread host. It opens the window at `PixelDensity::Backing`: the window keeps its size in
@@ -541,8 +545,10 @@ directory, with its pending commands and its checkpoint chain.
   - plan §14.3: one `measured` per measurement answered, on a disk's placing, about once a second while it stays
     placed and the world runs, and after each `stepped` or `finished` status (`Studio::measure_again`): the
     `seen_tick`, the committed `tick` it was read at, the disk's `center` and `radius`, and what it holds:
-    `organisms`, `organism_energy`, `lineages`, `cells` and `field_energy`. The overlay shows the newest while it
-    is of the disk placed;
+    `organisms`, `organism_energy`, `lineages`, `cells`, `field_energy`, and `field_carriers` with exact `nutrient`
+    and `trail` energy holdings. `trail` is null when unavailable and numeric zero when enabled but empty; it is
+    never inferred from a sampled render image. The original aggregate `field_energy` retains its original
+    reduction order. The overlay shows the newest while it is of the disk placed;
   - plan §2.2: one `following` per follow answered, on a click's selection: the `origin` the line is followed
     from, the `seen_tick` and the committed `tick` it was begun at; and one `handed` per frame that hands the
     selection to an heir: the line's `origin`, the `organism` that has it now, the tick it has had it `since`,
@@ -561,11 +567,14 @@ directory, with its pending commands and its checkpoint chain.
     in the render feed (`Studio::committed`), so a slow world reads slow. It also carries the controller
     `evaluations` the shown epoch's tally gained over the window and `evaluations_per_second`;
   - FL-024, plan §14.1: a `telemetry` record after each `frame` summary (and its `clock`), from the shown epoch:
-    `shown_tick`, `live`, `parameters`, `genome_logical_bytes`, `genome_allocated_bytes`, `headroom_bytes` (the
+    `shown_tick`, `live`, `organism_energy`, aggregate `field_energy`, the exact `field_carriers` object (the same
+    nutrient/trail and null/zero semantics as `measured`), `parameters`, `genome_logical_bytes`,
+    `genome_allocated_bytes`, `headroom_bytes` (the
     budget less the admitted peak), the tally's `counted_from_tick`, `births`, `introductions`, `deaths`,
     `evaluations`, `rejected_births` and `uptake` (null without a tally), the ledger's `injected`, `removed`,
     `dissipated` and `residual`, `faulted`, the `capacity_pauses` reported, and `full_evaluations_per_second`, the
-    clock's evaluations a second over the live population (null without a counted clock or a live population);
+    clock's evaluations a second over the live population (null without a counted clock or a live population).
+    The added holdings are recorded from that shown epoch without adding persistent HUD lines;
   - the statuses reported while the Studio closes (a run's end, with `--run` the closing checkpoint, the close),
     then `end`, with the committed tick, the world digest, the newest checkpoint's tick (`checkpoint_tick`, with
     `--run`), the strokes offered and the brush clicks that made none
@@ -858,8 +867,8 @@ presentation state, not scientific state.
     is not shown, nor one while a disk is drawn; three significant figures of a fine radius, `1.23e5` from
     100,000; in `overlay_text`, `measuring` before the selection and the lines after; put away, nothing. The
     longest overlay's layout also takes the measuring tool's widest click and its widest placed disk measured,
-    26 lines: the longest overlay now, 52,402 triangles at two pixels a point against the 52,428 the budget's
-    quarter of headroom allows (the centre is left out of the lines to fit it);
+    26 lines, with unavailable, enabled-empty and populated trail carriers. It asserts the same vertex and
+    triangle caps and quarter of headroom; no display cap is raised for the carrier readout;
   - plan §14.1's telemetry exactly, for chosen metrics: `4,608 live · 9,124,000 parameters`, `controllers every
     tick · 128.0 full evaluations/s`, `genomes 38.2 MiB of 1.00 GiB · 412 MiB headroom`, `18,586 births · 18,255
     deaths · no capacity pause · no fault`, `injected 1234.5 · uptake 456.7 · dissipated 789.1 · residual
@@ -1435,8 +1444,11 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   series: the binary reads it again about once a second while the world runs and after each step or finished
   command, and the overlay and the `measured` records show each reading, but nothing keeps them or charts them.
   It is not kept in the run, as plan §14.3 calls it temporary. The overlay's lines leave the centre out to fit
-  the widest within the HUD's budget, whose headroom it now nearly fills (52,402 of the 52,428 triangles the
-  longest overlay may take). The tool has run offscreen and through the session thread only: no window test here
+  the widest within the HUD's budget. Carrier holdings are exact committed-state observations; the readout
+  distinguishes an unavailable trail carrier from an empty enabled one. The new session regression uses a
+  one-cell disk with known nutrient and trail injections and verifies that measuring changes no state. These
+  are regression targets, not new native-window qualification. The tool has run offscreen and through the
+  session thread only: no window test here
   pressed G, and the binary's measuring (its refreshes, its record's printing, its overlay lines) runs only in a
   window, which no test here opens.
 - Camera smoothing, trails and a pinch-zoom gesture are not implemented (§13.5 allows smoothing and trails; G6's

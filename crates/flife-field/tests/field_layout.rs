@@ -11,8 +11,8 @@ use flife_field::layout::{FIELD_LAYOUT_SCHEMA, HOST_ALIGNMENT};
 use flife_field::sources::unit_direction;
 use flife_field::state::CHANNELS;
 use flife_field::{
-    Arrangement, BufferLimits, CARRIER1_ENERGY_PLANE, CARRIER1_FIRST_MOMENT_PLANE, Cell,
-    ConeContractionSummary, ConeTolerance, DUAL_CARRIER_PLANES, DeclaredLayout, FIELD_PLANES,
+    Arrangement, BufferLimits, CARRIER1_ENERGY_PLANE, CARRIER1_FIRST_MOMENT_PLANE, CarrierEnergy,
+    Cell, ConeContractionSummary, ConeTolerance, DUAL_CARRIER_PLANES, DeclaredLayout, FIELD_PLANES,
     FieldFootprint, FieldGrid, FieldLayout, FieldPair, FieldState, FieldSummary, FieldView,
     InitialEnergy, Source, SourceKernel, SourceSupport, TransportPlan, TransportScratch,
     advance_field, relayout,
@@ -224,6 +224,102 @@ fn appendix_a_initial_field_is_uniform_with_zero_moments() {
             ..
         })
     ));
+}
+
+/// Carrier absence differs from an enabled carrier holding zero; exact
+/// dyadic cell amounts give independent known totals in both layouts.
+#[test]
+fn carrier_energy_distinguishes_absent_empty_and_populated_trails() {
+    for planes in [FIELD_PLANES, DUAL_CARRIER_PLANES] {
+        let mut field = FieldState::zeroed_with_planes(
+            grid(4, 4, 4.0, 4.0),
+            planes,
+            &BufferLimits::host(),
+        )
+        .expect("field");
+        let dual = planes == DUAL_CARRIER_PLANES;
+        let empty = CarrierEnergy {
+            nutrient: 0.0,
+            trail: dual.then_some(0.0),
+        };
+        assert_eq!(field.carrier_energy(), empty);
+        let checked_empty = field
+            .check_invariants(ConeTolerance::EXACT)
+            .expect("empty field");
+        assert_eq!(checked_empty.carrier_energy, empty);
+        assert_eq!(checked_empty.energy_total, 0.0);
+        assert_eq!(
+            field.summarize_scan(
+                ConeTolerance::EXACT,
+                &field.scan_invariants(ConeTolerance::EXACT),
+            ),
+            Ok(Some(checked_empty))
+        );
+        field.energy_mut()[..4].copy_from_slice(&[1.25, 2.5, 4.0, -0.0]);
+        if let Some(trail) = field.trail_energy_mut() {
+            trail[..4].copy_from_slice(&[0.5, 1.5, 3.0, -0.0]);
+        }
+        let before: Vec<_> = field.as_slice().iter().map(|v| v.to_bits()).collect();
+        let expected = CarrierEnergy {
+            nutrient: 7.75,
+            trail: dual.then_some(5.0),
+        };
+        assert_eq!(field.carrier_energy(), expected);
+        assert_eq!(field.energy_total(), if dual { 12.75 } else { 7.75 });
+        let checked = field
+            .check_invariants(ConeTolerance::EXACT)
+            .expect("valid field");
+        assert_eq!(checked.carrier_energy, expected);
+        assert_eq!(checked.energy_total.to_bits(), expected.total().to_bits());
+        let scan = field.scan_invariants(ConeTolerance::EXACT);
+        assert_eq!(
+            field.summarize_scan(ConeTolerance::EXACT, &scan),
+            Ok(Some(checked))
+        );
+        assert_eq!(
+            field
+                .as_slice()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            before,
+            "observation preserves every field bit, including signed zero"
+        );
+    }
+}
+
+/// A large first cell makes reduction order observable: each following
+/// nutrient unit rounds away in the historical left-to-right F64 fold.
+/// This grid also crosses the parallel invariant check's range threshold.
+#[test]
+fn carrier_summaries_keep_cell_order_across_workers_and_backend_scans() {
+    let mut field = FieldState::zeroed_dual_carrier(
+        grid(128, 128, 128.0, 128.0),
+        &BufferLimits::host(),
+    )
+    .expect("field");
+    field.energy_mut().fill(1.0);
+    field.energy_mut()[0] = f32::from_bits(0x5a80_0000); // 2^54 exactly.
+    field.trail_energy_mut().expect("trail").fill(0.25);
+    let expected = CarrierEnergy {
+        nutrient: 18_014_398_509_481_984.0,
+        trail: Some(4096.0),
+    };
+    assert_eq!(field.carrier_energy(), expected);
+    assert_eq!(field.energy_total(), 18_014_398_509_486_080.0);
+    let scan = field.scan_invariants(ConeTolerance::EXACT);
+    let from_scan = field
+        .summarize_scan(ConeTolerance::EXACT, &scan)
+        .expect("valid scan")
+        .expect("passing field");
+    for workers in [1, 4] {
+        let checked = field
+            .check_invariants_on(ConeTolerance::EXACT, workers)
+            .expect("valid field");
+        assert_eq!(checked.carrier_energy, expected);
+        assert_eq!(checked.energy_total, 18_014_398_509_486_080.0);
+        assert_eq!(checked, from_scan);
+    }
 }
 
 // ------------------------------------------------------------------ strides
@@ -861,10 +957,14 @@ fn committed_fields_obey_energy_and_cone_invariants() {
     }
 }
 
+type SummaryBits = (u64, u64, Option<u64>, u64, Option<(u32, u32)>, u64);
+
 /// A summary's every field, its sums as bits.
-fn summary_bits(summary: &FieldSummary) -> (u64, u64, Option<(u32, u32)>, u64) {
+fn summary_bits(summary: &FieldSummary) -> SummaryBits {
     (
         summary.energy_total.to_bits(),
+        summary.carrier_energy.nutrient.to_bits(),
+        summary.carrier_energy.trail.map(f64::to_bits),
         summary.max_cone_residual.to_bits(),
         summary.max_cone_residual_cell,
         summary.empty_cells,

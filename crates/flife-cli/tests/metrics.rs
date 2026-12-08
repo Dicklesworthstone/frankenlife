@@ -697,6 +697,97 @@ fn the_tracker_holds_the_committed_world_at_every_tick() {
     assert!(preset.extinctions > 1_000, "founder lineages die out");
 }
 
+#[test]
+fn carrier_holdings_survive_zero_tick_samples_and_refounding() {
+    let assert_holdings = |metrics: &Metrics, world: &World| {
+        let nutrient: f64 = world.field().energy().iter().map(|&e| f64::from(e)).sum();
+        let trail: Option<f64> = world
+            .field()
+            .trail_energy()
+            .map(|plane| plane.iter().map(|&e| f64::from(e)).sum());
+        let holdings = metrics.window.holdings;
+        assert_eq!(holdings.field_carriers.nutrient, nutrient);
+        assert_eq!(holdings.field_carriers.trail, trail);
+        assert!((holdings.field - nutrient - trail.unwrap_or(0.0)).abs() < 1e-10);
+        assert_eq!(holdings.organisms, world.ledger().holdings().organisms());
+        assert!(holdings.field > 0.0);
+        assert!(holdings.organisms > 0.0);
+    };
+    for dual in [false, true] {
+        let mut raw = ecology("volatile-in-memory").config().clone();
+        raw.population.initial_count = 8;
+        raw.population.maximum_count = 64;
+        raw.controller.hidden_widths = vec![8];
+        raw.field_initialization.energy_per_cell = 8.0;
+        if dual {
+            raw.model = "field-ecology-v2".into();
+            raw.v2 = Some(flife_core::V2Config {
+                profile: "minimal".into(),
+                enabled_features: vec!["dual-carrier-trails".into()],
+                ..Default::default()
+            });
+        }
+        let config = flife_core::validate(raw).expect("small carrier ecology");
+        let mut world = found(&config).expect("world");
+        let mut tracker = Tracker::new(&world, 1).expect("tracker");
+        let mut publisher = Publisher::new(&world, 3, || {}).expect("publisher");
+        let viewer = publisher.feed().viewer(1).expect("viewer");
+        for _ in 0..2 {
+            let metrics = tracker
+                .sample(&viewer.latest().expect("epoch"))
+                .expect("sample");
+            assert_holdings(&metrics, &world);
+            assert_eq!(
+                metrics.window.holdings.field_carriers.trail,
+                dual.then_some(0.0)
+            );
+            assert_eq!(metrics.window.tally.ticks, 0);
+        }
+
+        let mut commands = vec![Intervention::InjectEnergy {
+            cell: [2, 3],
+            amount: 16.0,
+        }];
+        if dual {
+            commands.push(Intervention::InjectTrailRegion {
+                center: [0.5, 0.5],
+                radius: 1.0,
+                amount: 32.0,
+                direction: [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8],
+            });
+        }
+        let Stepped::Published(report) = world.step_with(&commands).expect("injected tick") else {
+            panic!("small world unexpectedly paused");
+        };
+        tracker.record(&report).expect("committed report");
+        publisher.offer(&world).expect("publish");
+        let epoch = viewer.latest().expect("committed epoch");
+        let metrics = tracker.sample(&epoch).expect("committed sample");
+        assert_holdings(&metrics, &world);
+        assert_eq!(metrics.window.tally.ticks, 1);
+        if dual {
+            assert!(metrics.window.holdings.field_carriers.trail.expect("enabled") > 0.0);
+        }
+
+        for refound in [false, true] {
+            if refound {
+                tracker
+                    .refound(&world)
+                    .expect("refound at the committed state");
+            }
+            for _ in 0..2 {
+                let repeated = tracker.sample(&epoch).expect("zero-tick sample");
+                assert_holdings(&repeated, &world);
+                assert_eq!(repeated.window.holdings, metrics.window.holdings);
+                assert_eq!((repeated.window.from, repeated.window.to), (1, 1));
+                assert_eq!(repeated.window.tally.ticks, 0);
+                assert_eq!(repeated.window.injected, 0.0);
+                assert!(repeated.window.flows.values().all(|&flow| flow == 0.0));
+            }
+        }
+    }
+}
+
 /// Genetic donors can differ from reproductive parents. Metrics must use
 /// the child's actual topology without moving its reproductive lineage.
 #[test]

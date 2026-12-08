@@ -92,6 +92,8 @@ impl ComparisonCounts<u64> {
 pub struct ComparisonEnergy {
     /// Energy held in all field carriers.
     pub field: f64,
+    /// Separate carrier holdings, or signed differences for a paired result.
+    pub field_carriers: crate::metrics::CarrierHoldings,
     /// Energy held by live organisms.
     pub organisms: f64,
     /// Field plus organism holdings.
@@ -108,8 +110,17 @@ pub struct ComparisonEnergy {
 
 impl ComparisonEnergy {
     fn difference(self, control: Self) -> Result<Self, CoreError> {
+        let trail = match (self.field_carriers.trail, control.field_carriers.trail) {
+            (Some(treatment), Some(control)) => Some(treatment - control),
+            (None, None) => None,
+            _ => return Err(refused("compared worlds have different field carriers")),
+        };
         let difference = Self {
             field: self.field - control.field,
+            field_carriers: crate::metrics::CarrierHoldings {
+                nutrient: self.field_carriers.nutrient - control.field_carriers.nutrient,
+                trail,
+            },
             organisms: self.organisms - control.organisms,
             total: self.total - control.total,
             injected: self.injected - control.injected,
@@ -119,6 +130,7 @@ impl ComparisonEnergy {
         };
         if ![
             difference.field,
+            difference.field_carriers.nutrient,
             difference.organisms,
             difference.total,
             difference.injected,
@@ -127,6 +139,7 @@ impl ComparisonEnergy {
             difference.residual,
         ]
         .into_iter()
+        .chain(difference.field_carriers.trail)
         .all(f64::is_finite)
         {
             return Err(CoreError::NumericalInvalid {
@@ -384,6 +397,7 @@ fn measure(world: &World, lineages: &mut Vec<u64>) -> Result<ComparisonState, Co
         },
         energy: ComparisonEnergy {
             field: holdings.field(),
+            field_carriers: world.field().carrier_energy().into(),
             organisms: holdings.organisms(),
             total: holdings.total(),
             injected: ledger.injected,

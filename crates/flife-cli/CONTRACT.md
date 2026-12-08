@@ -265,6 +265,9 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - Each sample holds both branches' live/founder/descendant/lineage counts, highest generation, logical controller
     parameter count, field and organism energy, total holdings, and cumulative injected/removed/dissipated/residual
     energy. Differences are treatment minus control; count differences use signed 128-bit integers, never floats.
+    `energy.field_carriers` separates complete `nutrient` and optional `trail` holdings; the same object in
+    `energy_difference` holds signed carrier differences. Trail is null when unavailable and numeric zero when
+    enabled but empty. Existing aggregate energy remains ledger-derived, with its original numerical order.
   - The header records the exact rational timestep, common fork and sampling interval. A common `model` is
     present only when both sides use the same registered model identity. A common
     `config_hash` is present only when the configurations are identical; `parameter_changes` lists differing
@@ -415,12 +418,18 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - The default complete-state measures remain `population`, `field_energy`, `organism_energy`,
     `live_lineages` and `lineage_entropy`. Repeatable, comma-delimited `--measure` selects an ordered
     subset; duplicates appear once and unknown names refuse before reading any source.
+  - `nutrient_energy` and `trail_energy` select complete per-carrier holdings in ecological energy units from
+    `window.holdings.field_carriers`. A null trail means unavailable and puts that seed in `undefined_seeds`;
+    an enabled empty trail's zero remains a usable observation. Selecting either carrier requires the recorded
+    breakdown with nonnegative finite numbers or explicit trail null, before output. Older aggregate-only
+    records remain readable with the original selections; missing breakdowns are never inferred from totals.
+    Carrier-only selections require no render epoch, sampled fields or lag metadata.
   - Additional measures are `mean_speed`, `moving_fraction`, `occupied_fraction`,
     `organism_morisita`, `organism_morans_i`, `field_gini`, `field_morans_i` and
     `field_top_decile_share`. Motility uses recorded F32 velocities; dispersion uses recorded F32
     positions on the periodic bin grid; resource diagnostics use field densities averaged into render
     texels. They are sampled diagnostics, not exact full-state spatial statistics. Speed uses world
-    length per simulation-second; the other added measures are dimensionless. Signed correlations and
+    length per simulation-second; the other sampled measures are dimensionless. Signed correlations and
     finite Gini roundoff are preserved as recorded rather than clipped.
   - Each consumed sampled observation must have `source_tick == tick`, `lag == 0` and an unsigned epoch
     strictly later than that run's previous sampled epoch. Missing or invalid selected fields refuse
@@ -572,6 +581,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
         credited total by canonical name, `I`, `O` and `D`, the holdings when it closed, uptake (energy requested and
         granted, contended and drained cell-ticks, the most packets on one cell), lifespans of the organisms that
         died (count, total, shortest, longest, and a histogram by power of two), and lineages that went extinct;
+        `holdings.field_carriers = { nutrient, trail }` gives complete carrier holdings from the committed tick's
+        invariant reduction, independently of render mappings or sample lag. Unavailable trail is null; an enabled
+        empty trail is zero. Founding, refounding and repeated samples without new ticks retain current holdings
+        while resetting flows and events. The existing `holdings.field` aggregate retains its ledger value;
       - `population`, complete, at the record's tick: live, the capacity and occupancy, the next identity, the
         highest and mean generation, and live counts by topology (the architecture distribution);
       - `lineages`, complete: lineages alive and extinct, the Shannon entropy of the live lineage shares (nats) and
@@ -743,7 +756,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
 - In `flife-core`, FL-015 adds `CoreError::kind`, a stable kebab-case class name, distinct for every variant.
 - `frankenlife.inspect.v1` (`flife inspect`): an `inspect` record (the actual inspected `tick`, the source
   checkpoint's sequence, tick and SHA-256, or `checkpoint: null` for founding reconstruction, the
-  world's digest, model, size and grid, the live count, and the energy the field and the organisms hold), one
+  world's digest, model, size and grid, the live count, and the energy the field and the organisms hold;
+  `field_carriers = { nutrient, trail }` gives complete carrier holdings, with trail null when unavailable), one
   `organism` record per live organism in identity order (identity, genome, lineage, generation, parent, birth
   tick, position, velocity, energy, topology index, parameter count, affinity, the 33 motion-response
   coefficients, the sensing scale, and the held controller outputs with the tick they were evaluated at (plus

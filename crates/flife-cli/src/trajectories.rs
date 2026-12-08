@@ -56,7 +56,9 @@ const SAMPLED_MEASURES: [(&str, &str, &str); 8] = [
     ("field_morans_i", "resources", "morans_i"),
     ("field_top_decile_share", "resources", "top_decile_share"),
 ];
-const MEASURE_COUNT: usize = MEASURES.len() + SAMPLED_MEASURES.len();
+const CARRIER_MEASURES: [&str; 2] = ["nutrient_energy", "trail_energy"];
+const CARRIER_START: usize = MEASURES.len() + SAMPLED_MEASURES.len();
+const MEASURE_COUNT: usize = CARRIER_START + CARRIER_MEASURES.len();
 
 /// Interpretation of a selected trajectory measure.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -81,6 +83,16 @@ fn definition(index: usize) -> MeasureDefinition {
             name: MEASURES[index],
             basis,
             units,
+        }
+    } else if index >= CARRIER_START {
+        MeasureDefinition {
+            name: CARRIER_MEASURES[index - CARRIER_START],
+            basis: if index == CARRIER_START {
+                "complete: committed nutrient-carrier energy holdings"
+            } else {
+                "complete: committed trail-carrier energy holdings; undefined when unavailable"
+            },
+            units: "ecological energy",
         }
     } else {
         let (name, group, field) = SAMPLED_MEASURES[index - MEASURES.len()];
@@ -410,7 +422,19 @@ fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError>
         Some(alive as f64),
         entropy,
     ]);
-    let epoch = if selected.iter().any(|&index| index >= MEASURES.len()) {
+    if selected.iter().any(|&index| index >= CARRIER_START) {
+        // Older records have only an aggregate. Refuse a selected breakdown
+        // that was never recorded; do not infer zero trails or nutrient totals.
+        let carriers = object(holdings, "field_carriers")?;
+        values[CARRIER_START] = Some(finite(carriers, "nutrient")?);
+        values[CARRIER_START + 1] = match carriers.get("trail") {
+            Some(Value::Null) => None,
+            Some(_) => Some(finite(carriers, "trail")?),
+            None => return Err(refused("missing trail-carrier availability or energy")),
+        };
+    }
+    let is_sampled = |index| (MEASURES.len()..CARRIER_START).contains(&index);
+    let epoch = if selected.iter().copied().any(is_sampled) {
         let sampled = object(record, "sampled")?;
         if integer(sampled, "source_tick")? != tick || integer(sampled, "lag")? != 0 {
             return Err(refused(format!(
@@ -419,7 +443,7 @@ fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError>
         }
         let epoch = integer(sampled, "epoch")?;
         for &index in selected {
-            if index >= MEASURES.len() {
+            if is_sampled(index) {
                 values[index] = sampled_value(sampled, index, live)?;
             }
         }

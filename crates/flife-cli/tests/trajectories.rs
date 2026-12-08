@@ -52,6 +52,7 @@ const SAMPLED_MEASURES: [&str; 8] = [
     "field_morans_i",
     "field_top_decile_share",
 ];
+const CARRIER_MEASURES: [&str; 2] = ["nutrient_energy", "trail_energy"];
 const TREATMENTS: &str = r#"
 [[conditions]]
 name = "injury"
@@ -223,6 +224,8 @@ fn value(sample: &Value, measure: &str) -> Option<f64> {
     match measure {
         "population" => sample["population"]["live"].as_f64(),
         "field_energy" => sample["window"]["holdings"]["field"].as_f64(),
+        "nutrient_energy" => sample["window"]["holdings"]["field_carriers"]["nutrient"].as_f64(),
+        "trail_energy" => sample["window"]["holdings"]["field_carriers"]["trail"].as_f64(),
         "organism_energy" => sample["window"]["holdings"]["organisms"].as_f64(),
         "live_lineages" => sample["lineages"]["alive"].as_f64(),
         "lineage_entropy" => sample["lineages"]["entropy"].as_f64(),
@@ -263,7 +266,11 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
         let split = point["split"].as_str().expect("split");
         let tick = point["tick"].as_u64().expect("tick");
         let measure = point["measure"].as_str().expect("measure");
-        assert!(MEASURES.contains(&measure) || SAMPLED_MEASURES.contains(&measure));
+        assert!(
+            MEASURES.contains(&measure)
+                || SAMPLED_MEASURES.contains(&measure)
+                || CARRIER_MEASURES.contains(&measure)
+        );
         let seeds = match split {
             DISCOVERY => &experiment.spec.seeds.discovery,
             HELD_OUT => &experiment.spec.seeds.held_out,
@@ -401,6 +408,191 @@ fn rewrite_metric_records(
     let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
     manifest["artifacts"][0]["sha256"] = json!(row.records_sha256);
     row.manifest = serde_json::to_string(&manifest).expect("updated manifest");
+}
+
+#[test]
+fn carrier_trajectories_distinguish_absent_empty_and_recovered_trails() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("carriers");
+    let seeds = "discovery = [11]\nheld_out = [21]";
+    let absent = design(
+        small_config(),
+        2,
+        1,
+        "[[conditions]]\nname = \"treatment\"",
+        seeds,
+    );
+    let absent_dir = root.join("absent");
+    run(&absent, &absent_dir);
+    let (_, samples) = raw_samples(&absent_dir);
+    let records = read_selected(&absent_dir, &CARRIER_MEASURES);
+    verify_points(&absent, &records, &samples);
+    for point in records.iter().filter(|record| record["record"] == "point") {
+        if point["measure"] == "trail_energy" {
+            assert_eq!(point["n"], 0);
+            assert!(point["delta_mean"].is_null());
+            assert_eq!(point["undefined_seeds"].as_array().expect("seeds").len(), 1);
+        } else {
+            assert_eq!(point["n"], 1);
+            assert_eq!(point["delta_mean"], 0.0);
+        }
+    }
+
+    let mut config = small_config();
+    config.model = "field-ecology-v2".into();
+    config.sources.count = 0;
+    config.field_initialization.energy_per_cell = 8.0;
+    config.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
+    let recovery = design(
+        config,
+        4,
+        1,
+        r#"
+[[conditions]]
+name = "recovery"
+
+[[conditions.interventions]]
+kind = "inject-trail-region"
+tick = 1
+center = [0.5, 0.5]
+radius = 1.0
+amount = 2.0
+direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+[[conditions.interventions]]
+kind = "remove-field-region"
+tick = 2
+carrier = "trail"
+center = [0.5, 0.5]
+radius = 8.0
+fraction = 1.0
+
+[[conditions.interventions]]
+kind = "inject-trail-region"
+tick = 3
+center = [0.5, 0.5]
+radius = 1.0
+amount = 2.0
+direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+"#,
+        seeds,
+    );
+    let recovery_dir = root.join("recovery");
+    run(&recovery, &recovery_dir);
+    let before = snapshot(&recovery_dir);
+    let (_, samples) = raw_samples(&recovery_dir);
+    let names = ["trail_energy", "nutrient_energy", "field_energy", "mean_speed"];
+    let records = read_selected(&recovery_dir, &names);
+    verify_points(&recovery, &records, &samples);
+    assert_eq!(records[0]["measures"], json!(names));
+    for definition in records[0]["definitions"].as_array().expect("definitions") {
+        if CARRIER_MEASURES.contains(&definition["name"].as_str().expect("name")) {
+            assert!(definition["basis"].as_str().expect("basis").starts_with("complete:"));
+            assert_eq!(definition["units"], "ecological energy");
+        }
+    }
+    for point in records.iter().filter(|record| {
+        record["record"] == "point" && record["measure"] == "trail_energy"
+    }) {
+        assert_eq!(point["n"], 1, "empty enabled carriers are valid pairs");
+        assert_eq!(point["undefined_seeds"], json!([]));
+        assert_eq!(point["control_mean"], 0.0);
+        let tick = point["tick"].as_u64().expect("tick");
+        if tick == 1 || tick == 3 {
+            assert_eq!(point["condition_mean"], 0.0);
+        } else {
+            assert!(point["condition_mean"].as_f64().expect("trail energy") > 0.0);
+        }
+    }
+    let output = common::output(
+        Command::new(env!("CARGO_BIN_EXE_flife"))
+            .arg("trajectories")
+            .arg(&recovery_dir)
+            .args(["--measure", "trail_energy,nutrient_energy,field_energy,mean_speed"]),
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let cli_records: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("selected CLI record"))
+        .collect();
+    assert_eq!(cli_records, records);
+    assert_eq!(snapshot(&recovery_dir), before);
+}
+
+#[test]
+fn carrier_trajectories_verify_breakdowns_independently_of_sampled_diagnostics() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("carrier-validation");
+    let out = root.join("genuine");
+    let experiment = design(
+        small_config(),
+        2,
+        1,
+        "[[conditions]]\nname = \"treatment\"",
+        "discovery = [11]\nheld_out = []",
+    );
+    run(&experiment, &out);
+    let names = CARRIER_MEASURES.map(str::to_owned);
+    type Mutation = (&'static str, fn(&mut Value));
+    let mutations: [Mutation; 5] = [
+        ("legacy-aggregate-only", |record| {
+            record["window"]["holdings"].as_object_mut().expect("holdings").remove("field_carriers");
+        }),
+        ("negative-nutrient", |record| {
+            record["window"]["holdings"]["field_carriers"]["nutrient"] = json!(-1.0);
+        }),
+        ("missing-trail", |record| {
+            record["window"]["holdings"]["field_carriers"].as_object_mut().expect("carriers").remove("trail");
+        }),
+        ("negative-trail", |record| {
+            record["window"]["holdings"]["field_carriers"]["trail"] = json!(-1.0);
+        }),
+        ("invalid-trail", |record| {
+            record["window"]["holdings"]["field_carriers"]["trail"] = json!("unavailable");
+        }),
+    ];
+    for (label, mutation) in mutations {
+        let changed = root.join(label);
+        copy_catalog(&experiment, &out, &changed, |row, bytes| {
+            rewrite_metric_records(row, bytes, mutation);
+            true
+        });
+        let mut emitted = 0;
+        let result = trajectories::trajectories_with_measures(&changed, &names, |_| {
+            emitted += 1;
+            Ok(())
+        });
+        assert!(result.is_err(), "{label} must be refused with verified hashes");
+        assert_eq!(emitted, 0, "refuse before output");
+        assert!(!read(&changed).is_empty(), "legacy default measures remain readable");
+    }
+
+    let complete_only = root.join("without-render-samples");
+    copy_catalog(&experiment, &out, &complete_only, |row, bytes| {
+        rewrite_metric_records(row, bytes, |record| {
+            record.as_object_mut().expect("record").remove("sampled");
+        });
+        true
+    });
+    let records = read_selected(&complete_only, &CARRIER_MEASURES);
+    let (_, samples) = raw_samples(&complete_only);
+    verify_points(&experiment, &records, &samples);
+    for record in records.iter().filter(|record| record["record"] == "run") {
+        assert!(record.get("first_epoch").is_none());
+        assert!(record.get("last_epoch").is_none());
+    }
+    let mixed = ["nutrient_energy".to_owned(), "mean_speed".to_owned()];
+    let mut emitted = 0;
+    assert!(trajectories::trajectories_with_measures(&complete_only, &mixed, |_| {
+        emitted += 1;
+        Ok(())
+    }).is_err());
+    assert_eq!(emitted, 0, "mixed selections still verify their sampled source");
 }
 
 #[test]

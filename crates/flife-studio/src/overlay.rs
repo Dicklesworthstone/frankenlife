@@ -629,17 +629,21 @@ pub fn preview_line(preview: &BrushPreview) -> String {
 /// - while a disk is being drawn, `a release measures within 4.56 world
 ///   units of the press`, or `a release measures nothing: the press was off
 ///   the world`;
-/// - with one placed and its measurement in, `radius 4.56 world units at
-///   tick 5,120: 17 organisms of 41.2 energy, 3 lineages` and `field 812.5
-///   energy in 64 cells`: what a removal of that disk at that committed
-///   boundary would take, and the field cells whose centres the disk holds;
+/// - with one placed and its measurement in, `r 4.56 world units  tick
+///   5,120  3 lineages  1,064 cells` and `energy: 17 organisms = 41.2
+///   nutrient 700.2  trail 112.2`: what a removal of that disk at that
+///   committed boundary would take, and the field cells whose centres the
+///   disk holds;
 /// - with one placed and its measurement not yet in, `radius 4.56 world
 ///   units: measuring`.
 ///
 /// The disk's place is its outline on the world, and its centre exactly
 /// the `measured` record's, so the lines leave it out, as a brush's
 /// preview does. A radius has three significant figures; from 100,000 a
-/// figure is in scientific notation.
+/// figure is in scientific notation. `r` is the radius in world units. An
+/// unavailable trail carrier is written `off`, distinct from an enabled
+/// but empty carrier's `0.0`.
+/// The aggregate field energy remains in the `measured` record.
 #[must_use]
 pub fn measuring_lines(measuring: &Measuring<'_>) -> String {
     let units = |disk: Disk| format!("{} world units", decimal(disk.radius, places(disk.radius)));
@@ -664,16 +668,23 @@ pub fn measuring_lines(measuring: &Measuring<'_>) -> String {
                 .measurement
                 .filter(|measured| measured.center == disk.center && measured.radius == disk.radius)
             {
-                Some(measured) => format!(
-                    "{about} at tick {}: {} organisms of {} energy, {} lineages\n\
-                     field {} energy in {} cells",
-                    grouped(measured.tick.get()),
-                    grouped(measured.organisms),
-                    decimal(measured.organism_energy, 1),
-                    grouped(measured.lineages),
-                    decimal(measured.field_energy, 1),
-                    grouped(measured.cells)
-                ),
+                Some(measured) => {
+                    let trail = measured.carrier_energy.trail.map_or_else(
+                        || "off".to_owned(),
+                        |energy| decimal(energy, 1),
+                    );
+                    format!(
+                        "r {}  tick {}  {} lineages  {} cells\n\
+                         energy: {} organisms = {}  nutrient {}  trail {trail}",
+                        units(disk),
+                        grouped(measured.tick.get()),
+                        grouped(measured.lineages),
+                        grouped(measured.cells),
+                        grouped(measured.organisms),
+                        decimal(measured.organism_energy, 1),
+                        decimal(measured.carrier_energy.nutrient, 1),
+                    )
+                }
                 None => format!("{about}: measuring"),
             }
         }

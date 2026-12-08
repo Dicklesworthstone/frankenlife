@@ -317,6 +317,20 @@ fn the_binary_reports_and_draws_the_shown_worlds_telemetry() {
         let metrics = direct.metrics();
         let tally = direct.tally;
         assert_eq!(number(record, "live"), metrics.live, "{record}");
+        assert_eq!(
+            float(record, "organism_energy").to_bits(),
+            metrics.organism_energy.to_bits()
+        );
+        assert_eq!(
+            float(record, "field_energy").to_bits(),
+            metrics.field_energy.to_bits()
+        );
+        assert_eq!(
+            float(&record["field_carriers"], "nutrient").to_bits(),
+            metrics.carrier_energy.nutrient.to_bits()
+        );
+        assert_eq!(record["field_carriers"]["trail"], Value::Null);
+        assert_eq!(metrics.carrier_energy.trail, None);
         assert_eq!(number(record, "parameters"), metrics.parameters);
         assert_eq!(
             number(record, "genome_logical_bytes"),

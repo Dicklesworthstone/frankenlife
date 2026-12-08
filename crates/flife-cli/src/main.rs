@@ -568,7 +568,8 @@ enum Command {
         directory: PathBuf,
         /// Select measures in output order; repeat or separate names with commas.
         /// Defaults to population, field_energy, organism_energy, live_lineages,
-        /// and lineage_entropy. Sampled choices include mean_speed,
+        /// and lineage_entropy. Complete carrier choices are nutrient_energy
+        /// and trail_energy (undefined when unavailable). Sampled choices include mean_speed,
         /// moving_fraction, occupied_fraction, organism_morisita,
         /// organism_morans_i, field_gini, field_morans_i, and
         /// field_top_decile_share.

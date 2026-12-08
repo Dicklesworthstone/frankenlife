@@ -19,12 +19,13 @@ use std::sync::{Mutex, PoisonError};
 
 use flife_cli::{
     BranchOptions, CATALOG_FILE, CompareOptions, ComparisonState, Injection, Introduction,
-    MAX_COMPARISON_SAMPLES, RUN_SESSION, STORE_DIR, ScheduledCommand, StoreDurability, branch,
-    branch_with_config, compare, create, found, recover_at,
+    MAX_COMPARISON_SAMPLES, RUN_SESSION, RegionFieldRemoval, RegionTrail, STORE_DIR,
+    ScheduledCommand, StoreDurability, branch, branch_with_config, compare, create, found,
+    recover_at,
 };
 use flife_core::ids::CommandId;
 use flife_core::{CoreError, RunConfig, Sha256Digest, Tick, ValidatedConfig, validate};
-use flife_engine::{Intervention, Stepped, World};
+use flife_engine::{FieldCarrier, Intervention, Stepped, World};
 use flife_runtime::{
     Admission, Cancellation, Command, CommandBook, Durability, Journal as _, JournalRecord,
     SessionConfig, Target, checkpoint,
@@ -285,8 +286,15 @@ fn assert_state(actual: ComparisonState, world: &World) {
             .max()
             .unwrap_or(0)
     );
-    let field: f64 = world.field().energy().iter().map(|&x| f64::from(x)).sum();
+    let nutrient: f64 = world.field().energy().iter().map(|&x| f64::from(x)).sum();
+    let trail: Option<f64> = world
+        .field()
+        .trail_energy()
+        .map(|plane| plane.iter().map(|&x| f64::from(x)).sum());
+    let field = nutrient + trail.unwrap_or(0.0);
     let organisms: f64 = world.population().iter().map(|row| row.energy).sum();
+    assert_eq!(actual.energy.field_carriers.nutrient, nutrient);
+    assert_eq!(actual.energy.field_carriers.trail, trail);
     assert!((actual.energy.field - field).abs() < 1e-10);
     assert!((actual.energy.organisms - organisms).abs() < 1e-10);
     assert_eq!(actual.energy.total, world.ledger().holdings().total());
@@ -295,6 +303,124 @@ fn assert_state(actual: ComparisonState, world: &World) {
     assert_eq!(actual.energy.dissipated, world.ledger().report().dissipated);
     assert_eq!(actual.energy.residual, world.ledger().report().residual);
     assert_eq!(actual.faulted, world.fault().is_some());
+}
+
+#[test]
+fn carrier_comparison_reports_signed_independent_holdings_after_saved_perturbations() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut raw = config(Durability::WriteAhead).config().clone();
+    raw.model = "field-ecology-v2".into();
+    raw.field_initialization.energy_per_cell = 8.0;
+    raw.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
+    let config = validate(raw).expect("small dual-carrier ecology");
+    let parent = parent(&config);
+    let trail = ScheduledCommand::TrailRegion(RegionTrail {
+        tick: 4,
+        center: [0.5, 0.5],
+        radius: 1.0,
+        amount: 64.0,
+        direction: [0.0; 8],
+    });
+    let control = fork(&parent, "carrier-control", 4, vec![trail]);
+    let treatment = fork(
+        &parent,
+        "carrier-treatment",
+        4,
+        vec![
+            trail,
+            ScheduledCommand::RemoveFieldRegion(RegionFieldRemoval {
+                tick: 4,
+                carrier: FieldCarrier::Trail,
+                center: [0.5, 0.5],
+                radius: 2.0,
+                fraction: 1.0,
+            }),
+            ScheduledCommand::Inject(Injection {
+                tick: 4,
+                cell: [0, 0],
+                amount: 64.0,
+            }),
+        ],
+    );
+    let before = (held(&control, &config), held(&treatment, &config));
+    let options = CompareOptions {
+        at: 4,
+        until: Some(7),
+        every: NonZeroU64::MIN,
+    };
+    let paired = compare(&control, &treatment, &options).expect("carrier comparison");
+    assert_eq!(paired.samples.len(), 4);
+    let mut left = found(&config).expect("direct control");
+    let mut right = found(&config).expect("direct treatment");
+    for sample in &paired.samples {
+        while left.tick().get() < sample.tick {
+            for (world, treated) in [(&mut left, false), (&mut right, true)] {
+                let mut commands = Vec::new();
+                if world.tick().get() == 4 {
+                    // Independent of ScheduledCommand's conversion and saved replay.
+                    commands.push(Intervention::InjectTrailRegion {
+                        center: [0.5, 0.5],
+                        radius: 1.0,
+                        amount: 64.0,
+                        direction: [0.0; 8],
+                    });
+                    if treated {
+                        commands.push(Intervention::RemoveFieldRegion {
+                            carrier: FieldCarrier::Trail,
+                            center: [0.5, 0.5],
+                            radius: 2.0,
+                            fraction: 1.0,
+                        });
+                        commands.push(Intervention::InjectEnergy {
+                            cell: [0, 0],
+                            amount: 64.0,
+                        });
+                    }
+                }
+                assert!(matches!(
+                    world.step_with(&commands).expect("direct carrier tick"),
+                    Stepped::Published(_)
+                ));
+            }
+        }
+        assert_state(sample.control, &left);
+        assert_state(sample.treatment, &right);
+        let control_energy = sample.control.energy.field_carriers;
+        let treatment_energy = sample.treatment.energy.field_carriers;
+        let difference = sample.energy_difference.field_carriers;
+        assert_eq!(
+            difference.nutrient,
+            treatment_energy.nutrient - control_energy.nutrient
+        );
+        assert_eq!(
+            difference.trail,
+            Some(treatment_energy.trail.expect("trail") - control_energy.trail.expect("trail"))
+        );
+        if sample.tick == 5 {
+            assert!(
+                difference.nutrient > 0.0,
+                "the nutrient injection remains visible"
+            );
+            assert!(
+                difference.trail.expect("trail") < 0.0,
+                "the trail removal remains visible"
+            );
+        }
+    }
+    assert_eq!(paired.control.end_digest, left.digest().to_hex());
+    assert_eq!(paired.treatment.end_digest, right.digest().to_hex());
+    let reversed = compare(&treatment, &control, &options).expect("reverse carrier comparison");
+    for (forward, reverse) in paired.samples.iter().zip(&reversed.samples) {
+        let difference = forward.energy_difference.field_carriers;
+        let reversed = reverse.energy_difference.field_carriers;
+        assert_eq!(difference.nutrient, -reversed.nutrient);
+        assert_eq!(difference.trail, reversed.trail.map(|energy| -energy));
+    }
+    assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
 }
 
 #[test]

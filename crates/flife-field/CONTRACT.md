@@ -60,10 +60,15 @@
   (`0 B` when disabled). Plane 0 holds Carrier-0 energy; planes `1..33` (or `1..25`) hold Carrier-0 moment channels,
   and when `P = 34`, plane 25 holds Carrier-1 trail energy and planes `26..34` hold Carrier-1 trail moments. Every
   plane is a cell amount in `ecological-energy`; divide by `cell_area` for a density. `energy_total` gives the
-  field's total holdings (`e_0` or `e_0 + e_1`) for the ledger.
+  field's total holdings (`e_0` or `e_0 + e_1`) for the ledger. `carrier_energy()` returns
+  `CarrierEnergy { nutrient, trail }`, with each energy plane folded in F64 in cell-index order;
+  `trail: None` means the carrier is absent, while `Some(0.0)` means enabled but empty. Its `total()`
+  preserves the ledger's original nutrient-then-trail reduction order. The read does not allocate or mutate.
 - `FieldLayout`, `FieldView`, `relayout`, and `FieldPair` (current/next; `commit` swaps without reallocating;
   `next` reads the candidate buffer, which FL-013's `Candidate::field` exposes before publication).
-- `FieldFootprint`, `InitialEnergy` and `FieldSummary`.
+- `FieldFootprint`, `InitialEnergy` and `FieldSummary`. A summary carries both `energy_total` and
+  `carrier_energy` from the same reduction, including the parallel check and backend `summarize_scan` paths;
+  observing the breakdown adds no second energy-plane scan to the invariant check.
 - `DeclaredLayout::canonical_text` and its SHA-256.
 - `TransportPlan`: requested and per-substep `r_x`, `r_y`, the substep count, the center coefficient and
   `exp(−λΔt)`.

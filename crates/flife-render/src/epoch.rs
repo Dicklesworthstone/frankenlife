@@ -30,7 +30,7 @@
 use flife_core::ids::{OrganismId, RenderEpoch, ResourceEpoch};
 use flife_core::model::MOMENT_CHANNELS;
 use flife_core::{CoreError, LedgerReport, Tick, TimeStep, Transfer, V2Feature};
-use flife_engine::{Followed, TickReport, World};
+use flife_engine::{CarrierEnergy, Followed, TickReport, World};
 
 /// The most texels a field texture has along either axis. A larger grid is
 /// averaged over blocks of whole cells (§9.5: a bounded derived texture,
@@ -1512,6 +1512,8 @@ pub struct Metrics {
     pub organism_energy: f64,
     /// The field's energy, summed in cell order in F64.
     pub field_energy: f64,
+    /// Nutrient and optional trail holdings, independent of visual mappings.
+    pub carrier_energy: CarrierEnergy,
     /// The highest live generation.
     pub max_generation: u32,
     /// Births and deaths published so far.
@@ -2105,6 +2107,10 @@ impl Epoch {
                 live: 0,
                 organism_energy: 0.0,
                 field_energy: 0.0,
+                carrier_energy: CarrierEnergy {
+                    nutrient: 0.0,
+                    trail: world.field().is_dual_carrier().then_some(0.0),
+                },
                 max_generation: 0,
                 events: 0,
                 parameters: 0,
@@ -2408,11 +2414,13 @@ impl Epoch {
         self.maximum_speed = world.maximum_speed();
         self.attempt_energy = world.minimum_attempt_energy();
         self.affinity_limit = affinity_limit;
+        let carrier_energy = world.field().carrier_energy();
         self.metrics = Metrics {
             tick: world.tick(),
             live: live as u64,
             organism_energy,
-            field_energy: world.field().energy_total(),
+            field_energy: carrier_energy.total(),
+            carrier_energy,
             max_generation,
             events: world.events(),
             parameters,

@@ -108,7 +108,8 @@ pub use sources::{
     TRUNCATED_GAUSSIAN_FUSED_V1, TRUNCATED_GAUSSIAN_V1, deposit_energy, deposit_energy_fused,
 };
 pub use state::{
-    Cell, FieldPair, FieldState, FieldView, InitialEnergy, VASCULAR_INITIAL_CONDUCTANCE, relayout,
+    CarrierEnergy, Cell, FieldPair, FieldState, FieldView, InitialEnergy,
+    VASCULAR_INITIAL_CONDUCTANCE, relayout,
 };
 pub use step::{
     FieldBackend, FieldStepOptions, FieldStepPhase2, FieldStepReport, FieldWork, advance_field,

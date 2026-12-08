@@ -23,6 +23,7 @@ use flife_engine::{
     Arrangement, Disposition, Intervention, NumericalProfile, Organism, RegionMeasurement, Stepped,
     TickReport, World,
 };
+use flife_field::CarrierEnergy;
 
 const PLAN: &str = include_str!("../../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md");
 
@@ -133,15 +134,24 @@ fn oracle(world: &World, center: [f64; 2], radius: f64) -> RegionMeasurement {
     }
     let lineages: BTreeSet<_> = held.iter().map(|organism| organism.lineage).collect();
     let energy = world.field().energy();
+    let trail = world.field().trail_energy();
     let side = 32_u32;
     let mut cells = 0_u64;
     let mut field_energy = 0.0;
+    let mut nutrient_energy = 0.0;
+    let mut trail_energy = trail.map(|_| 0.0);
     for y in 0..side {
         for x in 0..side {
             let at = [f64::from(x) + 0.5, f64::from(y) + 0.5];
             if inside(center, radius, at) {
                 cells += 1;
-                field_energy += f64::from(energy[(y * side + x) as usize]);
+                let index = (y * side + x) as usize;
+                field_energy += f64::from(energy[index]);
+                nutrient_energy += f64::from(energy[index]);
+                if let (Some(plane), Some(total)) = (trail, trail_energy.as_mut()) {
+                    field_energy += f64::from(plane[index]);
+                    *total += f64::from(plane[index]);
+                }
             }
         }
     }
@@ -154,6 +164,10 @@ fn oracle(world: &World, center: [f64; 2], radius: f64) -> RegionMeasurement {
         lineages: lineages.len() as u64,
         cells,
         field_energy,
+        carrier_energy: CarrierEnergy {
+            nutrient: nutrient_energy,
+            trail: trail_energy,
+        },
     }
 }
 
@@ -163,11 +177,15 @@ fn assert_measures(measurement: &RegionMeasurement, expected: &RegionMeasurement
     assert_eq!(
         (
             measurement.organism_energy.to_bits(),
-            measurement.field_energy.to_bits()
+            measurement.field_energy.to_bits(),
+            measurement.carrier_energy.nutrient.to_bits(),
+            measurement.carrier_energy.trail.map(f64::to_bits)
         ),
         (
             expected.organism_energy.to_bits(),
-            expected.field_energy.to_bits()
+            expected.field_energy.to_bits(),
+            expected.carrier_energy.nutrient.to_bits(),
+            expected.carrier_energy.trail.map(f64::to_bits)
         ),
         "{measurement:?}"
     );
@@ -275,6 +293,63 @@ fn measuring_changes_nothing() {
     }
     assert_eq!(measured.tick(), Tick::new(30));
     assert_eq!(measured.digest(), untouched.digest());
+}
+
+/// A real trail intervention is visible both in the committed tick report
+/// and in a seam-crossing measurement, with no change caused by observing.
+#[test]
+fn carrier_measurements_and_tick_reports_separate_nutrient_from_trail_energy() {
+    let mut config = ecology().config().clone();
+    config.model = "field-ecology-v2".into();
+    config.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
+    let config = flife_core::validate(config).expect("dual-carrier ecology");
+    let mut world = found(&config);
+    let center = [0.5, 0.5];
+    let radius = 3.0;
+    let empty = world.measure_region(center, radius).expect("empty trails");
+    assert_eq!(empty.carrier_energy.trail, Some(0.0));
+    let no_cells = world.measure_region([0.0, 0.0], 0.01).expect("tiny disk");
+    assert_eq!(no_cells.cells, 0);
+    assert_eq!(no_cells.carrier_energy.trail, Some(0.0));
+    let report = published(
+        world
+            .step_with(&[Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount: 37.5,
+                direction: [0.0; 8],
+            }])
+            .expect("trail injection"),
+    );
+    let nutrient: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
+    let trail: f64 = world
+        .field()
+        .trail_energy()
+        .expect("trail plane")
+        .iter()
+        .map(|&v| f64::from(v))
+        .sum();
+    assert_eq!(
+        report.field.carrier_energy.nutrient.to_bits(),
+        nutrient.to_bits()
+    );
+    assert_eq!(
+        report.field.carrier_energy.trail.map(f64::to_bits),
+        Some(trail.to_bits())
+    );
+    assert_eq!(
+        report.field.energy_total.to_bits(),
+        (nutrient + trail).to_bits()
+    );
+    let digest = world.digest();
+    let measured = world.measure_region(center, radius).expect("measurement");
+    assert!(measured.carrier_energy.trail.expect("enabled") > 0.0);
+    assert_measures(&measured, &oracle(&world, center, radius));
+    assert_eq!(world.digest(), digest);
 }
 
 /// A disk a removal would refuse is refused as a measurement, named as

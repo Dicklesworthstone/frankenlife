@@ -184,6 +184,8 @@ observed. It streams paired differences with missing and undefined seeds explici
 observations from runs that later stopped, and verifies record hashes and schemas before output.
 Select `--measure mean_speed,organism_morisita,field_gini` to follow motility, clustering and resource
 concentration through the same interventions; each diagnostic declares its sampled basis.
+Select `--measure nutrient_energy,trail_energy` for complete carrier holdings through depletion and recovery.
+An unavailable trail carrier is undefined; an enabled empty carrier is a measured zero.
 FL-042 saves discoveries: `flife discover DIR BUNDLE --at T --region X,Y,R --description TEXT` (or `--lineage L`)
 writes a bundle with the run/checkpoint reference, the selection measured in the committed world, a thumbnail framed
 on the region, the presentation settings and the description. It also writes the full-world export `world/`, a
@@ -771,11 +773,15 @@ the normal command journal, checkpoints and Cinema timeline replay.
 G arms the measuring tool instead (plan §14.3's temporary measurement region; G again, or a brush key, puts it
 away). A click places the disk a removal click there would take, and a drag draws one, outlined in cyan. Nothing
 changes: the session reports what the disk holds at its committed tick, exactly the organisms a removal of it
-would take, their energy and their lineages, and the field's energy in the cells under it. The overlay says so
-(`radius 4.56 world units at tick 5,120: 17 organisms of 41.2 energy, 3 lineages`, `field 812.5 energy in 1,064
-cells`), a `measured` record carries it with the disk's centre, and both are read again once a second while the
-world runs and after each step. Paused, measure a colony before erasing it with the same disk: the removal
-applies at the tick measured, and its `finished` record moves exactly the energy measured.
+would take, their energy and their lineages, and the nutrient and trail energy in the cells under it. The
+two-line overlay reads, for example, `r 4.56 world units  tick 5,120  3 lineages  1,064 cells` and
+`energy: 17 organisms = 41.2  nutrient 700.2  trail 112.2`. Here `r` is the radius; `trail off` means the
+carrier is unavailable, while `trail 0.0` means enabled and empty. The `measured` record retains the
+aggregate `field_energy` and adds `field_carriers: { nutrient, trail }`, with an unavailable trail recorded
+as `null`. Both readings refresh once a second while the world runs and after each step. Paused, measure
+a colony before erasing it with the same disk: the removal applies at the tick measured, and its `finished`
+record moves exactly the organism energy measured. Studio `telemetry` records also carry whole-world
+`organism_energy`, `field_energy` and `field_carriers` at their stated `shown_tick`.
 
 T tracks the selected organism: the camera keeps it at the centre while the world runs. A click also follows its
 line of descent (plan §2.2), and while tracking, when the organism dies, the selection and the camera move on to
@@ -954,6 +960,10 @@ Add `--field`, `--weights ID`, `--ancestry ID` or `--diagnostics` to request tho
 Use `--organism ID` instead of `--summary` to load detailed organism rows for selected live IDs.
 Repeat the option for several IDs. Each appears once, in ascending order. The population count,
 energy totals and digest always describe the entire world at the inspected tick.
+The header's `field_carriers` object separates `nutrient` and `trail` energy while `field_energy` retains
+the aggregate. Trail is `null` when the world has no trail carrier and `0.0` when that carrier is enabled
+but empty. Run metrics expose the same split at `window.holdings.field_carriers`, including samples
+taken before any new tick after founding or recovery.
 
 Keep descendant counts and retained ancestor paths across checkpoints with `--trace-ancestry`. Studio traces
 automatically; headless runs opt in before their memory admission. Once saved, the index continues through
@@ -982,6 +992,8 @@ The comparison can privately continue both branches beyond their last saved stat
 checkpoint, command outcome or manifest. Counts and energy flows are reported for both sides, with exact signed
 count differences and treatment-minus-control energy differences. The JSON also identifies the shared fork,
 reconstruction checkpoints and start/end scientific digests.
+Each side's `energy.field_carriers` and the paired `energy_difference.field_carriers` separate nutrient
+and trail changes, so replacing removed trail energy with food cannot hide both changes in a total.
 
 ```bash
 # Continue the saved-run example above, whose latest checkpoint is at tick 400.
@@ -1020,6 +1032,7 @@ For recovery curves across an experiment's seeds, use its existing recorded obse
 flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair --controllers cpu
 flife trajectories runs/repair > repair-trajectories.ndjson
 flife trajectories runs/repair --measure population,mean_speed,organism_morisita,field_gini > recovery-diagnostics.ndjson
+flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-recovery.ndjson
 ```
 
 The trajectory command reads the experiment catalog and run records without rerunning worlds or changing the
@@ -1035,7 +1048,13 @@ experiment directory. Its `frankenlife.trajectories.v1` NDJSON stream contains:
 The five default measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and
 `lineage_entropy`. Repeatable, comma-delimited `--measure` selects the measures to emit, in the requested
 order; repeated names appear once. Every measure's `definitions` entry gives its basis and units, and
-each point repeats that basis. The following diagnostics are also available:
+each point repeats that basis. `nutrient_energy` and `trail_energy` add complete per-carrier holdings
+in ecological energy units. An unavailable trail is an undefined observation, and its seed appears in
+`undefined_seeds`; an enabled empty trail contributes a valid zero. Carrier measures use committed
+holdings independently of render samples. Older archives that recorded only aggregate energy still
+support their existing selections; requesting an unrecorded breakdown is refused before output.
+
+The following sampled diagnostics are also available:
 
 | Measure | Recorded observation |
 |---|---|
@@ -1048,7 +1067,7 @@ population and energy accounting. A selected diagnostic must come from the exact
 lag, and source epoch identities must increase; missing selected fields or inconsistent source metadata
 are refused before output. A recorded undefined value remains undefined, including an extinct world's
 mean speed. The `run` records identify the first and last verified source epochs when these diagnostics
-are selected. Speed uses world length per simulation-second; the other added measures are dimensionless.
+are selected. Speed uses world length per simulation-second; the other sampled measures are dimensionless.
 Signed correlations and finite Gini roundoff are preserved as recorded.
 
 Each point carries `n`, `control_mean`, `condition_mean`, `delta_mean`,

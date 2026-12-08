@@ -3107,7 +3107,8 @@ impl World {
     /// committed world (plan §14.3's temporary measurement region): the
     /// organisms a removal of that disk at this boundary would take, their
     /// energy and lineages, and the field cells whose centres lie in it and
-    /// their energy. See [`crate::measure`]. It changes nothing.
+    /// their energy, including separate nutrient and optional trail holdings.
+    /// See [`crate::measure`]. It changes nothing.
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a centre or radius a removal

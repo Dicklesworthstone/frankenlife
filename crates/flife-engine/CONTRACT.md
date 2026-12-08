@@ -223,7 +223,8 @@ each runs and owns the field.
   order), live count, evaluations, emitters, viable attempts, `BirthEvent`s (child, reproductive parent,
   `inherited_from` genomic donor or `None` for fresh-offspring, genome, actual topology, mutation record),
   rejected births, deaths, the uptake summary, phase 2's `FieldStepReport`, the next field's
-  `FieldSummary`, the tick's `TickClosure` and the run's `LedgerReport`. `NumericalFault` holds the input tick and
+  `FieldSummary` (including nutrient and optional trail holdings in `carrier_energy`, from the existing
+  invariant reduction), the tick's `TickClosure` and the run's `LedgerReport`. `NumericalFault` holds the input tick and
   error of the advance that stopped the run.
 - `founder_position`: words 0 and 1 of `(founders, organism, 0, lane (0, position, 0), 0)` as half-open uniforms
   scaled to the world.
@@ -353,10 +354,14 @@ each runs and owns the field.
     bit (summed in identity order, as the removal sums it);
   - their distinct founder `lineages`;
   - the field `cells` whose centres lie in the disk by the same minimum-image test, the circle included, and their
-    `field_energy` summed in cell-index order.
+    `field_energy` summed in cell-index order, adding nutrient then trail at each cell;
+  - `carrier_energy`, the nutrient and optional trail amounts over those same cells, each summed separately
+    in cell-index order. Disabled trail is `None`, enabled but empty trail is `Some(0.0)`. The original
+    interleaved `field_energy` reduction is retained, so it may round differently from the sum of the two
+    carrier totals. `CarrierEnergy` is reexported from `flife_field`.
 
   A disk a removal would refuse is refused (`NumericalInvalid`, `measurement centre` or `measurement radius`), and
-  half the shorter world side is admitted. It reads each organism's row and the committed energy plane once, copies
+  half the shorter world side is admitted. It reads each organism's row and the selected committed energy cells once, copies
   no genome and changes nothing. Its cell test is `measure::cell_in_disk`, which the crop and the graft share.
 - `World::cropped(center, radius)` (FL-042, plan §14.5's local package, `world/crop.rs`): the committed world with
   everything outside the disk emptied, and the disk's `RegionMeasurement`. It keeps the configuration, tick,

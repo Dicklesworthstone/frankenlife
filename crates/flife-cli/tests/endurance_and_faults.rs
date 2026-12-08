@@ -753,7 +753,13 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
         let manifest: serde_json::Value = serde_json::from_slice(
             &fs::read(run_dir.join("manifest.json")).expect("durable manifest")
         ).expect("manifest JSON");
-        assert_eq!(manifest["results"]["wall_interval"], end["stop"]);
+        let interval = &end["wall_interval"];
+        assert_eq!(interval["elapsed_millis"], end["stop"]["elapsed_millis"]);
+        assert_eq!(interval["from_tick"], from);
+        let rss = &interval["process_resident"];
+        assert!(rss["samples"].as_u64().expect("samples")
+            + rss["unavailable_samples"].as_u64().expect("missing probes") >= 2);
+        assert_eq!(manifest["results"]["wall_interval"], *interval);
         assert_eq!(manifest["results"]["digest"], end["digest"]);
         let until = tick.to_string();
         let replay = Command::new(env!("CARGO_BIN_EXE_flife"))

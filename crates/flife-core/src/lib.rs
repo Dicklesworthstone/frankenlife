@@ -46,6 +46,8 @@ pub mod model;
 pub mod numerics;
 pub mod pool;
 pub mod registry;
+#[cfg(feature = "resident-memory")]
+pub mod resident;
 pub mod rng;
 pub mod schema;
 pub mod units;

@@ -7,7 +7,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 const PERIOD: Duration = Duration::from_secs(5);
 
-pub(super) struct ResidentMemory {
+/// Bounded sampler of the current process resident set at committed boundaries.
+pub struct ResidentMemory {
     system: System,
     pid: Pid,
     origin: Instant,
@@ -16,7 +17,9 @@ pub(super) struct ResidentMemory {
 }
 
 impl ResidentMemory {
-    pub(super) fn start() -> Self {
+    /// Record the opening RSS observation for a new interval.
+    #[must_use]
+    pub fn start() -> Self {
         let now = Instant::now();
         let mut sampler = Self {
             system: System::new(),
@@ -29,7 +32,8 @@ impl ResidentMemory {
         sampler
     }
 
-    pub(super) fn sample_if_due(&mut self, now: Instant) {
+    /// Sample the current process if the interval since the previous probe is at least five seconds.
+    pub fn sample_if_due(&mut self, now: Instant) {
         if now.duration_since(self.last_attempt) >= PERIOD {
             self.sample(Moment::Periodic);
         }
@@ -53,7 +57,8 @@ impl ResidentMemory {
         );
     }
 
-    pub(super) fn finish(mut self) -> Value {
+    /// Record the closing observation and return sample counts, boundary values, gaps and trend.
+    pub fn finish(mut self) -> Value {
         self.sample(Moment::Closing);
         self.observations.record()
     }

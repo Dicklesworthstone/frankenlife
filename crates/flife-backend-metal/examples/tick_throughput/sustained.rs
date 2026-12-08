@@ -8,7 +8,7 @@ use flife_core::{CoreError, TickSpan, ValidatedConfig};
 use flife_engine::{CapacityShortfall, Stepped, World};
 use serde_json::{Value, json};
 
-use super::resident::ResidentMemory;
+use flife_core::resident::ResidentMemory;
 use super::{Measured, block, found, phase_time};
 
 fn invalid(detail: impl Into<String>) -> CoreError {

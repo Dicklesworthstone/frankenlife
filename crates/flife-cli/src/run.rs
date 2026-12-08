@@ -27,6 +27,7 @@ use asupersync::Cx;
 use asupersync::runtime::RuntimeBuilder;
 use flife_backend_metal::{BackendBudget, ControllerChoice};
 use flife_core::ids::{CommandId, SessionId};
+use flife_core::resident::ResidentMemory;
 use flife_core::{CoreError, ValidatedConfig};
 use flife_engine::{Arrangement, CPU_REFERENCE, ControllerReport, NumericalProfile, World};
 use flife_runtime::{
@@ -188,6 +189,19 @@ pub enum Stop {
     },
 }
 
+/// Observations across a requested wall-time run, including a shortened interval.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WallInterval {
+    /// The run's starting committed boundary after any replay.
+    pub from_tick: u64,
+    /// Requested active wall seconds.
+    pub requested_seconds: u64,
+    /// Measured stepping time including periodic checkpoints and observers.
+    pub elapsed_millis: u64,
+    /// Sampled process RSS, with unavailable readings and sampling gaps identified.
+    pub process_resident: serde_json::Value,
+}
+
 /// One line of a run's NDJSON output.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "record")]
@@ -263,6 +277,9 @@ pub enum Record {
         controllers: ControllerSummary,
         /// Wall-clock seconds the run took. Not scientific state.
         wall_seconds: f64,
+        /// Observed wall interval for time-limited runs, including early stops.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wall_interval: Option<Box<WallInterval>>,
         /// For a run directory: what is durable, reported apart from the
         /// committed tick (§8.3).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -877,6 +894,7 @@ pub(crate) struct Plan {
 /// What driving a session returned.
 pub(crate) struct Driven<E> {
     pub stop: Stop,
+    pub wall_interval: Option<Box<WallInterval>>,
     pub tally: Tally,
     pub closed: SessionClosed,
     pub emit: E,
@@ -1142,6 +1160,7 @@ where
                     }
                     let mut tally = Tally::default();
                     let opening_tick = committed;
+                    let mut resident = wall_limit.map(|_| ResidentMemory::start());
                     let active_clock = Instant::now();
                     let stop = loop {
                         if committed >= until {
@@ -1158,8 +1177,9 @@ where
                                 reason: format!("run cancelled at committed tick {committed}"),
                             });
                         }
-                        if let Some(seconds) = wall_limit {
-                            let elapsed = active_clock.elapsed();
+                        if let (Some(seconds), Some(sampler)) = (wall_limit, &mut resident) {
+                            let now = Instant::now();
+                            let elapsed = now.duration_since(active_clock);
                             if elapsed.as_secs() >= seconds.get() {
                                 break Stop::WallElapsed {
                                     from_tick: opening_tick,
@@ -1167,6 +1187,7 @@ where
                                     elapsed_millis: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
                                 };
                             }
+                            sampler.sample_if_due(now);
                         }
                         let next_tick = committed.saturating_add(1);
                         let need_render = metrics
@@ -1217,6 +1238,18 @@ where
                             }
                         }
                     };
+                    let wall_interval = wall_limit.zip(resident).map(|(seconds, sampler)| {
+                        let elapsed_millis = match &stop {
+                            Stop::WallElapsed { elapsed_millis, .. } => *elapsed_millis,
+                            _ => u64::try_from(active_clock.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        };
+                        Box::new(WallInterval {
+                            from_tick: opening_tick,
+                            requested_seconds: seconds.get(),
+                            elapsed_millis,
+                            process_resident: sampler.finish(),
+                        })
+                    });
                     // The last window, when ticks remain in it.
                     if let Some(tracker) = &mut metrics
                         && tracker.pending() > 0
@@ -1255,7 +1288,7 @@ where
                     } else {
                         handle.close(&cx).await?;
                     }
-                    Ok::<_, CoreError>((stop, tally, emit))
+                    Ok::<_, CoreError>((stop, tally, wall_interval, emit))
                 })
                 .await;
                 if preserve_pending
@@ -1266,14 +1299,15 @@ where
                     // ended. Preserve the original error in that case.
                     let _suspended = recovery_handle.suspend(&cx).await;
                 }
-                result.map(|(stop, tally, emit)| (stop, tally, emit, checkpoints))
+                result.map(|(stop, tally, wall_interval, emit)| (stop, tally, wall_interval, emit, checkpoints))
             })
             .map_err(|error| missing(format!("the client task: {error}")))?;
         let client = client.await;
         let closed = owner.await?;
-        let (stop, tally, emit, checkpoints) = client?;
+        let (stop, tally, wall_interval, emit, checkpoints) = client?;
         Ok(Driven {
             stop,
+            wall_interval,
             tally,
             closed,
             emit,
@@ -1292,6 +1326,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
 ) -> Result<Finished, CoreError> {
     let Driven {
         stop,
+        wall_interval,
         tally,
         closed,
         mut emit,
@@ -1314,6 +1349,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
             &controllers,
             last,
             wall_seconds,
+            wall_interval.as_deref(),
         )?;
     }
     let persisted = target.map(|target| Persisted {
@@ -1337,6 +1373,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
         survey: Box::new(survey.clone()),
         controllers,
         wall_seconds,
+        wall_interval,
         persisted,
     });
     Ok(Finished {

@@ -18,8 +18,7 @@ ft-kernel-metal.workspace = true
 [dev-dependencies]
 flife-engine = { path = "../flife-engine" }
 serde_json.workspace = true
-# Process RSS for post-warmup endurance observations; only query the current PID.
-sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+flife-core = { path = "../flife-core", features = ["resident-memory"] }
 # The reference mutator, the oracle for the device's (tests/birth.rs).
 flife-genome = { path = "../flife-genome" }
 # NumPy-exact Philox4x64-10, the oracle for the device's (tests/proposal.rs).

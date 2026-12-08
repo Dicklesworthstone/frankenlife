@@ -822,7 +822,6 @@ dependencies = [
  "fnp-random",
  "ft-kernel-metal",
  "serde_json",
- "sysinfo",
 ]
 
 [[package]]
@@ -857,7 +856,9 @@ dependencies = [
  "fnp-random",
  "rayon",
  "serde",
+ "serde_json",
  "sha2 0.11.1",
+ "sysinfo",
  "toml",
 ]
 

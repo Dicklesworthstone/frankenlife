@@ -949,7 +949,9 @@ drives the saved world for eight hours. `flife resume runs/soak --wall-seconds 3
 starting from the recovered boundary. The clock starts after command admission and the opening checkpoint.
 Subsequent checkpoints and metrics count toward the interval. An in-flight tick finishes before the owner
 saves the final checkpoint. The end record and saved manifest identify the opening tick, requested seconds
-and elapsed milliseconds. Capacity pauses, faults and operator interrupts retain their own outcomes.
+and elapsed milliseconds. Each interval also records process resident-memory samples, the longest gap
+across samples and the observed trend. A capacity pause, fault or operator interrupt saves its partial
+interval with its own outcome.
 
 Use `commands` to reconcile an uncertain response or inspect future interventions. Cancel pending work with
 `--cancel-command ID` on `resume` or `step`; a zero-tick step saves the cancellation without advancing the world.

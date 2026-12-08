@@ -15,7 +15,7 @@ path = "src/main.rs"
 asupersync.workspace = true
 clap.workspace = true
 flife-backend-metal = { path = "../flife-backend-metal" }
-flife-core = { path = "../flife-core" }
+flife-core = { path = "../flife-core", features = ["resident-memory"] }
 flife-engine = { path = "../flife-engine" }
 flife-field = { path = "../flife-field" }
 flife-genome = { path = "../flife-genome" }

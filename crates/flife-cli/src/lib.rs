@@ -173,7 +173,7 @@ pub use render::{
 };
 pub use run::{
     AUTO_WORKER_CEILING, CheckpointAt, Finished, JournalMarks, Persisted, RUN_SCHEMA, RUN_SESSION,
-    Record, RunOptions, SkippedCheckpoint, Stop, Until, auto_workers, configure,
+    Record, RunOptions, SkippedCheckpoint, Stop, Until, WallInterval, auto_workers, configure,
     configure_with_observers, found, found_on, run, run_for_wall_seconds, run_saved_interruptibly, run_with, start,
 };
 pub use trajectories::{Record as TrajectoryRecord, SCHEMA as TRAJECTORY_SCHEMA, trajectories};

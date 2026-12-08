@@ -44,8 +44,6 @@
 //! prints its partial measurements and exits unsuccessfully. Frame rate and
 //! interactive latency require a separate Studio run.
 
-#[path = "tick_throughput/resident.rs"]
-mod resident;
 #[path = "tick_throughput/sustained.rs"]
 mod sustained;
 

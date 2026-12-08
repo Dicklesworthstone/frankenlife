@@ -1256,6 +1256,7 @@ pub(crate) fn write_run_manifest(
     controllers: &ControllerSummary,
     checkpoint: Option<(CheckpointAt, Option<Sha256Digest>)>,
     wall_seconds: f64,
+    wall_interval: Option<&crate::run::WallInterval>,
 ) -> Result<(), CoreError> {
     let config = closed.world.config();
     let created = SystemTime::now()
@@ -1308,8 +1309,8 @@ pub(crate) fn write_run_manifest(
         "wall_seconds": wall_seconds,
         "ticks_per_second": ticks_per_second,
     });
-    if matches!(stop, crate::run::Stop::WallElapsed { .. }) {
-        results["wall_interval"] = serde_json::json!(stop);
+    if let Some(interval) = wall_interval {
+        results["wall_interval"] = serde_json::json!(interval);
     }
     if let (Some(detail), serde_json::Value::Object(map)) = (detail, &mut results) {
         map.insert("detail".to_owned(), serde_json::Value::String(detail));

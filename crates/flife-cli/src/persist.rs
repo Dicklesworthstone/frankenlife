@@ -1328,6 +1328,7 @@ pub(crate) fn write_run_manifest(
     checkpoint: Option<(CheckpointAt, Option<Sha256Digest>)>,
     wall_seconds: f64,
     wall_interval: Option<&crate::run::WallInterval>,
+    closing_observation_error: Option<&CoreError>,
 ) -> Result<(), CoreError> {
     let config = closed.world.config();
     let created = SystemTime::now()
@@ -1382,6 +1383,12 @@ pub(crate) fn write_run_manifest(
     });
     if let Some(interval) = wall_interval {
         results["wall_interval"] = serde_json::json!(interval);
+    }
+    if let Some(error) = closing_observation_error {
+        results["closing_observation_error"] = serde_json::json!({
+            "kind": error.kind(),
+            "detail": error.to_string(),
+        });
     }
     if let (Some(detail), serde_json::Value::Object(map)) = (detail, &mut results) {
         map.insert("detail".to_owned(), serde_json::Value::String(detail));

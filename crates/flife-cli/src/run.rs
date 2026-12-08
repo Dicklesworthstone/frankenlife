@@ -895,6 +895,7 @@ pub(crate) struct Plan {
 pub(crate) struct Driven<E> {
     pub stop: Stop,
     pub wall_interval: Option<Box<WallInterval>>,
+    pub closing_observation_error: Option<Box<CoreError>>,
     pub tally: Tally,
     pub closed: SessionClosed,
     pub emit: E,
@@ -929,6 +930,42 @@ impl Until {
             Self::WallSeconds(_) => u64::MAX,
         }
     }
+}
+
+/// A closing observer must identify the actual committed boundary. Failure
+/// here is reported after the scientific state and its manifest are saved.
+async fn closing_sample(
+    handle: &SessionHandle,
+    cx: &Cx,
+    viewer: &flife_render::Viewer,
+    tracker: &mut Tracker,
+    committed: u64,
+) -> Result<Box<Metrics>, CoreError> {
+    let previous = viewer.latest()?;
+    let source = previous.tick().get();
+    if source == committed {
+        return tracker.sample(&previous).map(Box::new);
+    }
+    drop(previous);
+    let stale = |tick: u64, reason: String| CoreError::StateConflict {
+        operation: "sample closing metrics",
+        detail: format!(
+            "committed tick {committed}, projection tick {tick}, lag {}: {reason}",
+            i128::from(committed) - i128::from(tick)
+        ),
+    };
+    match handle.publish_current(cx).await {
+        Ok(flife_render::Publication::Busy { kept, .. }) => {
+            return Err(stale(kept.tick.get(), "all render slots are busy".into()));
+        }
+        Err(error) => return Err(stale(source, error.to_string())),
+        Ok(_) => {}
+    }
+    let epoch = viewer.latest()?;
+    if epoch.tick().get() != committed {
+        return Err(stale(epoch.tick().get(), "projection is not current".into()));
+    }
+    tracker.sample(&epoch).map(Box::new)
 }
 
 /// Drive the session from a client task on Asupersync's native
@@ -1250,20 +1287,22 @@ where
                             process_resident: sampler.finish(),
                         })
                     });
-                    // The last window, when ticks remain in it.
-                    if let Some(tracker) = &mut metrics
+                    // An observer failure must never abandon a successful scientific
+                    // boundary before the checkpoint, drain and suspension below.
+                    let closing_observation_error = if let Some(tracker) = &mut metrics
                         && tracker.pending() > 0
                         && let Some(viewer) = &viewer
                     {
-                        // A capacity pause, fault or interrupt can end a run on a tick
-                        // whose render projection was skipped. Refresh the bounded feed
-                        // without taking another scientific step.
-                        if viewer.latest()?.tick().get() != committed {
-                            handle.publish_current(&cx).await?;
+                        match closing_sample(&handle, &cx, viewer, tracker, committed).await {
+                            Ok(metrics) => {
+                                emit(&Record::Metrics(metrics));
+                                None
+                            }
+                            Err(error) => Some(Box::new(error)),
                         }
-                        let epoch = viewer.latest()?;
-                        emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
-                    }
+                    } else {
+                        None
+                    };
                     // The last committed state, unless a fault stopped the run.
                     if let Some(checkpoints) = &mut checkpoints
                         && !matches!(stop, Stop::Failed { stopped: true, .. })
@@ -1288,7 +1327,7 @@ where
                     } else {
                         handle.close(&cx).await?;
                     }
-                    Ok::<_, CoreError>((stop, tally, wall_interval, emit))
+                    Ok::<_, CoreError>((stop, tally, wall_interval, closing_observation_error, emit))
                 })
                 .await;
                 if preserve_pending
@@ -1299,15 +1338,16 @@ where
                     // ended. Preserve the original error in that case.
                     let _suspended = recovery_handle.suspend(&cx).await;
                 }
-                result.map(|(stop, tally, wall_interval, emit)| (stop, tally, wall_interval, emit, checkpoints))
+                result.map(|state| (state, checkpoints))
             })
             .map_err(|error| missing(format!("the client task: {error}")))?;
         let client = client.await;
         let closed = owner.await?;
-        let (stop, tally, wall_interval, emit, checkpoints) = client?;
+        let ((stop, tally, wall_interval, closing_observation_error, emit), checkpoints) = client?;
         Ok(Driven {
             stop,
             wall_interval,
+            closing_observation_error,
             tally,
             closed,
             emit,
@@ -1327,6 +1367,7 @@ pub(crate) fn finish<E: FnMut(&Record)>(
     let Driven {
         stop,
         wall_interval,
+        closing_observation_error,
         tally,
         closed,
         mut emit,
@@ -1350,7 +1391,11 @@ pub(crate) fn finish<E: FnMut(&Record)>(
             last,
             wall_seconds,
             wall_interval.as_deref(),
+            closing_observation_error.as_deref(),
         )?;
+    }
+    if let Some(error) = closing_observation_error {
+        return Err(*error);
     }
     let persisted = target.map(|target| Persisted {
         run_dir: target.run_dir.display().to_string(),
@@ -1387,3 +1432,6 @@ pub(crate) fn finish<E: FnMut(&Record)>(
 fn missing(capability: String) -> CoreError {
     CoreError::MissingCapability { capability }
 }
+
+#[cfg(test)]
+mod closing_tests;

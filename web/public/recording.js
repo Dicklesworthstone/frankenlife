@@ -172,6 +172,30 @@ const metrics = [
   ["energy", "dissipated", "Cumulative energy dissipated"],
 ];
 
+// New native reports split the existing field total into carrier holdings.
+// Native one-carrier reports record trail as null. Zero is a measurement.
+function carrierMetrics(sample) {
+  const sides = [sample.control?.energy, sample.treatment?.energy, sample.energy_difference]
+    .map(energy => energy?.field_carriers);
+  if (sides.every(side => side === undefined)) return [];
+  if (sides.some(side => !side || typeof side !== "object" || !Object.hasOwn(side, "trail")) ||
+      sides.some(side => (side.trail != null) !== (sides[0].trail != null))) {
+    throw new Error("Inconsistent field carriers at tick " + sample.tick + ".");
+  }
+  const measured = [["field_carriers", "nutrient", "Nutrient carrier energy"]];
+  if (sides[0].trail != null) measured.push(["field_carriers", "trail", "Trail carrier energy"]);
+  return measured;
+}
+
+function metricValues(sample, group, key) {
+  if (group === "field_carriers") {
+    return [sample.control.energy, sample.treatment.energy, sample.energy_difference]
+      .map(energy => energy.field_carriers[key]);
+  }
+  const delta = group === "counts" ? sample.count_difference : sample.energy_difference;
+  return [sample.control?.[group]?.[key], sample.treatment?.[group]?.[key], delta?.[key]];
+}
+
 // Native comparisons identify both scientific trajectories at their final tick.
 // Configuration hashes alone are shared by many sibling branches.
 function matchComparison(report, first, second) {
@@ -194,13 +218,16 @@ function matchComparison(report, first, second) {
   if (forward && reversed) throw new Error("The recorded states do not distinguish control from treatment.");
   const samples = new Map();
   let previous = -1;
+  let recordedMetrics;
   for (const sample of report.samples) {
     if (!isCount(sample?.tick) || sample.tick < report.at || sample.tick > report.until || sample.tick <= previous) {
       throw new Error("The report has invalid or repeated sample ticks.");
     }
-    for (const [group, key] of metrics) {
-      const left = sample.control?.[group]?.[key], right = sample.treatment?.[group]?.[key];
-      const difference = (group === "counts" ? sample.count_difference : sample.energy_difference)?.[key];
+    const carriers = carrierMetrics(sample);
+    if (!recordedMetrics) recordedMetrics = metrics.concat(carriers);
+    if (recordedMetrics.length !== metrics.length + carriers.length) throw new Error("Field carriers change across samples.");
+    for (const [group, key] of recordedMetrics) {
+      const [left, right, difference] = metricValues(sample, group, key);
       const valid = group === "counts" ? isCount : Number.isFinite;
       if (!valid(left) || !valid(right) || !Number.isFinite(difference) || right - left !== difference) {
         throw new Error("Invalid paired measurement at tick " + sample.tick + ".");
@@ -210,7 +237,7 @@ function matchComparison(report, first, second) {
     samples.set(sample.tick, sample);
   }
   if (!samples.has(report.at) || !samples.has(report.until)) throw new Error("The report is missing an interval endpoint.");
-  return { samples, firstIsControl: forward };
+  return { samples, metrics: recordedMetrics, firstIsControl: forward };
 }
 
 function startViewer() {
@@ -305,14 +332,13 @@ function startViewer() {
       header.append(th);
     }
     const body = table.createTBody();
-    for (const [group, key, label] of metrics) {
+    for (const [group, key, label] of pairedReport.metrics) {
       const row = body.insertRow();
       const th = document.createElement("th");
       th.scope = "row";
       th.textContent = label;
       row.append(th);
-      const delta = group === "counts" ? sample.count_difference : sample.energy_difference;
-      for (const value of [sample.control[group][key], sample.treatment[group][key], delta[key]]) {
+      for (const value of metricValues(sample, group, key)) {
         row.insertCell().textContent = String(value);
       }
     }

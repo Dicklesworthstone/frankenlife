@@ -155,4 +155,25 @@ test("pairs native measurements by final world identity and exact tick, includin
   const bad = sample(10);
   bad.count_difference.live = 1;
   assert.throws(() => viewer.matchComparison({ ...report, samples: [sample(4), bad] }, control, treatment), /measurement/);
+
+  const paired = structuredClone(report);
+  for (const row of paired.samples) {
+    row.control.energy.field_carriers = { nutrient: 0.125, trail: 0.125 };
+    row.treatment.energy.field_carriers = { nutrient: 0.5, trail: 0 };
+    row.energy_difference.field_carriers = { nutrient: 0.375, trail: -0.125 };
+  }
+  const carrierNames = record => viewer.matchComparison(record, control, treatment).metrics
+    .filter(([group]) => group === "field_carriers").map(([, key]) => key);
+  assert.deepEqual(carrierNames(report), []);
+  assert.deepEqual(carrierNames(paired), ["nutrient", "trail"]);
+  const last = paired.samples.at(-1);
+  last.energy_difference.field_carriers.trail = 0;
+  assert.throws(() => carrierNames(paired), /measurement/);
+  for (const energy of [last.control.energy, last.treatment.energy, last.energy_difference]) energy.field_carriers.trail = null;
+  assert.throws(() => carrierNames(paired), /change across samples/);
+  const single = paired.samples[0];
+  for (const energy of [single.control.energy, single.treatment.energy, single.energy_difference]) energy.field_carriers.trail = null;
+  assert.deepEqual(carrierNames(paired), ["nutrient"]);
+  delete single.energy_difference.field_carriers.trail;
+  assert.throws(() => carrierNames(paired), /Inconsistent field carriers/);
 });

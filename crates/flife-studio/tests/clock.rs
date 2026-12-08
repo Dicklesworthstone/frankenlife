@@ -76,6 +76,7 @@ fn a_second_of_128_ticks_at_one_128th_is_real_time() {
             behind: Some(8),
             evaluations: None,
             evaluations_per_second: None,
+            controller_work: None,
         }
     );
 }

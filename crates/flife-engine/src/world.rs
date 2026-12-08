@@ -299,6 +299,11 @@ pub struct TickReport {
     /// The event cursor's range for this tick: deaths in identity order,
     /// then births in identity order, then introductions in identity order.
     pub events: Range<u64>,
+    /// Live population at the committed input boundary, before removals, deaths,
+    /// births and introductions change the bank.
+    pub input_population: usize,
+    /// Logical parameters in the input population, independent of canonical dtype.
+    pub input_parameters: u64,
     /// Live organisms after the tick.
     pub live: usize,
     /// Controller evaluations, regular and forced.
@@ -5007,6 +5012,8 @@ impl World {
             tick: to,
             epoch: next_epoch,
             events: *events..end,
+            input_population: population.len(),
+            input_parameters: quota.logical_bytes() / quota.dtype().bytes(),
             live: survivors.len() + entrants.len(),
             evaluated: work.organisms,
             evaluated_parameters: work.parameters,

@@ -72,7 +72,7 @@ pub use brush::{
     INTRODUCTION_STEPS, Preview, Stroke, Supplies, cell_region, clicked, drawing, drawn,
     material_for, preview, preview_region, stroke,
 };
-pub use clock::{ClockMeter, ClockReading};
+pub use clock::{ClockMeter, ClockReading, ControllerWork};
 pub use controls::{
     CLICK_SLOP_POINTS, CameraMove, Controls, InputTally, Intent, KEY_8, KEY_9, KEY_C, KEY_D,
     KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_K, KEY_LEFT_BRACKET, KEY_M,

@@ -12,7 +12,7 @@
 //!   admission;
 //! - each `clock` record's evaluations with the change in the telemetry's
 //!   count since the last one, and the record's full evaluations a second
-//!   with the clock's rate over the live population;
+//!   with the clock's rate over the tick-mean input population;
 //! - each overlay T recorded with the telemetry lines of that world.
 //!
 //! [`crowded`] has room for no one past its founders, so the first birth
@@ -151,6 +151,8 @@ struct Direct {
 impl Direct {
     fn to(&mut self, tick: u64) {
         while self.world.tick().get() < tick {
+            let live = self.world.population().len();
+            let parameters = self.world.quota().logical_bytes() / self.world.quota().dtype().bytes();
             match self.world.step().expect("steps") {
                 Stepped::Published(report) => {
                     let tally = &mut self.tally;
@@ -158,6 +160,9 @@ impl Direct {
                     tally.introductions += report.introductions.len() as u64;
                     tally.deaths += report.deaths.len() as u64;
                     tally.evaluations += report.evaluated as u64;
+                    tally.parameter_evaluations += u128::from(report.evaluated_parameters);
+                    tally.input_organism_ticks += live as u128;
+                    tally.input_parameter_ticks += u128::from(parameters);
                     tally.rejected_births += report.rejected.len() as u64;
                     tally.uptake += report.closure.credited(Transfer::Uptake);
                 }
@@ -299,7 +304,8 @@ fn the_binary_reports_and_draws_the_shown_worlds_telemetry() {
     // Every telemetry record is the shown world's.
     let mut checked = 0;
     let mut paired = 0;
-    let mut evaluated_before = 0_u64;
+    let mut before = Tally::from(Tick::ZERO);
+    let mut previous_tick = 0;
     let mut shown_ticks = Vec::new();
     for (at, record) in records.iter().enumerate() {
         if kind(record) != "telemetry" {
@@ -374,21 +380,34 @@ fn the_binary_reports_and_draws_the_shown_worlds_telemetry() {
             let clock = &records[at - 1];
             assert_eq!(
                 number(clock, "evaluations"),
-                tally.evaluations - evaluated_before,
+                tally.evaluations - before.evaluations,
                 "{clock}"
             );
             let rate = float(clock, "evaluations_per_second");
-            if metrics.live == 0 {
+            let work = &clock["controller_work"];
+            let ticks = shown - previous_tick;
+            let parameters = tally.parameter_evaluations - before.parameter_evaluations;
+            assert_eq!(u128::from(number(work, "parameter_evaluations")), parameters);
+            assert_eq!(number(work, "from_tick"), previous_tick);
+            assert_eq!(number(work, "to_tick"), shown);
+            let pop_sum = tally.input_organism_ticks - before.input_organism_ticks;
+            let param_sum = tally.input_parameter_ticks - before.input_parameter_ticks;
+            if ticks > 0 {
+                assert_eq!(float(work, "mean_input_population"), pop_sum as f64 / ticks as f64);
+                assert_eq!(float(work, "mean_input_parameters"), param_sum as f64 / ticks as f64);
+            }
+            if ticks == 0 || pop_sum == 0 {
                 assert_eq!(record["full_evaluations_per_second"], Value::Null);
             } else {
                 assert_eq!(
                     float(record, "full_evaluations_per_second"),
-                    rate / metrics.live as f64
+                    rate / (pop_sum as f64 / ticks as f64)
                 );
             }
             paired += 1;
         }
-        evaluated_before = tally.evaluations;
+        before = tally;
+        previous_tick = shown;
         checked += 1;
     }
     assert!(

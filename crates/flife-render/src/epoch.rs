@@ -1552,6 +1552,12 @@ pub struct Tally {
     pub deaths: u64,
     /// Controller evaluations, regular and forced.
     pub evaluations: u64,
+    /// Canonical parameters actually evaluated, across regular and forced evaluations.
+    pub parameter_evaluations: u128,
+    /// Sum of committed input populations across counted ticks.
+    pub input_organism_ticks: u128,
+    /// Sum of committed input parameter counts across counted ticks.
+    pub input_parameter_ticks: u128,
     /// Birth attempts whose every mutation candidate was rejected.
     pub rejected_births: u64,
     /// Birth attempts `refuse-excess-births-v1` refused for capacity.
@@ -1571,6 +1577,9 @@ impl Tally {
             introductions: 0,
             deaths: 0,
             evaluations: 0,
+            parameter_evaluations: 0,
+            input_organism_ticks: 0,
+            input_parameter_ticks: 0,
             rejected_births: 0,
             refused_births: 0,
             uptake: 0.0,
@@ -1583,6 +1592,9 @@ impl Tally {
         self.introductions += report.introductions.len() as u64;
         self.deaths += report.deaths.len() as u64;
         self.evaluations += report.evaluated as u64;
+        self.parameter_evaluations += u128::from(report.evaluated_parameters);
+        self.input_organism_ticks += report.input_population as u128;
+        self.input_parameter_ticks += u128::from(report.input_parameters);
         self.rejected_births += report.rejected.len() as u64;
         self.refused_births += report.refused.len() as u64;
         self.uptake += report.closure.credited(Transfer::Uptake);

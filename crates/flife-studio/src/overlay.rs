@@ -319,13 +319,11 @@ pub fn telemetry_lines(telemetry: &Telemetry<'_>, clock: Option<&ClockReading>) 
         1 => "controllers every tick".to_owned(),
         ticks => format!("controllers every {} ticks", grouped(u64::from(ticks))),
     };
-    if let Some(rate) = clock.and_then(|clock| clock.evaluations_per_second)
-        && metrics.live > 0
+    if let Some(rate) = clock
+        .and_then(|clock| clock.controller_work)
+        .and_then(|work| work.full_evaluations_per_second)
     {
-        neural.push_str(&format!(
-            " · {} full evaluations/s",
-            decimal(rate / metrics.live as f64, 1)
-        ));
+        neural.push_str(&format!(" · {} full evaluations/s", decimal(rate, 1)));
     }
     let memory = telemetry.memory;
     let headroom = memory.budget_bytes.saturating_sub(memory.peak_bytes);

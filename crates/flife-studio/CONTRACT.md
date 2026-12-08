@@ -573,7 +573,10 @@ directory, with its pending commands and its checkpoint chain.
     budget less the admitted peak), the tally's `counted_from_tick`, `births`, `introductions`, `deaths`,
     `evaluations`, `rejected_births` and `uptake` (null without a tally), the ledger's `injected`, `removed`,
     `dissipated` and `residual`, `faulted`, the `capacity_pauses` reported, and `full_evaluations_per_second`, the
-    clock's evaluations a second over the live population (null without a counted clock or a live population).
+    clock's evaluations per second divided by the mean input population over the counted ticks.
+    The clock's `controller_work` gives the start and end tick, measured parameter evaluations and
+    their wall rate, both tick-mean input banks, and both equivalent sweep rates. Empty banks
+    and windows with zero scientific ticks have null normalized rates.
     The added holdings are recorded from that shown epoch without adding persistent HUD lines;
   - the statuses reported while the Studio closes (a run's end, with `--run` the closing checkpoint, the close),
     then `end`, with the committed tick, the world digest, the newest checkpoint's tick (`checkpoint_tick`, with
@@ -873,7 +876,7 @@ presentation state, not scientific state.
     tick · 128.0 full evaluations/s`, `genomes 38.2 MiB of 1.00 GiB · 412 MiB headroom`, `18,586 births · 18,255
     deaths · no capacity pause · no fault`, `injected 1234.5 · uptake 456.7 · dissipated 789.1 · residual
     1.2e-12`, `field-ecology-v1 · seed 42 · no checkpoint`, between the clocks and the key in `overlay_text`; a
-    cadence of 4 ticks, no rate without a counted clock or a live population; bytes from `512 B` to `16.0 EiB`
+    cadence of 4 ticks, no rate without a counted work interval; bytes from `512 B` to `16.0 EiB`
     and no headroom below `0 B`; introductions and removal shown only when present, a negative residual; a tally
     from tick 512 says so on both its lines, and none says `births and deaths not counted` and leaves uptake out;
     one and 2,345 capacity pauses, a fault, scientific notation from 100,000 and a zero residual; a checkpoint's
@@ -1109,7 +1112,7 @@ presentation state, not scientific state.
   `telemetry` record equals the world stepped directly to its shown tick: the live count, parameters, quota bytes,
   every tally count, the uptake and the ledger's terms bit for bit, the headroom by the `open` record's admission,
   no fault and no capacity pause. Each `clock` record before one counts exactly the evaluations the telemetry
-  gained since the last, and the record's full evaluations a second are the clock's rate over the live count.
+  gained since the last, and the record's full evaluations a second use the tick-mean input population.
   Every overlay T recorded has the telemetry lines of the direct world at its tick (the cadence line up to its
   rate, which depends on the clock's window). The records' shown ticks never go back, and advance over the run.
   - The same world with room for its 384 founders and no one more: its first birth pauses the run before it commits

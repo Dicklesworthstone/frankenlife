@@ -39,6 +39,9 @@ fn counted(mut tally: Tally, report: &TickReport) -> Tally {
     tally.introductions += report.introductions.len() as u64;
     tally.rejected_births += report.rejected.len() as u64;
     tally.evaluations += report.evaluated as u64;
+    tally.parameter_evaluations += u128::from(report.evaluated_parameters);
+    tally.input_organism_ticks += report.input_population as u128;
+    tally.input_parameter_ticks += u128::from(report.input_parameters);
     tally.uptake += report.closure.credited(Transfer::Uptake);
     tally
 }

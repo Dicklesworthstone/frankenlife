@@ -32,6 +32,9 @@ fn counted(tally: &mut Tally, report: &TickReport) {
     tally.introductions += u64::try_from(report.introductions.len()).unwrap_or(u64::MAX);
     tally.rejected_births += u64::try_from(report.rejected.len()).unwrap_or(u64::MAX);
     tally.evaluations += u64::try_from(report.evaluated).unwrap_or(u64::MAX);
+    tally.parameter_evaluations += u128::from(report.evaluated_parameters);
+    tally.input_organism_ticks += report.input_population as u128;
+    tally.input_parameter_ticks += u128::from(report.input_parameters);
     tally.uptake += report.closure.credited(flife_core::Transfer::Uptake);
 }
 
@@ -106,10 +109,25 @@ fn every_epoch_carries_its_worlds_telemetry_and_the_tally_through_its_tick() {
             }],
             _ => Vec::new(),
         };
+        let input_population = world.population().len();
+        let input_parameters: usize = world
+            .population()
+            .iter()
+            .map(|row| {
+                world
+                    .population()
+                    .genome(row.id)
+                    .expect("live genome")
+                    .parameters()
+                    .len()
+            })
+            .sum();
         let report = match world.step_with(&interventions).expect("the tick runs") {
             Stepped::Published(report) => *report,
             Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
         };
+        assert_eq!(report.input_population, input_population);
+        assert_eq!(u128::from(report.input_parameters), input_parameters as u128);
         counted(&mut expected, &report);
         granted += report.uptake.granted;
         gained += report.uptake.granted - report.closure.flow(Flow::UptakeInefficiency);

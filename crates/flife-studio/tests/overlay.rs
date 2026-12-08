@@ -33,6 +33,17 @@ use flife_studio::{
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
 
+const WORK: flife_studio::ControllerWork = flife_studio::ControllerWork {
+    from_tick: 896,
+    to_tick: 1_024,
+    parameter_evaluations: 589_824_000,
+    parameter_evaluations_per_second: 589_824_000.0,
+    mean_input_population: Some(4_608.0),
+    mean_input_parameters: Some(4_608_000.0),
+    full_evaluations_per_second: Some(128.0),
+    parameter_sweeps_per_second: Some(128.0),
+};
+
 const READING: ClockReading = ClockReading {
     wall_seconds: 1.0,
     ticks: 128,
@@ -46,6 +57,7 @@ const READING: ClockReading = ClockReading {
     // 4,608 organisms evaluated on each of 128 ticks.
     evaluations: Some(589_824),
     evaluations_per_second: Some(589_824.0),
+    controller_work: Some(WORK),
 };
 
 const MIB: u64 = 1 << 20;
@@ -117,6 +129,9 @@ const fn metrics() -> Metrics {
             introductions: 0,
             deaths: 18_255,
             evaluations: 0,
+            parameter_evaluations: 0,
+            input_organism_ticks: 0,
+            input_parameter_ticks: 0,
             rejected_births: 2,
             refused_births: 0,
             uptake: 456.74,
@@ -599,7 +614,7 @@ fn the_telemetry_says_what_plan_14_1_lists() {
     let same = |_: &mut Telemetry<'_>| {};
 
     // The cadence, and no rate without a clock that counted evaluations or
-    // without a live population.
+    // work window. A closing extinction still reports work on earlier ticks.
     let every_four = |shown: &mut Telemetry<'_>| shown.evaluation_interval_ticks = 4;
     assert_eq!(
         line(&base, &memory, &every_four, Some(&READING), 1),
@@ -612,6 +627,7 @@ fn the_telemetry_says_what_plan_14_1_lists() {
     let uncounted = ClockReading {
         evaluations: None,
         evaluations_per_second: None,
+        controller_work: None,
         ..READING
     };
     assert_eq!(
@@ -625,7 +641,7 @@ fn the_telemetry_says_what_plan_14_1_lists() {
     );
     assert_eq!(
         line(&empty, &memory, &same, Some(&READING), 1),
-        "controllers every tick"
+        "controllers every tick · 128.0 full evaluations/s"
     );
 
     // Bytes in binary units to three figures, and no headroom below zero.
@@ -1286,6 +1302,9 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
             introductions: 999_999_999_999,
             deaths: 999_999_999_999,
             evaluations: 0,
+            parameter_evaluations: 0,
+            input_organism_ticks: 0,
+            input_parameter_ticks: 0,
             rejected_births: 0,
             refused_births: 0,
             uptake: 99_999.94,
@@ -1295,6 +1314,10 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     let memory = admission(GIB - 1, 2 * GIB - 1, GIB);
     let reading = ClockReading {
         evaluations_per_second: Some(99_999.94 * 999_999_999_999.0),
+        controller_work: Some(flife_studio::ControllerWork {
+            full_evaluations_per_second: Some(99_999.94),
+            ..WORK
+        }),
         ..reading
     };
     let keys = legends(&config()).expect("the keys");

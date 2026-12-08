@@ -767,6 +767,8 @@ enum Record<'a> {
         behind_ticks: Option<u64>,
         evaluations: Option<u64>,
         evaluations_per_second: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        controller_work: Option<flife_studio::ControllerWork>,
     },
     /// Plan §14.1's persistent telemetry, from the shown epoch.
     Telemetry {
@@ -1430,12 +1432,12 @@ fn main() -> ExitCode {
     let mut summary = Instant::now();
     let mut clocks = ClockMeter::new(config.report().timestep);
     if model.presentation.show_clock_telemetry {
-        let _ = clocks.read(
+        let _ = clocks.read_epoch(
             summary,
             studio.committed().map_or(Tick::ZERO, |epoch| epoch.tick),
             studio.tally().drawn(),
             None,
-            evaluated(&studio),
+            studio.display_pair().1.metrics(),
         );
     }
     let mut selected = None;
@@ -1648,12 +1650,12 @@ fn main() -> ExitCode {
                 readback_bytes: tally.readback_bytes,
             });
             if model.presentation.show_clock_telemetry
-                && let Some(reading) = clocks.read(
+                && let Some(reading) = clocks.read_epoch(
                     summary,
                     studio.committed().map_or(Tick::ZERO, |epoch| epoch.tick),
                     tally.drawn(),
                     frame.shown.map(|shown| shown.tick),
-                    evaluated(&studio),
+                    studio.display_pair().1.metrics(),
                 )
             {
                 print(&clock_record(&reading));
@@ -2089,17 +2091,8 @@ fn clock_record(reading: &ClockReading) -> Record<'static> {
         behind_ticks: reading.behind,
         evaluations: reading.evaluations,
         evaluations_per_second: reading.evaluations_per_second,
+        controller_work: reading.controller_work,
     }
-}
-
-/// The shown epoch's controller evaluations, if its tally has them.
-fn evaluated(studio: &Studio) -> Option<u64> {
-    studio
-        .display_pair()
-        .1
-        .metrics()
-        .tally
-        .map(|tally| tally.evaluations)
 }
 
 fn telemetry_record(
@@ -2135,9 +2128,8 @@ fn telemetry_record(
         faulted: metrics.faulted,
         capacity_pauses,
         full_evaluations_per_second: clock
-            .and_then(|clock| clock.evaluations_per_second)
-            .filter(|_| metrics.live > 0)
-            .map(|rate| rate / metrics.live as f64),
+            .and_then(|clock| clock.controller_work)
+            .and_then(|work| work.full_evaluations_per_second),
     }
 }
 
@@ -2654,6 +2646,7 @@ mod tests {
             behind: Some(1),
             evaluations: Some(4_096),
             evaluations_per_second: Some(3_276.8),
+            controller_work: None,
         };
         let record = serde_json::to_value(super::clock_record(&reading)).unwrap_or(Value::Null);
         assert_eq!(
@@ -3353,6 +3346,9 @@ mod tests {
                 introductions: 1,
                 deaths: 2,
                 evaluations: 100,
+                parameter_evaluations: 0,
+                input_organism_ticks: 0,
+                input_parameter_ticks: 0,
                 rejected_births: 3,
                 refused_births: 7,
                 uptake: 1.5,

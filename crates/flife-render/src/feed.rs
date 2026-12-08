@@ -528,16 +528,21 @@ impl Feed {
                 detail: "another observation is active on this world".into(),
             });
         }
+        // Arm before reading the clock. An owner observing the flag waits on this
+        // lock until the interval is installed, including when warmup is zero.
+        self.shared.measuring.store(true, Ordering::Release);
         let interval = Instant::now()
             .checked_add(warmup)
             .and_then(|start| start.checked_add(duration).map(|end| start..end))
             .filter(|span| !span.is_empty())
-            .ok_or_else(|| CoreError::NumericalInvalid {
-                quantity: "live observation interval",
-                detail: "expected a positive duration representable on the host clock".into(),
+            .ok_or_else(|| {
+                self.shared.measuring.store(false, Ordering::Release);
+                CoreError::NumericalInvalid {
+                    quantity: "live observation interval",
+                    detail: "expected a positive duration representable on the host clock".into(),
+                }
             })?;
         *sample = Some((interval.clone(), MeasuredWork::default()));
-        self.shared.measuring.store(true, Ordering::Release);
         Ok(WorkWindow {
             shared: Arc::clone(&self.shared),
             interval,

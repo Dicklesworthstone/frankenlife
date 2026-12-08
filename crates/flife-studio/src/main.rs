@@ -1551,9 +1551,9 @@ fn main() -> ExitCode {
         };
         if let Some(completed) = completed {
             camera.account(completed, frame.drawn_at);
-            if let Some(live) = &mut live {
-                live.account(completed, frame.drawn_at);
-            }
+        }
+        if let Some(live) = &mut live {
+            live.frame(prepared, completed, frame.drawn_at);
         }
         let mut reported = false;
         // A step moves the world, and a command finishing may change what

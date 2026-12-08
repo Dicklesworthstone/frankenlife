@@ -31,6 +31,9 @@ impl LiveStudy {
             previous: None,
             first: None,
             frames: 0,
+            observed_camera_polls: 0,
+            completed_camera_polls: 0,
+            visible_camera_polls: 0,
             cadence,
             camera,
         };
@@ -46,8 +49,13 @@ impl LiveStudy {
         self.display.interval.end
     }
 
-    pub(super) fn account(&mut self, input: CameraInput, drawn_at: Option<Instant>) {
-        self.display.account(input, drawn_at);
+    pub(super) fn frame(
+        &mut self,
+        submitted: CameraInput,
+        completed: Option<CameraInput>,
+        drawn_at: Option<Instant>,
+    ) {
+        self.display.frame(submitted, completed, drawn_at);
     }
 
     pub(super) fn finish(self, step: TimeStep, window_closed: bool) -> LiveRecord {
@@ -78,6 +86,9 @@ impl LiveStudy {
             frames_per_second: rate(self.display.frames as f64),
             inter_present: self.display.cadence.summary(),
             longest_without_present_ms: longest_wait.as_secs_f64() * 1e3,
+            camera_changing_polls: self.display.observed_camera_polls,
+            camera_polls_awaiting_presentation: self.display.observed_camera_polls
+                - self.display.visible_camera_polls,
             camera_response: self.display.camera.response(),
             camera_latency_bound: self.display.camera.bound(),
             input_and_closing_tick: work.boundaries,
@@ -104,16 +115,34 @@ struct Presentations {
     previous: Option<Instant>,
     first: Option<Instant>,
     frames: u64,
+    observed_camera_polls: u64,
+    completed_camera_polls: u64,
+    visible_camera_polls: u64,
     cadence: FrameTimes,
     camera: CameraTimes,
 }
 
 impl Presentations {
-    fn account(&mut self, mut input: CameraInput, drawn_at: Option<Instant>) {
+    fn frame(
+        &mut self,
+        submitted: CameraInput,
+        completed: Option<CameraInput>,
+        drawn_at: Option<Instant>,
+    ) {
+        if submitted
+            .observed
+            .is_some_and(|at| self.interval.contains(&at))
+        {
+            self.observed_camera_polls += 1;
+        }
+        let Some(mut input) = completed else { return };
         let draw = drawn_at.filter(|at| self.interval.contains(at));
         input.observed = input.observed.filter(|at| self.interval.contains(at));
+        self.completed_camera_polls += u64::from(input.observed.is_some());
         self.camera.account(input, draw);
         if let Some(at) = draw {
+            // A successful frame also makes earlier occluded camera changes visible.
+            self.visible_camera_polls = self.completed_camera_polls;
             self.first.get_or_insert(at);
             if let Some(previous) = self.previous.replace(at) {
                 self.cadence.record(at.duration_since(previous));
@@ -140,6 +169,8 @@ pub(super) struct LiveRecord {
     frames_per_second: Option<f64>,
     inter_present: Option<FrameTimeSummary>,
     longest_without_present_ms: f64,
+    camera_changing_polls: u64,
+    camera_polls_awaiting_presentation: u64,
     camera_response: Option<FrameTimeSummary>,
     camera_latency_bound: Option<FrameTimeSummary>,
     input_and_closing_tick: Option<[u64; 2]>,
@@ -177,6 +208,9 @@ mod tests {
             previous: None,
             first: None,
             frames: 0,
+            observed_camera_polls: 0,
+            completed_camera_polls: 0,
+            visible_camera_polls: 0,
             cadence: FrameTimes::new().expect("cadence"),
             camera: CameraTimes::new().expect("camera"),
         };
@@ -185,11 +219,18 @@ mod tests {
             observed: moved.then_some(ms(n)),
             posted: None,
         };
-        frames.account(input(75, true), Some(ms(90)));
-        frames.account(input(90, true), Some(ms(100)));
-        frames.account(input(110, true), None);
-        frames.account(input(275, false), Some(ms(300)));
-        frames.account(input(480, true), Some(ms(500)));
+        // The first call only submits. A delayed or occluded completion belongs
+        // to the previous poll, including when the deadline passes in flight.
+        frames.frame(input(75, true), None, None);
+        frames.frame(input(90, true), Some(input(75, true)), Some(ms(90)));
+        frames.frame(input(100, true), Some(input(90, true)), Some(ms(100)));
+        frames.frame(input(110, true), Some(input(100, true)), None);
+        frames.frame(input(275, false), Some(input(110, true)), None);
+        frames.frame(input(480, true), Some(input(275, false)), Some(ms(300)));
+        frames.frame(input(490, true), Some(input(480, true)), Some(ms(500)));
+        assert_eq!(frames.observed_camera_polls, 4);
+        assert_eq!(frames.visible_camera_polls, 2);
+        assert_eq!(frames.completed_camera_polls, 3);
         assert_eq!(frames.frames, 2);
         assert!(frames.first_wait().is_zero());
         let cadence = frames.cadence.summary().expect("one interval");
@@ -198,6 +239,6 @@ mod tests {
             .camera
             .response()
             .expect("one move from the interval");
-        assert_eq!((camera.frames, camera.max_ms), (1, 190.0));
+        assert_eq!((camera.frames, camera.max_ms), (1, 200.0));
     }
 }

@@ -570,7 +570,10 @@ directory, with its pending commands and its checkpoint chain.
     Closing early gives the actual measured duration. Closing during warmup gives zero duration
     and null rates. The `inter_present` percentiles are gaps between successful presentations.
     `longest_without_present_ms` also covers the leading and trailing gaps. Camera distributions
-    cover moves observed and drawn during the window. Population extrema include every input and
+    cover moves observed and drawn during the window. `camera_changing_polls` counts camera-changing
+    input polls. `camera_polls_awaiting_presentation` counts those whose view had not reached a
+    successful presentation by the end, including occluded and in-flight changes.
+    Population extrema include every input and
     output population. Mean parameter extrema describe nonempty input populations. `contiguous_reports`
     indicates whether the owner delivered an unbroken report sequence. These observations run
     independently of the HUD setting. The record and the opening profile and closing backend

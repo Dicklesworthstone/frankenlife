@@ -3018,14 +3018,16 @@ fn verify_import_row<'a>(
     if let Some((primary, path)) = primary
         && primary != row
     {
-        replica::verify(primary, &path, row, &src_records, manifest_val)?;
+        replica::verify(primary, &path, row, &src_records, manifest_val, &parsed_result)?;
         if let Some(world) = retained_from_manifest(row)? {
             verify_retained_world(shard_dir, row, &world)?;
             if existing.is_some() && !staged_by_ordinal.contains_key(&row.ordinal) {
                 let destination = dest_runs_dir
                     .parent()
                     .ok_or_else(|| retained_conflict("missing experiment directory"))?;
-                verify_retained_world(destination, primary, &world)?;
+                let kept = retained_from_manifest(primary)?
+                    .ok_or_else(|| retained_conflict("original retained world is missing"))?;
+                verify_retained_world(destination, primary, &kept)?;
             }
         }
         return Ok(VerifiedImport { row, files: None });

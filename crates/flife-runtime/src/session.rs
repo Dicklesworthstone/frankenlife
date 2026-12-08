@@ -2478,7 +2478,16 @@ impl SessionOwner {
     }
 
     /// Own the world until the session closes, then return it.
-    pub async fn run(mut self, cx: &Cx) -> SessionClosed {
+    ///
+    /// The owner loop is allocated once here rather than embedded in every
+    /// caller's future. Its world and nested control/shutdown futures would
+    /// otherwise be moved through the runtime's task registration stack.
+    /// Boxing does not add a task or allocate on each tick.
+    pub fn run(self, cx: &Cx) -> impl Future<Output = SessionClosed> + Send + '_ {
+        Box::pin(self.run_loop(cx))
+    }
+
+    async fn run_loop(mut self, cx: &Cx) -> SessionClosed {
         'session: loop {
             // Every committed boundary: the render offer (a no-op unless a
             // boundary is pending), journal receipts, steps and checkpoints

@@ -160,6 +160,11 @@ inherits every command and outcome, records the fork, and from then on admits on
   dropped. The owner is the only task that holds the world.
 
 **Invariants — the owner loop (§12.1, §12.2, §12.4).**
+- `SessionOwner::run` allocates its owner-loop future once and returns a compact awaitable handle. The
+  world and nested control/shutdown state are not embedded in each caller's future or repeatedly moved
+  through task-registration wrappers. This adds no task and no per-tick allocation; the loop still runs
+  on the same Asupersync task and context. Construction of the private future and synchronous tick work
+  still use the caller's stack; this does not claim that all session work is stack-free.
 - Control and scientific submissions arrive on separate bounded channels, so the control lane's capacity is
   reserved: a full scientific queue never blocks pause, resume, step, inspection, cancellation or close.
 - At every committed boundary the owner drains the control lane first, then the scientific lane. Admission never

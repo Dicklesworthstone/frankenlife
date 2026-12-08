@@ -148,6 +148,7 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           cargo -Z git=shallow-deps test --locked -p flife-cli --test multirate_preset
+          cargo -Z git=shallow-deps test --locked -p flife-backend-metal --lib parallel_shards::tests
           cargo -Z git=shallow-deps test --locked -p flife-backend-metal --example tick_throughput
           cargo -Z git=shallow-deps run --locked -p flife-backend-metal --example tick_throughput -- 1 1 2 1 cpu,torch > "$RUNNER_TEMP/rotating.json"
           cargo -Z git=shallow-deps run --locked -p flife-backend-metal --example tick_throughput -- --sequential 1 1 2 1 cpu,torch > "$RUNNER_TEMP/sequential.json"

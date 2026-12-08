@@ -46,6 +46,8 @@
 //! and retained on the session's own task, at its committed boundary, so
 //! it is safe while the session runs.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
@@ -1484,26 +1486,21 @@ pub fn open_session(
     }
 }
 
-/// Restore a stored checkpoint, `held` without its genome chunk and
-/// `genomes` that chunk's file ([`ChunkStore::load_streaming`]), if it
-/// holds a world of the configuration `revision` names and the commands of
-/// `session`: what makes a stored checkpoint one this run can resume from.
-/// The genome chunk, nearly all of a world's checkpoint, is decoded from a
-/// window as it is read and verified at its end, never held whole
-/// (FL-043).
+const STREAMED_WORLD_CHUNKS: [ChunkFamily; 2] = [ChunkFamily::Field, ChunkFamily::Genomes];
+
+/// Restore the world and command closure, checking the expected run identity.
+/// Field and genome streams are verified before this function returns.
 fn restorable<R: Read>(
     held: &[u8],
-    genomes: Option<R>,
+    streams: BTreeMap<ChunkFamily, R>,
     profile: NumericalProfile,
     revision: Sha256Digest,
     session: SessionId,
 ) -> Result<Restored, CoreError> {
-    let reader = CheckpointReader::parse_streamed(
-        held,
-        &SESSION_CHECKPOINT_CHUNKS,
-        ChunkFamily::Genomes,
-        genomes.map(|source| Box::new(source) as Box<dyn Read + '_>),
-    )?;
+    let sources = streams.into_iter()
+        .map(|(family, source)| (family, Box::new(source) as Box<dyn Read + '_>))
+        .collect();
+    let reader = CheckpointReader::parse_with_sources(held, &SESSION_CHECKPOINT_CHUNKS, sources)?;
     let restored = restore_from(&reader, profile)?;
     if restored.world.config().config_hash() != revision {
         return Err(CoreError::StateConflict {
@@ -1535,23 +1532,27 @@ fn checkpoint_tick(store: &ChunkStore, sequence: u64) -> Result<u64, CoreError> 
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// Hash the bytes the genome decoder actually consumes, including short reads.
+/// Insert the preceding held bytes once, then hash exactly what the decoder reads.
 struct HashingReader<'a, R> {
     input: R,
-    digest: &'a mut Sha256Stream,
+    prefix: &'a [u8],
+    digest: &'a RefCell<Sha256Stream>,
 }
 
 impl<R: Read> Read for HashingReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.input.read(buffer)?;
-        self.digest.update(&buffer[..read]);
+        let mut digest = self.digest.borrow_mut();
+        if !self.prefix.is_empty() {
+            digest.update(std::mem::take(&mut self.prefix));
+        }
+        digest.update(&buffer[..read]);
         Ok(read)
     }
 }
 
-/// Compute the same container SHA as the store's full verification in the
-/// restore pass. The genome bytes go between the two held slices in their
-/// canonical manifest order. The decoder still verifies each chunk digest.
+/// Reconstruct the exact container SHA while restoring both large chunks,
+/// including the sealed prefix and any held chunks between them.
 pub(crate) fn identified_checkpoint(
     store: &ChunkStore,
     sequence: u64,
@@ -1559,27 +1560,40 @@ pub(crate) fn identified_checkpoint(
     revision: Sha256Digest,
     session: SessionId,
 ) -> Result<(Restored, Sha256Digest), CoreError> {
-    let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
+    let (held, mut files) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
     let manifest = CheckpointManifest::parse(&held)?;
-    let split = manifest
-        .entries()
-        .iter()
-        .find(|entry| entry.family == ChunkFamily::Genomes)
-        .and_then(|entry| usize::try_from(entry.offset).ok())
-        .and_then(|offset| manifest.sealed_length().checked_add(offset))
-        .and_then(|offset| held.split_at_checked(offset))
-        .ok_or_else(|| CoreError::IncompatibleCheckpoint {
-            reason: "missing or invalid genome chunk offset".into(),
-        })?;
-    let (before, after) = split;
-    let mut digest = Sha256Stream::new();
-    digest.update(before);
-    let reader = genomes.map(|input| HashingReader {
-        input,
-        digest: &mut digest,
-    });
-    let restored = restorable(&held, reader, profile, revision, session)?;
-    digest.update(after);
+    let order: Vec<_> = manifest.entries().iter()
+        .filter(|entry| files.contains_key(&entry.family))
+        .map(|entry| entry.family)
+        .collect();
+    if order.as_slice() != STREAMED_WORLD_CHUNKS {
+        // The format permits a different manifest order. Restore in scientific
+        // order, then hash in file order under the same store lock.
+        let restored = restorable(&held, files, profile, revision, session)?;
+        return Ok((restored, store.verify(sequence)?));
+    }
+    let digest = RefCell::new(Sha256Stream::new());
+    let mut readers = BTreeMap::new();
+    let mut rest = held.as_slice();
+    let mut preceding = manifest.sealed_length() as u64;
+    for entry in manifest.entries() {
+        if let Some(input) = files.remove(&entry.family) {
+            let (prefix, tail) = usize::try_from(preceding).ok()
+                .and_then(|n| rest.split_at_checked(n))
+                .ok_or_else(|| CoreError::IncompatibleCheckpoint {
+                    reason: "invalid held checkpoint range".into(),
+                })?;
+            readers.insert(entry.family, HashingReader { input, prefix, digest: &digest });
+            rest = tail;
+            preceding = 0;
+        } else {
+            preceding = preceding.checked_add(entry.length)
+                .ok_or(CoreError::Overflow { quantity: "held checkpoint bytes" })?;
+        }
+    }
+    let restored = restorable(&held, readers, profile, revision, session)?;
+    let mut digest = digest.into_inner();
+    digest.update(rest);
     Ok((restored, digest.finish()))
 }
 
@@ -2416,8 +2430,8 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             if history.is_none() {
                 // A volatile checkpoint can supply later commands even when
                 // it is too new to supply the requested scientific state.
-                let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
-                let restored = restorable(&held, genomes, profile, revision, session)?;
+                let (held, streams) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
+                let restored = restorable(&held, streams, profile, revision, session)?;
                 history = Some(restored.book.history());
                 history_from = Some(CheckpointAt { sequence, tick });
             }
@@ -2528,11 +2542,11 @@ pub fn restore_checkpoint(
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
     let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::ProcessCrash)?;
-    let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
+    let (held, streams) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
     drop(store);
     let restored = restorable(
         &held,
-        genomes,
+        streams,
         NumericalProfile::reference_f32()?,
         revision,
         session,

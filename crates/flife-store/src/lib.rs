@@ -745,9 +745,13 @@ impl<'a> PipelinedBatch<'a> {
     }
 }
 
+/// Files supplying checkpoint chunks omitted from a held payload, keyed by family.
+pub type ChunkFiles = BTreeMap<ChunkFamily, io::Take<File>>;
+
 enum LoadTask<'a> {
     Streamed {
         path: PathBuf,
+        family: ChunkFamily,
         length: u64,
         output: Option<io::Take<File>>,
     },
@@ -1570,7 +1574,7 @@ impl ChunkStore {
     /// chunk's length is checked before anything is allocated for it);
     /// [`CoreError::StorageFailed`] if the host refuses a read.
     pub fn load(&self, sequence: u64) -> Result<Vec<u8>, CoreError> {
-        self.assemble(sequence, None).map(|(bytes, _)| bytes)
+        self.load_streams(sequence, &[]).map(|(bytes, _)| bytes)
     }
 
     /// Read the schema version and first `N` bytes of one chunk. Verify its
@@ -1645,22 +1649,27 @@ impl ChunkStore {
         sequence: u64,
         streamed: ChunkFamily,
     ) -> Result<(Vec<u8>, Option<io::Take<File>>), CoreError> {
-        self.assemble(sequence, Some(streamed))
+        let (bytes, mut streams) = self.load_streams(sequence, &[streamed])?;
+        Ok((bytes, streams.remove(&streamed)))
     }
 
-    /// [`ChunkStore::load`] without `streamed`'s chunk, which is opened
-    /// instead.
-    fn assemble(
+    /// Load and verify the held payload and open the selected chunk files as
+    /// bounded readers. Their bytes are verified as the checkpoint decoder
+    /// consumes them. Optional families absent from the manifest have no reader.
+    ///
+    /// # Errors
+    /// As [`Self::load_streaming`].
+    pub fn load_streams(
         &self,
         sequence: u64,
-        streamed: Option<ChunkFamily>,
-    ) -> Result<(Vec<u8>, Option<io::Take<File>>), CoreError> {
+        streamed: &[ChunkFamily],
+    ) -> Result<(Vec<u8>, ChunkFiles), CoreError> {
         let prefix = self.sealed_prefix(sequence)?;
         let manifest = CheckpointManifest::parse(&prefix)?;
         let left = manifest
             .entries()
             .iter()
-            .filter(|entry| Some(entry.family) == streamed)
+            .filter(|entry| streamed.contains(&entry.family))
             .try_fold(0_u64, |sum, entry| sum.checked_add(entry.length))
             .ok_or_else(|| refuse(format!("checkpoint {sequence} is too large for this host")))?;
         let held_payload = manifest
@@ -1684,20 +1693,21 @@ impl ChunkStore {
         let held_count = manifest
             .entries()
             .iter()
-            .filter(|entry| Some(entry.family) != streamed)
+            .filter(|entry| !streamed.contains(&entry.family))
             .count();
         let workers = store_workers();
         if workers >= 2 && held_count >= 2 && held_payload >= PARALLEL_LOAD_MIN_BYTES {
             bytes.resize(total, 0);
-            let mut source = None;
+            let mut sources = BTreeMap::new();
             {
                 let mut rest = bytes.get_mut(prefix.len()..).unwrap_or_default();
                 let mut tasks = Vec::with_capacity(manifest.entries().len());
                 for entry in manifest.entries() {
                     let path = self.chunk_path(&entry.digest);
-                    if Some(entry.family) == streamed {
+                    if streamed.contains(&entry.family) {
                         tasks.push(LoadTask::Streamed {
                             path,
+                            family: entry.family,
                             length: entry.length,
                             output: None,
                         });
@@ -1726,6 +1736,7 @@ impl ChunkStore {
                             path,
                             length,
                             output,
+                            ..
                         } => {
                             let path = path.as_path();
                             let file = File::open(path)
@@ -1757,21 +1768,22 @@ impl ChunkStore {
                 )?;
                 for task in tasks {
                     if let LoadTask::Streamed {
-                        output: Some(file), ..
+                        family, output: Some(file), ..
                     } = task
                     {
-                        source = Some(file);
+                        sources.insert(family, file);
                     }
                 }
             }
-            return Ok((bytes, source));
+            return Ok((bytes, sources));
         }
 
-        let mut source = None;
+        let mut sources = BTreeMap::new();
         for entry in manifest.entries() {
             let chunk = self.chunk_path(&entry.digest);
-            if Some(entry.family) == streamed {
-                source = Some(
+            if streamed.contains(&entry.family) {
+                sources.insert(
+                    entry.family,
                     File::open(&chunk)
                         .map_err(|error| storage("open chunk", &chunk, &error))?
                         .take(entry.length),
@@ -1793,7 +1805,7 @@ impl ChunkStore {
                 )));
             }
         }
-        Ok((bytes, source))
+        Ok((bytes, sources))
     }
 
     /// Verify checkpoint `sequence` as [`ChunkStore::load`] does, without
@@ -2558,6 +2570,24 @@ mod tests {
         let g_end = g_start + usize::try_from(genome_entry.length).expect("fits");
         assert_eq!(streamed_bytes, &whole[g_start..g_end]);
         assert_eq!(held.len() + streamed_bytes.len(), whole.len());
+
+        let families = [ChunkFamily::Field, ChunkFamily::Genomes];
+        let (packed, mut sources) = store.load_streams(pub1.sequence, &families).expect("loads both streams");
+        let mut expected_held = whole[..manifest.sealed_length()].to_vec();
+        for entry in manifest.entries() {
+            let start = manifest.sealed_length() + usize::try_from(entry.offset).expect("fits");
+            let bytes = &whole[start..start + usize::try_from(entry.length).expect("fits")];
+            if families.contains(&entry.family) {
+                let mut actual = Vec::new();
+                sources.remove(&entry.family).expect("chunk handle")
+                    .read_to_end(&mut actual).expect("reads chunk");
+                assert_eq!(actual, bytes);
+            } else {
+                expected_held.extend_from_slice(bytes);
+            }
+        }
+        assert!(sources.is_empty());
+        assert_eq!(packed, expected_held);
 
         // Flip 1 bit in the tail of the multi-block `Genomes` chunk and check
         // rejection in `verify`, `load`, and `retain_intact`.

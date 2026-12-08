@@ -35,6 +35,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install nightly-2026-08-31 --profile minimal
+      - name: Test checkpoint streaming and interrupted saved runs
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test restore field_and_genomes_restore_through_separate_short_readers
+          cargo -Z git=shallow-deps test --locked -p flife-store --lib pipelined_verify_and_parallel_load_match_naive_across_boundaries
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test history inspection_identifies_the_streamed_container
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults interrupted_saved_runs_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults sigterm_to_saved_cli_run_
       - name: Test complete carrier observations and endpoint experiments
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
@@ -187,6 +195,7 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test frame_times
           cargo -Z git=shallow-deps test --locked -p flife-studio --test offscreen --no-run
 
       - name: Test independent run catalogs and retained checkpoint copies

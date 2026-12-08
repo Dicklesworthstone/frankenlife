@@ -490,7 +490,8 @@ fn replay_skips_a_future_field_and_validates_it_when_eligible() {
         .expect("field");
     let path = store.chunk_path(&field.digest);
     let mut payload = fs::read(&path).expect("field payload");
-    payload[0] ^= 1;
+    // Flip a mantissa bit in the first field value, leaving its shape valid.
+    payload[12] ^= 1;
     fs::write(&path, payload).expect("same-length damage");
     drop(store);
 

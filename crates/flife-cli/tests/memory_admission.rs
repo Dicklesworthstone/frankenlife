@@ -555,7 +555,7 @@ fn preset_run() -> (PathBuf, u64) {
 /// A branch (FL-039) streams its founding checkpoint (FL-043): from opening
 /// the parent to its record, it holds no more heap than restoring the
 /// parent's checkpoint does (the restored world, and what the restore held
-/// of the checkpoint: all but its streamed genome chunk, and one window)
+/// of the checkpoint: all but its field and genome chunks, and one window)
 /// and one stream's fixed bytes. Encoded whole, the founding checkpoint held
 /// a second container beside the world, and its encoder's genome chunk
 /// buffer grown by doubling: 696.7 MiB against a restore, which then held
@@ -740,7 +740,7 @@ fn resumed(config: &ValidatedConfig, name: &str) -> Resumed {
 }
 
 /// Checkpoint `sequence` in `run_dir`'s store: its length whole, and
-/// without its genome chunk.
+/// without the field and genome chunks.
 fn stored_lengths(run_dir: &Path, sequence: u64) -> (u64, u64) {
     let store = ChunkStore::open(
         run_dir.join(flife_cli::STORE_DIR),
@@ -749,14 +749,14 @@ fn stored_lengths(run_dir: &Path, sequence: u64) -> (u64, u64) {
     .expect("opens the store");
     let container = store.load(sequence).expect("loads the checkpoint").len() as u64;
     let (held, _) = store
-        .load_streaming(sequence, ChunkFamily::Genomes)
-        .expect("loads all but its genome chunk");
+        .load_streams(sequence, &[ChunkFamily::Field, ChunkFamily::Genomes])
+        .expect("loads retained chunks");
     (container, held.len() as u64)
 }
 
-/// A resumed run's restore (FL-043) streams its genome chunk, and is
+/// A resumed run's restore (FL-043) streams its field and genome chunks, and is
 /// admitted, as a phase of its own, for what it held: the checkpoint
-/// without that chunk and one page-sized window (each of the preset's
+/// without those chunks and one page-sized window (each of the preset's
 /// genome records is smaller than a page), not the container. The preset's
 /// run, checkpointed at tick 8 with `pause-and-stream`, is resumed under its
 /// own budget: the start record's `restore` is exactly that, the restore's
@@ -829,9 +829,9 @@ fn a_resume_streams_its_genomes_and_admits_what_it_held() {
     );
 }
 
-/// A restore streams its genome chunk (FL-043): restoring the preset's
+/// A restore streams its field and genome chunks (FL-043): restoring the preset's
 /// checkpoint at tick 8 holds the world it builds, what it held of the
-/// checkpoint (all but that chunk, and one window: the world's
+/// checkpoint (all but those chunks, and one window: the world's
 /// `restored_bytes`) and the restore's temporaries, not the container,
 /// which it held whole before: 438.58 MiB, the world's 274.05 and the
 /// container's 161.30.

@@ -115,7 +115,16 @@ fn flife(args: &[&str]) -> (Option<i32>, Vec<Value>, Vec<Value>) {
     let lines = |bytes: &[u8]| -> Vec<Value> {
         String::from_utf8_lossy(bytes)
             .lines()
-            .map(|line| serde_json::from_str(line).expect("each line is one JSON record"))
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|error| {
+                    panic!(
+                        "each line must be one JSON record: {error}; status: {}; stdout: {}; stderr: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                })
+            })
             .collect()
     };
     (

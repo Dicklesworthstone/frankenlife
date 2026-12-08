@@ -22,10 +22,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      # These regressions use small worlds. Avoid optimizing the entire
-      # dependency graph before finding command, replay or brush failures.
-      # The full scientific suite below retains its optimized profile.
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      # Use the workspace's scientific test profile, including its normal
+      # debug assertions and overflow checks. Saved-run and catalog tests
+      # have overflowed their stacks under the blanket opt0 override.
       CARGO_NET_GIT_FETCH_WITH_CLI: "false"
       CARGO_HTTP_USER_AGENT: OpenAI File Downloader, XaiImageApiFetch/1.0
       GIT_CONFIG_COUNT: "1"

@@ -26,6 +26,7 @@
 //! change a genome's meaning.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
 
@@ -683,9 +684,11 @@ pub struct CheckpointReader<'a> {
     entries: Vec<Entry>,
     payload: &'a [u8],
     held: u64,
-    /// The streamed chunk's manifest entry and its source, until it is
-    /// streamed.
-    streamed: Option<ManifestEntry>,
+    streams: Vec<StreamEntry<'a>>,
+}
+
+struct StreamEntry<'a> {
+    entry: ManifestEntry,
     source: Cell<Option<Box<dyn Read + 'a>>>,
 }
 
@@ -695,7 +698,7 @@ impl fmt::Debug for CheckpointReader<'_> {
             .field("model", &self.model)
             .field("entries", &self.entries)
             .field("held", &self.held)
-            .field("streamed", &self.streamed.map(|entry| entry.family))
+            .field("stream_count", &self.streams.len())
             .finish_non_exhaustive()
     }
 }
@@ -721,15 +724,35 @@ impl<'a> CheckpointReader<'a> {
         streamed: ChunkFamily,
         source: Option<Box<dyn Read + 'a>>,
     ) -> Result<Self, CoreError> {
+        let mut sources = BTreeMap::new();
+        if let Some(source) = source {
+            sources.insert(streamed, source);
+        } else if CheckpointManifest::parse(held)?.entries().iter().any(|entry| entry.family == streamed) {
+            return Err(refuse(format!("chunk {} has no source to stream from", streamed.name())));
+        }
+        Self::parse_with_sources(held, required, sources)
+    }
+
+    /// Read a sealed prefix and its held chunks, with separate readers for the
+    /// omitted families. Each stream is available once and verifies its own digest
+    /// at completion. Consumers can finish one stream before allocating the next.
+    ///
+    /// # Errors
+    /// As [`Self::parse_streamed`] for the manifest and held payload.
+    pub fn parse_with_sources(
+        held: &'a [u8],
+        required: &[ChunkFamily],
+        mut sources: BTreeMap<ChunkFamily, Box<dyn Read + 'a>>,
+    ) -> Result<Self, CoreError> {
         let manifest = CheckpointManifest::parse(held)?;
         let payload = &held[manifest.sealed..];
         let available = u64::try_from(payload.len()).unwrap_or(u64::MAX);
         let mut entries = Vec::with_capacity(manifest.entries.len());
-        let mut kept = None;
+        let mut streams = Vec::new();
         let mut at = 0_u64;
         for entry in &manifest.entries {
-            if entry.family == streamed {
-                kept = Some(*entry);
+            if let Some(source) = sources.remove(&entry.family) {
+                streams.push(StreamEntry { entry: *entry, source: Cell::new(Some(source)) });
                 entries.push(Entry {
                     family: entry.family,
                     version: entry.version,
@@ -782,19 +805,12 @@ impl<'a> CheckpointReader<'a> {
         {
             return Err(refuse(format!("missing chunk {}", missing.name())));
         }
-        if kept.is_some() && source.is_none() {
-            return Err(refuse(format!(
-                "chunk {} has no source to stream from",
-                streamed.name()
-            )));
-        }
         Ok(Self {
             model: manifest.model,
             entries,
             payload,
             held: u64::try_from(held.len()).unwrap_or(u64::MAX),
-            streamed: kept,
-            source: Cell::new(source),
+            streams,
         })
     }
 
@@ -857,8 +873,7 @@ impl<'a> CheckpointReader<'a> {
             entries,
             payload,
             held: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            streamed: None,
-            source: Cell::new(None),
+            streams: Vec::new(),
         })
     }
 
@@ -914,7 +929,7 @@ impl<'a> CheckpointReader<'a> {
     /// chunk, [`CoreError::IncompatibleCheckpoint`] for another version or a
     /// second stream.
     pub fn stream(&self, family: ChunkFamily, version: u16) -> Result<ChunkStream<'a>, CoreError> {
-        let Some(entry) = self.streamed.filter(|entry| entry.family == family) else {
+        let Some(stream) = self.streams.iter().find(|stream| stream.entry.family == family) else {
             let chunk = self.versioned(family, version)?;
             return Ok(ChunkStream {
                 what: family.name(),
@@ -926,6 +941,7 @@ impl<'a> CheckpointReader<'a> {
                 },
             });
         };
+        let entry = stream.entry;
         if entry.version != version {
             return Err(refuse(format!(
                 "chunk {} is version {}; this build reads {version}",
@@ -933,7 +949,7 @@ impl<'a> CheckpointReader<'a> {
                 entry.version
             )));
         }
-        let read = self
+        let read = stream
             .source
             .take()
             .ok_or_else(|| refuse(format!("chunk {} was streamed already", family.name())))?;

@@ -32,7 +32,7 @@
 //! bit.
 
 use flife_core::binary16::F16;
-use flife_core::checkpoint::{ByteReader, CheckpointReader, CheckpointWriter, ChunkFamily};
+use flife_core::checkpoint::{ByteReader, CHECKPOINT_PAGE_BYTES, CheckpointReader, CheckpointWriter, ChunkFamily, ChunkStream};
 use flife_core::clock::{Tick, stable_phase};
 use flife_core::ids::{
     Generation, GenomeId, IdSequence, LineageId, OrganismId, ResourceEpoch, SourceId,
@@ -100,6 +100,27 @@ fn refuse(reason: impl Into<String>) -> CoreError {
     CoreError::IncompatibleCheckpoint {
         reason: reason.into(),
     }
+}
+
+/// Decode one plane directly into its final buffer, even from a short-reading file.
+fn read_field_values(
+    stream: &mut ChunkStream<'_>,
+    values: &mut [f32],
+    validate: impl Fn(usize, f32) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let per_page = CHECKPOINT_PAGE_BYTES / size_of::<f32>();
+    for (page, block) in values.chunks_mut(per_page).enumerate() {
+        let bytes = std::mem::size_of_val(block);
+        stream.fill(bytes)?;
+        let mut input = ByteReader::new(stream.window(), "field chunk");
+        for (index, slot) in block.iter_mut().enumerate() {
+            let value = input.f32()?;
+            validate(page * per_page + index, value)?;
+            *slot = value;
+        }
+        stream.advance(bytes);
+    }
+    Ok(())
 }
 
 /// `value` as a `u64` item count.
@@ -771,10 +792,11 @@ impl World {
         // The field.
         let limits = flife_field::BufferLimits::host();
         let expected_planes = rules.v2.field_planes();
-        let mut field = FieldPair::zeroed_with_planes(rules.grid, expected_planes, &limits)?;
-        let chunk = reader.versioned(ChunkFamily::Field, version)?;
-        let mut input = ByteReader::new(chunk.bytes, "field chunk");
-        let shape = [input.u32()?, input.u32()?, input.u32()?];
+        let mut field_stream = reader.stream(ChunkFamily::Field, version)?;
+        field_stream.fill(12)?;
+        let mut header = ByteReader::new(field_stream.window(), "field chunk");
+        let shape = [header.u32()?, header.u32()?, header.u32()?];
+        field_stream.advance(12);
         if shape != [rules.grid.cells_x(), rules.grid.cells_y(), expected_planes] {
             return Err(refuse(format!(
                 "a {shape:?} field for a {} × {} grid of {expected_planes} planes",
@@ -782,24 +804,25 @@ impl World {
                 rules.grid.cells_y()
             )));
         }
+        let mut field = FieldPair::zeroed_with_planes(rules.grid, expected_planes, &limits)?;
         let state = field.current_mut();
         for plane in 0..expected_planes {
-            let values = state
-                .plane_mut(plane)
-                .ok_or_else(|| CoreError::LayoutMismatch {
-                    buffer: "checkpoint field",
-                    detail: format!("plane {plane} is missing"),
-                })?;
-            for value in values {
-                let read = input.f32()?;
-                if !read.is_finite() {
-                    return Err(refuse(format!("field plane {plane} holds {read}")));
+            let values = state.plane_mut(plane).ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "checkpoint field",
+                detail: format!("plane {plane} is missing"),
+            })?;
+            read_field_values(&mut field_stream, values, |_, value| {
+                if value.is_finite() {
+                    Ok(())
+                } else {
+                    Err(refuse(format!("field plane {plane} holds {value}")))
                 }
-                *value = read;
-            }
+            })?;
         }
         if is_v2_chunk {
-            let has_vascular = input.u8()?;
+            field_stream.fill(1)?;
+            let has_vascular = ByteReader::new(field_stream.window(), "field chunk").u8()?;
+            field_stream.advance(1);
             let expected_vascular = u8::from(rules.v2.vascular().is_some());
             if has_vascular != expected_vascular {
                 return Err(refuse(format!(
@@ -807,53 +830,25 @@ impl World {
                 )));
             }
             if let Some(vascular) = rules.v2.vascular() {
-                let cells =
-                    usize::try_from(rules.grid.cell_count()).map_err(|_| CoreError::Overflow {
-                        quantity: "grid cells",
-                    })?;
                 field.enable_vascular(vascular.initial_conductance(), &limits)?;
-                let mut gx = Vec::new();
-                gx.try_reserve_exact(cells)
-                    .map_err(|_| CoreError::AllocationFailed {
-                        buffer: "checkpoint vascular edges",
-                        bytes: flife_core::memory::bytes_for::<f32>(cells),
+                let (east, north) = field.current_mut().vascular_edges_mut()
+                    .ok_or_else(|| refuse("missing vascular edge buffers"))?;
+                for (axis, edges) in [("x", east), ("y", north)] {
+                    read_field_values(&mut field_stream, edges, |cell, conductance| {
+                        if (0.0..=1.0).contains(&conductance) {
+                            Ok(())
+                        } else {
+                            Err(refuse(format!(
+                                "vascular edge_{axis} conductance {conductance:?} at cell {cell} is outside [0, 1]"
+                            )))
+                        }
                     })?;
-                let mut gy = Vec::new();
-                gy.try_reserve_exact(cells)
-                    .map_err(|_| CoreError::AllocationFailed {
-                        buffer: "checkpoint vascular edges",
-                        bytes: flife_core::memory::bytes_for::<f32>(cells),
-                    })?;
-                for cell in 0..cells {
-                    let conductance = input.f32()?;
-                    if !conductance.is_finite() || !(0.0..=1.0).contains(&conductance) {
-                        return Err(refuse(format!(
-                            "vascular edge_x conductance {conductance:?} at cell {cell} is outside [0, 1]"
-                        )));
-                    }
-                    gx.push(conductance);
                 }
-                for cell in 0..cells {
-                    let conductance = input.f32()?;
-                    if !conductance.is_finite() || !(0.0..=1.0).contains(&conductance) {
-                        return Err(refuse(format!(
-                            "vascular edge_y conductance {conductance:?} at cell {cell} is outside [0, 1]"
-                        )));
-                    }
-                    gy.push(conductance);
-                }
-                field
-                    .current_mut()
-                    .set_vascular_edges(&gx, &gy)
-                    .map_err(|error| refuse(format!("vascular edges: {error}")))?;
             }
         }
-        input.finish()?;
-        counted(
-            chunk.items,
-            ChunkFamily::Field,
-            field.current().as_slice().len(),
-        )?;
+        counted(field_stream.items(), ChunkFamily::Field, field.current().as_slice().len())?;
+        let field_window = field_stream.held_bytes();
+        field_stream.finish()?;
 
         // Genomes, particles and held state decoded in lockstep directly into
         // `Population`, one organism at a time from a window over the genome
@@ -1291,7 +1286,7 @@ impl World {
             // A checkpoint holds no watch: a restored world watches nothing.
             watch: Watch::default(),
             ancestry,
-            restored: reader.held_bytes().saturating_add(window),
+            restored: reader.held_bytes().saturating_add(window.max(field_window)),
         })
     }
 }

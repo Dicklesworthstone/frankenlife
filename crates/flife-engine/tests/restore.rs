@@ -167,6 +167,49 @@ fn a_streamed_restore_is_the_whole_one_and_holds_one_window() {
     }
 }
 
+/// A store can leave both large arrays on disk. The field window is released
+/// before the genome stream opens, and a digest failure in either is fatal.
+#[test]
+fn field_and_genomes_restore_through_separate_short_readers() {
+    let (mut original, bytes) = checkpointed(&config(512, "f16", BUDGET));
+    let manifest = CheckpointManifest::parse(&bytes).expect("manifest");
+    let prefix = manifest.sealed_length();
+    let mut held = bytes[..prefix].to_vec();
+    let mut field = Vec::new();
+    let mut genomes = Vec::new();
+    for entry in manifest.entries() {
+        let start = prefix + entry.offset as usize;
+        let end = start + entry.length as usize;
+        match entry.family {
+            ChunkFamily::Field => field.extend_from_slice(&bytes[start..end]),
+            ChunkFamily::Genomes => genomes.extend_from_slice(&bytes[start..end]),
+            _ => held.extend_from_slice(&bytes[start..end]),
+        }
+    }
+    let restore = |field: Vec<u8>, genomes: Vec<u8>| {
+        let sources = [
+            (ChunkFamily::Field, Box::new(Short(Cursor::new(field))) as Box<dyn Read>),
+            (ChunkFamily::Genomes, Box::new(Short(Cursor::new(genomes))) as Box<dyn Read>),
+        ];
+        let reader = CheckpointReader::parse_with_sources(
+            &held,
+            &WORLD_CHECKPOINT_CHUNKS,
+            sources.into_iter().collect(),
+        )?;
+        World::read_checkpoint(&reader, profile())
+    };
+    let mut restored = restore(field.clone(), genomes.clone()).expect("two streams restore");
+    assert_eq!(restored.digest(), original.digest());
+    assert_eq!(restored.restored_bytes(), (held.len() + CHECKPOINT_PAGE_BYTES) as u64);
+    original.step().expect("original steps");
+    restored.step().expect("restored world steps");
+    assert_eq!(restored.digest(), original.digest());
+    // A low mantissa bit remains a finite field value but violates its stored hash.
+    field[12] ^= 1;
+    let error = restore(field, genomes).expect_err("damaged field refused");
+    assert!(error.to_string().contains("field hash mismatch"), "{error}");
+}
+
 /// The preset, two ticks on, restored from its whole container: the
 /// restore's phase (the genome quota, state, field, scratch, the container
 /// and the reserve) is larger than the run's, and is the admission's peak.

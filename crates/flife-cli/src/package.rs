@@ -29,9 +29,8 @@
 //! its digest, tick, configuration and organism count, and the manifest's
 //! endowment against the restored holdings. It never holds the container
 //! whole (FL-043): the SHA-256 is hashed from the file a buffer at a time,
-//! and the restore holds the sealed prefix and every chunk but the genomes,
-//! which it streams from the file a window at a time, as a run's restore
-//! streams them from its store.
+//! and the restore streams the field and genomes from independent bounded
+//! ranges in the verified container.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -44,6 +43,7 @@ use flife_core::checkpoint::{
     ChunkSink, SEALED_PREFIX_MAX_BYTES,
 };
 use flife_engine::{NumericalProfile, WORLD_CHECKPOINT_CHUNKS, World};
+use flife_store::ChunkFiles;
 use serde::{Deserialize, Serialize};
 
 use crate::discovery::{Disk, storage, write_new};
@@ -380,9 +380,10 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CoreError> {
     Ok(bytes)
 }
 
-/// The length and SHA-256 of `path`, read a page at a time: at most
-/// `limit` bytes, or a refusal naming it.
-fn hash_bounded(path: &Path, limit: u64) -> Result<(u64, Sha256Digest), CoreError> {
+/// Verify the package before allocating its world. Keep the prefix from the
+/// actual bytes hashed so that it authenticates every subsequent range read.
+fn verified_prefix(path: &Path, expected: &PackageWorld) -> Result<(File, Vec<u8>), CoreError> {
+    let limit = expected.bytes.min(WORLD_MAX_BYTES);
     let file = File::open(path).map_err(|error| storage("open package file", path, &error))?;
     let length = file
         .metadata()
@@ -394,6 +395,12 @@ fn hash_bounded(path: &Path, limit: u64) -> Result<(u64, Sha256Digest), CoreErro
             path.display()
         )));
     }
+    let prefix_len = usize::try_from(length).unwrap_or(usize::MAX).min(SEALED_PREFIX_MAX_BYTES);
+    let mut head = Vec::new();
+    head.try_reserve_exact(prefix_len).map_err(|_| CoreError::AllocationFailed {
+        buffer: "package container prefix",
+        bytes: prefix_len as u64,
+    })?;
     let mut page = Vec::new();
     page.try_reserve_exact(CHECKPOINT_PAGE_BYTES)
         .map_err(|_| CoreError::AllocationFailed {
@@ -409,7 +416,9 @@ fn hash_bounded(path: &Path, limit: u64) -> Result<(u64, Sha256Digest), CoreErro
             Ok(0) => break,
             Ok(got) => {
                 let got = got.min(page.len());
-                sha256.update(page.get(..got).unwrap_or_default());
+                let chunk = &page[..got];
+                head.extend_from_slice(&chunk[..got.min(prefix_len - head.len())]);
+                sha256.update(chunk);
                 read = read.saturating_add(u64::try_from(got).unwrap_or(u64::MAX));
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -422,29 +431,22 @@ fn hash_bounded(path: &Path, limit: u64) -> Result<(u64, Sha256Digest), CoreErro
             path.display()
         )));
     }
-    Ok((read, sha256.finish()))
+    let digest = sha256.finish().to_hex();
+    if read != expected.bytes || digest != expected.sha256 {
+        return Err(refuse(format!(
+            "the container holds {read} bytes with SHA-256 {digest}; the manifest names {} bytes with {}",
+            expected.bytes, expected.sha256
+        )));
+    }
+    Ok((file.into_inner(), head))
 }
 
-/// The container at `path`, of `length` bytes, as a streamed restore reads
-/// it (FL-043): its sealed prefix and every chunk but the genomes, in one
-/// buffer reserved for exactly them, and the file opened again at the
-/// genome chunk and limited to its declared length. Checking the chunks'
-/// hashes is the reader's.
-fn split(path: &Path, length: u64) -> Result<(Vec<u8>, Option<io::Take<File>>), CoreError> {
-    let open = || File::open(path).map_err(|error| storage("open package file", path, &error));
+/// Keep compact chunks in manifest order and open independent read windows
+/// for the field and genomes. Their digests are checked as the world decodes.
+fn split(path: &Path, expected: &PackageWorld) -> Result<(Vec<u8>, ChunkFiles), CoreError> {
     let read = |error: io::Error| storage("read package file", path, &error);
-    let mut file = open()?;
-    let head_length = length.min(u64::try_from(SEALED_PREFIX_MAX_BYTES).unwrap_or(u64::MAX));
-    let mut head = Vec::new();
-    head.try_reserve_exact(usize::try_from(head_length).unwrap_or(usize::MAX))
-        .map_err(|_| CoreError::AllocationFailed {
-            buffer: "package container prefix",
-            bytes: head_length,
-        })?;
-    (&mut file)
-        .take(head_length)
-        .read_to_end(&mut head)
-        .map_err(read)?;
+    let (mut file, head) = verified_prefix(path, expected)?;
+    let length = expected.bytes;
     let manifest = CheckpointManifest::parse(&head)?;
     let sealed = manifest.sealed_length();
     let entries = manifest.entries().to_vec();
@@ -457,7 +459,7 @@ fn split(path: &Path, length: u64) -> Result<(Vec<u8>, Option<io::Take<File>>), 
     }
     let streamed: u64 = entries
         .iter()
-        .filter(|entry| entry.family == ChunkFamily::Genomes)
+        .filter(|entry| matches!(entry.family, ChunkFamily::Field | ChunkFamily::Genomes))
         .map(|entry| entry.length)
         .sum();
     let held_length = length.saturating_sub(streamed);
@@ -469,14 +471,15 @@ fn split(path: &Path, length: u64) -> Result<(Vec<u8>, Option<io::Take<File>>), 
         })?;
     held.extend_from_slice(head.get(..sealed).unwrap_or_default());
     drop(head);
-    let mut genomes = None;
+    let mut streams = ChunkFiles::new();
     for entry in &entries {
         // Within the container: the prefix and the payload are its length.
         let at = sealed_bytes.saturating_add(entry.offset);
-        if entry.family == ChunkFamily::Genomes {
-            let mut chunk = open()?;
+        if matches!(entry.family, ChunkFamily::Field | ChunkFamily::Genomes) {
+            let mut chunk = File::open(path)
+                .map_err(|error| storage("open package file", path, &error))?;
             chunk.seek(SeekFrom::Start(at)).map_err(read)?;
-            genomes = Some(chunk.take(entry.length));
+            streams.insert(entry.family, chunk.take(entry.length));
             continue;
         }
         file.seek(SeekFrom::Start(at)).map_err(read)?;
@@ -493,7 +496,7 @@ fn split(path: &Path, length: u64) -> Result<(Vec<u8>, Option<io::Take<File>>), 
             )));
         }
     }
-    Ok((held, genomes))
+    Ok((held, streams))
 }
 
 /// Whether `manifest` agrees with `restored` to within a few units in the
@@ -558,22 +561,11 @@ pub fn read_package(dir: &Path, profile: NumericalProfile) -> Result<(Package, W
         )));
     }
     let path = dir.join(PACKAGE_WORLD_FILE);
-    let (length, sha256) = hash_bounded(&path, package.world.bytes.min(WORLD_MAX_BYTES))?;
-    let sha256 = sha256.to_hex();
-    if length != package.world.bytes || sha256 != package.world.sha256 {
-        return Err(refuse(format!(
-            "the container holds {length} bytes with SHA-256 {sha256}; the manifest names {} \
-             bytes with {}",
-            package.world.bytes, package.world.sha256
-        )));
-    }
-    let (held, genomes) = split(&path, length)?;
-    let reader = CheckpointReader::parse_streamed(
-        &held,
-        &WORLD_CHECKPOINT_CHUNKS,
-        ChunkFamily::Genomes,
-        genomes.map(|file| Box::new(file) as Box<dyn Read>),
-    )?;
+    let (held, streams) = split(&path, &package.world)?;
+    let sources = streams.into_iter()
+        .map(|(family, file)| (family, Box::new(file) as Box<dyn Read>))
+        .collect();
+    let reader = CheckpointReader::parse_with_sources(&held, &WORLD_CHECKPOINT_CHUNKS, sources)?;
     let world = World::read_checkpoint(&reader, profile)?;
     drop(reader);
     drop(held);

@@ -405,8 +405,8 @@ const RESTORED_ORGANISM_BYTES: u64 = 640;
 /// A transplant's package term (FL-042): its restored world and what its
 /// restore held beside it. The preset's world, 8 ticks on, cropped to a
 /// disk of radius 24 about its centre and written as a package, is read
-/// back. The restore holds the container but its genome chunk, and one
-/// window of that (FL-043): never the container whole. The reading's peak
+/// back. The restore holds the retained chunks and one field or genome
+/// window (FL-043). The reading's peak
 /// is within the term and the restore's allowance. The restored world keeps
 /// its `held_bytes` to within 1%, and the manifest.
 #[test]
@@ -415,13 +415,13 @@ fn a_package_is_read_within_its_term_and_keeps_its_held_bytes() {
     let dir = preset_package();
     let profile = NumericalProfile::reference_f32().expect("profile");
     let container = fs::read(dir.join(PACKAGE_WORLD_FILE)).expect("reads the container");
-    let genomes = CheckpointManifest::parse(&container)
+    let streamed: u64 = CheckpointManifest::parse(&container)
         .expect("a sealed prefix")
         .entries()
         .iter()
-        .find(|entry| entry.family == ChunkFamily::Genomes)
-        .expect("a genome chunk")
-        .length;
+        .filter(|entry| matches!(entry.family, ChunkFamily::Genomes | ChunkFamily::Field))
+        .map(|entry| entry.length)
+        .sum();
     drop(container);
     let base = ALLOC.current_usage();
     ALLOC.reset_peak_usage();
@@ -445,8 +445,8 @@ fn a_package_is_read_within_its_term_and_keeps_its_held_bytes() {
     assert!(!crop.population().is_empty(), "the disk holds organisms");
     assert_eq!(
         restored,
-        package.world.bytes - genomes + CHECKPOINT_PAGE_BYTES as u64,
-        "the restore held the container but its genome chunk, and one window"
+        package.world.bytes - streamed + CHECKPOINT_PAGE_BYTES as u64,
+        "the restore held the retained chunks and one window"
     );
     assert!(
         reading <= term + RESTORE_ALLOWANCE,

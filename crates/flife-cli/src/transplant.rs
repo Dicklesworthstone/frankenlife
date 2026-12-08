@@ -31,8 +31,8 @@
 //!   founding checkpoint's (streamed, `pause-and-stream`, whatever the
 //!   configuration's mode) and, as the package term, the package's restored
 //!   world ([`World::held_bytes`]), what its restore held beside it
-//!   ([`World::restored_bytes`]: the container but its genome chunk, and
-//!   one window of that), and what the graft makes before it releases the
+//!   ([`World::restored_bytes`]: the retained chunks and the larger
+//!   of the field and genome windows), and what the graft makes before it releases the
 //!   host's parts ([`World::graft_bytes`]: about a second host world).
 //!   Reading holds the package's world and its restore's bytes at once,
 //!   before the host is founded; the graft holds that world, the host's and

@@ -41,6 +41,7 @@ jobs:
           cargo -Z git=shallow-deps test --locked -p flife-engine --test restore field_and_genomes_restore_through_separate_short_readers
           cargo -Z git=shallow-deps test --locked -p flife-store --lib pipelined_verify_and_parallel_load_match_naive_across_boundaries
           cargo -Z git=shallow-deps test --locked -p flife-cli --test history inspection_identifies_the_streamed_container
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test transplant a_transplant_is_admitted_with_its_package_or_refused
           cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults interrupted_saved_runs_
           cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults sigterm_to_saved_cli_run_
       - name: Test complete carrier observations and endpoint experiments

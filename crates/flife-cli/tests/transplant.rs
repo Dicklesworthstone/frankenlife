@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flife_cli::{CHECKPOINT_FIXED_BYTES, RESERVE_BYTES, found, read_package, transplant_session};
 use flife_core::ValidatedConfig;
 use flife_core::canonical::Sha256Digest;
+use flife_core::checkpoint::{CHECKPOINT_PAGE_BYTES, CheckpointManifest, ChunkFamily};
 use flife_engine::NumericalProfile;
 use flife_store::Durability;
 use serde_json::Value;
@@ -683,8 +684,7 @@ fn a_transplant_is_admitted_with_its_package_or_refused() {
     // The host's terms, added up here: the allocated genome quota, the
     // founded world's state, field, scratch and staging, the streamed
     // checkpoint's fixed heap and the reserve. The package's: its restored
-    // world, what its restore held (the container but its genome chunk, and
-    // a window of that chunk: all of this small package's container) and
+    // world, the retained chunks and the larger of the two read windows, and
     // the graft's parts. No term depends on the budget.
     let (_, probe) = ecology("budget-probe.toml", &[("", "seed", "7")]);
     let world = found(&probe).expect("founds");
@@ -696,11 +696,16 @@ fn a_transplant_is_admitted_with_its_package_or_refused() {
         graft > world.quota().allocated_bytes() + crop.quota().allocated_bytes(),
         "the graft rebuilds both worlds' genomes in a second population"
     );
-    assert_eq!(
-        crop.restored_bytes(),
-        declared.world.bytes,
-        "a genome chunk under a page is read through a window of its length"
-    );
+    let container = fs::read(package().join(&declared.world.path)).expect("package container");
+    let manifest = CheckpointManifest::parse(&container).expect("manifest");
+    let chunk_length = |family| {
+        manifest.entries().iter().find(|entry| entry.family == family).expect("chunk").length
+    };
+    let field = chunk_length(ChunkFamily::Field);
+    let genomes = chunk_length(ChunkFamily::Genomes);
+    let window = field.max(genomes).min(CHECKPOINT_PAGE_BYTES as u64);
+    assert_eq!(crop.restored_bytes(), declared.world.bytes - field - genomes + window);
+    assert!(crop.restored_bytes() < declared.world.bytes);
     let package_term = crop.held_bytes() + crop.restored_bytes() + graft;
     drop((world, crop));
     let host_terms = probe.config().execution.maximum_allocated_genome_bytes

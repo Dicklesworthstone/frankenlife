@@ -517,6 +517,59 @@ fn disjoint_multi_machine_sharding_verified_import_and_tamper_refusal() {
     );
 }
 
+/// Missing or corrupt records cannot be reused; a shard can restore missing evidence.
+#[test]
+fn reused_runs_require_intact_records_and_a_shard_can_restore_them() {
+    let root = scratch_dir("repair-evidence");
+    let spec = write_experiment_spec(&root, "fl057-repair", 2, false);
+    let exp = Experiment::load(&spec).expect("load spec");
+    let source = root.join("source");
+    let options = EnsembleOptions {
+        controllers: ControllerChoice::Cpu,
+        cpu_workers: NonZeroUsize::new(1),
+        ..EnsembleOptions::default()
+    };
+    run_ensemble(&exp, &source, &options, |_| {}).expect("reference ensemble");
+
+    let dest = root.join("restored");
+    import_shards(&exp, &dest, std::slice::from_ref(&source)).expect("import reference runs");
+    let records = dest.join(RUNS_DIR).join("run-000001.ndjson");
+    fs::write(&records, b"incomplete").expect("simulate damaged local records");
+    let err = run_ensemble(&exp, &dest, &options, |_| panic!("no jobs should run"))
+        .expect_err("resume must refuse corrupt evidence");
+    assert!(err.to_string().contains("SHA-256 mismatch"));
+
+    fs::rename(&records, records.with_extension("damaged")).expect("set damaged file aside");
+    let report_only = EnsembleOptions {
+        report_only: true,
+        ..options
+    };
+    let err = run_ensemble(&exp, &dest, &report_only, |_| {})
+        .expect_err("report must refuse a missing artifact");
+    assert!(err.to_string().contains("missing records"));
+    assert!(!dest.join(REPORT_FILE).exists());
+
+    let repaired = run_ensemble(
+        &exp,
+        &dest,
+        &EnsembleOptions {
+            imports: vec![source.clone()],
+            ..report_only
+        },
+        |_| {},
+    )
+    .expect("verified import restores missing evidence before report assembly");
+    assert!(matches!(repaired, EnsembleOutcome::Complete(_)));
+    assert_eq!(
+        fs::read(&records).expect("restored"),
+        fs::read(source.join(RUNS_DIR).join("run-000001.ndjson")).expect("source records")
+    );
+    assert_eq!(
+        fs::read(dest.join(REPORT_FILE)).expect("restored report"),
+        fs::read(source.join(REPORT_FILE)).expect("reference report")
+    );
+}
+
 /// Cooperative cancellation mid-ensemble (`parallel = 2`) + durable resume:
 /// triggers `CancelToken::cancel()` immediately after the first completed run
 /// while peer workers are executing, verifies completed runs are durable and

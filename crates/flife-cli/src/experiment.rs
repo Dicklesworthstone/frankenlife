@@ -15,9 +15,9 @@
 //! Every run is cataloged when it ends ([`flife_store::ExperimentCatalog`]),
 //! whether it reached its tick, died out, paused at a capacity limit or
 //! failed, with its result and its run manifest (Appendix B.1), and its
-//! records are kept in `runs/`. An experiment directory that already
-//! catalogs the same experiment continues: cataloged runs are not run
-//! again. No run is ever left out.
+//! records are kept in `runs/`. On continuation the ensemble checks each
+//! cataloged records file against its SHA-256 before reusing the run. A
+//! verified shard import can restore a missing file without rerunning it.
 //! Execution, shard import and report publication hold an exclusive OS writer
 //! lease on the experiment directory; read-only catalog access stays available.
 //!
@@ -2472,6 +2472,7 @@ impl RecordFile {
             Self::storage_error(&self.path, "publish experiment records", &error)
         })?;
         self.published = true;
+        sync_artifact_directory(self.path.parent().unwrap_or(Path::new(".")))?;
         Ok(hash)
     }
 }
@@ -2490,6 +2491,13 @@ impl Drop for RecordFile {
     }
 }
 
+/// Persist published directory entries before recording their success.
+fn sync_artifact_directory(directory: &Path) -> Result<(), CoreError> {
+    std::fs::File::open(directory)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| RecordFile::storage_error(directory, "sync experiment artifacts", &error))
+}
+
 /// Write `bytes` to `path` through a temporary file, flushed, then renamed.
 fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let failed = |operation: &'static str, error: std::io::Error| CoreError::StorageFailed {
@@ -2505,7 +2513,8 @@ fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     file.sync_all()
         .map_err(|error| failed("flush file", error))?;
     drop(file);
-    std::fs::rename(&temporary, path).map_err(|error| failed("rename file", error))
+    std::fs::rename(&temporary, path).map_err(|error| failed("rename file", error))?;
+    sync_artifact_directory(path.parent().unwrap_or(Path::new(".")))
 }
 
 /// A planned run.
@@ -2675,6 +2684,7 @@ pub fn import_shards(
     let writer = ExperimentWriter::open(directory)?;
     let (runs_dir, mut catalog) = open_experiment_dir(experiment, &writer)?;
     import_shards_into(experiment, directory, &runs_dir, &mut catalog, shard_dirs)
+        .map(|(summary, _)| summary)
 }
 
 /// Verified import payload ready to commit durably into the destination
@@ -2698,11 +2708,11 @@ fn copy_checked_records(
     let mut input = std::fs::File::open(source).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             CoreError::StateConflict {
-                operation: "import experiment shard",
+                operation: "verify experiment records",
                 detail: format!("missing records {}", source.display()),
             }
         } else {
-            RecordFile::storage_error(source, "open import records", &error)
+            RecordFile::storage_error(source, "open experiment records", &error)
         }
     })?;
     let mut output = HashedWriter {
@@ -2710,11 +2720,11 @@ fn copy_checked_records(
         hash: Sha256Stream::new(),
     };
     std::io::copy(&mut input, &mut output)
-        .map_err(|error| RecordFile::storage_error(source, "stream import records", &error))?;
+        .map_err(|error| RecordFile::storage_error(source, "stream experiment records", &error))?;
     let actual = output.hash.finish().to_hex();
     if actual != expected {
         return Err(CoreError::StateConflict {
-            operation: "import experiment shard",
+            operation: "verify experiment records",
             detail: format!(
                 "records {} SHA-256 mismatch: expected {expected}, found {actual}",
                 source.display()
@@ -3068,11 +3078,7 @@ fn commit_verified_imports(
         }
         publish_import_records(item.staged, &dest_records, &item.row.records_sha256)?;
         if new_artifact {
-            std::fs::File::open(dest_runs_dir)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|error| {
-                    RecordFile::storage_error(dest_runs_dir, "sync imported artifacts", &error)
-                })?;
+            sync_artifact_directory(dest_runs_dir)?;
         }
         if item.already_cataloged || existing_by_ordinal.contains_key(&item.row.ordinal) {
             skipped_existing += 1;
@@ -3095,13 +3101,13 @@ fn import_shards_into(
     dest_runs_dir: &Path,
     catalog: &mut ExperimentCatalog,
     shard_dirs: &[PathBuf],
-) -> Result<ImportSummary, CoreError> {
+) -> Result<(ImportSummary, BTreeSet<u64>), CoreError> {
     if shard_dirs.is_empty() {
-        return Ok(ImportSummary {
+        return Ok((ImportSummary {
             shards: 0,
             imported: 0,
             skipped_existing: 0,
-        });
+        }, BTreeSet::new()));
     }
     let expected_identity = experiment.identity.to_hex();
     let dest_canon = std::fs::canonicalize(dest_dir).ok();
@@ -3269,6 +3275,11 @@ fn import_shards_into(
 
     // Commit phase: every shard and every row is verified before any file or
     // catalog write occurs.
+    let verified_ordinals = verified_discovery
+        .iter()
+        .chain(&verified_held_out)
+        .map(|item| item.row.ordinal)
+        .collect();
     let (imp_disc, skip_disc) = commit_verified_imports(
         dest_runs_dir,
         catalog,
@@ -3282,11 +3293,11 @@ fn import_shards_into(
         verified_held_out,
     )?;
 
-    Ok(ImportSummary {
+    Ok((ImportSummary {
         shards: shard_rows.len(),
         imported: imp_disc + imp_held,
         skipped_existing: skip_disc + skip_held,
-    })
+    }, verified_ordinals))
 }
 
 fn resolved_held_out_conditions(
@@ -3364,8 +3375,9 @@ pub fn run_ensemble(
     let (runs_dir, mut catalog) = open_experiment_dir(experiment, &writer)?;
 
     let mut import_summary: Option<ImportSummary> = None;
+    let mut imported_ordinals = BTreeSet::new();
     if !options.imports.is_empty() {
-        let summary = import_shards_into(
+        let (summary, verified) = import_shards_into(
             experiment,
             directory,
             &runs_dir,
@@ -3373,12 +3385,17 @@ pub fn run_ensemble(
             &options.imports,
         )?;
         import_summary = Some(summary);
+        imported_ordinals = verified;
     }
 
-    // A skipped job's artifact is still part of its completed result. Verify
-    // the exact pinned checkpoint even if the run has since been continued.
+    // Imports may have restored missing files. Check the local evidence before
+    // skipping work, selecting a condition, or publishing a report.
     let mut retained = Vec::new();
     for row in catalog.runs()? {
+        if !imported_ordinals.contains(&row.ordinal) {
+            let records = runs_dir.join(format!("run-{:06}.ndjson", row.ordinal));
+            copy_checked_records(&records, std::io::sink(), &row.records_sha256)?;
+        }
         match retained_from_manifest(&row)? {
             Some(world) => {
                 verify_retained_world(directory, &row, &world)?;

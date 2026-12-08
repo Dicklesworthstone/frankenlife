@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import viewer from "../public/recording.js";
 
@@ -18,10 +21,10 @@ function selection(record, ...files) {
 test("opens both native modes without video, keeping repeated ticks and the independent replay end", async () => {
   for (const mode of ["simulation-time", "live-capture"]) {
     const record = { ...manifest, mode, frames: [frame, { ...next, tick: mode === "simulation-time" ? 102 : 100 }] };
-    const { manifest: opened, files } = await openRecording(selection(record,
+    const { manifest: opened, readFile } = await openRecording(selection(record,
       new File([png], frame.file), new File([png], next.file)));
     assert.deepEqual(opened, record);
-    assert.deepEqual(Buffer.from(await (await verifiedPng(frame, files.get(frame.file))).arrayBuffer()), png);
+    assert.deepEqual(Buffer.from(await (await verifiedPng(frame, await readFile(frame.file))).arrayBuffer()), png);
   }
 });
 
@@ -46,7 +49,7 @@ test("opens a headless simulation-time recording and verifies its historical fir
   const opened = await openRecording(selection(record, ...selected));
   assert.deepEqual(opened.manifest, record);
   const first = opened.manifest.frames[0];
-  assert.deepEqual(Buffer.from(await (await verifiedPng(first, opened.files.get(first.file))).arrayBuffer()), png);
+  assert.deepEqual(Buffer.from(await (await verifiedPng(first, await opened.readFile(first.file))).arrayBuffer()), png);
   await assert.rejects(openRecording(selection({ ...record, mode: "live-capture" }, ...selected)), /Cinema export/);
   await assert.rejects(openRecording(selection({ ...record, frames: [{ ...record.frames[0], live: -1 }] }, ...selected)), /Invalid frame/);
 });
@@ -176,4 +179,64 @@ test("pairs native measurements by final world identity and exact tick, includin
   assert.deepEqual(carrierNames(paired), ["nutrient"]);
   delete single.energy_difference.field_carriers.trail;
   assert.throws(() => carrierNames(paired), /Inconsistent field carriers/);
+});
+
+test("seeks by tick in a long directory export using only the manifest and requested PNGs", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "flife-viewer-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const frames = Array.from({ length: 32_768 }, (_, index) => ({
+    ...frame, frame: index, tick: 20 + 4 * index, wall_seconds: index / 60,
+    file: "frame-" + String(index).padStart(6, "0") + ".png",
+  }));
+  const record = { ...manifest, mode: "simulation-time", frames, end_tick: frames.at(-1).tick };
+  const target = 30_000;
+  await writeFile(join(dir, "manifest.json"), JSON.stringify(record));
+  await writeFile(join(dir, frames[target].file), png);
+  const reads = [];
+  const directory = {
+    async getFileHandle(name) {
+      reads.push(name);
+      return { async getFile() {
+        try {
+          return new File([await readFile(join(dir, name))], name);
+        } catch (error) {
+          if (error.code === "ENOENT") throw new DOMException("No such file", "NotFoundError");
+          throw error;
+        }
+      } };
+    },
+  };
+  const opened = await openRecording(directory);
+  assert.deepEqual(reads, ["manifest.json"]);
+  const sample = opened.manifest.frames[viewer.frameAtTick(opened.manifest.frames, frames[target].tick - 1)];
+  assert.equal(sample.tick, frames[target].tick);
+  const image = await verifiedPng(sample, await opened.readFile(sample.file));
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  assert.deepEqual(reads, ["manifest.json", sample.file]);
+
+  await writeFile(join(dir, sample.file), "changed");
+  await assert.rejects(async () => verifiedPng(sample, await opened.readFile(sample.file)), /SHA-256/);
+  await assert.rejects(opened.readFile(frames[target + 1].file), /Missing frame-030001.png/);
+  assert.deepEqual(reads, ["manifest.json", sample.file, sample.file, frames[target + 1].file]);
+
+  reads.length = 0;
+  await writeFile(join(dir, "manifest.json"), JSON.stringify({
+    ...record, frames: [{ ...frame, file: "../outside.png" }],
+  }));
+  await assert.rejects(openRecording(directory), /Invalid frame record/);
+  assert.deepEqual(reads, ["manifest.json"]);
+});
+
+test("tick seek selects the earliest matching sample in the active clip", () => {
+  const frames = [95, 99, 99, 103, 109].map(tick => ({ tick }));
+  assert.equal(viewer.frameAtTick(frames, 95), 0);
+  assert.equal(viewer.frameAtTick(frames, 99), 1);
+  assert.equal(viewer.frameAtTick(frames, 100), 3);
+  assert.equal(viewer.frameAtTick(frames, 109), 4);
+  for (const invalid of [94, 110, -1, 2 ** 53, 99.5, NaN]) {
+    assert.equal(viewer.frameAtTick(frames, invalid), -1);
+  }
+  const make = ticks => ({ mode: "simulation-time", seconds_per_tick: 1, frames: ticks.map(tick => ({ tick })) });
+  const aligned = viewer.alignRecordings(make([4, 6, 8, 10, 12]), make([4, 7, 10, 13]));
+  assert.equal(aligned.primary[viewer.frameAtTick(aligned.primary, 6)].tick, 10);
 });

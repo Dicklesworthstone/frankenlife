@@ -4,7 +4,21 @@
 const isDigest = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
+// Local file inputs enumerate the entire folder. Directory handles let us read
+// a long export by name, without touching PNGs or walking unrelated subfolders.
 async function openRecording(selection) {
+  if (typeof selection.getFileHandle === "function") {
+    async function readFile(name) {
+      try {
+        const handle = await selection.getFileHandle(name);
+        return await handle.getFile();
+      } catch (error) {
+        if (error.name === "NotFoundError") throw new Error("Missing " + name + " in this export.");
+        throw error;
+      }
+    }
+    return { manifest: await readManifest(await readFile("manifest.json")), readFile };
+  }
   const files = new Map();
   for (const file of selection) {
     // Directory pickers include descendants. Only the selected root is the export.
@@ -14,6 +28,10 @@ async function openRecording(selection) {
   }
   const manifestFile = files.get("manifest.json");
   if (!manifestFile) throw new Error("This folder has no manifest.json.");
+  return { manifest: await readManifest(manifestFile, name => files.has(name)), readFile: name => files.get(name) };
+}
+
+async function readManifest(manifestFile, hasFile) {
   const manifest = JSON.parse(await manifestFile.text());
   const studio = manifest?.schema === "frankenlife.export.v1" &&
     ["live-capture", "simulation-time"].includes(manifest.mode);
@@ -37,7 +55,7 @@ async function openRecording(selection) {
         !Number.isFinite(frame.wall_seconds) || frame.wall_seconds < lastTime) {
       throw new Error("Invalid frame record at index " + index + ".");
     }
-    if (!files.has(name)) throw new Error("Missing " + name + " in this export.");
+    if (hasFile && !hasFile(name)) throw new Error("Missing " + name + " in this export.");
     lastTick = frame.tick;
     lastTime = frame.wall_seconds;
   }
@@ -52,7 +70,7 @@ async function openRecording(selection) {
       }
     }
   }
-  return { manifest, files };
+  return manifest;
 }
 
 async function sha256(bytes) {
@@ -98,14 +116,14 @@ async function timelineCommands(file, manifest) {
   return book.applied;
 }
 
-// A boundary command first affects the state at its publication tick. Do not
-// present commands outside the clip as if they happened at one of its ends.
-function interventionFrame(frames, published) {
-  if (!frames.length || published < frames[0].tick || published > frames[frames.length - 1].tick) return -1;
+// First sample at or after a committed tick, including the first duplicate in
+// a live capture. An out-of-clip tick has no corresponding displayed frame.
+function frameAtTick(frames, tick) {
+  if (!isCount(tick) || !frames.length || tick < frames[0].tick || tick > frames[frames.length - 1].tick) return -1;
   let low = 0, high = frames.length - 1;
   while (low < high) {
     const middle = low + Math.floor((high - low) / 2);
-    if (frames[middle].tick < published) low = middle + 1;
+    if (frames[middle].tick < tick) low = middle + 1;
     else high = middle;
   }
   return low;
@@ -245,6 +263,7 @@ function startViewer() {
   const folder = byId("folder"), seek = byId("seek"), play = byId("play");
   const picture = byId("picture"), readout = byId("readout"), status = byId("status");
   const comparisonFolder = byId("comparison-folder"), otherPicture = byId("comparison-picture");
+  const tickInput = byId("tick"), tickMessage = byId("tick-message");
   const otherReadout = byId("comparison-readout");
   let recording, other, frames = [], peers = [], displayedUrls = [], index = 0;
   let folderVersion = 0, reportVersion = 0, pairedReport, shownTick;
@@ -389,7 +408,9 @@ function startViewer() {
         const urls = [], images = [];
         try {
           for (const [source, frame] of sides) {
-            const blob = await verifiedPng(frame, source.files.get(frame.file));
+            const file = await source.readFile(frame.file);
+            if (version !== request) break;
+            const blob = await verifiedPng(frame, file);
             if (version !== request) break;
             const url = URL.createObjectURL(blob);
             urls.push(url);
@@ -435,8 +456,12 @@ function startViewer() {
     }
   }
 
-  function choose(to) {
+  function choose(to, requestedTick) {
     index = to;
+    tickInput.value = String(frames[to].tick);
+    tickMessage.textContent = requestedTick !== undefined && requestedTick !== frames[to].tick
+      ? "Tick " + requestedTick + " was not sampled. The next recorded tick is " + frames[to].tick + "."
+      : "";
     seek.value = String(to);
     seek.setAttribute("aria-valuetext", "Frame " + frames[to].frame + ", tick " + frames[to].tick);
     byId("previous").disabled = to === 0;
@@ -454,7 +479,7 @@ function startViewer() {
 
   function selectIntervention() {
     const selected = commands?.[byId("intervention").selectedIndex];
-    const at = selected ? interventionFrame(frames, selected.published) : -1;
+    const at = selected ? frameAtTick(frames, selected.published) : -1;
     const jump = byId("show-intervention");
     jump.disabled = at < 0;
     if (!selected) return;
@@ -466,7 +491,7 @@ function startViewer() {
     select.replaceChildren();
     let visible = 0;
     for (const command of commands ?? []) {
-      const at = interventionFrame(frames, command.published);
+      const at = frameAtTick(frames, command.published);
       if (at >= 0) visible++;
       select.add(new Option(command.intervention.kind.replaceAll("-", " ") + " #" + command.command +
         " · boundary " + command.tick + " → published tick " + command.published));
@@ -510,16 +535,41 @@ function startViewer() {
       !isDigest(recording.manifest.timeline_sha256);
     byId("timeline-panel").hidden = byId("timeline-picker").hidden && !commands;
     listInterventions();
-    const at = frames.findIndex(frame => frame.tick >= tick);
-    choose(at < 0 ? frames.length - 1 : at);
+    const first = frames[0].tick, last = frames[frames.length - 1].tick;
+    tickInput.min = String(first);
+    tickInput.max = String(last);
+    choose(frameAtTick(frames, Math.min(last, Math.max(first, tick))));
   }
 
-  folder.onchange = async () => {
-    if (!folder.files.length) return;
+  // File inputs also work when the directory-handle API is absent or denied.
+  function bindFolder(input, button, feedback, open) {
+    const fallback = input.closest("label");
+    input.onchange = () => {
+      if (!input.files.length) return;
+      const files = Array.from(input.files);
+      input.value = "";
+      open(files);
+    };
+    if (typeof window.showDirectoryPicker !== "function") return;
+    button.hidden = false;
+    fallback.hidden = true;
+    button.onclick = async () => {
+      const current = folderVersion;
+      try {
+        const directory = await window.showDirectoryPicker({ mode: "read" });
+        if (current === folderVersion) open(directory);
+      } catch (error) {
+        if (current === folderVersion && error.name !== "AbortError") {
+          fallback.hidden = false;
+          feedback.textContent = "Directory access is unavailable. Choose the export with the file input.";
+        }
+      }
+    };
+  }
+
+  bindFolder(folder, byId("open-folder"), status, async selected => {
     const request = ++folderVersion;
     version++;
-    const selected = Array.from(folder.files);
-    folder.value = "";
     pause();
     clearFrame();
     recording = other = undefined;
@@ -540,7 +590,7 @@ function startViewer() {
     } catch (error) {
       if (request === folderVersion) status.textContent = "Cannot open recording. " + error.message;
     }
-  };
+  });
 
   byId("timeline-file").onchange = async event => {
     const input = event.currentTarget, file = input.files[0];
@@ -562,15 +612,13 @@ function startViewer() {
   byId("intervention").onchange = selectIntervention;
   byId("show-intervention").onclick = () => {
     const selected = commands?.[byId("intervention").selectedIndex];
-    const at = selected ? interventionFrame(frames, selected.published) : -1;
+    const at = selected ? frameAtTick(frames, selected.published) : -1;
     if (at >= 0) { pause(); choose(at); }
   };
 
-  comparisonFolder.onchange = async () => {
-    if (!recording || !comparisonFolder.files.length) return;
+  bindFolder(comparisonFolder, byId("open-comparison"), byId("comparison-status"), async selected => {
+    if (!recording) return;
     const request = ++folderVersion;
-    const selected = Array.from(comparisonFolder.files);
-    comparisonFolder.value = "";
     pause();
     byId("comparison-status").textContent = "Opening comparison…";
     try {
@@ -581,7 +629,7 @@ function startViewer() {
     } catch (error) {
       if (request === folderVersion) byId("comparison-status").textContent = "Cannot compare. " + error.message;
     }
-  };
+  });
 
   byId("metrics-file").onchange = async event => {
     const input = event.currentTarget, file = input.files[0];
@@ -615,6 +663,13 @@ function startViewer() {
     folderVersion++;
     setComparison(undefined, undefined, frames[index].tick);
   };
+  tickInput.onfocus = pause;
+  byId("tick-form").onsubmit = event => {
+    event.preventDefault();
+    const tick = tickInput.valueAsNumber;
+    const to = frameAtTick(frames, tick);
+    if (to >= 0) { pause(); choose(to, tick); }
+  };
   seek.oninput = () => { pause(); choose(Number(seek.value)); };
   byId("previous").onclick = () => { pause(); choose(index - 1); };
   byId("next").onclick = () => { pause(); choose(index + 1); };
@@ -631,4 +686,4 @@ function startViewer() {
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, interventionFrame, inspectionView, frameDue, alignRecordings, matchComparison };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, frameAtTick, interventionFrame: frameAtTick, inspectionView, frameDue, alignRecordings, matchComparison };

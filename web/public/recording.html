@@ -39,6 +39,7 @@
     <p>Choose the folder from a Studio Cinema export or <code>flife render --recording</code> containing
       <code>manifest.json</code> and its PNG frames.
       Your browser reads the recording locally and checks each displayed image against its recorded SHA-256.</p>
+    <button hidden type="button" id="open-folder">Open export folder</button>
     <label>Export folder <input id="folder" type="file" webkitdirectory multiple></label>
     <noscript><p>Enable JavaScript to open a recording.</p></noscript>
     <output id="status" role="status"></output>
@@ -48,6 +49,7 @@
       <details id="comparison-picker">
         <summary>Compare recordings</summary>
         <p>Choose another simulation-time export with the same tick duration. Playback shows ticks recorded in both folders.</p>
+        <button hidden type="button" id="open-comparison">Open second export folder</button>
         <label>Second export folder <input id="comparison-folder" type="file" webkitdirectory multiple></label>
         <button hidden type="button" id="remove-comparison">Remove comparison</button>
         <output id="comparison-status" role="status"></output>
@@ -77,6 +79,11 @@
         <button type="button" id="play">Play</button>
         <button type="button" id="next">Next frame</button>
       </div>
+      <form id="tick-form" class="controls">
+        <label>Simulation tick <input id="tick" type="number" step="1" required></label>
+        <button type="submit">Go to tick</button>
+      </form>
+      <output id="tick-message" role="status"></output>
       <details hidden id="timeline-panel">
         <summary>Jump to an intervention</summary>
         <div id="timeline-picker">

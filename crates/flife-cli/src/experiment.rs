@@ -1499,6 +1499,12 @@ impl RunResult {
     ) -> Result<Self, CoreError> {
         let (status, detail) = match &finished.stop {
             Stop::Reached => ("reached", None),
+            Stop::WallElapsed { .. } => {
+                return Err(CoreError::StateConflict {
+                    operation: "complete experiment job",
+                    detail: "the experiment requires its declared tick horizon".to_owned(),
+                });
+            }
             Stop::Interrupted => {
                 return Err(CoreError::Cancelled {
                     reason: "interrupted experiment run".to_owned(),

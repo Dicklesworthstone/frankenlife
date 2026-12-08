@@ -944,6 +944,13 @@ flife step runs/colony --ticks 16 --edit-source '384:0:0:0=0'
 flife inspect runs/colony --at 300 --field
 ```
 
+For a wall-clock endurance run, `flife run presets/screenshot-world.toml --run-dir runs/soak --wall-seconds 28800`
+drives the saved world for eight hours. `flife resume runs/soak --wall-seconds 3600` observes another hour
+starting from the recovered boundary. The clock starts after command admission and the opening checkpoint.
+Subsequent checkpoints and metrics count toward the interval. An in-flight tick finishes before the owner
+saves the final checkpoint. The end record and saved manifest identify the opening tick, requested seconds
+and elapsed milliseconds. Capacity pauses, faults and operator interrupts retain their own outcomes.
+
 Use `commands` to reconcile an uncertain response or inspect future interventions. Cancel pending work with
 `--cancel-command ID` on `resume` or `step`; a zero-tick step saves the cancellation without advancing the world.
 Cancellations and additions are checked together, and cancelling a queued command can free capacity for its

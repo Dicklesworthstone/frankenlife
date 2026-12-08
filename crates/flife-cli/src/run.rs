@@ -160,6 +160,15 @@ pub fn install(world: &mut World, choice: ControllerChoice, bytes: u64) -> Resul
 pub enum Stop {
     /// It published every requested tick.
     Reached,
+    /// A requested wall-time interval finished at a committed boundary.
+    WallElapsed {
+        /// Committed tick at the start of the interval.
+        from_tick: u64,
+        /// Requested active wall seconds, including in-run checkpoints.
+        requested_seconds: u64,
+        /// Actual time from opening the stepping loop to its final boundary.
+        elapsed_millis: u64,
+    },
     /// An operator requested a graceful pause. The committed world and its
     /// pending commands were saved for continuation.
     Interrupted,
@@ -199,8 +208,11 @@ pub enum Record {
         grid: [u64; 2],
         /// Δt as `[numerator, denominator]` simulation-seconds.
         timestep: [u64; 2],
-        /// Ticks requested.
+        /// Absolute tick ceiling. For a wall-only run this is the last representable tick.
         ticks: u64,
+        /// Active wall-time goal, measured from the first stepping boundary.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wall_seconds_limit: Option<NonZeroU64>,
         /// Threads the organism phases use.
         cpu_workers: usize,
         /// Where due controllers are evaluated: a backend and device, or
@@ -520,6 +532,7 @@ pub fn start(
             u64::from(timestep.denominator()),
         ],
         ticks,
+        wall_seconds_limit: None,
         cpu_workers,
         controllers,
         checkpoints: None,
@@ -613,6 +626,46 @@ pub(crate) fn run_with_stop(
     options: RunOptions,
     scheduled: &[ScheduledCommand],
     persistence: Option<&Persistence>,
+    stop_request: Option<StopRequest>,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
+    run_to(
+        config, options, scheduled, persistence, Until::Tick(options.ticks), stop_request, emit,
+    )
+}
+
+/// Run a new world for a wall-clock interval using the normal headless owner,
+/// metrics and checkpoint policy. The interval replaces `options.ticks`.
+/// An optional interrupt suspends a saved run at a committed boundary.
+///
+/// # Errors
+/// As [`run_with`].
+pub fn run_for_wall_seconds(
+    config: &ValidatedConfig,
+    options: RunOptions,
+    scheduled: &[ScheduledCommand],
+    persistence: Option<&Persistence>,
+    seconds: NonZeroU64,
+    interrupt: Option<crate::CancelToken>,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
+    run_to(
+        config,
+        options,
+        scheduled,
+        persistence,
+        Until::WallSeconds(seconds),
+        interrupt.map(StopRequest::Save),
+        emit,
+    )
+}
+
+fn run_to(
+    config: &ValidatedConfig,
+    options: RunOptions,
+    scheduled: &[ScheduledCommand],
+    persistence: Option<&Persistence>,
+    until: Until,
     stop_request: Option<StopRequest>,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
@@ -715,7 +768,7 @@ pub(crate) fn run_with_stop(
             ),
             memory,
         ),
-        until: Until::Tick(options.ticks),
+        until,
         every: options.every,
         commands,
         resumed_commands: None,
@@ -841,16 +894,21 @@ pub enum Until {
     /// This many ticks past the committed tick the session opens at, after
     /// a resumed run has replayed its journal (`flife step`).
     Past(NonZeroU64),
+    /// Run for this many wall seconds after recovery, command admission and the
+    /// opening checkpoint. In-flight ticks complete before suspension.
+    WallSeconds(NonZeroU64),
 }
 
 impl Until {
-    /// The committed tick to reach from a session opened at `committed`.
+    /// The absolute tick ceiling from a session opened at `committed`. A
+    /// wall-time run has only the representational ceiling.
     #[must_use]
     pub const fn resolve(self, committed: u64) -> u64 {
         match self {
             Self::Tick(tick) => tick,
             Self::Current => committed,
             Self::Past(ticks) => committed.saturating_add(ticks.get()),
+            Self::WallSeconds(_) => u64::MAX,
         }
     }
 }
@@ -956,8 +1014,13 @@ where
                         None => (plan.commands, Vec::new()),
                     };
                     let mut start = plan.start;
-                    if let Record::Start { ticks, .. } = &mut start {
+                    let wall_limit = match plan.until {
+                        Until::WallSeconds(seconds) => Some(seconds),
+                        _ => None,
+                    };
+                    if let Record::Start { ticks, wall_seconds_limit, .. } = &mut start {
                         *ticks = until;
+                        *wall_seconds_limit = wall_limit;
                     }
                     if let (
                         Record::Start {
@@ -1078,6 +1141,8 @@ where
                         state_uncheckpointed = false;
                     }
                     let mut tally = Tally::default();
+                    let opening_tick = committed;
+                    let active_clock = Instant::now();
                     let stop = loop {
                         if committed >= until {
                             break Stop::Reached;
@@ -1092,6 +1157,16 @@ where
                             return Err(CoreError::Cancelled {
                                 reason: format!("run cancelled at committed tick {committed}"),
                             });
+                        }
+                        if let Some(seconds) = wall_limit {
+                            let elapsed = active_clock.elapsed();
+                            if elapsed.as_secs() >= seconds.get() {
+                                break Stop::WallElapsed {
+                                    from_tick: opening_tick,
+                                    requested_seconds: seconds.get(),
+                                    elapsed_millis: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                                };
+                            }
                         }
                         let next_tick = committed.saturating_add(1);
                         let need_render = metrics

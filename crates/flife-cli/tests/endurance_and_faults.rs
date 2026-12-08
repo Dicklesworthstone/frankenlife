@@ -706,3 +706,64 @@ fn sigterm_to_saved_cli_run_reports_its_last_durable_tick() {
     assert_eq!(restored["record"], "end");
     assert_eq!(restored["digest"], end["digest"]);
 }
+
+#[test]
+fn wall_time_run_and_resume_save_the_last_measured_boundary() {
+    use std::process::Command;
+
+    let root = scratch_dir("wall-time");
+    let config = root.join("ecology.toml");
+    let model = high_churn_ecology_toml(512).replace(
+        "minimum_parent_energy_before_attempt = 2.2",
+        "minimum_parent_energy_before_attempt = 1000000.0",
+    );
+    fs::write(&config, model).expect("write ecology");
+    let run_dir = root.join("run");
+    let mut from = 0;
+    for fresh in [true, false] {
+        let mut call = Command::new(env!("CARGO_BIN_EXE_flife"));
+        if fresh {
+            call.arg("run").arg(&config).arg("--run-dir").arg(&run_dir);
+        } else {
+            call.arg("resume").arg(&run_dir);
+        }
+        let output = call.args([
+            "--wall-seconds", "1", "--every", "0", "--metrics-every", "1000000",
+            "--checkpoint-every", "0", "--checkpoint-durability", "process-crash",
+            "--controllers", "cpu", "--cpu-workers", "1",
+        ]).output().expect("run wall interval");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let records: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+            .expect("UTF-8").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
+        let get = |kind: &str| records.iter().find(|r| r["record"] == kind).expect("record kind");
+        let start = get("start");
+        let end = get("end");
+        assert_eq!(start["wall_seconds_limit"], 1);
+        assert_eq!(end["stop"]["end"], "wall-elapsed");
+        assert_eq!(end["stop"]["from_tick"], from);
+        assert_eq!(end["stop"]["requested_seconds"], 1);
+        assert!(end["stop"]["elapsed_millis"].as_u64().expect("interval") >= 1000);
+        let tick = end["tick"].as_u64().expect("closing tick");
+        assert!(tick > from);
+        assert_eq!(end["tally"]["ticks"], tick - from);
+        assert_eq!(end["persisted"]["checkpoint"]["tick"], tick);
+        let metrics = records.iter().rfind(|r| r["record"] == "metrics").expect("closing metrics");
+        assert_eq!(metrics["tick"], tick);
+        assert_eq!(metrics["sampled"]["source_tick"], tick);
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(run_dir.join("manifest.json")).expect("durable manifest")
+        ).expect("manifest JSON");
+        assert_eq!(manifest["results"]["wall_interval"], end["stop"]);
+        assert_eq!(manifest["results"]["digest"], end["digest"]);
+        let until = tick.to_string();
+        let replay = Command::new(env!("CARGO_BIN_EXE_flife"))
+            .arg("resume").arg(&run_dir).args(["--until", &until, "--controllers", "cpu"])
+            .output().expect("restore exact checkpoint");
+        assert!(replay.status.success());
+        let text = String::from_utf8(replay.stdout).expect("replay stdout");
+        let restored: serde_json::Value = serde_json::from_str(text.lines().last().expect("end"))
+            .expect("restored record");
+        assert_eq!(restored["digest"], end["digest"]);
+        from = tick;
+    }
+}

@@ -1265,6 +1265,7 @@ pub(crate) fn write_run_manifest(
     let parent = session_parent(target.run_dir, closed);
     let (status, detail) = match stop {
         crate::run::Stop::Reached => ("reached", None),
+        crate::run::Stop::WallElapsed { .. } => ("wall-elapsed", None),
         crate::run::Stop::Interrupted => ("interrupted", None),
         crate::run::Stop::CapacityPaused { detail } => ("capacity-paused", Some(detail.clone())),
         crate::run::Stop::Failed { kind, detail, .. } => {
@@ -1307,6 +1308,9 @@ pub(crate) fn write_run_manifest(
         "wall_seconds": wall_seconds,
         "ticks_per_second": ticks_per_second,
     });
+    if matches!(stop, crate::run::Stop::WallElapsed { .. }) {
+        results["wall_interval"] = serde_json::json!(stop);
+    }
     if let (Some(detail), serde_json::Value::Object(map)) = (detail, &mut results) {
         map.insert("detail".to_owned(), serde_json::Value::String(detail));
     }
@@ -2876,7 +2880,7 @@ pub fn resume_with_interrupt(
     };
     let driven = drive(owner, handle, plan, Some(checkpoints), emit, clock)?;
     let kind = match options.until {
-        Until::Tick(_) => "resume",
+        Until::Tick(_) | Until::WallSeconds(_) => "resume",
         Until::Current | Until::Past(_) => "step",
     };
     finish(

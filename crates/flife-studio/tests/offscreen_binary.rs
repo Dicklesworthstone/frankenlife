@@ -212,9 +212,16 @@ fn an_offscreen_run_reports_its_frames_and_closes_on_the_direct_world() {
     // The bound a window reports, here over the same moves: each arrived
     // after the poll its bound starts from, so no percentile of the bounds
     // is below the same percentile of the latencies.
+    let response = &end["camera_response"];
+    assert_eq!(number(response, "frames"), drawn, "{response}");
+    assert!(summaries.iter().any(|frame| frame["camera_response"].is_object()));
     let bounded = &end["camera_latency_bound"];
     assert_eq!(number(bounded, "frames"), drawn, "{bounded}");
     for key in ["p50_ms", "p95_ms", "p99_ms", "max_ms"] {
+        assert!(
+            float(response, key) <= float(latency, key),
+            "{key}: {response} above {latency}"
+        );
         assert!(
             float(bounded, key) >= float(latency, key),
             "{key}: {bounded} below {latency}"

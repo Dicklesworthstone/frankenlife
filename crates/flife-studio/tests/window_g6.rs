@@ -46,8 +46,8 @@ use std::time::{Duration, Instant};
 use flife_core::{Tick, ValidatedConfig};
 use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
 use flife_studio::{
-    ClockMeter, ControllerChoice, FieldMapping, FrameTimes, KEY_C, KEY_G, KEY_LEFT_BRACKET,
-    KEY_RIGHT_BRACKET, KEY_SPACE, KEY_T, KEY_W, KEY_ZERO, MoveLatencyBound, OverlayState, Status,
+    CameraInput, CameraTimes, ClockMeter, ControllerChoice, FieldMapping, FrameTimes, KEY_C, KEY_G, KEY_LEFT_BRACKET,
+    KEY_RIGHT_BRACKET, KEY_SPACE, KEY_T, KEY_W, KEY_ZERO, OverlayState, Status,
     Studio, StudioOptions, Style, Surface, Telemetry, field_key, legends, overlay_text,
 };
 use fmn_render::metal::{LogicalPoint, Modifiers, PointerButton, SyntheticInput};
@@ -110,6 +110,7 @@ struct WindowG6Result {
     frame_max_ms: f64,
     lat_p50_ms: f64,
     lat_p95_ms: f64,
+    response_p95_ms: f64,
     lat_max_ms: f64,
     bound_p50_ms: f64,
     bound_p95_ms: f64,
@@ -216,9 +217,7 @@ fn run_window_g6(
     let mut last_summary = start_wall;
     let mut last_clock = None;
     let mut times = FrameTimes::new().map_err(|e| format!("{label} times: {e}"))?;
-    let mut latency = FrameTimes::new().map_err(|e| format!("{label} latency: {e}"))?;
-    let mut bound_times = FrameTimes::new().map_err(|e| format!("{label} bound_times: {e}"))?;
-    let mut bounds = MoveLatencyBound::new();
+    let mut camera = CameraTimes::new().map_err(|e| format!("{label} camera timings: {e}"))?;
     let mut draws = Lcg::new(0xF1_1F_E0_24);
     let mut arrived: Option<Instant> = None;
     let mut moves_posted = 0_u64;
@@ -226,7 +225,7 @@ fn run_window_g6(
     let mut frame_index = 0_u64;
     // The frame in flight, drawn by the next call (FL-034): its poll,
     // whether it moved the view, and the arrival of the move it drew.
-    let mut flight: Option<(Instant, bool, Option<Instant>)> = None;
+    let mut flight: Option<CameraInput> = None;
 
     while Instant::now() < deadline {
         let started = Instant::now();
@@ -236,13 +235,13 @@ fn run_window_g6(
         frame_index += 1;
 
         let moved_at = if frame.moved { arrived.take() } else { None };
-        if let Some((polled, moved, moved_at)) = flight.replace((started, frame.moved, moved_at)) {
-            if let Some(at) = moved_at {
-                latency.record(finished.saturating_duration_since(at));
-            }
-            if let Some(bound) = bounds.frame(polled, finished, moved, frame.drawn) {
-                bound_times.record(bound);
-            }
+        let input = CameraInput {
+            polled: started,
+            observed: frame.moved.then_some(frame.input_drained_at),
+            posted: moved_at,
+        };
+        if let Some(completed) = flight.replace(input) {
+            camera.account(completed, frame.drawn_at);
         }
 
         if finished.duration_since(last_summary) >= Duration::from_secs(1) {
@@ -338,15 +337,9 @@ fn run_window_g6(
     }
     // The frame still in flight.
     if let Some(drew) = studio.drain().map_err(|e| format!("{label} drain: {e}"))?
-        && let Some((polled, moved, moved_at)) = flight.take()
+        && let Some(completed) = flight.take()
     {
-        let finished = Instant::now();
-        if let Some(at) = moved_at {
-            latency.record(finished.saturating_duration_since(at));
-        }
-        if let Some(bound) = bounds.frame(polled, finished, moved, drew.drawn) {
-            bound_times.record(bound);
-        }
+        camera.account(completed, drew.drawn_at);
     }
 
     let wall_seconds = start_wall.elapsed().as_secs_f64();
@@ -393,11 +386,14 @@ fn run_window_g6(
     let fs = times
         .summary()
         .ok_or_else(|| format!("{label}: no frames"))?;
-    let ls = latency
-        .summary()
+    let ls = camera
+        .latency()
         .ok_or_else(|| format!("{label}: no camera latency samples"))?;
-    let bs = bound_times
-        .summary()
+    let rs = camera
+        .response()
+        .ok_or_else(|| format!("{label}: no camera response samples"))?;
+    let bs = camera
+        .bound()
         .ok_or_else(|| format!("{label}: no MoveLatencyBound samples"))?;
 
     Ok(WindowG6Result {
@@ -424,6 +420,7 @@ fn run_window_g6(
         frame_max_ms: fs.max_ms,
         lat_p50_ms: ls.p50_ms,
         lat_p95_ms: ls.p95_ms,
+        response_p95_ms: rs.p95_ms,
         lat_max_ms: ls.max_ms,
         bound_p50_ms: bs.p50_ms,
         bound_p95_ms: bs.p95_ms,
@@ -756,7 +753,7 @@ fn main() -> ExitCode {
         ) {
             Ok(r) => {
                 println!(
-                    "G6 [{}] logical={}x{} drawable={}x{} ({:.0}x) controllers=\"{}\" wall={:.2}s presented={} fps={:.2} ticks={} ({:.1} t/s) batched_evals={} readback={}B dropped={} refused={} moves={} (unmoved={}) frame_ms=[p50={:.1} p95={:.1} p99={:.1} max={:.1}] lat_ms=[p50={:.1} p95={:.1} max={:.1}] bound_ms=[p50={:.1} p95={:.1} max={:.1}] digest={}",
+                    "G6 [{}] logical={}x{} drawable={}x{} ({:.0}x) controllers=\"{}\" wall={:.2}s presented={} fps={:.2} ticks={} ({:.1} t/s) batched_evals={} readback={}B dropped={} refused={} moves={} (unmoved={}) frame_ms=[p50={:.1} p95={:.1} p99={:.1} max={:.1}] lat_ms=[p50={:.1} p95={:.1} max={:.1}] drain_to_draw_p95_ms={:.1} bound_ms=[p50={:.1} p95={:.1} max={:.1}] digest={}",
                     r.label,
                     r.logical[0],
                     r.logical[1],
@@ -782,6 +779,7 @@ fn main() -> ExitCode {
                     r.lat_p50_ms,
                     r.lat_p95_ms,
                     r.lat_max_ms,
+                    r.response_p95_ms,
                     r.bound_p50_ms,
                     r.bound_p95_ms,
                     r.bound_max_ms,

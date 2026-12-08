@@ -593,8 +593,12 @@ directory, with its pending commands and its checkpoint chain.
     (`camera_moves_unmoved`), and `camera_latency`, each move's time from its arrival to the end of the frame
     that drew it, as the same percentiles; and in a window or offscreen, `camera_latency_bound`, each drawn
     move's `MoveLatencyBound` (from the poll before the one that drained it to the end of the frame that drew
-    it), as the same percentiles, absent before a move is drawn. It is a window's only latency figure, since
-    a window's input carries no event time.
+    it), as the same percentiles, absent before a move is drawn. Both the live `frame` and closing `end`
+    records include that bound and `camera_response`: cumulative host time from draining input that changed
+    the camera to the renderer returning a successful presentation or offscreen readback. Clock telemetry
+    shows the response p95 and sample count in the HUD. Pipelined measurements follow the submitted frame;
+    an occluded camera change is counted on its next successful draw. OS queueing before the drain and
+    monitor scan-out are outside the response measurement.
 - `FrameTimes` counts frame times in 0.1 ms buckets (`FRAME_TIME_BUCKET`) up to one second
   (`FRAME_TIME_RANGE`), longer frames above it, and keeps the longest exactly: fixed memory for a run of any
   length. `percentile(p)` is the upper edge of the bucket holding the `⌈p · frames⌉`-th shortest frame (at most

@@ -92,9 +92,9 @@ use flife_engine::{Followed, OrganismSnapshot, ReproductionOutcome};
 use flife_render::{AffinityProjection, Metrics};
 use flife_runtime::Outcome;
 use flife_studio::{
-    Brush, BrushPreview, CinemaOptions, ClockMeter, ClockReading, ColorMapping, End,
+    Brush, BrushPreview, CameraInput, CameraTimes, CinemaOptions, ClockMeter, ClockReading, ColorMapping, End,
     ExportManifest, ExportMode, FieldMapping, FrameTimeSummary, FrameTimes, Inspected, Intent,
-    Look, Measuring, MoveLatencyBound, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
+    Look, Measuring, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
     Stroke, Studio, StudioOptions, Style, Surface, Telemetry, TimelineRecord, legends,
     overlay_text, parse_cinema_resolution, source_lines, write_timeline_record,
 };
@@ -483,39 +483,6 @@ impl Xorshift {
     }
 }
 
-/// A frame as its call prepared it, for the accounts of its draw: in a
-/// pipelined Studio (FL-034), the next call's.
-#[derive(Debug, Clone, Copy)]
-struct Prepared {
-    /// Before its call polled its input.
-    polled: Instant,
-    /// Whether a camera move changed its view.
-    moved: bool,
-    /// With `--offscreen-zooms`, the arrival of the move its call drained.
-    drained: Option<Instant>,
-}
-
-impl Prepared {
-    /// Account for its draw, which ended its work at `ended`: the camera
-    /// moves' latency bound, and the latency of the move it drained.
-    fn account(
-        self,
-        bound: &mut MoveLatencyBound,
-        bounds: &mut FrameTimes,
-        latency: &mut FrameTimes,
-        ended: Instant,
-        drawn: bool,
-    ) {
-        if let Some(took) = bound.frame(self.polled, ended, self.moved, drawn) {
-            bounds.record(took);
-        }
-        if let Some(at) = self.drained {
-            // Its call drained the move, and it drew it.
-            latency.record(ended.saturating_duration_since(at));
-        }
-    }
-}
-
 /// A positive, finite number of seconds.
 fn parse_seconds(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
@@ -810,6 +777,9 @@ enum Record<'a> {
         center: [f64; 2],
         zoom: f64,
         input_dropped: u64,
+        /// Cumulative poll-drain to successful draw for manual camera changes.
+        camera_response: Option<FrameTimeSummary>,
+        camera_latency_bound: Option<FrameTimeSummary>,
         upload_bytes: u64,
         peak_upload_bytes: u64,
         readback_bytes: u64,
@@ -853,6 +823,8 @@ enum Record<'a> {
         camera_moves: Option<u64>,
         camera_moves_unmoved: Option<u64>,
         camera_latency: Option<FrameTimeSummary>,
+        /// Earliest observed camera input to the draw that made it visible.
+        camera_response: Option<FrameTimeSummary>,
         /// In a window or offscreen, each drawn camera move's latency bound:
         /// from the poll before the one that drained it to the end of the
         /// frame that drew it (`MoveLatencyBound`); absent before a move is
@@ -1472,12 +1444,11 @@ fn main() -> ExitCode {
             return code;
         }
     };
-    let (mut times, mut latency, mut bounds, mut prepares, mut devices) = match FrameTimes::new()
+    let (mut times, mut camera, mut prepares, mut devices) = match FrameTimes::new()
         .and_then(|a| {
             Ok((
                 a,
-                FrameTimes::new()?,
-                FrameTimes::new()?,
+                CameraTimes::new()?,
                 FrameTimes::new()?,
                 FrameTimes::new()?,
             ))
@@ -1489,9 +1460,7 @@ fn main() -> ExitCode {
             return code;
         }
     };
-    // Every drawn camera move's latency bound, a window's included, whose
-    // input carries no event time (FL-024's G6).
-    let mut bound = MoveLatencyBound::new();
+    let mut camera_line = String::new();
     // `--offscreen-zooms`: the arrival of the move posted for the next
     // frame, the moves posted and those that did not move the view.
     let mut arrived: Option<Instant> = None;
@@ -1501,7 +1470,7 @@ fn main() -> ExitCode {
     // prepared it (FL-034): the frame in flight's poll, whether it moved
     // the view, and the arrival of the move it drained wait for its draw.
     let pipelined = studio.pipelined();
-    let mut flight: Option<Prepared> = None;
+    let mut flight: Option<CameraInput> = None;
     while !studio.should_close() && deadline.is_none_or(|deadline| Instant::now() < deadline) {
         let started = Instant::now();
         let frame = match studio.frame() {
@@ -1512,7 +1481,6 @@ fn main() -> ExitCode {
                 return code;
             }
         };
-        let ended = Instant::now();
         if let Some(prepare) = frame.prepare {
             prepares.record(prepare);
         }
@@ -1524,10 +1492,10 @@ fn main() -> ExitCode {
         if drained.is_some() && !frame.moved {
             unmoved += 1;
         }
-        let prepared = Prepared {
+        let prepared = CameraInput {
             polled: started,
-            moved: frame.moved,
-            drained,
+            observed: frame.moved.then_some(frame.input_drained_at),
+            posted: drained,
         };
         // The frame this call drew: its own, or the one in flight.
         let completed = if pipelined {
@@ -1536,7 +1504,7 @@ fn main() -> ExitCode {
             Some(prepared)
         };
         if let Some(completed) = completed {
-            completed.account(&mut bound, &mut bounds, &mut latency, ended, frame.drawn);
+            camera.account(completed, frame.drawn_at);
         }
         let mut reported = false;
         // A step moves the world, and a command finishing may change what
@@ -1633,6 +1601,14 @@ fn main() -> ExitCode {
             telemetry_metrics = Some(*studio.display_pair().1.metrics());
             let tally = studio.tally();
             let viewport = studio.view().viewport();
+            let response = camera.response();
+            let latency_bound = camera.bound();
+            if model.presentation.show_clock_telemetry && let Some(response) = response {
+                camera_line = format!(
+                    "\nCamera input drain to draw p95 {:.1} ms ({} draws)",
+                    response.p95_ms, response.frames
+                );
+            }
             print(&Record::Frame {
                 schema: STUDIO_SCHEMA,
                 frames: tally.frames,
@@ -1645,6 +1621,8 @@ fn main() -> ExitCode {
                 center: viewport.center(),
                 zoom: viewport.zoom(),
                 input_dropped: studio.input_dropped(),
+                camera_response: response,
+                camera_latency_bound: latency_bound,
                 upload_bytes: tally.upload_bytes,
                 peak_upload_bytes: tally.peak_upload_bytes,
                 readback_bytes: tally.readback_bytes,
@@ -1728,6 +1706,7 @@ fn main() -> ExitCode {
                 checkpoint: checkpoint.map(|(_, tick)| tick),
             }),
         });
+        text.push_str(&camera_line);
         if let Some(editor) = studio.source_editor() {
             text.push('\n');
             text.push_str(&source_lines(editor, studio.source_drag_displacement()));
@@ -1793,7 +1772,6 @@ fn main() -> ExitCode {
     // a closed window's is not.
     match studio.drain() {
         Ok(Some(drew)) => {
-            let ended = Instant::now();
             if let Some(prepare) = drew.prepare {
                 prepares.record(prepare);
             }
@@ -1801,7 +1779,7 @@ fn main() -> ExitCode {
                 devices.record(device);
             }
             if let Some(completed) = flight.take() {
-                completed.account(&mut bound, &mut bounds, &mut latency, ended, drew.drawn);
+                camera.account(completed, drew.drawn_at);
             }
         }
         Ok(None) => {}
@@ -1861,8 +1839,9 @@ fn main() -> ExitCode {
                 frame_device: devices.summary(),
                 camera_moves: cli.offscreen_zooms.then_some(moves),
                 camera_moves_unmoved: cli.offscreen_zooms.then_some(unmoved),
-                camera_latency: latency.summary(),
-                camera_latency_bound: bounds.summary(),
+                camera_latency: camera.latency(),
+                camera_response: camera.response(),
+                camera_latency_bound: camera.bound(),
                 checkpoint_tick: checkpoint.map(|(_, tick)| tick.get()),
             });
             ExitCode::SUCCESS

@@ -162,6 +162,8 @@ impl Default for StudioOptions {
 pub struct Frame {
     /// The window's state after draining its events.
     pub state: PresentationState,
+    /// Host time just after this call drained the native or offscreen input queue.
+    pub input_drained_at: Instant,
     /// Typed input events drained.
     pub events: usize,
     /// Intents the session accepted into its lane.
@@ -219,6 +221,9 @@ pub struct Frame {
     /// Whether the frame was drawn: presented to the window's drawable, or
     /// rendered offscreen.
     pub drawn: bool,
+    /// Host time when presentation or offscreen readback returned successfully.
+    /// In pipelined mode this belongs to the previous submission.
+    pub drawn_at: Option<Instant>,
     /// A rendered frame's host time deriving FrankenManim's Metal tables
     /// from the view's job (`MetalReport::prepare`), when the route timed
     /// it; `None` when nothing was rendered.
@@ -431,6 +436,8 @@ pub struct FrameDraw {
     /// Whether the frame was drawn: presented to the window's drawable, or
     /// rendered offscreen.
     pub drawn: bool,
+    /// Host time when this presentation or offscreen readback returned successfully.
+    pub drawn_at: Option<Instant>,
     /// Its host time deriving FrankenManim's Metal tables
     /// (`MetalReport::prepare`).
     pub prepare: Option<Duration>,
@@ -966,6 +973,7 @@ impl Studio {
             Target::Window(_) => None,
         };
         let state = self.target.poll_input(&mut self.events)?;
+        let input_drained_at = Instant::now();
         let (mut intents, mut refused) = (0, 0);
         for event in &self.events {
             if let Some(intent) = self.controls.apply(event) {
@@ -1648,12 +1656,14 @@ impl Studio {
         let FrameDraw {
             outcome,
             drawn,
+            drawn_at,
             prepare,
             device,
         } = drew;
 
         Ok(Frame {
             state,
+            input_drained_at,
             events: self.events.len(),
             intents,
             refused,
@@ -1674,6 +1684,7 @@ impl Studio {
             measuring,
             outcome,
             drawn,
+            drawn_at,
             prepare,
             device,
         })
@@ -2191,6 +2202,7 @@ fn tally_draw(
     outcome: Option<PresentOutcome>,
     frame: InFlight,
 ) -> FrameDraw {
+    let completed = Instant::now();
     tally.count_copies(report);
     let drawn = match outcome {
         Some(PresentOutcome::Presented) => {
@@ -2210,7 +2222,7 @@ fn tally_draw(
         let draw = TimelineRecord::Draw {
             frame: frame.frame,
             tick: frame.tick,
-            wall_seconds: Exact(opened.elapsed().as_secs_f64()),
+            wall_seconds: Exact(completed.duration_since(opened).as_secs_f64()),
         };
         recorded.insert(frame.at.min(recorded.len()), draw);
     }
@@ -2218,6 +2230,7 @@ fn tally_draw(
     FrameDraw {
         outcome,
         drawn,
+        drawn_at: drawn.then_some(completed),
         prepare,
         device,
     }

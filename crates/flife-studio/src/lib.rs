@@ -93,7 +93,8 @@ pub use flife_manim::{
     V2ColorMapping,
 };
 pub use frames::{
-    FRAME_TIME_BUCKET, FRAME_TIME_RANGE, FrameTimeSummary, FrameTimes, MoveLatencyBound,
+    CameraInput, CameraTimes, FRAME_TIME_BUCKET, FRAME_TIME_RANGE, FrameTimeSummary, FrameTimes,
+    MoveLatencyBound,
 };
 pub use host::{
     Frame, FrameDraw, FrameTally, PICK_RADIUS_POINTS, Resumed, STUDIO_SESSION, Studio,

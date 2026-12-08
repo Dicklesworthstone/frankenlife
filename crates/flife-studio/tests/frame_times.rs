@@ -13,7 +13,9 @@
 
 use std::time::{Duration, Instant};
 
-use flife_studio::{FRAME_TIME_BUCKET, FRAME_TIME_RANGE, FrameTimes, MoveLatencyBound};
+use flife_studio::{
+    CameraInput, CameraTimes, FRAME_TIME_BUCKET, FRAME_TIME_RANGE, FrameTimes, MoveLatencyBound,
+};
 
 fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
@@ -245,5 +247,49 @@ fn the_bound_is_never_below_a_moves_true_latency() {
     assert!(
         tightest < Duration::from_millis(1),
         "the bound is reached: {tightest:?}"
+    );
+}
+
+#[test]
+fn camera_measurements_follow_drawn_submissions_across_occlusion() {
+    let base = Instant::now();
+    let input = |polled, observed: Option<u64>, posted: Option<u64>| CameraInput {
+        polled: at(base, polled),
+        observed: observed.map(|t| at(base, t)),
+        posted: posted.map(|t| at(base, t)),
+    };
+    let mut times = CameraTimes::new().expect("camera histograms");
+    // No view change, even though the posted probe reached the poll.
+    times.account(input(0, None, Some(0)), Some(at(base, 15)));
+    assert!(times.latency().is_none());
+    times.account(input(20, Some(22), Some(17)), None);
+    times.account(input(40, Some(43), Some(38)), None);
+    assert!(times.response().is_none());
+    times.account(input(60, None, None), Some(at(base, 80)));
+    for (measurement, expected) in [
+        (times.response(), 58.0),
+        (times.latency(), 63.0),
+        (times.bound(), 80.0),
+    ] {
+        let measured = measurement.expect("first drawn move").max_ms;
+        assert!((measured - expected).abs() < 1e-9, "{measured} vs {expected}");
+    }
+    // A real window input has no event timestamp; only measured drain-to-draw
+    // and the conservative bound gain another sample.
+    times.account(input(90, Some(92), None), Some(at(base, 130)));
+    assert_eq!(times.response().expect("manual input").frames, 2);
+    assert_eq!(times.latency().expect("posted input").frames, 1);
+    assert_eq!(times.bound().expect("both draws").frames, 2);
+}
+
+#[test]
+fn an_occluded_first_poll_has_no_arrival_bound_even_after_a_second_move() {
+    let base = Instant::now();
+    let mut bound = MoveLatencyBound::new();
+    assert_eq!(bound.frame(at(base, 10), at(base, 20), true, false), None);
+    assert_eq!(bound.frame(at(base, 30), at(base, 40), true, true), None);
+    assert_eq!(
+        bound.frame(at(base, 50), at(base, 60), true, true),
+        Some(ms(30))
     );
 }

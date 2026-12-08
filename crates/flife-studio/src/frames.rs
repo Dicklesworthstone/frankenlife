@@ -133,6 +133,16 @@ impl FrameTimes {
     }
 }
 
+/// The earliest camera change that still awaits a draw.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum PendingMove {
+    #[default]
+    None,
+    /// No earlier poll bounded the queue when the first poll moved the camera.
+    BeforeFirstPoll,
+    Since(Instant),
+}
+
 /// An upper bound on each drawn camera move's latency (FL-024's G6, plan
 /// §13.7) where input carries no event time, as in a window.
 ///
@@ -151,7 +161,7 @@ pub struct MoveLatencyBound {
     /// When the latest frame polled its input.
     previous_poll: Option<Instant>,
     /// The start of the bound for the earliest move not yet drawn.
-    pending: Option<Instant>,
+    pending: PendingMove,
 }
 
 impl MoveLatencyBound {
@@ -160,7 +170,7 @@ impl MoveLatencyBound {
     pub const fn new() -> Self {
         Self {
             previous_poll: None,
-            pending: None,
+            pending: PendingMove::None,
         }
     }
 
@@ -180,15 +190,92 @@ impl MoveLatencyBound {
         drawn: bool,
     ) -> Option<Duration> {
         let previous = self.previous_poll.replace(polled);
-        if moved && self.pending.is_none() {
-            self.pending = previous;
+        if moved && self.pending == PendingMove::None {
+            self.pending = previous.map_or(PendingMove::BeforeFirstPoll, PendingMove::Since);
         }
-        if drawn {
-            self.pending
-                .take()
-                .map(|from| ended.saturating_duration_since(from))
-        } else {
-            None
+        if drawn && let PendingMove::Since(from) = std::mem::take(&mut self.pending) {
+            return Some(ended.saturating_duration_since(from));
         }
+        None
+    }
+}
+
+/// Camera input drained while preparing one frame, retained until its draw is known.
+#[derive(Debug, Clone, Copy)]
+pub struct CameraInput {
+    /// Before its call polled its input.
+    pub polled: Instant,
+    /// When this poll finished draining the input that changed its camera.
+    pub observed: Option<Instant>,
+    /// Known arrival for a posted probe. Native input has no arrival timestamp.
+    pub posted: Option<Instant>,
+}
+
+/// Cumulative camera timings over successful presentations or offscreen readbacks.
+#[derive(Debug)]
+pub struct CameraTimes {
+    /// Earliest change awaiting a draw. Occluded frames may coalesce.
+    pending: Option<(Instant, Option<Instant>)>,
+    bound: MoveLatencyBound,
+    bounds: FrameTimes,
+    response: FrameTimes,
+    latency: FrameTimes,
+}
+
+impl CameraTimes {
+    /// Empty histograms.
+    ///
+    /// # Errors
+    /// Returns the bucket allocation error from [`FrameTimes::new`].
+    pub fn new() -> Result<Self, CoreError> {
+        Ok(Self {
+            pending: None,
+            bound: MoveLatencyBound::new(),
+            bounds: FrameTimes::new()?,
+            response: FrameTimes::new()?,
+            latency: FrameTimes::new()?,
+        })
+    }
+
+    /// Finish the submission that consumed `prepared`. Pass its own successful
+    /// draw time, or `None` when that submission did not draw.
+    pub fn account(&mut self, prepared: CameraInput, drawn_at: Option<Instant>) {
+        if let Some(observed) = prepared.observed {
+            self.pending.get_or_insert((observed, prepared.posted));
+        }
+        if let Some(took) = self.bound.frame(
+            prepared.polled,
+            drawn_at.unwrap_or(prepared.polled),
+            prepared.observed.is_some(),
+            drawn_at.is_some(),
+        ) {
+            self.bounds.record(took);
+        }
+        if let Some(drawn_at) = drawn_at
+            && let Some((observed, posted)) = self.pending.take()
+        {
+            self.response.record(drawn_at.duration_since(observed));
+            if let Some(at) = posted {
+                self.latency.record(drawn_at.duration_since(at));
+            }
+        }
+    }
+
+    /// Observed input drain to draw, including any time awaiting a visible drawable.
+    #[must_use]
+    pub fn response(&self) -> Option<FrameTimeSummary> {
+        self.response.summary()
+    }
+
+    /// Known probe arrival to draw.
+    #[must_use]
+    pub fn latency(&self) -> Option<FrameTimeSummary> {
+        self.latency.summary()
+    }
+
+    /// Previous poll to draw, an upper bound on queue residence plus response.
+    #[must_use]
+    pub fn bound(&self) -> Option<FrameTimeSummary> {
+        self.bounds.summary()
     }
 }

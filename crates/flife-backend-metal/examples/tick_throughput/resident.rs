@@ -25,17 +25,17 @@ impl ResidentMemory {
             last_attempt: now,
             observations: Observations::default(),
         };
-        sampler.sample();
+        sampler.sample(Moment::Opening);
         sampler
     }
 
     pub(super) fn sample_if_due(&mut self, now: Instant) {
         if now.duration_since(self.last_attempt) >= PERIOD {
-            self.sample();
+            self.sample(Moment::Periodic);
         }
     }
 
-    fn sample(&mut self) {
+    fn sample(&mut self, moment: Moment) {
         let started = Instant::now();
         let refreshed = self.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[self.pid]),
@@ -46,20 +46,29 @@ impl ResidentMemory {
         let end = Instant::now();
         self.last_attempt = end;
         self.observations.probe_time += end.duration_since(started);
-        match bytes.filter(|&n| refreshed != 0 && n != 0) {
-            Some(bytes) => self.observations.push(end.duration_since(self.origin), bytes),
-            None => self.observations.unavailable += 1,
-        }
+        self.observations.observe(
+            end.duration_since(self.origin),
+            bytes.filter(|&n| refreshed != 0 && n != 0),
+            moment,
+        );
     }
 
     pub(super) fn finish(mut self) -> Value {
-        self.sample();
+        self.sample(Moment::Closing);
         self.observations.record()
     }
 }
 
+enum Moment {
+    Opening,
+    Periodic,
+    Closing,
+}
+
 #[derive(Default)]
 struct Observations {
+    opening: Option<(Duration, Option<u64>)>,
+    closing: Option<(Duration, Option<u64>)>,
     samples: u64,
     unavailable: u64,
     first: Option<(Duration, u64)>,
@@ -75,7 +84,16 @@ struct Observations {
 }
 
 impl Observations {
-    fn push(&mut self, time: Duration, bytes: u64) {
+    fn observe(&mut self, time: Duration, bytes: Option<u64>, moment: Moment) {
+        match moment {
+            Moment::Opening => self.opening = Some((time, bytes)),
+            Moment::Closing => self.closing = Some((time, bytes)),
+            Moment::Periodic => {}
+        }
+        let Some(bytes) = bytes else {
+            self.unavailable += 1;
+            return;
+        };
         self.first.get_or_insert((time, bytes));
         if let Some((previous, _)) = self.last {
             self.longest_gap = self.longest_gap.max(time - previous);
@@ -95,7 +113,14 @@ impl Observations {
     }
 
     fn record(&self) -> Value {
-        let span = self.first.zip(self.last).map(|(first, last)| (last.0 - first.0).as_secs_f64());
+        let window = self.opening.zip(self.closing);
+        let span = window.map(|(start, end)| (end.0 - start.0).as_secs_f64());
+        let largest_gap = window.map(|(start, end)| {
+            match self.first.zip(self.last) {
+                Some((first, last)) => self.longest_gap.max(first.0 - start.0).max(end.0 - last.0),
+                None => end.0 - start.0,
+            }
+        });
         json!({
             "source": "self process resident bytes reported by sysinfo",
             "sampling": "opening, periodic committed boundaries, and closing",
@@ -103,10 +128,10 @@ impl Observations {
             "samples": self.samples,
             "unavailable_samples": self.unavailable,
             "observation_span_seconds": span,
-            "largest_sample_gap_seconds": (self.samples >= 2).then(|| self.longest_gap.as_secs_f64()),
+            "largest_sample_gap_seconds": largest_gap.map(|d| d.as_secs_f64()),
             "probe_wall_seconds": self.probe_time.as_secs_f64(),
-            "opening_observed_bytes": self.first.map(|(_, n)| n),
-            "closing_observed_bytes": self.last.map(|(_, n)| n),
+            "opening_observed_bytes": self.opening.and_then(|(_, bytes)| bytes),
+            "closing_observed_bytes": self.closing.and_then(|(_, bytes)| bytes),
             "min_observed_bytes": self.min,
             "max_observed_bytes": self.max,
             "linear_change_bytes_per_second": (self.samples >= 3 && self.time_variance > 0.0)
@@ -132,9 +157,9 @@ mod tests {
     fn resident_trend_uses_irregular_observation_times_and_reports_the_sampled_range() {
         let mut memory = Observations::default();
         assert!(memory.record()["max_observed_bytes"].is_null());
-        for (second, bytes) in [(0, 1024), (5, 1044), (17, 1092)] {
-            memory.push(Duration::from_secs(second), bytes);
-        }
+        memory.observe(Duration::ZERO, Some(1024), Moment::Opening);
+        memory.observe(Duration::from_secs(5), Some(1044), Moment::Periodic);
+        memory.observe(Duration::from_secs(17), Some(1092), Moment::Closing);
         let record = memory.record();
         assert_eq!(record["samples"], 3);
         assert_eq!(record["opening_observed_bytes"], 1024);
@@ -142,8 +167,21 @@ mod tests {
         assert_eq!(record["largest_sample_gap_seconds"], 12.0);
         let slope = record["linear_change_bytes_per_second"].as_f64();
         assert!(slope.is_some_and(|s| (s - 4.0).abs() < 1e-10));
-        memory.push(Duration::from_secs(18), 1024);
-        assert_eq!(memory.record()["closing_observed_bytes"], 1024);
-        assert_eq!(memory.record()["max_observed_bytes"], 1092);
+    }
+
+    #[test]
+    fn unavailable_boundary_probes_keep_their_missing_values_and_gaps() {
+        let mut memory = Observations::default();
+        memory.observe(Duration::from_secs(1), None, Moment::Opening);
+        memory.observe(Duration::from_secs(7), Some(125), Moment::Periodic);
+        memory.observe(Duration::from_secs(24), None, Moment::Closing);
+        let record = memory.record();
+        assert_eq!(record["samples"], 1);
+        assert_eq!(record["unavailable_samples"], 2);
+        assert!(record["opening_observed_bytes"].is_null());
+        assert!(record["closing_observed_bytes"].is_null());
+        assert_eq!(record["min_observed_bytes"], 125);
+        assert_eq!(record["largest_sample_gap_seconds"], 17.0);
+        assert_eq!(record["observation_span_seconds"], 23.0);
     }
 }

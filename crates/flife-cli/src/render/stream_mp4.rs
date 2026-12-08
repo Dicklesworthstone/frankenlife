@@ -23,7 +23,6 @@ impl StreamingMp4 {
     /// All ffmpeg arguments before the staged output path. Limit the direct
     /// encoder's decoder, filter graph, reference frames and frame queues while
     /// it shares the host with the replay. The file-encode profile is independent.
-    #[must_use]
     pub fn arguments() -> impl Iterator<Item = &'static str> {
         [
             "-nostdin", "-y", "-loglevel", "error", "-filter_threads", "1",

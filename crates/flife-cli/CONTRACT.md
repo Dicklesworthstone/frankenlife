@@ -1891,6 +1891,10 @@ when the triangle charge was planted short.
 **Validity domain.** The `reference-small-world` preset and the configurations `flife-engine` founds, at
 `volatile-in-memory`, on the native current-thread runtime with one owner and one client. FL-037's run directories
 also at `write-ahead-before-apply`, one process per run directory, on local file systems (APFS tested here).
+The driver future is heap-pinned before `block_on`, and the client task heap-pins its command/checkpoint/metrics
+future once when it starts. This keeps their state out of executor and task-registration copies, with two
+allocations per run and no additional task or per-tick allocation. The checkpoint writer lock remains held
+through client error suspension and journal drain. The experiment and trajectory regressions exercise this path.
 
 **Known gaps.**
 - FL-043 gaps (first slice):

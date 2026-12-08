@@ -849,7 +849,9 @@ where
         .build()
         .map_err(|error| missing(format!("an Asupersync runtime: {error}")))?;
     let spawner = runtime.handle();
-    runtime.block_on(async move {
+    // Keep the driver's owned session and plan out of block_on's future
+    // wrappers. Allocate once per run, before entering the executor.
+    runtime.block_on(Box::pin(async move {
         let owner = spawner
             .try_spawn(async move {
                 let cx = Cx::current().ok_or_else(|| missing("a task context".into()))?;
@@ -866,7 +868,11 @@ where
                 // Retain the store's writer lock through error suspension
                 // and journal drain, even when the client work fails early.
                 let mut checkpoints = checkpoints;
-                let result = async {
+                // Checkpointing, command admission and metrics all contribute
+                // state to this future. Allocate it once on the client task,
+                // rather than carry it inline through task registration and
+                // the enclosing driver. No allocation is added per tick.
+                let result = Box::pin(async {
                     let cx = Cx::current().ok_or_else(|| missing("a task context".into()))?;
                     let mut metrics = plan.metrics;
                     let viewer = match metrics {
@@ -1135,7 +1141,7 @@ where
                         handle.close(&cx).await?;
                     }
                     Ok::<_, CoreError>((stop, tally, emit))
-                }
+                })
                 .await;
                 if preserve_pending
                     && result.is_err()
@@ -1158,7 +1164,7 @@ where
             emit,
             checkpoints,
         })
-    })
+    }))
 }
 
 /// Write `manifest.json` for a persisted run directory, emit [`Record::End`]

@@ -455,7 +455,7 @@ fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError>
 }
 
 /// The line buffer never exceeds MAX_RECORD_BYTES, even for a corrupt file.
-struct Records {
+pub(crate) struct Records {
     path: PathBuf,
     input: BufReader<File>,
     line: Vec<u8>,
@@ -463,7 +463,7 @@ struct Records {
 }
 
 impl Records {
-    fn open(path: &Path) -> Result<Self, CoreError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, CoreError> {
         Ok(Self {
             path: path.to_owned(),
             input: BufReader::with_capacity(
@@ -475,7 +475,7 @@ impl Records {
         })
     }
 
-    fn next(&mut self) -> Result<Option<Value>, CoreError> {
+    pub(crate) fn next(&mut self) -> Result<Option<Value>, CoreError> {
         self.line.clear();
         loop {
             let available = self
@@ -525,7 +525,7 @@ impl Records {
         Ok(())
     }
 
-    fn digest(&mut self) -> String {
+    pub(crate) fn digest(&mut self) -> String {
         std::mem::replace(&mut self.hash, Sha256Stream::new())
             .finish()
             .to_hex()

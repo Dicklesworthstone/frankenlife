@@ -181,6 +181,94 @@ fn reproducible_job_identity_and_supervised_parallel_report_parity() {
         "supervised parallel ensemble must produce byte-identical report.json"
     );
 
+    // Independent workers have different record bytes and hardware metadata.
+    // Merge overlapping jobs once, preserving the original worker's evidence.
+    let merged = root.join("replicas");
+    let serial_record = serial_dir.join(RUNS_DIR).join("run-000001.ndjson");
+    let parallel_record = parallel_dir.join(RUNS_DIR).join("run-000001.ndjson");
+    assert_ne!(
+        fs::read(&serial_record).expect("serial records"),
+        fs::read(&parallel_record).expect("parallel records")
+    );
+    let merged_stats = import_shards(&exp, &merged, &[serial_dir.clone(), parallel_dir.clone()])
+        .expect("equivalent independent executions");
+    assert_eq!(
+        (merged_stats.imported, merged_stats.skipped_existing),
+        (15, 15)
+    );
+    let again = import_shards(&exp, &merged, std::slice::from_ref(&parallel_dir))
+        .expect("replicas of cataloged runs");
+    assert_eq!((again.imported, again.skipped_existing), (0, 15));
+    assert_eq!(
+        fs::read(merged.join(RUNS_DIR).join("run-000001.ndjson")).expect("kept evidence"),
+        fs::read(serial_record).expect("first worker")
+    );
+    let report = run_ensemble(
+        &exp,
+        &merged,
+        &EnsembleOptions {
+            report_only: true,
+            ..EnsembleOptions::default()
+        },
+        |_| {},
+    )
+    .expect("assemble report");
+    assert!(matches!(report, EnsembleOutcome::Complete(_)));
+    assert_eq!(
+        fs::read(merged.join(REPORT_FILE)).expect("merged report"),
+        serial_json
+    );
+
+    // A donor can have valid file hashes and an unchanged ending but a
+    // different time series. Build that case and reject the entire batch.
+    let divergent = root.join("different-trajectory");
+    fs::create_dir_all(divergent.join(RUNS_DIR)).expect("shard directory");
+    let original = ExperimentCatalog::read(&parallel_dir.join(EXPERIMENT_CATALOG_FILE))
+        .expect("original catalog");
+    let mut altered = original.runs().expect("original rows").remove(0);
+    let mut records: Vec<Value> = fs::read_to_string(&parallel_record)
+        .expect("records")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("record"))
+        .collect();
+    let observed = records
+        .iter_mut()
+        .find(|line| line["record"] == "metrics")
+        .expect("intermediate metrics");
+    observed["population"]["live"] = Value::from(999_999);
+    let mut file = Vec::new();
+    for record in records {
+        serde_json::to_writer(&mut file, &record).expect("encode record");
+        file.push(b'\n');
+    }
+    fs::write(divergent.join(RUNS_DIR).join("run-000001.ndjson"), &file).expect("changed records");
+    altered.records_sha256 = flife_core::Sha256Digest::of(&file).to_hex();
+    let mut manifest: Value = serde_json::from_str(&altered.manifest).expect("manifest");
+    manifest["artifacts"][0]["sha256"] = Value::from(altered.records_sha256.clone());
+    altered.manifest = serde_json::to_string(&manifest).expect("encode manifest");
+    let mut catalog = ExperimentCatalog::open(
+        &divergent.join(EXPERIMENT_CATALOG_FILE),
+        &exp.identity().to_hex(),
+        exp.design(),
+    )
+    .expect("new catalog");
+    catalog.record(&altered).expect("catalog changed evidence");
+    drop(catalog);
+    let refused = root.join("refused-replicas");
+    let error = import_shards(&exp, &refused, &[serial_dir.clone(), divergent])
+        .expect_err("distinct trajectory with matching endpoint");
+    assert!(
+        error.to_string().contains("scientific records differ"),
+        "{error}"
+    );
+    assert!(
+        ExperimentCatalog::read(&refused.join(EXPERIMENT_CATALOG_FILE))
+            .expect("destination")
+            .runs()
+            .expect("rows")
+            .is_empty()
+    );
+
     // If Metal is available on this host, verify Asupersync-supervised parallel
     // execution (`parallel = 2`) with Metal controllers produces byte-identical
     // `report.json` to CPU serial execution!

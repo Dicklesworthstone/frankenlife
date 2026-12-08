@@ -72,6 +72,7 @@ use crate::persist::{
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
+mod replica;
 mod retained_import;
 
 /// The schema of an experiment specification and of the records
@@ -2673,8 +2674,9 @@ fn open_experiment_dir(
 /// `experiment.design()` verbatim, and every imported run's `(ordinal,
 /// condition, split, seed, config_hash, job_id)` and `runs/run-NNNNNN.ndjson`
 /// SHA-256 are verified before committing durably to `directory`. Re-importing
-/// an already-present identical run is idempotent; any conflicting row or
-/// tampered/missing record file is refused with [`CoreError::StateConflict`].
+/// an already-present run is idempotent. Independently repeated jobs may vary in
+/// execution metadata when their scientific records, outcomes and declared artifacts
+/// agree. The destination retains its original evidence or the first verified donor.
 ///
 /// # Errors
 /// [`CoreError::StateConflict`] when another writer holds the destination,
@@ -2697,10 +2699,13 @@ pub fn import_shards(
 /// record-file SHA-256 checks passed before any artifact or catalog row is published).
 struct VerifiedImport<'a> {
     row: &'a CatalogedRun,
+    files: Option<ImportFiles>,
+}
+
+struct ImportFiles {
     file_name: String,
     staged: Option<tempfile::TempPath>,
     world: Option<retained_import::StagedWorld>,
-    already_cataloged: bool,
 }
 
 /// Stream the exact bytes used for publication through the digest. A sink
@@ -2797,7 +2802,7 @@ fn verify_import_row<'a>(
     shard_dir: &Path,
     dest_runs_dir: &Path,
     existing_by_ordinal: &BTreeMap<u64, CatalogedRun>,
-    staged_by_ordinal: &BTreeMap<u64, &'a CatalogedRun>,
+    staged_by_ordinal: &BTreeMap<u64, (&'a CatalogedRun, &'a Path)>,
     row: &'a CatalogedRun,
 ) -> Result<VerifiedImport<'a>, CoreError> {
     let condition = experiment
@@ -3005,34 +3010,27 @@ fn verify_import_row<'a>(
 
     let file_name = format!("run-{:06}.ndjson", row.ordinal);
     let src_records = shard_dir.join(RUNS_DIR).join(&file_name);
-    if let Some(staged) = staged_by_ordinal.get(&row.ordinal)
-        && *staged != row
+    let existing = existing_by_ordinal.get(&row.ordinal);
+    let primary = staged_by_ordinal
+        .get(&row.ordinal)
+        .map(|(run, dir)| (*run, dir.join(RUNS_DIR).join(&file_name)))
+        .or_else(|| existing.map(|run| (run, dest_runs_dir.join(&file_name))));
+    if let Some((primary, path)) = primary
+        && primary != row
     {
-        return Err(CoreError::StateConflict {
-            operation: "import experiment shard",
-            detail: format!(
-                "shard {} run {} conflicts with another shard in the same import batch",
-                shard_dir.display(),
-                row.ordinal
-            ),
-        });
-    }
-
-    let already_cataloged = match existing_by_ordinal.get(&row.ordinal) {
-        Some(existing) if existing == row => true,
-        Some(_) => {
-            return Err(CoreError::StateConflict {
-                operation: "import experiment shard",
-                detail: format!(
-                    "shard {} run {} conflicts with an existing cataloged run",
-                    shard_dir.display(),
-                    row.ordinal
-                ),
-            });
+        replica::verify(primary, &path, row, &src_records, manifest_val)?;
+        if let Some(world) = retained_from_manifest(row)? {
+            verify_retained_world(shard_dir, row, &world)?;
+            if existing.is_some() && !staged_by_ordinal.contains_key(&row.ordinal) {
+                let destination = dest_runs_dir
+                    .parent()
+                    .ok_or_else(|| retained_conflict("missing experiment directory"))?;
+                verify_retained_world(destination, primary, &world)?;
+            }
         }
-        None => false,
-    };
-
+        return Ok(VerifiedImport { row, files: None });
+    }
+    let already_cataloged = existing.is_some();
     let staged =
         stage_import_records(&src_records, dest_runs_dir, &file_name, &row.records_sha256)?;
     let world = match retained_from_manifest(row)? {
@@ -3060,10 +3058,11 @@ fn verify_import_row<'a>(
     };
     Ok(VerifiedImport {
         row,
-        file_name,
-        staged,
-        world,
-        already_cataloged,
+        files: Some(ImportFiles {
+            file_name,
+            staged,
+            world,
+        }),
     })
 }
 
@@ -3076,16 +3075,20 @@ fn commit_verified_imports(
     let mut imported = 0_usize;
     let mut skipped_existing = 0_usize;
     for item in verified {
-        let dest_records = dest_runs_dir.join(&item.file_name);
-        let new_artifact = item.staged.is_some() || item.world.is_some();
-        if let Some(world) = item.world {
+        let Some(files) = item.files else {
+            skipped_existing += 1;
+            continue;
+        };
+        let dest_records = dest_runs_dir.join(&files.file_name);
+        let new_artifact = files.staged.is_some() || files.world.is_some();
+        if let Some(world) = files.world {
             world.publish()?;
         }
-        publish_import_records(item.staged, &dest_records, &item.row.records_sha256)?;
+        publish_import_records(files.staged, &dest_records, &item.row.records_sha256)?;
         if new_artifact {
             sync_artifact_directory(dest_runs_dir)?;
         }
-        if item.already_cataloged || existing_by_ordinal.contains_key(&item.row.ordinal) {
+        if existing_by_ordinal.contains_key(&item.row.ordinal) {
             skipped_existing += 1;
         } else {
             catalog.record(item.row)?;
@@ -3166,7 +3169,7 @@ fn import_shards_into(
 
     // Pass 1 (verify and stage privately): verify EVERY discovery row and
     // reject any unknown split across ALL shards before publishing any run.
-    let mut staged_discovery: BTreeMap<u64, &CatalogedRun> = BTreeMap::new();
+    let mut staged_discovery: BTreeMap<u64, (&CatalogedRun, &Path)> = BTreeMap::new();
     let mut verified_discovery: Vec<VerifiedImport<'_>> = Vec::new();
     for (shard_dir, runs) in &shard_rows {
         for row in runs {
@@ -3191,7 +3194,11 @@ fn import_shards_into(
                     &staged_discovery,
                     row,
                 )?;
-                staged_discovery.entry(row.ordinal).or_insert(row);
+                if item.files.is_some() {
+                    staged_discovery
+                        .entry(row.ordinal)
+                        .or_insert((row, shard_dir));
+                }
                 verified_discovery.push(item);
             } else if row.split != HELD_OUT {
                 return Err(CoreError::StateConflict {
@@ -3229,7 +3236,7 @@ fn import_shards_into(
         }
         let selection = if experiment.spec.select.is_some() {
             let mut combined: BTreeMap<u64, CatalogedRun> = existing_by_ordinal.clone();
-            for (&ord, &row) in &staged_discovery {
+            for (&ord, &(row, _)) in &staged_discovery {
                 combined.entry(ord).or_insert_with(|| row.clone());
             }
             let combined_vec: Vec<CatalogedRun> = combined.into_values().collect();
@@ -3246,7 +3253,7 @@ fn import_shards_into(
         );
         let held_out_by_ord: BTreeMap<u64, Planned> =
             held_out.iter().map(|&p| (p.ordinal, p)).collect();
-        let mut staged_held_out: BTreeMap<u64, &CatalogedRun> = BTreeMap::new();
+        let mut staged_held_out: BTreeMap<u64, (&CatalogedRun, &Path)> = BTreeMap::new();
         for (shard_dir, runs) in &shard_rows {
             for row in runs {
                 if row.split != HELD_OUT {
@@ -3272,7 +3279,11 @@ fn import_shards_into(
                     &staged_held_out,
                     row,
                 )?;
-                staged_held_out.entry(row.ordinal).or_insert(row);
+                if item.files.is_some() {
+                    staged_held_out
+                        .entry(row.ordinal)
+                        .or_insert((row, shard_dir));
+                }
                 verified_held_out.push(item);
             }
         }

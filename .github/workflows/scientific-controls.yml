@@ -36,11 +36,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install nightly-2026-08-31 --profile minimal
+      - name: Test complete carrier observations and endpoint experiments
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-field -p flife-engine -p flife-render -p flife-cli -p flife-studio --test field_layout --test measure --test epochs --test metrics --test compare --test inspect --test trajectories --test carrier_experiments carrier_
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib measure::tests::carrier_breakdown_preserves_the_interleaved_region_total -- --exact
       - name: Test field commands, replay, laboratory protocols and Studio tools
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
-          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-field -p flife-engine -p flife-render -p flife-cli -p flife-studio --test field_layout --test measure --test epochs --test metrics --test compare --test inspect --test trajectories carrier_
-          cargo -Z git=shallow-deps test --locked -p flife-engine --lib measure::tests::carrier_breakdown_preserves_the_interleaved_region_total -- --exact
           cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-engine -p flife-runtime -p flife-cli -p flife-studio --test region_brush --test brush --test controls --test overlay --test timeline --test experiment_interventions --test trajectories
           cargo -Z git=shallow-deps test --locked -p flife-engine --lib intervention::tests
           cargo -Z git=shallow-deps test --locked -p flife-cli --test resume field_removal_
@@ -199,7 +202,7 @@ jobs:
           cargo -Z git=shallow-deps test --locked --no-fail-fast
           -p flife-cli --test compare --test experiment --test v2_toggles
           --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
-          --test trajectories
+          --test trajectories --test carrier_experiments
 
       - name: Test source commands and interrupted checkpoint recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -227,6 +230,6 @@ jobs:
           --test inspect --test v2_oases_and_tight_junctions
           --test compare --test experiment --test v2_toggles --test retained_worlds
           --test metrics --test smoke --test resume --test history --test experiment_interventions
-          --test trajectories
+          --test trajectories --test carrier_experiments
           --bin flife-studio --test controls --test brush --test overlay --test offscreen
           --test timeline -- -D warnings

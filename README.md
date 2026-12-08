@@ -139,6 +139,10 @@ selection rule sees only the discovery runs. The report is the same bytes at any
 a continuation. Run records stream through a fixed 64 KiB buffer with incremental SHA-256, so the
 recording buffer does not grow with simulation duration. A complete file is synced and published before
 its catalog row; serialization or storage errors stop the job without cataloging a false result.
+For endpoint comparisons, a specification can declare `extra_measures = ["nutrient_energy", "trail_energy"]`
+at its top level. Those complete final-world observations also support discovery selection and `flife analyze`,
+including experiments with `metrics_every = 0`. The existing default measure list and experiment identities
+remain unchanged when the option is omitted.
 Add `--retain-worlds` to keep each completed experiment population as an ordinary saved run for
 `inspect`, `resume`, `branch`, `render` and `discover`. The command emits an `experiment-world` record with its
 relative run directory and exact final checkpoint. That checkpoint is pinned so continuing the population does
@@ -1092,6 +1096,26 @@ control/treatment record files (128 fully present pairs), and each NDJSON record
 The reader keeps current observations and catalog metadata, so memory does not grow with trajectory length.
 Malformed or oversized inputs and stdout write failures return an error; consumers should require the final
 `end` record and a successful exit before treating a stream as complete.
+
+To use final carrier holdings in an experiment's report and discovery selection, add these declarations
+to the specification (place `extra_measures` before any TOML table):
+
+```toml
+extra_measures = ["nutrient_energy", "trail_energy"]
+
+[select]
+measure = "trail_energy"
+rule = "max"
+```
+
+The selection rule uses only complete discovery runs; the chosen condition and control then run on the
+held-out seeds. Omit `[select]` to compare every condition. The endpoint values come directly from the
+final committed world, so periodic metrics can be disabled. Their result payload is
+`measures.field_carriers`, with explicit `trail: null` for an unavailable carrier. That unavailable
+observation is excluded from the carrier's usable pairs and listed in `undefined_seeds`; a measured zero
+remains a valid observation. Old results without this optional payload remain valid under their original
+declarations. `flife analyze` pools experiments with the same ordered measure declarations and refuses
+an opted-in completed result that never recorded its declared endpoints.
 
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and

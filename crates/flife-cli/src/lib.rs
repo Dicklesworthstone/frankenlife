@@ -137,7 +137,7 @@ pub use discovery::{
 };
 pub use experiment::{
     ABLATIONS, Ablation, CancelToken, Condition, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA,
-    EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment, ExperimentOptions,
+    EXTRA_MEASURES, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment, ExperimentOptions,
     ExperimentRecord, ImportSummary, JOB_IDENTITY_SCHEMA, LastRecord, MANIFEST_SCHEMA, MEASURES,
     Measure, Measures, REPORT_FILE, REPORT_SCHEMA, Report, RunResult, ShardSpec, Spec, V2Measures,
     experiment, import_shards, run_ensemble,

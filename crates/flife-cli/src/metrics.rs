@@ -50,7 +50,7 @@ use flife_core::memory::total;
 use flife_core::numerics;
 use flife_engine::{TickReport, World};
 use flife_render::{Epoch, FIELD_TEXELS_MAX};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::observe::Tally;
 
@@ -168,13 +168,23 @@ pub struct Holdings {
 }
 
 /// Field energy separated by scientific carrier, never by display mapping.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct CarrierHoldings {
     /// Carrier 0: nutrient energy.
     pub nutrient: f64,
     /// Carrier 1: trail energy. `None` means the carrier is unavailable;
     /// an enabled but empty carrier has `Some(0.0)`.
+    #[serde(deserialize_with = "recorded_trail")]
     pub trail: Option<f64>,
+}
+
+// A recorded payload must state availability explicitly. Serde otherwise
+// treats a missing Option field as None, conflating missing data with absence.
+fn recorded_trail<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<f64>::deserialize(deserializer)
 }
 
 impl From<flife_field::CarrierEnergy> for CarrierHoldings {

@@ -287,6 +287,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   (`frankenlife.experiment.v1`, unknown keys refused):
   - `name`, `hypothesis`, `selection` (the procedure in words, §15.5), `control` (a condition's name), `ticks`,
     `metrics_every` (0 by default), and `base`, a configuration file relative to the specification;
+  - optional `extra_measures = ["nutrient_energy", "trail_energy"]`: either or both complete endpoint
+    holdings, appended in declared order to the existing 33 measures. Default is empty. Unknown or repeated
+    names, including redeclaring a baseline measure, are refused. The resolved list enters the existing
+    canonical design's `measures`; specifications without extras retain their original designs and identities;
   - `[seeds] discovery = [...]`, `held_out = [...]`: distinct, at least one discovery seed, each a TOML integer;
   - `[set]`: dotted overrides of keys the base already has, shared by every condition;
   - `[[conditions]]`: `name`, optional `ablation` (one of `ABLATIONS`), optional `[conditions.set]`, which replaces
@@ -303,6 +307,7 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     sweep-generated conditions have no intervention protocol;
   - `[sweep] "key" = [values]`: one more condition per combination, named `key=value;…`;
   - `[select] measure = M, rule = "max"|"min"`: optional; picks one non-control condition from the discovery runs.
+    M must be in that experiment's declared list, so carrier selection requires the corresponding extra.
   - The named ablations (`ABLATIONS`, each a fixed set of validated keys): `no-emission` (emission rate 0),
     `fixed-topology` (architecture mutation off), `no-complexity-cost` (neural cost per parameter evaluation 0),
     `fixed-controller` (weight and replacement probabilities 0 and architecture mutation off; traits still mutate),
@@ -325,7 +330,7 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     controls retain other existing model rules. The declaration and configuration hash record every override.
   - In the library: `Experiment::load(path)` or `Experiment::new(spec, base_text)`, then `experiment(&experiment,
     dir, ExperimentOptions { cpu_workers, controllers }, emit)`. `Experiment::configuration(condition, seed)` gives
-    any planned run's validated configuration.
+    any planned run's validated configuration; `Experiment::measures()` gives the resolved measure definitions.
   - Execution, shard import and report assembly take one nonblocking OS writer lease on `experiment.lock`
     before opening the catalog or writing run artifacts. A competing process or library caller receives
     `state-conflict` before doing scientific work. The lease lasts through final report publication and is
@@ -723,6 +728,15 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     otherwise they are undefined. Conditions in a `field-ecology-v2*` specification may also declare per-condition
     feature toggles (`v1_compat`, `disable`, `enable`, applied in that order via `ValidatedConfig::from_toml_with_overrides`),
     recorded in the canonical design and verified identically by `flife analyze`.
+    With carrier extras, `Measures.field_carriers` records `{ nutrient, trail }` directly from the final committed
+    world, even with `metrics_every = 0`. Both extras have `END_STATE` basis and ecological energy units.
+    The payload is omitted for default results and defaults to absent when reading legacy catalogs; its absence
+    means unrecorded. Inside a recorded payload, the `trail` key is required: null means unavailable, and numeric
+    zero means enabled and empty. A completed opted-in result missing its payload, or holding negative/nonfinite
+    carrier energy, is refused before selection, report assembly, pooling or shard artifact publication.
+    Default report measures, result bytes and canonical experiment identities remain unchanged. Pooled analysis
+    resolves each catalog's stored declaration and requires the same ordered list across inputs; archived
+    default catalogs still pool, while differing declarations are explicitly incomparable.
   - A comparison, per split and condition: the paired seeds (both runs reached their tick), the unpaired ones, and
     per measure n, both means, the mean difference, seeds higher, lower and equal, the differences in seed order,
     and the exact two-sided sign-flip p-value over all 2^n sign assignments (up to `EXACT_TEST_MAX_SEEDS` = 20).

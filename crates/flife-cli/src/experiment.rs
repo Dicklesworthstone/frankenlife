@@ -25,7 +25,7 @@
 //! alone and holds only scientific content: the same specification gives
 //! byte-identical reports on any qualified host, at any worker count, and
 //! across an interruption. For each non-control condition and each split
-//! it compares every [`MEASURES`] entry with the control seed by seed:
+//! it compares the declared [`Experiment::measures`] with the control seed by seed:
 //! the mean difference, how many seeds rose, fell or tied, and an exact
 //! two-sided sign-flip test over the paired differences (AGENTS.md's
 //! "effect e over k of n seeds versus control"). Runs that did not reach
@@ -328,6 +328,10 @@ pub struct Spec {
     /// for none.
     #[serde(default)]
     pub metrics_every: u64,
+    /// Optional end-state measures from [`EXTRA_MEASURES`], appended in
+    /// declaration order to the unchanged [`MEASURES`] baseline.
+    #[serde(default)]
+    pub extra_measures: Vec<String>,
     /// The control condition's name.
     pub control: String,
     /// The selection procedure, in words (§15.5): which runs a claim may
@@ -406,7 +410,7 @@ pub struct ConditionSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Select {
-    /// One of [`MEASURES`].
+    /// One of the experiment's declared [`Experiment::measures`].
     pub measure: String,
     /// `max` or `min` of its mean over the complete discovery runs.
     pub rule: String,
@@ -471,6 +475,7 @@ pub struct Experiment {
     pub control: usize,
     base: toml::Table,
     base_hash: Sha256Digest,
+    measures: Vec<Measure>,
     design: String,
     identity: Sha256Digest,
 }
@@ -685,14 +690,16 @@ impl Experiment {
                 "an experiment compares at least one condition with its control",
             ));
         }
+        let measures = resolve_extra_measures(&spec.extra_measures)
+            .map_err(|detail| spec_error("extra_measures", detail))?;
         if let Some(select) = &spec.select {
-            if !MEASURES
+            if !measures
                 .iter()
                 .any(|measure| measure.name == select.measure)
             {
                 return Err(spec_error(
                     "select.measure",
-                    format!("`{}` is not a measure", select.measure),
+                    format!("`{}` is not a declared measure", select.measure),
                 ));
             }
             if !matches!(select.rule.as_str(), "max" | "min") {
@@ -706,6 +713,7 @@ impl Experiment {
             control,
             base,
             base_hash,
+            measures,
             design: String::new(),
             identity: Sha256Digest::of(&[]),
         };
@@ -748,7 +756,11 @@ impl Experiment {
             seeds: &experiment.spec.seeds,
             select: experiment.spec.select.as_ref(),
             conditions: &experiment.conditions,
-            measures: MEASURES.iter().map(|measure| measure.name).collect(),
+            measures: experiment
+                .measures
+                .iter()
+                .map(|measure| measure.name)
+                .collect(),
         })
         .map_err(|error| spec_error("experiment", error.to_string()))?;
         experiment.identity = Sha256Digest::of(experiment.design.as_bytes());
@@ -1007,6 +1019,13 @@ impl Experiment {
         &self.design
     }
 
+    /// The unchanged baseline plus explicitly requested extra measures, in
+    /// the order recorded in the experiment's canonical design.
+    #[must_use]
+    pub fn measures(&self) -> &[Measure] {
+        &self.measures
+    }
+
     /// The base configuration's canonical hash.
     #[must_use]
     pub const fn base_hash(&self) -> Sha256Digest {
@@ -1111,6 +1130,11 @@ pub struct Measures {
     /// when neither `[contact]` nor `so2-motor` is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2: Option<V2Measures>,
+    /// Complete final carrier holdings, recorded only when an extra
+    /// carrier measure was declared. `None` means unrecorded, including
+    /// legacy results; a recorded `trail: None` means the carrier is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_carriers: Option<crate::metrics::CarrierHoldings>,
 }
 
 /// Complete end-state `V2-10` / `V2-17` periodic tissue geometry and
@@ -1269,6 +1293,7 @@ impl Measures {
                 .filter(|metrics| metrics.tick == survey.tick)
                 .map(LastRecord::of),
             v2: None,
+            field_carriers: None,
         }
     }
 
@@ -1343,7 +1368,8 @@ const fn sample(name: &'static str, read: Read) -> Measure {
     }
 }
 
-/// Every measure the report compares, by name, with its basis.
+/// The default measures, by name and basis. Explicit additions are defined
+/// by [`EXTRA_MEASURES`] and resolved by [`Experiment::measures`].
 pub const MEASURES: [Measure; 33] = [
     end("survived", |m| Some(real(m.survived))),
     end("final_live", |m| Some(real(m.final_live))),
@@ -1400,6 +1426,42 @@ pub const MEASURES: [Measure; 33] = [
     end("corr_me_energy", |m| m.v2.and_then(|v| v.corr_me_energy)),
 ];
 
+/// Explicit opt-in measures. They do not alter legacy experiment designs
+/// or results unless named in [`Spec::extra_measures`].
+pub const EXTRA_MEASURES: [Measure; 2] = [
+    end("nutrient_energy", |m| m.field_carriers.map(|c| c.nutrient)),
+    end("trail_energy", |m| m.field_carriers.and_then(|c| c.trail)),
+];
+
+fn resolve_extra_measures(names: &[String]) -> Result<Vec<Measure>, String> {
+    let mut measures = MEASURES.to_vec();
+    for name in names {
+        if measures.iter().any(|measure| measure.name == name.as_str()) {
+            return Err(format!("measure `{name}` is already declared"));
+        }
+        let measure = EXTRA_MEASURES
+            .iter()
+            .find(|measure| measure.name == name.as_str())
+            .ok_or_else(|| format!("unknown extra measure `{name}`"))?;
+        measures.push(*measure);
+    }
+    Ok(measures)
+}
+
+/// Resolve a catalog's declaration without replacing it with this build's
+/// optional measures. Only the unchanged baseline plus known extras is valid.
+pub(crate) fn declared_measures(names: &[String]) -> Result<Vec<Measure>, String> {
+    if names.len() < MEASURES.len()
+        || names
+            .iter()
+            .zip(MEASURES)
+            .any(|(name, measure)| name.as_str() != measure.name)
+    {
+        return Err("the declared measures must begin with the unchanged baseline".into());
+    }
+    resolve_extra_measures(&names[MEASURES.len()..])
+}
+
 /// A run's scientific result, as cataloged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunResult {
@@ -1429,18 +1491,25 @@ impl RunResult {
         self.status == "reached"
     }
 
-    fn of(finished: &Finished, last: Option<&Metrics>) -> Result<Self, CoreError> {
+    fn of(
+        finished: &Finished,
+        last: Option<&Metrics>,
+        record_carriers: bool,
+    ) -> Result<Self, CoreError> {
         let (status, detail) = match &finished.stop {
             Stop::Reached => ("reached", None),
             Stop::CapacityPaused { detail } => ("capacity-paused", Some(detail.clone())),
             Stop::Failed { kind, detail, .. } => ("failed", Some(format!("{kind}: {detail}"))),
         };
-        let measures = Measures::of_world(
+        let mut measures = Measures::of_world(
             &finished.tally,
             &finished.survey,
             last,
             &finished.closed.world,
         )?;
+        if record_carriers {
+            measures.field_carriers = Some(finished.closed.world.field().carrier_energy().into());
+        }
         Ok(Self {
             status: status.to_owned(),
             detail,
@@ -2773,6 +2842,12 @@ fn verify_import_row<'a>(
             ),
         });
     }
+    check_declared_result(&parsed_result, experiment.measures()).map_err(|detail| {
+        CoreError::StateConflict {
+            operation: "import experiment shard",
+            detail: format!("shard {} run {} {detail}", shard_dir.display(), row.ordinal),
+        }
+    })?;
     let expected_exp_id = experiment.identity.to_hex();
     let expected_job_id = experiment
         .job_id(
@@ -2890,6 +2965,8 @@ fn verify_import_row<'a>(
         serde_json::from_value(manifest_res.clone()).map_err(|error| {
             manifest_conflict(format!("manifest result is invalid RunResult: {error}"))
         })?;
+    check_declared_result(&parsed_manifest_res, experiment.measures())
+        .map_err(|detail| manifest_conflict(format!("manifest result {detail}")))?;
     if parsed_manifest_res != parsed_result {
         return Err(manifest_conflict(
             "manifest result disagrees with cataloged result".to_owned(),
@@ -3951,6 +4028,7 @@ fn run_one_cancellable(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref(),
+            experiment.measures.len() > MEASURES.len(),
         ) {
             Ok(result) => result,
             Err(error) => RunResult::error(&error),
@@ -4116,8 +4194,44 @@ pub(crate) fn results(runs: &[CatalogedRun]) -> Result<Vec<(CatalogedRun, RunRes
         .collect()
 }
 
-fn measure_of(name: &str) -> Option<Read> {
-    MEASURES
+fn check_declared_result(result: &RunResult, measures: &[Measure]) -> Result<(), String> {
+    if measures.len() == MEASURES.len() || !result.complete() {
+        return Ok(());
+    }
+    let carriers = result
+        .measures
+        .and_then(|measure| measure.field_carriers)
+        .ok_or_else(|| "completed without the declared field_carriers payload".to_owned())?;
+    if ![carriers.nutrient]
+        .into_iter()
+        .chain(carriers.trail)
+        .all(|value| value.is_finite() && value >= 0.0)
+    {
+        return Err("has negative or non-finite field_carriers holdings".into());
+    }
+    Ok(())
+}
+
+/// Completed runs must actually contain any endpoint holdings their design
+/// declares. An absent payload is unrecorded evidence, not an absent carrier.
+pub(crate) fn check_declared_results(
+    results: &[(CatalogedRun, RunResult)],
+    measures: &[Measure],
+) -> Result<(), CoreError> {
+    if measures.len() == MEASURES.len() {
+        return Ok(());
+    }
+    for (run, result) in results {
+        check_declared_result(result, measures).map_err(|detail| CoreError::StateConflict {
+            operation: "read experiment catalog",
+            detail: format!("run {} {detail}", run.ordinal),
+        })?;
+    }
+    Ok(())
+}
+
+fn measure_of(measures: &[Measure], name: &str) -> Option<Read> {
+    measures
         .iter()
         .find(|measure| measure.name == name)
         .map(|measure| measure.read)
@@ -4129,13 +4243,14 @@ fn select(experiment: &Experiment, runs: &[CatalogedRun]) -> Result<Option<Selec
     let Some(rule) = &experiment.spec.select else {
         return Ok(None);
     };
-    let read = measure_of(&rule.measure).ok_or_else(|| {
+    let read = measure_of(experiment.measures(), &rule.measure).ok_or_else(|| {
         spec_error(
             "select.measure",
-            format!("`{}` is not a measure", rule.measure),
+            format!("`{}` is not a declared measure", rule.measure),
         )
     })?;
     let results = results(runs)?;
+    check_declared_results(&results, experiment.measures())?;
     let mut candidates = Vec::new();
     let mut best: Option<(f64, &str)> = None;
     for (index, condition) in experiment.conditions.iter().enumerate() {
@@ -4234,7 +4349,7 @@ pub struct Comparison {
     /// Seeds left out because either run did not reach its tick, or one
     /// was not run.
     pub unpaired_seeds: Vec<u64>,
-    /// Each measure's effect, in [`MEASURES`] order.
+    /// Each declared measure's effect, keyed by its stable name.
     pub effects: BTreeMap<&'static str, Effect>,
 }
 
@@ -4361,10 +4476,13 @@ pub(crate) fn paired(
 }
 
 /// Each measure's effect over `paired` (control first in each pair), in
-/// [`MEASURES`] order; a pair whose measure is undefined in either run is
+/// the declared order; a pair whose measure is undefined in either run is
 /// left out of that measure by seed.
-pub(crate) fn effects(paired: &[(u64, Measures, Measures)]) -> BTreeMap<&'static str, Effect> {
-    MEASURES
+pub(crate) fn effects(
+    paired: &[(u64, Measures, Measures)],
+    measures: &[Measure],
+) -> BTreeMap<&'static str, Effect> {
+    measures
         .iter()
         .map(|measure| {
             let mut pairs = Vec::new();
@@ -4413,6 +4531,7 @@ impl Report {
         selection: Option<Selection>,
     ) -> Result<Self, CoreError> {
         let results = results(runs)?;
+        check_declared_results(&results, experiment.measures())?;
         let control = &experiment.conditions[experiment.control].name;
         let mut counts: BTreeMap<String, BTreeMap<String, Counts>> = BTreeMap::new();
         for (run, result) in &results {
@@ -4445,7 +4564,7 @@ impl Report {
                     continue;
                 }
                 let (paired, unpaired) = paired(&results, control, &condition.name, split, seeds);
-                let effects = effects(&paired);
+                let effects = effects(&paired, experiment.measures());
                 comparisons.push(Comparison {
                     split: split.to_owned(),
                     condition: condition.name.clone(),
@@ -4473,7 +4592,8 @@ impl Report {
                 candidates: Vec::new(),
             }),
             counts,
-            measures: MEASURES
+            measures: experiment
+                .measures()
                 .iter()
                 .map(|measure| ReportedMeasure {
                     name: measure.name,

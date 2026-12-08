@@ -39,8 +39,9 @@ use flife_store::{CatalogedRun, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
 use crate::experiment::{
-    DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, Effect, HELD_OUT, MEASURES,
-    ReportedMeasure, RunResult, Seeds, effects, paired, ran_in, results,
+    DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, Effect, HELD_OUT, Measure,
+    ReportedMeasure, RunResult, Seeds, check_declared_results, declared_measures, effects, paired,
+    ran_in, results,
 };
 
 use crate::persist::ScheduledCommand;
@@ -175,6 +176,7 @@ fn refused(detail: impl Into<String>) -> CoreError {
 struct Loaded {
     identity: String,
     design: Design,
+    measures: Vec<Measure>,
     results: Vec<(CatalogedRun, RunResult)>,
 }
 
@@ -196,17 +198,25 @@ fn load(directory: &Path) -> Result<Loaded, CoreError> {
             found: design.schema,
         });
     }
+    let measures = declared_measures(&design.measures).map_err(|detail| {
+        refused(format!(
+            "{} has invalid declared measures: {detail}",
+            path.display()
+        ))
+    })?;
+    let results = results(&catalog.runs()?)?;
+    check_declared_results(&results, &measures)?;
     Ok(Loaded {
         identity: Sha256Digest::of(text.as_bytes()).to_hex(),
         design,
-        results: results(&catalog.runs()?)?,
+        measures,
+        results,
     })
 }
 
 /// Check that `loaded` can be pooled: one base, ticks, metrics interval,
-/// control and this build's measures, and no experiment twice.
+/// control and declared measures, and no experiment twice.
 fn check_comparable(loaded: &[Loaded]) -> Result<(), CoreError> {
-    let measures: Vec<&str> = MEASURES.iter().map(|measure| measure.name).collect();
     let Some(first) = loaded.first() else {
         return Err(refused("no experiment to analyze"));
     };
@@ -217,9 +227,9 @@ fn check_comparable(loaded: &[Loaded]) -> Result<(), CoreError> {
         if !identities.insert(experiment.identity.as_str()) {
             return Err(refused(format!("{} is given twice", named())));
         }
-        if design.measures != measures {
+        if design.measures != first.design.measures {
             return Err(refused(format!(
-                "{} compares other measures than this build: {:?}",
+                "{} compares other measures than the first experiment: {:?}",
                 named(),
                 design.measures
             )));
@@ -315,6 +325,7 @@ fn pool(
     control: &str,
     condition: &str,
     split: &str,
+    measures: &[Measure],
 ) -> Result<Option<Pooled>, CoreError> {
     let mut experiments = Vec::new();
     let mut seeds = Vec::new();
@@ -341,7 +352,7 @@ fn pool(
                 )));
             }
         }
-        for (measure, effect) in effects(&pairs) {
+        for (measure, effect) in effects(&pairs, measures) {
             parts.entry(measure).or_default().push(Part {
                 n: effect.n,
                 mean_difference: effect.mean_difference,
@@ -362,7 +373,7 @@ fn pool(
         experiments,
         seeds,
         unpaired_seeds,
-        effects: effects(&pooled),
+        effects: effects(&pooled, measures),
         parts,
     }))
 }
@@ -388,13 +399,14 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
     check_splits(&loaded)?;
     let conditions = conditions(&loaded)?;
     let shared = &loaded[0].design;
+    let measures = &loaded[0].measures;
     let mut comparisons = Vec::new();
     for split in [DISCOVERY, HELD_OUT] {
         for condition in &conditions {
             if condition.name == shared.control {
                 continue;
             }
-            if let Some(pooled) = pool(&loaded, &shared.control, &condition.name, split)? {
+            if let Some(pooled) = pool(&loaded, &shared.control, &condition.name, split, measures)? {
                 comparisons.push(pooled);
             }
         }
@@ -415,7 +427,7 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
             })
             .collect(),
         conditions,
-        measures: MEASURES
+        measures: measures
             .iter()
             .map(|measure| ReportedMeasure {
                 name: measure.name,

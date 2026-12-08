@@ -558,6 +558,21 @@ directory, with its pending commands and its checkpoint chain.
     center and zoom, and the bytes the Metal route has copied so far: to the device (`upload_bytes`, and the
     most in one frame, `peak_upload_bytes`) and back to the host (`readback_bytes`, none for frames presented to
     the window);
+  - `--live-seconds N` runs a real native window for a bounded observation, with an optional
+    `--live-warmup-seconds W` before it. For example, `flife-studio presets/screenshot-world.toml
+    --controllers metal --live-warmup-seconds 30 --live-seconds 600` measures ten minutes while
+    the window and its input remain active. The `live-interval` record uses the same half-open
+    host-clock interval for successful native presentations and every tick report the owner counted,
+    including ticks with no projected render epoch. Both rates include pacing and time spent occluded.
+    Closing early gives the actual measured duration. Closing during warmup gives zero duration
+    and null rates. The `inter_present` percentiles are gaps between successful presentations.
+    `longest_without_present_ms` also covers the leading and trailing gaps. Camera distributions
+    cover moves observed and drawn during the window. Population extrema include every input and
+    output population. Mean parameter extrema describe nonempty input populations. `contiguous_reports`
+    indicates whether the owner delivered an unbroken report sequence. These observations run
+    independently of the HUD setting. The record and the opening profile and closing backend
+    diagnostics together describe the native run. Device and host measurements remain necessary
+    to qualify a profile.
   - FL-024, while `show_clock_telemetry` is set: a `clock` record after each `frame` summary but the first, over
     the wall time since the previous one (`wall_seconds`): the `ticks` the session committed in it and
     `ticks_per_second`; `simulation_rate`, simulated seconds per wall second (the ticks times `Δt`, 1 being real

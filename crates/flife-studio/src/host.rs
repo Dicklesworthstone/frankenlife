@@ -1826,6 +1826,19 @@ impl Studio {
         }
     }
 
+    /// Observe committed scientific work on the host clock, independent of the
+    /// presentation clock and of which render epochs fit into the feed.
+    ///
+    /// # Errors
+    /// As [`flife_render::feed::Feed::measure_work`].
+    pub fn measure_work(
+        &self,
+        warmup: Duration,
+        duration: Duration,
+    ) -> Result<flife_render::feed::WorkWindow, CoreError> {
+        self.feed.measure_work(warmup, duration)
+    }
+
     /// The newest epoch the session has published: its committed tick,
     /// which the display may not show yet.
     #[must_use]

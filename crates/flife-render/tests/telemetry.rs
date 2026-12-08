@@ -127,7 +127,10 @@ fn every_epoch_carries_its_worlds_telemetry_and_the_tally_through_its_tick() {
             Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
         };
         assert_eq!(report.input_population, input_population);
-        assert_eq!(u128::from(report.input_parameters), input_parameters as u128);
+        assert_eq!(
+            u128::from(report.input_parameters),
+            input_parameters as u128
+        );
         counted(&mut expected, &report);
         granted += report.uptake.granted;
         gained += report.uptake.granted - report.closure.flow(Flow::UptakeInefficiency);
@@ -282,7 +285,9 @@ fn live_work_counts_unprojected_commits_and_excludes_ticks_outside_the_window() 
     let start = world.tick();
     let minute = Duration::from_secs(60);
     assert!(feed.measure_work(Duration::ZERO, Duration::ZERO).is_err());
-    let window = feed.measure_work(Duration::ZERO, minute).expect("measurement");
+    let window = feed
+        .measure_work(Duration::ZERO, minute)
+        .expect("measurement");
     assert!(feed.measure_work(Duration::ZERO, minute).is_err());
     let mut evaluations = 0;
     let mut parameters = 0;
@@ -310,7 +315,9 @@ fn live_work_counts_unprojected_commits_and_excludes_ticks_outside_the_window() 
     assert!(elapsed.is_zero());
     assert_eq!(measured.ticks, 0);
     assert!(measured.boundaries.is_none());
-    let window = feed.measure_work(Duration::ZERO, minute).expect("new window");
+    let window = feed
+        .measure_work(Duration::ZERO, minute)
+        .expect("new window");
     let report = step(&mut world);
     publisher.count(&report);
     publisher.count(&report);

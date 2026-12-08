@@ -249,7 +249,11 @@ impl Publisher {
             self.counted = None;
         }
         if self.shared.measuring.load(Ordering::Acquire) {
-            let mut sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut sample = self
+                .shared
+                .work
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if let Some((interval, work)) = sample.as_mut()
                 && interval.contains(&Instant::now())
             {
@@ -468,16 +472,29 @@ impl WorkWindow {
     /// and any time spent draining the display after the deadline.
     #[must_use]
     pub fn finish(self) -> (Duration, MeasuredWork) {
-        let sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let sample = self
+            .shared
+            .work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let ended = Instant::now().min(self.interval.end);
         let measured = ended.saturating_duration_since(self.interval.start);
-        (measured, sample.as_ref().map_or_else(MeasuredWork::default, |(_, work)| *work))
+        (
+            measured,
+            sample
+                .as_ref()
+                .map_or_else(MeasuredWork::default, |(_, work)| *work),
+        )
     }
 }
 
 impl Drop for WorkWindow {
     fn drop(&mut self) {
-        let mut sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sample = self
+            .shared
+            .work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *sample = None;
         self.shared.measuring.store(false, Ordering::Release);
     }
@@ -495,15 +512,24 @@ impl Feed {
     ///
     /// # Errors
     /// A zero or unrepresentable interval, or another window already open on this feed.
-    pub fn measure_work(&self, warmup: Duration, duration: Duration) -> Result<WorkWindow, CoreError> {
-        let mut sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn measure_work(
+        &self,
+        warmup: Duration,
+        duration: Duration,
+    ) -> Result<WorkWindow, CoreError> {
+        let mut sample = self
+            .shared
+            .work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if sample.is_some() {
             return Err(CoreError::StateConflict {
                 operation: "measure live scientific work",
                 detail: "another observation is active on this world".into(),
             });
         }
-        let interval = Instant::now().checked_add(warmup)
+        let interval = Instant::now()
+            .checked_add(warmup)
             .and_then(|start| start.checked_add(duration).map(|end| start..end))
             .filter(|span| !span.is_empty())
             .ok_or_else(|| CoreError::NumericalInvalid {
@@ -512,7 +538,10 @@ impl Feed {
             })?;
         *sample = Some((interval.clone(), MeasuredWork::default()));
         self.shared.measuring.store(true, Ordering::Release);
-        Ok(WorkWindow { shared: Arc::clone(&self.shared), interval })
+        Ok(WorkWindow {
+            shared: Arc::clone(&self.shared),
+            interval,
+        })
     }
 
     /// A viewer that holds at most `limit` leases at once.

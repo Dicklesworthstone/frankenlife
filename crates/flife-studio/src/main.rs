@@ -73,6 +73,8 @@
 
 #![forbid(unsafe_code)]
 
+mod live_study;
+
 use std::io::{BufWriter, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -177,6 +179,13 @@ struct Cli {
     /// posts input (FL-024's frame study).
     #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     offscreen: Option<f64>,
+    /// Measure actual scientific work and presentations in a native window
+    /// for SECONDS after warmup, emit a live-interval record and close.
+    #[arg(long, value_name = "SECONDS", conflicts_with_all = ["offscreen", "export", "list_features"])]
+    live_seconds: Option<NonZeroU64>,
+    /// Run the native window this many seconds before measuring it.
+    #[arg(long, value_name = "SECONDS", requires = "live_seconds")]
+    live_warmup_seconds: Option<u64>,
     /// Device pixels a point offscreen, as a screen's backing scale.
     #[arg(long, default_value = "2", requires = "offscreen")]
     scale: NonZeroU32,
@@ -1477,6 +1486,28 @@ fn main() -> ExitCode {
     // the view, and the arrival of the move it drained wait for its draw.
     let pipelined = studio.pipelined();
     let mut flight: Option<CameraInput> = None;
+    let mut live = match cli
+        .live_seconds
+        .map(|seconds| {
+            live_study::LiveStudy::start(
+                &studio,
+                Duration::from_secs(cli.live_warmup_seconds.unwrap_or(0)),
+                Duration::from_secs(seconds.get()),
+            )
+        })
+        .transpose()
+    {
+        Ok(live) => live,
+        Err(error) => {
+            let code = fail(error.kind(), error.to_string(), 2);
+            let _ = studio.close();
+            return code;
+        }
+    };
+    let deadline = live
+        .as_ref()
+        .map(live_study::LiveStudy::deadline)
+        .or(deadline);
     while !studio.should_close() && deadline.is_none_or(|deadline| Instant::now() < deadline) {
         let started = Instant::now();
         let frame = match studio.frame() {
@@ -1511,6 +1542,9 @@ fn main() -> ExitCode {
         };
         if let Some(completed) = completed {
             camera.account(completed, frame.drawn_at);
+            if let Some(live) = &mut live {
+                live.account(completed, frame.drawn_at);
+            }
         }
         let mut reported = false;
         // A step moves the world, and a command finishing may change what
@@ -1742,7 +1776,7 @@ fn main() -> ExitCode {
             break;
         }
         slot = next_slot(slot, period, Instant::now());
-        let next = slot;
+        let next = deadline.map_or(slot, |end| end.min(slot));
         if cli.offscreen_zooms && studio.tally().frames.is_multiple_of(3) {
             // Uniformly over this frame's interval; a moment already past
             // is posted now, as the queue would have held it.
@@ -1773,6 +1807,9 @@ fn main() -> ExitCode {
         if let Some(rest) = next.checked_duration_since(Instant::now()) {
             std::thread::sleep(rest);
         }
+    }
+    if let Some(live) = live {
+        print(&live.finish(config.report().timestep, studio.should_close()));
     }
     // The frame still in flight (FL-034) is drawn before the Studio closes;
     // a closed window's is not.
@@ -2416,6 +2453,24 @@ mod tests {
     use flife_runtime::{CancelReason, Outcome};
     use flife_studio::{ColorMapping, FieldMapping, Status, Stroke};
     use serde_json::{Value, json};
+
+    #[test]
+    fn bounded_native_window_arguments() {
+        let parse = |args: &[&str]| {
+            super::Cli::try_parse_from(["flife-studio", "preset.toml"].iter().chain(args).copied())
+        };
+        let cli = parse(&["--live-seconds", "600", "--live-warmup-seconds", "30"])
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(cli.live_seconds.map(std::num::NonZeroU64::get), Some(600));
+        assert_eq!(cli.live_warmup_seconds, Some(30));
+        for args in [
+            &["--live-seconds", "0"][..],
+            &["--live-warmup-seconds", "10"],
+            &["--offscreen", "4", "--live-seconds", "5"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn offscreen_arguments_are_parsed_and_refused() {

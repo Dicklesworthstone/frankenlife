@@ -844,6 +844,7 @@ impl<'a> Recording<'a> {
                     Outcome::Applied {
                         tick: boundary,
                         published,
+                        epoch,
                         applied,
                         ..
                     },
@@ -863,8 +864,12 @@ impl<'a> Recording<'a> {
                 }
                 first = false;
                 let row = serde_json::json!({
-                    "command": id.get().to_string(), "tick": boundary.get(),
-                    "published": published.get(), "energy": applied,
+                    "command": id.get().to_string(),
+                    "session": command.session.get().to_string(),
+                    "content_sha256": command.content_hash().to_hex(),
+                    "cursor": cursor.to_string(),
+                    "epoch": epoch.get().to_string(),
+                    "tick": boundary.get(), "published": published.get(), "energy": applied,
                     "intervention": crate::commands::CommandIntervention::from(command.intervention),
                 });
                 serde_json::to_writer(&mut self.file, &row).map_err(|err| failed(err.into()))?;

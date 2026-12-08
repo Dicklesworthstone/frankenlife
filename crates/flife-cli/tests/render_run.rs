@@ -730,8 +730,24 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
                 (Some(32), Some(33), Some("edit-source")),
             ],
         );
-        assert_eq!(applied[0]["energy"], 4.0);
-        assert!(applied.iter().all(|row| row["command"].as_str().is_some()));
+        // The command carries the requested amount. The outcome records the
+        // change the F32 field actually retained, including rounding.
+        assert_eq!(applied[0]["intervention"]["amount"], 4.0);
+        let saved = flife_cli::commands(&run_dir, &flife_cli::CommandsOptions::default())
+            .expect("authoritative saved command history");
+        for row in applied {
+            let command = saved.commands.iter()
+                .find(|command| row["command"] == command.id.to_string())
+                .expect("original command");
+            assert_eq!(row["session"], command.session.to_string());
+            assert_eq!(row["content_sha256"], command.content_sha256);
+            let flife_cli::CommandState::Applied { applied, cursor, epoch, .. } = &command.status else {
+                panic!("a published command must have an applied outcome");
+            };
+            assert_eq!(row["energy"].as_f64().map(f64::to_bits), Some(applied.to_bits()));
+            assert_eq!(row["cursor"], cursor.to_string());
+            assert_eq!(row["epoch"], epoch.to_string());
+        }
         assert_eq!(held(&run_dir), before, "{durability}: nothing is written");
     }
 }

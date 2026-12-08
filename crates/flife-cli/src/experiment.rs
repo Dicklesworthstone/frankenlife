@@ -1498,6 +1498,11 @@ impl RunResult {
     ) -> Result<Self, CoreError> {
         let (status, detail) = match &finished.stop {
             Stop::Reached => ("reached", None),
+            Stop::Interrupted => {
+                return Err(CoreError::Cancelled {
+                    reason: "interrupted experiment run".to_owned(),
+                });
+            }
             Stop::CapacityPaused { detail } => ("capacity-paused", Some(detail.clone())),
             Stop::Failed { kind, detail, .. } => ("failed", Some(format!("{kind}: {detail}"))),
         };
@@ -4002,7 +4007,7 @@ fn run_one_cancellable(
         None
     };
     let finished = config.as_ref().map_err(Clone::clone).and_then(|config| {
-        crate::run::run_with_cancel(
+        crate::run::run_with_stop(
             config,
             RunOptions {
                 ticks: experiment.spec.ticks,
@@ -4014,7 +4019,7 @@ fn run_one_cancellable(
             },
             &condition.interventions,
             persistence.as_ref(),
-            Some(cancel),
+            Some(crate::run::StopRequest::Cancel(cancel)),
             move |record| {
                 if let Record::Metrics(metrics) = record {
                     *last_sink.lock().unwrap_or_else(PoisonError::into_inner) =

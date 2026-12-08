@@ -268,7 +268,8 @@ enum Command {
         features: FeatureFlags,
     },
     /// Run a configuration headlessly through the session owner, printing
-    /// NDJSON records.
+    /// NDJSON records. With --run-dir, SIGINT or SIGTERM saves the committed
+    /// world and pending commands before exiting with status 1.
     Run {
         /// The configuration or preset, as TOML.
         config: PathBuf,
@@ -343,7 +344,8 @@ enum Command {
         features: FeatureFlags,
     },
     /// Continue the run in a run directory from its newest checkpoint that
-    /// restores, replaying its command journal, to a committed tick.
+    /// restores, replaying its command journal, to a committed tick. SIGINT
+    /// or SIGTERM saves the current committed boundary for another resume.
     Resume {
         /// The run directory `flife run --run-dir` made.
         run_dir: PathBuf,
@@ -1036,20 +1038,23 @@ fn main() -> ExitCode {
                     ..defaults
                 }
             });
-            exit(flife_cli::run_with(
-                &config,
-                RunOptions {
-                    ticks,
-                    every,
-                    cpu_workers,
-                    controllers,
-                    metrics_every,
-                    trace_ancestry,
-                },
-                &regions.commands(&injections, &materials, &removals, &introductions),
-                persistence.as_ref(),
-                print,
-            ))
+            let options = RunOptions {
+                ticks,
+                every,
+                cpu_workers,
+                controllers,
+                metrics_every,
+                trace_ancestry,
+            };
+            let scheduled = regions.commands(&injections, &materials, &removals, &introductions);
+            exit(match persistence {
+                Some(persistence) => run_with_signal_cancel(|token| {
+                    flife_cli::run_saved_interruptibly(
+                        &config, options, &scheduled, &persistence, token, print,
+                    )
+                }),
+                None => flife_cli::run_with(&config, options, &scheduled, None, print),
+            })
         }
         Command::Branch {
             parent,
@@ -1338,23 +1343,26 @@ fn main() -> ExitCode {
             if refused_features.any() {
                 return refuse_resuming_toggles("flife resume");
             }
-            exit(flife_cli::resume_with(
-                &run_dir,
-                &ResumeOptions {
-                    until: Until::Tick(until),
-                    every,
-                    cpu_workers,
-                    controllers,
-                    checkpoint_every: checkpoints.checkpoint_every,
-                    durability: checkpoints.checkpoint_durability,
-                    checkpoint_mode: checkpoints.checkpoint_mode,
-                    retained_bytes: checkpoints.checkpoint_retained_bytes,
-                    metrics_every,
-                    trace_ancestry,
-                },
-                &commands.commands(),
-                print,
-            ))
+            exit(run_with_signal_cancel(|token| {
+                flife_cli::resume_with_interrupt(
+                    &run_dir,
+                    &ResumeOptions {
+                        until: Until::Tick(until),
+                        every,
+                        cpu_workers,
+                        controllers,
+                        checkpoint_every: checkpoints.checkpoint_every,
+                        durability: checkpoints.checkpoint_durability,
+                        checkpoint_mode: checkpoints.checkpoint_mode,
+                        retained_bytes: checkpoints.checkpoint_retained_bytes,
+                        metrics_every,
+                        trace_ancestry,
+                    },
+                    &commands.commands(),
+                    Some(token),
+                    print,
+                )
+            }))
         }
         Command::Step {
             run_dir,
@@ -1371,23 +1379,26 @@ fn main() -> ExitCode {
             if refused_features.any() {
                 return refuse_resuming_toggles("flife step");
             }
-            exit(flife_cli::resume_with(
-                &run_dir,
-                &ResumeOptions {
-                    until: NonZeroU64::new(ticks).map_or(Until::Current, Until::Past),
-                    every,
-                    cpu_workers,
-                    controllers,
-                    checkpoint_every: checkpoints.checkpoint_every,
-                    durability: checkpoints.checkpoint_durability,
-                    checkpoint_mode: checkpoints.checkpoint_mode,
-                    retained_bytes: checkpoints.checkpoint_retained_bytes,
-                    metrics_every,
-                    trace_ancestry,
-                },
-                &commands.commands(),
-                print,
-            ))
+            exit(run_with_signal_cancel(|token| {
+                flife_cli::resume_with_interrupt(
+                    &run_dir,
+                    &ResumeOptions {
+                        until: NonZeroU64::new(ticks).map_or(Until::Current, Until::Past),
+                        every,
+                        cpu_workers,
+                        controllers,
+                        checkpoint_every: checkpoints.checkpoint_every,
+                        durability: checkpoints.checkpoint_durability,
+                        checkpoint_mode: checkpoints.checkpoint_mode,
+                        retained_bytes: checkpoints.checkpoint_retained_bytes,
+                        metrics_every,
+                        trace_ancestry,
+                    },
+                    &commands.commands(),
+                    Some(token),
+                    print,
+                )
+            }))
         }
     }
 }

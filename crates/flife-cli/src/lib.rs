@@ -162,7 +162,8 @@ pub use persist::{
     Introduction, MANIFEST_FILE, Material, Persistence, Recovered, RegionFieldRemoval,
     RegionInjection, RegionMaterial, RegionTrail, Removal, ResumeCommands, ResumeOptions,
     STORE_DIR, ScheduledCommand, SourceEdit, SourceShift, StoreDurability, create, open_session,
-    recover, recover_at, restore_checkpoint, resume, resume_with, vacant, write_studio_manifest,
+    recover, recover_at, restore_checkpoint, resume, resume_with, resume_with_interrupt, vacant,
+    write_studio_manifest,
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,
@@ -173,7 +174,7 @@ pub use render::{
 pub use run::{
     AUTO_WORKER_CEILING, CheckpointAt, Finished, JournalMarks, Persisted, RUN_SCHEMA, RUN_SESSION,
     Record, RunOptions, SkippedCheckpoint, Stop, Until, auto_workers, configure,
-    configure_with_observers, found, found_on, run, run_with, start,
+    configure_with_observers, found, found_on, run, run_saved_interruptibly, run_with, start,
 };
 pub use trajectories::{Record as TrajectoryRecord, SCHEMA as TRAJECTORY_SCHEMA, trajectories};
 pub use transplant::{

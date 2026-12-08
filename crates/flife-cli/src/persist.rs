@@ -1263,6 +1263,7 @@ pub(crate) fn write_run_manifest(
     let parent = session_parent(target.run_dir, closed);
     let (status, detail) = match stop {
         crate::run::Stop::Reached => ("reached", None),
+        crate::run::Stop::Interrupted => ("interrupted", None),
         crate::run::Stop::CapacityPaused { detail } => ("capacity-paused", Some(detail.clone())),
         crate::run::Stop::Failed { kind, detail, .. } => {
             ("failed", Some(format!("{kind}: {detail}")))
@@ -2721,6 +2722,23 @@ pub fn resume_with(
     commands: &ResumeCommands,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
+    resume_with_interrupt(run_dir, options, commands, None, emit)
+}
+
+/// [`resume_with`] with an optional interruption request. After recovering
+/// the run and admitting the requested command batch, the owner observes the
+/// token at committed boundaries. It suspends with a durable checkpoint and
+/// retains pending commands for the next resume.
+///
+/// # Errors
+/// [`resume_with`]'s errors, including any failure to save the final checkpoint.
+pub fn resume_with_interrupt(
+    run_dir: &Path,
+    options: &ResumeOptions,
+    commands: &ResumeCommands,
+    interrupt: Option<crate::CancelToken>,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
     let Recovered {
         config,
         limits,
@@ -2826,7 +2844,7 @@ pub fn resume_with(
         resumed: Some((from, skipped)),
         observers_uncheckpointed,
         metrics,
-        cancel: None,
+        stop_request: interrupt.map(crate::run::StopRequest::Save),
     };
     let driven = drive(owner, handle, plan, Some(checkpoints), emit, clock)?;
     let kind = match options.until {

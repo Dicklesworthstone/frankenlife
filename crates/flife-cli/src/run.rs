@@ -160,6 +160,9 @@ pub fn install(world: &mut World, choice: ControllerChoice, bytes: u64) -> Resul
 pub enum Stop {
     /// It published every requested tick.
     Reached,
+    /// An operator requested a graceful pause. The committed world and its
+    /// pending commands were saved for continuation.
+    Interrupted,
     /// A capacity shortfall paused it at an unchanged boundary.
     CapacityPaused {
         /// What could not be covered.
@@ -561,26 +564,59 @@ pub fn run_with(
     persistence: Option<&Persistence>,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
-    run_with_cancel(config, options, scheduled, persistence, None, emit)
+    run_with_stop(config, options, scheduled, persistence, None, emit)
 }
 
-/// [`run_with`] with an optional cooperative cancellation flag checked at
-/// every tick boundary before stepping (FL-057, plan §20.4).
+/// Run with checkpoints and a cooperative interrupt. Once the saved session
+/// opens, interruption at a tick boundary flushes its last metrics window,
+/// checkpoints the committed world, and keeps future commands pending.
 ///
-/// When cancelled, the session owner is closed cleanly and
-/// [`CoreError::Cancelled`] is returned without emitting a [`Record::End`].
-pub(crate) fn run_with_cancel(
+/// # Errors
+/// [`run_with`]'s errors, or [`CoreError::Cancelled`] if interrupted before
+/// creating the run directory.
+pub fn run_saved_interruptibly(
+    config: &ValidatedConfig,
+    options: RunOptions,
+    scheduled: &[ScheduledCommand],
+    persistence: &Persistence,
+    interrupt: crate::CancelToken,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
+    run_with_stop(
+        config,
+        options,
+        scheduled,
+        Some(persistence),
+        Some(StopRequest::Save(interrupt)),
+        emit,
+    )
+}
+
+pub(crate) enum StopRequest {
+    /// Unfinished ensemble jobs stay uncataloged and restart from founding.
+    Cancel(Arc<AtomicBool>),
+    /// Saved standalone runs suspend at their latest committed state.
+    Save(crate::CancelToken),
+}
+
+impl StopRequest {
+    fn requested(&self) -> bool {
+        match self {
+            Self::Cancel(flag) => flag.load(Ordering::Acquire),
+            Self::Save(token) => token.is_cancelled(),
+        }
+    }
+}
+
+pub(crate) fn run_with_stop(
     config: &ValidatedConfig,
     options: RunOptions,
     scheduled: &[ScheduledCommand],
     persistence: Option<&Persistence>,
-    cancel: Option<Arc<AtomicBool>>,
+    stop_request: Option<StopRequest>,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
-    if cancel
-        .as_ref()
-        .is_some_and(|flag| flag.load(Ordering::Acquire))
-    {
+    if stop_request.as_ref().is_some_and(StopRequest::requested) {
         return Err(CoreError::Cancelled {
             reason: "run cancelled before founding".to_owned(),
         });
@@ -608,10 +644,7 @@ pub(crate) fn run_with_cancel(
     if options.trace_ancestry {
         world.trace_ancestry()?;
     }
-    if cancel
-        .as_ref()
-        .is_some_and(|flag| flag.load(Ordering::Acquire))
-    {
+    if stop_request.as_ref().is_some_and(StopRequest::requested) {
         return Err(CoreError::Cancelled {
             reason: "run cancelled after founding".to_owned(),
         });
@@ -689,7 +722,7 @@ pub(crate) fn run_with_cancel(
         resumed: None,
         observers_uncheckpointed: false,
         metrics,
-        cancel,
+        stop_request,
     };
     let driven = drive(owner, handle, plan, checkpoints, emit, clock)?;
     finish(
@@ -784,8 +817,8 @@ pub(crate) struct Plan {
     pub observers_uncheckpointed: bool,
     /// The metrics tracker, from the world the session was opened with.
     pub metrics: Option<Tracker>,
-    /// Optional cooperative cancellation flag polled at every tick boundary.
-    pub cancel: Option<Arc<AtomicBool>>,
+    /// A cooperative stop request polled at every tick boundary.
+    pub stop_request: Option<StopRequest>,
 }
 
 /// What driving a session returned.
@@ -1045,15 +1078,16 @@ where
                         state_uncheckpointed = false;
                     }
                     let mut tally = Tally::default();
-                    let cancel = plan.cancel;
                     let stop = loop {
                         if committed >= until {
                             break Stop::Reached;
                         }
-                        if cancel
-                            .as_ref()
-                            .is_some_and(|flag| flag.load(Ordering::Acquire))
+                        if let Some(request) = &plan.stop_request
+                            && request.requested()
                         {
+                            if matches!(request, StopRequest::Save(_)) {
+                                break Stop::Interrupted;
+                            }
                             handle.close(&cx).await?;
                             return Err(CoreError::Cancelled {
                                 reason: format!("run cancelled at committed tick {committed}"),

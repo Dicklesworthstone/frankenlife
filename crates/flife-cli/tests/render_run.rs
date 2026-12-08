@@ -648,6 +648,10 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
             "7",
             "--checkpoint-durability",
             "process-crash",
+            "--inject",
+            "3:5,6:2.0",
+            "--inject",
+            "23:1,1:4.0",
             "--inject-region",
             "24:1,31:3:20",
             "--inject-material-region",
@@ -660,23 +664,27 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
         let before = held(&run_dir);
         let mut records = Vec::new();
         let mut released = None;
-        render_run_at(
-            &run_dir,
-            24,
-            &options(fresh(&format!("historical-commands-frames-{durability}")), 16, 8),
-            |record| {
-                if released.is_none() && matches!(record, RenderRecord::Frame { .. }) {
-                    released = Some(
-                        common::open_store(run_dir.join("store"), Durability::ProcessCrash)
-                            .map(drop)
-                            .map_err(|error| error.to_string()),
-                    );
-                }
-                records.push(record.clone());
-            },
-        )
+        let output = fresh(&format!("historical-commands-frames-{durability}"));
+        let export = RenderOptions {
+            recording: true,
+            ..options(output.clone(), 16, 8)
+        };
+        render_run_at(&run_dir, 24, &export, |record| {
+            if released.is_none() && matches!(record, RenderRecord::Frame { .. }) {
+                released = Some(
+                    common::open_store(run_dir.join("store"), Durability::ProcessCrash)
+                        .map(drop)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            records.push(record.clone());
+        })
         .expect("renders the earlier interval");
-        assert_eq!(released, Some(Ok(())), "the store is released before frames");
+        assert_eq!(
+            released,
+            Some(Ok(())),
+            "the store is released before frames"
+        );
         let Some(RenderRecord::Start {
             run: Some(from), ..
         }) = records.first()
@@ -693,7 +701,7 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
         } else {
             assert!(from.history_checkpoint.is_none());
             let marks = from.journal.expect("a write-ahead journal");
-            assert_eq!((marks.admitted, marks.outcomes), (3, 3));
+            assert_eq!((marks.admitted, marks.outcomes), (5, 5));
         }
         let records: Vec<_> = records
             .iter()
@@ -701,6 +709,29 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
             .collect();
         assert_eq!(frame_ticks(&records), [24, 32, 40]);
         assert_eq!(one(&records, "end")["digest"], reference);
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(output.join("manifest.json")).expect("completed recording"),
+        )
+        .expect("recording manifest");
+        let applied = manifest["applied"].as_array().expect("publication history");
+        assert_eq!(
+            applied
+                .iter()
+                .map(|row| (
+                    row["tick"].as_u64(),
+                    row["published"].as_u64(),
+                    row["intervention"]["kind"].as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (Some(23), Some(24), Some("inject-energy")),
+                (Some(24), Some(25), Some("inject-energy-region")),
+                (Some(28), Some(29), Some("inject-material-region")),
+                (Some(32), Some(33), Some("edit-source")),
+            ],
+        );
+        assert_eq!(applied[0]["energy"], 4.0);
+        assert!(applied.iter().all(|row| row["command"].as_str().is_some()));
         assert_eq!(held(&run_dir), before, "{durability}: nothing is written");
     }
 }

@@ -25,7 +25,9 @@ use flife_core::{
 use flife_engine::{Intervention, Stepped, World};
 use flife_manim::{ColorMapping, FieldMapping, Style, WorldView, hex_rgb};
 use flife_render::{AffinityProjection, Publisher};
-use flife_runtime::{CommandBook, Durability, Journal as _, JournalReplay, replay_journal};
+use flife_runtime::{
+    CommandBook, Durability, Journal as _, JournalReplay, Outcome, replay_journal,
+};
 use flife_store::CommandJournal;
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
@@ -605,7 +607,11 @@ fn draw(
     };
     let digest = world.digest().to_hex();
     if let Some(recording) = recording {
-        recording.publish(world.tick().get(), &digest)?;
+        recording.publish(
+            world.tick().get(),
+            &digest,
+            commands.as_ref().map(|(book, _)| book),
+        )?;
     }
     emit(&RenderRecord::End {
         schema: RENDER_SCHEMA,
@@ -741,6 +747,7 @@ struct Recording<'a> {
     file: BufWriter<tempfile::NamedTempFile>,
     options: &'a RenderOptions,
     timestep: TimeStep,
+    start_tick: u64,
 }
 
 impl<'a> Recording<'a> {
@@ -780,6 +787,7 @@ impl<'a> Recording<'a> {
             file,
             options,
             timestep,
+            start_tick: tick,
         })
     }
 
@@ -813,9 +821,52 @@ impl<'a> Recording<'a> {
         serde_json::to_writer(&mut self.file, &row).map_err(|err| failed(err.into()))
     }
 
-    fn publish(mut self, tick: u64, digest: &str) -> Result<(), CoreError> {
+    fn publish(
+        mut self,
+        tick: u64,
+        digest: &str,
+        book: Option<&CommandBook>,
+    ) -> Result<(), CoreError> {
         let path = self.options.out.join("manifest.json");
         let failed = |err| io("publish the recording", &path, &err);
+        self.file.write_all(b"],\"applied\":[").map_err(failed)?;
+        // A recovered book also holds the history before this clip. Select on
+        // the publication boundary, including a command visible in frame zero.
+        // Stream from the book so a long export needs no second event buffer.
+        if let Some(book) = book {
+            let mut first = true;
+            for cursor in 0..book.outcome_cursor() {
+                let Some((
+                    id,
+                    Outcome::Applied {
+                        tick: boundary,
+                        published,
+                        applied,
+                        ..
+                    },
+                )) = book.outcome_at(cursor)
+                else {
+                    continue;
+                };
+                if !(self.start_tick..=tick).contains(&published.get()) {
+                    continue;
+                }
+                let command = book.command(id).ok_or_else(|| CoreError::StateConflict {
+                    operation: "publish the recording",
+                    detail: format!("missing command for applied outcome {cursor}"),
+                })?;
+                if !first {
+                    self.file.write_all(b",").map_err(failed)?;
+                }
+                first = false;
+                let row = serde_json::json!({
+                    "command": id.get().to_string(), "tick": boundary.get(),
+                    "published": published.get(), "energy": applied,
+                    "intervention": crate::commands::CommandIntervention::from(command.intervention),
+                });
+                serde_json::to_writer(&mut self.file, &row).map_err(|err| failed(err.into()))?;
+            }
+        }
         writeln!(self.file, "],\"end_tick\":{tick},\"digest\":\"{digest}\"}}").map_err(failed)?;
         let file = self
             .file

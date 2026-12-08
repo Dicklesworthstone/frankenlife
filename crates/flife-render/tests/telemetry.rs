@@ -270,3 +270,49 @@ fn an_epoch_of_a_faulted_world_says_a_fault_stopped_it() {
     assert!(after.metrics().faulted, "{faulted_at:?}");
     assert_telemetry(&after, &world, None);
 }
+
+#[test]
+#[allow(clippy::expect_used, reason = "real-world measurement regression")]
+fn live_work_counts_unprojected_commits_and_excludes_ticks_outside_the_window() {
+    use std::time::Duration;
+    let mut world = found(&ecology(&[]), Arrangement::FreeList);
+    let mut publisher = Publisher::new(&world, 3, || {}).expect("publisher");
+    let feed = publisher.feed();
+    publisher.count(&step(&mut world));
+    let start = world.tick();
+    let minute = Duration::from_secs(60);
+    assert!(feed.measure_work(Duration::ZERO, Duration::ZERO).is_err());
+    let window = feed.measure_work(Duration::ZERO, minute).expect("measurement");
+    assert!(feed.measure_work(Duration::ZERO, minute).is_err());
+    let mut evaluations = 0;
+    let mut parameters = 0;
+    let mut live = [usize::MAX, 0];
+    for _ in 0..4 {
+        let report = step(&mut world);
+        live[0] = live[0].min(report.input_population).min(report.live);
+        live[1] = live[1].max(report.input_population).max(report.live);
+        evaluations += report.evaluated as u128;
+        parameters += u128::from(report.evaluated_parameters);
+        publisher.count(&report);
+    }
+    let (elapsed, measured) = window.finish();
+    assert!(elapsed < minute);
+    assert_eq!(feed.latest().expect("founding render").tick, Tick::ZERO);
+    assert_eq!(measured.boundaries, Some([start.get(), world.tick().get()]));
+    assert_eq!(measured.ticks, 4);
+    assert_eq!(measured.live_range, Some(live));
+    assert!(!measured.discontinuous);
+    assert_eq!(measured.evaluations, evaluations);
+    assert_eq!(measured.parameter_evaluations, parameters);
+    let warming = feed.measure_work(minute, minute).expect("warmup");
+    publisher.count(&step(&mut world));
+    let (elapsed, measured) = warming.finish();
+    assert!(elapsed.is_zero());
+    assert_eq!(measured.ticks, 0);
+    assert!(measured.boundaries.is_none());
+    let window = feed.measure_work(Duration::ZERO, minute).expect("new window");
+    let report = step(&mut world);
+    publisher.count(&report);
+    publisher.count(&report);
+    assert!(window.finish().1.discontinuous);
+}

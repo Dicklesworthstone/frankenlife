@@ -35,6 +35,7 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use flife_core::error::ConfigIssue;
 use flife_core::ids::{IdSequence, RenderEpoch, ResourceEpoch};
@@ -52,6 +53,8 @@ type Released = Box<dyn Fn() + Send + Sync>;
 
 /// What the publisher and its consumers share.
 struct Shared {
+    measuring: AtomicBool,
+    work: Mutex<Option<(std::ops::Range<Instant>, MeasuredWork)>>,
     latest: Mutex<Option<Arc<Epoch>>>,
     capacity: usize,
     closed: AtomicBool,
@@ -211,6 +214,8 @@ impl Publisher {
         let tally = Tally::from(world.tick());
         first.project(world, id, None, Some(tally))?;
         let shared = Arc::new(Shared {
+            measuring: AtomicBool::new(false),
+            work: Mutex::new(None),
             latest: Mutex::new(slots.first().map(Arc::clone)),
             capacity,
             closed: AtomicBool::new(false),
@@ -242,6 +247,14 @@ impl Publisher {
             self.counted = Some(report.tick);
         } else {
             self.counted = None;
+        }
+        if self.shared.measuring.load(Ordering::Acquire) {
+            let mut sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((interval, work)) = sample.as_mut()
+                && interval.contains(&Instant::now())
+            {
+                work.count(report, self.counted.is_some());
+            }
         }
     }
 
@@ -375,6 +388,101 @@ impl Publisher {
     }
 }
 
+/// Counts from committed tick reports in a wall-clock interval, independent of
+/// how many render epochs can be projected or presented.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MeasuredWork {
+    /// First input and last committed tick, or absent if the world did not step.
+    pub boundaries: Option<[u64; 2]>,
+    /// Committed reports received in the interval.
+    pub ticks: u64,
+    /// Reports whose controller evaluations covered their full input bank.
+    pub fully_evaluated_ticks: u64,
+    /// Whether the owner missed or repeated a report.
+    pub discontinuous: bool,
+    /// Live population extrema, including both the input and output of every tick.
+    pub live_range: Option<[usize; 2]>,
+    /// Extremes of mean parameters per live organism at nonempty input boundaries.
+    pub input_mean_parameter_range: Option<[f64; 2]>,
+    /// Input population summed across ticks.
+    pub organism_ticks: u128,
+    /// Input parameter count summed across ticks.
+    pub parameter_ticks: u128,
+    /// Actual individual controller evaluations.
+    pub evaluations: u128,
+    /// Actual parameter evaluations.
+    pub parameter_evaluations: u128,
+    /// Natural births over the interval.
+    pub births: u128,
+    /// Organism deaths over the interval.
+    pub deaths: u128,
+    /// Births refused by the capacity policy.
+    pub refused_births: u128,
+}
+
+impl MeasuredWork {
+    fn count(&mut self, report: &TickReport, contiguous: bool) {
+        let bounds = self.boundaries.get_or_insert([report.from.get(); 2]);
+        self.discontinuous |= !contiguous || bounds[1] != report.from.get();
+        bounds[1] = report.tick.get();
+        self.ticks += 1;
+        self.fully_evaluated_ticks += u64::from(
+            report.evaluated == report.input_population
+                && report.evaluated_parameters == report.input_parameters,
+        );
+        let live = self.live_range.get_or_insert([report.input_population; 2]);
+        live[0] = live[0].min(report.input_population).min(report.live);
+        live[1] = live[1].max(report.input_population).max(report.live);
+        if report.input_population > 0 {
+            let mean = report.input_parameters as f64 / report.input_population as f64;
+            let range = self.input_mean_parameter_range.get_or_insert([mean; 2]);
+            range[0] = range[0].min(mean);
+            range[1] = range[1].max(mean);
+        }
+        self.organism_ticks += report.input_population as u128;
+        self.parameter_ticks += u128::from(report.input_parameters);
+        self.evaluations += report.evaluated as u128;
+        self.parameter_evaluations += u128::from(report.evaluated_parameters);
+        self.births += report.births.len() as u128;
+        self.deaths += report.deaths.len() as u128;
+        self.refused_births += report.refused.len() as u128;
+    }
+}
+
+/// An opt-in interval during which the owner counts actual work, even when
+/// all render slots are leased. Dropping it stops observation.
+#[derive(Debug)]
+pub struct WorkWindow {
+    shared: Arc<Shared>,
+    interval: std::ops::Range<Instant>,
+}
+
+impl WorkWindow {
+    /// The half-open host-clock interval shared by scientific and display observations.
+    #[must_use]
+    pub fn interval(&self) -> std::ops::Range<Instant> {
+        self.interval.clone()
+    }
+
+    /// Finish early or at the requested deadline. The duration excludes warmup
+    /// and any time spent draining the display after the deadline.
+    #[must_use]
+    pub fn finish(self) -> (Duration, MeasuredWork) {
+        let sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let ended = Instant::now().min(self.interval.end);
+        let measured = ended.saturating_duration_since(self.interval.start);
+        (measured, sample.as_ref().map_or_else(MeasuredWork::default, |(_, work)| *work))
+    }
+}
+
+impl Drop for WorkWindow {
+    fn drop(&mut self) {
+        let mut sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+        *sample = None;
+        self.shared.measuring.store(false, Ordering::Release);
+    }
+}
+
 /// A consumer's handle on a publisher's epochs. Cloning it shares the feed.
 #[derive(Debug, Clone)]
 pub struct Feed {
@@ -382,6 +490,31 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// Count every committed report received after `warmup` and before the
+    /// end of `duration`, independently of render publication or HUD sampling.
+    ///
+    /// # Errors
+    /// A zero or unrepresentable interval, or another window already open on this feed.
+    pub fn measure_work(&self, warmup: Duration, duration: Duration) -> Result<WorkWindow, CoreError> {
+        let mut sample = self.shared.work.lock().unwrap_or_else(PoisonError::into_inner);
+        if sample.is_some() {
+            return Err(CoreError::StateConflict {
+                operation: "measure live scientific work",
+                detail: "another observation is active on this world".into(),
+            });
+        }
+        let interval = Instant::now().checked_add(warmup)
+            .and_then(|start| start.checked_add(duration).map(|end| start..end))
+            .filter(|span| !span.is_empty())
+            .ok_or_else(|| CoreError::NumericalInvalid {
+                quantity: "live observation interval",
+                detail: "expected a positive duration representable on the host clock".into(),
+            })?;
+        *sample = Some((interval.clone(), MeasuredWork::default()));
+        self.shared.measuring.store(true, Ordering::Release);
+        Ok(WorkWindow { shared: Arc::clone(&self.shared), interval })
+    }
+
     /// A viewer that holds at most `limit` leases at once.
     ///
     /// # Errors

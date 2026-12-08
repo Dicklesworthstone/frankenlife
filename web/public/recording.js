@@ -41,17 +41,74 @@ async function openRecording(selection) {
     lastTick = frame.tick;
     lastTime = frame.wall_seconds;
   }
+  if (headless && manifest.applied !== undefined) {
+    if (!isCount(manifest.start_tick) || manifest.start_tick > manifest.end_tick || !Array.isArray(manifest.applied)) {
+      throw new Error("Invalid applied intervention interval.");
+    }
+    for (const command of manifest.applied) {
+      validateCommand(command, manifest.end_tick);
+      if (command.published < manifest.start_tick || !Number.isFinite(command.energy)) {
+        throw new Error("Invalid applied intervention in this recording.");
+      }
+    }
+  }
   return { manifest, files };
+}
+
+async function sha256(bytes) {
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(sum, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function verifiedPng(frame, file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const hex = Array.from(sum, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  if (hex !== frame.sha256) throw new Error(frame.file + " differs from its recorded SHA-256.");
+  if (await sha256(bytes) !== frame.sha256) throw new Error(frame.file + " differs from its recorded SHA-256.");
   const signature = [137, 80, 78, 71, 13, 10, 26, 10];
   if (!signature.every((byte, i) => bytes[i] === byte)) throw new Error(frame.file + " is not a PNG.");
   return new Blob([bytes], { type: "image/png" });
+}
+
+function validateCommand(command, endTick) {
+  const id = command?.command;
+  const decimalId = typeof id === "string" && /^(0|[1-9][0-9]{0,19})$/.test(id) &&
+    (id.length < 20 || id <= "18446744073709551615");
+  if ((!decimalId && !isCount(id)) || !isCount(command.tick) || !isCount(command.published) ||
+      command.published < command.tick || command.published > endTick || typeof command.intervention?.kind !== "string") {
+    throw new Error("Invalid applied intervention in this recording.");
+  }
+}
+
+// The command book in the final JSONL record includes commands
+// applied before the Studio closed, even if no status notification was drawn.
+async function timelineCommands(file, manifest) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (await sha256(bytes) !== manifest.timeline_sha256) throw new Error("Timeline SHA-256 differs from this export.");
+  // Decode only the end record: a long session can have many camera and draw records.
+  let end = bytes.length;
+  while (end && [9, 10, 13, 32].includes(bytes[end - 1])) end--;
+  const start = bytes.lastIndexOf(10, end - 1) + 1;
+  const book = JSON.parse(new TextDecoder().decode(bytes.subarray(start, end)));
+  if (book?.record !== "end" || book.tick !== manifest.end_tick || book.digest !== manifest.digest ||
+      !Array.isArray(book.applied) || book.applied.length !== manifest.commands) {
+    throw new Error("Timeline closing state differs from this export.");
+  }
+  for (const command of book.applied) {
+    validateCommand(command, book.tick);
+  }
+  return book.applied;
+}
+
+// A boundary command first affects the state at its publication tick. Do not
+// present commands outside the clip as if they happened at one of its ends.
+function interventionFrame(frames, published) {
+  if (!frames.length || published < frames[0].tick || published > frames[frames.length - 1].tick) return -1;
+  let low = 0, high = frames.length - 1;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (frames[middle].tick < published) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 // The inspection center is a fraction of the decoded frame, independent of
@@ -164,6 +221,7 @@ function startViewer() {
   const otherReadout = byId("comparison-readout");
   let recording, other, frames = [], peers = [], displayedUrls = [], index = 0;
   let folderVersion = 0, reportVersion = 0, pairedReport, shownTick;
+  let timelineVersion = 0, commands;
   let version = 0, loading = false, timer, playing = false, playOrigin = 0;
 
   let view = inspectionView(1), drag;
@@ -368,6 +426,32 @@ function startViewer() {
     ]);
   }
 
+  function selectIntervention() {
+    const selected = commands?.[byId("intervention").selectedIndex];
+    const at = selected ? interventionFrame(frames, selected.published) : -1;
+    const jump = byId("show-intervention");
+    jump.disabled = at < 0;
+    if (!selected) return;
+    jump.textContent = at < 0 ? "Outside displayed interval" : "Show tick " + frames[at].tick;
+  }
+
+  function listInterventions() {
+    const select = byId("intervention");
+    select.replaceChildren();
+    let visible = 0;
+    for (const command of commands ?? []) {
+      const at = interventionFrame(frames, command.published);
+      if (at >= 0) visible++;
+      select.add(new Option(command.intervention.kind.replaceAll("-", " ") + " #" + command.command +
+        " · boundary " + command.tick + " → published tick " + command.published));
+    }
+    byId("event-controls").hidden = select.length === 0;
+    byId("timeline-status").textContent = commands
+      ? visible + " of " + commands.length + " applied interventions in the displayed tick interval."
+      : "";
+    selectIntervention();
+  }
+
   function setComparison(next, aligned, tick) {
     pause();
     clearFrame();
@@ -396,6 +480,10 @@ function startViewer() {
     byId("comparison-picker").hidden = recording.manifest.mode !== "simulation-time";
     seek.max = String(frames.length - 1);
     play.disabled = seek.disabled = frames.length === 1;
+    byId("timeline-picker").hidden = recording.manifest.timeline_schema !== "frankenlife.timeline.v1" ||
+      !isDigest(recording.manifest.timeline_sha256);
+    byId("timeline-panel").hidden = byId("timeline-picker").hidden && !commands;
+    listInterventions();
     const at = frames.findIndex(frame => frame.tick >= tick);
     choose(at < 0 ? frames.length - 1 : at);
   }
@@ -409,6 +497,8 @@ function startViewer() {
     pause();
     clearFrame();
     recording = other = undefined;
+    commands = undefined;
+    timelineVersion++;
     drag = undefined;
     showView(inspectionView(1));
     byId("recording").hidden = true;
@@ -418,11 +508,36 @@ function startViewer() {
       const result = await openRecording(selected);
       if (request !== folderVersion) return;
       recording = result;
+      if (result.manifest.schema === "frankenlife.render-recording.v1") commands = result.manifest.applied;
       byId("recording").hidden = false;
       setComparison(undefined, undefined, result.manifest.frames[0].tick);
     } catch (error) {
       if (request === folderVersion) status.textContent = "Cannot open recording. " + error.message;
     }
+  };
+
+  byId("timeline-file").onchange = async event => {
+    const input = event.currentTarget, file = input.files[0];
+    if (!file || !recording) return;
+    input.value = "";
+    const request = ++timelineVersion;
+    try {
+      const applied = await timelineCommands(file, recording.manifest);
+      if (request !== timelineVersion) return;
+      commands = applied;
+      listInterventions();
+    } catch (error) {
+      if (request === timelineVersion) {
+        byId("timeline-status").textContent = "Cannot load timeline. " + error.message +
+          (commands ? " The previous timeline is still displayed." : "");
+      }
+    }
+  };
+  byId("intervention").onchange = selectIntervention;
+  byId("show-intervention").onclick = () => {
+    const selected = commands?.[byId("intervention").selectedIndex];
+    const at = selected ? interventionFrame(frames, selected.published) : -1;
+    if (at >= 0) { pause(); choose(at); }
   };
 
   comparisonFolder.onchange = async () => {
@@ -490,4 +605,4 @@ function startViewer() {
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, inspectionView, frameDue, alignRecordings, matchComparison };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, interventionFrame, inspectionView, frameDue, alignRecordings, matchComparison };

@@ -10,7 +10,7 @@
     body { max-width: 60rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
     h1, h2 { margin: 0; line-height: 1.15; } h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
     p, dt, label { color: #bacdc2; } h2 { overflow-wrap: anywhere; }
-    input, button { font: inherit; max-width: 100%; }
+    input, button, select { font: inherit; max-width: 100%; }
     button, input::file-selector-button { padding: .45rem .9rem; border: 1px solid #496051; border-radius: .5rem; color: inherit; background: #183224; cursor: pointer; }
     button:disabled { opacity: .55; cursor: default; } input[type=range] { width: 100%; accent-color: #76e39b; }
     .frame { background: #040705; margin: 1rem 0; min-height: 7rem; display: grid; place-items: center; }
@@ -77,6 +77,19 @@
         <button type="button" id="play">Play</button>
         <button type="button" id="next">Next frame</button>
       </div>
+      <details hidden id="timeline-panel">
+        <summary>Jump to an intervention</summary>
+        <div id="timeline-picker">
+          <p>Choose the first recording’s Studio timeline to find frames after an applied command.
+            The viewer checks the timeline against the export’s SHA-256.</p>
+          <label>Studio timeline <input type="file" id="timeline-file"></label>
+        </div>
+        <output id="timeline-status" role="status"></output>
+        <div hidden id="event-controls">
+          <label>Applied intervention <select id="intervention"></select></label>
+          <button type="button" id="show-intervention">Show frame</button>
+        </div>
+      </details>
       <details hidden id="metrics-panel">
         <summary>Paired measurements</summary>
         <p>Load the JSON from <code>flife compare</code> ending at the recordings’ final tick. Measurements are shown at ticks sampled by the report.</p>

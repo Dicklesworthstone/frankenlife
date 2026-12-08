@@ -74,6 +74,41 @@ test("playback catches up to the recorded clock and keeps the last equal-time fr
   assert.equal(viewer.frameDue(frames, 3, 100), 4);
 });
 
+test("Studio interventions match the exact timeline bytes and first frame after publication", async () => {
+  const command = { command: 1, tick: 99, published: 100, energy: "4000000000000000",
+    intervention: { kind: "introduce-organisms", count: 1, cell: [8, 8], energy: "4000000000000000" } };
+  const closing = { record: "end", tick: manifest.end_tick, digest: manifest.digest, applied: [command] };
+  const text = [JSON.stringify({ record: "header", schema: "frankenlife.timeline.v1" }),
+    JSON.stringify({ record: "draw", tick: 100, frame: 0 }), JSON.stringify(closing), ""].join("\r\n");
+  const file = new File([text], "session.jsonl");
+  const source = { ...manifest, commands: 1, timeline_sha256: hash(text) };
+  assert.deepEqual(await viewer.timelineCommands(file, source), [command]);
+  await assert.rejects(viewer.timelineCommands(new File([text + "\n"], file.name), source), /SHA-256/);
+  await assert.rejects(viewer.timelineCommands(file, { ...source, end_tick: 111 }), /closing state/);
+  const frames = [98, 100, 100, 104, 106].map(tick => ({ tick }));
+  assert.equal(viewer.interventionFrame(frames, command.published), 1);
+  assert.equal(viewer.interventionFrame(frames, 101), 3);
+  assert.equal(viewer.interventionFrame(frames, 106), 4);
+  for (const tick of [97, 107]) assert.equal(viewer.interventionFrame(frames, tick), -1);
+});
+
+test("headless recordings retain exact native command IDs and unsampled tail events", async () => {
+  const row = { ...frame, file: "recording-000000.png" };
+  const image = new File([png], row.file);
+  const command = { command: "18446744073709551615", tick: 108, published: 109,
+    energy: 1, intervention: { kind: "inject-energy", cell: [0, 0], amount: 1 } };
+  const record = { ...manifest, mode: "simulation-time", schema: "frankenlife.render-recording.v1",
+    start_tick: 100, applied: [command], frames: [row] };
+  const { manifest: opened } = await openRecording(selection(record, image));
+  assert.equal(opened.applied[0].command, command.command);
+  assert.equal(viewer.interventionFrame(opened.frames, command.published), -1);
+  for (const changes of [{ published: 112 }, { command: "18446744073709551616" },
+    { command: 2 ** 53 }, { tick: 98, published: 99 }, { energy: null }, { intervention: {} }]) {
+    await assert.rejects(openRecording(selection({ ...record, applied: [{ ...command, ...changes }] }, image)), /Invalid applied/);
+  }
+  assert.deepEqual((await openRecording(selection({ ...record, applied: [] }, image))).manifest.applied, []);
+});
+
 test("comparison aligns shared simulation ticks across different starts, strides and playback clocks", () => {
   const recording = (ticks, fps) => ({ mode: "simulation-time", seconds_per_tick: 1 / 128,
     frames: ticks.map((tick, index) => ({ tick, frame: index, wall_seconds: index / fps })) });

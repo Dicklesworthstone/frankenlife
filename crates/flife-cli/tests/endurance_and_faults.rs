@@ -571,7 +571,11 @@ fn interrupted_saved_runs_checkpoint_the_boundary_and_replay_pending_commands() 
     let interrupt_at = |tick: u64, token: CancelToken| {
         let mut last_metrics_tick = None;
         move |record: &Record| match record {
-            Record::Metrics(metrics) => last_metrics_tick = Some(metrics.tick),
+            Record::Metrics(metrics) => {
+                assert_eq!(metrics.sampled.source_tick, metrics.tick);
+                assert_eq!(metrics.sampled.lag, 0);
+                last_metrics_tick = Some(metrics.tick);
+            }
             Record::Progress { tick: committed, .. } if *committed == tick => token.cancel(),
             Record::End {
                 tick: committed,

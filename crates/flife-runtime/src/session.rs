@@ -85,7 +85,7 @@ use flife_engine::{
     OrganismSnapshot, RegionMeasurement, SourceSnapshot, TickReport, World,
 };
 use flife_field::FieldGrid;
-use flife_render::{Feed, Publisher, RenderStats};
+use flife_render::{Feed, Publication, Publisher, RenderStats};
 
 use crate::book::CommandBook;
 use crate::command::{
@@ -330,6 +330,7 @@ enum Control {
         id: CommandId,
         reply: oneshot::Sender<Result<Option<Outcome>, CoreError>>,
     },
+    PublishCurrent(oneshot::Sender<Result<Publication, CoreError>>),
     Inspect(oneshot::Sender<Snapshot>),
     InspectOrganism {
         id: OrganismId,
@@ -402,6 +403,7 @@ impl std::fmt::Debug for Control {
             Self::Cancel { .. } => "Cancel",
             Self::Status { .. } => "Status",
             Self::DurableOutcome { .. } => "DurableOutcome",
+            Self::PublishCurrent(_) => "PublishCurrent",
             Self::Inspect(_) => "Inspect",
             Self::InspectOrganism { .. } => "InspectOrganism",
             Self::InspectSource { .. } => "InspectSource",
@@ -672,6 +674,16 @@ impl SessionHandle {
             reply,
         })
         .await?
+    }
+
+    /// Offer the current committed world to the existing render slots, without
+    /// stepping the session. A headless observer can request this after an
+    /// unplanned stop between sampled ticks. Busy slots retain the prior epoch.
+    ///
+    /// # Errors
+    /// Session control errors and [`Publisher::offer`]'s projection errors.
+    pub async fn publish_current(&self, cx: &Cx) -> Result<Publication, CoreError> {
+        self.control(cx, Control::PublishCurrent).await?
     }
 
     /// The owner's state at its committed boundary.
@@ -2147,6 +2159,10 @@ impl SessionOwner {
                     }
                 }
             }
+            Control::PublishCurrent(reply) => {
+                self.render_wanted = true;
+                let _ = reply.send_blocking(self.render.offer(&self.world));
+            }
             Control::Inspect(reply) => {
                 let _ = reply.send_blocking(self.snapshot());
             }
@@ -2710,6 +2726,9 @@ impl SessionOwner {
                     let _ = reply.send_blocking(self.book.status(id).cloned());
                 }
                 Control::DurableOutcome { id, reply } => durable.push((id, reply)),
+                Control::PublishCurrent(reply) => {
+                    let _ = reply.send_blocking(Err(closed()));
+                }
                 Control::Inspect(reply) => {
                     let _ = reply.send_blocking(snapshot.clone());
                 }

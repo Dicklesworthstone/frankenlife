@@ -1147,6 +1147,12 @@ where
                         && tracker.pending() > 0
                         && let Some(viewer) = &viewer
                     {
+                        // A capacity pause, fault or interrupt can end a run on a tick
+                        // whose render projection was skipped. Refresh the bounded feed
+                        // without taking another scientific step.
+                        if viewer.latest()?.tick().get() != committed {
+                            handle.publish_current(&cx).await?;
+                        }
                         let epoch = viewer.latest()?;
                         emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
                     }

@@ -32,6 +32,9 @@ use flife_store::CommandJournal;
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
 
+mod stream_mp4;
+pub use stream_mp4::StreamingMp4;
+
 use crate::camera::{CameraPath, CameraView};
 use crate::found_on;
 use crate::memory::MemoryAdmission;

@@ -18,6 +18,9 @@
 //!   ([`flife_cli::encode_y4m`]), each slot a frame, its samples tagged
 //!   with what they hold and compressed, not converted. It plays where y4m
 //!   does not. The ffmpeg is checked before anything is written.
+//! - [`export_cinema_streamed_mp4`] feeds those same Y4M bytes to ffmpeg
+//!   during replay. It records their SHA-256 and publishes the compressed
+//!   movie alongside the lossless PNG sequence.
 //! - `manifest.json`, written last, so a directory without one holds an
 //!   export that did not finish. It records the timeline's and the
 //!   configuration's hashes, the ticks shown and the tick the session
@@ -31,7 +34,7 @@ use std::io::{BufWriter, Read, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
-use flife_cli::CameraPath;
+use flife_cli::{CameraPath, StreamingMp4};
 use flife_core::model::is_v2_model;
 use flife_core::{CoreError, Sha256Digest, Sha256Stream, V2Feature, ValidatedConfig};
 use flife_render::AffinityProjection;
@@ -384,7 +387,7 @@ pub struct ExportedVideo {
     pub file: String,
     /// What wrote it.
     pub encoder: String,
-    /// Its y4m colour space.
+    /// Its colour space (Y4M C420mpeg2 or H.264 yuv420p).
     pub colorspace: String,
     /// The RGB-to-YCbCr matrix.
     pub matrix: String,
@@ -411,8 +414,11 @@ pub struct ExportedVideo {
 pub struct ExportedEncoding {
     /// Its file name.
     pub file: String,
-    /// The video it encodes.
+    /// The source file, or `y4m:stdin` for a direct encode.
     pub source: String,
+    /// SHA-256 of the exact Y4M bytes fed to the direct encoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
     /// The first line of the ffmpeg's `-version`.
     pub ffmpeg: String,
     /// ffmpeg's arguments after the source ([`flife_cli::Y4M_TO_H264`]).
@@ -558,6 +564,31 @@ pub fn export_cinema(
     options: &CinemaOptions,
     out: &Path,
 ) -> Result<ExportManifest, CoreError> {
+    write_cinema(config, text, options, out, false)
+}
+
+/// Export the same verified replay frames and constant-clock H.264 movie
+/// while sending the Y4M samples directly to ffmpeg. The PNG sequence and
+/// manifest remain usable by the offline viewer. No raw movie file is needed.
+///
+/// # Errors
+/// As [`export_cinema`] for an MP4 export, including encoder preflight.
+pub fn export_cinema_streamed_mp4(
+    config: &ValidatedConfig,
+    text: &str,
+    options: &CinemaOptions,
+    out: &Path,
+) -> Result<ExportManifest, CoreError> {
+    write_cinema(config, text, options, out, true)
+}
+
+fn write_cinema(
+    config: &ValidatedConfig,
+    text: &str,
+    options: &CinemaOptions,
+    out: &Path,
+    stream_mp4: bool,
+) -> Result<ExportManifest, CoreError> {
     if out.exists() {
         return Err(storage(
             "create the export directory",
@@ -670,7 +701,7 @@ pub fn export_cinema(
             }),
     };
     // Check external H.264 encoder before creating `out` or running replay.
-    let ffmpeg = if options.mp4 {
+    let ffmpeg = if options.mp4 || stream_mp4 {
         if let Some(why) = &withheld {
             return Err(conflict(format!(
                 "an MP4 encodes the export's y4m video, which this export withholds: {why}"
@@ -691,7 +722,7 @@ pub fn export_cinema(
             .unwrap_or_else(|| export_scratch_bytes(validated.size, with_video)),
     };
 
-    let video_path = out.join(VIDEO_FILE);
+    let video_path = out.join(if stream_mp4 { ENCODED_FILE } else { VIDEO_FILE });
     let mut encoder = PngEncoder::new();
     let mut frames = Vec::with_capacity(planned.len());
     let mut color_mappings: Vec<String> = Vec::new();
@@ -724,6 +755,7 @@ pub fn export_cinema(
                     &video_path,
                     first.drawable,
                     options.frames_per_second,
+                    stream_mp4,
                 )?))
             } else {
                 Ok(None)
@@ -802,22 +834,12 @@ pub fn export_cinema(
             planned.len()
         )));
     }
-    let video = video
-        .map(|video| video.finish(options.frames_per_second, &counts))
-        .transpose()?;
-    let encoded = match (ffmpeg, &video) {
-        (Some(ffmpeg), Some(_)) => {
-            let path = out.join(ENCODED_FILE);
-            flife_cli::encode_y4m(&video_path, &path)?;
-            Some(ExportedEncoding {
-                file: ENCODED_FILE.to_owned(),
-                source: VIDEO_FILE.to_owned(),
-                ffmpeg,
-                settings: flife_cli::Y4M_TO_H264.join(" "),
-                sha256: file_sha256(&path)?,
-            })
+    let (video, encoded) = match video {
+        Some(video) => {
+            let (video, encoded) = video.finish(options.frames_per_second, &counts, ffmpeg)?;
+            (Some(video), encoded)
         }
-        _ => None,
+        None => (None, None),
     };
 
     let first = planned.first();
@@ -941,10 +963,15 @@ pub fn slot_counts(walls: &[f64], fps: NonZeroU32) -> Result<Vec<u64>, CoreError
     }
 }
 
+enum VideoTarget {
+    Raw(BufWriter<File>),
+    Stream(StreamingMp4),
+}
+
 /// The video being written.
 struct Video {
     path: PathBuf,
-    out: BufWriter<File>,
+    out: VideoTarget,
     hash: Sha256Stream,
     size: [u32; 2],
     nv12: FrameBuffer,
@@ -952,15 +979,19 @@ struct Video {
 }
 
 impl Video {
-    fn create(path: &Path, size: [u32; 2], fps: NonZeroU32) -> Result<Self, CoreError> {
+    fn create(path: &Path, size: [u32; 2], fps: NonZeroU32, streamed: bool) -> Result<Self, CoreError> {
         // Before the file, so a size the stream refuses leaves none.
         let header = y4m_header(size[0], size[1], (fps.get(), 1), Y4mColorspace::C420Mpeg2)
             .map_err(|error| CoreError::LayoutMismatch {
                 buffer: "export video header",
                 detail: error.to_string(),
             })?;
-        let file =
-            File::create_new(path).map_err(|error| storage("create the video", path, &error))?;
+        let out = if streamed {
+            VideoTarget::Stream(StreamingMp4::new(path)?)
+        } else {
+            let file = File::create_new(path).map_err(|error| storage("create the video", path, &error))?;
+            VideoTarget::Raw(BufWriter::new(file))
+        };
         let layout = FrameLayout::tight(PixelFormat::Nv12, size[0], size[1]).map_err(|error| {
             CoreError::LayoutMismatch {
                 buffer: "export video frame",
@@ -969,7 +1000,7 @@ impl Video {
         })?;
         let mut video = Self {
             path: path.to_owned(),
-            out: BufWriter::new(file),
+            out,
             hash: Sha256Stream::new(),
             size,
             nv12: FrameBuffer::new(layout),
@@ -981,9 +1012,11 @@ impl Video {
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.hash.update(bytes);
-        self.out
-            .write_all(bytes)
-            .map_err(|error| storage("write the video", &self.path, &error))
+        match &mut self.out {
+            VideoTarget::Raw(file) => file.write_all(bytes),
+            VideoTarget::Stream(encoder) => encoder.write_all(bytes),
+        }
+        .map_err(|error| storage("write the video", &self.path, &error))
     }
 
     /// Fill the next `slots` slots with `rgba`.
@@ -1016,18 +1049,46 @@ impl Video {
         Ok(())
     }
 
-    fn finish(self, fps: NonZeroU32, counts: &[u64]) -> Result<ExportedVideo, CoreError> {
-        let path = self.path;
-        let file = self
-            .out
-            .into_inner()
-            .map_err(|error| storage("write the video", &path, error.error()))?;
-        file.sync_all()
-            .map_err(|error| storage("write the video", &path, &error))?;
-        Ok(ExportedVideo {
-            file: VIDEO_FILE.to_owned(),
-            encoder: "fmn-codec y4m".to_owned(),
-            colorspace: "C420mpeg2".to_owned(),
+    fn finish(
+        self,
+        fps: NonZeroU32,
+        counts: &[u64],
+        ffmpeg: Option<String>,
+    ) -> Result<(ExportedVideo, Option<ExportedEncoding>), CoreError> {
+        let raw_digest = self.hash.finish().to_hex();
+        let streamed = matches!(&self.out, VideoTarget::Stream(_));
+        match self.out {
+            VideoTarget::Raw(out) => {
+                let file = out.into_inner().map_err(|error| storage("write the video", &self.path, error.error()))?;
+                file.sync_all().map_err(|error| storage("write the video", &self.path, &error))?;
+            }
+            VideoTarget::Stream(encoder) => encoder.finish()?,
+        }
+        let encoded = if let Some(version) = ffmpeg {
+            let path = self.path.with_file_name(ENCODED_FILE);
+            if !streamed {
+                flife_cli::encode_y4m(&self.path, &path)?;
+            }
+            Some(ExportedEncoding {
+                file: ENCODED_FILE.to_owned(),
+                source: if streamed { "y4m:stdin" } else { VIDEO_FILE }.to_owned(),
+                source_sha256: streamed.then(|| raw_digest.clone()),
+                ffmpeg: version,
+                settings: flife_cli::Y4M_TO_H264.join(" "),
+                sha256: file_sha256(&path)?,
+            })
+        } else {
+            None
+        };
+        let (file, encoder, colorspace, sha256) = match (streamed, &encoded) {
+            (true, Some(mp4)) => (ENCODED_FILE, "ffmpeg libx264", "yuv420p", mp4.sha256.clone()),
+            (true, None) => return Err(conflict("missing streamed MP4 encoder information".into())),
+            (false, _) => (VIDEO_FILE, "fmn-codec y4m", "C420mpeg2", raw_digest),
+        };
+        let video = ExportedVideo {
+            file: file.to_owned(),
+            encoder: encoder.to_owned(),
+            colorspace: colorspace.to_owned(),
             matrix: "bt709".to_owned(),
             range: "limited".to_owned(),
             chroma_siting: "left".to_owned(),
@@ -1036,8 +1097,9 @@ impl Video {
             slots: counts.iter().sum(),
             repeated: counts.iter().map(|&count| count.saturating_sub(1)).sum(),
             dropped: counts.iter().filter(|&&count| count == 0).count() as u64,
-            sha256: self.hash.finish().to_hex(),
-        })
+            sha256,
+        };
+        Ok((video, encoded))
     }
 }
 

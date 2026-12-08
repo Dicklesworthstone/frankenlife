@@ -167,7 +167,7 @@ pub use persist::{
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,
-    RenderOptions, RenderProjection, RenderRecord, RenderedRun, Y4M_TO_H264, encode_y4m,
+    RenderOptions, RenderProjection, RenderRecord, RenderedRun, StreamingMp4, Y4M_TO_H264, encode_y4m,
     encoding_bytes, render, render_run, render_run_at, resolve_color_mapping,
     validate_v2_visual_style, video_encoder,
 };

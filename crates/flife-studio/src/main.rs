@@ -229,6 +229,10 @@ struct Cli {
     /// before anything is written.
     #[arg(long, requires = "export")]
     export_mp4: bool,
+    /// Encode capture.mp4 during replay and keep the lossless PNG frames.
+    /// Pipes the raw video to ffmpeg without creating capture.y4m.
+    #[arg(long, requires = "export", conflicts_with = "export_mp4")]
+    export_stream_mp4: bool,
     /// Override the exported Cinema frame resolution (`1080p`, `4k`
     /// (`3840x2160`), `4k-square` (`2160x2160`), or `WIDTHxHEIGHT`, FL-050).
     /// Admitted up front against `[execution] maximum_total_bytes` (FL-043,
@@ -439,7 +443,12 @@ fn export_timeline(config: &ValidatedConfig, cli: &Cli, timeline: &Path, out: &P
         pixels_per_point: None,
         camera,
     };
-    match flife_studio::export_cinema(config, &text, &options, out) {
+    let result = if cli.export_stream_mp4 {
+        flife_studio::export_cinema_streamed_mp4(config, &text, &options, out)
+    } else {
+        flife_studio::export_cinema(config, &text, &options, out)
+    };
+    match result {
         Ok(manifest) => {
             print(&export_record(&manifest, out));
             ExitCode::SUCCESS
@@ -2524,7 +2533,11 @@ mod tests {
         let cli = parse(&["--export", "t", "--out", "d", "--export-mp4"])
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(cli.export_mp4);
+        assert!(parse(&["--export", "t", "--out", "d", "--export-stream-mp4"])
+            .unwrap_or_else(|e| panic!("{e}")).export_stream_mp4);
         for args in [
+            &["--export-stream-mp4"][..],
+            &["--export", "t", "--out", "d", "--export-mp4", "--export-stream-mp4"],
             // An export needs its directory, and the directory its export.
             &["--export", "t"][..],
             &["--out", "d"],

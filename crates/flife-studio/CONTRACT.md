@@ -46,8 +46,11 @@ writes that replay through FrankenManim's frame and encoding paths: a PNG a fram
 clock with its repeats and drops declared, and a manifest of the provenance (G10), the projection among it. Asked
 (`ExportOptions::mp4`, `--export-mp4`), it also encodes that y4m as H.264 MP4 with the ffmpeg on the `PATH`
 (`flife_cli::encode_y4m`): the samples tagged with what they hold, not converted, and the manifest names the
-ffmpeg, its arguments and the MP4's SHA-256. A
-resumed Studio records too: its header names where the session started (`TimelineStart`: the run directory's
+ffmpeg, its arguments and the MP4's SHA-256. For long exports, `--export-stream-mp4` sends the same fixed-rate
+Y4M samples directly to ffmpeg during replay. The output directory contains the lossless PNG sequence, the
+finished `capture.mp4` and the manifest. `encoded.source_sha256` identifies the exact raw stream, so it can
+be compared with the `video.sha256` of a Y4M export. The MP4 is published after successful replay and encoding.
+A resumed Studio records too: its header names where the session started (`TimelineStart`: the run directory's
 absolute path, the checkpoint restored and the tick opened at), the Studio pins that checkpoint for the timeline,
 and `replay` restores it (`flife_cli::restore_checkpoint`) instead of founding, then steps it to the tick opened
 at with the commands the book applied.

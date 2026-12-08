@@ -1596,3 +1596,43 @@ fn simulation_time_export_preserves_selection_of_newly_introduced_organism() {
         "SimulationTime frame 1 with newborn selection must match LiveCapture bit-for-bit"
     );
 }
+
+/// The direct encoder consumes the same slot sequence as the raw export.
+/// The uncompressed video never needs a directory entry.
+#[test]
+fn simulation_time_streamed_mp4_preserves_frames_timing_and_provenance() {
+    if flife_cli::video_encoder().is_err() { return; }
+    let model = preset_with(
+        &[("width", "16.0"), ("height", "16.0"), ("grid_width", "16"),
+          ("grid_height", "16"), ("initial_count", "4"), ("maximum_count", "32")],
+        "field-ecology-v1",
+        false,
+    );
+    let config = ValidatedConfig::from_toml(&model).expect("config");
+    let world = found(&config);
+    let text = timeline_text(&[
+        TimelineRecord::header(&config, [32, 32], Style::default()),
+        TimelineRecord::End { tick: 0, digest: world.digest().to_hex(), applied: Vec::new() },
+    ]);
+    let options = CinemaOptions {
+        resolution: Some([32, 32]),
+        ..CinemaOptions::cinema_1080p(NonZeroU32::MIN, NonZeroU64::MIN)
+    };
+    let raw_dir = fresh("stream-reference");
+    let raw = export_cinema(&config, &text, &options, &raw_dir).expect("raw export");
+    let out = fresh("stream-mp4");
+    let direct = flife_studio::export_cinema_streamed_mp4(&config, &text, &options, &out)
+        .expect("direct encode");
+    assert!(!out.join("capture.y4m").exists());
+    assert_eq!(direct.digest, raw.digest);
+    assert_eq!(direct.frames, raw.frames);
+    let video = direct.video.expect("published video");
+    assert_eq!(video.file, "capture.mp4");
+    let encoded = direct.encoded.expect("encoder provenance");
+    let raw_video = raw.video.expect("raw");
+    assert_eq!((video.size, video.frames_per_second, video.slots, video.dropped, video.repeated),
+        (raw_video.size, raw_video.frames_per_second, raw_video.slots, raw_video.dropped, raw_video.repeated));
+    assert_eq!(encoded.source_sha256.as_deref(), Some(raw_video.sha256.as_str()));
+    assert_eq!(video.sha256, encoded.sha256);
+    assert_eq!(video.sha256, Sha256Digest::of(&std::fs::read(out.join(&video.file)).expect("MP4")).to_hex());
+}

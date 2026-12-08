@@ -1112,17 +1112,31 @@ pub(crate) fn write_manifest(
     manifest: &serde_json::Value,
     durability: StoreDurability,
 ) -> Result<(), CoreError> {
-    let mut text =
-        serde_json::to_string_pretty(manifest).map_err(|error| CoreError::StateConflict {
+    write_manifest_files(run_dir, manifest, durability, None)
+}
+
+/// A timed invocation keeps its full manifest even after another command
+/// publishes a new latest manifest for the same run.
+fn write_manifest_files(
+    run_dir: &Path,
+    manifest: &serde_json::Value,
+    durability: StoreDurability,
+    interval_ticks: Option<(u64, u64)>,
+) -> Result<(), CoreError> {
+    let mut bytes =
+        serde_json::to_vec_pretty(manifest).map_err(|error| CoreError::StateConflict {
             operation: "encode run manifest",
             detail: error.to_string(),
         })?;
-    text.push('\n');
+    bytes.push(b'\n');
+    if let Some((from, to)) = interval_ticks {
+        archive_interval(run_dir, &bytes, from, to, durability)?;
+    }
     let temporary = run_dir.join(format!("{MANIFEST_FILE}.partial"));
     let path = run_dir.join(MANIFEST_FILE);
     let mut file = File::create(&temporary)
         .map_err(|error| storage("write run manifest", &temporary, &error))?;
-    file.write_all(text.as_bytes())
+    file.write_all(&bytes)
         .map_err(|error| storage("write run manifest", &temporary, &error))?;
     if durability == StoreDurability::PowerLoss {
         file.sync_all()
@@ -1135,6 +1149,63 @@ pub(crate) fn write_manifest(
         File::open(run_dir)
             .and_then(|directory| directory.sync_all())
             .map_err(|error| storage("flush run directory", run_dir, &error))?;
+    }
+    Ok(())
+}
+
+/// Publish a content-addressed observation using a separate inode from the
+/// replaceable latest manifest. Preserve a conflicting existing file.
+fn archive_interval(
+    run_dir: &Path,
+    bytes: &[u8],
+    from: u64,
+    to: u64,
+    durability: StoreDurability,
+) -> Result<(), CoreError> {
+    let directory = run_dir.join("intervals");
+    fs::create_dir_all(&directory)
+        .map_err(|error| storage("create interval directory", &directory, &error))?;
+    let digest = Sha256Digest::of(bytes).to_hex();
+    let path = directory.join(format!("{from:020}-{to:020}-{digest}.json"));
+    let mut staged = tempfile::NamedTempFile::new_in(&directory)
+        .map_err(|error| storage("stage wall interval", &directory, &error))?;
+    staged
+        .write_all(bytes)
+        .map_err(|error| storage("write wall interval", staged.path(), &error))?;
+    if durability == StoreDurability::PowerLoss {
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|error| storage("flush wall interval", staged.path(), &error))?;
+    }
+    match staged.persist_noclobber(&path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            let existing = File::open(&path)
+                .map_err(|error| storage("open existing wall interval", &path, &error))?;
+            let mut saved = Vec::with_capacity(bytes.len());
+            (&existing)
+                .take((bytes.len() as u64).saturating_add(1))
+                .read_to_end(&mut saved)
+                .map_err(|error| storage("read existing wall interval", &path, &error))?;
+            if saved != bytes {
+                return Err(CoreError::StateConflict {
+                    operation: "publish wall interval",
+                    detail: format!("existing observation differs at {}", path.display()),
+                });
+            }
+            if durability == StoreDurability::PowerLoss {
+                existing
+                    .sync_all()
+                    .map_err(|error| storage("flush existing wall interval", &path, &error))?;
+            }
+        }
+        Err(error) => return Err(storage("publish wall interval", &path, &error.error)),
+    }
+    if durability == StoreDurability::PowerLoss {
+        File::open(&directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| storage("flush interval directory", &directory, &error))?;
     }
     Ok(())
 }
@@ -1324,7 +1395,12 @@ pub(crate) fn write_run_manifest(
         results,
         artifacts,
     );
-    write_manifest(target.run_dir, &manifest, target.durability)
+    write_manifest_files(
+        target.run_dir,
+        &manifest,
+        target.durability,
+        wall_interval.map(|interval| (interval.from_tick, closed.boundary.tick.get())),
+    )
 }
 
 /// Build and durably write Appendix B.1 `manifest.json` when a kept Studio
@@ -2905,6 +2981,35 @@ mod tests {
     use flife_engine::{
         Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS,
     };
+
+    #[test]
+    fn interval_retry_preserves_distinct_evidence_at_the_same_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{MANIFEST_FILE, StoreDurability, write_manifest_files};
+
+        let root = tempfile::tempdir()?;
+        let first = serde_json::json!({ "results": { "elapsed_millis": 19 } });
+        let second = serde_json::json!({ "results": { "elapsed_millis": 20 } });
+        let save = |manifest| {
+            write_manifest_files(root.path(), manifest, StoreDurability::PowerLoss, Some((7, 7)))
+        };
+        save(&first)?;
+        save(&first)?;
+        let directory = root.path().join("intervals");
+        let first_path = std::fs::read_dir(&directory)?.next().expect("first interval")?.path();
+        assert_eq!(std::fs::read_dir(&directory)?.count(), 1);
+        save(&second)?;
+        assert_eq!(std::fs::read_dir(&directory)?.count(), 2);
+        let latest = root.path().join(MANIFEST_FILE);
+        let latest_bytes = std::fs::read(&latest)?;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&latest_bytes)?, second);
+
+        std::fs::write(&first_path, b"damaged evidence")?;
+        assert!(matches!(save(&first), Err(flife_core::CoreError::StateConflict { .. })));
+        assert_eq!(std::fs::read(&first_path)?, b"damaged evidence");
+        assert_eq!(std::fs::read(latest)?, latest_bytes);
+        Ok(())
+    }
 
     /// JSON designs are read back by pooled analysis. The wire representation
     /// must retain the exact runtime payload, including signed zero, all 32

@@ -720,6 +720,7 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
     fs::write(&config, model).expect("write ecology");
     let run_dir = root.join("run");
     let mut from = 0;
+    let mut observations = Vec::new();
     for fresh in [true, false] {
         let mut call = Command::new(env!("CARGO_BIN_EXE_flife"));
         if fresh {
@@ -750,9 +751,14 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
         let metrics = records.iter().rfind(|r| r["record"] == "metrics").expect("closing metrics");
         assert_eq!(metrics["tick"], tick);
         assert_eq!(metrics["sampled"]["source_tick"], tick);
-        let manifest: serde_json::Value = serde_json::from_slice(
-            &fs::read(run_dir.join("manifest.json")).expect("durable manifest")
-        ).expect("manifest JSON");
+        let bytes = fs::read(run_dir.join("manifest.json")).expect("durable manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&bytes).expect("manifest JSON");
+        let hash = flife_core::canonical::Sha256Digest::of(&bytes).to_hex();
+        let receipt = run_dir
+            .join("intervals")
+            .join(format!("{from:020}-{tick:020}-{hash}.json"));
+        assert_eq!(fs::read(&receipt).expect("timed observation"), bytes);
+        observations.push((receipt, bytes));
         let interval = &end["wall_interval"];
         assert_eq!(interval["elapsed_millis"], end["stop"]["elapsed_millis"]);
         assert_eq!(interval["from_tick"], from);
@@ -770,6 +776,11 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
         let restored: serde_json::Value = serde_json::from_str(text.lines().last().expect("end"))
             .expect("restored record");
         assert_eq!(restored["digest"], end["digest"]);
+        let intervals = fs::read_dir(run_dir.join("intervals")).expect("interval history");
+        assert_eq!(intervals.count(), observations.len());
+        for (path, expected) in &observations {
+            assert_eq!(&fs::read(path).expect("preserved observation"), expected);
+        }
         from = tick;
     }
 }

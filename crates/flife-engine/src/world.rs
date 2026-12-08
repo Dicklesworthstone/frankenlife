@@ -5332,7 +5332,12 @@ impl Scratch {
         // Every per-organism list is reserved for the largest population too
         // (FL-043), so the footprint taken now bounds every later tick.
         let rows = capacity_of(rules)?;
-        let mut field = FieldWork::new(&rules.grid, &limits, workers(workers_configured)?)?;
+        let mut field = FieldWork::for_plans(
+            &rules.plan,
+            rules.v2.trail_plan(),
+            &limits,
+            workers(workers_configured)?,
+        )?;
         if source_kernels.is_empty() {
             field.reserve_supports(sources, &rules.kernel)?;
         } else {

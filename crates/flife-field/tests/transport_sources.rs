@@ -308,6 +308,36 @@ fn cfl_bound_subcycles_instead_of_going_negative() {
 }
 
 #[test]
+fn transport_workers_reserve_one_intermediate_plane_only_if_either_carrier_subcycles() {
+    use std::num::NonZeroUsize;
+
+    let square = grid(32, 32, 32.0, 32.0);
+    let one = plan(square, 0.15, 0.0);
+    let multi = plan(square, 75.0, 0.0);
+    assert_eq!(one.substeps(), 1);
+    assert!(multi.substeps() > 1);
+    let limits = BufferLimits::host();
+    let mut single = FieldWork::for_plans(&one, Some(&one), &limits, NonZeroUsize::MIN)
+        .expect("single-substep work");
+    let mut trail = FieldWork::for_plans(&one, Some(&multi), &limits, NonZeroUsize::MIN)
+        .expect("subcycled trail work");
+    let mut material = FieldWork::for_plans(&multi, None, &limits, NonZeroUsize::MIN)
+        .expect("subcycled material work");
+    for workers in [1, 4, 2] {
+        let count = NonZeroUsize::new(workers).expect("workers");
+        single.set_workers(count).expect("resize");
+        trail.set_workers(count).expect("resize");
+        material.set_workers(count).expect("resize");
+        let planes = square.cell_count() * 4 * workers as u64;
+        assert_eq!(
+            material.allocated_bytes(),
+            single.allocated_bytes() + planes
+        );
+        assert_eq!(trail.allocated_bytes(), material.allocated_bytes());
+    }
+}
+
+#[test]
 fn transport_refuses_what_it_cannot_run() {
     let square = grid(8, 8, 8.0, 8.0);
     let too_fast = 128.0 * 0.5 * f64::from(MAX_SUBSTEPS) * 1.5;

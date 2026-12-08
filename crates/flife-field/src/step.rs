@@ -442,6 +442,7 @@ pub struct FieldWork {
     grid: FieldGrid,
     limits: BufferLimits,
     transport: Vec<TransportScratch>,
+    subcycles: bool,
     supports: Vec<SourceSupport>,
     /// Per-worker F64 cell accumulators, reserved only for fused source kernels
     /// (`flife-ze4`). Empty (0 bytes) for `normalized-truncated-minimum-image-gaussian-v1`.
@@ -470,10 +471,41 @@ impl FieldWork {
         limits: &BufferLimits,
         workers: NonZeroUsize,
     ) -> Result<Self, CoreError> {
+        Self::with_subcycling(grid, limits, workers, true)
+    }
+
+    /// Reserve transport scratch for the configured material and optional trail
+    /// plans. Single-substep plans write directly into the candidate field.
+    /// Use [`Self::new`] for an unknown or changing substep requirement.
+    ///
+    /// # Errors
+    /// As [`Self::new`], or [`CoreError::LayoutMismatch`] for different grids.
+    pub fn for_plans(
+        material: &TransportPlan,
+        trail: Option<&TransportPlan>,
+        limits: &BufferLimits,
+        workers: NonZeroUsize,
+    ) -> Result<Self, CoreError> {
+        if trail.is_some_and(|plan| plan.grid() != material.grid()) {
+            return Err(crate::layout::mismatch(
+                "material and trail transport plans must share a grid".into(),
+            ));
+        }
+        let subcycles = material.substeps() > 1 || trail.is_some_and(|plan| plan.substeps() > 1);
+        Self::with_subcycling(material.grid(), limits, workers, subcycles)
+    }
+
+    fn with_subcycling(
+        grid: &FieldGrid,
+        limits: &BufferLimits,
+        workers: NonZeroUsize,
+        subcycles: bool,
+    ) -> Result<Self, CoreError> {
         let mut work = Self {
             grid: *grid,
             limits: *limits,
             transport: Vec::new(),
+            subcycles,
             supports: Vec::new(),
             fused_accum: Vec::new(),
             fused: false,
@@ -736,7 +768,11 @@ impl FieldWork {
         let workers = workers.get();
         let mut added_transport = Vec::new();
         for _ in self.transport.len()..workers {
-            added_transport.push(TransportScratch::new(&self.grid, &self.limits)?);
+            added_transport.push(TransportScratch::for_subcycling(
+                &self.grid,
+                &self.limits,
+                self.subcycles,
+            )?);
         }
         let target_lanes = if self.fused {
             fused_lane_count(workers)?

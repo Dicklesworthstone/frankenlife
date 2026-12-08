@@ -193,6 +193,10 @@
   `offsets` (each bucket's first position in `order`, then the item count), `range` and `bucket` (one bucket),
   `occupied` (nonempty buckets, ascending), `largest` (the hotspot) and `allocated`. `Grants::bins` and
   `Deposits::bins` expose the last reduction's bins, and their `allocated` gives every scratch buffer's capacity.
+- `FieldWork::for_plans` sizes transport lanes for both configured carriers at founding and worker-count
+  changes. A single-substep world writes directly to the candidate field. A subcycled world alternates
+  each lane between its candidate plane and one reserved F32 intermediate plane, preserving a round
+  to F32 after every stencil. `FieldWork::new` reserves that plane for callers with changing plans.
 - FL-043: `allocated_bytes` on `TransportScratch`, `SourceSupport`, `FieldWork`, `Bins`, `Deposits` and `Grants`,
   each buffer at its capacity. `SourceKernel::candidate_bound(grid)`, the most candidate columns and rows one
   support takes (per axis `⌈2r/h⌉ + 5`, at most the axis); `SourceSupport::for_kernel(kernel, grid)`, a support

@@ -212,13 +212,12 @@ impl TransportPlan {
     }
 }
 
-/// Two reusable plane buffers for subcycling, allocated once and admitted
-/// like any other buffer (§9.4).
+/// One reusable plane for subcycling, alternated with the candidate plane (§9.4).
+/// A lane reserved for single-substep transport carries only the grid size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportScratch {
     cells: usize,
-    first: Vec<f32>,
-    second: Vec<f32>,
+    intermediate: Vec<f32>,
 }
 
 impl TransportScratch {
@@ -228,30 +227,52 @@ impl TransportScratch {
     /// [`CoreError::BudgetExhausted`] above `limits`;
     /// [`CoreError::AllocationFailed`] if the host refuses.
     pub fn new(grid: &FieldGrid, limits: &BufferLimits) -> Result<Self, CoreError> {
+        Self::for_subcycling(grid, limits, true)
+    }
+
+    pub(crate) fn for_subcycling(
+        grid: &FieldGrid,
+        limits: &BufferLimits,
+        subcycles: bool,
+    ) -> Result<Self, CoreError> {
         let cells = usize::try_from(grid.cell_count()).map_err(|_| overflow())?;
-        let bytes = grid.cell_count().checked_mul(4).ok_or_else(overflow)?;
-        limits.admit("transport scratch bytes", bytes)?;
-        let plane = || -> Result<Vec<f32>, CoreError> {
-            let mut data = Vec::new();
-            data.try_reserve_exact(cells)
+        let mut intermediate = Vec::new();
+        if subcycles {
+            let bytes = grid.cell_count().checked_mul(4).ok_or_else(overflow)?;
+            limits.admit("transport scratch bytes", bytes)?;
+            intermediate
+                .try_reserve_exact(cells)
                 .map_err(|_| CoreError::AllocationFailed {
                     buffer: "transport scratch",
                     bytes,
                 })?;
-            data.resize(cells, 0.0);
-            Ok(data)
-        };
+            intermediate.resize(cells, 0.0);
+        }
         Ok(Self {
             cells,
-            first: plane()?,
-            second: plane()?,
+            intermediate,
         })
     }
 
-    /// Bytes its two planes hold (FL-043).
+    fn check(&self, cells: usize, substeps: u32) -> Result<(), CoreError> {
+        if self.cells != cells {
+            return Err(mismatch(format!(
+                "transport scratch for {} cells on a grid of {cells}",
+                self.cells
+            )));
+        }
+        if substeps > 1 && self.intermediate.len() != cells {
+            return Err(mismatch(format!(
+                "{substeps} transport substeps require a reserved intermediate plane"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Bytes its intermediate plane holds (FL-043).
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {
-        capacity_bytes(&self.first).saturating_add(capacity_bytes(&self.second))
+        capacity_bytes(&self.intermediate)
     }
 }
 
@@ -310,16 +331,7 @@ pub fn transport_on(
     expected.ensure_compatible(next.layout())?;
     let cells = usize::try_from(plan.grid.cell_count()).map_err(|_| overflow())?;
     for scratch in scratches.iter() {
-        if scratch.cells != scratch.first.len()
-            || scratch.cells != scratch.second.len()
-            || scratch.cells != cells
-        {
-            return Err(mismatch(format!(
-                "transport scratch for {} cells on a grid of {}",
-                scratch.cells,
-                plan.grid.cell_count()
-            )));
-        }
+        scratch.check(cells, plan.substeps)?;
     }
     let width = usize::try_from(plan.grid.cells_x()).map_err(|_| overflow())?;
     let height = usize::try_from(plan.grid.cells_y()).map_err(|_| overflow())?;
@@ -444,16 +456,7 @@ pub fn transport_range_on(
         )));
     }
     for scratch in scratches.iter() {
-        if scratch.cells != scratch.first.len()
-            || scratch.cells != scratch.second.len()
-            || scratch.cells != cells
-        {
-            return Err(mismatch(format!(
-                "transport scratch for {} cells on a grid of {}",
-                scratch.cells,
-                plan.grid.cell_count()
-            )));
-        }
+        scratch.check(cells, plan.substeps)?;
     }
     let planes = plane_range.len();
     if planes == 0 {
@@ -924,7 +927,7 @@ struct Coefficients {
 }
 
 /// `substeps` applications of the stencil from `source` into `target`,
-/// alternating through the scratch planes.
+/// alternating between the candidate and one intermediate plane.
 fn diffuse(
     coefficients: &Coefficients,
     substeps: u32,
@@ -932,26 +935,35 @@ fn diffuse(
     target: &mut [f32],
     scratch: &mut TransportScratch,
 ) {
+    subcycle(substeps, source, target, scratch, |src, dst| {
+        stencil(coefficients, src, dst);
+    });
+}
+
+/// Choose the first destination by parity so the last substep always lands
+/// in the candidate. Each call still rounds to F32 before the next stencil.
+fn subcycle(
+    substeps: u32,
+    source: &[f32],
+    target: &mut [f32],
+    scratch: &mut TransportScratch,
+    stencil: impl Fn(&[f32], &mut [f32]),
+) {
     if substeps <= 1 {
-        stencil(coefficients, source, target);
+        stencil(source, target);
         return;
     }
-    stencil(coefficients, source, &mut scratch.first);
-    let mut latest_in_first = true;
-    for _ in 2..substeps {
-        if latest_in_first {
-            stencil(coefficients, &scratch.first, &mut scratch.second);
-        } else {
-            stencil(coefficients, &scratch.second, &mut scratch.first);
-        }
-        latest_in_first = !latest_in_first;
-    }
-    let last = if latest_in_first {
-        &scratch.first
+    let intermediate = scratch.intermediate.as_mut_slice();
+    if substeps.is_multiple_of(2) {
+        stencil(source, intermediate);
+        stencil(intermediate, target);
     } else {
-        &scratch.second
-    };
-    stencil(coefficients, last, target);
+        stencil(source, target);
+    }
+    for _ in 0..(substeps - 1) / 2 {
+        stencil(target, intermediate);
+        stencil(intermediate, target);
+    }
 }
 
 /// One periodic five-point step in the reference arithmetic.
@@ -1456,16 +1468,7 @@ fn validate_flux_inputs(
         }
     }
     for scratch in scratches {
-        if scratch.cells != scratch.first.len()
-            || scratch.cells != scratch.second.len()
-            || scratch.cells != cells
-        {
-            return Err(mismatch(format!(
-                "transport scratch for {} cells on a grid of {}",
-                scratch.cells,
-                plan.grid.cell_count()
-            )));
-        }
+        scratch.check(cells, plan.substeps)?;
     }
     Ok(cells)
 }
@@ -1605,16 +1608,7 @@ pub(crate) fn transport_dual_carrier_on(
                 )));
             }
             for scratch in scratches.iter() {
-                if scratch.cells != scratch.first.len()
-                    || scratch.cells != scratch.second.len()
-                    || scratch.cells != cells
-                {
-                    return Err(mismatch(format!(
-                        "transport scratch for {} cells on a grid of {}",
-                        scratch.cells,
-                        plan.grid.cell_count()
-                    )));
-                }
+                scratch.check(cells, plan.substeps)?;
             }
             Ok(cells)
         };
@@ -1812,26 +1806,9 @@ fn diffuse_flux(
     target: &mut [f32],
     scratch: &mut TransportScratch,
 ) {
-    if substeps <= 1 {
-        stencil_flux(flux, source, target);
-        return;
-    }
-    stencil_flux(flux, source, &mut scratch.first);
-    let mut latest_in_first = true;
-    for _ in 2..substeps {
-        if latest_in_first {
-            stencil_flux(flux, &scratch.first, &mut scratch.second);
-        } else {
-            stencil_flux(flux, &scratch.second, &mut scratch.first);
-        }
-        latest_in_first = !latest_in_first;
-    }
-    let last = if latest_in_first {
-        &scratch.first
-    } else {
-        &scratch.second
-    };
-    stencil_flux(flux, last, target);
+    subcycle(substeps, source, target, scratch, |src, dst| {
+        stencil_flux(flux, src, dst);
+    });
 }
 
 #[inline]
@@ -2517,6 +2494,65 @@ mod tests {
             let fast: Vec<u32> = fast.iter().map(|v| v.to_bits()).collect();
             let checked: Vec<u32> = checked.iter().map(|v| v.to_bits()).collect();
             assert_eq!(fast, checked, "flux {width} x {height}");
+        }
+    }
+
+    #[test]
+    fn subcycles_match_repeated_checked_stencils_for_odd_and_even_counts() {
+        use super::{TransportScratch, diffuse, diffuse_flux};
+
+        let width = 8;
+        let height = 4;
+        let cells = width * height;
+        let source = plane(cells, 193);
+        let coefficients = Coefficients {
+            width,
+            height,
+            center: 0.5,
+            r_x: 0.125,
+            r_y: 0.125,
+        };
+        let edge_x: Vec<_> = (0..cells).map(|c| (c % 4) as f64 / 32.0).collect();
+        let edge_y: Vec<_> = (0..cells).map(|c| (c % 3) as f64 / 16.0).collect();
+        let flux = FluxCoefficients {
+            width,
+            height,
+            edge_x: &edge_x,
+            edge_y: &edge_y,
+        };
+        for substeps in 1..=7 {
+            let mut scratch = TransportScratch {
+                cells,
+                intermediate: if substeps == 1 {
+                    Vec::new()
+                } else {
+                    vec![f32::NAN; cells]
+                },
+            };
+            for variable_edges in [false, true] {
+                let mut reference = source.clone();
+                let mut output = vec![f32::NAN; cells];
+                for _ in 0..substeps {
+                    if variable_edges {
+                        stencil_flux_checked(&flux, &reference, &mut output);
+                    } else {
+                        stencil_checked(&coefficients, &reference, &mut output);
+                    }
+                    std::mem::swap(&mut reference, &mut output);
+                }
+                if variable_edges {
+                    diffuse_flux(&flux, substeps, &source, &mut output, &mut scratch);
+                } else {
+                    diffuse(&coefficients, substeps, &source, &mut output, &mut scratch);
+                }
+                for (got, expected) in output.iter().zip(reference) {
+                    assert_eq!(
+                        got.to_bits(),
+                        expected.to_bits(),
+                        "{substeps} {variable_edges}"
+                    );
+                }
+            }
         }
     }
 

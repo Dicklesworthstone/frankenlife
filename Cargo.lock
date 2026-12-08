@@ -821,6 +821,7 @@ dependencies = [
  "flife-neural",
  "fnp-random",
  "ft-kernel-metal",
+ "serde_json",
 ]
 
 [[package]]

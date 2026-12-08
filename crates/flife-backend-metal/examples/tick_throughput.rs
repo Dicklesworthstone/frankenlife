@@ -30,6 +30,19 @@
 //! does not preflight its aggregate footprint in either schedule. Population
 //! min/max cover the opening boundary and every published tick. Rates and
 //! simulated time cover only the measured interval.
+//!
+//! For one uninterrupted headless window of an evolving world, run
+//! `--sustain SECONDS WORKERS WARMUP_TICKS CHOICE CONFIG`, for example
+//! `--sustain 600 32 40 metal presets/screenshot-world.toml`. Timing starts
+//! after warmup and finishes at the first committed boundary at or beyond
+//! the requested wall duration, or at a capacity pause or fault. The JSON
+//! record includes actual controller work, the population and topology range,
+//! step latency percentiles and the closing digest. A shortened timed run
+//! prints its partial measurements and exits unsuccessfully. Frame rate and
+//! interactive latency require a separate Studio run.
+
+#[path = "tick_throughput/sustained.rs"]
+mod sustained;
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -40,7 +53,7 @@ use flife_backend_metal::{
 };
 use flife_core::memory::MemoryAdmission;
 use flife_core::{CoreError, Sha256Digest, TickSpan, ValidatedConfig};
-use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
+use flife_engine::{Arrangement, NumericalProfile, Stepped, TickReport, World};
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
 
@@ -154,30 +167,27 @@ impl Measured {
             ..Self::default()
         }
     }
+
+    fn record(&mut self, report: &TickReport) {
+        self.committed_ticks += 1;
+        self.input_organism_ticks += report.input_population as u128;
+        self.fully_evaluated_ticks += u64::from(report.evaluated == report.input_population);
+        self.input_parameter_ticks += u128::from(report.input_parameters);
+        self.evaluations += report.evaluated as u128;
+        self.parameter_evaluations += u128::from(report.evaluated_parameters);
+        self.population_min = self.population_min.min(report.live);
+        self.population_max = self.population_max.max(report.live);
+        self.births += report.births.len() as u128;
+        self.deaths += report.deaths.len() as u128;
+    }
 }
 
 /// Time exactly the requested committed ticks. The caller hashes outside this interval.
 fn block(world: &mut World, ticks: u64, measured: &mut Measured) -> Result<f64, CoreError> {
-    let bytes_per_parameter = world.quota().dtype().bytes();
     let start = Instant::now();
     for _ in 0..ticks {
-        // At the committed input boundary the quota contains only live genomes.
-        // Births and retirements in this candidate change the next tick's bank.
-        let input_live = world.population().len();
-        let input_parameters = world.quota().logical_bytes() / bytes_per_parameter;
         match world.step()? {
-            Stepped::Published(report) => {
-                measured.committed_ticks += 1;
-                measured.input_organism_ticks += input_live as u128;
-                measured.fully_evaluated_ticks += u64::from(report.evaluated == input_live);
-                measured.input_parameter_ticks += u128::from(input_parameters);
-                measured.evaluations += report.evaluated as u128;
-                measured.parameter_evaluations += u128::from(report.evaluated_parameters);
-                measured.population_min = measured.population_min.min(report.live);
-                measured.population_max = measured.population_max.max(report.live);
-                measured.births += report.births.len() as u128;
-                measured.deaths += report.deaths.len() as u128;
-            }
+            Stepped::Published(report) => measured.record(&report),
             other => {
                 return Err(CoreError::StateConflict {
                     operation: "tick_throughput",
@@ -335,7 +345,12 @@ fn result_row(entry: &Entry, rate: f64, baseline: f64) -> String {
 fn main() -> Result<(), CoreError> {
     let mut sequential = false;
     let mut positional = Vec::new();
-    for arg in std::env::args().skip(1) {
+    let mut arguments = std::env::args().skip(1).peekable();
+    if arguments.peek().is_some_and(|first| first == "--sustain") {
+        arguments.next();
+        return sustained::run(arguments);
+    }
+    for arg in arguments {
         if arg == "--sequential" {
             sequential = true;
         } else {
@@ -493,8 +508,7 @@ mod tests {
         assert_eq!(median(&[3.0]), 3.0);
     }
 
-    #[test]
-    fn sweep_rates_use_the_input_banks_across_births_and_topology_changes() {
+    pub(super) fn turnover_world(maximum_count: u32) -> World {
         let mut model = RunConfig::from_toml(PRESET).expect("preset");
         model.world.width = 32.0;
         model.world.height = 32.0;
@@ -503,7 +517,7 @@ mod tests {
         model.sources.count = 1;
         model.sources.sigma_world_units = 3.0;
         model.population.initial_count = 4;
-        model.population.maximum_count = 128;
+        model.population.maximum_count = maximum_count;
         model.population.initial_energy = 8.0;
         model.controller.evaluation_interval_ticks = 4;
         model.controller.canonical_weight_dtype = "f16".to_owned();
@@ -511,15 +525,17 @@ mod tests {
         model.reproduction.cooldown_seconds = 0.0;
         model.architecture_mutation.probability_per_birth = 1.0;
         let config = validate(model).expect("turnover config");
-        let make_world = || {
-            World::found(
-                &config,
-                Arrangement::FreeList,
-                NumericalProfile::reference_f32().expect("profile"),
-            )
-            .expect("world")
-        };
-        let mut oracle = make_world();
+        World::found(
+            &config,
+            Arrangement::FreeList,
+            NumericalProfile::reference_f32().expect("profile"),
+        )
+        .expect("world")
+    }
+
+    #[test]
+    fn sweep_rates_use_the_input_banks_across_births_and_topology_changes() {
+        let mut oracle = turnover_world(128);
         let mut expected_organisms = 0_u128;
         let mut expected_parameters = 0_u128;
         for _ in 0..4 {
@@ -537,7 +553,7 @@ mod tests {
                 Stepped::Published(_)
             ));
         }
-        let mut world = make_world();
+        let mut world = turnover_world(128);
         let opening_live = world.population().len();
         let opening_parameters = world.quota().logical_bytes() / world.quota().dtype().bytes();
         let mut measured = Measured::starting_at(opening_live);

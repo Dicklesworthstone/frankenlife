@@ -275,6 +275,9 @@ each runs and owns the field.
   - a population at the host's bound;
   - the host's and the package's genome parameters, rebuilt;
   - the entrants' list for both populations, at twice its length.
+- A field restore checks the encoded grid, item count and payload length before allocating its field buffers.
+  Each plane and vascular edge array is decoded into its destination in page-sized blocks. The reader finishes
+  the field stream and verifies its digest before opening the genome stream.
 - FL-043, a streamed restore: `World::read_checkpoint` decodes the genome chunk a record at a time through
   `CheckpointReader::stream`. Before each genome the window is filled to the most its fixed part can take (its
   identity, topology, parent, traits and sensing), then to its parameters' bytes once their count is read; the
@@ -282,9 +285,8 @@ each runs and owns the field.
   over a whole container decodes exactly as before. Over a streamed chunk, the restore holds the rest of the
   checkpoint and one window, not the chunk.
 - FL-043, the restore's phase: `World::restored_bytes()` is what `World::read_checkpoint` held beside the world
-  it built: the bytes its reader held (`CheckpointReader::held_bytes()`, the whole container or all but a streamed
-  genome chunk) and the genome stream's window (`ChunkStream::held_bytes()`, 0 for a held chunk); 0 for a world
-  founded, cropped or otherwise built. It is not scientific state and enters no digest or checkpoint. Every admission of a
+  it built. It adds the retained bytes (`CheckpointReader::held_bytes()`) to the maximum of the field and
+  genome window allocations (`ChunkStream::held_bytes()`). A founded or cropped world reports zero. It is not scientific state and enters no digest or checkpoint. Every admission of a
   restored world carries it as `MemoryAdmission::restore`, and admits the restore as a phase of its own,
   `MemoryAdmission::restoring_bytes()`: the genome quota, state, field, scratch, `restore` and the reserve. Over the
   budget: `BudgetExhausted` ("peak memory while restoring (maximum_total_bytes)"). `peak_bytes` is the larger of

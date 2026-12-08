@@ -126,7 +126,9 @@ experiment knows what already ran and a report can list every run.
   its declared length (`None` when the manifest names no such chunk), for `CheckpointReader::parse_streamed`,
   which verifies it as it is read. `latest_valid_streaming(family, accept)` is `latest_valid` over it. Both skip
   in the same order and for the same reasons; a streamed chunk damaged in the store is refused by the reader's
-  stream, so its checkpoint is skipped as `latest_valid` would skip it. The command line restores this way.
+  stream, so its checkpoint is skipped as `latest_valid` would skip it.
+- `load_streams(sequence, families)` returns the retained bytes and independent length-limited files keyed by
+  family. Saved runs select the field and genome families and verify both as the world decodes.
 - `retain(n)` counts the newest `n` checkpoints that load and are accepted. It removes every manifest older than
   the oldest of them, then every chunk file that no remaining parseable manifest names. Invalid manifests newer
   than the oldest kept one stay, for inspection. With fewer than `n` valid checkpoints nothing is removed, and

@@ -610,8 +610,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   `logical_genome_bytes`), and the terms in bytes: `genomes` (the allocated genome quota), `state`, `field`,
   `scratch`, `births`, `render`, `checkpoint`, `package` (0 but for a transplant), `restore`, `reserve` and
   `backend`. `restore` is what a resumed world's restore held beside it (0 for a world founded): the checkpoint
-  without its genome chunk, which is streamed from the store a window at a time and verified at its end, and that
-  window (one page, 1 MiB, unless a genome's parameters take more). It is the restore's own phase: `genomes`,
+  with its field and genome payloads omitted, plus the larger of their two read windows. Field planes and vascular
+  edges decode directly into the world. The field window is released before reading genome records. It is the restore's own phase: `genomes`,
   `state`, `field`, `scratch`, `restore` and `reserve`, before the run's, which is every other term. `peak_bytes` is the larger phase, at most `budget_bytes`; a run that was not
   restored peaks at its run's phase. `end.controllers`
   carries `resident_peak_bytes`, the most the backend held after any batch, and `device_nanoseconds` (FL-029), the
@@ -915,10 +915,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - A metrics tracker re-founded on resume reads the committed world through `checkpoint_with`, without a copy.
 - FL-039:
   - Every restore from a run's store (`resume`, `render --run-dir`, `branch`, `discover`, `inspect`) streams the
-    checkpoint's genome chunk (FL-043, `ChunkStore::latest_valid_streaming`, or `load_streaming` for a named
-    sequence): it holds the world it builds, the rest of the checkpoint and one window, never the chunk whole.
-    The decoder verifies the genome chunk as it reads. A branch, discovery or inspection hashes the sealed
-    prefix and the held and streamed bytes in manifest order during restore to recover the exact container SHA-256.
+    field and genome chunks through `ChunkStore::load_streams`. The decoder checks each chunk's SHA-256 as it
+    finishes reading it. A branch, discovery or inspection hashes the sealed
+    prefix and the held and streamed bytes in manifest order to recover the exact container SHA-256. Canonically
+    ordered checkpoints produce this hash during restore.
     When choosing a tick it first verifies the environment chunk of each candidate. Historical replay of a
     volatile run also restores the newest valid command book, even when that checkpoint is later than the target.
   - A branch is a new session, `branch_session(SHA-256 of the parent checkpoint, name)`. Making the same branch again
@@ -1004,18 +1004,16 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     - the founding checkpoint's, which is streamed `pause-and-stream` whatever the configured mode
       (`CHECKPOINT_FIXED_BYTES`; `Checkpoints::stream_from`), never encoded whole;
     - `package`, from `World::admit_memory_beside`. It is the package's restored world (`World::held_bytes`: its
-      allocations now with its genomes' parameters), what its restore held (`World::restored_bytes`: the container
-      but its genome chunk, and one window), and the graft's own parts (`World::graft_bytes`). The graft is all or
+      allocations now with its genomes' parameters), what its restore held (the retained chunks and the larger
+      read window, reported by `World::restored_bytes`), and the graft's own parts (`World::graft_bytes`). The graft is all or
       none, so it makes a second field pair, a population at the host's bound and both worlds' genomes before it
       releases the host's: about a second host world.
 
     Reading holds the package's world and what its restore held; the graft holds the package's world, the host's
     and its parts. The sum bounds both phases. `read_package` never holds the container whole (FL-043): it hashes
-    `world.ckpt` a page at a time against the manifest's size and SHA-256, then holds the sealed prefix and every
-    chunk but the genomes in one buffer reserved for exactly them (the prefix is found in the file's first
-    `SEALED_PREFIX_MAX_BYTES`), and streams the genome chunk from the file through
-    `CheckpointReader::parse_streamed`, as a run's restore streams it from its store. It reads the file twice. No
-    backend is installed: no step is taken.
+    `world.ckpt` a page at a time against the manifest's size and SHA-256 and keeps the prefix from that pass.
+    The decoder then reads the field and genome ranges using `CheckpointReader::parse_with_sources`. It checks
+    every range against the authenticated prefix before returning the package world.
 - FL-040:
   - The tracker never reads the world after its start. It starts from the committed population (each organism's
     identity, genome, lineage, generation, birth tick and topology) and then folds each published report: births
@@ -1604,8 +1602,8 @@ seed 7:
 - `a_transplant_session_names_its_inputs`: changing the package, the host, the offset or the name changes it.
 - `a_transplant_is_admitted_with_its_package_or_refused` (FL-043). The test adds up the host's terms itself:
   quotas, footprint, `CHECKPOINT_FIXED_BYTES` and `RESERVE_BYTES`. The package's are its restored world, what its
-  restore held (`restored_bytes`: for this small package, whose genome chunk is under a page, its whole container,
-  checked) and the graft's parts, which exceed both worlds' genomes. A host whose budget is exactly their sum is
+  restore held (checked against the container length, both chunk lengths and the larger read window)
+  and the graft's parts, which exceed both worlds' genomes. A host whose budget is exactly their sum is
   admitted: `memory.package`, `checkpoint`, `render` 0, `backend` 0, and `peak_bytes` equal to the budget. One
   byte fewer is refused with `budget-exhausted`, "peak memory (maximum_total_bytes)", and no `DIR`, though that
   budget holds the host alone.
@@ -1791,7 +1789,9 @@ founder, birth and introduction issues one organism and one genome identity toge
 every run.
 
 `tests/memory_admission.rs` (20 tests, FL-043, about 50 s in a workspace run; a counting global allocator,
-`peak_alloc`, test only):
+`peak_alloc`, test only). The figures below were recorded with genome-only streaming. Current tests derive the expected
+restore term from the lengths of both streamed chunks and the maximum window.
+
 - `a_resume_streams_its_genomes_and_admits_what_it_held`: the preset's run, checkpointed at tick 8 with
   `pause-and-stream`, resumed under its own budget. `start.memory.restore` is the checkpoint the store loads
   without its genome chunk (3.08 MiB) and one 1 MiB window, of a 161.30 MiB container. The restore's phase,

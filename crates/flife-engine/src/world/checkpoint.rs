@@ -32,7 +32,9 @@
 //! bit.
 
 use flife_core::binary16::F16;
-use flife_core::checkpoint::{ByteReader, CHECKPOINT_PAGE_BYTES, CheckpointReader, CheckpointWriter, ChunkFamily, ChunkStream};
+use flife_core::checkpoint::{
+    ByteReader, CHECKPOINT_PAGE_BYTES, CheckpointReader, CheckpointWriter, ChunkFamily, ChunkStream,
+};
 use flife_core::clock::{Tick, stable_phase};
 use flife_core::ids::{
     Generation, GenomeId, IdSequence, LineageId, OrganismId, ResourceEpoch, SourceId,
@@ -804,13 +806,37 @@ impl World {
                 rules.grid.cells_y()
             )));
         }
+        // Refuse a short or oversized field before allocating two full field buffers.
+        // Widen the layout arithmetic so even the largest encoded dimensions fit.
+        let cells = u128::from(rules.grid.cell_count());
+        let values = cells * u128::from(expected_planes);
+        if u128::from(field_stream.items()) != values {
+            return Err(refuse(format!(
+                "the manifest counts {} items in chunk field, the grid requires {values}",
+                field_stream.items()
+            )));
+        }
+        let edge_values = if is_v2_chunk && rules.v2.vascular().is_some() {
+            2 * cells
+        } else {
+            0
+        };
+        let expected_bytes = (values + edge_values) * 4 + u128::from(is_v2_chunk);
+        if u128::from(field_stream.remaining()) != expected_bytes {
+            return Err(refuse(format!(
+                "field layout requires {expected_bytes} bytes after its shape, {} remain",
+                field_stream.remaining()
+            )));
+        }
         let mut field = FieldPair::zeroed_with_planes(rules.grid, expected_planes, &limits)?;
         let state = field.current_mut();
         for plane in 0..expected_planes {
-            let values = state.plane_mut(plane).ok_or_else(|| CoreError::LayoutMismatch {
-                buffer: "checkpoint field",
-                detail: format!("plane {plane} is missing"),
-            })?;
+            let values = state
+                .plane_mut(plane)
+                .ok_or_else(|| CoreError::LayoutMismatch {
+                    buffer: "checkpoint field",
+                    detail: format!("plane {plane} is missing"),
+                })?;
             read_field_values(&mut field_stream, values, |_, value| {
                 if value.is_finite() {
                     Ok(())
@@ -831,7 +857,9 @@ impl World {
             }
             if let Some(vascular) = rules.v2.vascular() {
                 field.enable_vascular(vascular.initial_conductance(), &limits)?;
-                let (east, north) = field.current_mut().vascular_edges_mut()
+                let (east, north) = field
+                    .current_mut()
+                    .vascular_edges_mut()
                     .ok_or_else(|| refuse("missing vascular edge buffers"))?;
                 for (axis, edges) in [("x", east), ("y", north)] {
                     read_field_values(&mut field_stream, edges, |cell, conductance| {
@@ -846,7 +874,6 @@ impl World {
                 }
             }
         }
-        counted(field_stream.items(), ChunkFamily::Field, field.current().as_slice().len())?;
         let field_window = field_stream.held_bytes();
         field_stream.finish()?;
 

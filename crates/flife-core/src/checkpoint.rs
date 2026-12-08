@@ -727,8 +727,15 @@ impl<'a> CheckpointReader<'a> {
         let mut sources = BTreeMap::new();
         if let Some(source) = source {
             sources.insert(streamed, source);
-        } else if CheckpointManifest::parse(held)?.entries().iter().any(|entry| entry.family == streamed) {
-            return Err(refuse(format!("chunk {} has no source to stream from", streamed.name())));
+        } else if CheckpointManifest::parse(held)?
+            .entries()
+            .iter()
+            .any(|entry| entry.family == streamed)
+        {
+            return Err(refuse(format!(
+                "chunk {} has no source to stream from",
+                streamed.name()
+            )));
         }
         Self::parse_with_sources(held, required, sources)
     }
@@ -752,7 +759,10 @@ impl<'a> CheckpointReader<'a> {
         let mut at = 0_u64;
         for entry in &manifest.entries {
             if let Some(source) = sources.remove(&entry.family) {
-                streams.push(StreamEntry { entry: *entry, source: Cell::new(Some(source)) });
+                streams.push(StreamEntry {
+                    entry: *entry,
+                    source: Cell::new(Some(source)),
+                });
                 entries.push(Entry {
                     family: entry.family,
                     version: entry.version,
@@ -929,7 +939,11 @@ impl<'a> CheckpointReader<'a> {
     /// chunk, [`CoreError::IncompatibleCheckpoint`] for another version or a
     /// second stream.
     pub fn stream(&self, family: ChunkFamily, version: u16) -> Result<ChunkStream<'a>, CoreError> {
-        let Some(stream) = self.streams.iter().find(|stream| stream.entry.family == family) else {
+        let Some(stream) = self
+            .streams
+            .iter()
+            .find(|stream| stream.entry.family == family)
+        else {
             let chunk = self.versioned(family, version)?;
             return Ok(ChunkStream {
                 what: family.name(),

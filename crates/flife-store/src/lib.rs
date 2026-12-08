@@ -1768,7 +1768,9 @@ impl ChunkStore {
                 )?;
                 for task in tasks {
                     if let LoadTask::Streamed {
-                        family, output: Some(file), ..
+                        family,
+                        output: Some(file),
+                        ..
                     } = task
                     {
                         sources.insert(family, file);
@@ -2572,15 +2574,20 @@ mod tests {
         assert_eq!(held.len() + streamed_bytes.len(), whole.len());
 
         let families = [ChunkFamily::Field, ChunkFamily::Genomes];
-        let (packed, mut sources) = store.load_streams(pub1.sequence, &families).expect("loads both streams");
+        let (packed, mut sources) = store
+            .load_streams(pub1.sequence, &families)
+            .expect("loads both streams");
         let mut expected_held = whole[..manifest.sealed_length()].to_vec();
         for entry in manifest.entries() {
             let start = manifest.sealed_length() + usize::try_from(entry.offset).expect("fits");
             let bytes = &whole[start..start + usize::try_from(entry.length).expect("fits")];
             if families.contains(&entry.family) {
                 let mut actual = Vec::new();
-                sources.remove(&entry.family).expect("chunk handle")
-                    .read_to_end(&mut actual).expect("reads chunk");
+                sources
+                    .remove(&entry.family)
+                    .expect("chunk handle")
+                    .read_to_end(&mut actual)
+                    .expect("reads chunk");
                 assert_eq!(actual, bytes);
             } else {
                 expected_held.extend_from_slice(bytes);

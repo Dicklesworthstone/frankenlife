@@ -92,9 +92,9 @@ use flife_engine::{Followed, OrganismSnapshot, ReproductionOutcome};
 use flife_render::{AffinityProjection, Metrics};
 use flife_runtime::Outcome;
 use flife_studio::{
-    Brush, BrushPreview, CameraInput, CameraTimes, CinemaOptions, ClockMeter, ClockReading, ColorMapping, End,
-    ExportManifest, ExportMode, FieldMapping, FrameTimeSummary, FrameTimes, Inspected, Intent,
-    Look, Measuring, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
+    Brush, BrushPreview, CameraInput, CameraTimes, CinemaOptions, ClockMeter, ClockReading,
+    ColorMapping, End, ExportManifest, ExportMode, FieldMapping, FrameTimeSummary, FrameTimes,
+    Inspected, Intent, Look, Measuring, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
     Stroke, Studio, StudioOptions, Style, Surface, Telemetry, TimelineRecord, legends,
     overlay_text, parse_cinema_resolution, source_lines, write_timeline_record,
 };
@@ -908,13 +908,20 @@ struct Payload {
 impl Payload {
     fn of(stroke: Stroke) -> Self {
         match stroke {
-            Stroke::SourceEdit { source, power, direction } => Self {
+            Stroke::SourceEdit {
+                source,
+                power,
+                direction,
+            } => Self {
                 source: Some(source),
                 power: Some(power),
                 direction: Some(direction.to_vec()),
                 ..Self::default()
             },
-            Stroke::SourceShift { source, displacement } => Self {
+            Stroke::SourceShift {
+                source,
+                displacement,
+            } => Self {
                 source: Some(source),
                 displacement: Some(displacement),
                 ..Self::default()
@@ -1444,15 +1451,14 @@ fn main() -> ExitCode {
             return code;
         }
     };
-    let (mut times, mut camera, mut prepares, mut devices) = match FrameTimes::new()
-        .and_then(|a| {
-            Ok((
-                a,
-                CameraTimes::new()?,
-                FrameTimes::new()?,
-                FrameTimes::new()?,
-            ))
-        }) {
+    let (mut times, mut camera, mut prepares, mut devices) = match FrameTimes::new().and_then(|a| {
+        Ok((
+            a,
+            CameraTimes::new()?,
+            FrameTimes::new()?,
+            FrameTimes::new()?,
+        ))
+    }) {
         Ok(all) => all,
         Err(error) => {
             let code = fail(error.kind(), error.to_string(), 1);
@@ -1603,7 +1609,9 @@ fn main() -> ExitCode {
             let viewport = studio.view().viewport();
             let response = camera.response();
             let latency_bound = camera.bound();
-            if model.presentation.show_clock_telemetry && let Some(response) = response {
+            if model.presentation.show_clock_telemetry
+                && let Some(response) = response
+            {
                 camera_line = format!(
                     "\nCamera input drain to draw p95 {:.1} ms ({} draws)",
                     response.p95_ms, response.frames
@@ -1692,9 +1700,7 @@ fn main() -> ExitCode {
             selected,
             inspected: inspected
                 .as_ref()
-                .filter(|(organism, _)| {
-                    armed != Some(Brush::Source) && selected == Some(*organism)
-                })
+                .filter(|(organism, _)| armed != Some(Brush::Source) && selected == Some(*organism))
                 .map(|(_, snapshot)| snapshot.as_deref().map_or(Inspected::Gone, Inspected::Read)),
             telemetry: telemetry_metrics.as_ref().map(|metrics| Telemetry {
                 metrics,
@@ -1966,7 +1972,11 @@ fn status_record(status: &Status) -> Record<'static> {
                 }
             }
         }
-        Status::SourceInspected { source, seen, snapshot } => Record::SourceInspected {
+        Status::SourceInspected {
+            source,
+            seen,
+            snapshot,
+        } => Record::SourceInspected {
             schema: STUDIO_SCHEMA,
             source: *source,
             seen_tick: seen.get(),
@@ -2834,26 +2844,36 @@ mod tests {
     #[test]
     fn field_depletion_submission_records_include_the_explicit_carrier_and_fraction() {
         for (carrier, name, brush) in [
-            (flife_engine::FieldCarrier::Nutrient, "nutrient", "deplete-nutrient"),
+            (
+                flife_engine::FieldCarrier::Nutrient,
+                "nutrient",
+                "deplete-nutrient",
+            ),
             (flife_engine::FieldCarrier::Trail, "trail", "deplete-trail"),
         ] {
             let record = line(&Status::Submitted {
                 command: CommandId::new(7),
                 stroke: Stroke::DepleteField {
-                    center: [1.5, 2.5], radius: 3.0, fraction: 0.5, carrier,
+                    center: [1.5, 2.5],
+                    radius: 3.0,
+                    fraction: 0.5,
+                    carrier,
                 },
                 seen: Tick::new(40),
                 effective: Tick::new(41),
             });
-            assert_eq!(record, json!({
-                "record": "submitted", "schema": "frankenlife.studio.v1",
-                "command": 7, "brush": brush,
-                "carrier": name, "fraction": 0.5,
-                "cell": null, "amount": null, "direction": null,
-                "center": [1.5, 2.5], "radius": 3.0, "disposition": null,
-                "count": null, "endowment": null,
-                "seen_tick": 40, "effective_tick": 41,
-            }));
+            assert_eq!(
+                record,
+                json!({
+                    "record": "submitted", "schema": "frankenlife.studio.v1",
+                    "command": 7, "brush": brush,
+                    "carrier": name, "fraction": 0.5,
+                    "cell": null, "amount": null, "direction": null,
+                    "center": [1.5, 2.5], "radius": 3.0, "disposition": null,
+                    "count": null, "endowment": null,
+                    "seen_tick": 40, "effective_tick": 41,
+                })
+            );
         }
     }
 

@@ -188,8 +188,14 @@ fn field_and_genomes_restore_through_separate_short_readers() {
     }
     let restore = |field: Vec<u8>, genomes: Vec<u8>| {
         let sources = [
-            (ChunkFamily::Field, Box::new(Short(Cursor::new(field))) as Box<dyn Read>),
-            (ChunkFamily::Genomes, Box::new(Short(Cursor::new(genomes))) as Box<dyn Read>),
+            (
+                ChunkFamily::Field,
+                Box::new(Short(Cursor::new(field))) as Box<dyn Read>,
+            ),
+            (
+                ChunkFamily::Genomes,
+                Box::new(Short(Cursor::new(genomes))) as Box<dyn Read>,
+            ),
         ];
         let reader = CheckpointReader::parse_with_sources(
             &held,
@@ -200,14 +206,67 @@ fn field_and_genomes_restore_through_separate_short_readers() {
     };
     let mut restored = restore(field.clone(), genomes.clone()).expect("two streams restore");
     assert_eq!(restored.digest(), original.digest());
-    assert_eq!(restored.restored_bytes(), (held.len() + CHECKPOINT_PAGE_BYTES) as u64);
-    original.step().expect("original steps");
-    restored.step().expect("restored world steps");
+    assert_eq!(
+        restored.restored_bytes(),
+        (held.len() + CHECKPOINT_PAGE_BYTES) as u64
+    );
+    assert!(matches!(
+        original.step().expect("original steps"),
+        Stepped::Published(_)
+    ));
+    assert!(matches!(
+        restored.step().expect("restored world steps"),
+        Stepped::Published(_)
+    ));
     assert_eq!(restored.digest(), original.digest());
     // A low mantissa bit remains a finite field value but violates its stored hash.
     field[12] ^= 1;
     let error = restore(field, genomes).expect_err("damaged field refused");
     assert!(error.to_string().contains("field hash mismatch"), "{error}");
+}
+
+/// A valid seal and chunk hash do not make the field layout valid. Reject
+/// undersized and oversized payloads, and incorrect manifest item counts.
+#[test]
+fn field_layout_is_checked_before_world_allocation() {
+    let (_, bytes) = checkpointed(&config(4, "f16", BUDGET));
+    let reader = CheckpointReader::parse(&bytes, &WORLD_CHECKPOINT_CHUNKS).expect("fixture");
+    let manifest = CheckpointManifest::parse(&bytes).expect("manifest");
+    for (size_delta, wrong_count, reason) in [
+        (-1_i32, false, "field layout requires"),
+        (1, false, "field layout requires"),
+        (0, true, "grid requires"),
+    ] {
+        let mut writer = CheckpointWriter::new(reader.model());
+        for entry in manifest.entries() {
+            let mut items = entry.items;
+            let mut payload = reader
+                .chunk(entry.family)
+                .expect("original chunk")
+                .bytes
+                .to_vec();
+            if entry.family == ChunkFamily::Field {
+                if wrong_count {
+                    items += 1;
+                }
+                match size_delta {
+                    -1 => {
+                        payload.truncate(payload.len() - 1);
+                    }
+                    1 => payload.push(0),
+                    _ => {}
+                }
+            }
+            writer
+                .chunk(entry.family, entry.version, items, payload, &[])
+                .expect("chunk");
+        }
+        let rebuilt = writer.finish().expect("seal");
+        let reader =
+            CheckpointReader::parse(&rebuilt, &WORLD_CHECKPOINT_CHUNKS).expect("valid hashes");
+        let error = World::read_checkpoint(&reader, profile()).expect_err("inconsistent layout");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
 }
 
 /// The preset, two ticks on, restored from its whole container: the

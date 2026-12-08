@@ -38,7 +38,8 @@ jobs:
       - name: Test checkpoint streaming and interrupted saved runs
         run: |
           export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
-          cargo -Z git=shallow-deps test --locked -p flife-engine --test restore field_and_genomes_restore_through_separate_short_readers
+          cargo -Z git=shallow-deps test --locked -p flife-core --test checkpoint field_and_genomes_authenticate_independently_with_the_original_manifest
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test restore field_
           cargo -Z git=shallow-deps test --locked -p flife-store --lib pipelined_verify_and_parallel_load_match_naive_across_boundaries
           cargo -Z git=shallow-deps test --locked -p flife-cli --test history inspection_identifies_the_streamed_container
           cargo -Z git=shallow-deps test --locked -p flife-cli --test transplant a_transplant_is_admitted_with_its_package_or_refused

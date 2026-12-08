@@ -67,6 +67,9 @@ are no hidden defaults.
   `fixed_bytes()`; `restoring_bytes()` is the restore's phase, the genome quota, `state`, `field`, `scratch`,
   `restore` and `reserve`, and `peak_bytes` the larger phase. `CheckpointReader::held_bytes()` is the length of
   the bytes it was given to hold (it replaced `container_length()`).
+- `CheckpointReader::parse_with_sources` accepts a reader for each omitted chunk family. Each reader can be
+  consumed once. Consumers authenticate each stream with `finish` and can release its window before reading
+  another family.
 - FL-043, a streamed restore: `CheckpointReader::parse_streamed(held, required, streamed, source)` verifies `held`,
   the sealed prefix and every chunk but `streamed`'s in manifest order, as `parse` does (each held chunk's hash,
   the held payload's exact coverage, the required families, the streamed one counted). That chunk's bytes come from

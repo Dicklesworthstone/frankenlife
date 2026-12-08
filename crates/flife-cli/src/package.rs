@@ -395,12 +395,15 @@ fn verified_prefix(path: &Path, expected: &PackageWorld) -> Result<(File, Vec<u8
             path.display()
         )));
     }
-    let prefix_len = usize::try_from(length).unwrap_or(usize::MAX).min(SEALED_PREFIX_MAX_BYTES);
+    let prefix_len = usize::try_from(length)
+        .unwrap_or(usize::MAX)
+        .min(SEALED_PREFIX_MAX_BYTES);
     let mut head = Vec::new();
-    head.try_reserve_exact(prefix_len).map_err(|_| CoreError::AllocationFailed {
-        buffer: "package container prefix",
-        bytes: prefix_len as u64,
-    })?;
+    head.try_reserve_exact(prefix_len)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "package container prefix",
+            bytes: prefix_len as u64,
+        })?;
     let mut page = Vec::new();
     page.try_reserve_exact(CHECKPOINT_PAGE_BYTES)
         .map_err(|_| CoreError::AllocationFailed {
@@ -476,8 +479,8 @@ fn split(path: &Path, expected: &PackageWorld) -> Result<(Vec<u8>, ChunkFiles), 
         // Within the container: the prefix and the payload are its length.
         let at = sealed_bytes.saturating_add(entry.offset);
         if matches!(entry.family, ChunkFamily::Field | ChunkFamily::Genomes) {
-            let mut chunk = File::open(path)
-                .map_err(|error| storage("open package file", path, &error))?;
+            let mut chunk =
+                File::open(path).map_err(|error| storage("open package file", path, &error))?;
             chunk.seek(SeekFrom::Start(at)).map_err(read)?;
             streams.insert(entry.family, chunk.take(entry.length));
             continue;
@@ -562,7 +565,8 @@ pub fn read_package(dir: &Path, profile: NumericalProfile) -> Result<(Package, W
     }
     let path = dir.join(PACKAGE_WORLD_FILE);
     let (held, streams) = split(&path, &package.world)?;
-    let sources = streams.into_iter()
+    let sources = streams
+        .into_iter()
         .map(|(family, file)| (family, Box::new(file) as Box<dyn Read>))
         .collect();
     let reader = CheckpointReader::parse_with_sources(&held, &WORLD_CHECKPOINT_CHUNKS, sources)?;

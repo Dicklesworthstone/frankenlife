@@ -272,7 +272,10 @@ fn camera_measurements_follow_drawn_submissions_across_occlusion() {
         (times.bound(), 80.0),
     ] {
         let measured = measurement.expect("first drawn move").max_ms;
-        assert!((measured - expected).abs() < 1e-9, "{measured} vs {expected}");
+        assert!(
+            (measured - expected).abs() < 1e-9,
+            "{measured} vs {expected}"
+        );
     }
     // A real window input has no event timestamp; only measured drain-to-draw
     // and the conservative bound gain another sample.

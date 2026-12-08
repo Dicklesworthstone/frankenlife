@@ -1497,7 +1497,8 @@ fn restorable<R: Read>(
     revision: Sha256Digest,
     session: SessionId,
 ) -> Result<Restored, CoreError> {
-    let sources = streams.into_iter()
+    let sources = streams
+        .into_iter()
         .map(|(family, source)| (family, Box::new(source) as Box<dyn Read + '_>))
         .collect();
     let reader = CheckpointReader::parse_with_sources(held, &SESSION_CHECKPOINT_CHUNKS, sources)?;
@@ -1562,7 +1563,9 @@ pub(crate) fn identified_checkpoint(
 ) -> Result<(Restored, Sha256Digest), CoreError> {
     let (held, mut files) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
     let manifest = CheckpointManifest::parse(&held)?;
-    let order: Vec<_> = manifest.entries().iter()
+    let order: Vec<_> = manifest
+        .entries()
+        .iter()
         .filter(|entry| files.contains_key(&entry.family))
         .map(|entry| entry.family)
         .collect();
@@ -1578,17 +1581,28 @@ pub(crate) fn identified_checkpoint(
     let mut preceding = manifest.sealed_length() as u64;
     for entry in manifest.entries() {
         if let Some(input) = files.remove(&entry.family) {
-            let (prefix, tail) = usize::try_from(preceding).ok()
+            let (prefix, tail) = usize::try_from(preceding)
+                .ok()
                 .and_then(|n| rest.split_at_checked(n))
                 .ok_or_else(|| CoreError::IncompatibleCheckpoint {
                     reason: "invalid held checkpoint range".into(),
                 })?;
-            readers.insert(entry.family, HashingReader { input, prefix, digest: &digest });
+            readers.insert(
+                entry.family,
+                HashingReader {
+                    input,
+                    prefix,
+                    digest: &digest,
+                },
+            );
             rest = tail;
             preceding = 0;
         } else {
-            preceding = preceding.checked_add(entry.length)
-                .ok_or(CoreError::Overflow { quantity: "held checkpoint bytes" })?;
+            preceding = preceding
+                .checked_add(entry.length)
+                .ok_or(CoreError::Overflow {
+                    quantity: "held checkpoint bytes",
+                })?;
         }
     }
     let restored = restorable(&held, readers, profile, revision, session)?;

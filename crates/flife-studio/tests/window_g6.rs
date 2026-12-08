@@ -46,8 +46,8 @@ use std::time::{Duration, Instant};
 use flife_core::{Tick, ValidatedConfig};
 use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
 use flife_studio::{
-    CameraInput, CameraTimes, ClockMeter, ControllerChoice, FieldMapping, FrameTimes, KEY_C, KEY_G, KEY_LEFT_BRACKET,
-    KEY_RIGHT_BRACKET, KEY_SPACE, KEY_T, KEY_W, KEY_ZERO, OverlayState, Status,
+    CameraInput, CameraTimes, ClockMeter, ControllerChoice, FieldMapping, FrameTimes, KEY_C, KEY_G,
+    KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, KEY_SPACE, KEY_T, KEY_W, KEY_ZERO, OverlayState, Status,
     Studio, StudioOptions, Style, Surface, Telemetry, field_key, legends, overlay_text,
 };
 use fmn_render::metal::{LogicalPoint, Modifiers, PointerButton, SyntheticInput};

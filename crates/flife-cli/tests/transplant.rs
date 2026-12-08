@@ -699,12 +699,20 @@ fn a_transplant_is_admitted_with_its_package_or_refused() {
     let container = fs::read(package().join(&declared.world.path)).expect("package container");
     let manifest = CheckpointManifest::parse(&container).expect("manifest");
     let chunk_length = |family| {
-        manifest.entries().iter().find(|entry| entry.family == family).expect("chunk").length
+        manifest
+            .entries()
+            .iter()
+            .find(|entry| entry.family == family)
+            .expect("chunk")
+            .length
     };
     let field = chunk_length(ChunkFamily::Field);
     let genomes = chunk_length(ChunkFamily::Genomes);
     let window = field.max(genomes).min(CHECKPOINT_PAGE_BYTES as u64);
-    assert_eq!(crop.restored_bytes(), declared.world.bytes - field - genomes + window);
+    assert_eq!(
+        crop.restored_bytes(),
+        declared.world.bytes - field - genomes + window
+    );
     assert!(crop.restored_bytes() < declared.world.bytes);
     let package_term = crop.held_bytes() + crop.restored_bytes() + graft;
     drop((world, crop));

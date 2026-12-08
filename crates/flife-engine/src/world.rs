@@ -524,6 +524,7 @@ impl Candidate<'_> {
                 world.controllers.backend = None;
             }
         }
+        world.scratch.survivors_published = true;
         Ok(staged.report)
     }
 }
@@ -993,9 +994,8 @@ struct SpatialSettle<'a> {
     uptake: &'a mut Vec<PrecomputedUptake>,
 }
 
-/// Reusable per-tick buffers (§9.4). Their contents never outlive the
-/// candidate that wrote them, except the survivors and deaths, which a
-/// candidate's publication reads.
+/// Reusable per-tick buffers (§9.4). Publication reads the survivors and
+/// deaths. The next candidate can also reuse the validated survivor rows.
 #[derive(Debug)]
 struct Scratch {
     /// Transport scratch per worker and a support per source.
@@ -1053,6 +1053,9 @@ struct Scratch {
     byproducts: Option<Deposits>,
     recycling: Deposits,
     survivors: Vec<Organism>,
+    /// The last successful publication wrote the current population's survivor
+    /// prefix here. Newborns and introductions follow it in identity order.
+    survivors_published: bool,
     /// Compact `f64` survivor energies filled by Phase 8 `BuildTile` so the
     /// canonical compensated organism energy sum scans `8 B/org` in L2 instead
     /// of `424 B/org` across `survivors`.
@@ -3400,6 +3403,7 @@ impl World {
             byproducts,
             recycling,
             survivors,
+            survivors_published,
             survivor_energies,
             deaths,
             contact,
@@ -3429,7 +3433,16 @@ impl World {
         // two ordered reductions before every tick. Phase 10 still measures
         // the complete candidate before publication.
         let opening = ledger.holdings();
-        population.copy_rows_into_on(rows, lanes.len())?;
+        // A published survivor row already contains the next tick's opening
+        // state. Take the buffer once, before removal commands can filter it or
+        // Phase 8 can overwrite it. A cancel, pause or fault leaves the next
+        // attempt on the canonical population gather.
+        if std::mem::take(survivors_published) {
+            std::mem::swap(rows, survivors);
+            rows.extend(population.rows_from(rows.len()));
+        } else {
+            population.copy_rows_into_on(rows, lanes.len())?;
+        }
         let mut tick_ledger = ledger.open(from, opening)?;
         let mut applied = Vec::new();
         let mut removals = Vec::new();
@@ -5453,6 +5466,7 @@ impl Scratch {
                 &limits,
             )?,
             survivors: reserved(rows, "survivors")?,
+            survivors_published: false,
             survivor_energies: reserved(rows, "survivor energies")?,
             deaths: reserved(rows, "deaths")?,
             contact: match &rules.contact {
@@ -13542,6 +13556,73 @@ mod tests {
     use super::{all_f32_finite, compute_tile_compositions};
     use flife_field::state::CHANNELS;
     use flife_field::{BufferLimits, FieldGrid, FieldState};
+
+    #[test]
+    fn published_rows_match_fresh_gathers_across_turnover_and_cancelled_removals() {
+        use super::{Advance, Arrangement, Intervention, NumericalProfile, Stepped, World};
+        use crate::lifecycle::Disposition;
+        use flife_core::{RunConfig, validate};
+
+        let mut config = RunConfig::from_toml(include_str!(
+            "../../../presets/reference-small-world.toml"
+        ))
+        .expect("preset");
+        config.world.width = 32.0;
+        config.world.height = 32.0;
+        config.world.grid_width = 32;
+        config.world.grid_height = 32;
+        config.population.initial_count = 32;
+        config.population.maximum_count = 64;
+        config.sources.count = 2;
+        config.sources.sigma_world_units = 3.0;
+        config.controller.evaluation_interval_ticks = 4;
+        let config = validate(config).expect("small ecology");
+        let profile = NumericalProfile::reference_f32().expect("reference profile");
+        for arrangement in [Arrangement::Compact, Arrangement::FreeList] {
+            let mut reused = World::found(&config, arrangement, profile).expect("world");
+            let mut gathered = World::found(&config, arrangement, profile).expect("world");
+            for tick in 0..6 {
+                let mut commands = Vec::new();
+                if tick == 1 || tick == 3 {
+                    let first = reused.population().iter().next().expect("live organism");
+                    commands.push(Intervention::RemoveOrganisms {
+                        center: first.position,
+                        radius: 0.001,
+                        disposition: Disposition::Remove,
+                    });
+                    commands.push(Intervention::IntroduceOrganisms {
+                        cell: [4, 5],
+                        count: 2,
+                        energy: 3.0,
+                    });
+                }
+                if tick == 3 {
+                    let before = reused.digest();
+                    let Advance::Ready(candidate) = reused.advance_with(&commands).expect("advance")
+                    else {
+                        panic!("unexpected capacity pause");
+                    };
+                    candidate.cancel();
+                    assert_eq!(reused.digest(), before);
+                    commands.clear();
+                }
+                gathered.scratch.survivors_published = false;
+                let Stepped::Published(expected) = gathered.step_with(&commands).expect("gather")
+                else {
+                    panic!("unexpected capacity pause");
+                };
+                let Stepped::Published(actual) = reused.step_with(&commands).expect("reuse") else {
+                    panic!("unexpected capacity pause");
+                };
+                assert_eq!(actual, expected);
+                assert_eq!(reused.digest(), gathered.digest());
+                if tick == 1 {
+                    assert!(!actual.deaths.is_empty());
+                    assert_eq!(actual.introductions.len(), 2);
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_f32_finite_matches_std_across_special_values_and_lengths() {

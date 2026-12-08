@@ -392,6 +392,7 @@ impl World {
         let grafted = u64::try_from(package.population.len()).unwrap_or(u64::MAX);
         self.field = field;
         self.population = population;
+        self.scratch.survivors_published = false;
         self.quota = quota;
         self.identities = identities;
         self.ledger = EnergyLedger::new(after, self.rules.profile.residual);

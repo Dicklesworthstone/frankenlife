@@ -1499,7 +1499,13 @@ impl Population {
 
     /// Every live organism, in identity order.
     pub fn iter(&self) -> impl Iterator<Item = Organism> + '_ {
-        self.ordered_slots
+        self.rows_from(0)
+    }
+
+    /// Identity-ordered rows starting at a known live rank. The suffix after
+    /// the published survivors contains just the newly admitted entrants.
+    pub(crate) fn rows_from(&self, first: usize) -> impl Iterator<Item = Organism> + '_ {
+        self.ordered_slots[first..]
             .iter()
             .map(|&slot| self.read(slot as usize))
     }

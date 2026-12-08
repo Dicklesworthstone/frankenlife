@@ -581,6 +581,12 @@ pub(crate) fn remove(
     applied: &mut Vec<AppliedIntervention>,
 ) -> Result<(), CoreError> {
     let to = tick.next()?;
+    if !interventions
+        .iter()
+        .any(|entry| matches!(entry, Intervention::RemoveOrganisms { .. }))
+    {
+        return Ok(());
+    }
     let mut gone = vec![false; rows.len()];
     for (position, intervention) in interventions.iter().enumerate() {
         let Intervention::RemoveOrganisms { disposition, .. } = *intervention else {

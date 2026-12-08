@@ -101,6 +101,25 @@ pub fn export_scratch_bytes(size: [u32; 2], with_video: bool) -> u64 {
     }
 }
 
+/// Additional reservation for the ffmpeg process concurrent with a streamed
+/// replay. The profile in `flife_cli::StreamingMp4::arguments` uses one codec
+/// thread, one reference frame, no B frames and no lookahead.
+///
+/// Allow 128 MiB for process startup, libraries, queues and stacks. Round each
+/// dimension to 64 pixels and allow a 64-pixel border on every edge. Reserve
+/// 32 padded 8-bit YUV420 frame equivalents for decoded, filtered, reference
+/// and working planes, subpixel search, motion tables and packet scratch.
+/// Allow 256 bytes per output slot for MP4 sample tables and faststart indexing.
+/// This planning allowance is distinct from measured or OS-enforced process RSS.
+#[must_use]
+pub fn streamed_mp4_reservation_bytes(size: [u32; 2], slots: u64) -> u64 {
+    let [width, height] = size.map(|edge| u64::from(edge).div_ceil(64) * 64 + 128);
+    let planes = width.saturating_mul(height).saturating_mul(48);
+    (128_u64 << 20)
+        .saturating_add(planes)
+        .saturating_add(slots.saturating_mul(256))
+}
+
 /// Admit a Studio timeline export (FL-043, FL-050, INV-15) against
 /// `[execution] maximum_total_bytes` before creating the export directory or
 /// allocating the renderer or encoder buffers. Charges peak observer bytes

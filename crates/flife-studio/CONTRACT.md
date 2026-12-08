@@ -50,6 +50,13 @@ ffmpeg, its arguments and the MP4's SHA-256. For long exports, `--export-stream-
 Y4M samples directly to ffmpeg during replay. The output directory contains the lossless PNG sequence, the
 finished `capture.mp4` and the manifest. `encoded.source_sha256` identifies the exact raw stream, so it can
 be compared with the `video.sha256` of a Y4M export. The MP4 is published after successful replay and encoding.
+The direct encoder uses one decoding, filter and encoding thread each, one reference frame, zero B frames and
+zero lookahead. `encoded.settings` records the ffmpeg arguments through the output format. The final argument
+is a temporary filename. `concurrent_encoder_reservation_bytes` is included in `admitted_peak_bytes` before
+the output directory is created. It allows 128 MiB for the process, 48 bytes per padded pixel for image planes
+and encoder workspace, and 256 bytes per output slot for MP4 indexing. Each dimension rounds up to 64 pixels
+and adds a 64-pixel margin on each edge. Actual process RSS depends on the ffmpeg build, allocator and OS.
+The reservation is a planning estimate. The OS does not enforce it.
 A resumed Studio records too: its header names where the session started (`TimelineStart`: the run directory's
 absolute path, the checkpoint restored and the tick opened at), the Studio pins that checkpoint for the timeline,
 and `replay` restores it (`flife_cli::restore_checkpoint`) instead of founding, then steps it to the tick opened

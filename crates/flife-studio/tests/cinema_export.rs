@@ -22,7 +22,9 @@ use flife_core::{CoreError, FeatureOverride, Sha256Digest, ValidatedConfig};
 use flife_engine::{Arrangement, NumericalProfile, World};
 use flife_manim::{MAXIMUM_ZOOM, Viewport, WorldView};
 use flife_render::Epoch;
-use flife_studio::memory::{admit_export, export_scratch_bytes, video_scratch_bytes};
+use flife_studio::memory::{
+    admit_export, export_scratch_bytes, streamed_mp4_reservation_bytes, video_scratch_bytes,
+};
 use flife_studio::{
     CINEMA_4K, CINEMA_4K_SQUARE, CINEMA_1080P, CameraKey, CameraPath, CinemaOptions, ColorMapping,
     ControllerChoice, EXPORT_SCHEMA, Exact, ExportManifest, ExportMode, FieldMapping, KEY_8, KEY_9,
@@ -740,6 +742,7 @@ fn export_manifest_v2_provenance_round_trips_and_stays_v1_backward_compatible() 
     assert!(parsed.color_mappings.is_empty());
     assert!(parsed.field_mappings.is_empty());
     assert_eq!(parsed.admitted_peak_bytes, None);
+    assert_eq!(parsed.concurrent_encoder_reservation_bytes, None);
     assert_eq!(parsed.frames[0].sim_seconds, None);
     assert_eq!(parsed.frames[0].mapping, None);
     assert_eq!(parsed.frames[0].field_mapping, None);
@@ -1597,23 +1600,54 @@ fn simulation_time_export_preserves_selection_of_newly_introduced_organism() {
     );
 }
 
-/// The direct encoder consumes the same slot sequence as the raw export.
-/// The uncompressed video never needs a directory entry.
+#[test]
+fn streamed_encoder_reservation_covers_geometry_and_slot_tables() {
+    let base = 128_u64 << 20;
+    let full_hd = streamed_mp4_reservation_bytes([1920, 1080], 60);
+    assert_eq!(full_hd, base + (1920 + 128) * (1088 + 128) * 48 + 60 * 256);
+    assert_eq!(
+        streamed_mp4_reservation_bytes([1920, 1080], 120) - full_hd,
+        60 * 256
+    );
+    assert!(streamed_mp4_reservation_bytes(CINEMA_4K, 60) > full_hd);
+    assert_eq!(streamed_mp4_reservation_bytes([u32::MAX; 2], u64::MAX), u64::MAX);
+}
+
+/// The direct encoder consumes the same slot sequence and adds its concurrent
+/// working set to the admitted peak before creating the output directory.
 #[test]
 fn simulation_time_streamed_mp4_preserves_frames_timing_and_provenance() {
-    if flife_cli::video_encoder().is_err() { return; }
-    let model = preset_with(
-        &[("width", "16.0"), ("height", "16.0"), ("grid_width", "16"),
-          ("grid_height", "16"), ("initial_count", "4"), ("maximum_count", "32")],
-        "field-ecology-v1",
-        false,
-    );
-    let config = ValidatedConfig::from_toml(&model).expect("config");
-    let world = found(&config);
-    let text = timeline_text(&[
-        TimelineRecord::header(&config, [32, 32], Style::default()),
-        TimelineRecord::End { tick: 0, digest: world.digest().to_hex(), applied: Vec::new() },
-    ]);
+    if flife_cli::video_encoder().is_err() {
+        return;
+    }
+    let config_at = |budget: &str| {
+        let model = preset_with(
+            &[
+                ("width", "16.0"),
+                ("height", "16.0"),
+                ("grid_width", "16"),
+                ("grid_height", "16"),
+                ("initial_count", "4"),
+                ("maximum_count", "32"),
+                ("maximum_total_bytes", budget),
+            ],
+            "field-ecology-v1",
+            false,
+        );
+        ValidatedConfig::from_toml(&model).expect("config")
+    };
+    let recording = |config: &ValidatedConfig| {
+        timeline_text(&[
+            TimelineRecord::header(config, [32, 32], Style::default()),
+            TimelineRecord::End {
+                tick: 0,
+                digest: found(config).digest().to_hex(),
+                applied: Vec::new(),
+            },
+        ])
+    };
+    let config = config_at("2147483648");
+    let text = recording(&config);
     let options = CinemaOptions {
         resolution: Some([32, 32]),
         ..CinemaOptions::cinema_1080p(NonZeroU32::MIN, NonZeroU64::MIN)
@@ -1627,12 +1661,38 @@ fn simulation_time_streamed_mp4_preserves_frames_timing_and_provenance() {
     assert_eq!(direct.digest, raw.digest);
     assert_eq!(direct.frames, raw.frames);
     let video = direct.video.expect("published video");
-    assert_eq!(video.file, "capture.mp4");
     let encoded = direct.encoded.expect("encoder provenance");
     let raw_video = raw.video.expect("raw");
-    assert_eq!((video.size, video.frames_per_second, video.slots, video.dropped, video.repeated),
-        (raw_video.size, raw_video.frames_per_second, raw_video.slots, raw_video.dropped, raw_video.repeated));
+    assert_eq!(video.file, "capture.mp4");
+    assert_eq!(video.size, raw_video.size);
+    assert_eq!(video.frames_per_second, raw_video.frames_per_second);
+    assert_eq!(video.slots, raw_video.slots);
+    assert_eq!(video.dropped, raw_video.dropped);
+    assert_eq!(video.repeated, raw_video.repeated);
     assert_eq!(encoded.source_sha256.as_deref(), Some(raw_video.sha256.as_str()));
     assert_eq!(video.sha256, encoded.sha256);
-    assert_eq!(video.sha256, Sha256Digest::of(&std::fs::read(out.join(&video.file)).expect("MP4")).to_hex());
+    assert_eq!(
+        video.sha256,
+        Sha256Digest::of(&std::fs::read(out.join(&video.file)).expect("MP4")).to_hex()
+    );
+    assert_eq!(
+        encoded.settings,
+        flife_cli::StreamingMp4::arguments().collect::<Vec<_>>().join(" ")
+    );
+    let charge = streamed_mp4_reservation_bytes(video.size, video.slots);
+    assert_eq!(raw.concurrent_encoder_reservation_bytes, None);
+    assert_eq!(direct.concurrent_encoder_reservation_bytes, Some(charge));
+    let peak = direct.admitted_peak_bytes.expect("direct admission");
+    assert_eq!(peak, raw.admitted_peak_bytes.expect("raw admission") + charge);
+
+    // The raw export still fits. The extra, concurrent process misses by one byte.
+    let tight = config_at(&(peak - 1).to_string());
+    let tight_text = recording(&tight);
+    export_cinema(&tight, &tight_text, &options, &fresh("raw-without-headroom"))
+        .expect("raw export fits");
+    let refused = fresh("stream-without-headroom");
+    let error = flife_studio::export_cinema_streamed_mp4(&tight, &tight_text, &options, &refused)
+        .expect_err("streaming requires headroom");
+    assert!(matches!(error, CoreError::BudgetExhausted { .. }), "{error:?}");
+    assert!(!refused.exists());
 }

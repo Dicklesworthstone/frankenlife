@@ -20,6 +20,25 @@ pub struct StreamingMp4 {
 }
 
 impl StreamingMp4 {
+    /// All ffmpeg arguments before the staged output path. Limit the direct
+    /// encoder's decoder, filter graph, reference frames and frame queues while
+    /// it shares the host with the replay. The file-encode profile is independent.
+    #[must_use]
+    pub fn arguments() -> impl Iterator<Item = &'static str> {
+        [
+            "-nostdin", "-y", "-loglevel", "error", "-filter_threads", "1",
+            "-threads:v", "1", "-thread_queue_size", "1", "-probesize", "32",
+            "-analyzeduration", "1", "-fpsprobesize", "0", "-f", "yuv4mpegpipe",
+            "-i", "pipe:0",
+        ]
+        .into_iter()
+        .chain(Y4M_TO_H264)
+        .chain([
+            "-threads:v", "1", "-refs", "1", "-bf", "0", "-x264-params",
+            "rc-lookahead=0:sync-lookahead=0:lookahead-threads=1", "-f", "mp4",
+        ])
+    }
+
     /// Open a new encoder. Its output is staged beside the destination.
     ///
     /// # Errors
@@ -36,9 +55,7 @@ impl StreamingMp4 {
         // Use a file so encoder diagnostics cannot fill a pipe and stall a frame write.
         let errors = tempfile::tempfile().map_err(failed)?;
         let child = Command::new("ffmpeg")
-            .args(["-nostdin", "-y", "-loglevel", "error", "-f", "yuv4mpegpipe", "-i", "pipe:0"])
-            .args(Y4M_TO_H264)
-            .args(["-f", "mp4"])
+            .args(Self::arguments())
             .arg(&*temporary)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -103,8 +120,10 @@ impl Drop for StreamingMp4 {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, reason = "an unexpected encoder failure fails the test")]
+
     use super::*;
-    use crate::render::{encode_y4m, video_encoder};
+    use crate::render::video_encoder;
 
     fn two_frames() -> Vec<u8> {
         let mut source = b"YUV4MPEG2 W16 H16 F30:1 Ip A1:1 C420mpeg2\n".to_vec();
@@ -137,7 +156,20 @@ mod tests {
         let raw = dir.path().join("source.y4m");
         let baseline = dir.path().join("baseline.mp4");
         std::fs::write(&raw, &input).expect("reference Y4M");
-        encode_y4m(&raw, &baseline).expect("reference encode");
+        // Identical input samples and encoder profile, with a file in place of stdin.
+        let args = StreamingMp4::arguments().map(|arg| {
+            if arg == "pipe:0" {
+                raw.as_os_str()
+            } else {
+                std::ffi::OsStr::new(arg)
+            }
+        });
+        let encoded = Command::new("ffmpeg")
+            .args(args)
+            .arg(&baseline)
+            .output()
+            .expect("reference encode");
+        assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
         let target = dir.path().join("streamed.mp4");
         let mut pipe = StreamingMp4::new(&target).expect("open encoder");
         for chunk in input.chunks(73) {

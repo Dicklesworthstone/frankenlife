@@ -184,7 +184,7 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >
           cargo -Z git=shallow-deps test --locked
-          -p flife-field --test v2_oases_and_tight_junctions --test uptake_ledger
+          -p flife-field --lib --test transport_sources --test v2_oases_and_tight_junctions --test uptake_ledger
 
       - name: Test branch revisions and durable source interventions
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -198,6 +198,8 @@ jobs:
         run: |
           cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export
           cargo -Z git=shallow-deps test --locked -p flife-studio --test frame_times
+          cargo -Z git=shallow-deps test --locked -p flife-render --test telemetry
+          cargo -Z git=shallow-deps test --locked -p flife-cli --lib render::stream_mp4
           cargo -Z git=shallow-deps test --locked -p flife-studio --test offscreen --no-run
 
       - name: Test independent run catalogs and retained checkpoint copies
@@ -212,7 +214,7 @@ jobs:
           cargo -Z git=shallow-deps test --locked --no-fail-fast
           -p flife-cli --test compare --test experiment --test v2_toggles
           --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
-          --test trajectories --test carrier_experiments
+          --test trajectories --test carrier_experiments --test distributed_ensemble
 
       - name: Test source commands and interrupted checkpoint recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

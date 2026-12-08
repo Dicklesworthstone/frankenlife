@@ -43,7 +43,7 @@ use fmn_frame::convert::rgba_to_nv12;
 use fmn_frame::{ChromaSiting, ColorRange, FrameBuffer, FrameLayout, PixelFormat};
 use serde::{Deserialize, Serialize};
 
-use crate::memory::export_scratch_bytes;
+use crate::memory::{export_scratch_bytes, streamed_mp4_reservation_bytes};
 use crate::timeline::{
     ReplayConfig, TIMELINE_SCHEMA, TimelineProjection, TimelineRecord, TimelineStart,
     read_timeline, replay_with, validate_timeline,
@@ -421,7 +421,8 @@ pub struct ExportedEncoding {
     pub source_sha256: Option<String>,
     /// The first line of the ffmpeg's `-version`.
     pub ffmpeg: String,
-    /// ffmpeg's arguments after the source ([`flife_cli::Y4M_TO_H264`]).
+    /// For a file encode, ffmpeg's arguments after the source. For a direct
+    /// encode, every ffmpeg argument before the temporary output filename.
     pub settings: String,
     /// Its SHA-256.
     pub sha256: String,
@@ -496,9 +497,12 @@ pub struct ExportManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_mappings: Vec<String>,
     /// Honest FL-043 / INV-15 peak memory admitted for this export (world +
-    /// observers + PNG/NV12/y4m encoder scratch).
+    /// observers, PNG/NV12/y4m scratch and any concurrent encoder reservation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_peak_bytes: Option<u64>,
+    /// Portion reserved for concurrent ffmpeg during a direct MP4 replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrent_encoder_reservation_bytes: Option<u64>,
     /// What wrote the frames.
     pub frame_encoder: String,
     /// Wall seconds from the first frame to the last.
@@ -722,6 +726,10 @@ fn write_cinema(
             .unwrap_or_else(|| export_scratch_bytes(validated.size, with_video)),
     };
 
+    // Streamed video passed the constant-geometry and encoder checks above.
+    let concurrent_encoder_reservation_bytes = planned.first().filter(|_| stream_mp4).map(|first| {
+        streamed_mp4_reservation_bytes(first.drawable, counts.iter().sum())
+    });
     let video_path = out.join(if stream_mp4 { ENCODED_FILE } else { VIDEO_FILE });
     let mut encoder = PngEncoder::new();
     let mut frames = Vec::with_capacity(planned.len());
@@ -739,7 +747,8 @@ fn write_cinema(
         cpu_raster_threads,
         cpu_workers: options.cpu_workers,
         target_resolution,
-        extra_render_bytes,
+        extra_render_bytes: extra_render_bytes
+            .saturating_add(concurrent_encoder_reservation_bytes.unwrap_or(0)),
         camera: options.camera.as_ref(),
         simulation_frames: sample_every_ticks.map(|_| planned.as_slice()),
     };
@@ -897,6 +906,7 @@ fn write_cinema(
         color_mappings,
         field_mappings,
         admitted_peak_bytes: Some(admitted.peak_bytes),
+        concurrent_encoder_reservation_bytes,
         frame_encoder: "fmn-codec png, fast".to_owned(),
         wall_seconds,
         ticks_per_wall_second: (wall_seconds > 0.0).then(|| shown / wall_seconds),
@@ -1074,7 +1084,11 @@ impl Video {
                 source: if streamed { "y4m:stdin" } else { VIDEO_FILE }.to_owned(),
                 source_sha256: streamed.then(|| raw_digest.clone()),
                 ffmpeg: version,
-                settings: flife_cli::Y4M_TO_H264.join(" "),
+                settings: if streamed {
+                    StreamingMp4::arguments().collect::<Vec<_>>().join(" ")
+                } else {
+                    flife_cli::Y4M_TO_H264.join(" ")
+                },
                 sha256: file_sha256(&path)?,
             })
         } else {

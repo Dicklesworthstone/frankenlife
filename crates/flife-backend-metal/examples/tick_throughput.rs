@@ -37,10 +37,15 @@
 //! after warmup and finishes at the first committed boundary at or beyond
 //! the requested wall duration, or at a capacity pause or fault. The JSON
 //! record includes actual controller work, the population and topology range,
-//! step latency percentiles and the closing digest. A shortened timed run
+//! step latency percentiles and the closing digest. The memory record samples this process's
+//! resident bytes at the opening and closing boundaries and every five seconds at the next
+//! commit, reporting the observed range, sampling gaps and slope for endurance runs.
+//! Device allocations have separate counters. A shortened timed run
 //! prints its partial measurements and exits unsuccessfully. Frame rate and
 //! interactive latency require a separate Studio run.
 
+#[path = "tick_throughput/resident.rs"]
+mod resident;
 #[path = "tick_throughput/sustained.rs"]
 mod sustained;
 

@@ -8,6 +8,7 @@ use flife_core::{CoreError, TickSpan, ValidatedConfig};
 use flife_engine::{CapacityShortfall, Stepped, World};
 use serde_json::{Value, json};
 
+use super::resident::ResidentMemory;
 use super::{Measured, block, found, phase_time};
 
 fn invalid(detail: impl Into<String>) -> CoreError {
@@ -80,6 +81,7 @@ struct Window {
     topologies: BTreeSet<usize>,
     refused_births: u128,
     stop: Stop,
+    resident: Value,
 }
 
 fn parameter_bank(world: &World) -> u64 {
@@ -100,6 +102,7 @@ fn measure(world: &mut World, requested: Duration) -> Result<Window, CoreError> 
     let mut bank = BankRange::default();
     bank.observe(world.population().len(), parameter_bank(world));
     let mut refused_births = 0;
+    let mut resident = ResidentMemory::start();
     let start = Instant::now();
     let stop = loop {
         let step_start = Instant::now();
@@ -122,9 +125,11 @@ fn measure(world: &mut World, requested: Duration) -> Result<Window, CoreError> 
         );
         refused_births += report.refused.len() as u128;
         drop(report);
-        if start.elapsed() >= requested {
+        let now = Instant::now();
+        if now.duration_since(start) >= requested {
             break Stop::Deadline;
         }
+        resident.sample_if_due(now);
     };
     Ok(Window {
         elapsed: start.elapsed(),
@@ -134,6 +139,7 @@ fn measure(world: &mut World, requested: Duration) -> Result<Window, CoreError> 
         topologies,
         refused_births,
         stop,
+        resident: resident.finish(),
     })
 }
 
@@ -267,6 +273,7 @@ pub(super) fn run(arguments: impl Iterator<Item = String>) -> Result<(), CoreErr
         "inference": inference,
         "stop": stop,
         "memory": {
+            "process_resident": window.resident,
             "headless_admission_peak_bytes": memory.peak_bytes,
             "controller_budget_bytes": memory.backend,
             "backend_resident_peak_bytes_including_warmup": controller.resident_peak_bytes,

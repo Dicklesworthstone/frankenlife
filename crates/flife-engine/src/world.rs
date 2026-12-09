@@ -3128,6 +3128,22 @@ impl World {
         center: [f64; 2],
         radius: f64,
     ) -> Result<RegionMeasurement, CoreError> {
+        self.measure_region_with_scratch(center, radius, &mut Vec::new())
+    }
+
+    /// Measure a disk using caller-owned storage for distinct lineages.
+    /// With room for the live population, each observation traverses the
+    /// organism rows once without allocating. The buffer may be reused
+    /// between disks, ticks and worlds.
+    ///
+    /// # Errors
+    /// The same geometry and allocation errors as [`Self::measure_region`].
+    pub fn measure_region_with_scratch(
+        &self,
+        center: [f64; 2],
+        radius: f64,
+        lineages: &mut Vec<LineageId>,
+    ) -> Result<RegionMeasurement, CoreError> {
         measure(
             self.tick,
             &self.rules.grid,
@@ -3135,6 +3151,7 @@ impl World {
             self.field.current(),
             center,
             radius,
+            lineages,
         )
     }
 

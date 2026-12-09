@@ -129,6 +129,7 @@ pub(crate) fn measure(
     field: &FieldState,
     center: [f64; 2],
     radius: f64,
+    lineages: &mut Vec<LineageId>,
 ) -> Result<RegionMeasurement, CoreError> {
     let disk = Intervention::RemoveOrganisms {
         center,
@@ -147,15 +148,31 @@ pub(crate) fn measure(
         other => other,
     })?;
 
-    let mut organisms = 0_u64;
+    // With a population-sized scratch buffer (e.g. a branch trajectory),
+    // one pass suffices. For a one-off brush, reserve only the selected rows.
+    lineages.clear();
+    if lineages.capacity() < population.len() {
+        let mut selected = 0_usize;
+        for row in population.iter_render_rows_range(0..population.len()) {
+            selected += usize::from(disk.removes_at(grid, row.position)?);
+        }
+        lineages
+            .try_reserve_exact(selected)
+            .map_err(|_| CoreError::AllocationFailed {
+                buffer: "measured lineages",
+                bytes: flife_core::memory::bytes_for::<LineageId>(selected),
+            })?;
+    }
     let mut organism_energy = 0.0;
     for organism in population.iter_render_rows_range(0..population.len()) {
         if disk.removes_at(grid, organism.position)? {
-            organisms += 1;
+            lineages.push(organism.lineage);
             organism_energy += organism.energy;
         }
     }
-    let lineages = distinct_lineages(grid, population, &disk, organisms)?;
+    let organisms = lineages.len() as u64;
+    lineages.sort_unstable();
+    lineages.dedup();
 
     let energy = field.energy();
     let trail_energy = field.trail_energy();
@@ -195,36 +212,11 @@ pub(crate) fn measure(
         radius,
         organisms,
         organism_energy,
-        lineages,
+        lineages: lineages.len() as u64,
         cells,
         field_energy,
         carrier_energy,
     })
-}
-
-/// The distinct founder lineages of the `count` organisms `disk` takes.
-fn distinct_lineages(
-    grid: &FieldGrid,
-    population: &Population,
-    disk: &Intervention,
-    count: u64,
-) -> Result<u64, CoreError> {
-    let refused = || CoreError::AllocationFailed {
-        buffer: "measured lineages",
-        bytes: count.saturating_mul(size_of::<LineageId>() as u64),
-    };
-    let mut lineages: Vec<LineageId> = Vec::new();
-    lineages
-        .try_reserve_exact(usize::try_from(count).map_err(|_| refused())?)
-        .map_err(|_| refused())?;
-    for organism in population.iter_render_rows_range(0..population.len()) {
-        if disk.removes_at(grid, organism.position)? {
-            lineages.push(organism.lineage);
-        }
-    }
-    lineages.sort_unstable();
-    lineages.dedup();
-    Ok(u64::try_from(lineages.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
@@ -243,8 +235,16 @@ mod tests {
         field.energy_mut()[0] = f32::from_bits(0x5a80_0000); // 2^54 exactly.
         field.trail_energy_mut().expect("trail")[..2].copy_from_slice(&[2.0, 2.0]);
         let before = field.clone();
-        let measured = measure(Tick::new(0), &grid, &population, &field, [0.5, 0.5], 1.0)
-            .expect("measurement");
+        let measured = measure(
+            Tick::new(0),
+            &grid,
+            &population,
+            &field,
+            [0.5, 0.5],
+            1.0,
+            &mut Vec::new(),
+        )
+        .expect("measurement");
         assert_eq!(measured.cells, 5);
         assert_eq!(
             measured.carrier_energy,

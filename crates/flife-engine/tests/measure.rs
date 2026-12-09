@@ -216,6 +216,8 @@ fn a_measured_disk_holds_what_a_removal_of_it_takes() {
     for tick in [0, 40, 75] {
         let world = world_at(&config, tick);
         let (seam, radius) = across_the_seam(&world);
+        let mut scratch = Vec::with_capacity(world.population().len());
+        let capacity = scratch.capacity();
         for (center, radius) in [
             (seam, radius),
             ([16.0, 16.0], 9.5),
@@ -224,6 +226,11 @@ fn a_measured_disk_holds_what_a_removal_of_it_takes() {
         ] {
             let measurement = world.measure_region(center, radius).expect("a world disk");
             assert_measures(&measurement, &oracle(&world, center, radius));
+            let repeated = world
+                .measure_region_with_scratch(center, radius, &mut scratch)
+                .expect("a disk measured with reusable storage");
+            assert_measures(&repeated, &measurement);
+            assert_eq!(scratch.capacity(), capacity);
             assert!(measurement.cells > 0, "{measurement:?}");
 
             let mut removed = world_at(&config, tick);

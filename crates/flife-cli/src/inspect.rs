@@ -137,6 +137,21 @@ pub struct Inspected {
     /// Counts before this tick cannot be inferred from surviving organisms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ancestry_since: Option<u64>,
+    /// Local holdings when the caller requested a measurement disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<InspectedRegion>,
+}
+
+/// One local measurement in the committed world named by the inspection header.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct InspectedRegion {
+    /// Centre of the periodic disk, in world units.
+    pub center: [f64; 2],
+    /// Radius of the disk, in world units.
+    pub radius: f64,
+    /// Local counts and energy, in the same units as branch comparison.
+    #[serde(flatten)]
+    pub holdings: crate::compare::RegionObservation<u64>,
 }
 
 /// Retained genealogy for one selected live organism, at the inspected
@@ -381,7 +396,21 @@ fn conflict(detail: String) -> CoreError {
 /// reconstruction is available, another process holds the run, or an
 /// organism whose weights are asked for is not in the inspected world;
 /// [`recover_at`]'s replay and memory admission errors; the store's errors.
-pub fn inspect(run_dir: &Path, mut options: InspectOptions) -> Result<Inspection, CoreError> {
+pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, CoreError> {
+    inspect_with_region(run_dir, options, None)
+}
+
+/// Inspect a saved world and optionally measure a periodic disk at that boundary.
+/// The header includes the measurement even when organism rows are suppressed.
+///
+/// # Errors
+/// The recovery and selection errors of [`inspect`], plus memory admission
+/// and geometry errors for the requested disk.
+pub fn inspect_with_region(
+    run_dir: &Path,
+    mut options: InspectOptions,
+    region: Option<crate::discovery::Disk>,
+) -> Result<Inspection, CoreError> {
     if let Some(ids) = &mut options.organisms {
         ids.sort_unstable();
         ids.dedup();
@@ -420,7 +449,7 @@ pub fn inspect(run_dir: &Path, mut options: InspectOptions) -> Result<Inspection
                 ));
             }
         };
-        return of(run_dir, checkpoint, &historical.world, &options);
+        return of(run_dir, checkpoint, &historical.world, &options, region);
     }
     let config = read_config(run_dir)?;
     let revision = config.config_hash();
@@ -442,7 +471,7 @@ pub fn inspect(run_dir: &Path, mut options: InspectOptions) -> Result<Inspection
         tick: world.tick().get(),
         sha256: sha256.to_hex(),
     };
-    of(run_dir, Some(checkpoint), &world, &options)
+    of(run_dir, Some(checkpoint), &world, &options, region)
 }
 
 /// `id`'s whole controller in committed `world`.
@@ -510,7 +539,22 @@ fn of(
     checkpoint: Option<InspectedCheckpoint>,
     world: &World,
     options: &InspectOptions,
+    disk: Option<crate::discovery::Disk>,
 ) -> Result<Inspection, CoreError> {
+    let region = if let Some(disk) = disk {
+        let scratch = flife_core::memory::bytes_for::<flife_core::ids::LineageId>(
+            world.population().len(),
+        );
+        world.admit_memory(false, 0, scratch)?;
+        let reading = world.measure_region(disk.center, disk.radius)?;
+        Some(InspectedRegion {
+            center: disk.center,
+            radius: disk.radius,
+            holdings: crate::compare::RegionObservation::measured(reading)?,
+        })
+    } else {
+        None
+    };
     let ancestry_since = world.ancestry_held().map(|held| held.since.get());
     if !options.ancestry.is_empty() && ancestry_since.is_none() {
         return Err(CoreError::MissingCapability {
@@ -684,6 +728,7 @@ fn of(
         field_carriers: carrier_energy.into(),
         organism_energy: population.energy_sum_ordered_f64(),
         ancestry_since,
+        region,
     };
     let field = options.field.then(|| {
         let trail_energy = state

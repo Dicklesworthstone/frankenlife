@@ -1026,6 +1026,9 @@ as the whole-world series. Each sample counts live organisms, distinct live foun
 inside the disk, and measures organism, field, nutrient and optional trail energy. The disk wraps across
 world edges. Organisms are selected by position and field cells by their centres, using the Studio measurement
 tool's rules. This lets you distinguish a local response to an intervention from an ecosystem-wide change.
+To measure one saved world at the same boundary, use
+`flife inspect runs/treatment --at 512 --summary --region 64,64,8`. The single header includes
+both global holdings and the selected disk's counts and energy. Omit `--at` for the latest checkpoint.
 
 Both runs must have identical or compatible branch parameters and verified checkpoint ancestry. A parent must retain the exact
 checkpoint its descendant names; siblings and cousins carry their common fork in their recorded lineage.

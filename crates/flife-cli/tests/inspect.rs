@@ -836,7 +836,51 @@ fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
                 inspected[..1],
                 "summary preserves the complete header"
             );
+            assert!(summary[0].get("region").is_none());
+            // The brush touches cells across both periodic seams. The saved
+            // world must expose its local response even in summary mode.
+            let (status, local, err) = flife(&[
+                "inspect",
+                text(&run_dir),
+                "--at",
+                &at,
+                "--summary",
+                "--region",
+                "0.5,0.5,1",
+            ]);
+            assert_eq!(status, Some(0), "{label} at {tick}: {err:?}");
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0]["digest"], header["digest"]);
+            let disk = &local[0]["region"];
+            let expected = world.measure_region([0.5, 0.5], 1.0).expect("disk");
+            assert_eq!(disk["center"], serde_json::json!([0.5, 0.5]));
+            assert_eq!(disk["radius"], 1.0);
+            assert_eq!(disk["cells"], 5);
+            assert_eq!(disk["organisms"], expected.organisms);
+            assert_eq!(disk["lineages"], expected.lineages);
+            assert_eq!(disk["organism_energy"], expected.organism_energy);
+            assert_eq!(disk["field_energy"], expected.field_energy);
+            assert_eq!(
+                disk["field_carriers"]["nutrient"], expected.carrier_energy.nutrient
+            );
+            assert_eq!(
+                disk["field_carriers"]["trail"].as_f64(),
+                expected.carrier_energy.trail
+            );
+            assert_eq!(
+                disk["total_energy"],
+                expected.field_energy + expected.organism_energy
+            );
         }
+        let latest = flife(&["inspect", text(&run_dir), "--summary", "--region", "0.5,0.5,1"]);
+        assert_eq!(latest.0, Some(0), "{:?}", latest.2);
+        assert_eq!(latest.1.len(), 1);
+        assert_eq!(latest.1[0]["tick"], 4);
+        assert_eq!(latest.1[0]["region"]["cells"], 5);
+        let (status, out, _) =
+            flife(&["inspect", text(&run_dir), "--summary", "--region", "0.5,0.5,-1"]);
+        assert_eq!(status, Some(2));
+        assert!(out.is_empty());
     }
 }
 

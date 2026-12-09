@@ -256,6 +256,9 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   Field cells are included by their centres and live organisms by their positions. Region observations
   reuse the population lineage buffer and copy no genomes. Without a region the original record
   shape and sample storage are preserved.
+  A single run can be sampled with `inspect --region X,Y,R`. Its optional header field `region`
+  carries the geometry and the same unsigned local observation at the requested tick, including
+  under `--summary`. The measurement admits temporary lineage storage for at most the live population.
   - The directories must identify distinct sessions with identical or branch-compatible configurations and verified common
     checkpoint ancestry. Siblings and cousins need an exact shared fork record in their lineage prefix. An
     ancestor/descendant pair needs the ancestor's full lineage as a prefix plus its session at the next fork,

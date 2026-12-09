@@ -733,14 +733,15 @@ fn extinct_trace_checkpoint_preserves_identity_watermark() {
     let mut world = found(&config);
     world.trace_ancestry().expect("traces");
     let newest = world.population().ids().last().expect("founders");
-    match world
-        .step_with(&[Intervention::RemoveOrganisms {
-            center: [16.0, 16.0],
-            radius: 64.0,
+    // Each 16 × 16 quadrant lies within 8√2 world units of its centre.
+    let removals = [[8.0, 8.0], [8.0, 24.0], [24.0, 8.0], [24.0, 24.0]].map(|center| {
+        Intervention::RemoveOrganisms {
+            center,
+            radius: 12.0,
             disposition: Disposition::Recycle,
-        }])
-        .expect("removes every founder")
-    {
+        }
+    });
+    match world.step_with(&removals).expect("removes every founder") {
         Stepped::Published(report) => assert!(report.births.is_empty()),
         Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
     }

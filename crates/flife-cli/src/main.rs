@@ -612,6 +612,10 @@ enum Command {
         /// Also print the field's energy plane, row-major.
         #[arg(long)]
         field: bool,
+        /// Measure counts and energy in a periodic disk at the inspected
+        /// tick. With --summary only the header and requested details print.
+        #[arg(long, value_name = "X,Y,RADIUS")]
+        region: Option<flife_cli::Disk>,
         /// Also print this organism's whole controller: each layer's
         /// weights and biases as stored. Repeatable; printed in the order
         /// given.
@@ -1247,11 +1251,12 @@ fn main() -> ExitCode {
             organisms,
             summary,
             field,
+            region,
             weights,
             ancestry,
             diagnostics,
             diameter,
-        } => match flife_cli::inspect(
+        } => match flife_cli::inspect::inspect_with_region(
             &run_dir,
             InspectOptions {
                 at,
@@ -1262,6 +1267,7 @@ fn main() -> ExitCode {
                 diagnostics,
                 diameter,
             },
+            region,
         ) {
             Ok(inspection) => {
                 print(&inspection.inspected);

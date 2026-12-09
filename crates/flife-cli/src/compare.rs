@@ -11,15 +11,17 @@
 use std::num::NonZeroU64;
 use std::path::Path;
 
-use flife_core::ids::SessionId;
+use flife_core::ids::{LineageId, SessionId};
 use flife_core::{CoreError, Sha256Digest, Tick, branch_config_changes};
-use flife_engine::World;
+use flife_engine::{RegionMeasurement, World};
 use flife_runtime::Fork;
 use flife_store::ChunkStore;
 use serde::Serialize;
 
 use crate::branch::ForkRecord;
+use crate::discovery::Disk;
 use crate::inspect::InspectedCheckpoint;
+use crate::metrics::CarrierHoldings;
 use crate::persist::{
     STORE_DIR, StoreDurability, read_config, read_run_catalog, recover_at, run_identity,
 };
@@ -93,7 +95,7 @@ pub struct ComparisonEnergy {
     /// Energy held in all field carriers.
     pub field: f64,
     /// Separate carrier holdings, or signed differences for a paired result.
-    pub field_carriers: crate::metrics::CarrierHoldings,
+    pub field_carriers: CarrierHoldings,
     /// Energy held by live organisms.
     pub organisms: f64,
     /// Field plus organism holdings.
@@ -108,19 +110,26 @@ pub struct ComparisonEnergy {
     pub residual: f64,
 }
 
+fn carrier_difference(
+    treatment: CarrierHoldings,
+    control: CarrierHoldings,
+) -> Result<CarrierHoldings, CoreError> {
+    let trail = match (treatment.trail, control.trail) {
+        (Some(treatment), Some(control)) => Some(treatment - control),
+        (None, None) => None,
+        _ => return Err(refused("compared worlds have different field carriers")),
+    };
+    Ok(CarrierHoldings {
+        nutrient: treatment.nutrient - control.nutrient,
+        trail,
+    })
+}
+
 impl ComparisonEnergy {
     fn difference(self, control: Self) -> Result<Self, CoreError> {
-        let trail = match (self.field_carriers.trail, control.field_carriers.trail) {
-            (Some(treatment), Some(control)) => Some(treatment - control),
-            (None, None) => None,
-            _ => return Err(refused("compared worlds have different field carriers")),
-        };
         let difference = Self {
             field: self.field - control.field,
-            field_carriers: crate::metrics::CarrierHoldings {
-                nutrient: self.field_carriers.nutrient - control.field_carriers.nutrient,
-                trail,
-            },
+            field_carriers: carrier_difference(self.field_carriers, control.field_carriers)?,
             organisms: self.organisms - control.organisms,
             total: self.total - control.total,
             injected: self.injected - control.injected,
@@ -175,6 +184,124 @@ pub struct ComparisonSample {
     pub count_difference: ComparisonCounts<i128>,
     /// Signed energy differences in ecological energy units.
     pub energy_difference: ComparisonEnergy,
+}
+
+/// Holdings in the selected disk. Counts are unsigned on each side and
+/// signed in the treatment-minus-control difference.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RegionObservation<T> {
+    /// Live organisms in the disk.
+    pub organisms: T,
+    /// Distinct live founder lineages represented in the disk.
+    pub lineages: T,
+    /// Field cells whose centres lie in the disk.
+    pub cells: T,
+    /// Energy held by the selected organisms.
+    pub organism_energy: f64,
+    /// Field energy, summed in cell order over all carriers.
+    pub field_energy: f64,
+    /// Energy summed separately for each field carrier.
+    pub field_carriers: CarrierHoldings,
+    /// Organism energy plus field energy.
+    pub total_energy: f64,
+}
+
+impl<T> RegionObservation<T> {
+    fn checked(self) -> Result<Self, CoreError> {
+        if ![
+            self.organism_energy,
+            self.field_energy,
+            self.field_carriers.nutrient,
+            self.total_energy,
+        ]
+        .into_iter()
+        .chain(self.field_carriers.trail)
+        .all(f64::is_finite)
+        {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "regional energy",
+                detail: "a regional holding or difference is not finite".into(),
+            });
+        }
+        Ok(self)
+    }
+}
+
+impl RegionObservation<u64> {
+    pub(crate) fn measured(region: RegionMeasurement) -> Result<Self, CoreError> {
+        Self {
+            organisms: region.organisms,
+            lineages: region.lineages,
+            cells: region.cells,
+            organism_energy: region.organism_energy,
+            field_energy: region.field_energy,
+            field_carriers: region.carrier_energy.into(),
+            total_energy: region.organism_energy + region.field_energy,
+        }
+        .checked()
+    }
+
+    fn difference(self, control: Self) -> Result<RegionObservation<i128>, CoreError> {
+        RegionObservation {
+            organisms: i128::from(self.organisms) - i128::from(control.organisms),
+            lineages: i128::from(self.lineages) - i128::from(control.lineages),
+            cells: i128::from(self.cells) - i128::from(control.cells),
+            organism_energy: self.organism_energy - control.organism_energy,
+            field_energy: self.field_energy - control.field_energy,
+            field_carriers: carrier_difference(self.field_carriers, control.field_carriers)?,
+            total_energy: self.total_energy - control.total_energy,
+        }
+        .checked()
+    }
+}
+
+/// One aligned regional observation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RegionSample {
+    /// Both worlds' committed tick.
+    pub tick: u64,
+    /// Control holdings in the selected disk.
+    pub control: RegionObservation<u64>,
+    /// Treatment holdings in the same disk.
+    pub treatment: RegionObservation<u64>,
+    /// Treatment minus control, in the original count and energy units.
+    pub difference: RegionObservation<i128>,
+}
+
+/// Measurements of the same periodic disk at each whole-world sample tick.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RegionComparison {
+    /// Disk centre in world coordinates.
+    pub center: [f64; 2],
+    /// Disk radius in world units.
+    pub radius: f64,
+    /// Samples in increasing committed tick order.
+    pub samples: Vec<RegionSample>,
+}
+
+impl RegionComparison {
+    fn paired(
+        disk: Disk,
+        control: Vec<RegionObservation<u64>>,
+        treatment: Vec<RegionObservation<u64>>,
+        aligned: &[ComparisonSample],
+    ) -> Result<Self, CoreError> {
+        let mut samples = Vec::new();
+        reserve(&mut samples, aligned.len())?;
+        for ((control, treatment), sample) in control.into_iter().zip(treatment).zip(aligned) {
+            samples.push(RegionSample {
+                tick: sample.tick,
+                control,
+                treatment,
+                difference: treatment.difference(control)?,
+            });
+        }
+        Ok(Self {
+            center: disk.center,
+            radius: disk.radius,
+            samples,
+        })
+    }
 }
 
 /// The state and history actually used for one side of a comparison.
@@ -236,6 +363,9 @@ pub struct Comparison {
     pub treatment: ComparisonSource,
     /// Aligned samples, increasing in simulation time.
     pub samples: Vec<ComparisonSample>,
+    /// The requested disk and its aligned samples, when selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionComparison>,
 }
 
 fn refused(detail: impl Into<String>) -> CoreError {
@@ -369,7 +499,7 @@ fn common_fork(
     ))
 }
 
-fn measure(world: &World, lineages: &mut Vec<u64>) -> Result<ComparisonState, CoreError> {
+fn measure(world: &World, lineages: &mut Vec<LineageId>) -> Result<ComparisonState, CoreError> {
     lineages.clear();
     reserve(lineages, world.population().len())?;
     let mut founders_alive = 0;
@@ -377,7 +507,7 @@ fn measure(world: &World, lineages: &mut Vec<u64>) -> Result<ComparisonState, Co
     for organism in world.population().iter() {
         founders_alive += u64::from(organism.parent.is_none());
         max_generation = max_generation.max(u64::from(organism.generation.get()));
-        lineages.push(organism.lineage.get());
+        lineages.push(organism.lineage);
     }
     lineages.sort_unstable();
     lineages.dedup();
@@ -409,6 +539,12 @@ fn measure(world: &World, lineages: &mut Vec<u64>) -> Result<ComparisonState, Co
     })
 }
 
+struct Observations {
+    source: ComparisonSource,
+    states: Vec<ComparisonState>,
+    regions: Vec<RegionObservation<u64>>,
+}
+
 fn collect(
     run_dir: &Path,
     options: CompareOptions,
@@ -416,7 +552,8 @@ fn collect(
     revision: Sha256Digest,
     session: SessionId,
     lineage: &[Fork],
-) -> Result<(ComparisonSource, Vec<ComparisonState>), CoreError> {
+    region: Option<Disk>,
+) -> Result<Observations, CoreError> {
     let mut run = recover_at(run_dir, options.at)?;
     if run.config.config_hash() != revision
         || run.book.session() != session
@@ -428,10 +565,13 @@ fn collect(
     }
     // At peak, both compact series and the output rows can coexist. One
     // population-sized lineage scratch vector is reused; no genomes are copied.
-    let rows = (count as u64)
-        .saturating_mul((2 * size_of::<ComparisonState>() + size_of::<ComparisonSample>()) as u64);
-    let scratch =
-        (run.world.population().capacity() as u64).saturating_mul(size_of::<u64>() as u64);
+    let mut row_bytes = 2 * size_of::<ComparisonState>() + size_of::<ComparisonSample>();
+    if region.is_some() {
+        row_bytes += 2 * size_of::<RegionObservation<u64>>() + size_of::<RegionSample>();
+    }
+    let rows = (count as u64).saturating_mul(row_bytes as u64);
+    let scratch = (run.world.population().capacity() as u64)
+        .saturating_mul(size_of::<LineageId>() as u64);
     run.world.admit_memory(
         false,
         crate::checkpointing::CHECKPOINT_FIXED_BYTES,
@@ -439,6 +579,10 @@ fn collect(
     )?;
     let mut states = Vec::new();
     reserve(&mut states, count)?;
+    let mut regions = Vec::new();
+    if region.is_some() {
+        reserve(&mut regions, count)?;
+    }
     let mut lineages = Vec::new();
     let start_digest = run.world.digest().to_hex();
     let until = options.until.unwrap_or(options.at);
@@ -447,6 +591,12 @@ fn collect(
         run.replay
             .advance_to(&mut run.world, &mut run.book, Tick::new(tick))?;
         states.push(measure(&run.world, &mut lineages)?);
+        if let Some(disk) = region {
+            let measured = run
+                .world
+                .measure_region_with_scratch(disk.center, disk.radius, &mut lineages)?;
+            regions.push(RegionObservation::measured(measured)?);
+        }
         if tick == until {
             break;
         }
@@ -465,8 +615,8 @@ fn collect(
             tick: at.tick,
             sha256: digest.to_hex(),
         });
-    Ok((
-        ComparisonSource {
+    Ok(Observations {
+        source: ComparisonSource {
             session: session.get(),
             model: run.config.config().model.clone(),
             config_hash: revision.to_hex(),
@@ -478,7 +628,8 @@ fn collect(
             end_digest,
         },
         states,
-    ))
+        regions,
+    })
 }
 
 /// Compare sibling or cousin branches, or an ancestor run and its descendant,
@@ -504,6 +655,21 @@ pub fn compare(
     control: &Path,
     treatment: &Path,
     options: &CompareOptions,
+) -> Result<Comparison, CoreError> {
+    compare_with_region(control, treatment, options, None)
+}
+
+/// Compare related runs as in [`compare`], optionally measuring the same
+/// disk on both sides at every requested boundary. Regional measurements
+/// use the removal brush's periodic organism and cell-centre geometry.
+///
+/// # Errors
+/// The errors of [`compare`], or the engine's refusal of an invalid disk.
+pub fn compare_with_region(
+    control: &Path,
+    treatment: &Path,
+    options: &CompareOptions,
+    region: Option<Disk>,
 ) -> Result<Comparison, CoreError> {
     let count = sample_count(*options)?;
     let config = read_config(control)?;
@@ -535,27 +701,29 @@ pub fn compare(
             options.at,
         )));
     }
-    let (control_source, control_states) = collect(
+    let left = collect(
         control,
         *options,
         count,
         revision,
         control_session,
         &lineage,
+        region,
     )?;
-    let (treatment_source, treatment_states) = collect(
+    let right = collect(
         treatment,
         *options,
         count,
         treatment_revision,
         treatment_session,
         &treatment_lineage,
+        region,
     )?;
     let until = options.until.unwrap_or(options.at);
     let mut tick = options.at;
     let mut samples = Vec::new();
     reserve(&mut samples, count)?;
-    for (control, treatment) in control_states.into_iter().zip(treatment_states) {
+    for (control, treatment) in left.states.into_iter().zip(right.states) {
         samples.push(ComparisonSample {
             tick,
             control,
@@ -565,6 +733,9 @@ pub fn compare(
         });
         tick += (until - tick).min(options.every.get());
     }
+    let region = region
+        .map(|disk| RegionComparison::paired(disk, left.regions, right.regions, &samples))
+        .transpose()?;
     let timestep = config.report().timestep;
     Ok(Comparison {
         record: "comparison",
@@ -586,8 +757,9 @@ pub fn compare(
         at: options.at,
         until,
         every: options.every.get(),
-        control: control_source,
-        treatment: treatment_source,
+        control: left.source,
+        treatment: right.source,
         samples,
+        region,
     })
 }

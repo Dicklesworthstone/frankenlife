@@ -503,6 +503,10 @@ enum Command {
         /// Sample every this many ticks relative to --at.
         #[arg(long, default_value = "1")]
         every: NonZeroU64,
+        /// Also compare organisms, founder lineages and field carriers inside
+        /// the same periodic disk at every sampled tick (world units).
+        #[arg(long, value_name = "X,Y,RADIUS")]
+        region: Option<flife_cli::Disk>,
     },
     /// Run an experiment specification's conditions over its discovery
     /// and held-out seeds into an experiment directory, cataloging every
@@ -1113,7 +1117,13 @@ fn main() -> ExitCode {
             at,
             until,
             every,
-        } => match flife_cli::compare(&control, &treatment, &CompareOptions { at, until, every }) {
+            region,
+        } => match flife_cli::compare_with_region(
+            &control,
+            &treatment,
+            &CompareOptions { at, until, every },
+            region,
+        ) {
             Ok(comparison) => {
                 print(&comparison);
                 ExitCode::SUCCESS

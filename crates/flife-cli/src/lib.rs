@@ -128,7 +128,8 @@ pub use commands::{
 };
 pub use compare::{
     COMPARISON_SCHEMA, CompareOptions, Comparison, ComparisonCounts, ComparisonEnergy,
-    ComparisonSample, ComparisonSource, ComparisonState, MAX_COMPARISON_SAMPLES, compare,
+    ComparisonSample, ComparisonSource, ComparisonState, MAX_COMPARISON_SAMPLES, RegionComparison,
+    RegionObservation, RegionSample, compare, compare_with_region,
 };
 pub use discovery::{
     Camera, DESCRIPTION_MAX_BYTES, DISCOVERY_FILE, DISCOVERY_SCHEMA, DiscoverOptions, Discovery,

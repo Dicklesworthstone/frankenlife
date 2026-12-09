@@ -248,6 +248,14 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
 - FL-039: `flife compare CONTROL TREATMENT --at T [--until U] [--every K]` emits one
   `frankenlife.branch-comparison.v1` JSON record. In the library:
   `compare(control, treatment, &CompareOptions { at, until, every })`.
+  `compare_with_region(control, treatment, &options, Some(disk))` or `--region X,Y,R` additionally
+  measures a fixed periodic disk on both branches at each comparison tick. The optional `region`
+  object records the centre, radius and aligned samples. Each sample reports the control, treatment
+  and signed treatment-minus-control difference for organism, distinct lineage and selected cell
+  counts, organism and field energy, nutrient and optional trail holdings, and total local energy.
+  Field cells are included by their centres and live organisms by their positions. Region observations
+  reuse the population lineage buffer and copy no genomes. Without a region the original record
+  shape and sample storage are preserved.
   - The directories must identify distinct sessions with identical or branch-compatible configurations and verified common
     checkpoint ancestry. Siblings and cousins need an exact shared fork record in their lineage prefix. An
     ancestor/descendant pair needs the ancestor's full lineage as a prefix plus its session at the next fork,

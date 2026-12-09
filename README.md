@@ -1017,7 +1017,15 @@ and trail changes, so replacing removed trail energy with food cannot hide both 
 # Continue the saved-run example above, whose latest checkpoint is at tick 400.
 flife branch runs/colony runs/treatment --at 400 --name treatment --inject-region '400:64,64:8:10'
 flife compare runs/colony runs/treatment --at 400 --until 512 --every 16
+# Track the colony inside the intervention disk alongside the whole-world totals.
+flife compare runs/colony runs/treatment --at 400 --until 512 --every 16 --region 64,64,8
 ```
+
+With `--region X,Y,R`, `region.samples` reports both sides and their signed differences at the same ticks
+as the whole-world series. Each sample counts live organisms, distinct live founder lineages and field cells
+inside the disk, and measures organism, field, nutrient and optional trail energy. The disk wraps across
+world edges. Organisms are selected by position and field cells by their centres, using the Studio measurement
+tool's rules. This lets you distinguish a local response to an intervention from an ecosystem-wide change.
 
 Both runs must have identical or compatible branch parameters and verified checkpoint ancestry. A parent must retain the exact
 checkpoint its descendant names; siblings and cousins carry their common fork in their recorded lineage.

@@ -18,14 +18,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use flife_cli::{
-    BranchOptions, CATALOG_FILE, CompareOptions, ComparisonState, Injection, Introduction,
+    BranchOptions, CATALOG_FILE, CompareOptions, ComparisonState, Disk, Injection, Introduction,
     MAX_COMPARISON_SAMPLES, RUN_SESSION, RegionFieldRemoval, RegionTrail, STORE_DIR,
-    ScheduledCommand, StoreDurability, branch, branch_with_config, compare, create, found,
-    recover_at,
+    ScheduledCommand, StoreDurability, branch, branch_with_config, compare, compare_with_region,
+    create, found, recover_at,
 };
 use flife_core::ids::CommandId;
 use flife_core::{CoreError, RunConfig, Sha256Digest, Tick, ValidatedConfig, validate};
-use flife_engine::{FieldCarrier, Intervention, Stepped, World};
+use flife_engine::{FieldCarrier, Intervention, RegionMeasurement, Stepped, World};
 use flife_runtime::{
     Admission, Cancellation, Command, CommandBook, Durability, Journal as _, JournalRecord,
     SessionConfig, Target, checkpoint,
@@ -305,6 +305,156 @@ fn assert_state(actual: ComparisonState, world: &World) {
     assert_eq!(actual.faulted, world.fault().is_some());
 }
 
+/// Check emitted values against measurements from independently stepped worlds.
+fn assert_region_sample(sample: &Value, left: RegionMeasurement, right: RegionMeasurement) {
+    assert_eq!(left.tick, right.tick);
+    assert_eq!(sample["tick"], left.tick.get());
+    let holdings = |reading: RegionMeasurement| {
+        serde_json::json!({
+            "organisms": reading.organisms,
+            "lineages": reading.lineages,
+            "cells": reading.cells,
+            "organism_energy": reading.organism_energy,
+            "field_energy": reading.field_energy,
+            "field_carriers": {
+                "nutrient": reading.carrier_energy.nutrient,
+                "trail": reading.carrier_energy.trail,
+            },
+            "total_energy": reading.organism_energy + reading.field_energy,
+        })
+    };
+    assert_eq!(sample["control"], holdings(left));
+    assert_eq!(sample["treatment"], holdings(right));
+    let delta = |before: u64, after: u64| i128::from(after) - i128::from(before);
+    assert_eq!(
+        sample["difference"],
+        serde_json::json!({
+            "organisms": delta(left.organisms, right.organisms),
+            "lineages": delta(left.lineages, right.lineages),
+            "cells": delta(left.cells, right.cells),
+            "organism_energy": right.organism_energy - left.organism_energy,
+            "field_energy": right.field_energy - left.field_energy,
+            "field_carriers": {
+                "nutrient": right.carrier_energy.nutrient - left.carrier_energy.nutrient,
+                "trail": right.carrier_energy.trail.zip(left.carrier_energy.trail)
+                    .map(|(after, before)| after - before),
+            },
+            "total_energy": (right.organism_energy + right.field_energy)
+                - (left.organism_energy + left.field_energy),
+        })
+    );
+}
+
+#[test]
+fn region_comparison_replays_interventions_across_the_torus_seam() {
+    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let config = config(Durability::WriteAhead);
+    let parent = parent(&config);
+    let control = fork(&parent, "seam-control", 4, vec![]);
+    let treatment = fork(
+        &parent,
+        "seam-treatment",
+        4,
+        vec![
+            ScheduledCommand::Introduce(Introduction {
+                tick: 6,
+                cell: [15, 0],
+                count: 2,
+                energy: 3.0,
+            }),
+            ScheduledCommand::Inject(Injection {
+                tick: 6,
+                cell: [8, 8],
+                amount: 64.0,
+            }),
+            ScheduledCommand::Inject(Injection {
+                tick: 8,
+                cell: [0, 15],
+                amount: 8.0,
+            }),
+        ],
+    );
+    let before = (held(&control, &config), held(&treatment, &config));
+    let command = |disk: &str| {
+        common::output(
+            ProcessCommand::new(env!("CARGO_BIN_EXE_flife"))
+                .arg("compare")
+                .arg(&control)
+                .arg(&treatment)
+                .args(["--at", "4", "--until", "9", "--every", "3", "--region", disk]),
+        )
+    };
+    let output = command("0.5,0.5,2");
+    assert!(output.status.success(), "{output:?}");
+    let output: Value = serde_json::from_slice(&output.stdout).expect("comparison JSON");
+    let region = &output["region"];
+    assert_eq!(region["center"], serde_json::json!([0.5, 0.5]));
+    assert_eq!(region["radius"], 2.0);
+    let samples = region["samples"].as_array().expect("regional trajectory");
+    assert_eq!(samples.len(), 3);
+    let options = CompareOptions {
+        at: 4,
+        until: Some(9),
+        every: NonZeroU64::new(3).expect("interval"),
+    };
+    let disk = Disk {
+        center: [0.5, 0.5],
+        radius: 2.0,
+    };
+    let reversed = compare_with_region(&treatment, &control, &options, Some(disk))
+        .expect("reversed regions");
+    let reversed = serde_json::to_value(&reversed.region.expect("region")).expect("JSON");
+    let mut left = found(&config).expect("direct control");
+    let mut right = found(&config).expect("direct treatment");
+    for (index, tick) in [4, 7, 9].into_iter().enumerate() {
+        while left.tick().get() < tick {
+            direct_step(&mut left, false);
+            let commands: &[Intervention] = match right.tick().get() {
+                6 => &[
+                    Intervention::IntroduceOrganisms {
+                        cell: [15, 0],
+                        count: 2,
+                        energy: 3.0,
+                    },
+                    Intervention::InjectEnergy {
+                        cell: [8, 8],
+                        amount: 64.0,
+                    },
+                ],
+                8 => &[Intervention::InjectEnergy {
+                    cell: [0, 15],
+                    amount: 8.0,
+                }],
+                _ => &[],
+            };
+            assert!(matches!(
+                right.step_with(commands).expect("direct treatment tick"),
+                Stepped::Published(_)
+            ));
+        }
+        let a = left.measure_region(disk.center, disk.radius).expect("disk");
+        let b = right.measure_region(disk.center, disk.radius).expect("disk");
+        // The integer lattice disk of radius two has 13 centres across both seams.
+        assert_eq!((a.cells, b.cells), (13, 13));
+        assert_region_sample(&samples[index], a, b);
+        assert_region_sample(&reversed["samples"][index], b, a);
+        assert_eq!(output["samples"][index]["tick"], tick);
+        if tick == 7 {
+            assert!(b.organisms > a.organisms, "includes founders across the x seam");
+            assert!(b.lineages > a.lineages);
+            assert!(b.field_energy - a.field_energy < 32.0, "distant injection is outside");
+        }
+    }
+    assert_eq!(output["control"]["end_digest"], left.digest().to_hex());
+    assert_eq!(output["treatment"]["end_digest"], right.digest().to_hex());
+    for invalid in ["16,0,2", "0,0,9", "0,0,NaN"] {
+        let refused = command(invalid);
+        assert!(!refused.status.success(), "accepted invalid disk {invalid}");
+        assert!(refused.stdout.is_empty());
+    }
+    assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
+}
+
 #[test]
 fn carrier_comparison_reports_signed_independent_holdings_after_saved_perturbations() {
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
@@ -352,11 +502,18 @@ fn carrier_comparison_reports_signed_independent_holdings_after_saved_perturbati
         until: Some(7),
         every: NonZeroU64::MIN,
     };
-    let paired = compare(&control, &treatment, &options).expect("carrier comparison");
+    let disk = Disk {
+        center: [0.5, 0.5],
+        radius: 2.0,
+    };
+    let paired = compare_with_region(&control, &treatment, &options, Some(disk))
+        .expect("carrier comparison");
+    let region = paired.region.as_ref().expect("regional trajectory");
+    assert_eq!(region.samples.len(), 4);
     assert_eq!(paired.samples.len(), 4);
     let mut left = found(&config).expect("direct control");
     let mut right = found(&config).expect("direct treatment");
-    for sample in &paired.samples {
+    for (sample, local) in paired.samples.iter().zip(&region.samples) {
         while left.tick().get() < sample.tick {
             for (world, treated) in [(&mut left, false), (&mut right, true)] {
                 let mut commands = Vec::new();
@@ -389,6 +546,13 @@ fn carrier_comparison_reports_signed_independent_holdings_after_saved_perturbati
         }
         assert_state(sample.control, &left);
         assert_state(sample.treatment, &right);
+        let a = left.measure_region(disk.center, disk.radius).expect("disk");
+        let b = right.measure_region(disk.center, disk.radius).expect("disk");
+        assert_region_sample(&serde_json::to_value(local).expect("JSON"), a, b);
+        if sample.tick == 5 {
+            assert!(b.carrier_energy.nutrient > a.carrier_energy.nutrient);
+            assert!(b.carrier_energy.trail.expect("trail") < a.carrier_energy.trail.expect("trail"));
+        }
         let control_energy = sample.control.energy.field_carriers;
         let treatment_energy = sample.treatment.energy.field_carriers;
         let difference = sample.energy_difference.field_carriers;
@@ -533,6 +697,7 @@ fn aligned_branch_metrics_replay_cancellation_and_continue_without_changing_save
         );
         assert!(command.status.success(), "{:?}", command);
         let output: Value = serde_json::from_slice(&command.stdout).expect("one JSON record");
+        assert!(output.get("region").is_none(), "legacy comparison shape");
         assert_eq!(output, serde_json::to_value(&paired).expect("library JSON"));
         assert_eq!(before, (held(&control, &config), held(&treatment, &config)));
 

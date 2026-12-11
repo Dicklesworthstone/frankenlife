@@ -235,6 +235,7 @@ function matchRegion(region, worldSamples) {
     throw new Error("The report has an invalid region or incomplete regional samples.");
   }
   const samples = new Map();
+  const cells = region.samples[0]?.control?.cells;
   let recordedMetrics;
   for (const [i, sample] of region.samples.entries()) {
     if (sample?.tick !== worldSamples[i].tick) {
@@ -250,6 +251,20 @@ function matchRegion(region, worldSamples) {
       const valid = group === "counts" ? isCount : value => Number.isFinite(value) && value >= 0;
       if (!valid(left) || !valid(right) || !Number.isFinite(difference) || right - left !== difference) {
         throw new Error("Invalid regional measurement at tick " + sample.tick + ".");
+      }
+    }
+    for (const role of ["control", "treatment"]) {
+      const side = sample[role], whole = worldSamples[i][role];
+      if (side.total_energy !== side.organism_energy + side.field_energy ||
+          side.organisms > whole.counts.live || side.lineages > whole.counts.lineages_alive ||
+          side.lineages > side.organisms || side.cells !== cells) {
+        throw new Error("Inconsistent regional holdings at tick " + sample.tick + ".");
+      }
+      // Older reports may omit either carrier breakdown. An explicit null
+      // means this world has no trail carrier, wherever the disk is placed.
+      if (side.field_carriers && whole.energy.field_carriers &&
+          (side.field_carriers.trail != null) !== (whole.energy.field_carriers.trail != null)) {
+        throw new Error("Regional field carriers differ from the whole world at tick " + sample.tick + ".");
       }
     }
     samples.set(sample.tick, sample);

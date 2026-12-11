@@ -250,9 +250,13 @@ test("regional carrier measurements distinguish absent data, unavailable trails 
   first.difference.field_carriers.trail = 2;
   assert.throws(match, /regional measurement/);
   first.difference.field_carriers.trail = -2;
-  for (const side of [last.control, last.treatment, last.difference]) side.field_carriers.trail = null;
+  for (const side of [last.control, last.treatment, last.difference]) {
+    side.field_carriers = { nutrient: side.field_energy, trail: null };
+  }
   assert.throws(match, /Regional field carriers change/);
-  for (const side of [first.control, first.treatment, first.difference]) side.field_carriers.trail = null;
+  for (const side of [first.control, first.treatment, first.difference]) {
+    side.field_carriers = { nutrient: side.field_energy, trail: null };
+  }
   assert.deepEqual(names(), ["nutrient"]);
   delete first.difference.field_carriers.trail;
   assert.throws(match, /Inconsistent field carriers/);
@@ -295,6 +299,104 @@ test("regional reports refuse invalid disks, incomplete or shifted samples, and 
     change(report.region.samples[0]);
     assert.throws(() => viewer.matchComparison(report, control, treatment), /regional measurement/);
   }
+});
+
+test("regional observations refuse impossible holdings, count subsets and changing disk coverage", () => {
+  for (const change of [
+    samples => {
+      samples[0].control.total_energy = 50;
+      samples[0].treatment.total_energy = 60;
+      samples[0].difference.total_energy = 10;
+    },
+    samples => {
+      samples[0].control.organisms = 100;
+      samples[0].treatment.organisms = 101;
+      samples[0].difference.organisms = 1;
+    },
+    samples => {
+      samples[0].control.organisms = 7;
+      samples[0].control.lineages = 5;
+      samples[0].difference.organisms = -6;
+      samples[0].difference.lineages = -4;
+    },
+    samples => {
+      samples[0].control.lineages = 4;
+      samples[0].difference.lineages = -3;
+    },
+    samples => {
+      samples[0].treatment.cells = 5;
+      samples[0].difference.cells = 1;
+    },
+    samples => {
+      samples[1].control.cells = 5;
+      samples[1].treatment.cells = 5;
+    },
+  ]) {
+    const { control, treatment, report } = regionalComparison();
+    change(report.region.samples);
+    assert.throws(() => viewer.matchComparison(report, control, treatment), /Inconsistent regional holdings/);
+  }
+});
+
+test("regional carrier availability agrees with explicit whole-world declarations", () => {
+  const { control, treatment, report } = regionalComparison();
+  const match = () => viewer.matchComparison(report, control, treatment);
+  for (const row of report.samples) {
+    for (const side of [row.control.energy, row.treatment.energy, row.energy_difference]) {
+      side.field_carriers = { nutrient: side.field, trail: null };
+    }
+  }
+  // Older regional rows without carrier measurements remain usable.
+  assert.equal(match().region.metrics.length, 6);
+  for (const row of report.region.samples) {
+    for (const side of [row.control, row.treatment, row.difference]) {
+      side.field_carriers = { nutrient: side.field_energy, trail: null };
+    }
+  }
+  assert.equal(match().region.metrics.length, 7);
+  for (const row of report.region.samples) {
+    for (const side of [row.control, row.treatment, row.difference]) side.field_carriers.trail = 0;
+  }
+  assert.throws(match, /Regional field carriers differ from the whole world/);
+  for (const row of report.samples) {
+    for (const side of [row.control.energy, row.treatment.energy, row.energy_difference]) side.field_carriers.trail = 0;
+  }
+  assert.equal(match().region.metrics.length, 8);
+  for (const row of report.region.samples) {
+    for (const side of [row.control, row.treatment, row.difference]) side.field_carriers.trail = null;
+  }
+  assert.throws(match, /Regional field carriers differ from the whole world/);
+});
+
+test("regional carrier totals preserve native summation roundoff", () => {
+  const { control, treatment, report } = regionalComparison();
+  const large = 2 ** 54;
+  // Three cells with nutrient [2^54, 1, 1], trail [1, 1, 1]. Summing
+  // nutrient then trail per cell loses each 1; summing carriers separately
+  // retains trail=3. Both totals are valid native measurements.
+  for (const sample of report.samples) {
+    for (const side of [sample.control, sample.treatment]) {
+      side.energy.field = large;
+      side.energy.field_carriers = { nutrient: large, trail: 3 };
+    }
+    sample.energy_difference.field = 0;
+    sample.energy_difference.field_carriers = { nutrient: 0, trail: 0 };
+  }
+  for (const sample of report.region.samples) {
+    for (const side of [sample.control, sample.treatment]) {
+      side.cells = 3;
+      side.field_energy = side.total_energy = large;
+      side.field_carriers = { nutrient: large, trail: 3 };
+    }
+    sample.difference.field_energy = sample.difference.total_energy = 0;
+    sample.difference.field_carriers = { nutrient: 0, trail: 0 };
+  }
+  const matched = viewer.matchComparison(report, control, treatment);
+  const sample = matched.region.samples.get(4);
+  assert.equal(sample.control.field_energy, large);
+  assert.notEqual(sample.control.field_carriers.nutrient + sample.control.field_carriers.trail, large);
+  assert.deepEqual(viewer.regionalValues(sample, "energy", "total_energy"), [large, large, 0]);
+  assert.equal(sample.difference.organism_energy, -1);
 });
 
 test("seeks by tick in a long directory export using only the manifest and requested PNGs", async t => {

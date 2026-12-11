@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
@@ -191,6 +191,309 @@ fn automatic_parallelism_reports_admission_and_preserves_the_scientific_report()
         );
     })
     .expect("reuse complete ensemble");
+}
+
+const SMALL_WORLD_ALLOWANCE: u64 = 2 * 1024 * 1024 * 1024;
+const LARGE_WORLD_ALLOWANCE: u64 = 2 * SMALL_WORLD_ALLOWANCE;
+
+fn write_memory_spec(root: &Path, name: &str, single_seed: bool) -> PathBuf {
+    let path = write_experiment_spec(root, name, 2, false);
+    let mut text = fs::read_to_string(&path)
+        .expect("specification")
+        .replace(
+            "ablation = \"no-emission\"",
+            "ablation = \"no-emission\"\n[conditions.set]\n\"execution.maximum_total_bytes\" = 4294967296",
+        );
+    if single_seed {
+        text = text
+            .replace("discovery = [11, 12, 13]", "discovery = [11]")
+            .replace("held_out = [21, 22]", "held_out = []");
+    }
+    fs::write(&path, text).expect("heterogeneous world allowances");
+    path
+}
+
+#[test]
+fn ensemble_memory_caps_workers_without_changing_scientific_reports() {
+    let root = scratch_dir("memory-workers");
+    let spec = write_memory_spec(&root, "fl057-memory-workers", false);
+    let exp = Experiment::load(&spec).expect("load specification");
+    let baseline = root.join("baseline");
+    experiment(
+        &exp,
+        &baseline,
+        ExperimentOptions {
+            cpu_workers: Some(NonZeroUsize::MIN),
+            controllers: ControllerChoice::Cpu,
+        },
+        |_| {},
+    )
+    .expect("serial baseline");
+    let expected = fs::read(baseline.join(REPORT_FILE)).expect("baseline report");
+
+    for (label, cpu_workers, memory, parallel) in [
+        ("explicit", Some(NonZeroUsize::MIN), 2 * LARGE_WORLD_ALLOWANCE, 2),
+        ("automatic", None, LARGE_WORLD_ALLOWANCE, 1),
+    ] {
+        let directory = root.join(label);
+        let mut schedules = Vec::new();
+        let outcome = run_ensemble(
+            &exp,
+            &directory,
+            &EnsembleOptions {
+                cpu_workers,
+                controllers: ControllerChoice::Cpu,
+                parallel: NonZeroUsize::new(8).expect("parallel request"),
+                memory_budget_bytes: NonZeroU64::new(memory),
+                ..EnsembleOptions::default()
+            },
+            |record| {
+                if matches!(record, ExperimentRecord::ExperimentWorkers { .. }) {
+                    schedules.push(serde_json::to_value(record).expect("worker record"));
+                }
+            },
+        )
+        .expect("memory-admitted ensemble");
+        assert!(matches!(outcome, EnsembleOutcome::Complete(_)));
+        assert_eq!(schedules.len(), 2);
+        for schedule in &schedules {
+            assert_eq!(schedule["requested_parallel"], 8);
+            assert_eq!(schedule["admitted_parallel"], parallel);
+            assert_eq!(schedule["memory_budget_bytes"], memory);
+            assert_eq!(schedule["memory_per_world_bytes"], LARGE_WORLD_ALLOWANCE);
+            assert_eq!(
+                schedule["memory_reserved_bytes"],
+                parallel * LARGE_WORLD_ALLOWANCE,
+            );
+            let workers = schedule["cpu_workers_per_run"]
+                .as_u64()
+                .expect("world workers");
+            if cpu_workers.is_some() {
+                assert_eq!(
+                    workers, 1,
+                    "memory does not change an explicit per-world CPU choice",
+                );
+            } else {
+                assert_eq!(
+                    schedule["automatic_worker_budget"], workers,
+                    "a parallel request limited to one world receives the whole automatic budget",
+                );
+            }
+            let ordinals = if schedule["split"] == DISCOVERY {
+                1..=9
+            } else {
+                10..=15
+            };
+            for ordinal in ordinals {
+                let path = directory
+                    .join(RUNS_DIR)
+                    .join(format!("run-{ordinal:06}.ndjson"));
+                let records = fs::read_to_string(path).expect("run records");
+                let start: Value = serde_json::from_str(records.lines().next().expect("start"))
+                    .expect("start record");
+                assert_eq!(start["cpu_workers"], workers, "actual allocated CPU workers");
+            }
+        }
+        assert_eq!(fs::read(directory.join(REPORT_FILE)).expect("report"), expected);
+    }
+}
+
+#[test]
+fn ensemble_memory_refusal_preserves_pending_work_and_cached_runs_skip_admission() {
+    let root = scratch_dir("memory-refusal");
+    let spec = write_memory_spec(&root, "fl057-memory-refusal", true);
+    let exp = Experiment::load(&spec).expect("load specification");
+    let directory = root.join("runs");
+    let mut options = EnsembleOptions {
+        cpu_workers: Some(NonZeroUsize::MIN),
+        controllers: ControllerChoice::Cpu,
+        parallel: NonZeroUsize::new(8).expect("parallel request"),
+        memory_budget_bytes: NonZeroU64::new(LARGE_WORLD_ALLOWANCE - 1),
+        ..EnsembleOptions::default()
+    };
+    let error = run_ensemble(&exp, &directory, &options, |record| {
+        assert!(!matches!(
+            record,
+            ExperimentRecord::ExperimentWorkers { .. } | ExperimentRecord::ExperimentRun { .. }
+        ));
+    })
+    .expect_err("one world's allowance does not fit");
+    assert!(matches!(
+        error,
+        CoreError::BudgetExhausted {
+            budget: "ensemble memory",
+            required: LARGE_WORLD_ALLOWANCE,
+            available,
+        } if available == LARGE_WORLD_ALLOWANCE - 1
+    ));
+    assert_eq!(
+        fs::read_dir(directory.join(RUNS_DIR))
+            .expect("runs directory")
+            .count(),
+        0,
+    );
+    assert!(
+        ExperimentCatalog::read(&directory.join(EXPERIMENT_CATALOG_FILE))
+            .expect("catalog")
+            .runs()
+            .expect("rows")
+            .is_empty()
+    );
+    assert!(!directory.join(REPORT_FILE).exists());
+
+    options.memory_budget_bytes = NonZeroU64::new(LARGE_WORLD_ALLOWANCE);
+    assert!(matches!(
+        run_ensemble(&exp, &directory, &options, |_| {}).expect("retry with room for one world"),
+        EnsembleOutcome::Complete(_)
+    ));
+    let report = fs::read(directory.join(REPORT_FILE)).expect("report");
+    for report_only in [false, true] {
+        options.memory_budget_bytes = Some(NonZeroU64::MIN);
+        options.report_only = report_only;
+        assert!(matches!(
+            run_ensemble(&exp, &directory, &options, |record| {
+                assert!(!matches!(
+                    record,
+                    ExperimentRecord::ExperimentWorkers { .. }
+                        | ExperimentRecord::ExperimentRun { .. }
+                ));
+            })
+            .expect("cached work requires no world admission"),
+            EnsembleOutcome::Complete(_)
+        ));
+        assert_eq!(
+            fs::read(directory.join(REPORT_FILE)).expect("unchanged report"),
+            report,
+        );
+    }
+}
+
+#[test]
+fn ensemble_memory_only_charges_assigned_uncataloged_conditions() {
+    let root = scratch_dir("memory-pending");
+    let spec = write_memory_spec(&root, "fl057-memory-pending", true);
+    let exp = Experiment::load(&spec).expect("load specification");
+    let directory = root.join("runs");
+    for (shard, budget, expected_ordinal) in [
+        (
+            Some(ShardSpec::from_one_based(1, 3).expect("first shard")),
+            SMALL_WORLD_ALLOWANCE,
+            1,
+        ),
+        (
+            Some(ShardSpec::from_one_based(2, 3).expect("second shard")),
+            LARGE_WORLD_ALLOWANCE,
+            2,
+        ),
+        (None, SMALL_WORLD_ALLOWANCE, 3),
+    ] {
+        let mut scheduled = 0;
+        let mut completed = Vec::new();
+        let outcome = run_ensemble(
+            &exp,
+            &directory,
+            &EnsembleOptions {
+                cpu_workers: Some(NonZeroUsize::MIN),
+                controllers: ControllerChoice::Cpu,
+                parallel: NonZeroUsize::new(8).expect("parallel request"),
+                memory_budget_bytes: NonZeroU64::new(budget),
+                shard,
+                stage: if shard.is_some() {
+                    EnsembleStage::DiscoveryOnly
+                } else {
+                    EnsembleStage::All
+                },
+                ..EnsembleOptions::default()
+            },
+            |record| match record {
+                ExperimentRecord::ExperimentWorkers { .. } => {
+                    let schedule = serde_json::to_value(record).expect("worker record");
+                    assert_eq!(schedule["pending"], 1);
+                    assert_eq!(schedule["memory_per_world_bytes"], budget);
+                    assert_eq!(schedule["memory_reserved_bytes"], budget);
+                    assert_eq!(schedule["admitted_parallel"], 1);
+                    scheduled += 1;
+                }
+                ExperimentRecord::ExperimentRun { ordinal, .. } => completed.push(*ordinal),
+                _ => {}
+            },
+        )
+        .expect("only pending assigned worlds reserve memory");
+        assert_eq!(scheduled, 1);
+        assert_eq!(completed, [expected_ordinal]);
+        if shard.is_some() {
+            assert!(matches!(outcome, EnsembleOutcome::Partial { .. }));
+        } else {
+            assert!(matches!(outcome, EnsembleOutcome::Complete(_)));
+        }
+    }
+}
+
+#[test]
+fn cli_ensemble_memory_budget_is_positive_and_refuses_before_jobs() {
+    let root = scratch_dir("memory-cli");
+    let spec = write_memory_spec(&root, "fl057-memory-cli", true);
+    let bin = env!("CARGO_BIN_EXE_flife");
+    for (index, invalid) in ["0", "-1", "18446744073709551616", "not-bytes"].iter().enumerate() {
+        let directory = root.join(format!("invalid-{index}"));
+        let output = Command::new(bin)
+            .arg("experiment")
+            .arg(&spec)
+            .arg("--out")
+            .arg(&directory)
+            .arg("--memory-budget-bytes")
+            .arg(invalid)
+            .output()
+            .expect("parse memory option");
+        assert_eq!(output.status.code(), Some(2), "{invalid}");
+        assert!(!directory.exists(), "invalid syntax creates no experiment");
+    }
+    let directory = root.join("retry");
+    for (budget, admitted) in [(SMALL_WORLD_ALLOWANCE, false), (2 * LARGE_WORLD_ALLOWANCE, true)] {
+        let output = Command::new(bin)
+            .arg("experiment")
+            .arg(&spec)
+            .arg("--out")
+            .arg(&directory)
+            .args(["--controllers", "cpu", "--cpu-workers", "1", "--parallel", "8"])
+            .arg("--memory-budget-bytes")
+            .arg(budget.to_string())
+            .output()
+            .expect("run memory-budgeted CLI ensemble");
+        let records: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("NDJSON"))
+            .collect();
+        if admitted {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let schedule = records
+                .iter()
+                .find(|record| record["record"] == "experiment-workers")
+                .expect("admission record");
+            assert_eq!(schedule["admitted_parallel"], 2);
+            assert_eq!(schedule["memory_per_world_bytes"], LARGE_WORLD_ALLOWANCE);
+            assert_eq!(schedule["memory_reserved_bytes"], budget);
+            assert!(directory.join(REPORT_FILE).exists());
+        } else {
+            assert_eq!(output.status.code(), Some(1));
+            let error: Value = serde_json::from_str(
+                String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .last()
+                    .expect("error"),
+            )
+            .expect("typed error");
+            assert_eq!(error["kind"], "budget-exhausted");
+            assert!(error["detail"].as_str().expect("detail").contains("ensemble memory"));
+            assert!(!records.iter().any(|record| {
+                record["record"] == "experiment-workers" || record["record"] == "experiment-run"
+            }));
+        }
+    }
 }
 
 /// Reproducible content-addressed `job_id` + Asupersync-supervised parallel

@@ -1073,6 +1073,20 @@ An explicitly sequential `--parallel 1` keeps each condition's configured worker
 that allowance separately to every concurrent world; choose the parallelism accordingly. Continuing a
 fully cataloged stage starts no workers.
 
+Add `--memory-budget-bytes BYTES` to limit the concurrent worlds' combined memory allowances.
+Each admitted slot reserves the largest `[execution] maximum_total_bytes` among the stage's
+pending conditions, after shard filtering and skipping completed jobs. For example, an 8 GiB
+allowance (`--memory-budget-bytes 8589934592`) admits at most four worlds whose individual
+allowances are 2 GiB. A world that cannot fit is refused before any job in that stage starts;
+rerun with a larger budget to continue the same experiment. The `experiment-workers` record
+also reports the aggregate budget, the per-world reservation and the admitted total.
+
+This conservative reservation covers each world's full configured allowance, including room for
+growth, and does not change its configuration. It bounds declared world reservations rather than
+total process resident memory; leave room for the supervisor, catalogs and allocator overhead.
+Omitting the option preserves the existing per-world memory admission. Reporting or continuing a
+fully cataloged experiment does not require a new world reservation.
+
 For recovery curves across an experiment's seeds, use its existing recorded observations:
 
 ```bash

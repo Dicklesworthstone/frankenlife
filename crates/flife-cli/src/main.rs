@@ -537,6 +537,12 @@ enum Command {
         /// admitted concurrency. Default `1`; scientific results are unchanged.
         #[arg(long, default_value = "1")]
         parallel: NonZeroUsize,
+        /// Shared byte allowance for concurrent worlds. Each slot reserves
+        /// the largest pending condition's execution.maximum_total_bytes;
+        /// concurrency is reduced to fit, or refused if one world cannot fit.
+        /// Bounds declared world reservations, not total process resident memory.
+        #[arg(long, value_name = "BYTES")]
+        memory_budget_bytes: Option<NonZeroU64>,
         /// Run only deterministic shard `K/N` (`1 <= K <= N`) of the planned
         /// jobs so independent machines execute disjoint slices (FL-057).
         #[arg(long)]
@@ -1301,6 +1307,7 @@ fn main() -> ExitCode {
             cpu_workers,
             controllers,
             parallel,
+            memory_budget_bytes,
             shard,
             stage,
             imports,
@@ -1320,6 +1327,7 @@ fn main() -> ExitCode {
                         cpu_workers,
                         controllers,
                         parallel,
+                        memory_budget_bytes,
                         shard,
                         stage,
                         imports,

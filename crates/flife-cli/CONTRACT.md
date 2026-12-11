@@ -350,6 +350,24 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     import/report refusal, error release, unchanged records and SIGKILL/resume; the library's
     `writer_lease_recovers_unfinished_initialization_and_unlocks_shared_descriptors` covers an interrupted
     initialization and inherited file descriptions.
+- Ensemble resource admission (FL-057, plan §20.4): `--parallel` is a maximum. With no explicit
+  `--cpu-workers` and a parallel request, concurrent worlds share `auto_workers()` (available cores,
+  capped at 16). An explicitly sequential request keeps each condition's configured worker count;
+  explicit per-world worker counts retain their meaning.
+  - Optional `--memory-budget-bytes` (`EnsembleOptions.memory_budget_bytes`) caps concurrency by the
+    largest `execution.maximum_total_bytes` among this stage's pending conditions. Shard exclusions,
+    cataloged jobs, cancellation and empty stages are handled before admission. No world is founded
+    to calculate a reservation. A budget below one pending world's allowance returns `budget-exhausted`
+    for `ensemble memory` before any job in that stage starts; the directory remains resumable.
+  - CPU workers are divided after memory admission using the original parallel request. A parallel
+    request reduced to one world still uses the automatic host allowance.
+  - The operational `experiment-workers` record reports pending jobs, requested/admitted concurrency,
+    per-world CPU workers and optional aggregate/per-world/reserved memory bytes. None of these choices
+    enters a scientific job identity or `report.json`. Memory bounds declared world reservations, not
+    total process RSS. Each world's existing peak-memory admission remains in force.
+  - `tests/distributed_ensemble.rs` covers serial report parity, actual worker counts, heterogeneous
+    memory allowances, refusal/retry, shard/catalog filtering, report-only behavior and CLI parsing;
+    `memory::tests` covers division boundaries, typed refusal and integer conversion/overflow limits.
 - Retained experiment worlds (plan §14.5, §15.5, §20.4): `flife experiment SPEC --out DIR --retain-worlds`
   (`EnsembleOptions.retain_worlds`) keeps each completed job as a normal saved run under
   `DIR/runs/world-NNNNNN-AAAAAA/`: the job ordinal and a fresh attempt number. The default is false;

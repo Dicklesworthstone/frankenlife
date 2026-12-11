@@ -39,7 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{BufWriter, Write};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2185,6 +2185,11 @@ pub struct EnsembleOptions {
     /// Maximum concurrent independent jobs supervised under Asupersync (default
     /// `1`). Automatic parallel execution also caps this at `auto_workers`.
     pub parallel: NonZeroUsize,
+    /// Optional shared allowance for concurrent worlds' declared
+    /// `execution.maximum_total_bytes` reservations. Each slot reserves the
+    /// largest allowance among this stage's pending conditions. This bounds
+    /// world reservations, not total process resident memory.
+    pub memory_budget_bytes: Option<NonZeroU64>,
     /// Optional deterministic `K/N` shard filter.
     pub shard: Option<ShardSpec>,
     /// Which ensemble stage(s) to execute.
@@ -2208,6 +2213,7 @@ impl Default for EnsembleOptions {
             cpu_workers: None,
             controllers: ControllerChoice::Auto,
             parallel: NonZeroUsize::MIN,
+            memory_budget_bytes: None,
             shard: None,
             stage: EnsembleStage::All,
             imports: Vec::new(),
@@ -2295,7 +2301,7 @@ pub enum ExperimentRecord {
         pending: usize,
         /// Requested maximum concurrent worlds.
         requested_parallel: usize,
-        /// Concurrent-world limit after pending-job and automatic-budget caps.
+        /// Concurrent-world limit after pending-job, CPU and memory caps.
         admitted_parallel: usize,
         /// Worker allowance for each world's organism phases. `None` means an
         /// explicitly sequential request uses each condition's configuration.
@@ -2303,6 +2309,16 @@ pub enum ExperimentRecord {
         /// Shared host budget for automatic parallel execution; absent for
         /// explicit per-world overrides and configuration-driven sequential runs.
         automatic_worker_budget: Option<usize>,
+        /// Optional aggregate allowance for declared world memory reservations.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_budget_bytes: Option<u64>,
+        /// Largest declared allowance among the pending conditions, or zero
+        /// when no pending condition has a valid world configuration.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_per_world_bytes: Option<u64>,
+        /// Per-world reservation times the final admitted concurrency.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_reserved_bytes: Option<u64>,
     },
     /// A cataloged job's final world, verified at its original checkpoint even
     /// if that run directory has subsequently been continued.
@@ -3375,7 +3391,9 @@ fn resolved_held_out_conditions(
 /// [`CoreError::StateConflict`] for incompatible option combinations, directory
 /// conflicts (including another active writer), tampered/mismatched shard
 /// imports, or incomplete `--report-only`
-/// ensembles; [`CoreError::StorageFailed`] for catalog or record I/O failures.
+/// ensembles; [`CoreError::StorageFailed`] for catalog or record I/O failures;
+/// [`CoreError::BudgetExhausted`] when a pending world's declared allowance
+/// exceeds the optional aggregate memory budget.
 #[expect(
     clippy::too_many_lines,
     reason = "orchestrates import, discovery, selection, held-out, cancellation, and durable report assembly"
@@ -3749,6 +3767,23 @@ fn ensemble_workers(
     (parallel, Some(workers))
 }
 
+/// Read each pending condition once without founding worlds. Configuration
+/// failures remain ordinary cataloged run failures in `run_one_cancellable`;
+/// they never create a world and therefore need no memory reservation here.
+fn pending_world_memory(experiment: &Experiment, pending: &[Planned]) -> u64 {
+    let mut conditions = BTreeSet::new();
+    let mut largest = 0;
+    for run in pending {
+        if !conditions.insert(run.condition) {
+            continue;
+        }
+        if let Ok(config) = experiment.configuration(run.condition, run.seed) {
+            largest = largest.max(config.config().execution.maximum_total_bytes);
+        }
+    }
+    largest
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Asupersync-supervised bounded parallel and serial ensemble execution with durable streaming commits"
@@ -3799,14 +3834,36 @@ fn run_stage_supervised(
         });
     };
 
+    let memory_per_world_bytes = options
+        .memory_budget_bytes
+        .map(|_| pending_world_memory(experiment, &pending));
+    let memory_parallel = match (
+        options.memory_budget_bytes,
+        memory_per_world_bytes.and_then(NonZeroU64::new),
+    ) {
+        (Some(budget), Some(per_world)) => {
+            crate::memory::admit_ensemble_parallelism(pending_count, budget, per_world)?
+        }
+        _ => pending_count,
+    };
     let budget = crate::run::auto_workers();
     let (effective_parallel, cpu_workers) = ensemble_workers(
         options.cpu_workers,
         options.parallel,
-        pending_count,
+        memory_parallel,
         budget,
     );
     let worker_count = effective_parallel.get();
+    let memory_reserved_bytes = memory_per_world_bytes
+        .map(|per_world| {
+            let workers = u64::try_from(worker_count).map_err(|_| CoreError::Overflow {
+                quantity: "ensemble memory reservation",
+            })?;
+            per_world.checked_mul(workers).ok_or(CoreError::Overflow {
+                quantity: "ensemble memory reservation",
+            })
+        })
+        .transpose()?;
     let run_opts = ExperimentOptions {
         cpu_workers,
         controllers: options.controllers,
@@ -3821,6 +3878,9 @@ fn run_stage_supervised(
         automatic_worker_budget: (options.cpu_workers.is_none()
             && options.parallel > NonZeroUsize::MIN)
             .then_some(budget.get()),
+        memory_budget_bytes: options.memory_budget_bytes.map(NonZeroU64::get),
+        memory_per_world_bytes,
+        memory_reserved_bytes,
     });
     if worker_count <= 1 {
         let mut executed = 0_usize;

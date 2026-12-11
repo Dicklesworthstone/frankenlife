@@ -99,7 +99,8 @@
       </details>
       <details hidden id="metrics-panel">
         <summary>Paired measurements</summary>
-        <p>Load the JSON from <code>flife compare</code> ending at the recordings’ final tick. Measurements are shown at ticks sampled by the report.</p>
+        <p>Load the JSON from <code>flife compare</code> ending at the recordings’ final tick. Measurements are shown at ticks sampled by the report.
+          Add <code>--region X,Y,RADIUS</code> to compare a periodic disk’s organisms and energy alongside the whole-world totals.</p>
         <label>Branch comparison report <input type="file" id="metrics-file" accept=".json,application/json"></label>
         <output id="metrics-status" role="status"></output>
         <div id="metrics"></div>

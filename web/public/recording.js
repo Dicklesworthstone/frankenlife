@@ -189,16 +189,20 @@ const metrics = [
   ["energy", "field", "Field energy"], ["energy", "injected", "Cumulative energy injected"],
   ["energy", "dissipated", "Cumulative energy dissipated"],
 ];
+const regionalMetrics = [
+  ["counts", "organisms", "Living organisms"], ["counts", "lineages", "Living lineages"],
+  ["counts", "cells", "Field cells"], ["energy", "organism_energy", "Organism energy"],
+  ["energy", "field_energy", "Field energy"], ["energy", "total_energy", "Total energy"],
+];
 
 // New native reports split the existing field total into carrier holdings.
 // Native one-carrier reports record trail as null. Zero is a measurement.
-function carrierMetrics(sample) {
-  const sides = [sample.control?.energy, sample.treatment?.energy, sample.energy_difference]
-    .map(energy => energy?.field_carriers);
+function carrierMetrics(tick, observations) {
+  const sides = observations.map(energy => energy?.field_carriers);
   if (sides.every(side => side === undefined)) return [];
   if (sides.some(side => !side || typeof side !== "object" || !Object.hasOwn(side, "trail")) ||
       sides.some(side => (side.trail != null) !== (sides[0].trail != null))) {
-    throw new Error("Inconsistent field carriers at tick " + sample.tick + ".");
+    throw new Error("Inconsistent field carriers at tick " + tick + ".");
   }
   const measured = [["field_carriers", "nutrient", "Nutrient carrier energy"]];
   if (sides[0].trail != null) measured.push(["field_carriers", "trail", "Trail carrier energy"]);
@@ -212,6 +216,45 @@ function metricValues(sample, group, key) {
   }
   const delta = group === "counts" ? sample.count_difference : sample.energy_difference;
   return [sample.control?.[group]?.[key], sample.treatment?.[group]?.[key], delta?.[key]];
+}
+
+function regionalValues(sample, group, key) {
+  return [sample.control, sample.treatment, sample.difference]
+    .map(side => group === "field_carriers" ? side?.field_carriers?.[key] : side?.[key]);
+}
+
+// The native comparison measures one periodic disk at every whole-world
+// sample. Keep those observations separate from totals and never interpolate
+// an unsampled tick or substitute a whole-world holding for a regional one.
+function matchRegion(region, worldSamples) {
+  if (region == null) return undefined;
+  if (!Array.isArray(region.center) || region.center.length !== 2 ||
+      !region.center.every(value => Number.isFinite(value) && value >= 0) ||
+      !Number.isFinite(region.radius) || region.radius <= 0 ||
+      !Array.isArray(region.samples) || region.samples.length !== worldSamples.length) {
+    throw new Error("The report has an invalid region or incomplete regional samples.");
+  }
+  const samples = new Map();
+  let recordedMetrics;
+  for (const [i, sample] of region.samples.entries()) {
+    if (sample?.tick !== worldSamples[i].tick) {
+      throw new Error("Regional samples do not align with the whole-world ticks.");
+    }
+    const carriers = carrierMetrics(sample.tick, [sample.control, sample.treatment, sample.difference]);
+    if (!recordedMetrics) recordedMetrics = regionalMetrics.concat(carriers);
+    if (recordedMetrics.length !== regionalMetrics.length + carriers.length) {
+      throw new Error("Regional field carriers change across samples.");
+    }
+    for (const [group, key] of recordedMetrics) {
+      const [left, right, difference] = regionalValues(sample, group, key);
+      const valid = group === "counts" ? isCount : value => Number.isFinite(value) && value >= 0;
+      if (!valid(left) || !valid(right) || !Number.isFinite(difference) || right - left !== difference) {
+        throw new Error("Invalid regional measurement at tick " + sample.tick + ".");
+      }
+    }
+    samples.set(sample.tick, sample);
+  }
+  return { center: region.center, radius: region.radius, samples, metrics: recordedMetrics };
 }
 
 // Native comparisons identify both scientific trajectories at their final tick.
@@ -241,7 +284,7 @@ function matchComparison(report, first, second) {
     if (!isCount(sample?.tick) || sample.tick < report.at || sample.tick > report.until || sample.tick <= previous) {
       throw new Error("The report has invalid or repeated sample ticks.");
     }
-    const carriers = carrierMetrics(sample);
+    const carriers = carrierMetrics(sample.tick, [sample.control?.energy, sample.treatment?.energy, sample.energy_difference]);
     if (!recordedMetrics) recordedMetrics = metrics.concat(carriers);
     if (recordedMetrics.length !== metrics.length + carriers.length) throw new Error("Field carriers change across samples.");
     for (const [group, key] of recordedMetrics) {
@@ -255,7 +298,7 @@ function matchComparison(report, first, second) {
     samples.set(sample.tick, sample);
   }
   if (!samples.has(report.at) || !samples.has(report.until)) throw new Error("The report is missing an interval endpoint.");
-  return { samples, metrics: recordedMetrics, firstIsControl: forward };
+  return { samples, metrics: recordedMetrics, firstIsControl: forward, region: matchRegion(report.region, report.samples) };
 }
 
 function startViewer() {
@@ -332,6 +375,30 @@ function startViewer() {
     }
   }
 
+  function measurementTable(title, sample, definitions, values) {
+    const table = document.createElement("table");
+    table.createCaption().textContent = title;
+    const header = table.createTHead().insertRow();
+    for (const label of ["Measurement", "Control", "Treatment", "Treatment − control"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = label;
+      header.append(th);
+    }
+    const body = table.createTBody();
+    for (const [group, key, label] of definitions) {
+      const row = body.insertRow();
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = label;
+      row.append(th);
+      for (const value of values(sample, group, key)) {
+        row.insertCell().textContent = String(value);
+      }
+    }
+    return table;
+  }
+
   function showMetrics() {
     const area = byId("metrics");
     area.replaceChildren();
@@ -341,27 +408,15 @@ function startViewer() {
       area.textContent = "No paired measurements at tick " + shownTick + ".";
       return;
     }
-    const table = document.createElement("table");
-    table.createCaption().textContent = "Paired measurements at tick " + shownTick;
-    const header = table.createTHead().insertRow();
-    for (const label of ["Measurement", "Control", "Treatment", "Treatment − control"]) {
-      const th = document.createElement("th");
-      th.scope = "col";
-      th.textContent = label;
-      header.append(th);
+    area.append(measurementTable("Whole world at tick " + shownTick, sample, pairedReport.metrics, metricValues));
+    const region = pairedReport.region;
+    if (region) {
+      const description = document.createElement("p");
+      description.textContent = "Periodic disk centered at (" + region.center.join(", ") +
+        "), radius " + region.radius + " world units.";
+      area.append(description, measurementTable("Selected region at tick " + shownTick,
+        region.samples.get(shownTick), region.metrics, regionalValues));
     }
-    const body = table.createTBody();
-    for (const [group, key, label] of pairedReport.metrics) {
-      const row = body.insertRow();
-      const th = document.createElement("th");
-      th.scope = "row";
-      th.textContent = label;
-      row.append(th);
-      for (const value of metricValues(sample, group, key)) {
-        row.insertCell().textContent = String(value);
-      }
-    }
-    area.append(table);
   }
 
   function clearFrame() {
@@ -686,4 +741,4 @@ function startViewer() {
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, frameAtTick, interventionFrame: frameAtTick, inspectionView, frameDue, alignRecordings, matchComparison };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, frameAtTick, interventionFrame: frameAtTick, inspectionView, frameDue, alignRecordings, matchComparison, regionalValues };

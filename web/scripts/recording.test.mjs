@@ -181,6 +181,122 @@ test("pairs native measurements by final world identity and exact tick, includin
   assert.throws(() => carrierNames(paired), /Inconsistent field carriers/);
 });
 
+function regionalComparison() {
+  const control = { ...manifest, seconds_per_tick: 1 / 128, end_tick: 10 };
+  const treatment = { ...control, digest: "c".repeat(64) };
+  const source = recording => ({ end_digest: recording.digest, config_hash: recording.config_hash });
+  const samples = [4, 10].map(tick => ({ tick,
+    control: { counts: { live: 8, lineages_alive: 4, neural_parameters: 79904 },
+      energy: { organisms: 8, field: 16, injected: 100, dissipated: 76 } },
+    treatment: { counts: { live: 6, lineages_alive: 3, neural_parameters: 59928 },
+      energy: { organisms: 6, field: 18, injected: 100, dissipated: 76 } },
+    count_difference: { live: -2, lineages_alive: -1, neural_parameters: -19976 },
+    energy_difference: { organisms: -2, field: 2, injected: 0, dissipated: 0 },
+  }));
+  const report = { record: "comparison", schema: "frankenlife.branch-comparison.v1", at: 4,
+    until: 10, timestep: [1, 128], control: source(control), treatment: source(treatment), samples,
+    region: { center: [0.5, 0.5], radius: 2, samples: [
+      { tick: 4,
+        control: { organisms: 3, lineages: 2, cells: 4, organism_energy: 1.5, field_energy: 6, total_energy: 7.5 },
+        treatment: { organisms: 1, lineages: 1, cells: 4, organism_energy: 0.5, field_energy: 2, total_energy: 2.5 },
+        difference: { organisms: -2, lineages: -1, cells: 0, organism_energy: -1, field_energy: -4, total_energy: -5 },
+      },
+      { tick: 10,
+        control: { organisms: 2, lineages: 1, cells: 4, organism_energy: 1, field_energy: 4, total_energy: 5 },
+        treatment: { organisms: 2, lineages: 2, cells: 4, organism_energy: 1, field_energy: 5, total_energy: 6 },
+        difference: { organisms: 0, lineages: 1, cells: 0, organism_energy: 0, field_energy: 1, total_energy: 1 },
+      },
+    ] },
+  };
+  return { control, treatment, report };
+}
+
+test("regional comparisons keep exact local measurements separate from whole-world totals", () => {
+  const { control, treatment, report } = regionalComparison();
+  const matched = viewer.matchComparison(report, treatment, control);
+  assert.equal(matched.firstIsControl, false);
+  assert.deepEqual(matched.region.center, [0.5, 0.5]);
+  assert.equal(matched.region.radius, 2);
+  assert.deepEqual([...matched.region.samples.keys()], [4, 10]);
+  assert.equal(matched.region.samples.has(7), false);
+  const first = matched.region.samples.get(4), last = matched.region.samples.get(10);
+  assert.deepEqual(viewer.regionalValues(first, "counts", "organisms"), [3, 1, -2]);
+  assert.deepEqual(viewer.regionalValues(first, "counts", "lineages"), [2, 1, -1]);
+  assert.deepEqual(viewer.regionalValues(first, "counts", "cells"), [4, 4, 0]);
+  assert.deepEqual(viewer.regionalValues(first, "energy", "organism_energy"), [1.5, 0.5, -1]);
+  assert.deepEqual(viewer.regionalValues(first, "energy", "field_energy"), [6, 2, -4]);
+  assert.deepEqual(viewer.regionalValues(first, "energy", "total_energy"), [7.5, 2.5, -5]);
+  assert.deepEqual(viewer.regionalValues(last, "energy", "total_energy"), [5, 6, 1]);
+  assert.equal(matched.samples.get(4).control.energy.field, 16);
+  assert.equal(matched.region.metrics.length, 6);
+  assert.equal(viewer.matchComparison({ ...report, region: undefined }, control, treatment).region, undefined);
+  assert.equal(viewer.matchComparison({ ...report, region: null }, control, treatment).region, undefined);
+});
+
+test("regional carrier measurements distinguish absent data, unavailable trails and measured zero", () => {
+  const { control, treatment, report } = regionalComparison();
+  const [first, last] = report.region.samples;
+  first.control.field_carriers = { nutrient: 4, trail: 2 };
+  first.treatment.field_carriers = { nutrient: 2, trail: 0 };
+  first.difference.field_carriers = { nutrient: -2, trail: -2 };
+  last.control.field_carriers = { nutrient: 4, trail: 0 };
+  last.treatment.field_carriers = { nutrient: 3, trail: 2 };
+  last.difference.field_carriers = { nutrient: -1, trail: 2 };
+  const match = () => viewer.matchComparison(report, control, treatment).region;
+  const names = () => match().metrics.filter(([group]) => group === "field_carriers").map(([, key]) => key);
+  assert.deepEqual(names(), ["nutrient", "trail"]);
+  assert.deepEqual(viewer.regionalValues(match().samples.get(4), "field_carriers", "trail"), [2, 0, -2]);
+  assert.deepEqual(viewer.regionalValues(match().samples.get(10), "field_carriers", "nutrient"), [4, 3, -1]);
+  first.difference.field_carriers.trail = 2;
+  assert.throws(match, /regional measurement/);
+  first.difference.field_carriers.trail = -2;
+  for (const side of [last.control, last.treatment, last.difference]) side.field_carriers.trail = null;
+  assert.throws(match, /Regional field carriers change/);
+  for (const side of [first.control, first.treatment, first.difference]) side.field_carriers.trail = null;
+  assert.deepEqual(names(), ["nutrient"]);
+  delete first.difference.field_carriers.trail;
+  assert.throws(match, /Inconsistent field carriers/);
+});
+
+test("regional reports refuse invalid disks, incomplete or shifted samples, and invalid signed measurements", () => {
+  for (const center of [[0.5], [0.5, 0.5, 0.5], [-1, 0.5], [NaN, 0.5]]) {
+    const { control, treatment, report } = regionalComparison();
+    report.region.center = center;
+    assert.throws(() => viewer.matchComparison(report, control, treatment), /invalid region/);
+  }
+  for (const radius of [0, -2, Infinity, "2"]) {
+    const { control, treatment, report } = regionalComparison();
+    report.region.radius = radius;
+    assert.throws(() => viewer.matchComparison(report, control, treatment), /invalid region/);
+  }
+  for (const change of [
+    region => region.samples.pop(),
+    region => { region.samples = [region.samples[1], region.samples[0]]; },
+    region => { region.samples[1].tick = 4; },
+    region => { region.samples[1].tick = 9; },
+    region => { region.samples[0] = null; },
+  ]) {
+    const { control, treatment, report } = regionalComparison();
+    change(report.region);
+    assert.throws(() => viewer.matchComparison(report, control, treatment), /regional samples|Regional samples/);
+  }
+  for (const change of [
+    sample => { sample.control.organisms = 1.5; },
+    sample => { sample.treatment.lineages = -1; },
+    sample => { sample.control.cells = 2 ** 53; },
+    sample => { sample.treatment.organism_energy = null; },
+    sample => { sample.control.field_energy = -1; },
+    sample => { sample.treatment.total_energy = Infinity; },
+    sample => { sample.difference.organisms = 2; },
+    sample => { sample.difference.total_energy = 0; },
+    sample => { delete sample.difference; },
+  ]) {
+    const { control, treatment, report } = regionalComparison();
+    change(report.region.samples[0]);
+    assert.throws(() => viewer.matchComparison(report, control, treatment), /regional measurement/);
+  }
+});
+
 test("seeks by tick in a long directory export using only the manifest and requested PNGs", async t => {
   const dir = await mkdtemp(join(tmpdir(), "flife-viewer-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

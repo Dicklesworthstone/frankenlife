@@ -1026,6 +1026,12 @@ as the whole-world series. Each sample counts live organisms, distinct live foun
 inside the disk, and measures organism, field, nutrient and optional trail energy. The disk wraps across
 world edges. Organisms are selected by position and field cells by their centres, using the Studio measurement
 tool's rules. This lets you distinguish a local response to an intervention from an ecosystem-wide change.
+To inspect those measurements during recorded playback, save the comparison as JSON, open both
+simulation-time exports in `recording.html`, and load it under **Paired measurements**. The comparison and
+recordings must end at the same tick and scientific digests. At each sampled tick, the player shows the
+whole-world measurements and a separate table for the periodic disk, including its centre, radius,
+counts and carrier energy. It preserves control/treatment roles even when the export folders are opened
+in reverse order. Ticks absent from the comparison have no displayed measurements.
 To measure one saved world at the same boundary, use
 `flife inspect runs/treatment --at 512 --summary --region 64,64,8`. The single header includes
 both global holdings and the selected disk's counts and energy. Omit `--at` for the latest checkpoint.

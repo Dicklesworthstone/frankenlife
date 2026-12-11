@@ -90,6 +90,22 @@ bun run upload-media # put each film's MP4 from media-r2/ into the R2 bucket fra
 bun run deploy       # build, upload-media, `wrangler deploy`, then check the live films' bytes (needs `wrangler login`)
 ```
 
+## Local recording comparisons
+
+`public/recording.html` and `public/recording.js` also run directly from the offline package. Open two
+simulation-time recording folders to align playback at their shared sampled ticks. **Paired measurements**
+accepts a JSON report from `flife compare` whose final tick, configuration hashes and scientific digests
+match the recordings. Folder order does not change which values are control or treatment.
+
+Reports made with `--region X,Y,RADIUS` add a separate periodic-disk table beside the whole-world
+measurements: organism, lineage and field-cell counts; organism, field and total energy; and nutrient
+and trail carrier energy when recorded. The disk's centre and radius are shown in world units.
+Measurements appear only at exact report ticks. Incomplete or misaligned regional samples and invalid
+signed differences are refused. Older reports without regional or carrier measurements remain usable;
+an unavailable trail is never displayed as measured zero.
+
+`node --test web/scripts/recording.test.mjs` from the repository root exercises the local recording path.
+
 ## The films
 
 The videos, posters and social cards stay out of git, like every FrankenLife recording (AGENTS.md). Each

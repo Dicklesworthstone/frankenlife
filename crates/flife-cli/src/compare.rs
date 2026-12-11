@@ -16,7 +16,7 @@ use flife_core::{CoreError, Sha256Digest, Tick, branch_config_changes};
 use flife_engine::{RegionMeasurement, World};
 use flife_runtime::Fork;
 use flife_store::ChunkStore;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::branch::ForkRecord;
 use crate::discovery::Disk;
@@ -188,7 +188,8 @@ pub struct ComparisonSample {
 
 /// Holdings in the selected disk. Counts are unsigned on each side and
 /// signed in the treatment-minus-control difference.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegionObservation<T> {
     /// Live organisms in the disk.
     pub organisms: T,
@@ -763,3 +764,4 @@ pub fn compare_with_region(
         region,
     })
 }
+

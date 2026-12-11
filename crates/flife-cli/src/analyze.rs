@@ -204,8 +204,11 @@ fn load(directory: &Path) -> Result<Loaded, CoreError> {
             path.display()
         ))
     })?;
+    if measures.iter().any(|measure| measure.name.starts_with("region_")) {
+        return Err(refused("regional endpoint pooling requires region-aware analysis"));
+    }
     let results = results(&catalog.runs()?)?;
-    check_declared_results(&results, &measures)?;
+    check_declared_results(&results, &measures, None)?;
     Ok(Loaded {
         identity: Sha256Digest::of(text.as_bytes()).to_hex(),
         design,

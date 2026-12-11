@@ -58,13 +58,15 @@ use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
     Sha256Stream, ValidatedConfig,
 };
-use flife_engine::{FieldCarrier, Intervention, World};
+use flife_engine::{Disposition, FieldCarrier, Intervention, World};
 use flife_field::FieldGrid;
 use flife_runtime::{CommandBook, Journal};
 use flife_store::{CatalogedRun, ChunkStore, CommandJournal, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::CommandState;
+use crate::compare::RegionObservation;
+use crate::discovery::Disk;
 use crate::metrics::Metrics;
 use crate::observe::{Survey, Tally};
 use crate::persist::{
@@ -335,6 +337,10 @@ pub struct Spec {
     /// declaration order to the unchanged [`MEASURES`] baseline.
     #[serde(default)]
     pub extra_measures: Vec<String>,
+    /// A disk shared by all conditions for complete regional endpoint
+    /// measures. Requires at least one `region_*` extra measure.
+    #[serde(default)]
+    pub measurement_region: Option<Disk>,
     /// The control condition's name.
     pub control: String,
     /// The selection procedure, in words (§15.5): which runs a claim may
@@ -695,6 +701,8 @@ impl Experiment {
         }
         let measures = resolve_extra_measures(&spec.extra_measures)
             .map_err(|detail| spec_error("extra_measures", detail))?;
+        check_measurement_region(&measures, spec.measurement_region)
+            .map_err(|detail| spec_error("measurement_region", detail))?;
         if let Some(select) = &spec.select {
             if !measures
                 .iter()
@@ -746,6 +754,24 @@ impl Experiment {
                     other => other,
                 })?;
             experiment.check_interventions(index, &config)?;
+            if let Some(region) = experiment.spec.measurement_region {
+                let grid = FieldGrid::from_config(&config)?;
+                Intervention::RemoveOrganisms {
+                    center: region.center,
+                    radius: region.radius,
+                    disposition: Disposition::Remove,
+                }
+                .check(&grid)
+                .map_err(|error| {
+                    spec_error(
+                        format!(
+                            "condition `{}` measurement_region",
+                            experiment.conditions[index].name
+                        ),
+                        error.to_string(),
+                    )
+                })?;
+            }
         }
         experiment.design = serde_json::to_string(&Design {
             schema: EXPERIMENT_SCHEMA,
@@ -764,6 +790,7 @@ impl Experiment {
                 .iter()
                 .map(|measure| measure.name)
                 .collect(),
+            measurement_region: experiment.spec.measurement_region,
         })
         .map_err(|error| spec_error("experiment", error.to_string()))?;
         experiment.identity = Sha256Digest::of(experiment.design.as_bytes());
@@ -1081,6 +1108,9 @@ struct Design<'a> {
     /// The measures a report compares: a catalog of runs measured by
     /// another set is another experiment.
     measures: Vec<&'static str>,
+    /// Omitted for legacy designs, preserving their canonical bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    measurement_region: Option<Disk>,
 }
 
 // ------------------------------------------------------------------ results
@@ -1138,6 +1168,10 @@ pub struct Measures {
     /// legacy results; a recorded `trail: None` means the carrier is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_carriers: Option<crate::metrics::CarrierHoldings>,
+    /// Complete holdings in the declared measurement disk at the committed
+    /// ending, independent of metrics recordings. Omitted unless declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionObservation<u64>>,
 }
 
 /// Complete end-state `V2-10` / `V2-17` periodic tissue geometry and
@@ -1297,6 +1331,7 @@ impl Measures {
                 .map(LastRecord::of),
             v2: None,
             field_carriers: None,
+            region: None,
         }
     }
 
@@ -1431,10 +1466,60 @@ pub const MEASURES: [Measure; 33] = [
 
 /// Explicit opt-in measures. They do not alter legacy experiment designs
 /// or results unless named in [`Spec::extra_measures`].
-pub const EXTRA_MEASURES: [Measure; 2] = [
+pub const EXTRA_MEASURES: [Measure; 10] = [
     end("nutrient_energy", |m| m.field_carriers.map(|c| c.nutrient)),
     end("trail_energy", |m| m.field_carriers.and_then(|c| c.trail)),
+    end("region_live", |m| m.region.map(|r| real(r.organisms))),
+    end("region_lineages_alive", |m| m.region.map(|r| real(r.lineages))),
+    end("region_cells", |m| m.region.map(|r| real(r.cells))),
+    end("region_organism_energy", |m| m.region.map(|r| r.organism_energy)),
+    end("region_field_energy", |m| m.region.map(|r| r.field_energy)),
+    end("region_nutrient_energy", |m| {
+        m.region.map(|r| r.field_carriers.nutrient)
+    }),
+    end("region_trail_energy", |m| {
+        m.region.and_then(|r| r.field_carriers.trail)
+    }),
+    end("region_total_energy", |m| m.region.map(|r| r.total_energy)),
 ];
+
+fn records_carriers(measures: &[Measure]) -> bool {
+    measures
+        .iter()
+        .any(|measure| matches!(measure.name, "nutrient_energy" | "trail_energy"))
+}
+
+/// A regional declaration must be explicit in both directions. Validate
+/// its shape here; the constructor also checks it against every condition's
+/// grid using the engine's measurement-disk contract.
+pub(crate) fn check_measurement_region(
+    measures: &[Measure],
+    region: Option<Disk>,
+) -> Result<(), String> {
+    let regional = measures
+        .iter()
+        .any(|measure| measure.name.starts_with("region_"));
+    match (regional, region) {
+        (true, None) => Err("regional measures require measurement_region".into()),
+        (false, Some(_)) => {
+            Err("measurement_region requires at least one regional extra measure".into())
+        }
+        (_, Some(region))
+            if !region
+                .center
+                .into_iter()
+                .all(|value| value.is_finite() && value >= 0.0)
+                || !region.radius.is_finite()
+                || region.radius <= 0.0 =>
+        {
+            Err(
+                "measurement_region needs a finite nonnegative center and positive finite radius"
+                    .into(),
+            )
+        }
+        _ => Ok(()),
+    }
+}
 
 fn resolve_extra_measures(names: &[String]) -> Result<Vec<Measure>, String> {
     let mut measures = MEASURES.to_vec();
@@ -1498,6 +1583,7 @@ impl RunResult {
         finished: &Finished,
         last: Option<&Metrics>,
         record_carriers: bool,
+        measurement_region: Option<Disk>,
     ) -> Result<Self, CoreError> {
         let (status, detail) = match &finished.stop {
             Stop::Reached => ("reached", None),
@@ -1523,6 +1609,14 @@ impl RunResult {
         )?;
         if record_carriers {
             measures.field_carriers = Some(finished.closed.world.field().carrier_energy().into());
+        }
+        if let Some(region) = measurement_region {
+            measures.region = Some(RegionObservation::measured(
+                finished
+                    .closed
+                    .world
+                    .measure_region(region.center, region.radius)?,
+            )?);
         }
         Ok(Self {
             status: status.to_owned(),
@@ -1796,6 +1890,9 @@ fn manifest(
             serde_json::json!(execution.book.map(CommandBook::admitted));
         manifest["provenance"]["intervention_outcomes"] =
             serde_json::json!(execution.book.map(intervention_outcomes));
+    }
+    if let Some(region) = experiment.spec.measurement_region {
+        manifest["provenance"]["measurement_region"] = serde_json::json!(region);
     }
     manifest
 }
@@ -2908,7 +3005,12 @@ fn verify_import_row<'a>(
             ),
         });
     }
-    check_declared_result(&parsed_result, experiment.measures()).map_err(|detail| {
+    check_declared_result(
+        &parsed_result,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )
+    .map_err(|detail| {
         CoreError::StateConflict {
             operation: "import experiment shard",
             detail: format!("shard {} run {} {detail}", shard_dir.display(), row.ordinal),
@@ -3021,6 +3123,22 @@ fn verify_import_row<'a>(
             ));
         }
     }
+    let declared_region = manifest_val
+        .get("provenance")
+        .and_then(|provenance| provenance.get("measurement_region"));
+    if experiment.spec.measurement_region.is_some() || declared_region.is_some() {
+        let region: Disk = serde_json::from_value(declared_region.cloned().ok_or_else(|| {
+            manifest_conflict("manifest missing measurement_region declaration".to_owned())
+        })?)
+        .map_err(|error| {
+            manifest_conflict(format!("manifest measurement_region is invalid: {error}"))
+        })?;
+        if json(&Some(region))? != json(&experiment.spec.measurement_region)? {
+            return Err(manifest_conflict(
+                "manifest measurement_region disagrees with the experiment".to_owned(),
+            ));
+        }
+    }
     let manifest_res = manifest_val
         .get("results")
         .and_then(|results| results.get("result"))
@@ -3031,8 +3149,12 @@ fn verify_import_row<'a>(
         serde_json::from_value(manifest_res.clone()).map_err(|error| {
             manifest_conflict(format!("manifest result is invalid RunResult: {error}"))
         })?;
-    check_declared_result(&parsed_manifest_res, experiment.measures())
-        .map_err(|detail| manifest_conflict(format!("manifest result {detail}")))?;
+    check_declared_result(
+        &parsed_manifest_res,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )
+    .map_err(|detail| manifest_conflict(format!("manifest result {detail}")))?;
     if parsed_manifest_res != parsed_result {
         return Err(manifest_conflict(
             "manifest result disagrees with cataloged result".to_owned(),
@@ -4201,7 +4323,8 @@ fn run_one_cancellable(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref(),
-            experiment.measures.len() > MEASURES.len(),
+            records_carriers(experiment.measures()),
+            experiment.spec.measurement_region,
         ) {
             Ok(result) => result,
             Err(error) => RunResult::error(&error),
@@ -4367,20 +4490,63 @@ pub(crate) fn results(runs: &[CatalogedRun]) -> Result<Vec<(CatalogedRun, RunRes
         .collect()
 }
 
-fn check_declared_result(result: &RunResult, measures: &[Measure]) -> Result<(), String> {
-    if measures.len() == MEASURES.len() || !result.complete() {
+fn check_declared_result(
+    result: &RunResult,
+    measures: &[Measure],
+    measurement_region: Option<Disk>,
+) -> Result<(), String> {
+    check_measurement_region(measures, measurement_region)?;
+    if measurement_region.is_none() && result.measures.is_some_and(|m| m.region.is_some()) {
+        return Err("has a regional payload without a declared measurement_region".into());
+    }
+    if !result.complete() {
         return Ok(());
     }
-    let carriers = result
-        .measures
-        .and_then(|measure| measure.field_carriers)
-        .ok_or_else(|| "completed without the declared field_carriers payload".to_owned())?;
-    if ![carriers.nutrient]
+    if records_carriers(measures) {
+        let carriers = result
+            .measures
+            .and_then(|measure| measure.field_carriers)
+            .ok_or_else(|| "completed without the declared field_carriers payload".to_owned())?;
+        if ![carriers.nutrient]
+            .into_iter()
+            .chain(carriers.trail)
+            .all(|value| value.is_finite() && value >= 0.0)
+        {
+            return Err("has negative or non-finite field_carriers holdings".into());
+        }
+    }
+    if measurement_region.is_some() {
+        let holdings = result.measures.ok_or_else(|| {
+            "completed without the declared regional endpoint payload".to_owned()
+        })?;
+        let region = holdings.region.ok_or_else(|| {
+            "completed without the declared regional endpoint payload".to_owned()
+        })?;
+        if ![
+            region.organism_energy,
+            region.field_energy,
+            region.field_carriers.nutrient,
+            region.total_energy,
+        ]
         .into_iter()
-        .chain(carriers.trail)
+        .chain(region.field_carriers.trail)
         .all(|value| value.is_finite() && value >= 0.0)
-    {
-        return Err("has negative or non-finite field_carriers holdings".into());
+        {
+            return Err("has negative or non-finite regional holdings".into());
+        }
+        if region.lineages > region.organisms
+            || region.organisms > holdings.final_live
+            || region.lineages > holdings.lineages_alive
+            || region.total_energy.to_bits()
+                != (region.organism_energy + region.field_energy).to_bits()
+        {
+            return Err("has inconsistent regional counts or total energy".into());
+        }
+        if holdings.field_carriers.is_some_and(|whole| {
+            whole.trail.is_some() != region.field_carriers.trail.is_some()
+        }) {
+            return Err("has inconsistent regional and whole-world trail availability".into());
+        }
     }
     Ok(())
 }
@@ -4390,15 +4556,14 @@ fn check_declared_result(result: &RunResult, measures: &[Measure]) -> Result<(),
 pub(crate) fn check_declared_results(
     results: &[(CatalogedRun, RunResult)],
     measures: &[Measure],
+    measurement_region: Option<Disk>,
 ) -> Result<(), CoreError> {
-    if measures.len() == MEASURES.len() {
-        return Ok(());
-    }
     for (run, result) in results {
-        check_declared_result(result, measures).map_err(|detail| CoreError::StateConflict {
-            operation: "read experiment catalog",
-            detail: format!("run {} {detail}", run.ordinal),
-        })?;
+        check_declared_result(result, measures, measurement_region)
+            .map_err(|detail| CoreError::StateConflict {
+                operation: "read experiment catalog",
+                detail: format!("run {} {detail}", run.ordinal),
+            })?;
     }
     Ok(())
 }
@@ -4423,7 +4588,11 @@ fn select(experiment: &Experiment, runs: &[CatalogedRun]) -> Result<Option<Selec
         )
     })?;
     let results = results(runs)?;
-    check_declared_results(&results, experiment.measures())?;
+    check_declared_results(
+        &results,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )?;
     let mut candidates = Vec::new();
     let mut best: Option<(f64, &str)> = None;
     for (index, condition) in experiment.conditions.iter().enumerate() {
@@ -4575,6 +4744,9 @@ pub struct Report {
     pub comparisons: Vec<Comparison>,
     /// Every cataloged run, in run order: none left out.
     pub runs: Vec<ReportedRun>,
+    /// The declared periodic disk for complete regional endpoint measures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
 }
 
 /// A measure as the report declares it.
@@ -4704,7 +4876,11 @@ impl Report {
         selection: Option<Selection>,
     ) -> Result<Self, CoreError> {
         let results = results(runs)?;
-        check_declared_results(&results, experiment.measures())?;
+        check_declared_results(
+            &results,
+            experiment.measures(),
+            experiment.spec.measurement_region,
+        )?;
         let control = &experiment.conditions[experiment.control].name;
         let mut counts: BTreeMap<String, BTreeMap<String, Counts>> = BTreeMap::new();
         for (run, result) in &results {
@@ -4785,6 +4961,7 @@ impl Report {
                     result,
                 })
                 .collect(),
+            measurement_region: experiment.spec.measurement_region,
         })
     }
 
@@ -5275,3 +5452,4 @@ ablation = "no-emission"
         );
     }
 }
+

@@ -60,7 +60,7 @@ use flife_manim::{Region, RegionEffect, RegionShape, Style, Viewport, WorldView,
 use flife_render::Epoch;
 use flife_store::ChunkStore;
 use fmn_codec::CompressionLevel;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::branch::{BRANCH_NAME_MAX_BYTES, BranchOptions, branch};
 use crate::checkpointing::CHECKPOINT_FIXED_BYTES;
@@ -94,7 +94,8 @@ pub const THUMBNAIL_MAX_PIXELS: u32 = 4096;
 pub const REGION_FILL: f64 = 0.75;
 
 /// A disk on the world's torus, written `X,Y,RADIUS` in world units.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Disk {
     /// Its centre: a world position.
     pub center: [f64; 2],
@@ -780,3 +781,4 @@ pub(crate) fn publish(
     }
     Ok(())
 }
+

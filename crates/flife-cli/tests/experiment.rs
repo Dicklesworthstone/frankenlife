@@ -40,11 +40,11 @@ use flife_cli::experiment::{
     run_ensemble, sign_flip_p,
 };
 use flife_cli::{
-    ABLATIONS, ControllerChoice, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions,
+    ABLATIONS, ControllerChoice, Disk, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions,
     ExperimentRecord, LastRecord, MANIFEST_SCHEMA, MEASURES, Measures, Metrics, Part, REPORT_FILE,
     Record, Report, RunOptions, RunResult, Spec, analyze,
 };
-use flife_core::{CoreError, Sha256Digest};
+use flife_core::{CoreError, RunConfig, Sha256Digest, V2Config, validate};
 use flife_store::{CatalogedRun, ExperimentCatalog};
 use serde_json::Value;
 
@@ -1774,3 +1774,413 @@ name = "control"
     );
     assert!(huge_err.to_string().contains("combinations"), "{huge_err}");
 }
+
+/// The disk crosses the x seam and contains exactly eight cell centres:
+/// (0,0), (15,0), (1,0), (14,0), (0,1), (15,1), (0,15), (15,15).
+/// Two equal interventions differ only in whether they land inside it.
+fn regional_fixture(dual: bool) -> (String, Spec) {
+    let mut config = RunConfig::from_toml(appendix_a()).expect("reference configuration");
+    config.world.width = 16.0;
+    config.world.height = 16.0;
+    config.world.grid_width = 16;
+    config.world.grid_height = 16;
+    config.world.diffusion = 0.0;
+    config.world.decay_per_second = 0.0;
+    config.population.initial_count = 0;
+    config.population.maximum_count = 64;
+    config.sources.count = 0;
+    config.sources.sigma_world_units = 1.5;
+    config.field_initialization.energy_per_cell = 2.0;
+    config.chemistry.uptake_capacity_per_second = 0.0;
+    config.reproduction.maximum_attempt_rate_per_second = 0.0;
+    config.emission.maximum_fractional_rate_per_second = 0.0;
+    config.costs.basal_energy_per_second = 0.0;
+    config.costs.sensor_energy_per_second_at_unit_scale = 0.0;
+    config.costs.neural_energy_per_parameter_evaluation = 0.0;
+    config.costs.motion_energy_per_speed_squared_second = 0.0;
+    config.execution.cpu_workers = 1;
+    config.execution.command_durability = "volatile-in-memory".into();
+    if dual {
+        config.model = "field-ecology-v2".into();
+        config.v2 = Some(V2Config {
+            profile: "minimal".into(),
+            enabled_features: vec!["dual-carrier-trails".into()],
+            ..Default::default()
+        });
+    }
+    let base = validate(config)
+        .expect("stationary field fixture")
+        .canonical_toml();
+    let mut text = String::from(
+        r#"
+schema = "frankenlife.experiment.v1"
+name = "regional-endpoints"
+hypothesis = "A local perturbation changes local holdings; a remote one does not"
+base = "unused.toml"
+ticks = 1
+metrics_every = 0
+control = "control"
+selection = "Select by declared discovery endpoints, retaining every outcome"
+extra_measures = ["region_live", "region_lineages_alive", "region_cells",
+                  "region_organism_energy", "region_field_energy",
+                  "region_nutrient_energy", "region_trail_energy", "region_total_energy"]
+measurement_region = { center = [0.0, 0.5], radius = 1.5 }
+
+[seeds]
+discovery = [11]
+held_out = [21]
+
+[[conditions]]
+name = "control"
+"#,
+    );
+    for (name, cell) in [("local", [15, 0]), ("remote", [8, 8])] {
+        text.push_str(&format!(
+            "\n[[conditions]]\nname = \"{name}\"\n\
+             [[conditions.interventions]]\nkind = \"introduce-organisms\"\n\
+             tick = 0\ncell = {cell:?}\ncount = 2\nenergy = 3.0\n\
+             [[conditions.interventions]]\nkind = \"inject-energy\"\n\
+             tick = 0\ncell = {cell:?}\namount = 8.0\n"
+        ));
+    }
+    (base, spec(&text))
+}
+
+fn run_regional(experiment: &Experiment, out: &Path) -> Report {
+    flife_cli::experiment(
+        experiment,
+        out,
+        ExperimentOptions {
+            cpu_workers: Some(std::num::NonZeroUsize::MIN),
+            controllers: ControllerChoice::Cpu,
+        },
+        |_| {},
+    )
+    .expect("regional experiment")
+}
+
+#[test]
+fn regional_endpoints_measure_the_periodic_disk_and_select_without_metrics() {
+    let root = scratch("regional-endpoints");
+    let (base, mut input) = regional_fixture(false);
+    let legacy = {
+        let mut input = input.clone();
+        input.extra_measures.clear();
+        input.measurement_region = None;
+        Experiment::new(input, &base).expect("same worlds without observations")
+    };
+    input.select = Some(
+        toml::from_str("measure = \"region_total_energy\"\nrule = \"max\"")
+            .expect("regional selection"),
+    );
+    let measured = Experiment::new(input, &base).expect("regional design");
+    let report = run_regional(&measured, &root.join("measured"));
+    let unobserved = run_regional(&legacy, &root.join("unobserved"));
+    assert_eq!(report.measurement_region, measured.spec.measurement_region);
+    assert_eq!(report.selection.selected.as_deref(), Some("local"));
+    assert_eq!(report.runs.len(), 5, "three discovery and two held-out runs");
+    assert_eq!(report.measures.len(), MEASURES.len() + 8);
+    for row in &report.runs {
+        assert!(row.result.complete());
+        assert_eq!(row.result.tick, 1);
+        let measures = row.result.measures.expect("completed measures");
+        assert!(measures.last.is_none(), "metrics are disabled");
+        assert!(
+            measures.field_carriers.is_none(),
+            "whole-world extras were not declared"
+        );
+        let region = measures.region.expect("regional endpoint");
+        let local = row.condition == "local";
+        assert_eq!(region.organisms, if local { 2 } else { 0 });
+        assert_eq!(region.lineages, if local { 2 } else { 0 });
+        assert_eq!(region.cells, 8);
+        assert_eq!(region.organism_energy, if local { 6.0 } else { 0.0 });
+        assert_eq!(region.field_energy, if local { 24.0 } else { 16.0 });
+        assert_eq!(region.field_carriers.nutrient, region.field_energy);
+        assert_eq!(region.field_carriers.trail, None);
+        assert_eq!(region.total_energy, if local { 30.0 } else { 16.0 });
+        let original = unobserved
+            .runs
+            .iter()
+            .find(|candidate| {
+                candidate.condition == row.condition
+                    && candidate.split == row.split
+                    && candidate.seed == row.seed
+            })
+            .expect("same unobserved job");
+        assert_eq!(
+            row.result.digest, original.result.digest,
+            "measurement leaves the world unchanged"
+        );
+        let serialized = serde_json::to_value(&original.result).expect("legacy result");
+        assert!(serialized["measures"].get("region").is_none());
+    }
+    for comparison in &report.comparisons {
+        let local = comparison.condition == "local";
+        assert_eq!(
+            comparison.effects["region_live"].differences,
+            [if local { 2.0 } else { 0.0 }]
+        );
+        assert_eq!(
+            comparison.effects["region_total_energy"].differences,
+            [if local { 14.0 } else { 0.0 }]
+        );
+        assert_eq!(comparison.effects["region_trail_energy"].n, 0);
+        assert_eq!(
+            comparison.effects["region_trail_energy"].undefined_seeds,
+            comparison.seeds
+        );
+    }
+    let legacy_design: Value = serde_json::from_str(legacy.design()).expect("legacy design");
+    let legacy_report = serde_json::to_value(&unobserved).expect("legacy report");
+    assert!(legacy_design.get("measurement_region").is_none());
+    assert!(legacy_report.get("measurement_region").is_none());
+    let imported = root.join("imported");
+    import_shards(&measured, &imported, &[root.join("measured")]).expect("regional shard import");
+    assert_eq!(run_regional(&measured, &imported), report);
+}
+
+#[test]
+fn regional_zero_trail_is_observed_and_missing_regional_payloads_are_refused() {
+    let root = scratch("regional-availability");
+    let (base, input) = regional_fixture(true);
+    let experiment = Experiment::new(input, &base).expect("dual-carrier regional design");
+    let source = root.join("source");
+    let report = run_regional(&experiment, &source);
+    for row in &report.runs {
+        let region = row
+            .result
+            .measures
+            .expect("measures")
+            .region
+            .expect("region");
+        assert_eq!(region.field_carriers.trail, Some(0.0));
+        let encoded = serde_json::to_value(region).expect("endpoint JSON");
+        assert_eq!(encoded["field_carriers"]["trail"], 0.0);
+    }
+    for comparison in &report.comparisons {
+        let effect = &comparison.effects["region_trail_energy"];
+        assert_eq!(effect.n, 1);
+        assert_eq!(effect.differences, [0.0]);
+        assert!(effect.undefined_seeds.is_empty());
+    }
+    let rows = ExperimentCatalog::read(&source.join(EXPERIMENT_CATALOG_FILE))
+        .expect("catalog")
+        .runs()
+        .expect("runs");
+    for label in [
+        "missing-region",
+        "missing-trail",
+        "negative-energy",
+        "wrong-total",
+        "wrong-count",
+    ] {
+        let mut malformed = rows.clone();
+        for row in &mut malformed {
+            let mut result: Value = serde_json::from_str(&row.result).expect("result JSON");
+            match label {
+                "missing-region" => {
+                    result["measures"]
+                        .as_object_mut()
+                        .expect("measures")
+                        .remove("region");
+                }
+                "missing-trail" => {
+                    result["measures"]["region"]["field_carriers"]
+                        .as_object_mut()
+                        .expect("carriers")
+                        .remove("trail");
+                }
+                "negative-energy" => {
+                    result["measures"]["region"]["organism_energy"] = (-1.0).into();
+                }
+                "wrong-total" => result["measures"]["region"]["total_energy"] = 999.0.into(),
+                _ => result["measures"]["region"]["lineages"] = 999.into(),
+            }
+            row.result = serde_json::to_string(&result).expect("malformed result");
+        }
+        assert!(Report::of(&experiment, &malformed, None).is_err(), "{label}");
+        let shard = root.join(label);
+        fs::create_dir_all(shard.join(RUNS_DIR)).expect("tampered shard directory");
+        let mut catalog = ExperimentCatalog::open(
+            &shard.join(EXPERIMENT_CATALOG_FILE),
+            &experiment.identity().to_hex(),
+            experiment.design(),
+        )
+        .expect("tampered catalog");
+        for mut row in malformed {
+            let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+            manifest["results"]["result"] = serde_json::from_str(&row.result).expect("result");
+            row.manifest = serde_json::to_string(&manifest).expect("matching malformed manifest");
+            let file = format!("run-{:06}.ndjson", row.ordinal);
+            fs::copy(
+                source.join(RUNS_DIR).join(&file),
+                shard.join(RUNS_DIR).join(file),
+            )
+            .expect("genuine records");
+            catalog.record(&row).expect("tampered row");
+        }
+        drop(catalog);
+        let destination = root.join(format!("{label}-import"));
+        let error = import_shards(&experiment, &destination, &[shard])
+            .expect_err("incomplete endpoint refuses");
+        let expected = if label == "missing-trail" {
+            "trail"
+        } else {
+            "regional"
+        };
+        assert!(error.to_string().contains(expected), "{label}: {error}");
+        assert!(
+            ExperimentCatalog::read(&destination.join(EXPERIMENT_CATALOG_FILE))
+                .expect("destination")
+                .runs()
+                .expect("rows")
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn regional_declarations_validate_every_grid_and_change_experiment_identity() {
+    let (base, input) = regional_fixture(false);
+    let original = Experiment::new(input.clone(), &base).expect("regional design");
+    for region in [
+        None,
+        Some(Disk {
+            center: [f64::NAN, 0.5],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [0.0, f64::INFINITY],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [-0.5, 0.5],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [16.0, 0.5],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: 0.0,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: -1.0,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: f64::INFINITY,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: 8.1,
+        }),
+    ] {
+        let mut changed = input.clone();
+        changed.measurement_region = region;
+        let error = Experiment::new(changed, &base).expect_err("invalid regional geometry");
+        assert!(error.to_string().contains("measurement_region"), "{error}");
+    }
+    let mut undeclared = input.clone();
+    undeclared.extra_measures.clear();
+    assert!(
+        Experiment::new(undeclared, &base).is_err(),
+        "unused region refuses"
+    );
+    let mut unselected = input.clone();
+    unselected.extra_measures = vec!["region_live".into()];
+    unselected.select = Some(
+        toml::from_str("measure = \"region_total_energy\"\nrule = \"max\"")
+            .expect("selection"),
+    );
+    assert!(
+        Experiment::new(unselected, &base).is_err(),
+        "selection requires its exact extra"
+    );
+    let mut other_grid = input.clone();
+    other_grid.measurement_region = Some(Disk {
+        center: [12.0, 0.5],
+        radius: 1.5,
+    });
+    for (key, value) in [
+        ("world.width", 8.0),
+        ("sensors.maximum_scale_world_units", 8.0),
+        ("sources.sigma_world_units", 0.75),
+    ] {
+        other_grid.conditions[1]
+            .set
+            .insert(key.into(), toml::Value::Float(value));
+    }
+    let error = Experiment::new(other_grid, &base).expect_err("region must fit every condition");
+    assert!(
+        error.to_string().contains("condition `local` measurement_region"),
+        "{error}"
+    );
+    assert!(toml::from_str::<Disk>("center = [0.0, 0.5]\nradius = 1.5\nextra = 1").is_err());
+
+    let root = scratch("regional-declaration-identity");
+    let source = root.join("source");
+    run_regional(&original, &source);
+    for (index, region) in [
+        Disk {
+            center: [0.5, 0.5],
+            radius: 1.5,
+        },
+        Disk {
+            center: [0.0, 0.5],
+            radius: 2.0,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut changed = input.clone();
+        changed.measurement_region = Some(region);
+        let changed = Experiment::new(changed, &base).expect("different valid region");
+        assert_ne!(original.identity(), changed.identity());
+        assert_ne!(
+            original.job_id(1, "control", DISCOVERY, 11),
+            changed.job_id(1, "control", DISCOVERY, 11)
+        );
+        assert!(
+            import_shards(
+                &changed,
+                &root.join(format!("changed-{index}")),
+                std::slice::from_ref(&source),
+            )
+            .is_err()
+        );
+    }
+    let shard = root.join("changed-manifest");
+    fs::create_dir_all(shard.join(RUNS_DIR)).expect("changed manifest directory");
+    let mut catalog = ExperimentCatalog::open(
+        &shard.join(EXPERIMENT_CATALOG_FILE),
+        &original.identity().to_hex(),
+        original.design(),
+    )
+    .expect("unchanged design");
+    let rows = ExperimentCatalog::read(&source.join(EXPERIMENT_CATALOG_FILE))
+        .expect("source catalog")
+        .runs()
+        .expect("source rows");
+    for mut row in rows {
+        let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        manifest["provenance"]["measurement_region"]["radius"] = 2.0.into();
+        row.manifest = serde_json::to_string(&manifest).expect("different declared region");
+        let file = format!("run-{:06}.ndjson", row.ordinal);
+        fs::copy(
+            source.join(RUNS_DIR).join(&file),
+            shard.join(RUNS_DIR).join(file),
+        )
+        .expect("genuine records");
+        catalog.record(&row).expect("tampered manifest");
+    }
+    drop(catalog);
+    let error = import_shards(&original, &root.join("manifest-import"), &[shard])
+        .expect_err("manifest region must agree with the design");
+    assert!(error.to_string().contains("measurement_region"), "{error}");
+}
+

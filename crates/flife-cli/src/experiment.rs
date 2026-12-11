@@ -20,6 +20,8 @@
 //! verified shard import can restore a missing file without rerunning it.
 //! Execution, shard import and report publication hold an exclusive OS writer
 //! lease on the experiment directory; read-only catalog access stays available.
+//! A worker-local failure cancels unfinished jobs while already completed jobs
+//! are still cataloged, provided publication to the catalog itself succeeds.
 //!
 //! The report ([`Report`], `report.json`) is computed from the catalog
 //! alone and holds only scientific content: the same specification gives
@@ -3744,6 +3746,70 @@ enum WorkerMsg {
     Error(CoreError),
 }
 
+/// Drain every worker after cancellation. A worker-local failure does not
+/// invalidate another job's published artifacts; only a catalog failure stops
+/// further publication to the shared catalog.
+#[derive(Default)]
+struct StageCompletions {
+    executed: usize,
+    cancelled: usize,
+    fatal: Option<CoreError>,
+    catalog_failed: bool,
+}
+
+impl StageCompletions {
+    fn fail(&mut self, error: CoreError, cancel: &AtomicBool) {
+        cancel.store(true, Ordering::Release);
+        if self.fatal.is_none() {
+            self.fatal = Some(error);
+        }
+    }
+
+    fn receive(
+        &mut self,
+        message: WorkerMsg,
+        catalog: &mut ExperimentCatalog,
+        cancel: &AtomicBool,
+        emit: &mut impl FnMut(&ExperimentRecord),
+    ) {
+        match message {
+            WorkerMsg::Completed(ran) => {
+                if self.catalog_failed {
+                    return;
+                }
+                if let Err(error) = catalog.record(&ran.row) {
+                    // Neither a conflicting job identity nor a failed catalog
+                    // transaction permits later writes, even if an earlier
+                    // worker error remains the error returned to the caller.
+                    self.catalog_failed = true;
+                    self.fail(error, cancel);
+                    return;
+                }
+                if let Some(world) = ran.world {
+                    emit(&ExperimentRecord::ExperimentWorld {
+                        schema: EXPERIMENT_SCHEMA,
+                        ordinal: ran.row.ordinal,
+                        world,
+                    });
+                }
+                emit(&ExperimentRecord::ExperimentRun {
+                    schema: EXPERIMENT_SCHEMA,
+                    ordinal: ran.row.ordinal,
+                    job_id: ran.job_id,
+                    condition: ran.row.condition,
+                    split: ran.split,
+                    seed: ran.row.seed,
+                    result: Box::new(ran.result),
+                    wall_seconds: ran.wall_seconds,
+                });
+                self.executed += 1;
+            }
+            WorkerMsg::Cancelled => self.cancelled += 1,
+            WorkerMsg::Error(error) => self.fail(error, cancel),
+        }
+    }
+}
+
 /// Admit concurrent worlds before dividing the automatic CPU budget. A
 /// requested parallel run that fits only one job still uses that budget,
 /// rather than falling back to a potentially larger configured worker count.
@@ -3956,9 +4022,7 @@ fn run_stage_supervised(
     let channel_cap = pending.len().saturating_add(worker_count).max(1);
     let (tx, mut rx) = mpsc::channel::<WorkerMsg>(channel_cap);
     let queue = Arc::new(Mutex::new(VecDeque::from(pending)));
-    let mut executed = 0_usize;
-    let mut cancelled = 0_usize;
-    let mut fatal: Option<CoreError> = None;
+    let mut completions = StageCompletions::default();
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -4012,64 +4076,24 @@ fn run_stage_supervised(
         let supervisor_result = runtime.block_on(async {
             let cx = Cx::detached_cancel_context();
             while let Ok(msg) = rx.recv(&cx).await {
-                match msg {
-                    WorkerMsg::Completed(ran) => {
-                        if fatal.is_some() {
-                            continue;
-                        }
-                        if let Err(error) = catalog.record(&ran.row) {
-                            cancel_arc.store(true, Ordering::Release);
-                            fatal = Some(error);
-                            continue;
-                        }
-                        if let Some(world) = ran.world {
-                            emit(&ExperimentRecord::ExperimentWorld {
-                                schema: EXPERIMENT_SCHEMA,
-                                ordinal: ran.row.ordinal,
-                                world,
-                            });
-                        }
-                        emit(&ExperimentRecord::ExperimentRun {
-                            schema: EXPERIMENT_SCHEMA,
-                            ordinal: ran.row.ordinal,
-                            job_id: ran.job_id,
-                            condition: ran.row.condition,
-                            split: ran.split,
-                            seed: ran.row.seed,
-                            result: Box::new(ran.result),
-                            wall_seconds: ran.wall_seconds,
-                        });
-                        executed += 1;
-                    }
-                    WorkerMsg::Cancelled => {
-                        cancelled += 1;
-                    }
-                    WorkerMsg::Error(error) => {
-                        cancel_arc.store(true, Ordering::Release);
-                        if fatal.is_none() {
-                            fatal = Some(error);
-                        }
-                    }
-                }
+                completions.receive(msg, catalog, &cancel_arc, emit);
             }
             Ok::<_, CoreError>(())
         });
-        if let Err(error) = supervisor_result
-            && fatal.is_none()
-        {
-            fatal = Some(error);
+        if let Err(error) = supervisor_result {
+            completions.fail(error, &cancel_arc);
         }
     });
 
-    if let Some(error) = fatal {
+    if let Some(error) = completions.fatal {
         return Err(error);
     }
 
     Ok(StageStats {
-        executed,
+        executed: completions.executed,
         skipped,
-        cancelled,
-        was_cancelled: cancel_arc.load(Ordering::Acquire) || cancelled > 0,
+        cancelled: completions.cancelled,
+        was_cancelled: cancel_arc.load(Ordering::Acquire) || completions.cancelled > 0,
     })
 }
 
@@ -4788,6 +4812,237 @@ mod record_tests {
 
     use super::*;
     use serde::ser::SerializeMap as _;
+
+    fn completion_fixture(
+        directory: &Path,
+    ) -> (Experiment, ExperimentWriter, PathBuf, ExperimentCatalog) {
+        let spec: Spec = toml::from_str(
+            r#"schema = "frankenlife.experiment.v1"
+name = "supervised-completions"
+hypothesis = "Independent completed worlds survive a sibling's failure."
+base = "base.toml"
+ticks = 2
+metrics_every = 1
+control = "control"
+selection = "Keep every declared seed."
+[seeds]
+discovery = [11, 12]
+held_out = []
+[set]
+"world.width" = 16.0
+"world.height" = 16.0
+"world.grid_width" = 16
+"world.grid_height" = 16
+"population.initial_count" = 8
+"population.maximum_count" = 16
+"sources.count" = 2
+"sources.sigma_world_units" = 1.5
+"reproduction.maximum_attempt_rate_per_second" = 0.0
+"execution.cpu_workers" = 1
+"execution.command_durability" = "volatile-in-memory"
+[[conditions]]
+name = "control"
+[[conditions]]
+name = "no-emission"
+ablation = "no-emission"
+"#,
+        )
+        .expect("completion specification");
+        let experiment = Experiment::new(
+            spec,
+            include_str!("../../../presets/reference-small-world.toml"),
+        )
+        .expect("completion experiment");
+        let writer = ExperimentWriter::open(directory).expect("experiment writer");
+        let (runs, catalog) =
+            open_experiment_dir(&experiment, &writer).expect("experiment directory");
+        (experiment, writer, runs, catalog)
+    }
+
+    fn completion_job(ordinal: u64) -> Planned {
+        Planned {
+            ordinal,
+            condition: 0,
+            split: DISCOVERY,
+            seed: ordinal + 10,
+        }
+    }
+
+    fn completed_job(experiment: &Experiment, runs: &Path, ordinal: u64, retain: bool) -> Ran {
+        let ran = run_one_cancellable(
+            experiment,
+            completion_job(ordinal),
+            runs,
+            ExperimentOptions {
+                cpu_workers: Some(NonZeroUsize::MIN),
+                controllers: ControllerChoice::Cpu,
+            },
+            &Host::current(),
+            None,
+            retain,
+        )
+        .expect("completed world")
+        .expect("uncancelled world");
+        assert_eq!(ran.result.status, "reached");
+        ran
+    }
+
+    #[test]
+    fn completed_worlds_are_cataloged_after_a_sibling_recording_failure() {
+        let root = tempfile::tempdir().expect("directory");
+        let (experiment, _writer, runs, mut catalog) = completion_fixture(root.path());
+        let completed = completed_job(&experiment, &runs, 1, true);
+        let row = completed.row.clone();
+        let world = completed.world.clone().expect("retained endpoint");
+        // Make a different job fail at its actual record-file creation, without
+        // depending on permission bits, thread ordering or a full filesystem.
+        std::fs::create_dir(runs.join("run-000002.partial")).expect("blocked record path");
+        let error = run_one_cancellable(
+            &experiment,
+            completion_job(2),
+            &runs,
+            ExperimentOptions {
+                cpu_workers: Some(NonZeroUsize::MIN),
+                controllers: ControllerChoice::Cpu,
+            },
+            &Host::current(),
+            None,
+            true,
+        )
+        .err()
+        .expect("sibling storage failure");
+        assert!(matches!(error, CoreError::StorageFailed { .. }));
+
+        let cancel = AtomicBool::new(false);
+        let mut completions = StageCompletions::default();
+        let mut emitted = Vec::new();
+        for message in [
+            WorkerMsg::Error(error.clone()),
+            WorkerMsg::Cancelled,
+            WorkerMsg::Completed(Box::new(completed)),
+            WorkerMsg::Error(CoreError::Overflow {
+                quantity: "later worker failure",
+            }),
+        ] {
+            completions.receive(message, &mut catalog, &cancel, &mut |record| {
+                emitted.push(record.clone());
+            });
+        }
+        assert!(cancel.load(Ordering::Acquire));
+        assert_eq!(completions.fatal, Some(error));
+        assert!(!completions.catalog_failed);
+        assert_eq!(completions.executed, 1);
+        assert_eq!(completions.cancelled, 1);
+        assert!(matches!(
+            emitted.as_slice(),
+            [
+                ExperimentRecord::ExperimentWorld { ordinal: 1, world: saved, .. },
+                ExperimentRecord::ExperimentRun { ordinal: 1, .. },
+            ] if saved == &world
+        ));
+
+        drop(catalog);
+        let mut catalog = ExperimentCatalog::open(
+            &root.path().join(EXPERIMENT_CATALOG_FILE),
+            &experiment.identity.to_hex(),
+            experiment.design(),
+        )
+        .expect("reopen durable catalog");
+        assert_eq!(catalog.runs().expect("durable jobs"), vec![row.clone()]);
+        let records = std::fs::read(runs.join("run-000001.ndjson")).expect("published records");
+        assert_eq!(Sha256Digest::of(&records).to_hex(), row.records_sha256);
+        verify_retained_world(root.path(), &row, &world).expect("exact completed checkpoint");
+
+        let mut resumed = Vec::new();
+        let stats = run_stage_supervised(
+            &experiment,
+            &mut catalog,
+            &[completion_job(1)],
+            &runs,
+            &EnsembleOptions::default(),
+            &Host::current(),
+            &mut |record| resumed.push(record.clone()),
+        )
+        .expect("resume completed work");
+        assert_eq!(stats.executed, 0);
+        assert_eq!(stats.skipped, 1);
+        assert_eq!(stats.cancelled, 0);
+        assert!(!stats.was_cancelled);
+        assert!(resumed.is_empty(), "the completed world must not rerun");
+    }
+
+    #[test]
+    fn catalog_failure_stops_later_completions_without_replacing_the_first_error() {
+        for earlier_worker_error in [false, true] {
+            let root = tempfile::tempdir().expect("directory");
+            let (experiment, _writer, runs, mut catalog) = completion_fixture(root.path());
+            let mut conflicting = completed_job(&experiment, &runs, 1, false);
+            let completed = completed_job(&experiment, &runs, 2, false);
+            let original = conflicting.row.clone();
+            catalog.record(&original).expect("original job identity");
+            conflicting.row.records_sha256 = Sha256Digest::of(b"different records").to_hex();
+
+            let cancel = AtomicBool::new(false);
+            let mut completions = StageCompletions::default();
+            let mut emitted = Vec::new();
+            let worker_error = CoreError::StorageFailed {
+                operation: "publish sibling records",
+                path: runs.join("run-000003.ndjson").display().to_string(),
+                reason: "injected earlier worker failure".into(),
+            };
+            if earlier_worker_error {
+                completions.receive(
+                    WorkerMsg::Error(worker_error.clone()),
+                    &mut catalog,
+                    &cancel,
+                    &mut |record| emitted.push(record.clone()),
+                );
+            }
+            completions.receive(
+                WorkerMsg::Completed(Box::new(conflicting)),
+                &mut catalog,
+                &cancel,
+                &mut |record| emitted.push(record.clone()),
+            );
+            assert!(cancel.load(Ordering::Acquire));
+            assert!(completions.catalog_failed);
+            if earlier_worker_error {
+                assert_eq!(completions.fatal, Some(worker_error));
+            } else {
+                assert!(matches!(
+                    completions.fatal,
+                    Some(CoreError::StateConflict {
+                        operation: "catalog run",
+                        ..
+                    })
+                ));
+            }
+            let first_error = completions.fatal.clone();
+            for message in [
+                WorkerMsg::Completed(Box::new(completed)),
+                WorkerMsg::Cancelled,
+                WorkerMsg::Error(CoreError::Overflow {
+                    quantity: "later worker failure",
+                }),
+            ] {
+                completions.receive(message, &mut catalog, &cancel, &mut |record| {
+                    emitted.push(record.clone());
+                });
+            }
+            assert_eq!(completions.fatal, first_error);
+            assert_eq!(completions.executed, 0);
+            assert_eq!(completions.cancelled, 1);
+            assert!(emitted.is_empty(), "only cataloged jobs may be announced");
+            drop(catalog);
+            assert_eq!(
+                ExperimentCatalog::read(&root.path().join(EXPERIMENT_CATALOG_FILE))
+                    .expect("reopen catalog")
+                    .runs()
+                    .expect("unchanged jobs"),
+                vec![original],
+            );
+        }
+    }
 
     #[test]
     fn automatic_ensemble_workers_share_one_host_budget() {

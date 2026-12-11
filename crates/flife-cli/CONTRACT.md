@@ -365,6 +365,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     per-world CPU workers and optional aggregate/per-world/reserved memory bytes. None of these choices
     enters a scientific job identity or `report.json`. Memory bounds declared world reservations, not
     total process RSS. Each world's existing peak-memory admission remains in force.
+  - A worker-local failure cancels remaining work and returns the first failure, while already
+    completed sibling jobs are still cataloged and emitted as their messages arrive. If catalog
+    publication itself fails, the supervisor stops further catalog writes. A retry can therefore
+    reuse successfully published siblings without masking the original execution failure.
   - `tests/distributed_ensemble.rs` covers serial report parity, actual worker counts, heterogeneous
     memory allowances, refusal/retry, shard/catalog filtering, report-only behavior and CLI parsing;
     `memory::tests` covers division boundaries, typed refusal and integer conversion/overflow limits.

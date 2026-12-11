@@ -1061,10 +1061,22 @@ controller ABI, timestep, cadence, V2 features and capacity limits. The child st
 revision; inherited commands retain their original payloads and still apply at their recorded boundaries.
 Comparisons report each side's configuration hash and the changed keys, and replay each side under its own rules.
 
+Experiment worlds can run concurrently with `--parallel N`. When `--cpu-workers` is omitted and
+`N > 1`, they share one automatic CPU budget: one worker per available core, up to 16. Each stage
+admits at most that many concurrent worlds, also limited by the requested parallelism and its pending
+jobs, then divides the worker budget across the admitted worlds. The operational `experiment-workers`
+record reports the requested and admitted parallelism, pending jobs, and per-world worker allowance.
+These scheduling choices do not enter job identities or the scientific `report.json`.
+
+An explicitly sequential `--parallel 1` keeps each condition's configured worker count when
+`--cpu-workers` is omitted. An explicit `--cpu-workers COUNT` or `--cpu-workers auto` instead assigns
+that allowance separately to every concurrent world; choose the parallelism accordingly. Continuing a
+fully cataloged stage starts no workers.
+
 For recovery curves across an experiment's seeds, use its existing recorded observations:
 
 ```bash
-flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair --controllers cpu
+flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair --controllers cpu --parallel 8
 flife trajectories runs/repair > repair-trajectories.ndjson
 flife trajectories runs/repair --measure population,mean_speed,organism_morisita,field_gini > recovery-diagnostics.ndjson
 flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-recovery.ndjson

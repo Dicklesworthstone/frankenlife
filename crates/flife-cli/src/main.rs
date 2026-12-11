@@ -519,8 +519,11 @@ enum Command {
         /// experiment.
         #[arg(long)]
         out: PathBuf,
-        /// Threads for each run's organism phases: a count or `auto`. No
-        /// result depends on it.
+        /// Threads per world's organism phases: a count or `auto`. If omitted,
+        /// --parallel 1 keeps each condition's configured count; larger
+        /// parallelism shares one automatic host budget (at most 16 workers).
+        /// Explicit values, including `auto`, apply separately to each world.
+        /// No scientific result depends on this choice.
         #[arg(long, value_parser = parse_workers)]
         cpu_workers: Option<NonZeroUsize>,
         /// Where due controllers are evaluated: `metal`, `cpu`, `torch` or
@@ -528,8 +531,10 @@ enum Command {
         /// No result depends on it.
         #[arg(long, default_value = "auto")]
         controllers: ControllerChoice,
-        /// Concurrent independent worlds supervised under Asupersync (FL-057,
-        /// plan §20.4). Default `1`. No scientific result depends on it.
+        /// Maximum concurrent independent worlds supervised under Asupersync
+        /// (FL-057, plan §20.4). Without --cpu-workers, the automatic CPU budget
+        /// also limits this count. An experiment-workers record reports the
+        /// admitted concurrency. Default `1`; scientific results are unchanged.
         #[arg(long, default_value = "1")]
         parallel: NonZeroUsize,
         /// Run only deterministic shard `K/N` (`1 <= K <= N`) of the planned

@@ -107,6 +107,92 @@ ablation = "fixed-topology"
     path
 }
 
+#[test]
+fn automatic_parallelism_reports_admission_and_preserves_the_scientific_report() {
+    let root = scratch_dir("automatic-workers");
+    let spec_path = write_experiment_spec(&root, "fl057-automatic-workers", 2, false);
+    // Eighteen discovery jobs exceed auto_workers' sixteen-worker ceiling on
+    // every host; the held-out stage also exercises division across fewer jobs.
+    let spec = fs::read_to_string(&spec_path).expect("specification");
+    fs::write(
+        &spec_path,
+        spec.replace("discovery = [11, 12, 13]", "discovery = [11, 12, 13, 14, 15, 16]"),
+    )
+    .expect("additional discovery seeds");
+    let exp = Experiment::load(&spec_path).expect("load spec");
+    let serial_dir = root.join("serial");
+    experiment(
+        &exp,
+        &serial_dir,
+        ExperimentOptions {
+            cpu_workers: Some(NonZeroUsize::MIN),
+            controllers: ControllerChoice::Cpu,
+        },
+        |_| {},
+    )
+    .expect("serial baseline");
+
+    let automatic_dir = root.join("automatic");
+    let options = EnsembleOptions {
+        cpu_workers: None,
+        controllers: ControllerChoice::Cpu,
+        parallel: NonZeroUsize::new(1000).expect("requested concurrency"),
+        ..EnsembleOptions::default()
+    };
+    let mut schedules = Vec::new();
+    let outcome = run_ensemble(&exp, &automatic_dir, &options, |record| {
+        if let ExperimentRecord::ExperimentWorkers { .. } = record {
+            schedules.push(serde_json::to_value(record).expect("operational schedule"));
+        }
+    })
+    .expect("bounded automatic ensemble");
+    assert!(matches!(outcome, EnsembleOutcome::Complete(_)));
+    assert_eq!(schedules.len(), 2, "discovery and held-out execution stages");
+    for (schedule, (split, pending)) in schedules.iter().zip([(DISCOVERY, 18), (HELD_OUT, 6)]) {
+        assert_eq!(schedule["record"], "experiment-workers");
+        assert_eq!(schedule["split"], split);
+        assert_eq!(schedule["pending"], pending);
+        assert_eq!(schedule["requested_parallel"], 1000);
+        let budget = schedule["automatic_worker_budget"]
+            .as_u64()
+            .expect("host budget");
+        let parallel = schedule["admitted_parallel"]
+            .as_u64()
+            .expect("parallel limit");
+        let workers = schedule["cpu_workers_per_run"]
+            .as_u64()
+            .expect("per-world limit");
+        assert!(budget > 0 && budget <= 16);
+        assert_eq!(parallel, budget.min(pending));
+        assert!(workers > 0 && parallel * workers <= budget);
+        assert!(budget - parallel * workers < parallel);
+
+        let ordinals = if split == DISCOVERY { 1..=18 } else { 19..=24 };
+        for ordinal in ordinals {
+            let path = automatic_dir
+                .join(RUNS_DIR)
+                .join(format!("run-{ordinal:06}.ndjson"));
+            let records = fs::read_to_string(path).expect("completed run records");
+            let start: Value = serde_json::from_str(records.lines().next().expect("start"))
+                .expect("start record");
+            assert_eq!(start["record"], "start");
+            assert_eq!(start["cpu_workers"], workers, "actual world's worker count");
+        }
+    }
+    assert_eq!(
+        fs::read(automatic_dir.join(REPORT_FILE)).expect("automatic scientific report"),
+        fs::read(serial_dir.join(REPORT_FILE)).expect("serial scientific report"),
+        "host worker admission does not change scientific results",
+    );
+    run_ensemble(&exp, &automatic_dir, &options, |record| {
+        assert!(
+            !matches!(record, ExperimentRecord::ExperimentWorkers { .. }),
+            "a fully cataloged continuation admits no workers",
+        );
+    })
+    .expect("reuse complete ensemble");
+}
+
 /// Reproducible content-addressed `job_id` + Asupersync-supervised parallel
 /// execution (`parallel = 3` vs serial `parallel = 1`): proves identical job
 /// identities, identical manifests, and byte-for-bit identical `report.json`.

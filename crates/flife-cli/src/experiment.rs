@@ -2176,12 +2176,14 @@ fn retain_finished(
 /// Execution options for [`run_ensemble`] (FL-057, plan §20.4).
 #[derive(Debug, Clone)]
 pub struct EnsembleOptions {
-    /// Threads for each run's organism phases (`None` divides `auto_workers`
-    /// evenly across `parallel` concurrent jobs to honor the worker budget).
+    /// Threads for each run's organism phases. `None` shares `auto_workers`
+    /// across admitted jobs when `parallel > 1`; an explicitly sequential
+    /// request retains each condition's configured worker count.
     pub cpu_workers: Option<NonZeroUsize>,
     /// Where due controllers are evaluated.
     pub controllers: ControllerChoice,
-    /// Concurrent independent jobs supervised under Asupersync (default `1`).
+    /// Maximum concurrent independent jobs supervised under Asupersync (default
+    /// `1`). Automatic parallel execution also caps this at `auto_workers`.
     pub parallel: NonZeroUsize,
     /// Optional deterministic `K/N` shard filter.
     pub shard: Option<ShardSpec>,
@@ -2281,6 +2283,26 @@ pub enum ExperimentRecord {
         schema: &'static str,
         /// Counts of shards, newly imported runs, and idempotent skips.
         summary: ImportSummary,
+    },
+    /// Operational worker admission for a nonempty execution stage. These
+    /// host-dependent choices do not enter job identities or scientific reports.
+    ExperimentWorkers {
+        /// [`EXPERIMENT_SCHEMA`].
+        schema: &'static str,
+        /// `discovery` or `held-out`.
+        split: &'static str,
+        /// Assigned jobs that are not already cataloged.
+        pending: usize,
+        /// Requested maximum concurrent worlds.
+        requested_parallel: usize,
+        /// Concurrent-world limit after pending-job and automatic-budget caps.
+        admitted_parallel: usize,
+        /// Worker allowance for each world's organism phases. `None` means an
+        /// explicitly sequential request uses each condition's configuration.
+        cpu_workers_per_run: Option<usize>,
+        /// Shared host budget for automatic parallel execution; absent for
+        /// explicit per-world overrides and configuration-driven sequential runs.
+        automatic_worker_budget: Option<usize>,
     },
     /// A cataloged job's final world, verified at its original checkpoint even
     /// if that run directory has subsequently been continued.
@@ -3704,18 +3726,27 @@ enum WorkerMsg {
     Error(CoreError),
 }
 
-/// Effective per-job worker budget: honors explicit `cpu_workers`, or divides
-/// `auto_workers` evenly across `parallel` concurrent jobs so independent
-/// worlds share the host's single worker budget (plan §3.4, §12.5).
-fn per_job_workers(explicit: Option<NonZeroUsize>, parallel: NonZeroUsize) -> Option<NonZeroUsize> {
+/// Admit concurrent worlds before dividing the automatic CPU budget. A
+/// requested parallel run that fits only one job still uses that budget,
+/// rather than falling back to a potentially larger configured worker count.
+/// Explicit per-world overrides and explicitly sequential requests retain
+/// their existing semantics (plan §3.4, §12.5).
+fn ensemble_workers(
+    explicit: Option<NonZeroUsize>,
+    requested: NonZeroUsize,
+    pending: NonZeroUsize,
+    budget: NonZeroUsize,
+) -> (NonZeroUsize, Option<NonZeroUsize>) {
+    let parallel = requested.min(pending);
     if explicit.is_some() {
-        return explicit;
+        return (parallel, explicit);
     }
-    if parallel.get() <= 1 {
-        return None;
+    if requested == NonZeroUsize::MIN {
+        return (parallel, None);
     }
-    let budget = crate::run::auto_workers().get();
-    NonZeroUsize::new((budget / parallel).max(1))
+    let parallel = parallel.min(budget);
+    let workers = NonZeroUsize::new(budget.get() / parallel.get()).unwrap_or(NonZeroUsize::MIN);
+    (parallel, Some(workers))
 }
 
 #[expect(
@@ -3759,21 +3790,38 @@ fn run_stage_supervised(
             was_cancelled: true,
         });
     }
-    if pending.is_empty() {
+    let Some(pending_count) = NonZeroUsize::new(pending.len()) else {
         return Ok(StageStats {
             executed: 0,
             skipped,
             cancelled: 0,
             was_cancelled: false,
         });
-    }
+    };
 
-    let worker_count = options.parallel.get().min(pending.len());
-    let effective_parallel = NonZeroUsize::new(worker_count).unwrap_or(NonZeroUsize::MIN);
+    let budget = crate::run::auto_workers();
+    let (effective_parallel, cpu_workers) = ensemble_workers(
+        options.cpu_workers,
+        options.parallel,
+        pending_count,
+        budget,
+    );
+    let worker_count = effective_parallel.get();
     let run_opts = ExperimentOptions {
-        cpu_workers: per_job_workers(options.cpu_workers, effective_parallel),
+        cpu_workers,
         controllers: options.controllers,
     };
+    emit(&ExperimentRecord::ExperimentWorkers {
+        schema: EXPERIMENT_SCHEMA,
+        split: pending[0].split,
+        pending: pending_count.get(),
+        requested_parallel: options.parallel.get(),
+        admitted_parallel: worker_count,
+        cpu_workers_per_run: cpu_workers.map(NonZeroUsize::get),
+        automatic_worker_budget: (options.cpu_workers.is_none()
+            && options.parallel > NonZeroUsize::MIN)
+            .then_some(budget.get()),
+    });
     if worker_count <= 1 {
         let mut executed = 0_usize;
         let mut cancelled = 0_usize;
@@ -4680,6 +4728,57 @@ mod record_tests {
 
     use super::*;
     use serde::ser::SerializeMap as _;
+
+    #[test]
+    fn automatic_ensemble_workers_share_one_host_budget() {
+        let nonzero = |value| NonZeroUsize::new(value).expect("positive test count");
+        for (requested, pending, budget, expected_parallel, expected_workers) in [
+            (1000, 1000, 8, 8, 1),
+            (1000, 2, 8, 2, 4),
+            (3, 20, 8, 3, 2),
+            (16, 20, 1, 1, 1),
+            (16, 1, 8, 1, 8),
+        ] {
+            assert_eq!(
+                ensemble_workers(None, nonzero(requested), nonzero(pending), nonzero(budget)),
+                (nonzero(expected_parallel), Some(nonzero(expected_workers))),
+            );
+        }
+        for budget in 1..=16 {
+            for requested in 2..=32 {
+                for pending in 1..=32 {
+                    let (parallel, workers) = ensemble_workers(
+                        None,
+                        nonzero(requested),
+                        nonzero(pending),
+                        nonzero(budget),
+                    );
+                    let workers = workers.expect("automatic parallel worker allowance").get();
+                    let admitted = parallel.get();
+                    assert!(admitted <= requested && admitted <= pending && admitted <= budget);
+                    assert!(admitted * workers <= budget);
+                    assert!(budget - admitted * workers < admitted);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ensemble_workers_preserve_explicit_and_sequential_configuration_choices() {
+        let nonzero = |value| NonZeroUsize::new(value).expect("positive test count");
+        assert_eq!(
+            ensemble_workers(None, NonZeroUsize::MIN, nonzero(5), nonzero(8)),
+            (NonZeroUsize::MIN, None),
+        );
+        assert_eq!(
+            ensemble_workers(Some(nonzero(3)), nonzero(12), nonzero(5), nonzero(2)),
+            (nonzero(5), Some(nonzero(3))),
+        );
+        assert_eq!(
+            ensemble_workers(Some(nonzero(3)), nonzero(12), NonZeroUsize::MIN, nonzero(2)),
+            (NonZeroUsize::MIN, Some(nonzero(3))),
+        );
+    }
 
     #[test]
     fn writer_lease_recovers_unfinished_initialization_and_unlocks_shared_descriptors() {

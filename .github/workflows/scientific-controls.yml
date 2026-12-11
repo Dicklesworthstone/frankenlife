@@ -218,7 +218,7 @@ jobs:
           cargo -Z git=shallow-deps test --locked --no-fail-fast
           -p flife-cli --test compare --test experiment --test v2_toggles
           --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
-          --test trajectories --test carrier_experiments --test distributed_ensemble
+          --test trajectories --test carrier_experiments --test regional_experiments --test distributed_ensemble
 
       - name: Test source commands and interrupted checkpoint recovery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

@@ -53,6 +53,8 @@ use asupersync::channel::mpsc;
 use asupersync::runtime::RuntimeBuilder;
 use flife_backend_metal::ControllerChoice;
 use flife_core::config::CONFIG_SCHEMA;
+use flife_core::ids::LineageId;
+use flife_core::memory::bytes_for;
 use flife_core::model::is_v2_model;
 use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
@@ -2968,10 +2970,8 @@ fn verify_import_row<'a>(
             ),
         });
     }
-    let expected_config_hash = experiment
-        .configuration(planned.condition, planned.seed)?
-        .config_hash()
-        .to_hex();
+    let expected_config = experiment.configuration(planned.condition, planned.seed)?;
+    let expected_config_hash = expected_config.config_hash().to_hex();
     if row.config_hash != expected_config_hash {
         return Err(CoreError::StateConflict {
             operation: "import experiment shard",
@@ -3010,11 +3010,10 @@ fn verify_import_row<'a>(
         experiment.measures(),
         experiment.spec.measurement_region,
     )
-    .map_err(|detail| {
-        CoreError::StateConflict {
-            operation: "import experiment shard",
-            detail: format!("shard {} run {} {detail}", shard_dir.display(), row.ordinal),
-        }
+    .and_then(|()| check_region_cells(&parsed_result, &expected_config))
+    .map_err(|detail| CoreError::StateConflict {
+        operation: "import experiment shard",
+        detail: format!("shard {} run {} {detail}", shard_dir.display(), row.ordinal),
     })?;
     let expected_exp_id = experiment.identity.to_hex();
     let expected_job_id = experiment
@@ -3154,6 +3153,7 @@ fn verify_import_row<'a>(
         experiment.measures(),
         experiment.spec.measurement_region,
     )
+    .and_then(|()| check_region_cells(&parsed_manifest_res, &expected_config))
     .map_err(|detail| manifest_conflict(format!("manifest result {detail}")))?;
     if parsed_manifest_res != parsed_result {
         return Err(manifest_conflict(
@@ -4280,7 +4280,19 @@ fn run_one_cancellable(
         None
     };
     let finished = config.as_ref().map_err(Clone::clone).and_then(|config| {
-        crate::run::run_with_stop(
+        // A finished world still owns its backend buffers. Reserve regional
+        // lineage scratch before the backend receives its allowance, not in
+        // a second post-run admission which would omit those buffers.
+        let endpoint_observers = if experiment.spec.measurement_region.is_some() {
+            let maximum_count = usize::try_from(config.config().population.maximum_count)
+                .map_err(|_| CoreError::Overflow {
+                    quantity: "regional measurement population",
+                })?;
+            bytes_for::<LineageId>(maximum_count)
+        } else {
+            0
+        };
+        crate::run::run_with_stop_and_observers(
             config,
             RunOptions {
                 ticks: experiment.spec.ticks,
@@ -4293,6 +4305,7 @@ fn run_one_cancellable(
             &condition.interventions,
             persistence.as_ref(),
             Some(crate::run::StopRequest::Cancel(cancel)),
+            endpoint_observers,
             move |record| {
                 if let Record::Metrics(metrics) = record {
                     *last_sink.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -4537,15 +4550,40 @@ fn check_declared_result(
         if region.lineages > region.organisms
             || region.organisms > holdings.final_live
             || region.lineages > holdings.lineages_alive
+            || (region.organisms == 0) != (region.lineages == 0)
             || region.total_energy.to_bits()
                 != (region.organism_energy + region.field_energy).to_bits()
         {
             return Err("has inconsistent regional counts or total energy".into());
         }
+        if (region.organisms == 0 && region.organism_energy != 0.0)
+            || (region.cells == 0
+                && (region.field_energy != 0.0
+                    || region.field_carriers.nutrient != 0.0
+                    || region
+                        .field_carriers
+                        .trail
+                        .is_some_and(|value| value != 0.0)))
+        {
+            return Err(
+                "has region energy without the organisms or field cells holding it".into(),
+            );
+        }
         if holdings.field_carriers.is_some_and(|whole| {
             whole.trail.is_some() != region.field_carriers.trail.is_some()
         }) {
             return Err("has inconsistent regional and whole-world trail availability".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_region_cells(result: &RunResult, config: &ValidatedConfig) -> Result<(), String> {
+    if let Some(region) = result.measures.and_then(|measures| measures.region) {
+        let world = &config.config().world;
+        let cells = u64::from(world.grid_width) * u64::from(world.grid_height);
+        if region.cells > cells {
+            return Err("has more region cells than its configured field grid".into());
         }
     }
     Ok(())
@@ -4564,6 +4602,41 @@ pub(crate) fn check_declared_results(
                 operation: "read experiment catalog",
                 detail: format!("run {} {detail}", run.ordinal),
             })?;
+    }
+    Ok(())
+}
+
+/// A resolved experiment can also bound regional cell counts against every
+/// condition's grid. Catalog-only pooling has no base configuration contents.
+fn check_experiment_results(
+    experiment: &Experiment,
+    results: &[(CatalogedRun, RunResult)],
+) -> Result<(), CoreError> {
+    check_declared_results(
+        results,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )?;
+    if experiment.spec.measurement_region.is_none() {
+        return Ok(());
+    }
+    for (index, condition) in experiment.conditions.iter().enumerate() {
+        let Some((first, _)) = results
+            .iter()
+            .find(|(run, _)| run.condition == condition.name)
+        else {
+            continue;
+        };
+        let config = experiment.configuration(index, first.seed)?;
+        for (run, result) in results
+            .iter()
+            .filter(|(run, _)| run.condition == condition.name)
+        {
+            check_region_cells(result, &config).map_err(|detail| CoreError::StateConflict {
+                operation: "read experiment catalog",
+                detail: format!("run {} {detail}", run.ordinal),
+            })?;
+        }
     }
     Ok(())
 }
@@ -4588,11 +4661,7 @@ fn select(experiment: &Experiment, runs: &[CatalogedRun]) -> Result<Option<Selec
         )
     })?;
     let results = results(runs)?;
-    check_declared_results(
-        &results,
-        experiment.measures(),
-        experiment.spec.measurement_region,
-    )?;
+    check_experiment_results(experiment, &results)?;
     let mut candidates = Vec::new();
     let mut best: Option<(f64, &str)> = None;
     for (index, condition) in experiment.conditions.iter().enumerate() {
@@ -4876,11 +4945,7 @@ impl Report {
         selection: Option<Selection>,
     ) -> Result<Self, CoreError> {
         let results = results(runs)?;
-        check_declared_results(
-            &results,
-            experiment.measures(),
-            experiment.spec.measurement_region,
-        )?;
+        check_experiment_results(experiment, &results)?;
         let control = &experiment.conditions[experiment.control].name;
         let mut counts: BTreeMap<String, BTreeMap<String, Counts>> = BTreeMap::new();
         for (run, result) in &results {

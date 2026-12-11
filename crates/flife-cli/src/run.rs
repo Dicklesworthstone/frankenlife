@@ -646,8 +646,32 @@ pub(crate) fn run_with_stop(
     stop_request: Option<StopRequest>,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
+    run_with_stop_and_observers(
+        config, options, scheduled, persistence, stop_request, 0, emit,
+    )
+}
+
+/// Reserve host-owned endpoint observation state before granting the backend
+/// its memory allowance. The bytes remain reserved while the finished world
+/// is observed; this does not enable periodic records or change the world.
+pub(crate) fn run_with_stop_and_observers(
+    config: &ValidatedConfig,
+    options: RunOptions,
+    scheduled: &[ScheduledCommand],
+    persistence: Option<&Persistence>,
+    stop_request: Option<StopRequest>,
+    endpoint_observers: u64,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
     run_to(
-        config, options, scheduled, persistence, Until::Tick(options.ticks), stop_request, emit,
+        config,
+        options,
+        scheduled,
+        persistence,
+        Until::Tick(options.ticks),
+        stop_request,
+        endpoint_observers,
+        emit,
     )
 }
 
@@ -673,10 +697,15 @@ pub fn run_for_wall_seconds(
         persistence,
         Until::WallSeconds(seconds),
         interrupt.map(StopRequest::Save),
+        0,
         emit,
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the private driver admits endpoint observers without changing public RunOptions"
+)]
 fn run_to(
     config: &ValidatedConfig,
     options: RunOptions,
@@ -684,6 +713,7 @@ fn run_to(
     persistence: Option<&Persistence>,
     until: Until,
     stop_request: Option<StopRequest>,
+    endpoint_observers: u64,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
     if stop_request.as_ref().is_some_and(StopRequest::requested) {
@@ -742,11 +772,16 @@ fn run_to(
             _ => 0,
         })
         .fold(0_usize, usize::saturating_add);
-    let observers = if options.metrics_every > 0 {
+    let periodic_observers = if options.metrics_every > 0 {
         Tracker::bound_bytes(&world, extra_lineages)
     } else {
         0
     };
+    let observers = periodic_observers
+        .checked_add(endpoint_observers)
+        .ok_or(CoreError::Overflow {
+            quantity: "run observer memory",
+        })?;
     let memory = configure_with_observers(
         &mut world,
         options.cpu_workers,

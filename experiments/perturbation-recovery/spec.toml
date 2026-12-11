@@ -4,13 +4,19 @@ name = "perturbation-recovery"
 hypothesis = """Local organism removal changes the subsequent population trajectory. \
 Compare spontaneous recovery with two rescue treatments that each request 32 units \
 of external energy: a field injection, or eight newly seeded organisms. \
-Primary outcome: final_live. Births, deaths, surviving lineages, energy flows and \
-sampled population trajectories are secondary; adding founders is not regrowth."""
+Primary outcome: region_live in the injured disk at the final tick. \
+Regional energy, surviving lineages, whole-world population and sampled population \
+trajectories are secondary; adding founders is not regrowth."""
 base = "../../presets/reference-small-world.toml"
 ticks = 512
 metrics_every = 32
 control = "control"
 selection = "No selection: all four conditions run on every discovery and held-out seed. Retain and report complete, extinct, capacity-paused and failed runs."
+extra_measures = ["region_live", "region_lineages_alive", "region_organism_energy", "region_field_energy", "region_total_energy"]
+
+[measurement_region]
+center = [16.0, 16.0]
+radius = 6.0
 
 [seeds]
 discovery = [1, 2, 3]

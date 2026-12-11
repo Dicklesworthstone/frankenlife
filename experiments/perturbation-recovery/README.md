@@ -54,8 +54,11 @@ energy did not add the requested founders.
 ## Read the results
 
 - `report.json` contains each run's outcome and paired, seed-by-seed effects
-  against `control`. The declared primary outcome is `final_live`; the example
-  makes no claim of statistical power from five seeds.
+  against `control`. The declared primary outcome is `region_live`: the live
+  population inside the injured disk at the final tick. The same report gives
+  local founder-lineage counts and organism, field and total energy, alongside
+  the original whole-world measures. The example makes no claim of statistical
+  power from five seeds.
 - `runs/run-NNNNNN.ndjson` contains sampled population trajectories, energy
   flows, birth/death counts and lineage summaries. The final record includes
   the committed world digest.
@@ -75,6 +78,19 @@ Distinguish reproduction from external introduction when interpreting increased
 population or lineage diversity. A fixed radius can remove different numbers of
 organisms in different seeds. Report failed, extinct and capacity-paused runs
 alongside successful ones; the experiment machinery retains all of them.
+
+The `[measurement_region]` is the same fixed periodic disk used by the injury.
+Its endpoint holdings are measured from the committed world even when
+`metrics_every = 0`; they do not depend on rendering or the position of the last
+metrics sample. These are local end-state observations, not a time series of
+local recovery. The recorded trajectories remain whole-world observations.
+Growth elsewhere in the world does not increase `region_live` unless those
+organisms are inside the disk at the final boundary.
+
+Changing the measurement disk changes the experiment identity. Use a fresh
+output directory for this regional version if an earlier version of this example
+has already been run. `flife analyze` can pool compatible experiments with
+disjoint seeds only when they declare the same region and the same measures.
 
 ## Try a chosen-genome rescue
 

@@ -786,6 +786,16 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     Default report measures, result bytes and canonical experiment identities remain unchanged. Pooled analysis
     resolves each catalog's stored declaration and requires the same ordered list across inputs; archived
     default catalogs still pool, while differing declarations are explicitly incomparable.
+    With regional extras, `Measures.region` holds the periodic disk's final committed organism count,
+    distinct lineage count, included field-cell count, organism energy, field energy, total energy and
+    `{ nutrient, trail }` carrier holdings. The counts and energy endpoints have `END_STATE` basis, and
+    are recorded even with metrics disabled. Region-only declarations do not require the separate global
+    `Measures.field_carriers` payload. A completed regional result must retain its declared observation;
+    counts, finite nonnegative energy, total energy and explicit carrier availability are validated before
+    selection, report assembly, analysis or shard import. The aggregate field energy and the sum of its
+    carrier subtotals may differ by floating-point accumulation order. Null regional trail is undefined;
+    a measured zero remains eligible for paired effects and selection. These endpoints do not create a
+    regional trajectory from the existing global metric stream.
   - A comparison, per split and condition: the paired seeds (both runs reached their tick), the unpaired ones, and
     per measure n, both means, the mean difference, seeds higher, lower and equal, the differences in seed order,
     and the exact two-sided sign-flip p-value over all 2^n sign assignments (up to `EXACT_TEST_MAX_SEEDS` = 20).
@@ -1108,8 +1118,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     worker count and backend (`flife-engine`'s determinism), so the report's bytes are too.
   - An experiment's identity is the SHA-256 of its canonical design: the base configuration's hash, every resolved
     condition, the seeds, ticks, metrics interval, control, selection words and rule, and (FL-048) the names of the
-    measures compared. A directory cataloging one identity refuses another, so a catalog is never continued by a
-    build that measures runs differently.
+    measures compared, plus the optional measurement disk. A directory cataloging one identity refuses
+    another, so a catalog is never continued by a build that measures runs differently.
   - Every planned run is cataloged and listed, whatever its ending. Extinct runs that reached their tick are
     compared like any other; runs that paused, failed or were refused are counted and named as unpaired seeds.
     Nothing is dropped from the report.
@@ -1117,6 +1127,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     protocols additionally validate each payload against that condition's grid, source indices, boundary horizon,
     and command queue capacity. The entire schedule is admitted before stepping through the ordinary session
     command path. Donor existence is intentionally resolved only at the application boundary.
+  - Regional endpoints reserve a checked `population.maximum_count * size_of::<LineageId>()` allowance
+    for the distinct-lineage observer. This is added to any metrics observer reservation before backend
+    installation, including when periodic metrics are disabled. The disk is measured once at the final
+    committed boundary; no per-tick regional scan is introduced.
   - Protocol ticks, payload bits and declaration order are part of the canonical design and job identity;
     continuation and shard imports cannot substitute another protocol. Imported manifests must declare the same
     protocol as their condition. Empty protocols are omitted from serialized designs, preserving existing design

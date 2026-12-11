@@ -1203,6 +1203,13 @@ The exact disk is recorded in the report and run manifest and contributes to the
 identities. Shard import refuses a different disk, and `flife analyze` only pools matching regional
 declarations. Specifications without regional measures retain their existing result format and identity.
 
+The observer's lineage scratch is admitted under each world's memory budget before its controller
+backend is installed, including when periodic metrics are disabled. The
+[perturbation-recovery example](experiments/perturbation-recovery/README.md) measures local organisms,
+lineages and energy in the injured disk; changing that disk requires a fresh experiment output directory.
+Regional endpoints do not add regional time series to `flife trajectories`; its existing observations
+remain global.
+
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and
 stack notices, live `capabilities.json` and `features.json`, and SHA-256 `MANIFEST.json`) and verifies it in a

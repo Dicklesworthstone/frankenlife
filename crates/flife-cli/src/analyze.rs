@@ -6,8 +6,8 @@
 //! with and every cataloged run's result. Nothing is run or written.
 //!
 //! - Experiments are comparable only when their designs share the base
-//!   configuration, ticks, metrics interval, measures and control. Anything
-//!   else is refused, naming the difference.
+//!   configuration, ticks, metrics interval, measures, measurement region
+//!   and control. Anything else is refused, naming the difference.
 //! - A condition named in several experiments is the same condition only if
 //!   each defines it the same way (its ablation and every key it sets).
 //! - For every condition and split, the paired differences from the control,
@@ -38,10 +38,11 @@ use flife_core::canonical::Sha256Digest;
 use flife_store::{CatalogedRun, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
+use crate::discovery::Disk;
 use crate::experiment::{
     DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, Effect, HELD_OUT, Measure,
-    ReportedMeasure, RunResult, Seeds, check_declared_results, declared_measures, effects, paired,
-    ran_in, results,
+    ReportedMeasure, RunResult, Seeds, check_declared_results, check_measurement_region,
+    declared_measures, effects, paired, ran_in, results,
 };
 
 use crate::persist::ScheduledCommand;
@@ -61,6 +62,8 @@ struct Design {
     seeds: Seeds,
     conditions: Vec<DesignedCondition>,
     measures: Vec<String>,
+    #[serde(default)]
+    measurement_region: Option<Disk>,
 }
 
 #[expect(
@@ -160,6 +163,9 @@ pub struct Analysis {
     pub conditions: Vec<DesignedCondition>,
     /// Each measure compared, with its basis.
     pub measures: Vec<ReportedMeasure>,
+    /// The shared periodic disk for declared regional endpoint measures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
     /// Every condition compared with the control, discovery first, in
     /// condition order.
     pub comparisons: Vec<Pooled>,
@@ -204,11 +210,14 @@ fn load(directory: &Path) -> Result<Loaded, CoreError> {
             path.display()
         ))
     })?;
-    if measures.iter().any(|measure| measure.name.starts_with("region_")) {
-        return Err(refused("regional endpoint pooling requires region-aware analysis"));
-    }
+    check_measurement_region(&measures, design.measurement_region).map_err(|detail| {
+        refused(format!(
+            "{} has an invalid measurement region: {detail}",
+            path.display()
+        ))
+    })?;
     let results = results(&catalog.runs()?)?;
-    check_declared_results(&results, &measures, None)?;
+    check_declared_results(&results, &measures, design.measurement_region)?;
     Ok(Loaded {
         identity: Sha256Digest::of(text.as_bytes()).to_hex(),
         design,
@@ -218,7 +227,7 @@ fn load(directory: &Path) -> Result<Loaded, CoreError> {
 }
 
 /// Check that `loaded` can be pooled: one base, ticks, metrics interval,
-/// control and declared measures, and no experiment twice.
+/// control, declared measures and measurement region, and no experiment twice.
 fn check_comparable(loaded: &[Loaded]) -> Result<(), CoreError> {
     let Some(first) = loaded.first() else {
         return Err(refused("no experiment to analyze"));
@@ -238,6 +247,20 @@ fn check_comparable(loaded: &[Loaded]) -> Result<(), CoreError> {
             )));
         }
         let shared = &first.design;
+        // A region is part of the declared design. Compare its floating-point
+        // representation as strictly as the catalog identity, including signed
+        // zero, rather than silently pooling different declarations.
+        let region_bits = |region: Option<Disk>| {
+            region.map(|disk| (disk.center.map(f64::to_bits), disk.radius.to_bits()))
+        };
+        if region_bits(design.measurement_region) != region_bits(shared.measurement_region) {
+            return Err(refused(format!(
+                "{} has measurement region {:?}, the first experiment {:?}: not comparable",
+                named(),
+                design.measurement_region,
+                shared.measurement_region
+            )));
+        }
         for (what, this, that) in [
             (
                 "base configuration",
@@ -437,6 +460,8 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
                 basis: measure.basis,
             })
             .collect(),
+        measurement_region: shared.measurement_region,
         comparisons,
     })
 }
+

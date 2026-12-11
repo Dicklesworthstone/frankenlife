@@ -1174,6 +1174,35 @@ remains a valid observation. Old results without this optional payload remain va
 declarations. `flife analyze` pools experiments with the same ordered measure declarations and refuses
 an opted-in completed result that never recorded its declared endpoints.
 
+To ask whether an intervention repairs a particular area, declare a measurement disk and regional
+endpoint measures. Place both top-level declarations before any TOML table:
+
+```toml
+extra_measures = ["region_live", "region_nutrient_energy", "region_trail_energy",
+                  "region_total_energy"]
+measurement_region = { center = [0.0, 8.0], radius = 4.0 }
+
+[select]
+measure = "region_total_energy"
+rule = "max"
+```
+
+The disk uses periodic distance, so this example includes both sides of the x seam. Its centre must lie
+inside every condition's world, and its positive finite radius may be at most half the shorter world
+side. At least one regional extra is required when a disk is declared. Available extras are
+`region_live`, `region_lineages_alive`, `region_cells`, `region_organism_energy`, `region_field_energy`,
+`region_nutrient_energy`, `region_trail_energy`, and `region_total_energy`. The field measurement includes
+whole cells whose centres lie inside the disk; organism counts and energy use the same membership rule
+as a regional removal.
+
+Every completed opted-in result records the complete endpoint in `measures.region`, including live organisms,
+live lineages, cell count and energy holdings. These observations work with metrics disabled and leave
+the simulated world unchanged. An unavailable trail carrier is explicit `null` and excluded from usable
+pairs; an enabled empty carrier is a measured zero. Regional selection still uses discovery seeds only.
+The exact disk is recorded in the report and run manifest and contributes to the experiment and job
+identities. Shard import refuses a different disk, and `flife analyze` only pools matching regional
+declarations. Specifications without regional measures retain their existing result format and identity.
+
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and
 stack notices, live `capabilities.json` and `features.json`, and SHA-256 `MANIFEST.json`) and verifies it in a
@@ -1295,3 +1324,4 @@ concurrency with region-owned tasks and a deterministic Lab runtime make those p
 ## License
 
 MIT with the OpenAI/Anthropic rider. See [LICENSE](LICENSE).
+

@@ -302,6 +302,21 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     holdings, appended in declared order to the existing 33 measures. Default is empty. Unknown or repeated
     names, including redeclaring a baseline measure, are refused. The resolved list enters the existing
     canonical design's `measures`; specifications without extras retain their original designs and identities;
+  - regional endpoint extras: `region_live`, `region_lineages_alive`, `region_cells`,
+    `region_organism_energy`, `region_field_energy`, `region_nutrient_energy`, `region_trail_energy`,
+    and `region_total_energy`. Any requires `measurement_region = { center = [X, Y], radius = R }`;
+    a region without regional extras is refused. Coordinates must be finite wrapped world positions,
+    and R finite, positive and at most half the shorter world side, for every resolved condition.
+    Membership uses minimum-image distance on the torus, including the disk boundary. Cells count
+    whole when their centres lie inside; the organism count and energy match a removal of the same disk;
+  - the final committed world supplies `measures.region` even with `metrics_every = 0`: live organism,
+    live lineage and cell counts, organism and field energies, per-carrier holdings and their combined
+    organism-plus-field total. A missing regional payload is unrecorded evidence and refuses a completed
+    declared result. Explicit `field_carriers.trail: null` means unavailable, whereas `0.0` is observed zero.
+    Whole-world carrier extras remain separately opt-in. The disk enters the canonical experiment/job
+    identity, report and manifest provenance; shard import requires the exact declared disk. `analyze`
+    pools only matching ordered measures and regional declarations. Omitted disks add no field to legacy
+    designs, reports or results and preserve their identities;
   - `[seeds] discovery = [...]`, `held_out = [...]`: distinct, at least one discovery seed, each a TOML integer;
   - `[set]`: dotted overrides of keys the base already has, shared by every condition;
   - `[[conditions]]`: `name`, optional `ablation` (one of `ABLATIONS`), optional `[conditions.set]`, which replaces
@@ -318,7 +333,8 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     sweep-generated conditions have no intervention protocol;
   - `[sweep] "key" = [values]`: one more condition per combination, named `key=value;…`;
   - `[select] measure = M, rule = "max"|"min"`: optional; picks one non-control condition from the discovery runs.
-    M must be in that experiment's declared list, so carrier selection requires the corresponding extra.
+    M must be in that experiment's declared list, so carrier or regional selection requires the
+    corresponding extra.
   - The named ablations (`ABLATIONS`, each a fixed set of validated keys): `no-emission` (emission rate 0),
     `fixed-topology` (architecture mutation off), `no-complexity-cost` (neural cost per parameter evaluation 0),
     `fixed-controller` (weight and replacement probabilities 0 and architecture mutation off; traits still mutate),
@@ -2165,3 +2181,4 @@ through client error suspension and journal drain. The experiment and trajectory
   - The source revision is `git rev-parse HEAD` when the build script last ran (uncommitted edits are not
     detected; `unavailable` outside a checkout). The hardware group reads `sysctl`/`sw_vers` on macOS and
     `/proc` and `/etc/os-release` elsewhere; a fact a host does not expose is absent.
+

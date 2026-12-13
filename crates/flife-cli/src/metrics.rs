@@ -52,6 +52,8 @@ use flife_engine::{TickReport, World};
 use flife_render::{Epoch, FIELD_TEXELS_MAX};
 use serde::{Deserialize, Serialize};
 
+use crate::compare::RegionObservation;
+use crate::discovery::Disk;
 use crate::observe::Tally;
 
 /// The version of the metrics records and their declaration.
@@ -65,7 +67,7 @@ pub const TOP_LINEAGES: usize = 8;
 
 /// What a run's metrics records hold and how each part is computed,
 /// declared in its start record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Declaration {
     /// [`METRICS_SCHEMA`].
     pub schema: &'static str,
@@ -80,6 +82,10 @@ pub struct Declaration {
     pub bins: usize,
     /// Lineages listed per record.
     pub top_lineages: usize,
+    /// Optional periodic disk measured directly from the committed world at
+    /// each record's tick, independently of render-epoch sampling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
 }
 
 impl Declaration {
@@ -98,6 +104,7 @@ impl Declaration {
                       blocks), once per record; `lag` is the record's tick minus the epoch's",
             bins: BINS,
             top_lineages: TOP_LINEAGES,
+            measurement_region: None,
         }
     }
 }
@@ -117,6 +124,10 @@ pub struct Metrics {
     pub lineages: LineageMetrics,
     /// Statistics of the render epoch at `tick`.
     pub sampled: Sampled,
+    /// Complete holdings in the declared periodic disk at exactly `tick`.
+    /// Absent unless regional sampling was explicitly requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionObservation<u64>>,
     /// Wall-clock seconds the sample took. Not scientific state.
     pub sample_seconds: f64,
 }
@@ -747,6 +758,7 @@ impl Tracker {
             population: self.population(),
             lineages: self.lineage_metrics(),
             sampled,
+            region: None,
             sample_seconds: started.elapsed().as_secs_f64(),
         };
         self.open_window(holdings);

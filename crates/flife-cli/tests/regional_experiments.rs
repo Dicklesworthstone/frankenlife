@@ -1,4 +1,4 @@
-//! Declared regional endpoints survive selection, catalog analysis and sharding.
+//! Declared regional endpoints and periodic observations survive real experiments.
 //! The oracle reads a real world's raw population and six independently known
 //! seam cells; it never calls the production regional measurement helper.
 #![allow(
@@ -14,15 +14,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flife_cli::experiment::{DISCOVERY, HELD_OUT, RUNS_DIR};
+use flife_cli::metrics::CarrierHoldings;
 use flife_cli::{
     ControllerChoice, Disk, EXPERIMENT_CATALOG_FILE, EnsembleOptions, EnsembleOutcome, Experiment,
-    ExperimentOptions, MEASURES, REPORT_FILE, Report, RunResult, ShardSpec, Spec, Tracker, analyze,
-    found, import_shards, run_ensemble,
+    ExperimentOptions, Introduction, MEASURES, REPORT_FILE, RegionObservation, RegionTrail, Removal,
+    Report, RunResult, ScheduledCommand, ShardSpec, Spec, Tracker, analyze, found, import_shards,
+    recover, run_ensemble,
 };
 use flife_core::ids::LineageId;
 use flife_core::memory::bytes_for;
 use flife_core::{CoreError, RunConfig, V2Config, validate};
-use flife_engine::{Intervention, Stepped};
+use flife_engine::{Disposition, Intervention, Stepped, World};
 use flife_store::ExperimentCatalog;
 use serde_json::{Value, json};
 
@@ -834,4 +836,362 @@ fn regional_scratch_is_admitted_without_metrics_and_added_to_the_tracker_bound()
                 .all(|row| row.result.status == "reached"));
         }
     }
+}
+
+
+fn periodic_design(dual: bool, enabled: bool) -> Experiment {
+    let mut spec = design(dual, 81, &[], EXTRAS, None, Some(REGION))
+        .expect("regional endpoint design")
+        .spec;
+    spec.name = "regional-recovery-windows".into();
+    spec.ticks = 5;
+    spec.metrics_every = 2;
+    spec.regional_metrics = enabled;
+    for (condition, (name, removal)) in spec.conditions.iter_mut().zip([
+        ("control", None),
+        ("local", Some(REGION.center)),
+        ("remote", Some([8.0, 8.0])),
+    ]) {
+        condition.name = name.into();
+        condition.interventions = vec![ScheduledCommand::Introduce(Introduction {
+            tick: 1,
+            cell: [15, 0],
+            count: 2,
+            energy: 3.0,
+        })];
+        if dual {
+            condition
+                .interventions
+                .push(ScheduledCommand::TrailRegion(RegionTrail {
+                    tick: 0,
+                    center: REGION.center,
+                    radius: REGION.radius,
+                    amount: 2.0,
+                    direction: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                }));
+        }
+        if let Some(center) = removal {
+            condition
+                .interventions
+                .push(ScheduledCommand::Remove(Removal {
+                    tick: 2,
+                    center,
+                    radius: REGION.radius,
+                    disposition: Disposition::Remove,
+                }));
+        }
+    }
+    Experiment::new(spec, &base(dual)).expect("periodic regional design")
+}
+
+fn run_records(out: &Path, ordinal: u64) -> Vec<Value> {
+    fs::read_to_string(out.join(RUNS_DIR).join(format!("run-{ordinal:06}.ndjson")))
+        .expect("published records")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("record"))
+        .collect()
+}
+
+/// This fixture's six cell centres and its minimum-image circle are known
+/// independently of the production measurement and experiment result helpers.
+fn raw_region(world: &World) -> RegionObservation<u64> {
+    let mut organisms = 0_u64;
+    let mut lineages = BTreeSet::new();
+    let mut organism_energy = 0.0;
+    for organism in world.population().iter() {
+        let dx = organism.position[0].abs();
+        let dy = (organism.position[1] - 0.5).abs();
+        let dx = dx.min(16.0 - dx);
+        let dy = dy.min(16.0 - dy);
+        if dx * dx + dy * dy <= 1.25 * 1.25 {
+            organisms += 1;
+            lineages.insert(organism.lineage);
+            organism_energy += organism.energy;
+        }
+    }
+    let mut nutrient = 0.0;
+    let mut trail = world.field().trail_energy().map(|_| 0.0);
+    let mut field_energy = 0.0;
+    for index in [0, 15, 16, 31, 240, 255] {
+        let value = f64::from(world.field().energy()[index]);
+        nutrient += value;
+        field_energy += value;
+        if let (Some(plane), Some(total)) = (world.field().trail_energy(), trail.as_mut()) {
+            let value = f64::from(plane[index]);
+            *total += value;
+            field_energy += value;
+        }
+    }
+    RegionObservation {
+        organisms,
+        lineages: u64::try_from(lineages.len()).expect("small lineage count"),
+        cells: 6,
+        organism_energy,
+        field_energy,
+        field_carriers: CarrierHoldings { nutrient, trail },
+        total_energy: organism_energy + field_energy,
+    }
+}
+
+#[test]
+fn regional_metric_windows_capture_the_exact_committed_disk_after_local_interventions() {
+    let root = directory("periodic-oracle");
+    for dual in [false, true] {
+        let experiment = periodic_design(dual, true);
+        let out = root.join(if dual { "dual" } else { "single" });
+        let report = run(&experiment, &out);
+        let mut counts = Vec::new();
+        for row in &report.runs {
+            assert_eq!(row.result.status, "reached");
+            let records = run_records(&out, row.ordinal);
+            let start = records
+                .iter()
+                .find(|record| record["record"] == "start")
+                .expect("start");
+            assert_eq!(start["metrics"]["measurement_region"], json!(REGION));
+            let samples: Vec<_> = records
+                .iter()
+                .filter(|record| record["record"] == "metrics")
+                .collect();
+            assert_eq!(
+                samples
+                    .iter()
+                    .map(|sample| sample["tick"].as_u64().expect("tick"))
+                    .collect::<Vec<_>>(),
+                [2, 4, 5],
+                "a final partial window is observed at its own committed boundary"
+            );
+            let condition = experiment
+                .conditions
+                .iter()
+                .position(|condition| condition.name == row.condition)
+                .expect("condition");
+            let config = experiment
+                .configuration(condition, row.seed)
+                .expect("configuration");
+            let mut world = found(&config).expect("independent world");
+            let tracker = Tracker::bound_bytes(&world, 2);
+            assert_eq!(
+                start["memory"]["render"],
+                json!(tracker + bytes_for::<LineageId>(64)),
+                "periodic and endpoint observers share one reserved lineage scratch"
+            );
+            let mut previous = 0;
+            let mut local_counts = Vec::new();
+            for sample in samples {
+                let tick = sample["tick"].as_u64().expect("sample tick");
+                while world.tick().get() < tick {
+                    // Independent scheduling: an intervention at boundary n
+                    // appears in the committed world at n + 1.
+                    let commands = match world.tick().get() {
+                        0 if dual => vec![Intervention::InjectTrailRegion {
+                            center: REGION.center,
+                            radius: REGION.radius,
+                            amount: 2.0,
+                            direction: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        }],
+                        1 => vec![Intervention::IntroduceOrganisms {
+                            cell: [15, 0],
+                            count: 2,
+                            energy: 3.0,
+                        }],
+                        2 if row.condition != "control" => {
+                            vec![Intervention::RemoveOrganisms {
+                                center: if row.condition == "local" {
+                                    REGION.center
+                                } else {
+                                    [8.0, 8.0]
+                                },
+                                radius: REGION.radius,
+                                disposition: Disposition::Remove,
+                            }]
+                        }
+                        _ => Vec::new(),
+                    };
+                    assert!(matches!(
+                        world.step_with(&commands).expect("independent tick"),
+                        Stepped::Published(_)
+                    ));
+                }
+                let measured: RegionObservation<u64> =
+                    serde_json::from_value(sample["region"].clone()).expect("regional sample");
+                assert_eq!(
+                    measured,
+                    raw_region(&world),
+                    "{} tick {tick}",
+                    row.condition
+                );
+                assert_eq!(measured.field_carriers.trail.is_some(), dual);
+                assert_eq!(sample["window"]["from"], json!(previous));
+                assert_eq!(sample["window"]["to"], json!(tick));
+                local_counts.push(measured.organisms);
+                previous = tick;
+            }
+            assert!(
+                local_counts[0] >= 2,
+                "the pre-lesion sample includes both introduced organisms"
+            );
+            assert_eq!(
+                row.result.measures.expect("endpoints").region,
+                Some(raw_region(&world))
+            );
+            let digest = world.digest().to_hex();
+            assert_eq!(row.result.digest.as_deref(), Some(digest.as_str()));
+            counts.push((row.condition.as_str(), local_counts));
+        }
+        let control = &counts
+            .iter()
+            .find(|(name, _)| *name == "control")
+            .expect("control")
+            .1;
+        let local = &counts
+            .iter()
+            .find(|(name, _)| *name == "local")
+            .expect("local")
+            .1;
+        let remote = &counts
+            .iter()
+            .find(|(name, _)| *name == "remote")
+            .expect("remote")
+            .1;
+        assert_eq!(local[0], control[0], "all arms agree before the lesion");
+        assert_eq!(remote[0], control[0], "all arms agree before the lesion");
+        assert!(
+            remote[1] >= 2,
+            "the distant lesion leaves the two introduced colony members alive"
+        );
+        assert!(
+            local[1] < control[1] && local[1] < remote[1],
+            "the regional trajectory distinguishes local injury from distant removal"
+        );
+    }
+}
+
+#[test]
+fn regional_metrics_preserve_worlds_across_workers_and_retained_execution() {
+    let root = directory("periodic-retained");
+    let measured = periodic_design(true, true);
+    let endpoint_only = periodic_design(true, false);
+    assert_ne!(measured.identity(), endpoint_only.identity());
+    let plain = root.join("endpoint-only");
+    let before = run(&endpoint_only, &plain);
+    let ordinary = root.join("ordinary");
+    let after = run(&measured, &ordinary);
+    for (unobserved, observed) in before.runs.iter().zip(&after.runs) {
+        assert_eq!(
+            unobserved.result.digest, observed.result.digest,
+            "regional sampling is observational"
+        );
+        assert_eq!(unobserved.result.measures, observed.result.measures);
+        for record in run_records(&plain, unobserved.ordinal) {
+            if record["record"] == "start" {
+                assert!(record["metrics"].get("measurement_region").is_none());
+            }
+            if record["record"] == "metrics" {
+                assert!(
+                    record.get("region").is_none(),
+                    "endpoint-only records keep their shape"
+                );
+            }
+        }
+    }
+    let kept = root.join("retained");
+    assert!(matches!(
+        run_ensemble(
+            &measured,
+            &kept,
+            &EnsembleOptions {
+                cpu_workers: NonZeroUsize::new(2),
+                retain_worlds: true,
+                ..options(2)
+            },
+            |_| {},
+        )
+        .expect("parallel retained regional experiment"),
+        EnsembleOutcome::Complete(_)
+    ));
+    assert_eq!(
+        fs::read(ordinary.join(REPORT_FILE)).expect("ordinary report"),
+        fs::read(kept.join(REPORT_FILE)).expect("retained report")
+    );
+    let catalog =
+        ExperimentCatalog::read(&kept.join(EXPERIMENT_CATALOG_FILE)).expect("retained catalog");
+    for row in catalog.runs().expect("retained rows") {
+        let observations = |out: &Path| {
+            run_records(out, row.ordinal)
+                .into_iter()
+                .filter(|record| record["record"] == "metrics")
+                .map(|record| json!({"tick": record["tick"], "region": record["region"]}))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            observations(&ordinary),
+            observations(&kept),
+            "worker and retention neutrality"
+        );
+        let manifest: Value = serde_json::from_str(&row.manifest).expect("run manifest");
+        assert_eq!(manifest["provenance"]["measurement_region"], json!(REGION));
+        assert_eq!(manifest["provenance"]["regional_metrics"], true);
+        let artifact = manifest["artifacts"]
+            .as_array()
+            .expect("artifacts")
+            .iter()
+            .find(|artifact| artifact["kind"] == "world")
+            .expect("retained world");
+        let path = kept.join(artifact["path"].as_str().expect("world path"));
+        let recovered = recover(&path, |_| {}).expect("recovered sampled world");
+        assert_eq!(recovered.world.tick().get(), 5);
+        assert_eq!(
+            artifact["world_digest"],
+            json!(recovered.world.digest().to_hex())
+        );
+        let final_sample = observations(&kept).pop().expect("final sample");
+        assert_eq!(
+            final_sample["region"],
+            json!(raw_region(&recovered.world))
+        );
+    }
+}
+
+#[test]
+fn regional_metrics_are_explicit_and_require_a_nonzero_recording_cadence() {
+    let endpoint = design(false, 91, &[], EXTRAS, None, Some(REGION)).expect("endpoint only");
+    assert!(!endpoint.spec.regional_metrics);
+    let explicit = design(
+        false,
+        91,
+        &[],
+        &format!("{EXTRAS}\nregional_metrics = false"),
+        None,
+        Some(REGION),
+    )
+    .expect("explicitly disabled periodic observation");
+    assert_eq!(
+        endpoint.design(),
+        explicit.design(),
+        "legacy canonical design is unchanged"
+    );
+    assert_eq!(endpoint.identity(), explicit.identity());
+    let declaration: Value = serde_json::from_str(endpoint.design()).expect("design");
+    assert!(declaration.get("regional_metrics").is_none());
+    let mut invalid = endpoint.spec.clone();
+    invalid.regional_metrics = true;
+    let error = Experiment::new(invalid, &base(false))
+        .expect_err("zero cadence cannot record a trajectory");
+    assert!(error.to_string().contains("regional_metrics"), "{error}");
+
+    let mut missing = design(false, 91, &[], "", None, None)
+        .expect("global design")
+        .spec;
+    missing.regional_metrics = true;
+    missing.metrics_every = 2;
+    let error = Experiment::new(missing, &base(false)).expect_err("no implicit measurement disk");
+    assert!(error.to_string().contains("regional_metrics"), "{error}");
+    let mut enabled = endpoint.spec.clone();
+    enabled.regional_metrics = true;
+    enabled.metrics_every = 2;
+    let enabled = Experiment::new(enabled, &base(false)).expect("explicit regional cadence");
+    let declaration: Value = serde_json::from_str(enabled.design()).expect("regional design");
+    assert_eq!(declaration["regional_metrics"], true);
+    assert_ne!(enabled.identity(), endpoint.identity());
 }

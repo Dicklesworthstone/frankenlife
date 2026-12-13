@@ -40,6 +40,7 @@ fn a_busy_closing_projection_preserves_the_interrupted_world_and_failure_evidenc
         resumed: None,
         observers_uncheckpointed: false,
         metrics,
+        region: None,
         stop_request: Some(StopRequest::Save(interrupt.clone())),
     };
     let clock = Instant::now();

@@ -794,8 +794,14 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     counts, finite nonnegative energy, total energy and explicit carrier availability are validated before
     selection, report assembly, analysis or shard import. The aggregate field energy and the sum of its
     carrier subtotals may differ by floating-point accumulation order. Null regional trail is undefined;
-    a measured zero remains eligible for paired effects and selection. These endpoints do not create a
-    regional trajectory from the existing global metric stream.
+    a measured zero remains eligible for paired effects and selection. Endpoints remain independent of
+    periodic sampling. With explicit `regional_metrics = true`, the same disk is also measured directly from
+    the committed world at every metrics boundary and final partial window. This requires a nonzero
+    `metrics_every`; the start's metrics declaration names `measurement_region`, and each optional
+    `Metrics.region` has the same complete holdings shape as an endpoint. Its tick must equal the metric
+    tick before emission. No render texture, interpolation or previous regional observation supplies a
+    value. The new flag is omitted when false in design, report and manifest, preserving legacy bytes;
+    when true it enters the canonical identity and manifests must agree during shard import.
   - A comparison, per split and condition: the paired seeds (both runs reached their tick), the unpaired ones, and
     per measure n, both means, the mean difference, seeds higher, lower and equal, the differences in seed order,
     and the exact two-sided sign-flip p-value over all 2^n sign assignments (up to `EXACT_TEST_MAX_SEEDS` = 20).
@@ -1129,8 +1135,13 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     command path. Donor existence is intentionally resolved only at the application boundary.
   - Regional endpoints reserve a checked `population.maximum_count * size_of::<LineageId>()` allowance
     for the distinct-lineage observer. This is added to any metrics observer reservation before backend
-    installation, including when periodic metrics are disabled. The disk is measured once at the final
-    committed boundary; no per-tick regional scan is introduced.
+    installation, including when periodic metrics are disabled. With regional sampling enabled, a single
+    population-bounded lineage vector is allocated after admission and lent to the session owner through
+    `checkpoint_with` at each metrics boundary. The vector returns with the observation for reuse, without
+    copying a world or genome. It is dropped before endpoint measurement, so both observations share the
+    same reservation. No regional scan occurs on intervening ticks. The regional sample's elapsed time is
+    included in `Metrics.sample_seconds`; a closing observer failure follows the existing save/drain/error
+    path rather than abandoning a committed saved world.
   - Protocol ticks, payload bits and declaration order are part of the canonical design and job identity;
     continuation and shard imports cannot substitute another protocol. Imported manifests must declare the same
     protocol as their condition. Empty protocols are omitted from serialized designs, preserving existing design

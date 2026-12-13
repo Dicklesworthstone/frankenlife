@@ -2960,6 +2960,7 @@ pub fn resume_with_interrupt(
         resumed: Some((from, skipped)),
         observers_uncheckpointed,
         metrics,
+        region: None,
         stop_request: interrupt.map(crate::run::StopRequest::Save),
     };
     let driven = drive(owner, handle, plan, Some(checkpoints), emit, clock)?;

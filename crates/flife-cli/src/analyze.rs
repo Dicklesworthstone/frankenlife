@@ -42,7 +42,7 @@ use crate::discovery::Disk;
 use crate::experiment::{
     DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, Effect, HELD_OUT, Measure,
     ReportedMeasure, RunResult, Seeds, check_declared_results, check_measurement_region,
-    declared_measures, effects, paired, ran_in, results,
+    check_regional_metrics, declared_measures, effects, paired, ran_in, results,
 };
 
 use crate::persist::ScheduledCommand;
@@ -64,6 +64,8 @@ struct Design {
     measures: Vec<String>,
     #[serde(default)]
     measurement_region: Option<Disk>,
+    #[serde(default)]
+    regional_metrics: bool,
 }
 
 #[expect(
@@ -213,6 +215,17 @@ fn load(directory: &Path) -> Result<Loaded, CoreError> {
     check_measurement_region(&measures, design.measurement_region).map_err(|detail| {
         refused(format!(
             "{} has an invalid measurement region: {detail}",
+            path.display()
+        ))
+    })?;
+    check_regional_metrics(
+        design.regional_metrics,
+        design.measurement_region,
+        design.metrics_every,
+    )
+    .map_err(|detail| {
+        refused(format!(
+            "{} has invalid regional sampling: {detail}",
             path.display()
         ))
     })?;

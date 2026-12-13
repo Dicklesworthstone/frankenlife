@@ -343,6 +343,11 @@ pub struct Spec {
     /// measures. Requires at least one `region_*` extra measure.
     #[serde(default)]
     pub measurement_region: Option<Disk>,
+    /// Also record complete holdings in the disk at every metrics boundary.
+    /// Requires a measurement region and a nonzero metrics interval. False
+    /// preserves endpoint-only experiments and their canonical identities.
+    #[serde(default)]
+    pub regional_metrics: bool,
     /// The control condition's name.
     pub control: String,
     /// The selection procedure, in words (§15.5): which runs a claim may
@@ -705,6 +710,12 @@ impl Experiment {
             .map_err(|detail| spec_error("extra_measures", detail))?;
         check_measurement_region(&measures, spec.measurement_region)
             .map_err(|detail| spec_error("measurement_region", detail))?;
+        check_regional_metrics(
+            spec.regional_metrics,
+            spec.measurement_region,
+            spec.metrics_every,
+        )
+        .map_err(|detail| spec_error("regional_metrics", detail))?;
         if let Some(select) = &spec.select {
             if !measures
                 .iter()
@@ -793,6 +804,7 @@ impl Experiment {
                 .map(|measure| measure.name)
                 .collect(),
             measurement_region: experiment.spec.measurement_region,
+            regional_metrics: experiment.spec.regional_metrics,
         })
         .map_err(|error| spec_error("experiment", error.to_string()))?;
         experiment.identity = Sha256Digest::of(experiment.design.as_bytes());
@@ -1113,6 +1125,8 @@ struct Design<'a> {
     /// Omitted for legacy designs, preserving their canonical bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     measurement_region: Option<Disk>,
+    #[serde(skip_serializing_if = "is_false")]
+    regional_metrics: bool,
 }
 
 // ------------------------------------------------------------------ results
@@ -1489,6 +1503,21 @@ fn records_carriers(measures: &[Measure]) -> bool {
     measures
         .iter()
         .any(|measure| matches!(measure.name, "nutrient_energy" | "trail_energy"))
+}
+
+/// Sampling is a separate opt-in from an endpoint-only measurement. It changes
+/// the recorded evidence and experiment identity, never the world's rules.
+pub(crate) fn check_regional_metrics(
+    enabled: bool,
+    region: Option<Disk>,
+    metrics_every: u64,
+) -> Result<(), String> {
+    if enabled && (region.is_none() || metrics_every == 0) {
+        return Err(
+            "regional_metrics requires measurement_region and a nonzero metrics_every".into(),
+        );
+    }
+    Ok(())
 }
 
 /// A regional declaration must be explicit in both directions. Validate
@@ -1895,6 +1924,9 @@ fn manifest(
     }
     if let Some(region) = experiment.spec.measurement_region {
         manifest["provenance"]["measurement_region"] = serde_json::json!(region);
+    }
+    if experiment.spec.regional_metrics {
+        manifest["provenance"]["regional_metrics"] = serde_json::json!(true);
     }
     manifest
 }
@@ -3138,6 +3170,17 @@ fn verify_import_row<'a>(
             ));
         }
     }
+    let declared_regional_metrics = manifest_val
+        .get("provenance")
+        .and_then(|provenance| provenance.get("regional_metrics"));
+    if (experiment.spec.regional_metrics || declared_regional_metrics.is_some())
+        && declared_regional_metrics.and_then(serde_json::Value::as_bool)
+            != Some(experiment.spec.regional_metrics)
+    {
+        return Err(manifest_conflict(
+            "manifest regional_metrics disagrees with the experiment".to_owned(),
+        ));
+    }
     let manifest_res = manifest_val
         .get("results")
         .and_then(|results| results.get("result"))
@@ -4305,7 +4348,14 @@ fn run_one_cancellable(
             &condition.interventions,
             persistence.as_ref(),
             Some(crate::run::StopRequest::Cancel(cancel)),
-            endpoint_observers,
+            crate::run::Observers {
+                endpoint_bytes: endpoint_observers,
+                measurement_region: if experiment.spec.regional_metrics {
+                    experiment.spec.measurement_region
+                } else {
+                    None
+                },
+            },
             move |record| {
                 if let Record::Metrics(metrics) = record {
                     *last_sink.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -4816,6 +4866,9 @@ pub struct Report {
     /// The declared periodic disk for complete regional endpoint measures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measurement_region: Option<Disk>,
+    /// Whether the records also contain complete regional recovery time series.
+    #[serde(skip_serializing_if = "is_false")]
+    pub regional_metrics: bool,
 }
 
 /// A measure as the report declares it.
@@ -5027,6 +5080,7 @@ impl Report {
                 })
                 .collect(),
             measurement_region: experiment.spec.measurement_region,
+            regional_metrics: experiment.spec.regional_metrics,
         })
     }
 

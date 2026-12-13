@@ -1207,8 +1207,24 @@ The observer's lineage scratch is admitted under each world's memory budget befo
 backend is installed, including when periodic metrics are disabled. The
 [perturbation-recovery example](experiments/perturbation-recovery/README.md) measures local organisms,
 lineages and energy in the injured disk; changing that disk requires a fresh experiment output directory.
-Regional endpoints do not add regional time series to `flife trajectories`; its existing observations
-remain global.
+To retain recovery observations in the same disk, explicitly enable regional sampling in the
+experiment specification, before any TOML table:
+
+```toml
+metrics_every = 64
+regional_metrics = true
+```
+
+This records complete regional counts and energy at every metrics boundary and at the final partial
+window. The run's `start.metrics.measurement_region` names the disk; each `metrics.region` describes
+that record's exact committed tick. These values come from the raw world, independently of the
+render-epoch spatial diagnostics. The observer reuses one bounded lineage buffer and does no regional
+scan on intervening ticks. Endpoint and periodic observation share the admitted scratch allowance.
+
+Regional sampling requires both a measurement disk and a nonzero metrics interval. It is part of the
+experiment identity and run provenance, so enabling it requires a fresh output directory. Omitted or
+false `regional_metrics` preserves existing endpoint-only identities, reports and record shapes;
+metrics-disabled experiments still support regional endpoints.
 
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and

@@ -26,7 +26,8 @@ use std::time::Instant;
 use asupersync::Cx;
 use asupersync::runtime::RuntimeBuilder;
 use flife_backend_metal::{BackendBudget, ControllerChoice};
-use flife_core::ids::{CommandId, SessionId};
+use flife_core::ids::{CommandId, LineageId, SessionId};
+use flife_core::memory::bytes_for;
 use flife_core::resident::ResidentMemory;
 use flife_core::{CoreError, ValidatedConfig};
 use flife_engine::{Arrangement, CPU_REFERENCE, ControllerReport, NumericalProfile, World};
@@ -40,6 +41,8 @@ use serde::Serialize;
 use crate::branch::{BranchParent, ForkRecord, FoundingChunks, Inherited};
 use crate::checkpointing::CheckpointAdmission;
 use crate::commands::{CommandState, durability_name};
+use crate::compare::RegionObservation;
+use crate::discovery::Disk;
 use crate::memory::MemoryAdmission;
 use crate::metrics::{Declaration, Metrics, Tracker};
 use crate::observe::{Survey, Tally};
@@ -647,20 +650,33 @@ pub(crate) fn run_with_stop(
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
     run_with_stop_and_observers(
-        config, options, scheduled, persistence, stop_request, 0, emit,
+        config,
+        options,
+        scheduled,
+        persistence,
+        stop_request,
+        Observers::default(),
+        emit,
     )
 }
 
-/// Reserve host-owned endpoint observation state before granting the backend
-/// its memory allowance. The bytes remain reserved while the finished world
-/// is observed; this does not enable periodic records or change the world.
+/// Host-owned observation state, admitted before backend allocation. Periodic
+/// regional scratch is released before endpoint observation, so they share
+/// one reservation rather than charging the same storage twice.
+#[derive(Default)]
+pub(crate) struct Observers {
+    pub endpoint_bytes: u64,
+    pub measurement_region: Option<Disk>,
+}
+
+/// Reserve observation state before granting the backend its memory allowance.
 pub(crate) fn run_with_stop_and_observers(
     config: &ValidatedConfig,
     options: RunOptions,
     scheduled: &[ScheduledCommand],
     persistence: Option<&Persistence>,
     stop_request: Option<StopRequest>,
-    endpoint_observers: u64,
+    observers: Observers,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
     run_to(
@@ -670,7 +686,7 @@ pub(crate) fn run_with_stop_and_observers(
         persistence,
         Until::Tick(options.ticks),
         stop_request,
-        endpoint_observers,
+        observers,
         emit,
     )
 }
@@ -697,14 +713,14 @@ pub fn run_for_wall_seconds(
         persistence,
         Until::WallSeconds(seconds),
         interrupt.map(StopRequest::Save),
-        0,
+        Observers::default(),
         emit,
     )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the private driver admits endpoint observers without changing public RunOptions"
+    reason = "the private driver admits observers without changing public RunOptions"
 )]
 fn run_to(
     config: &ValidatedConfig,
@@ -713,12 +729,18 @@ fn run_to(
     persistence: Option<&Persistence>,
     until: Until,
     stop_request: Option<StopRequest>,
-    endpoint_observers: u64,
+    observers: Observers,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
     if stop_request.as_ref().is_some_and(StopRequest::requested) {
         return Err(CoreError::Cancelled {
             reason: "run cancelled before founding".to_owned(),
+        });
+    }
+    if observers.measurement_region.is_some() && options.metrics_every == 0 {
+        return Err(CoreError::StateConflict {
+            operation: "record regional metrics",
+            detail: "regional sampling requires a nonzero metrics interval".into(),
         });
     }
     // The session's limits are checked before the world is founded, so an
@@ -741,6 +763,13 @@ fn run_to(
         })
         .transpose()?;
     let mut world = found_on(config, options.cpu_workers)?;
+    if let Some(disk) = observers.measurement_region {
+        world.check_intervention(&flife_engine::Intervention::RemoveOrganisms {
+            center: disk.center,
+            radius: disk.radius,
+            disposition: flife_engine::lifecycle::Disposition::Remove,
+        })?;
+    }
     if options.trace_ancestry {
         world.trace_ancestry()?;
     }
@@ -777,8 +806,21 @@ fn run_to(
     } else {
         0
     };
-    let observers = periodic_observers
-        .checked_add(endpoint_observers)
+    let region_capacity = if observers.measurement_region.is_some() {
+        usize::try_from(config.config().population.maximum_count).map_err(|_| {
+            CoreError::Overflow {
+                quantity: "regional measurement population",
+            }
+        })?
+    } else {
+        0
+    };
+    let observer_bytes = periodic_observers
+        .checked_add(
+            observers
+                .endpoint_bytes
+                .max(bytes_for::<LineageId>(region_capacity)),
+        )
         .ok_or(CoreError::Overflow {
             quantity: "run observer memory",
         })?;
@@ -787,8 +829,12 @@ fn run_to(
         options.cpu_workers,
         options.controllers,
         checkpointing.as_ref(),
-        observers,
+        observer_bytes,
     )?;
+    let region = observers
+        .measurement_region
+        .map(|disk| RegionSampler::new(disk, region_capacity))
+        .transpose()?;
     if let Some(persistence) = persistence {
         crate::persist::create(&persistence.run_dir, config)?;
     }
@@ -809,17 +855,22 @@ fn run_to(
         }
     };
     let clock = Instant::now();
+    let mut opening = start(
+        config,
+        options.ticks,
+        cpu_workers,
+        controllers,
+        options.metrics_every,
+    );
+    if let Record::Start {
+        metrics: Some(declaration),
+        ..
+    } = &mut opening
+    {
+        declaration.measurement_region = observers.measurement_region;
+    }
     let plan = Plan {
-        start: with_memory(
-            start(
-                config,
-                options.ticks,
-                cpu_workers,
-                controllers,
-                options.metrics_every,
-            ),
-            memory,
-        ),
+        start: with_memory(opening, memory),
         until,
         every: options.every,
         commands,
@@ -827,6 +878,7 @@ fn run_to(
         resumed: None,
         observers_uncheckpointed: false,
         metrics,
+        region,
         stop_request,
     };
     let driven = drive(owner, handle, plan, checkpoints, emit, clock)?;
@@ -922,8 +974,67 @@ pub(crate) struct Plan {
     pub observers_uncheckpointed: bool,
     /// The metrics tracker, from the world the session was opened with.
     pub metrics: Option<Tracker>,
+    /// Optional complete regional holdings, sampled only at metrics boundaries.
+    pub region: Option<RegionSampler>,
     /// A cooperative stop request polled at every tick boundary.
     pub stop_request: Option<StopRequest>,
+}
+
+/// One reusable population-bounded lineage buffer. It is lent to the owner
+/// only while reading a committed boundary; neither the world nor its genomes
+/// are copied, and no observation is taken on intervening scientific ticks.
+pub(crate) struct RegionSampler {
+    disk: Disk,
+    lineages: Vec<LineageId>,
+}
+
+impl RegionSampler {
+    fn new(disk: Disk, capacity: usize) -> Result<Self, CoreError> {
+        let mut lineages = Vec::new();
+        lineages
+            .try_reserve_exact(capacity)
+            .map_err(|_| CoreError::AllocationFailed {
+                buffer: "regional metrics lineages",
+                bytes: bytes_for::<LineageId>(capacity),
+            })?;
+        Ok(Self { disk, lineages })
+    }
+
+    async fn sample(
+        &mut self,
+        handle: &SessionHandle,
+        cx: &Cx,
+        metrics: &mut Metrics,
+    ) -> Result<(), CoreError> {
+        let clock = Instant::now();
+        let disk = self.disk;
+        let mut lineages = std::mem::take(&mut self.lineages);
+        let (measured, lineages) = handle
+            .checkpoint_with(cx, move |world, _, _| {
+                let measured = world.measure_region_with_scratch(
+                    disk.center,
+                    disk.radius,
+                    &mut lineages,
+                );
+                (measured, lineages)
+            })
+            .await?;
+        self.lineages = lineages;
+        let measured = measured?;
+        if measured.tick.get() != metrics.tick {
+            return Err(CoreError::StateConflict {
+                operation: "record regional metrics",
+                detail: format!(
+                    "regional tick {} differs from metrics tick {}",
+                    measured.tick.get(),
+                    metrics.tick,
+                ),
+            });
+        }
+        metrics.region = Some(RegionObservation::measured(measured)?);
+        metrics.sample_seconds += clock.elapsed().as_secs_f64();
+        Ok(())
+    }
 }
 
 /// What driving a session returned.
@@ -1056,6 +1167,7 @@ where
                 let result = Box::pin(async {
                     let cx = Cx::current().ok_or_else(|| missing("a task context".into()))?;
                     let mut metrics = plan.metrics;
+                    let mut region = plan.region;
                     let viewer = match metrics {
                         Some(_) => Some(handle.feed().viewer(1)?),
                         None => None,
@@ -1275,7 +1387,12 @@ where
                                         && let Some(viewer) = &viewer
                                     {
                                         let epoch = viewer.latest()?;
-                                        emit(&Record::Metrics(Box::new(tracker.sample(&epoch)?)));
+                                        let mut sample = tracker.sample(&epoch)?;
+                                        drop(epoch);
+                                        if let Some(region) = &mut region {
+                                            region.sample(&handle, &cx, &mut sample).await?;
+                                        }
+                                        emit(&Record::Metrics(Box::new(sample)));
                                     }
                                 }
                                 if plan.every > 0 && committed.is_multiple_of(plan.every) {
@@ -1328,7 +1445,16 @@ where
                         && tracker.pending() > 0
                         && let Some(viewer) = &viewer
                     {
-                        match closing_sample(&handle, &cx, viewer, tracker, committed).await {
+                        let observed = async {
+                            let mut sample =
+                                closing_sample(&handle, &cx, viewer, tracker, committed).await?;
+                            if let Some(region) = &mut region {
+                                region.sample(&handle, &cx, &mut sample).await?;
+                            }
+                            Ok::<_, CoreError>(sample)
+                        }
+                        .await;
+                        match observed {
                             Ok(metrics) => {
                                 emit(&Record::Metrics(metrics));
                                 None

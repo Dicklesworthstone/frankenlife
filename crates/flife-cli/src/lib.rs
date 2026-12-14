@@ -168,19 +168,20 @@ pub use persist::{
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,
-    RenderOptions, RenderProjection, RenderRecord, RenderedRun, StreamingMp4, Y4M_TO_H264, encode_y4m,
-    encoding_bytes, render, render_run, render_run_at, resolve_color_mapping,
+    RenderOptions, RenderProjection, RenderRecord, RenderedRun, StreamingMp4, Y4M_TO_H264,
+    encode_y4m, encoding_bytes, render, render_run, render_run_at, resolve_color_mapping,
     validate_v2_visual_style, video_encoder,
 };
 pub use run::{
     AUTO_WORKER_CEILING, CheckpointAt, Finished, JournalMarks, Persisted, RUN_SCHEMA, RUN_SESSION,
     Record, RunOptions, SkippedCheckpoint, Stop, Until, WallInterval, auto_workers, configure,
-    configure_with_observers, found, found_on, run, run_for_wall_seconds, run_saved_interruptibly, run_with, start,
+    configure_with_observers, found, found_on, run, run_for_wall_seconds, run_saved_interruptibly,
+    run_with, start,
 };
 pub use trajectories::{Record as TrajectoryRecord, SCHEMA as TRAJECTORY_SCHEMA, trajectories};
 pub use transplant::{
-    GraftRecord, HeldEnergy, TRANSPLANT_FILE, TransplantHost, TransplantOptions, TransplantPackage,
-    transplant, transplant_session,
+    GraftContents, GraftRecord, HeldEnergy, TRANSPLANT_FILE, TransplantHost, TransplantOptions,
+    TransplantPackage, transplant, transplant_session, transplant_session_with_contents,
 };
 pub use v2_diagnostics::{
     COORDINATION_RADIUS_MULTIPLIER, GeometryDiagnostics, MotorAgencyDiagnostics, MotorSample,

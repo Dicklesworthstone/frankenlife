@@ -270,11 +270,14 @@ each runs and owns the field.
   term of its own (`MemoryAdmission::package`, in `fixed_bytes`; `admit_memory` passes 0). It is for what a host
   holds beside its world for a transplant's package. `World::held_bytes()` is a world's allocation now
   (`allocated().total()`) with its genomes' parameters (the quota's allocated bytes); a world that never steps
-  holds no more. `World::graft_bytes(package)` is the most a graft makes before it releases the host's parts:
-  - a field pair of the host's grid;
+  holds no more. `World::graft_bytes(package)` is the most a whole graft makes before it releases the host's parts:
+  - a field pair of the host's grid and one landing byte per host cell;
   - a population at the host's bound;
   - the host's and the package's genome parameters, rebuilt;
-  - the entrants' list for both populations, at twice its length.
+  - exact reserved entrant capacity for both populations and one source/new lineage pair per package organism.
+  `graft_bytes_with_contents(package, contents)` charges only the selected replacement components: field-only
+  grafts allocate no population, genome quota, identity copy or entrant list, and organism-only grafts allocate
+  no field pair or landing map. The package itself is still held and admitted separately.
 - A field restore checks the encoded grid, item count and payload length before allocating its field buffers.
   Each plane and vascular edge array is decoded into its destination in page-sized blocks. The reader finishes
   the field stream and verifies its digest before opening the genome stream.
@@ -382,6 +385,13 @@ each runs and owns the field.
   `center` into this world, moved by `offset` whole cells, and return a `Graft` (where the disk went; host cells
   replaced and their energy; host organisms displaced and their energy; organisms grafted and their new lineages;
   the holdings before, the package's endowment, and after).
+- `World::graft_with_contents(package, center, radius, offset, GraftContents::{Whole, Organisms, Field})`
+  isolates the transplanted population from its local field (plan §14.5, §15.3). `Whole` is the existing
+  `graft` operation. `Organisms` replaces only the population in the disk and leaves all host field planes
+  and vascular edges intact. `Field` replaces only mapped field cells and leaves host organism rows, genomes,
+  quotas, identity allocators and the installed controller backend intact. `GraftContents::name()` is
+  `whole`, `organisms` or `field`; `Whole` is the default. `Graft` reports only selected displacement and
+  endowment, with zero counts or energy for excluded components. The ledger reopens at the actual new holdings.
 - `World::watch(Some(id) | None)` names the one organism whose observation and transactions each step records, from
   the next step on. Watching another organism drops the records of the one before; watching the same one again
   keeps them. `World::watched()` names it, and `World::watched_transactions()` gives its records, oldest first,
@@ -882,14 +892,19 @@ each runs and owns the field.
 - A crop is the disk and nothing else: rows, genomes and cell planes bit for bit, every other cell zero, and its
   ledger's initial and current holdings exactly its field's and organisms' energy. Its world checkpoint restores to
   the same digest and runs on identically.
-- A graft applies only to a founding world (tick 0, epoch 0, no event, no fault, no trace), with the package's
-  cell size (bit for bit), topology catalog and parameter type. The package must be a crop of its disk: an
-  organism outside it, or a cell outside it that is not all zero, is refused.
+- A graft applies only to a founding world (tick 0, epoch 0, no event, no fault, no trace). Both source and
+  destination disks must be valid. Selected field requires the package's cell size (bit for bit), field plane
+  count and vascular storage layout. Selected organisms require its topology catalog, parameter type,
+  controller ABI and heritable trait schema. Only selected matter is checked for crop containment: a selected
+  organism outside the disk, or selected field energy or moments outside it that are not all zero, is refused.
+  Field-only grafts can therefore transfer an environment between genetically incompatible populations,
+  and organism-only grafts can use another field resolution or vascular layout when the controller ABI agrees.
 - Cells map to cells: each package cell in the disk goes to the host cell under `target + d`, where `target` is
   the disk's centre moved by `offset` cells and wrapped on the host's torus and `d` is the cell centre's
   minimum-image displacement from the package's centre on the package's torus; it replaces every plane. A host
   may differ in size from the source; two package cells landing on one host cell (a host narrower than the disk)
-  are refused.
+  are refused. Organism-only offsets also use host cell dimensions; their physical displacements do not need
+  matching source cells.
 - The host's organisms in the host's disk are displaced; the others keep their rows and genomes, in order. The
   package's organisms follow in identity order with the host's next organism and genome identities, as founders:
   no parent, generation 0, born at tick 0, held output invalid, energy change rate 0, the stable phase of the new
@@ -897,11 +912,12 @@ each runs and owns the field.
   their position's displacement from the disk's centre. Each source lineage becomes one new lineage named by its
   first member's new identity. Every genome, survivors' and newcomers', is rebuilt in a fresh quota and sealed
   again under the host's trait and parameter limits.
-- The ledger reopens at the grafted world's holdings: the host's, less the displaced cells' and organisms' energy,
-  plus the package's endowment (to rounding).
+- The ledger reopens at the grafted world's holdings: the host's, less the selected cells' and organisms' energy
+  that were displaced, plus the selected package endowment (to rounding). The unselected host component is
+  neither displaced nor counted as incoming energy.
 - All or none: the field, population, quota and identity allocators are built aside and assigned only once every
   check and allocation has passed. A refused graft leaves the host's digest, ledger and population as they were.
-  After the assignment an installed controller backend is told to `forget` its resident parameters, since the
+  After an organism replacement an installed controller backend is told to `forget` its resident parameters, since the
   fresh quota's slots and generations start again (the backends in this workspace also key them by genome
   identity, so this restores the backend contract's premise rather than fixing an observed fault).
 - Because it is all or none, a graft holds about a second host world while it runs. `graft_bytes` bounds that
@@ -911,7 +927,7 @@ each runs and owns the field.
 
 **Refusal cases.**
 - FL-042: `cropped` of a stopped world (`StateConflict`, "crop world"); `graft` into a world that is not
-  founding, of another cell size, topology catalog or parameter type, of a package holding matter outside its
+  founding, of incompatible selected cell storage or genetic schema, of a package holding selected matter outside its
   disk, or landing two cells on one (`StateConflict`, "graft package"); a disk either world's measurement refuses,
   or a package organism whose traits or parameters the host's limits refuse (`NumericalInvalid`); a host whose
   population or genome quota cannot take the organisms (`BudgetExhausted`).
@@ -1279,8 +1295,8 @@ of the disk; the organisms' energy one short; the next field measured instead of
 energy summed in reverse order; a running owner answering for half the radius; and a closing owner dropping the
 measurement.
 
-`tests/crop.rs` (3 tests, FL-042) and `tests/graft.rs` (4 tests, FL-042), on the measurement tests' 32 × 32 ecology
-(controllers every 4 ticks in `graft.rs`). The oracles are the files' own: a `rem_euclid` minimum image on each
+`tests/crop.rs` (3 tests, FL-042) and `tests/graft.rs`, on the measurement tests' 32 × 32 ecology
+(v1 controllers every 4 ticks in `graft.rs`). The oracles are the files' own: a `rem_euclid` minimum image on each
 torus (in `graft.rs` each axis with its own side and cell size, read from the grid), positions and cells placed on
 the host's torus the same way, and the source's and host's populations, genomes and fields read directly before
 the operation:
@@ -1310,6 +1326,16 @@ the operation:
   its founders: each refused with its own kind and for its own reason (a fragment of the message is checked: the
   last is the "live population" budget, the one before it "motion response"), the host's digest, holdings and rows
   unchanged.
+- Selective graft cases reuse the independent toroidal placement oracle for `Organisms` and `Field`, including
+  a wider host, both source seams, both v2 carriers and vascular edges. The hosts already contain grafted matter,
+  so preservation compares nonzero field state and advanced identity sequences. They check exact unselected
+  rows, genomes, quota and field bits, selected displacement/endowment, checkpoint restoration and 30 subsequent
+  ticks. Explicit `Whole` is compared with the existing wrapper's report and digest.
+- Separate selected-component cases check field-only success under incompatible dtypes, trait limits and
+  controller ABIs, full population capacity and exact founding genome quota; organism-only failure under those
+  genetic limits is atomic. Field-only rejects incompatible cell sizes, carriers or vascular storage, nonzero
+  field outside the declared crop and duplicate landings. Organism-only can retain a host of different field
+  resolution and vascular layout. Temporary-byte assertions include the landing map and exclude ignored genomes.
 
 Planted bugs, 18, run with `tests/measure.rs`: 17 caught: the crop copying every cell or keeping every organism,
 dropping genome parents, opening its ledger at the source field's energy or resetting the epoch; the rim cells left
@@ -1461,11 +1487,11 @@ velocity, first-order splitting at the configured fixed timestep.
 **Known gaps.**
 - FL-042: a crop is a disk; a graft moves it by whole cells only (no rotation, no sub-cell move) and only into a
   founding world, so a mid-run transplant with ledger flows is not built. Grafted organisms are founders; their
-  ancestry, ages and cooldowns are not carried. `graft`'s `budget-exhausted` genome-quota path is not tested (the
-  population's is), nor its measurement's `numerical-invalid` (the crop's is). The backend `forget` after a graft
+  ancestry, ages and cooldowns are not carried. Its measurement's `numerical-invalid` has no dedicated graft
+  regression (the crop's does). The backend `forget` after a graft
   has no test. A crop's memory is charged as `flife discover`'s package term through `crop_bytes`, and a graft's
-  through `held_bytes` and `graft_bytes`, in `admit_memory_beside`. Only `crop_bytes` has an engine test, and only
-  of its accounting: `flife-cli`'s memory, discovery and transplant tests check them against a counting allocator
+  through `held_bytes` and `graft_bytes_with_contents`, in `admit_memory_beside`. Engine tests check crop and
+  selective-graft accounting; `flife-cli`'s memory, discovery and transplant tests check the full paths against a counting allocator
   and an exact budget.
   The graft's second host world could be avoided by moving the survivors' genomes rather than rebuilding them; it
   is not.

@@ -1252,10 +1252,19 @@ pub(crate) fn build_manifest(
 fn transplant_parent(run_dir: &Path) -> Option<serde_json::Value> {
     let text = fs::read_to_string(run_dir.join(crate::transplant::TRANSPLANT_FILE)).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // Older packages always transferred both components. New selective
+    // transplants must retain that choice when resume rewrites the manifest.
+    let contents = match value.get("graft").and_then(|graft| graft.get("contents")) {
+        None => "whole",
+        Some(value) => value
+            .as_str()
+            .filter(|name| matches!(*name, "whole" | "organisms" | "field"))?,
+    };
     value.get("package").map(|package| {
         serde_json::json!({
             "kind": "package",
             "package": package,
+            "contents": contents,
         })
     })
 }

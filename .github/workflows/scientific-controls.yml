@@ -43,7 +43,8 @@ jobs:
           cargo -Z git=shallow-deps test --locked -p flife-engine --lib published_rows_match_fresh_gathers_
           cargo -Z git=shallow-deps test --locked -p flife-store --lib pipelined_verify_and_parallel_load_match_naive_across_boundaries
           cargo -Z git=shallow-deps test --locked -p flife-cli --test history inspection_identifies_the_streamed_container
-          cargo -Z git=shallow-deps test --locked -p flife-cli --test transplant a_transplant_is_admitted_with_its_package_or_refused
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test graft
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test transplant
           cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults interrupted_saved_runs_
           cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults sigterm_to_saved_cli_run_
           cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults wall_time_run_and_resume_

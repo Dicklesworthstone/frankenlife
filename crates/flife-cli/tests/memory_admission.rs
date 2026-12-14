@@ -491,6 +491,7 @@ fn a_transplant_holds_no_more_heap_than_its_terms() {
         &run_dir,
         &TransplantOptions {
             at: [40.0, 88.0],
+            contents: flife_cli::GraftContents::Whole,
             name: None,
             durability: StoreDurability::ProcessCrash,
         },

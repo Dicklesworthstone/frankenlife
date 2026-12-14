@@ -549,16 +549,30 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     render_threads, full_world, package, durability })` returns the `Discovery`. `write_package(dir, world, disk,
     source, durability)` cuts a package from any committed world; `read_package(dir, profile)` verifies one and
     returns its manifest and world.
-- FL-042: `flife transplant PACKAGE DIR --config HOST --at X,Y --name NAME --checkpoint-durability D`.
+- FL-042: `flife transplant PACKAGE DIR --config HOST --at X,Y --contents whole|organisms|field --name NAME --checkpoint-durability D`.
   - `PACKAGE` is a package directory (a bundle's `package/`). `DIR` is new or empty. `HOST` is the host's
-    configuration, the run's: it must have the package's cell size, topology catalog and parameter type, and trait
-    and parameter limits that admit the package's organisms.
+    configuration, the run's. Whole-colony transfers require the package's cell size, field layout,
+    topology catalog, parameter type and controller ABI, with trait and parameter limits that admit its organisms.
+  - `--contents whole` is the default and preserves the original full-colony behavior.
+    `--contents organisms` replaces only host organisms in the disk with package organisms entering as founders,
+    preserving every host field plane and vascular edge. `--contents field` replaces only the selected field cells,
+    preserving all host organisms, genomes, identity cursors and controller residency. Field-only transfers check
+    cell geometry and field layout, without requiring compatible unused package genomes or population quota.
+    Organism-only transfers check the genome/controller contracts without requiring matching cell sizes or
+    vascular layouts. Package restoration is still verified and included in memory admission in every mode.
+  - `graft.contents` identifies the selected components. Displaced counts and energies, transferred organisms,
+    replaced cells and endowment describe only those components; excluded components report zero. The initial
+    and resumed run manifests retain `identity.parent.contents`. Legacy records without a selection mean `whole`.
+    Whole-colony sessions retain their original identity; selective sessions use a separate hash domain that
+    includes the selection. The same package, host, position and name therefore produce distinct experiment
+    identities for the three controls.
   - `--at` is where the disk's centre goes, a world position in the host (`0 ≤ X < width`, `0 ≤ Y < height`). The
     disk moves by `offset = round((at − centre) / cell size)` whole cells per axis, so cells land on cells; its
     centre in the host is the package's centre plus `offset` cells, wrapped. `--name` is 1 to 256 bytes, `DIR`'s name
     by default.
-  - In the library: `transplant(package, &host, dir, &TransplantOptions { at, name, durability })` returns the
-    `Record::Transplant`.
+  - In the library: `transplant(package, &host, dir, &TransplantOptions { at, contents, name, durability })`
+    returns the `Record::Transplant`, with `GraftContents::{Whole, Organisms, Field}` selecting the contents.
+    `transplant_session` remains the whole-colony helper; `transplant_session_with_contents` binds an explicit choice.
 - `flife inspect DIR --at T --field --weights ID… --diagnostics [--diameter D]` (plan §14.6; FL-048's raw state; FL-021's on-demand weight
   dump, §14.2; `V2-10` / `V2-17` diagnostics). `DIR` is a run directory no process holds; `--at` reconstructs an exact tick
   from the latest suitable checkpoint and recorded commands, including later acceptances and cancellations.
@@ -2076,7 +2090,8 @@ through client error suspension and journal drain. The experiment and trajectory
     transplanted colony survives is an experiment's question, not a guarantee.
   - A transplant is made only at founding. Grafting into a running world (an intervention with ledger flows at a
     committed boundary) is not built, and neither is a rotation or a move by less than a cell.
-  - The host must share the package's cell size, topology catalog and parameter type. Grafted organisms become
+  - Whole-colony transfers require the package's cell size, topology catalog and parameter type; selective
+    transfers enforce only the contracts of the selected components. Grafted organisms become
     founders: their parentage, generation, birth tick, held output and cooldown are reset, and their ancestry is
     not carried into the host's lineage records.
   - `read_package` reads the container's file twice (to hash it, then to restore it; at most 16 GiB), and checks

@@ -287,6 +287,7 @@ fn transplanted(config: &ValidatedConfig, dir: &Path) {
         dir,
         &TransplantOptions {
             at: [10.0, 22.0],
+            contents: flife_cli::GraftContents::Whole,
             name: None,
             durability: StoreDurability::ProcessCrash,
         },

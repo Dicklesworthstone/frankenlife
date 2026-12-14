@@ -202,6 +202,17 @@ configuration (moved by whole cells; the host's founders under it displaced; the
 founders, kin kept as kin) and makes the grafted world a new run's founding checkpoint, which `flife resume`
 continues. Its memory is admitted as a run's is, with the package's world and the graft's working copy charged
 beside the host's. Grafting into a running world is not built.
+
+Use `--contents organisms` to transfer only the colony's organisms while preserving the host field,
+or `--contents field` to transfer only its local field while preserving every host organism and genome.
+The default, `--contents whole`, transfers both. These controls let an experiment distinguish the
+contribution of evolved organisms from the contribution of their surrounding chemical environment.
+Only selected components are displaced or added, and the record reports their actual energy endowment.
+The chosen contents are bound to the transplant's session identity and retained in provenance after resume.
+Field-only transfers require compatible field layouts and cell sizes but do not consume organism or genome
+quota; organism-only transfers require compatible genomes and controllers and use the host's cell size
+for placement. Both modes retain the ordinary package verification and memory admission.
+
 `flife capabilities` reports what this machine and build can run by running it. Each controller route (`cpu`,
 `torch`, `metal`) steps the reference preset and is compared with the world every qualified host reaches. A route
 that deferred all its work to the reference is reported idle, not verified. The report also gives the memory

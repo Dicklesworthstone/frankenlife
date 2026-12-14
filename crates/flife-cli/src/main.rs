@@ -756,6 +756,11 @@ enum Command {
         /// units; snapped to the nearest whole-cell move.
         #[arg(long, value_name = "X,Y", value_parser = parse_position)]
         at: [f64; 2],
+        /// Transfer the whole colony (whole), only its organisms (organisms),
+        /// or only its surrounding field (field). The other host component
+        /// is preserved, allowing controlled tests of environmental dependence.
+        #[arg(long, default_value = "whole", value_name = "COMPONENTS", value_parser = parse_graft_contents)]
+        contents: flife_cli::GraftContents,
         /// The transplant's name, part of its identity; the new directory's
         /// name if omitted.
         #[arg(long)]
@@ -1247,6 +1252,7 @@ fn main() -> ExitCode {
             run_dir,
             config,
             at,
+            contents,
             name,
             checkpoint_durability,
             features: _,
@@ -1261,6 +1267,7 @@ fn main() -> ExitCode {
                 &run_dir,
                 &TransplantOptions {
                     at,
+                    contents,
                     name,
                     durability: checkpoint_durability,
                 },
@@ -1507,6 +1514,16 @@ fn parse_mode(text: &str) -> Result<CheckpointMode, String> {
     .into_iter()
     .find(|mode| mode.name() == text)
     .ok_or_else(|| format!("`{text}` is not `pause-and-stream` or `bounded-background`"))
+}
+
+/// Which colony components to transfer into a founding host.
+fn parse_graft_contents(text: &str) -> Result<flife_cli::GraftContents, String> {
+    match text {
+        "whole" => Ok(flife_cli::GraftContents::Whole),
+        "organisms" => Ok(flife_cli::GraftContents::Organisms),
+        "field" => Ok(flife_cli::GraftContents::Field),
+        _ => Err("expected whole, organisms or field".into()),
+    }
 }
 
 /// A world position, `X,Y`.

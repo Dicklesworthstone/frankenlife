@@ -2,13 +2,13 @@
 //! world as it is founded, made a new run directory.
 //!
 //! [`transplant`] reads and verifies a package ([`read_package`]), founds
-//! the host from its configuration, grafts the package's disk into it
+//! the host from its configuration, grafts the selected package components into it
 //! ([`World::graft`]) with the disk's centre moved to the requested
 //! position, snapped to whole cells so that cells land on cells, and writes
 //! the grafted world as the founding checkpoint of a new run directory.
 //! `flife resume` continues it.
 //!
-//! - The run directory's configuration is the host's, and everything
+//! - With `Whole` (the default), the run directory's configuration is the host's, and everything
 //!   outside the disk is the host's: its field, sources, organisms and
 //!   identity allocators. The package's field cells replace the host's
 //!   under them, every plane; the host's founders inside the disk are
@@ -16,6 +16,10 @@
 //!   next identities, kin kept as kin. The ledger opens at the grafted
 //!   world's holdings: the host's, less what was displaced, plus the
 //!   package's endowment.
+//! - `Organisms` replaces only the host organisms in the disk, preserving
+//!   every host field plane. `Field` replaces only the selected cells and
+//!   preserves the host population, genomes and identities. Only transferred
+//!   components contribute to the reported displacement and endowment.
 //! - The grafted world is not the world its configuration founds, so the
 //!   run has no founding world to fall back to. Its catalog records a
 //!   transplant session ([`transplant_session`]: the package container's
@@ -33,7 +37,7 @@
 //!   world ([`World::held_bytes`]), what its restore held beside it
 //!   ([`World::restored_bytes`]: the retained chunks and the larger
 //!   of the field and genome windows), and what the graft makes before it releases the
-//!   host's parts ([`World::graft_bytes`]: about a second host world).
+//!   host's selected parts ([`World::graft_bytes_with_contents`]).
 //!   Reading holds the package's world and its restore's bytes at once,
 //!   before the host is founded; the graft holds that world, the host's and
 //!   its own parts. The sum bounds both. No controller backend is installed: the
@@ -41,8 +45,8 @@
 //!
 //! Every refusal (a position outside the host, a run directory that holds
 //! anything, a checkpoint the host's budget cannot take, a package that
-//! does not verify, a host whose cells, topology catalog or parameter type
-//! differ, a disk that wraps onto itself in a narrower host, a package
+//! does not verify, incompatible selected field or organism components,
+//! a disk that wraps onto itself in a narrower host, a package
 //! organism the host's limits refuse, a population or genome quota too
 //! small, a memory budget too small for the host and the package together)
 //! comes before anything is written. A failure while the run directory is
@@ -55,7 +59,7 @@
 //! [`World::graft`]: flife_engine::World::graft
 //! [`World::held_bytes`]: flife_engine::World::held_bytes
 //! [`World::restored_bytes`]: flife_engine::World::restored_bytes
-//! [`World::graft_bytes`]: flife_engine::World::graft_bytes
+//! [`World::graft_bytes_with_contents`]: flife_engine::World::graft_bytes_with_contents
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -64,6 +68,7 @@ use flife_core::canonical::Sha256Digest;
 use flife_core::ids::SessionId;
 use flife_core::memory::total;
 use flife_core::{CoreError, Holdings, ValidatedConfig};
+pub use flife_engine::GraftContents;
 use flife_engine::NumericalProfile;
 use flife_runtime::{CommandBook, Journal as _, SessionConfig};
 use flife_store::CommandJournal;
@@ -88,6 +93,9 @@ pub struct TransplantOptions {
     /// Where the package's disk centre goes in the host: a world position,
     /// snapped to the nearest whole-cell move.
     pub at: [f64; 2],
+    /// Transfer both components (`Whole`), only the package's organisms,
+    /// or only its field. The unselected host component is preserved.
+    pub contents: GraftContents,
     /// The transplant's name, part of its identity; the new directory's
     /// name if `None`.
     pub name: Option<String>,
@@ -143,6 +151,8 @@ impl From<Holdings> for HeldEnergy {
 /// What the graft did.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GraftRecord {
+    /// `whole`, `organisms` or `field`: which package components were transferred.
+    pub contents: &'static str,
     /// The position asked for.
     pub at: [f64; 2],
     /// Where the disk's centre went: the package's centre moved by
@@ -166,7 +176,7 @@ pub struct GraftRecord {
     pub lineages: u64,
     /// The host's holdings before the graft.
     pub before: HeldEnergy,
-    /// The package's endowment.
+    /// The selected package components' endowment; the excluded component is zero.
     pub endowment: HeldEnergy,
     /// The grafted world's holdings.
     pub after: HeldEnergy,
@@ -183,7 +193,29 @@ pub fn transplant_session(
     offset: [i64; 2],
     name: &str,
 ) -> SessionId {
-    let mut input = b"frankenlife.transplant-session.v1\0".to_vec();
+    transplant_session_with_contents(package, host, offset, name, GraftContents::Whole)
+}
+
+/// The session identity for the explicitly selected transplant contents.
+/// Whole-colony transplants retain their original identity. Selective
+/// transplants use a separate domain and bind their component selection,
+/// so identical source, host, offset and name cannot conflate the controls.
+#[must_use]
+pub fn transplant_session_with_contents(
+    package: &str,
+    host: Sha256Digest,
+    offset: [i64; 2],
+    name: &str,
+    contents: GraftContents,
+) -> SessionId {
+    let mut input = if contents == GraftContents::Whole {
+        b"frankenlife.transplant-session.v1\0".to_vec()
+    } else {
+        let mut prefix = b"frankenlife.transplant-session.v2\0".to_vec();
+        prefix.extend_from_slice(contents.name().as_bytes());
+        prefix.push(0);
+        prefix
+    };
     input.extend_from_slice(package.as_bytes());
     input.extend_from_slice(host.as_bytes());
     for step in offset {
@@ -270,7 +302,7 @@ pub fn transplant(
         total([
             crop.held_bytes(),
             crop.restored_bytes(),
-            world.graft_bytes(&crop),
+            world.graft_bytes_with_contents(&crop, options.contents),
         ]),
     )?;
     let grid = *world.field().grid();
@@ -281,11 +313,18 @@ pub fn transplant(
         [0, 1].map(|axis| ((options.at[axis] - disk.center[axis]) / cell[axis]).round() as i64);
     let host_digest = world.digest();
     let founders = u64::try_from(world.population().len()).unwrap_or(u64::MAX);
-    let graft = world.graft(&crop, disk.center, disk.radius, offset)?;
+    let graft =
+        world.graft_with_contents(&crop, disk.center, disk.radius, offset, options.contents)?;
     drop(crop);
 
     let revision = host.config_hash();
-    let session = transplant_session(&package.world.sha256, revision, offset, &name);
+    let session = transplant_session_with_contents(
+        &package.world.sha256,
+        revision,
+        offset,
+        &name,
+        options.contents,
+    );
     if session == RUN_SESSION {
         return Err(conflict(format!(
             "the transplant's session is {RUN_SESSION}, a founded run's: rename it"
@@ -332,6 +371,7 @@ pub fn transplant(
             digest: host_digest.to_hex(),
         },
         graft: GraftRecord {
+            contents: options.contents.name(),
             at: options.at,
             center: graft.center,
             radius: graft.radius,
@@ -382,6 +422,7 @@ pub fn transplant(
             "parent": {
                 "kind": "package",
                 "package": transplant_package,
+                "contents": options.contents.name(),
             },
             "created_unix_seconds": created,
         }),

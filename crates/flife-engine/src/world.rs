@@ -168,7 +168,7 @@ pub use checkpoint::{
     WORLD_CHECKPOINT_CHUNKS, WORLD_CHUNK_VERSION, WORLD_RECURRENT_HELD_VERSION,
     WORLD_V2_CHUNK_VERSION,
 };
-pub use graft::Graft;
+pub use graft::{Graft, GraftContents};
 use settle::{Settle, settle_with};
 pub use v2::{
     BuddingRules, CadherinRules, CarrierSpec, CorpseDirection, CrowdingMode, CrowdingRules,
@@ -2636,10 +2636,13 @@ impl World {
         let Some(seeded) = self.sources.get(index) else {
             return Ok(None);
         };
-        let path = self.paths.get(index).ok_or_else(|| CoreError::StateConflict {
-            operation: "inspect source",
-            detail: format!("missing source path {source}"),
-        })?;
+        let path = self
+            .paths
+            .get(index)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "inspect source",
+                detail: format!("missing source path {source}"),
+            })?;
         let path = path_at(*path, self.tick, &self.rules)?;
         let segment = path.segment();
         let start = path
@@ -13580,10 +13583,9 @@ mod tests {
         use crate::lifecycle::Disposition;
         use flife_core::{RunConfig, validate};
 
-        let mut config = RunConfig::from_toml(include_str!(
-            "../../../presets/reference-small-world.toml"
-        ))
-        .expect("preset");
+        let mut config =
+            RunConfig::from_toml(include_str!("../../../presets/reference-small-world.toml"))
+                .expect("preset");
         config.world.width = 32.0;
         config.world.height = 32.0;
         config.world.grid_width = 32;
@@ -13615,7 +13617,8 @@ mod tests {
                 }
                 if tick == 3 {
                     let before = reused.digest();
-                    let Advance::Ready(candidate) = reused.advance_with(&commands).expect("advance")
+                    let Advance::Ready(candidate) =
+                        reused.advance_with(&commands).expect("advance")
                     else {
                         panic!("unexpected capacity pause");
                     };

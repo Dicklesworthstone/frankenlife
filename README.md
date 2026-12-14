@@ -1095,6 +1095,7 @@ flife trajectories runs/repair > repair-trajectories.ndjson
 flife trajectories runs/repair --measure population,mean_speed,organism_morisita,field_gini > recovery-diagnostics.ndjson
 flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-recovery.ndjson
 flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > regional-recovery.ndjson
+flife trajectories runs/repair --measure cumulative_births,cumulative_deaths,cumulative_uptake_granted,cumulative_refused_births > recovery-processes.ndjson
 ```
 
 Open [the local experiment viewer](web/public/trajectories.html), also shipped as `trajectories.html`
@@ -1122,6 +1123,16 @@ in ecological energy units. An unavailable trail is an undefined observation, an
 `undefined_seeds`; an enabled empty trail contributes a valid zero. Carrier measures use committed
 holdings independently of render samples. Older archives that recorded only aggregate energy still
 support their existing selections; requesting an unrecorded breakdown is refused before output.
+
+To compare the processes behind recovery, select `cumulative_births`, `cumulative_deaths`,
+`cumulative_attempted_births`, `cumulative_refused_births`, `cumulative_emission_paid`,
+`cumulative_uptake_granted`, `cumulative_injected`, `cumulative_removed` or `cumulative_dissipated`.
+These sum each run's recorded contiguous windows from tick zero through the observed tick. They show
+turnover, viable reproduction attempts, capacity pressure and energy transfers as accumulated totals,
+not instantaneous values or rates. Exact-tick pairs can therefore compare different window boundaries
+without subtracting totals for unequal intervals. Missing observations are still unpaired; historical
+observations before a run failed remain usable. The default measures and old archives remain supported;
+selecting an unrecorded cumulative field refuses the export before output.
 
 Experiments recorded with `regional_metrics = true` also support `region_live`,
 `region_lineages_alive`, `region_cells`, `region_organism_energy`, `region_field_energy`,

@@ -134,6 +134,7 @@ directly in the browser, including from the offline package. Generate a stream w
 
 ```sh
 flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > recovery.ndjson
+flife trajectories runs/repair --measure cumulative_births,cumulative_deaths,cumulative_emission_paid,cumulative_uptake_granted > recovery-processes.ndjson
 ```
 
 Regional selections require an experiment recorded with `regional_metrics = true`; omit `--measure` for
@@ -142,6 +143,12 @@ seed split and measurement. Discovery and held-out evidence stay separate. The p
 control/treatment means and paired treatment-minus-control differences at the actual observed ticks.
 Each tick uses its own usable paired cohort; coverage can change as runs end or observations become
 unavailable. Difference ranges are the minimum and maximum across usable pairs, not confidence intervals.
+
+Cumulative measures show totals recorded from tick zero through each observed tick: births, deaths,
+viable and capacity-refused birth attempts, paid emission, uptake grants, external injection/removal
+and dissipation. Their displayed basis distinguishes them from current holdings or rates. Each seed's
+native exporter accumulates its own contiguous windows before pairing, including when the two runs
+have different observation windows.
 
 The selected observation exposes exact values, units, measurement basis and its paired, unpaired and
 undefined seed lists. Unavailable values remain undefined and real zero remains zero. Run endings stay

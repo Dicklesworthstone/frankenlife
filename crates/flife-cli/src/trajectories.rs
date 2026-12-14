@@ -46,8 +46,7 @@ pub const MEASURES: [&str; 5] = [
     "lineage_entropy",
 ];
 
-// Name, sampled group and recorded field. Windowed births/deaths need
-// matching intervals, not merely matching endpoints.
+// Name, sampled group and recorded field.
 const SAMPLED_MEASURES: [(&str, &str, &str); 8] = [
     ("mean_speed", "motility", "mean_speed"),
     ("moving_fraction", "motility", "moving"),
@@ -71,14 +70,29 @@ const REGIONAL_MEASURES: [&str; 8] = [
     "region_total_energy",
 ];
 const REGIONAL_START: usize = CARRIER_START + CARRIER_MEASURES.len();
-const MEASURE_COUNT: usize = REGIONAL_START + REGIONAL_MEASURES.len();
+// Name, window group (empty for the window itself) and recorded total. Prefixes
+// share the complete interval [0, tick], even when individual windows differ.
+const CUMULATIVE_MEASURES: [(&str, &str, &str); 9] = [
+    ("cumulative_births", "tally", "births"),
+    ("cumulative_deaths", "tally", "deaths"),
+    ("cumulative_attempted_births", "", "attempted_births"),
+    ("cumulative_refused_births", "tally", "refused_births"),
+    ("cumulative_emission_paid", "tally", "emission_paid"),
+    ("cumulative_uptake_granted", "uptake", "granted"),
+    ("cumulative_injected", "", "injected"),
+    ("cumulative_removed", "", "removed"),
+    ("cumulative_dissipated", "", "dissipated"),
+];
+const CUMULATIVE_START: usize = REGIONAL_START + REGIONAL_MEASURES.len();
+const CUMULATIVE_COUNTS: usize = 4;
+const MEASURE_COUNT: usize = CUMULATIVE_START + CUMULATIVE_MEASURES.len();
 
 /// Interpretation of a selected trajectory measure.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MeasureDefinition {
     /// The measure's stable name.
     pub name: &'static str,
-    /// Complete committed state or the stated render-epoch sampling rule.
+    /// Complete state, cumulative windows or the stated render-epoch sampling rule.
     pub basis: &'static str,
     /// Units of each value and paired difference.
     pub units: &'static str,
@@ -96,6 +110,19 @@ fn definition(index: usize) -> MeasureDefinition {
             name: MEASURES[index],
             basis,
             units,
+        }
+    } else if index >= CUMULATIVE_START {
+        let offset = index - CUMULATIVE_START;
+        MeasureDefinition {
+            name: CUMULATIVE_MEASURES[offset].0,
+            basis: "complete: cumulative sum of recorded contiguous metric-window totals from tick 0 through the observed tick",
+            units: match offset {
+                0 => "births",
+                1 => "deaths",
+                2 => "viable birth attempts",
+                3 => "capacity-refused births",
+                _ => "ecological energy",
+            },
         }
     } else if index >= REGIONAL_START {
         let offset = index - REGIONAL_START;
@@ -338,6 +365,13 @@ struct Sample {
     region: Option<RegionObservation<u64>>,
 }
 
+#[derive(Default)]
+struct Cumulative {
+    tick: u64,
+    counts: [u64; CUMULATIVE_COUNTS],
+    energy: [f64; CUMULATIVE_MEASURES.len() - CUMULATIVE_COUNTS],
+}
+
 struct PairPlan {
     seed: u64,
     control: Option<usize>,
@@ -392,6 +426,64 @@ fn finite(value: &Value, key: &str) -> Result<f64, CoreError> {
         .and_then(Value::as_f64)
         .filter(|number| number.is_finite() && *number >= 0.0)
         .ok_or_else(|| refused(format!("missing, negative or non-finite measure {key}")))
+}
+
+impl Cumulative {
+    fn record(
+        &mut self,
+        window: &Value,
+        tick: u64,
+        selected: &[usize],
+        values: &mut [Option<f64>; MEASURE_COUNT],
+    ) -> Result<(), CoreError> {
+        if !selected.iter().any(|&index| index >= CUMULATIVE_START) {
+            return Ok(());
+        }
+        if integer(window, "from")? != self.tick
+            || integer(window, "to")? != tick
+            || tick <= self.tick
+        {
+            return Err(refused(format!(
+                "cumulative trajectories require contiguous metric windows from tick 0 at tick {tick}"
+            )));
+        }
+        if integer(object(window, "tally")?, "ticks")? != tick - self.tick {
+            return Err(refused(format!(
+                "cumulative metric window tick count disagrees with its interval at tick {tick}"
+            )));
+        }
+        for &index in selected {
+            if index < CUMULATIVE_START {
+                continue;
+            }
+            let offset = index - CUMULATIVE_START;
+            let (name, group, field) = CUMULATIVE_MEASURES[offset];
+            let source = if group.is_empty() {
+                window
+            } else {
+                object(window, group)?
+            };
+            let total = if offset < CUMULATIVE_COUNTS {
+                self.counts[offset] = self.counts[offset]
+                    .checked_add(integer(source, field)?)
+                    .ok_or_else(|| refused(format!("{name} overflows u64 at tick {tick}")))?;
+                // Keep exact integer accumulation even after the prefix exceeds
+                // f64's exact integer range; convert only this observation.
+                self.counts[offset] as f64
+            } else {
+                let energy = &mut self.energy[offset - CUMULATIVE_COUNTS];
+                let next = *energy + finite(source, field)?;
+                if !next.is_finite() {
+                    return Err(refused(format!("{name} overflows f64 at tick {tick}")));
+                }
+                *energy = next;
+                next
+            };
+            values[index] = Some(total);
+        }
+        self.tick = tick;
+        Ok(())
+    }
 }
 
 fn sampled_value(sampled: &Value, index: usize, live: u64) -> Result<Option<f64>, CoreError> {
@@ -557,10 +649,16 @@ fn regional_sample(
     Ok(Some(region))
 }
 
-fn parse_sample(record: &Value, selected: &[usize], design: &Design) -> Result<Sample, CoreError> {
+fn parse_sample(
+    record: &Value,
+    selected: &[usize],
+    design: &Design,
+    cumulative: &mut Cumulative,
+) -> Result<Sample, CoreError> {
     let population = object(record, "population")?;
     let lineages = object(record, "lineages")?;
-    let holdings = object(object(record, "window")?, "holdings")?;
+    let window = object(record, "window")?;
+    let holdings = object(window, "holdings")?;
     let live = integer(population, "live")?;
     let alive = integer(lineages, "alive")?;
     if alive > live || (live == 0) != (alive == 0) {
@@ -618,7 +716,7 @@ fn parse_sample(record: &Value, selected: &[usize], design: &Design) -> Result<S
     };
     let region = regional_sample(record, holdings, live, alive, design.regional_metrics)?;
     if let Some(region) = region {
-        values[REGIONAL_START..].copy_from_slice(&[
+        values[REGIONAL_START..CUMULATIVE_START].copy_from_slice(&[
             Some(region.organisms as f64),
             Some(region.lineages as f64),
             Some(region.cells as f64),
@@ -629,6 +727,7 @@ fn parse_sample(record: &Value, selected: &[usize], design: &Design) -> Result<S
             Some(region.total_energy),
         ]);
     }
+    cumulative.record(window, tick, selected, &mut values)?;
     Ok(Sample {
         tick,
         epoch,
@@ -723,6 +822,7 @@ fn validate_records(
     selected: &[usize],
 ) -> Result<Observations, CoreError> {
     let mut observations = Observations::default();
+    let mut cumulative = Cumulative::default();
     let mut started = false;
     let mut ended = false;
     let mut errored = false;
@@ -837,7 +937,7 @@ fn validate_records(
                         row.ordinal
                     )));
                 }
-                let sample = parse_sample(&record, selected, design)?;
+                let sample = parse_sample(&record, selected, design, &mut cumulative)?;
                 if sample
                     .region
                     .is_some_and(|region| region.cells > grid_cells)
@@ -1268,6 +1368,7 @@ fn comparisons(design: &Design, sources: &[Source]) -> Result<Vec<Comparison>, C
 struct Cursor {
     records: Records,
     pending: Option<Sample>,
+    cumulative: Cumulative,
 }
 
 impl Cursor {
@@ -1280,6 +1381,7 @@ impl Cursor {
         let mut cursor = Self {
             records,
             pending: None,
+            cumulative: Cumulative::default(),
         };
         cursor.advance(selected, design)?;
         Ok(cursor)
@@ -1289,7 +1391,12 @@ impl Cursor {
         self.pending = None;
         while let Some(record) = self.records.next()? {
             if record.get("record").and_then(Value::as_str) == Some("metrics") {
-                self.pending = Some(parse_sample(&record, selected, design)?);
+                self.pending = Some(parse_sample(
+                    &record,
+                    selected,
+                    design,
+                    &mut self.cumulative,
+                )?);
                 break;
             }
         }
@@ -1454,7 +1561,7 @@ pub fn trajectories(
     trajectories_with_measures(directory, &[], emit)
 }
 
-/// Stream selected complete-state or sampled diagnostic trajectories.
+/// Stream selected state, cumulative window-total or sampled trajectories.
 ///
 /// An empty selection retains [`trajectories`]' five default measures. Names
 /// are emitted in request order, with duplicates removed. Sampled diagnostics
@@ -1462,11 +1569,14 @@ pub fn trajectories(
 /// increasing epoch identities; missing selected fields are refused before
 /// output, while a recorded null remains an explicitly undefined observation.
 /// Every selected measure declares its basis and units in the start record.
+/// Cumulative measures sum complete recorded windows from tick zero, using
+/// checked integer counts and finite nonnegative energy totals. Their prefixes
+/// remain comparable at an exact tick even when the contributing windows differ.
 ///
 /// # Errors
 /// [`trajectories`]' refusals, unknown measure names, or invalid selected
-/// sampled values or their source epochs. Complete-state defaults do not
-/// require sampled diagnostics that they do not consume.
+/// sampled values, source epochs or cumulative window totals. Complete-state
+/// defaults do not require diagnostics or counters that they do not consume.
 pub fn trajectories_with_measures(
     directory: &Path,
     measures: &[String],
@@ -1474,7 +1584,11 @@ pub fn trajectories_with_measures(
 ) -> Result<(), CoreError> {
     let selected = selection(measures)?;
     let (identity, design, mut sources) = load(directory)?;
-    if selected.iter().any(|&index| index >= REGIONAL_START) && !design.regional_metrics {
+    if selected
+        .iter()
+        .any(|index| (REGIONAL_START..CUMULATIVE_START).contains(index))
+        && !design.regional_metrics
+    {
         return Err(refused(
             "regional trajectories were not recorded: enable regional_metrics in the experiment specification",
         ));

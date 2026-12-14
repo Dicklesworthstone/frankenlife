@@ -63,6 +63,17 @@ const REGIONAL_MEASURES: [&str; 8] = [
     "region_trail_energy",
     "region_total_energy",
 ];
+const CUMULATIVE_MEASURES: [&str; 9] = [
+    "cumulative_births",
+    "cumulative_deaths",
+    "cumulative_attempted_births",
+    "cumulative_refused_births",
+    "cumulative_emission_paid",
+    "cumulative_uptake_granted",
+    "cumulative_injected",
+    "cumulative_removed",
+    "cumulative_dissipated",
+];
 const REGION: Disk = Disk {
     center: [0.5, 0.5],
     radius: 1.0,
@@ -280,6 +291,52 @@ fn value(sample: &Value, measure: &str) -> Option<f64> {
     }
 }
 
+fn cumulative_field(measure: &str) -> (&'static str, bool) {
+    match measure {
+        "cumulative_births" => ("/window/tally/births", true),
+        "cumulative_deaths" => ("/window/tally/deaths", true),
+        "cumulative_attempted_births" => ("/window/attempted_births", true),
+        "cumulative_refused_births" => ("/window/tally/refused_births", true),
+        "cumulative_emission_paid" => ("/window/tally/emission_paid", false),
+        "cumulative_uptake_granted" => ("/window/uptake/granted", false),
+        "cumulative_injected" => ("/window/injected", false),
+        "cumulative_removed" => ("/window/removed", false),
+        "cumulative_dissipated" => ("/window/dissipated", false),
+        _ => panic!("unexpected cumulative measure {measure}"),
+    }
+}
+
+// Deliberately rescan each entire prefix, independently of the reader's fixed
+// per-run accumulators. Counts use a wider integer before the one conversion.
+fn observation(samples: &BTreeMap<u64, Value>, tick: u64, measure: &str) -> Option<f64> {
+    let sample = samples.get(&tick)?;
+    if !CUMULATIVE_MEASURES.contains(&measure) {
+        return value(sample, measure);
+    }
+    let (path, count) = cumulative_field(measure);
+    if count {
+        let total: u128 = samples
+            .range(..=tick)
+            .map(|(_, sample)| {
+                u128::from(sample.pointer(path).and_then(Value::as_u64).expect("count"))
+            })
+            .sum();
+        Some(total as f64)
+    } else {
+        Some(
+            samples
+                .range(..=tick)
+                .map(|(_, sample)| {
+                    sample
+                        .pointer(path)
+                        .and_then(Value::as_f64)
+                        .expect("energy")
+                })
+                .sum(),
+        )
+    }
+}
+
 fn number(actual: &Value, expected: Option<f64>) {
     match expected {
         None => assert!(actual.is_null(), "undefined estimate: {actual}"),
@@ -310,6 +367,7 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
                 || SAMPLED_MEASURES.contains(&measure)
                 || CARRIER_MEASURES.contains(&measure)
                 || REGIONAL_MEASURES.contains(&measure)
+                || CUMULATIVE_MEASURES.contains(&measure)
         );
         let seeds = match split {
             DISCOVERY => &experiment.spec.seeds.discovery,
@@ -324,13 +382,16 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
         for &seed in seeds {
             let control = samples
                 .get(&(experiment.spec.control.clone(), split.to_owned(), seed))
-                .and_then(|samples| samples.get(&tick));
+                .filter(|samples| samples.contains_key(&tick));
             let treatment = samples
                 .get(&(condition.to_owned(), split.to_owned(), seed))
-                .and_then(|samples| samples.get(&tick));
+                .filter(|samples| samples.contains_key(&tick));
             match (control, treatment) {
                 (Some(control), Some(treatment)) => {
-                    match (value(control, measure), value(treatment, measure)) {
+                    match (
+                        observation(control, tick, measure),
+                        observation(treatment, tick, measure),
+                    ) {
                         (Some(control), Some(treatment)) => {
                             paired.push(seed);
                             left.push(control);
@@ -426,6 +487,21 @@ fn rejected_without_output(directory: &Path) {
     assert!(output.stdout.is_empty(), "no partial scientific NDJSON");
 }
 
+fn rejected_selected_without_output(directory: &Path, measures: &[&str]) -> String {
+    let measures: Vec<_> = measures.iter().map(|name| (*name).to_owned()).collect();
+    let mut emitted = 0;
+    let error = trajectories::trajectories_with_measures(directory, &measures, |_| {
+        emitted += 1;
+        Ok(())
+    })
+    .expect_err("invalid selected observation");
+    assert_eq!(
+        emitted, 0,
+        "validation precedes all output, including late errors"
+    );
+    error.to_string()
+}
+
 fn rewrite_metric_records(
     row: &mut CatalogedRun,
     bytes: &mut Vec<u8>,
@@ -454,6 +530,204 @@ fn rewrite_records(row: &mut CatalogedRun, bytes: &mut Vec<u8>, mut edit: impl F
     let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
     manifest["artifacts"][0]["sha256"] = json!(row.records_sha256);
     row.manifest = serde_json::to_string(&manifest).expect("updated manifest");
+}
+
+fn check_unequal_cumulative_windows(experiment: &Experiment, out: &Path, destination: &Path) {
+    // Re-bin selected totals on one side while preserving endpoint state and
+    // render epochs. At tick 4 this side has one [0, 4] window; its control
+    // has two [0, 2], [2, 4] windows. Both prefixes still cover [0, 4].
+    copy_catalog(experiment, out, destination, |row, bytes| {
+        if row.condition == "local" {
+            let mut records: Vec<Value> = std::str::from_utf8(bytes)
+                .expect("UTF-8")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("JSON"))
+                .collect();
+            let first = records
+                .iter()
+                .find(|record| record["record"] == "metrics" && record["tick"] == 2)
+                .expect("first window")
+                .clone();
+            records.retain(|record| record["record"] != "metrics" || record["tick"] != 2);
+            let second = records
+                .iter_mut()
+                .find(|record| record["record"] == "metrics" && record["tick"] == 4)
+                .expect("second window");
+            second["window"]["from"] = json!(0);
+            second["window"]["tally"]["ticks"] = json!(4);
+            for name in CUMULATIVE_MEASURES {
+                let (path, count) = cumulative_field(name);
+                let left = first.pointer(path).expect("first total");
+                let right = second.pointer_mut(path).expect("second total");
+                *right = if count {
+                    json!(left.as_u64().expect("count") + right.as_u64().expect("count"))
+                } else {
+                    json!(left.as_f64().expect("energy") + right.as_f64().expect("energy"))
+                };
+            }
+            bytes.clear();
+            for record in records {
+                bytes.extend_from_slice(&serde_json::to_vec(&record).expect("rebinned JSON"));
+                bytes.push(b'\n');
+            }
+            row.records_sha256 = Sha256Digest::of(bytes).to_hex();
+            let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+            manifest["artifacts"][0]["sha256"] = json!(row.records_sha256);
+            row.manifest = serde_json::to_string(&manifest).expect("rebound artifact");
+        }
+        true
+    });
+    let (_, samples) = raw_samples(destination);
+    let records = read_selected(destination, &CUMULATIVE_MEASURES);
+    verify_points(experiment, &records, &samples);
+    for point in records.iter().filter(|record| record["record"] == "point") {
+        assert_eq!(point["undefined_seeds"], json!([]));
+        if point["condition"] == "local" && point["tick"] == 2 {
+            assert_eq!(point["n"], 0);
+            assert!(point["condition_mean"].is_null(), "no interpolation");
+        } else if point["measure"] == "cumulative_injected" && point["tick"] == 7 {
+            assert_eq!(point["condition_mean"], 8.0);
+            assert_eq!(point["delta_mean"], 8.0);
+        }
+    }
+}
+
+#[test]
+fn cumulative_fields_are_checked_only_when_selected_and_overflow_emits_nothing() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("cumulative-validation");
+    let out = root.join("genuine");
+    let experiment = design(
+        small_config(),
+        6,
+        2,
+        "[[conditions]]\nname = \"replicate\"",
+        "discovery = [11]",
+    );
+    run(&experiment, &out);
+    let defaults: Vec<_> = read(&out)
+        .into_iter()
+        .filter(|record| record["record"] == "point")
+        .collect();
+    let mutations: [(&str, fn(&mut Value)); 14] = [
+        ("missing-births", |record| {
+            record["window"]["tally"]
+                .as_object_mut()
+                .expect("tally")
+                .remove("births");
+        }),
+        ("null-deaths", |record| {
+            record["window"]["tally"]["deaths"] = Value::Null
+        }),
+        ("negative-births", |record| {
+            record["window"]["tally"]["births"] = json!(-1)
+        }),
+        ("fractional-attempts", |record| {
+            record["window"]["attempted_births"] = json!(0.5)
+        }),
+        ("missing-refusals", |record| {
+            record["window"]["tally"]
+                .as_object_mut()
+                .expect("tally")
+                .remove("refused_births");
+        }),
+        ("invalid-emission", |record| {
+            record["window"]["tally"]["emission_paid"] = json!("invalid")
+        }),
+        ("negative-uptake", |record| {
+            record["window"]["uptake"]["granted"] = json!(-1.0)
+        }),
+        ("null-injected", |record| {
+            record["window"]["injected"] = Value::Null
+        }),
+        ("missing-removed", |record| {
+            record["window"]
+                .as_object_mut()
+                .expect("window")
+                .remove("removed");
+        }),
+        ("negative-dissipated", |record| {
+            record["window"]["dissipated"] = json!(-1.0)
+        }),
+        ("wrong-tick-count", |record| {
+            record["window"]["tally"]["ticks"] = json!(1)
+        }),
+        ("missing-tick-count", |record| {
+            record["window"]["tally"]
+                .as_object_mut()
+                .expect("tally")
+                .remove("ticks");
+        }),
+        ("count-overflow", |record| {
+            record["window"]["tally"]["births"] =
+                json!(if record["tick"] == 2 { u64::MAX } else { 1 });
+        }),
+        ("energy-overflow", |record| {
+            record["window"]["injected"] = json!(f64::MAX)
+        }),
+    ];
+    for (label, mutation) in mutations {
+        let changed = root.join(label);
+        copy_catalog(&experiment, &out, &changed, |row, bytes| {
+            rewrite_metric_records(row, bytes, |record| {
+                if label.ends_with("overflow") || record["tick"] == 6 {
+                    mutation(record);
+                }
+            });
+            true
+        });
+        let error = rejected_selected_without_output(&changed, &CUMULATIVE_MEASURES);
+        if label.ends_with("overflow") {
+            assert!(error.contains("overflows"), "{label}: {error}");
+        }
+        let unchanged: Vec<_> = read(&changed)
+            .into_iter()
+            .filter(|record| record["record"] == "point")
+            .collect();
+        assert_eq!(
+            unchanged, defaults,
+            "{label}: defaults consume no new fields"
+        );
+    }
+
+    let precise = root.join("exact-count-prefix");
+    copy_catalog(&experiment, &out, &precise, |row, bytes| {
+        rewrite_metric_records(row, bytes, |record| {
+            record["window"]["tally"]["births"] =
+                json!(if record["tick"] == 2 { 1_u64 << 53 } else { 1 });
+            record["window"]["uptake"] = Value::Null;
+        });
+        true
+    });
+    let selected = read_selected(&precise, &["cumulative_births"]);
+    let (_, samples) = raw_samples(&precise);
+    verify_points(&experiment, &selected, &samples);
+    let last = selected
+        .iter()
+        .find(|record| record["record"] == "point" && record["tick"] == 6)
+        .expect("last cumulative observation");
+    assert_eq!(
+        last["control_mean"],
+        ((1_u64 << 53) + 2) as f64,
+        "convert after integer accumulation, preserving two one-birth windows"
+    );
+    assert_eq!(last["delta_mean"], 0.0);
+    assert_eq!(last["undefined_seeds"], json!([]));
+    rejected_selected_without_output(&precise, &["cumulative_uptake_granted"]);
+
+    let gap = root.join("missing-initial-interval");
+    copy_catalog(&experiment, &out, &gap, |row, bytes| {
+        rewrite_metric_records(row, bytes, |record| {
+            if record["tick"] == 2 {
+                record["window"]["from"] = json!(1);
+            }
+        });
+        true
+    });
+    assert!(
+        rejected_selected_without_output(&gap, &["cumulative_births"])
+            .contains("contiguous metric windows from tick 0")
+    );
 }
 
 #[test]
@@ -489,11 +763,34 @@ amount = 8.0
     let before = snapshot(&out);
     let (rows, samples) = raw_samples(&out);
     let mut names = REGIONAL_MEASURES.to_vec();
-    names.push("field_energy");
+    names.extend(["field_energy", "mean_speed"]);
+    names.extend(CUMULATIVE_MEASURES);
     let records = read_selected(&out, &names);
     verify_points(&experiment, &records, &samples);
     assert_eq!(records[0]["measurement_region"], json!(REGION));
     assert_eq!(records[0]["measures"], json!(names));
+    for (index, name) in CUMULATIVE_MEASURES.iter().enumerate() {
+        let definition = records[0]["definitions"]
+            .as_array()
+            .expect("definitions")
+            .iter()
+            .find(|definition| definition["name"] == *name)
+            .expect("cumulative definition");
+        assert_eq!(
+            definition["basis"],
+            "complete: cumulative sum of recorded contiguous metric-window totals from tick 0 through the observed tick"
+        );
+        assert_eq!(
+            definition["units"],
+            match index {
+                0 => "births",
+                1 => "deaths",
+                2 => "viable birth attempts",
+                3 => "capacity-refused births",
+                _ => "ecological energy",
+            }
+        );
+    }
     for condition in ["local", "remote"] {
         for split in [DISCOVERY, HELD_OUT] {
             let points: Vec<_> = records
@@ -530,6 +827,18 @@ amount = 8.0
         }
     }
     for point in records.iter().filter(|record| record["record"] == "point") {
+        if point["measure"] == "cumulative_injected" {
+            assert_eq!(point["control_mean"], 0.0, "a defined zero prefix");
+            assert_eq!(
+                point["condition_mean"],
+                if point["tick"].as_u64().expect("tick") > 2 {
+                    8.0
+                } else {
+                    0.0
+                }
+            );
+            assert_eq!(point["undefined_seeds"], json!([]));
+        }
         if point["measure"] == "field_energy" {
             assert_eq!(
                 point["delta_mean"],
@@ -561,7 +870,7 @@ amount = 8.0
             .arg(&out)
             .args([
                 "--measure",
-                "region_field_energy,field_energy,region_field_energy",
+                "region_field_energy,cumulative_injected,field_energy,cumulative_injected",
             ]),
     );
     assert!(
@@ -576,9 +885,24 @@ amount = 8.0
         .collect();
     assert_eq!(
         cli_records,
-        read_selected(&out, &["region_field_energy", "field_energy"])
+        read_selected(
+            &out,
+            &["region_field_energy", "cumulative_injected", "field_energy"]
+        )
     );
     assert_eq!(snapshot(&out), before);
+    for condition in ["local", "remote"] {
+        let history = &samples[&(condition.into(), DISCOVERY.into(), 11)];
+        assert_eq!(history[&7]["window"]["injected"], 0.0);
+        assert_eq!(
+            observation(history, 7, "cumulative_injected"),
+            Some(8.0),
+            "the final partial window is not the cumulative prefix"
+        );
+    }
+    assert_eq!(read(&out), read_selected(&out, &MEASURES));
+
+    check_unequal_cumulative_windows(&experiment, &out, &root.join("unequal-windows"));
 
     // The same endpoint-only design still has complete global trajectories;
     // none of its earlier unrecorded local history can be reconstructed here.
@@ -588,8 +912,14 @@ amount = 8.0
     let legacy = Experiment::new(spec, &base).expect("endpoint-only design");
     let legacy_dir = root.join("endpoint-only");
     run(&legacy, &legacy_dir);
-    let (legacy_rows, _) = raw_samples(&legacy_dir);
+    let (legacy_rows, legacy_samples) = raw_samples(&legacy_dir);
     assert!(read(&legacy_dir)[0].get("measurement_region").is_none());
+    let cumulative = read_selected(&legacy_dir, &CUMULATIVE_MEASURES);
+    verify_points(&legacy, &cumulative, &legacy_samples);
+    assert!(
+        cumulative[0].get("measurement_region").is_none(),
+        "complete window totals do not require regional sampling"
+    );
     for row in &rows {
         let original = legacy_rows
             .iter()
@@ -1542,6 +1872,35 @@ name = "unavailable"
             assert!(point["condition_mean"].is_null());
         }
     }
+    let cumulative = read_selected(&partial, &CUMULATIVE_MEASURES);
+    verify_points(&experiment, &cumulative, &partial_samples);
+    for point in cumulative
+        .iter()
+        .filter(|record| record["record"] == "point" && record["split"] == DISCOVERY)
+    {
+        assert_eq!(
+            point["undefined_seeds"],
+            json!([]),
+            "complete prefixes are defined even after extinction"
+        );
+        if point["condition"] == "starved" {
+            assert_eq!(point["paired_seeds"], json!([11]));
+            assert_eq!(point["unpaired_seeds"], json!([12]));
+            if point["measure"] == "cumulative_deaths" {
+                assert_eq!(
+                    point["condition_mean"], 8.0,
+                    "the eight founders remain dead in every later prefix"
+                );
+            }
+        } else if point["condition"] == "unavailable" {
+            assert_eq!(point["n"], 0);
+            assert_eq!(point["unpaired_seeds"], json!([11, 12]));
+            assert!(
+                point["condition_mean"].is_null(),
+                "missing history is never zero"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1613,6 +1972,20 @@ fn a_capacity_paused_run_keeps_its_exact_historical_samples_in_comparisons() {
         historical > 0,
         "a non-complete run contributes its committed historical evidence"
     );
+    let cumulative = read_selected(&out, &CUMULATIVE_MEASURES);
+    verify_points(&experiment, &cumulative, &samples);
+    assert!(
+        cumulative.iter().any(|record| record["record"] == "point"
+            && record["measure"] == "cumulative_births"
+            && record["n"].as_u64().is_some_and(|pairs| pairs > 0)),
+        "committed prefixes before a capacity pause remain paired"
+    );
+    for point in cumulative
+        .iter()
+        .filter(|record| record["record"] == "point")
+    {
+        assert_eq!(point["undefined_seeds"], json!([]));
+    }
 }
 
 #[test]
@@ -1675,6 +2048,7 @@ fn an_experiment_without_recorded_metrics_is_refused_without_output() {
     let experiment = design(small_config(), 7, 0, TREATMENTS, SEEDS);
     run(&experiment, &root.join("experiment"));
     rejected_without_output(&root.join("experiment"));
+    rejected_selected_without_output(&root.join("experiment"), &CUMULATIVE_MEASURES);
 }
 
 #[test]

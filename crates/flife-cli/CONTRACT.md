@@ -500,8 +500,16 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - Each consumed sampled observation must have `source_tick == tick`, `lag == 0` and an unsigned epoch
     strictly later than that run's previous sampled epoch. Missing or invalid selected fields refuse
     before output; a legitimately undefined value remains null and its pair goes in `undefined_seeds`.
-    Complete-state selections do not require sampled fields they do not consume. Windowed birth/death
-    totals are not exposed as instantaneous measures because equal endpoints need not mean equal windows.
+    Complete-state selections do not require sampled fields they do not consume.
+  - `cumulative_births`, `cumulative_deaths`, `cumulative_attempted_births` and
+    `cumulative_refused_births` report checked cumulative counts from tick zero.
+    `cumulative_emission_paid`, `cumulative_uptake_granted`, `cumulative_injected`,
+    `cumulative_removed` and `cumulative_dissipated` report cumulative ecological-energy totals.
+    Each prefix folds the run's recorded contiguous windows in order, so exact-tick pairs cover the
+    same full interval even when their individual window boundaries differ. These totals are not
+    instantaneous values or rates. Missing selected fields, negative or nonfinite energy and prefix
+    overflow refuse before output; unselected legacy fields are not required. Defined zero remains
+    a usable observation, and missing exact-tick observations remain unpaired.
   - A comparison exists only when its non-control condition has a cataloged row in that split; its coverage
     still uses the full declared discovery or held-out seed list. Splits remain separate.
   - Alignment uses the exact union of committed metric ticks. Both members of a seed pair must have an actual

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   TRAJECTORY_SCHEMA, LIMITS, losslessJson, exactJson, parseTrajectories,
-  seriesFor, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
+  seriesFor, measureDescription, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
 } = require("../public/trajectories.js");
 
 // These are exact JSON numeric tokens. Two distinct seeds deliberately
@@ -19,6 +19,19 @@ const definitions = {
   field_gini: { basis: "sampled: field energy density averaged over recorded render-epoch texel blocks", units: "dimensionless" },
   region_live: { basis: "complete: committed raw state in the declared periodic disk; field cells selected by their centres", units: "organisms" },
 };
+const cumulativeBasis = "complete: cumulative sum of recorded contiguous metric-window totals from tick 0 through the observed tick";
+const cumulativeUnits = {
+  cumulative_births: "births",
+  cumulative_deaths: "deaths",
+  cumulative_attempted_births: "viable birth attempts",
+  cumulative_refused_births: "capacity-refused births",
+  cumulative_emission_paid: "ecological energy",
+  cumulative_uptake_granted: "ecological energy",
+  cumulative_injected: "ecological energy",
+  cumulative_removed: "ecological energy",
+  cumulative_dissipated: "ecological energy",
+};
+for (const [name, units] of Object.entries(cumulativeUnits)) definitions[name] = { basis: cumulativeBasis, units };
 
 function encode(value) {
   if (typeof value === "bigint") return String(value);
@@ -65,6 +78,12 @@ function fixture(measures = ["population", "trail_energy"]) {
     ...(sampled ? { first_epoch: 10n, last_epoch: 10n + 2n * BigInt(source.ticks.length - 1) } : {}),
   }));
   const value = (source, tick, measure) => {
+    if (measure.startsWith("cumulative_")) {
+      if (measure === "cumulative_removed" || measure === "cumulative_refused_births") return 0;
+      // Every seed's total grows; losing the high-total A seed from the
+      // paired cohort still makes the aggregate mean decrease.
+      return (source.seed === A ? 100 : 0) + Number(tick) * (source.condition === "baseline" ? 1 : 2);
+    }
     if (measure === "trail_energy") {
       if (tick === 4n || (source.seed === A && tick === 2n) || tick === 6n) return null;
       return 0;
@@ -186,6 +205,83 @@ test("accepts signed sampled diagnostics and checks their epoch metadata", () =>
   delete kind(records, "run")[0].last_epoch;
   assert.throws(() => parseTrajectories(stream(records)), /epoch/i);
 });
+
+test("opens all cumulative measures with their tick-zero basis and native units", () => {
+  const names = Object.keys(cumulativeUnits);
+  const report = parseTrajectories(stream(fixture(names)));
+  assert.equal(report.pointCount, 7 * names.length);
+  assert.deepEqual(report.header.measures, names);
+  for (const definition of report.header.definitions) {
+    assert.equal(definition.basis, cumulativeBasis);
+    assert.equal(definition.units, cumulativeUnits[definition.name]);
+    const description = measureDescription(definition);
+    assert.ok(description.includes(cumulativeBasis));
+    assert.ok(description.includes("Units: " + cumulativeUnits[definition.name]));
+    assert.match(description, /totals from tick 0/);
+    assert.match(description, /not instantaneous values or per-window amounts/);
+    assert.match(description, /Paired means can decrease when the seed cohort changes/);
+  }
+  assert.ok(report.runs.every(run => !Object.hasOwn(run, "first_epoch")));
+  assert.equal(measureDescription({ name: "population", ...definitions.population }),
+    "complete: committed live population · Units: organisms");
+});
+
+test("cumulative means retain changing paired cohorts, exact gaps and separate held-out history", () => {
+  const report = parseTrajectories(stream(fixture(["cumulative_births", "cumulative_dissipated"])));
+  for (const name of ["cumulative_births", "cumulative_dissipated"]) {
+    const points = seriesFor(report, "treated", "discovery", name);
+    assert.deepEqual(points.map(point => point.tick), [2n, 4n, 5n, 6n, 7n]);
+    assert.deepEqual(points.map(point => point.control_mean), [52, 54, null, 6, 7]);
+    assert.deepEqual(points.map(point => point.condition_mean), [54, 58, null, 12, 14]);
+    assert.deepEqual(points.map(point => point.delta_mean), [2, 4, null, 6, 7]);
+    assert.deepEqual(points[1].paired_seeds, [String(A), String(B)]);
+    assert.deepEqual(points[3].paired_seeds, [String(B)]);
+    assert.deepEqual(points[3].unpaired_seeds, [String(A), String(C)]);
+    const heldOut = seriesFor(report, "treated", "held-out", name);
+    assert.deepEqual(heldOut.map(point => point.condition_mean), [4, 14]);
+    assert.ok(heldOut.every(point => point.n === 1));
+    assert.equal(chartModel(points).points[2].condition, null);
+  }
+  assert.equal(report.runs.at(-1).status, "error");
+  assert.equal(report.runs.at(-1).final_tick, 0n);
+});
+
+test("cumulative zero is defined, signed paired differences are valid, undefined totals are refused", () => {
+  const zeroReport = parseTrajectories(stream(fixture(["cumulative_refused_births", "cumulative_removed"])));
+  for (const measure of zeroReport.header.measures) {
+    const points = seriesFor(zeroReport, "treated", "discovery", measure);
+    assert.equal(points[0].control_mean, 0);
+    assert.equal(points[0].condition_mean, 0);
+    assert.equal(points[0].delta_mean, 0);
+    assert.deepEqual(points[0].undefined_seeds, []);
+    assert.equal(chartModel(points).points[0].control, 0.5);
+  }
+  const negativeDifference = fixture(["cumulative_births"]);
+  Object.assign(firstPoint(negativeDifference), {
+    control_mean: 10, condition_mean: 0, delta_mean: -10, delta_min: -10, delta_max: -10,
+  });
+  assert.equal(parseTrajectories(stream(negativeDifference)).groups[0].measures.get("cumulative_births")[0].delta_mean, -10);
+  const unavailable = fixture(["cumulative_births"]);
+  Object.assign(firstPoint(unavailable), { paired_seeds: [A], undefined_seeds: [B], n: 1n });
+  assert.throws(() => parseTrajectories(stream(unavailable)), /cumulative prefix is always defined/);
+  const negativeTotal = fixture(["cumulative_emission_paid"]);
+  firstPoint(negativeTotal).control_mean = -1;
+  assert.throws(() => parseTrajectories(stream(negativeTotal)), /totals cannot be negative/);
+});
+
+test("cumulative additions preserve instantaneous, regional and sampled measure compatibility", () => {
+  const records = fixture(["population", "trail_energy", "field_gini", "region_live", "cumulative_uptake_granted"]);
+  const report = parseTrajectories(stream(records));
+  assert.equal(seriesFor(report, "treated", "discovery", "population").at(-1).condition_mean, 0);
+  assert.equal(seriesFor(report, "treated", "discovery", "trail_energy")[1].condition_mean, null);
+  assert.equal(seriesFor(report, "treated", "discovery", "field_gini")[0].control_mean, -5e-16);
+  assert.equal(seriesFor(report, "treated", "discovery", "cumulative_uptake_granted")[0].condition_mean, 54);
+  assert.equal(report.header.measurement_region.radius, 4);
+  assert.ok(report.runs.every(run => Object.hasOwn(run, "first_epoch")));
+  delete kind(records, "run")[0].first_epoch;
+  assert.throws(() => parseTrajectories(stream(records)), /epoch/i);
+});
+
 
 test("regional measures require a disk; global-only output may also retain it", () => {
   const regional = fixture(["region_live"]);

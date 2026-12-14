@@ -609,6 +609,10 @@ enum Command {
         /// also support region_live, region_lineages_alive, region_cells,
         /// region_organism_energy, region_field_energy, region_nutrient_energy,
         /// region_trail_energy, and region_total_energy in their declared disk.
+        /// Cumulative choices sum recorded windows from tick zero: cumulative_births,
+        /// cumulative_deaths, cumulative_attempted_births, cumulative_refused_births,
+        /// cumulative_emission_paid, cumulative_uptake_granted, cumulative_injected,
+        /// cumulative_removed, and cumulative_dissipated. These are totals, not rates.
         #[arg(long = "measure", value_name = "NAME", value_delimiter = ',')]
         measures: Vec<String>,
     },

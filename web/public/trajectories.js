@@ -16,6 +16,9 @@ const MEASURE_NAMES = [
   "nutrient_energy", "trail_energy", "region_live", "region_lineages_alive",
   "region_cells", "region_organism_energy", "region_field_energy",
   "region_nutrient_energy", "region_trail_energy", "region_total_energy",
+  "cumulative_births", "cumulative_deaths", "cumulative_attempted_births",
+  "cumulative_refused_births", "cumulative_emission_paid", "cumulative_uptake_granted",
+  "cumulative_injected", "cumulative_removed", "cumulative_dissipated",
 ];
 const SAMPLED_MEASURES = new Set(MEASURE_NAMES.slice(5, 13));
 const AGGREGATES = ["control_mean", "condition_mean", "delta_mean", "delta_min", "delta_max"];
@@ -315,11 +318,14 @@ function validatePoint(point, header, group, runs) {
     });
   }
   insist(partition.size === group.seeds.length && point.n === point.paired_seeds.length, "Seed coverage does not partition the full split or match n.");
+  const cumulative = point.measure.startsWith("cumulative_");
+  insist(!cumulative || point.undefined_seeds.length === 0, "A recorded cumulative prefix is always defined, including zero.");
   for (const key of AGGREGATES) {
     if (point.n === 0) insist(point[key] === null, "A point with no defined pairs must have null aggregates.");
     else point[key] = finite(point[key], key);
   }
   if (point.n > 0) {
+    insist(!cumulative || (point.control_mean >= 0 && point.condition_mean >= 0), "Cumulative counts and paid energy totals cannot be negative.");
     const scale = Math.max(Math.abs(point.delta_min), Math.abs(point.delta_max), Math.abs(point.delta_mean), 1);
     const tolerance = 16 * Number.EPSILON;
     insist(point.delta_min <= point.delta_max
@@ -435,6 +441,13 @@ function parseTrajectories(text) {
 function seriesFor(report, condition, split, measure) {
   const group = report.groups.find(item => item.condition === condition && item.split === split);
   return group ? group.measures.get(measure) || [] : [];
+}
+
+function measureDescription(definition) {
+  const declared = definition.basis + " · Units: " + definition.units;
+  return definition.name.startsWith("cumulative_")
+    ? declared + ". These are totals from tick 0, not instantaneous values or per-window amounts. Paired means can decrease when the seed cohort changes."
+    : declared;
 }
 
 function exactTickIndex(points, value) {
@@ -749,7 +762,7 @@ function startTrajectoryViewer() {
     points = seriesFor(report, condition, split, ui.measure.value);
     geometry = chartModel(points);
     const definition = report.header.definitions.find(item => item.name === ui.measure.value);
-    ui["measure-definition"].textContent = definition.basis + " · Units: " + definition.units;
+    ui["measure-definition"].textContent = measureDescription(definition);
     const group = report.groups.find(item => item.condition === condition && item.split === split);
     const defined = points.filter(point => point.n > 0).length;
     ui["series-status"].textContent = !group
@@ -833,7 +846,7 @@ function startTrajectoryViewer() {
 if (typeof document !== "undefined") startTrajectoryViewer();
 if (typeof module !== "undefined") module.exports = {
   TRAJECTORY_SCHEMA, LIMITS, losslessJson, exactJson, parseTrajectories,
-  seriesFor, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
+  seriesFor, measureDescription, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
 };
 
 

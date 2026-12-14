@@ -5,7 +5,7 @@
 const TRAJECTORY_SCHEMA = "frankenlife.trajectories.v1";
 const LIMITS = Object.freeze({
   fileBytes: 32 * 1024 * 1024, lineBytes: 8 * 1024 * 1024,
-  points: 50000, seeds: 4096, runs: 8192, conditions: 64,
+  points: 50000, seedValues: 100000, seeds: 4096, runs: 8192, conditions: 64,
 });
 const U64_MAX = 18446744073709551615n;
 const SPLITS = ["discovery", "held-out"];
@@ -175,6 +175,7 @@ function validateHeader(header) {
   insist(u64(header.metrics_every, "Metric cadence") > 0n, "Metric cadence must be positive.");
   insist(header.alignment === "union of recorded committed ticks; exact seed pairs; no interpolation", "Unsupported alignment policy.");
   insist(header.history === "all validated historical observations, regardless of final run status", "Unsupported history policy.");
+  if (Object.hasOwn(header, "per_seed")) insist(typeof header.per_seed === "boolean", "per_seed must be a boolean.");
   object(header.seeds, "Seed splits");
   const allSeeds = new Set();
   for (const key of ["discovery", "held_out"]) {
@@ -286,6 +287,70 @@ function comparisonGroups(header, runs) {
   return groups;
 }
 
+// Individual values come from the native reader, never from dividing or
+// distributing aggregate statistics. Observation flags distinguish a missing
+// exact-tick sample from a recorded metric whose value is undefined.
+function validateSeedValues(point, header, group, runs) {
+  insist(Object.hasOwn(point, "seed_values") === (header.per_seed === true), "Per-seed values do not match the export declaration.");
+  if (!header.per_seed) return;
+  list(point.seed_values, "Per-seed values", group.seeds.length);
+  insist(point.seed_values.length === group.seeds.length, "Per-seed values must cover the complete declared split.");
+  const coverage = Object.fromEntries(["paired_seeds", "unpaired_seeds", "undefined_seeds"].map(key => [key, new Set(point[key])]));
+  const means = { control_mean: 0, condition_mean: 0, delta_mean: 0 };
+  let count = 0, minimum = Infinity, maximum = -Infinity;
+  const mean = (previous, value, n) => {
+    const positive = number => number >= 0 && !Object.is(number, -0);
+    return positive(previous) === positive(value)
+      ? previous + (value - previous) / n
+      : previous * (1 - 1 / n) + value / n;
+  };
+  point.seed_values.forEach((value, index) => {
+    object(value, "Per-seed observation");
+    value.seed = u64(value.seed, "Observation seed").toString();
+    insist(value.seed === group.seeds[index], "Per-seed observations must follow the declared seed order exactly.");
+    for (const [role, condition] of [["control", header.control], ["condition", group.condition]]) {
+      const observed = value[role + "_observed"];
+      insist(typeof observed === "boolean", "Per-seed observation flags must be booleans.");
+      if (value[role] !== null) value[role] = finite(value[role], "Per-seed " + role);
+      insist(observed || value[role] === null, "An absent observation cannot have a value.");
+      const run = runs.get(runKey(condition, group.split, value.seed));
+      if (observed) {
+        insist(run && run.samples > 0n && run.first_tick <= point.tick && run.last_tick >= point.tick,
+          "Per-seed observation has no corresponding run history at this tick.");
+        insist(!point.measure.startsWith("cumulative_") || (value[role] !== null && value[role] >= 0),
+          "An observed cumulative total must be defined and nonnegative.");
+      } else {
+        insist(!run || run.samples === 0n || (run.first_tick !== point.tick && run.last_tick !== point.tick),
+          "A missing per-seed observation contradicts a run's recorded endpoint.");
+      }
+    }
+    const category = !value.control_observed || !value.condition_observed ? "unpaired_seeds"
+      : value.control === null || value.condition === null ? "undefined_seeds" : "paired_seeds";
+    insist(coverage[category].has(value.seed), "Per-seed values contradict paired, unpaired or undefined coverage.");
+    if (category !== "paired_seeds") {
+      insist(value.delta === null, "An incomplete seed pair must have an undefined difference.");
+      return;
+    }
+    value.delta = finite(value.delta, "Per-seed difference");
+    insist(value.delta === value.condition - value.control, "Per-seed difference does not equal treatment minus control.");
+    count++;
+    means.control_mean = mean(means.control_mean, value.control, count);
+    means.condition_mean = mean(means.condition_mean, value.condition, count);
+    means.delta_mean = mean(means.delta_mean, value.delta, count);
+    minimum = Math.min(minimum, value.delta);
+    maximum = Math.max(maximum, value.delta);
+  });
+  insist(count === point.n, "Per-seed paired count disagrees with n.");
+  if (count) {
+    insist(point.delta_min === minimum && point.delta_max === maximum, "Per-seed differences disagree with the aggregate range.");
+    for (const [key, expected] of Object.entries(means)) {
+      const scale = Math.max(Math.abs(expected), Math.abs(point[key]), Number.MIN_VALUE);
+      insist(Math.abs(expected / scale - point[key] / scale) <= 16 * Number.EPSILON,
+        "Per-seed values disagree with " + key + ".");
+    }
+  }
+}
+
 function validatePoint(point, header, group, runs) {
   insist(point.control === header.control, "Point names the wrong control.");
   insist(point.condition === group.condition && point.split === group.split, "Point names an unplanned comparison.");
@@ -332,6 +397,7 @@ function validatePoint(point, header, group, runs) {
       && point.delta_mean / scale >= point.delta_min / scale - tolerance
       && point.delta_mean / scale <= point.delta_max / scale + tolerance, "Paired difference mean is outside its observed range.");
   }
+  validateSeedValues(point, header, group, runs);
   return point;
 }
 
@@ -340,6 +406,25 @@ function validatePoint(point, header, group, runs) {
 function validateGroupHistory(group, header, runIndex) {
   const firstMeasure = group.measures.get(header.measures[0]);
   const tickSet = new Set(group.ticks.map(String));
+  if (header.per_seed) {
+    const observed = new Map(group.seeds.map(seed => [seed, [0n, 0n]]));
+    for (const point of firstMeasure) {
+      for (const value of point.seed_values) {
+        const counts = observed.get(value.seed);
+        if (value.control_observed) counts[0]++;
+        if (value.condition_observed) counts[1]++;
+      }
+    }
+    for (const seed of group.seeds) {
+      for (const [side, condition] of [header.control, group.condition].entries()) {
+        const run = runIndex.get(runKey(condition, group.split, seed));
+        if (run?.samples > 0n) insist(tickSet.has(String(run.first_tick)) && tickSet.has(String(run.last_tick)),
+          "Comparison omits a run's first or last observed tick.");
+        insist(observed.get(seed)[side] === (run?.samples ?? 0n), "Per-seed observations disagree with the run sample count.");
+      }
+    }
+    return;
+  }
   const together = new Map(group.seeds.map(seed => [seed, new Set()]));
   for (const point of firstMeasure) {
     for (const seed of [...point.paired_seeds, ...point.undefined_seeds]) together.get(seed).add(String(point.tick));
@@ -367,9 +452,11 @@ function parseTrajectories(text) {
   const runIndex = new Map();
   let ended = false;
   let pointCount = 0;
+  let seedValueCount = 0;
   let previousGroup = -1;
   let expectedMeasure = 0;
   let previousUnpaired = "";
+  let previousObserved = "";
   let end = null;
   for (let line = 0; line < rows.length; line++) {
     const row = rows[line].trim();
@@ -408,14 +495,22 @@ function parseTrajectories(text) {
               previousGroup = index;
             }
             insist(record.measure === header.measures[expectedMeasure], "A recorded tick is missing, repeating or reordering a selected measure.");
+            if (header.per_seed) {
+              seedValueCount += list(record.seed_values, "Per-seed values", group.seeds.length).length;
+              insist(seedValueCount <= LIMITS.seedValues, "Per-seed observation count exceeds the viewer limit.");
+            }
             const point = validatePoint(record, header, group, runIndex);
+            const observed = header.per_seed
+              ? point.seed_values.map(value => String(Number(value.control_observed)) + Number(value.condition_observed)).join("") : "";
             if (expectedMeasure === 0) {
               insist(group.ticks.length === 0 || point.tick > group.ticks[group.ticks.length - 1], "Observed ticks must increase.");
               group.ticks.push(point.tick);
               previousUnpaired = point.unpaired_seeds.join(",");
+              previousObserved = observed;
             } else {
               insist(point.tick === group.ticks[group.ticks.length - 1], "Selected measures do not share the same recorded ticks.");
               insist(point.unpaired_seeds.join(",") === previousUnpaired, "Missing observation coverage changes between measures at one tick.");
+              insist(observed === previousObserved, "Per-seed observation flags change between measures at one tick.");
             }
             group.measures.get(point.measure).push(point);
             expectedMeasure = (expectedMeasure + 1) % header.measures.length;
@@ -436,11 +531,24 @@ function parseTrajectories(text) {
   }
   insist(header && ended, "Incomplete export: both start and end records are required.");
   groups.forEach(group => validateGroupHistory(group, header, runIndex));
-  return { header, runs, runIndex, groups, pointCount, end };
+  return { header, runs, runIndex, groups, pointCount, seedValueCount, end };
 }
-function seriesFor(report, condition, split, measure) {
+function seriesFor(report, condition, split, measure, seed = "") {
   const group = report.groups.find(item => item.condition === condition && item.split === split);
-  return group ? group.measures.get(measure) || [] : [];
+  const points = group ? group.measures.get(measure) || [] : [];
+  if (seed === "") return points;
+  insist(report.header.per_seed === true, "This export has no individual seed values; export with --per-seed.");
+  const index = seedList(report.header, split).indexOf(seed);
+  insist(index >= 0, "The selected seed is outside this split.");
+  return points.map(point => {
+    const value = point.seed_values[index];
+    return { ...point, seed_value: value, control_mean: value.control, condition_mean: value.condition,
+      delta_mean: value.delta, delta_min: value.delta, delta_max: value.delta };
+  });
+}
+
+function observationStatus(value, observed) {
+  return !observed ? "No observation at this tick" : value === null ? "Observed; value undefined" : "Observed; value defined";
 }
 
 function measureDescription(definition) {
@@ -553,6 +661,7 @@ function startTrajectoryViewer() {
   const ui = Object.fromEntries([
     "trajectory-file", "load-status", "experiment", "experiment-name",
     "experiment-facts", "region", "condition", "split", "measure",
+    "seed", "seed-status", "cohort-note", "value-kind", "chart-note", "coverage-help",
     "measure-definition", "series-status", "plots", "means-chart",
     "delta-chart", "point-seek", "previous-point", "next-point",
     "tick-form", "tick-input", "tick-status", "point-status",
@@ -621,7 +730,8 @@ function startTrajectoryViewer() {
       }
     } else {
       context.textAlign = "center";
-      context.fillText("No defined pairs in this series", (left + right) / 2, (top + bottom) / 2, right - left);
+      context.fillText(delta ? "No defined pairs in this series" : "No defined observations in this series",
+        (left + right) / 2, (top + bottom) / 2, right - left);
     }
     if (!points.length) return;
     context.textAlign = "left";
@@ -634,7 +744,7 @@ function startTrajectoryViewer() {
     context.fillText("Observed simulation tick", (left + right) / 2, height - 3);
     for (const point of geometry.points) {
       const px = x(point.x);
-      if (point.delta === null) {
+      if (delta ? point.delta === null : point.control === null && point.condition === null) {
         // No value marker is placed on the numerical axis for an undefined tick.
         context.fillStyle = "#718b7c";
         context.fillRect(px - 1, bottom + 5, 2, 4);
@@ -651,12 +761,16 @@ function startTrajectoryViewer() {
         context.arc(px, y(point.delta), 2.7, 0, Math.PI * 2);
         context.fill();
       } else {
-        context.fillStyle = "#76e39b";
-        context.beginPath();
-        context.arc(px, y(point.control), 3, 0, Math.PI * 2);
-        context.fill();
-        context.fillStyle = "#f4b866";
-        context.fillRect(px - 2.6, y(point.condition) - 2.6, 5.2, 5.2);
+        if (point.control !== null) {
+          context.fillStyle = "#76e39b";
+          context.beginPath();
+          context.arc(px, y(point.control), 3, 0, Math.PI * 2);
+          context.fill();
+        }
+        if (point.condition !== null) {
+          context.fillStyle = "#f4b866";
+          context.fillRect(px - 2.6, y(point.condition) - 2.6, 5.2, 5.2);
+        }
       }
     }
     const current = geometry.points[selected];
@@ -681,28 +795,43 @@ function startTrajectoryViewer() {
     if (!points.length) return;
     selected = Math.max(0, Math.min(points.length - 1, index));
     const point = points[selected];
+    const value = point.seed_value;
+    const coverage = value
+      ? "seed " + value.seed + " · control: " + observationStatus(value.control, value.control_observed)
+        + " · treatment: " + observationStatus(value.condition, value.condition_observed)
+      : point.n + " paired, " + point.unpaired_seeds.length + " unpaired, " + point.undefined_seeds.length + " undefined seeds";
     ui["point-seek"].value = String(selected);
-    ui["point-seek"].setAttribute("aria-valuetext", "Tick " + point.tick + ", " + point.n + " paired defined seeds");
+    ui["point-seek"].setAttribute("aria-valuetext", "Tick " + point.tick + ", " + coverage);
     ui["previous-point"].disabled = selected === 0;
     ui["next-point"].disabled = selected === points.length - 1;
     ui["tick-input"].value = String(point.tick);
     ui["point-status"].textContent = "Tick " + point.tick + " · observation " + (selected + 1) + " of " + points.length
-      + " · " + point.n + " paired, " + point.unpaired_seeds.length + " unpaired, " + point.undefined_seeds.length + " undefined seeds.";
+      + " · " + coverage + ".";
     const definition = report.header.definitions.find(item => item.name === point.measure);
-    ui["point-caption"].textContent = point.measure + " at tick " + point.tick + " · " + definition.units;
-    const rows = [
+    ui["point-caption"].textContent = point.measure + " at tick " + point.tick
+      + (value ? " · seed " + value.seed : "") + " · " + definition.units;
+    const individualValue = (number, observed) => number === null ? observationStatus(number, observed) : formatValue(number);
+    const rows = value ? [
+      ["Control value", individualValue(value.control, value.control_observed)],
+      ["Treatment value", individualValue(value.condition, value.condition_observed)],
+      ["Treatment minus control", value.delta === null ? "Undefined (requires two defined values)" : formatValue(value.delta)],
+    ] : [
       ["Control mean", point.control_mean], ["Treatment mean", point.condition_mean],
       ["Mean paired difference", point.delta_mean], ["Minimum paired difference", point.delta_min],
       ["Maximum paired difference", point.delta_max],
-    ];
+    ].map(([label, number]) => [label, formatValue(number)]);
     ui["point-values"].replaceChildren(...rows.map(([label, value]) => {
       const row = element("tr");
       const heading = element("th", label);
       heading.scope = "row";
-      row.append(heading, element("td", formatValue(value)));
+      row.append(heading, element("td", value));
       return row;
     }));
-    facts(ui["point-coverage"], [
+    facts(ui["point-coverage"], value ? [
+      ["Seed", value.seed],
+      ["Control", observationStatus(value.control, value.control_observed)],
+      ["Treatment", observationStatus(value.condition, value.condition_observed)],
+    ] : [
       ["Paired (" + point.n + ")", point.paired_seeds.join(", ") || "None"],
       ["Unpaired (" + point.unpaired_seeds.length + ")", point.unpaired_seeds.join(", ") || "None"],
       ["Undefined (" + point.undefined_seeds.length + ")", point.undefined_seeds.join(", ") || "None"],
@@ -713,7 +842,7 @@ function startTrajectoryViewer() {
   function renderRunsAndConditions() {
     const condition = ui.condition.value;
     const split = ui.split.value;
-    const seeds = seedList(report.header, split);
+    const seeds = ui.seed.value ? [ui.seed.value] : seedList(report.header, split);
     const rows = [];
     const identities = [];
     for (const [role, name] of [["Control", report.header.control], ["Treatment", condition]]) {
@@ -746,7 +875,8 @@ function startTrajectoryViewer() {
     }
     ui["run-rows"].replaceChildren(...rows);
     ui["run-identities"].replaceChildren(...identities);
-    ui["runs-caption"].textContent = condition + " versus " + report.header.control + " · " + split + " · " + seeds.length + " declared seeds";
+    ui["runs-caption"].textContent = condition + " versus " + report.header.control + " · " + split
+      + " · " + (ui.seed.value ? "seed " + ui.seed.value : seeds.length + " declared seeds");
     ui["condition-details"].replaceChildren(...[report.header.control, condition].map(name => {
       const details = element("details");
       details.append(element("summary", (name === report.header.control ? "Control: " : "Treatment: ") + name));
@@ -755,22 +885,52 @@ function startTrajectoryViewer() {
     }));
   }
 
+  function configureSeeds(reset = false) {
+    const previous = reset ? "" : ui.seed.value;
+    const available = report.header.per_seed === true;
+    const seeds = seedList(report.header, ui.split.value);
+    options(ui.seed, [["", "All paired seeds"], ...(available ? seeds.map(seed => [seed, "Seed " + seed]) : [])]);
+    if (available && seeds.includes(previous)) ui.seed.value = previous;
+    ui.seed.disabled = !available || seeds.length === 0;
+    ui["seed-status"].textContent = available
+      ? "Individual histories include one-sided and undefined observations. All declared seeds remain selectable, including runs with no observations."
+      : "This export contains aggregate statistics only. Add --per-seed to flife trajectories to inspect individual histories.";
+  }
+
   function selectSeries(resetPoint = false) {
     const oldTick = points[selected] ? String(points[selected].tick) : "";
     const condition = ui.condition.value;
     const split = ui.split.value;
-    points = seriesFor(report, condition, split, ui.measure.value);
+    const individual = ui.seed.value !== "";
+    points = seriesFor(report, condition, split, ui.measure.value, ui.seed.value);
     geometry = chartModel(points);
     const definition = report.header.definitions.find(item => item.name === ui.measure.value);
     ui["measure-definition"].textContent = measureDescription(definition);
+    ui["value-kind"].textContent = individual ? "values for seed " + ui.seed.value : "means";
+    ui["means-chart"].setAttribute("aria-label", individual
+      ? "Control and treatment observations for seed " + ui.seed.value + ". Either side is shown when its value is defined."
+      : "Control and treatment mean observations. Inspect exact values with the recorded tick controls below.");
+    ui["delta-chart"].setAttribute("aria-label", individual
+      ? "Treatment minus control for seed " + ui.seed.value + ", only where both values are defined."
+      : "Mean paired differences with the minimum and maximum observed seed differences. Inspect exact values with the recorded tick controls below.");
+    ui["cohort-note"].textContent = individual
+      ? "This seed's recorded values stay separate from other runs. Either side remains visible when the other is missing or undefined; their difference needs two defined values. Discovery and held-out results remain separate."
+      : "Each mean uses only that tick's paired, defined seeds. The cohort can change across ticks and measures. Discovery and held-out results remain separate.";
+    ui["chart-note"].textContent = individual
+      ? "Markers are this seed's actual observations. Missing or undefined values leave gaps; zero is plotted. Differences appear only at ticks with both values defined. No values are interpolated. Click either chart or use the controls to inspect a recorded tick."
+      : "Markers are actual observations; gaps have no defined pair. Vertical bars show the observed minimum and maximum paired-seed difference, not a confidence interval. Nothing is interpolated or filled with zero. Click either chart or use the controls to inspect a recorded tick.";
+    ui["coverage-help"].textContent = individual
+      ? "An observed but undefined value is different from a missing observation at this exact tick. Both remain distinct from measured zero."
+      : "Paired seeds have both observations and both defined values. Unpaired seeds lack at least one observation at this exact tick. Undefined seeds have both observations but at least one undefined value. Zero is a defined value.";
     const group = report.groups.find(item => item.condition === condition && item.split === split);
-    const defined = points.filter(point => point.n > 0).length;
+    const defined = points.filter(point => individual ? point.seed_value.delta !== null : point.n > 0).length;
     ui["series-status"].textContent = !group
       ? "No cataloged treatment runs for this condition and split. Run coverage is shown below."
       : !points.length
         ? "This comparison has no recorded observations. Its run endings are shown below."
-        : points.length + " observed ticks · " + defined + " with defined pairs · " + (points.length - defined)
-          + " without a defined pair. " + (points.length === 1 ? "One observation cannot establish a recovery trend." : "No observations are inferred between ticks.");
+        : points.length + " comparison ticks · " + defined + " with defined pairs · " + (points.length - defined)
+          + " without a defined pair. " + (individual ? "One-sided observations stay visible. " : "")
+          + (points.length === 1 ? "One observation cannot establish a recovery trend." : "No observations are inferred between ticks.");
     ui.plots.hidden = points.length === 0;
     ui["point-seek"].max = String(Math.max(0, points.length - 1));
     ui["point-seek"].disabled = points.length <= 1;
@@ -787,6 +947,7 @@ function startTrajectoryViewer() {
       ["Control", header.control], ["Requested horizon", header.ticks],
       ["Metric cadence", header.metrics_every + " ticks (partial final windows included)"],
       ["Comparisons", report.groups.length], ["Measurement points", report.pointCount], ["Cataloged runs", report.runs.length],
+      ["Individual seed values", header.per_seed ? report.seedValueCount + " declared rows" : "Not included"],
     ]);
     ui.region.textContent = header.measurement_region
       ? "Declared periodic measurement disk: center [" + header.measurement_region.center.join(", ")
@@ -797,6 +958,7 @@ function startTrajectoryViewer() {
     const first = report.groups[0];
     ui.condition.value = first.condition;
     ui.split.value = first.split;
+    configureSeeds(true);
     facts(ui.provenance, [
       ["Schema", header.schema], ["Experiment design SHA-256", header.experiment],
       ["Alignment", header.alignment], ["Historical observations", header.history],
@@ -819,6 +981,11 @@ function startTrajectoryViewer() {
     if (file) void loader.load(file);
   });
   for (const id of ["condition", "split"]) ui[id].addEventListener("change", () => {
+    configureSeeds();
+    selectSeries();
+    renderRunsAndConditions();
+  });
+  ui.seed.addEventListener("change", () => {
     selectSeries();
     renderRunsAndConditions();
   });
@@ -846,7 +1013,7 @@ function startTrajectoryViewer() {
 if (typeof document !== "undefined") startTrajectoryViewer();
 if (typeof module !== "undefined") module.exports = {
   TRAJECTORY_SCHEMA, LIMITS, losslessJson, exactJson, parseTrajectories,
-  seriesFor, measureDescription, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
+  seriesFor, observationStatus, measureDescription, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
 };
 
 

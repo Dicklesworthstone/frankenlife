@@ -43,7 +43,8 @@
     <p>Explore recovery across paired seeds from <code>flife trajectories</code>. Choose its NDJSON output.
       The file stays in your browser; this page also works offline.</p>
     <label>Trajectory export <input id="trajectory-file" type="file" accept=".ndjson,.jsonl,application/x-ndjson,application/json"></label>
-    <p>Up to 32 MiB, 50,000 measurement points, 4,096 seeds and 8,192 runs. Export selected measures to keep large experiments within these limits.</p>
+    <p>Up to 32 MiB, 50,000 measurement points, 100,000 individual seed rows, 4,096 seeds and 8,192 runs.
+      Add <code>--per-seed</code> to include individual histories. Export selected measures to keep large experiments within these limits.</p>
     <noscript><p>Enable JavaScript to open a trajectory export.</p></noscript>
     <output id="load-status" role="status"></output>
     <section id="experiment" hidden>
@@ -53,22 +54,24 @@
       <div class="controls">
         <label>Treatment condition <select id="condition"></select></label>
         <label>Seed split <select id="split"><option value="discovery">Discovery</option><option value="held-out">Held-out</option></select></label>
+        <label>Seed view <select id="seed"><option value="">All paired seeds</option></select></label>
         <label>Measure <select id="measure"></select></label>
       </div>
+      <p id="seed-status" role="status"></p>
       <p id="measure-definition"></p>
-      <p>Each mean uses only that tick’s paired, defined seeds. The cohort can change across ticks and measures.
+      <p id="cohort-note">Each mean uses only that tick’s paired, defined seeds. The cohort can change across ticks and measures.
         Discovery and held-out results remain separate.</p>
       <p id="series-status" role="status"></p>
       <div id="plots" hidden>
         <figure>
-          <figcaption>Observed means: <span class="control-key">● Control</span> · <span class="condition-key">■ Treatment</span></figcaption>
+          <figcaption>Observed <span id="value-kind">means</span>: <span class="control-key">● Control</span> · <span class="condition-key">■ Treatment</span></figcaption>
           <canvas id="means-chart" role="img" aria-label="Control and treatment mean observations. Inspect exact values with the recorded tick controls below."></canvas>
         </figure>
         <figure>
           <figcaption class="delta-key">Paired difference: treatment minus control</figcaption>
           <canvas id="delta-chart" role="img" aria-label="Mean paired differences with the minimum and maximum observed seed differences. Inspect exact values with the recorded tick controls below."></canvas>
         </figure>
-        <p>Markers are actual observations; gaps have no defined pair. Vertical bars show the observed minimum and maximum
+        <p id="chart-note">Markers are actual observations; gaps have no defined pair. Vertical bars show the observed minimum and maximum
           paired-seed difference, <strong>not a confidence interval</strong>. Nothing is interpolated or filled with zero.
           Click either chart or use the controls to inspect a recorded tick.</p>
         <label>Recorded tick <input id="point-seek" type="range" min="0" max="0" value="0" step="1" aria-describedby="point-status"></label>
@@ -89,7 +92,7 @@
         </table></div>
         <details open>
           <summary>Seed coverage at this tick</summary>
-          <p>Paired seeds have both observations and both defined values. Unpaired seeds lack at least one observation at this exact tick.
+          <p id="coverage-help">Paired seeds have both observations and both defined values. Unpaired seeds lack at least one observation at this exact tick.
             Undefined seeds have both observations but at least one undefined value. Zero is a defined value.</p>
           <dl id="point-coverage" class="coverage"></dl>
         </details>

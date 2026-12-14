@@ -135,6 +135,7 @@ directly in the browser, including from the offline package. Generate a stream w
 ```sh
 flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > recovery.ndjson
 flife trajectories runs/repair --measure cumulative_births,cumulative_deaths,cumulative_emission_paid,cumulative_uptake_granted > recovery-processes.ndjson
+flife trajectories runs/repair --per-seed --measure population,cumulative_births,cumulative_deaths > seed-recovery.ndjson
 ```
 
 Regional selections require an experiment recorded with `regional_metrics = true`; omit `--measure` for
@@ -143,6 +144,13 @@ seed split and measurement. Discovery and held-out evidence stay separate. The p
 control/treatment means and paired treatment-minus-control differences at the actual observed ticks.
 Each tick uses its own usable paired cohort; coverage can change as runs end or observations become
 unavailable. Difference ranges are the minimum and maximum across usable pairs, not confidence intervals.
+
+With `--per-seed`, the Seed selector also opens an individual control/treatment history. Each side is
+plotted independently: a treatment observation remains visible when its control has no sample, and
+vice versa. The selected tick distinguishes no observation from an observed but undefined measure,
+and shows a difference only when both values exist. This makes outlying responses and changes in the
+aggregate cohort inspectable without averaging them away. Old exports remain usable in aggregate mode;
+the page explains how to export individual values instead of inferring them from the means.
 
 Cumulative measures show totals recorded from tick zero through each observed tick: births, deaths,
 viable and capacity-refused birth attempts, paid emission, uptake grants, external injection/removal
@@ -158,6 +166,10 @@ their periodic measurement disk. Seed identities retain their exact unsigned 64-
 The reader requires a complete stream and checks its declared counts and the fields used by the viewer
 before replacing the current experiment. Files are read locally with explicit size and observation
 limits; there is no upload or server dependency. The page does not interpolate missing observations.
+Detailed imports additionally check the declared seed order, observation flags, per-seed differences,
+aggregate consistency, exact run sample counts and endpoint coverage. Observation presence must agree
+across measures at the same tick. At most 100,000 individual seed rows are retained, alongside the
+existing 32 MiB file and 50,000 measurement-point limits; export fewer measures for larger experiments.
 
 Run `node --test web/scripts/trajectories.test.mjs` for the stream, grouping, coverage and chart regressions.
 

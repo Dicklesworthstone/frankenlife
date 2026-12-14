@@ -2999,21 +2999,35 @@ mod tests {
         let first = serde_json::json!({ "results": { "elapsed_millis": 19 } });
         let second = serde_json::json!({ "results": { "elapsed_millis": 20 } });
         let save = |manifest| {
-            write_manifest_files(root.path(), manifest, StoreDurability::PowerLoss, Some((7, 7)))
+            write_manifest_files(
+                root.path(),
+                manifest,
+                StoreDurability::PowerLoss,
+                Some((7, 7)),
+            )
         };
         save(&first)?;
         save(&first)?;
         let directory = root.path().join("intervals");
-        let first_path = std::fs::read_dir(&directory)?.next().expect("first interval")?.path();
+        let first_path = std::fs::read_dir(&directory)?
+            .next()
+            .expect("first interval")?
+            .path();
         assert_eq!(std::fs::read_dir(&directory)?.count(), 1);
         save(&second)?;
         assert_eq!(std::fs::read_dir(&directory)?.count(), 2);
         let latest = root.path().join(MANIFEST_FILE);
         let latest_bytes = std::fs::read(&latest)?;
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&latest_bytes)?, second);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&latest_bytes)?,
+            second
+        );
 
         std::fs::write(&first_path, b"damaged evidence")?;
-        assert!(matches!(save(&first), Err(flife_core::CoreError::StateConflict { .. })));
+        assert!(matches!(
+            save(&first),
+            Err(flife_core::CoreError::StateConflict { .. })
+        ));
         assert_eq!(std::fs::read(&first_path)?, b"damaged evidence");
         assert_eq!(std::fs::read(latest)?, latest_bytes);
         Ok(())

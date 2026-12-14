@@ -445,7 +445,8 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
             if condition.name == shared.control {
                 continue;
             }
-            if let Some(pooled) = pool(&loaded, &shared.control, &condition.name, split, measures)? {
+            if let Some(pooled) = pool(&loaded, &shared.control, &condition.name, split, measures)?
+            {
                 comparisons.push(pooled);
             }
         }
@@ -477,4 +478,3 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
         comparisons,
     })
 }
-

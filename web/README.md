@@ -127,6 +127,33 @@ when Playwright and Chromium are already installed. Otherwise those browser case
 `FLIFE_CHROMIUM_EXECUTABLE` can select an existing Chromium executable, and Node's `NODE_PATH` can locate an
 existing Playwright installation; neither is a production dependency of the local viewer.
 
+## Local experiment recovery
+
+`public/trajectories.html` and `public/trajectories.js` open native `frankenlife.trajectories.v1` NDJSON
+directly in the browser, including from the offline package. Generate a stream with:
+
+```sh
+flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > recovery.ndjson
+```
+
+Regional selections require an experiment recorded with `regional_metrics = true`; omit `--measure` for
+the original whole-world measures. Open `trajectories.html`, choose the file, then select a condition,
+seed split and measurement. Discovery and held-out evidence stay separate. The page shows recorded
+control/treatment means and paired treatment-minus-control differences at the actual observed ticks.
+Each tick uses its own usable paired cohort; coverage can change as runs end or observations become
+unavailable. Difference ranges are the minimum and maximum across usable pairs, not confidence intervals.
+
+The selected observation exposes exact values, units, measurement basis and its paired, unpaired and
+undefined seed lists. Unavailable values remain undefined and real zero remains zero. Run endings stay
+visible alongside earlier observations, including failures and capacity pauses. Regional streams identify
+their periodic measurement disk. Seed identities retain their exact unsigned 64-bit values.
+
+The reader requires a complete stream and checks its declared counts and the fields used by the viewer
+before replacing the current experiment. Files are read locally with explicit size and observation
+limits; there is no upload or server dependency. The page does not interpolate missing observations.
+
+Run `node --test web/scripts/trajectories.test.mjs` for the stream, grouping, coverage and chart regressions.
+
 ## The films
 
 The videos, posters and social cards stay out of git, like every FrankenLife recording (AGENTS.md). Each

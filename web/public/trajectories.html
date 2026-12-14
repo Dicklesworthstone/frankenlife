@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Experiment trajectories · FrankenLife</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #eff9f4; background: #090f0d; }
+    * { box-sizing: border-box; }
+    body { max-width: 65rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    h1, h2 { line-height: 1.15; overflow-wrap: anywhere; } h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
+    p, label, dt { color: #bacdc2; } a { color: #76e39b; }
+    input, select, button { font: inherit; max-width: 100%; }
+    button, input::file-selector-button { padding: .45rem .9rem; border: 1px solid #496051; border-radius: .5rem; color: inherit; background: #183224; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    input[type=range] { width: 100%; accent-color: #76e39b; }
+    :focus-visible { outline: 2px solid #76e39b; outline-offset: 3px; }
+    .controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin: 1rem 0; }
+    .controls label { display: grid; gap: .25rem; }
+    output { display: block; margin: .8rem 0; }
+    section { border-top: 1px solid #314239; margin-top: 1.5rem; padding-top: 1rem; }
+    dl { display: flex; flex-wrap: wrap; gap: .75rem 2rem; font-variant-numeric: tabular-nums; }
+    dt { font-size: .85rem; } dd { margin: 0; overflow-wrap: anywhere; }
+    figure { margin: 1rem 0; } figcaption { font-weight: bold; }
+    canvas { display: block; width: 100%; height: 17rem; background: #040705; cursor: crosshair; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: .45rem .6rem; border-bottom: 1px solid #314239; text-align: right; vertical-align: top; }
+    th:first-child, td:first-child { text-align: left; }
+    .control-key { color: #76e39b; } .condition-key { color: #f4b866; }
+    .delta-key { color: #a9c5ff; }
+    .coverage, pre, #point-status { overflow-wrap: anywhere; white-space: pre-wrap; }
+    details { margin: .8rem 0; } summary { cursor: pointer; }
+    pre { padding: .75rem; background: #040705; font-size: .85rem; }
+    .hash { font-family: monospace; font-size: .8rem; overflow-wrap: anywhere; }
+  </style>
+  <script defer src="./trajectories.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="Local data viewers"><a href="./recording.html">Open a Cinema recording</a></nav>
+    <h1>Experiment trajectories</h1>
+    <p>Explore recovery across paired seeds from <code>flife trajectories</code>. Choose its NDJSON output.
+      The file stays in your browser; this page also works offline.</p>
+    <label>Trajectory export <input id="trajectory-file" type="file" accept=".ndjson,.jsonl,application/x-ndjson,application/json"></label>
+    <p>Up to 32 MiB, 50,000 measurement points, 4,096 seeds and 8,192 runs. Export selected measures to keep large experiments within these limits.</p>
+    <noscript><p>Enable JavaScript to open a trajectory export.</p></noscript>
+    <output id="load-status" role="status"></output>
+    <section id="experiment" hidden>
+      <h2 id="experiment-name"></h2>
+      <dl id="experiment-facts"></dl>
+      <p id="region"></p>
+      <div class="controls">
+        <label>Treatment condition <select id="condition"></select></label>
+        <label>Seed split <select id="split"><option value="discovery">Discovery</option><option value="held-out">Held-out</option></select></label>
+        <label>Measure <select id="measure"></select></label>
+      </div>
+      <p id="measure-definition"></p>
+      <p>Each mean uses only that tick’s paired, defined seeds. The cohort can change across ticks and measures.
+        Discovery and held-out results remain separate.</p>
+      <p id="series-status" role="status"></p>
+      <div id="plots" hidden>
+        <figure>
+          <figcaption>Observed means: <span class="control-key">● Control</span> · <span class="condition-key">■ Treatment</span></figcaption>
+          <canvas id="means-chart" role="img" aria-label="Control and treatment mean observations. Inspect exact values with the recorded tick controls below."></canvas>
+        </figure>
+        <figure>
+          <figcaption class="delta-key">Paired difference: treatment minus control</figcaption>
+          <canvas id="delta-chart" role="img" aria-label="Mean paired differences with the minimum and maximum observed seed differences. Inspect exact values with the recorded tick controls below."></canvas>
+        </figure>
+        <p>Markers are actual observations; gaps have no defined pair. Vertical bars show the observed minimum and maximum
+          paired-seed difference, <strong>not a confidence interval</strong>. Nothing is interpolated or filled with zero.
+          Click either chart or use the controls to inspect a recorded tick.</p>
+        <label>Recorded tick <input id="point-seek" type="range" min="0" max="0" value="0" step="1" aria-describedby="point-status"></label>
+        <div class="controls">
+          <button id="previous-point" type="button">Previous tick</button>
+          <button id="next-point" type="button">Next tick</button>
+        </div>
+        <form id="tick-form" class="controls">
+          <label>Exact tick <input id="tick-input" type="text" inputmode="numeric" pattern="[0-9]+" required></label>
+          <button type="submit">Inspect tick</button>
+        </form>
+        <output id="tick-status" role="status"></output>
+        <output id="point-status" role="status"></output>
+        <div class="table-scroll"><table>
+          <caption id="point-caption">Selected observation</caption>
+          <thead><tr><th scope="col">Statistic</th><th scope="col">Value</th></tr></thead>
+          <tbody id="point-values"></tbody>
+        </table></div>
+        <details open>
+          <summary>Seed coverage at this tick</summary>
+          <p>Paired seeds have both observations and both defined values. Unpaired seeds lack at least one observation at this exact tick.
+            Undefined seeds have both observations but at least one undefined value. Zero is a defined value.</p>
+          <dl id="point-coverage" class="coverage"></dl>
+        </details>
+      </div>
+      <section>
+        <h2>Run endings and history</h2>
+        <p>Earlier valid observations remain included after a failed, capacity-paused or error ending. An error can report final tick 0
+          while retaining later observed history. A missing run is shown explicitly.</p>
+        <div class="table-scroll"><table>
+          <caption id="runs-caption"></caption>
+          <thead><tr><th scope="col">Role / seed</th><th scope="col">Ending</th><th scope="col">Final tick</th><th scope="col">Samples</th><th scope="col">Observed ticks</th></tr></thead>
+          <tbody id="run-rows"></tbody>
+        </table></div>
+        <details><summary>Run identities recorded in the export</summary><div id="run-identities"></div></details>
+      </section>
+      <section>
+        <h2>Conditions and intervention protocols</h2>
+        <p>Declared commands are shown in protocol order. Their presence here describes the experiment design; run endings above show how far each run proceeded.</p>
+        <div id="condition-details"></div>
+      </section>
+      <details>
+        <summary>Export provenance and interpretation</summary>
+        <dl id="provenance"></dl>
+        <p>This viewer checks the stream’s structure, completion, counts and declared coverage. It does not have the original run artifacts
+          to recompute their recorded hashes.</p>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

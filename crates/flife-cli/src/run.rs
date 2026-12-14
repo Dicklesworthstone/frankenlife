@@ -1011,11 +1011,8 @@ impl RegionSampler {
         let mut lineages = std::mem::take(&mut self.lineages);
         let (measured, lineages) = handle
             .checkpoint_with(cx, move |world, _, _| {
-                let measured = world.measure_region_with_scratch(
-                    disk.center,
-                    disk.radius,
-                    &mut lineages,
-                );
+                let measured =
+                    world.measure_region_with_scratch(disk.center, disk.radius, &mut lineages);
                 (measured, lineages)
             })
             .await?;
@@ -1109,7 +1106,10 @@ async fn closing_sample(
     }
     let epoch = viewer.latest()?;
     if epoch.tick().get() != committed {
-        return Err(stale(epoch.tick().get(), "projection is not current".into()));
+        return Err(stale(
+            epoch.tick().get(),
+            "projection is not current".into(),
+        ));
     }
     tracker.sample(&epoch).map(Box::new)
 }
@@ -1220,7 +1220,12 @@ where
                         Until::WallSeconds(seconds) => Some(seconds),
                         _ => None,
                     };
-                    if let Record::Start { ticks, wall_seconds_limit, .. } = &mut start {
+                    if let Record::Start {
+                        ticks,
+                        wall_seconds_limit,
+                        ..
+                    } = &mut start
+                    {
                         *ticks = until;
                         *wall_seconds_limit = wall_limit;
                     }
@@ -1368,7 +1373,8 @@ where
                                 break Stop::WallElapsed {
                                     from_tick: opening_tick,
                                     requested_seconds: seconds.get(),
-                                    elapsed_millis: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                                    elapsed_millis: u64::try_from(elapsed.as_millis())
+                                        .unwrap_or(u64::MAX),
                                 };
                             }
                             sampler.sample_if_due(now);
@@ -1430,7 +1436,8 @@ where
                     let wall_interval = wall_limit.zip(resident).map(|(seconds, sampler)| {
                         let elapsed_millis = match &stop {
                             Stop::WallElapsed { elapsed_millis, .. } => *elapsed_millis,
-                            _ => u64::try_from(active_clock.elapsed().as_millis()).unwrap_or(u64::MAX),
+                            _ => u64::try_from(active_clock.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
                         };
                         Box::new(WallInterval {
                             from_tick: opening_tick,
@@ -1488,7 +1495,13 @@ where
                     } else {
                         handle.close(&cx).await?;
                     }
-                    Ok::<_, CoreError>((stop, tally, wall_interval, closing_observation_error, emit))
+                    Ok::<_, CoreError>((
+                        stop,
+                        tally,
+                        wall_interval,
+                        closing_observation_error,
+                        emit,
+                    ))
                 })
                 .await;
                 if preserve_pending

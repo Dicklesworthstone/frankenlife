@@ -1486,9 +1486,13 @@ pub const EXTRA_MEASURES: [Measure; 10] = [
     end("nutrient_energy", |m| m.field_carriers.map(|c| c.nutrient)),
     end("trail_energy", |m| m.field_carriers.and_then(|c| c.trail)),
     end("region_live", |m| m.region.map(|r| real(r.organisms))),
-    end("region_lineages_alive", |m| m.region.map(|r| real(r.lineages))),
+    end("region_lineages_alive", |m| {
+        m.region.map(|r| real(r.lineages))
+    }),
     end("region_cells", |m| m.region.map(|r| real(r.cells))),
-    end("region_organism_energy", |m| m.region.map(|r| r.organism_energy)),
+    end("region_organism_energy", |m| {
+        m.region.map(|r| r.organism_energy)
+    }),
     end("region_field_energy", |m| m.region.map(|r| r.field_energy)),
     end("region_nutrient_energy", |m| {
         m.region.map(|r| r.field_carriers.nutrient)
@@ -3229,7 +3233,14 @@ fn verify_import_row<'a>(
     if let Some((primary, path)) = primary
         && primary != row
     {
-        replica::verify(primary, &path, row, &src_records, manifest_val, &parsed_result)?;
+        replica::verify(
+            primary,
+            &path,
+            row,
+            &src_records,
+            manifest_val,
+            &parsed_result,
+        )?;
         if let Some(world) = retained_from_manifest(row)? {
             verify_retained_world(shard_dir, row, &world)?;
             if existing.is_some() && !staged_by_ordinal.contains_key(&row.ordinal) {
@@ -3324,11 +3335,14 @@ fn import_shards_into(
     shard_dirs: &[PathBuf],
 ) -> Result<(ImportSummary, BTreeSet<u64>), CoreError> {
     if shard_dirs.is_empty() {
-        return Ok((ImportSummary {
-            shards: 0,
-            imported: 0,
-            skipped_existing: 0,
-        }, BTreeSet::new()));
+        return Ok((
+            ImportSummary {
+                shards: 0,
+                imported: 0,
+                skipped_existing: 0,
+            },
+            BTreeSet::new(),
+        ));
     }
     let expected_identity = experiment.identity.to_hex();
     let dest_canon = std::fs::canonicalize(dest_dir).ok();
@@ -3522,11 +3536,14 @@ fn import_shards_into(
         verified_held_out,
     )?;
 
-    Ok((ImportSummary {
-        shards: shard_rows.len(),
-        imported: imp_disc + imp_held,
-        skipped_existing: skip_disc + skip_held,
-    }, verified_ordinals))
+    Ok((
+        ImportSummary {
+            shards: shard_rows.len(),
+            imported: imp_disc + imp_held,
+            skipped_existing: skip_disc + skip_held,
+        },
+        verified_ordinals,
+    ))
 }
 
 fn resolved_held_out_conditions(
@@ -4326,15 +4343,16 @@ fn run_one_cancellable(
         // A finished world still owns its backend buffers. Reserve regional
         // lineage scratch before the backend receives its allowance, not in
         // a second post-run admission which would omit those buffers.
-        let endpoint_observers = if experiment.spec.measurement_region.is_some() {
-            let maximum_count = usize::try_from(config.config().population.maximum_count)
-                .map_err(|_| CoreError::Overflow {
-                    quantity: "regional measurement population",
-                })?;
-            bytes_for::<LineageId>(maximum_count)
-        } else {
-            0
-        };
+        let endpoint_observers =
+            if experiment.spec.measurement_region.is_some() {
+                let maximum_count = usize::try_from(config.config().population.maximum_count)
+                    .map_err(|_| CoreError::Overflow {
+                        quantity: "regional measurement population",
+                    })?;
+                bytes_for::<LineageId>(maximum_count)
+            } else {
+                0
+            };
         crate::run::run_with_stop_and_observers(
             config,
             RunOptions {
@@ -4579,12 +4597,12 @@ fn check_declared_result(
         }
     }
     if measurement_region.is_some() {
-        let holdings = result.measures.ok_or_else(|| {
-            "completed without the declared regional endpoint payload".to_owned()
-        })?;
-        let region = holdings.region.ok_or_else(|| {
-            "completed without the declared regional endpoint payload".to_owned()
-        })?;
+        let holdings = result
+            .measures
+            .ok_or_else(|| "completed without the declared regional endpoint payload".to_owned())?;
+        let region = holdings
+            .region
+            .ok_or_else(|| "completed without the declared regional endpoint payload".to_owned())?;
         if ![
             region.organism_energy,
             region.field_energy,
@@ -4615,13 +4633,12 @@ fn check_declared_result(
                         .trail
                         .is_some_and(|value| value != 0.0)))
         {
-            return Err(
-                "has region energy without the organisms or field cells holding it".into(),
-            );
+            return Err("has region energy without the organisms or field cells holding it".into());
         }
-        if holdings.field_carriers.is_some_and(|whole| {
-            whole.trail.is_some() != region.field_carriers.trail.is_some()
-        }) {
+        if holdings
+            .field_carriers
+            .is_some_and(|whole| whole.trail.is_some() != region.field_carriers.trail.is_some())
+        {
             return Err("has inconsistent regional and whole-world trail availability".into());
         }
     }
@@ -4647,11 +4664,12 @@ pub(crate) fn check_declared_results(
     measurement_region: Option<Disk>,
 ) -> Result<(), CoreError> {
     for (run, result) in results {
-        check_declared_result(result, measures, measurement_region)
-            .map_err(|detail| CoreError::StateConflict {
+        check_declared_result(result, measures, measurement_region).map_err(|detail| {
+            CoreError::StateConflict {
                 operation: "read experiment catalog",
                 detail: format!("run {} {detail}", run.ordinal),
-            })?;
+            }
+        })?;
     }
     Ok(())
 }
@@ -5571,4 +5589,3 @@ ablation = "no-emission"
         );
     }
 }
-

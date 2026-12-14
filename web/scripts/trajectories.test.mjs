@@ -1,0 +1,448 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const {
+  TRAJECTORY_SCHEMA, LIMITS, losslessJson, exactJson, parseTrajectories,
+  seriesFor, exactTickIndex, chartModel, nearestPoint, createLocalLoader,
+} = require("../public/trajectories.js");
+
+// These are exact JSON numeric tokens. Two distinct seeds deliberately
+// collapse if their identities are first converted to JavaScript Number.
+const A = 9007199254740992n;
+const B = 9007199254740993n;
+const C = 18446744073709551615n;
+const DIGEST = "a".repeat(64);
+const definitions = {
+  population: { basis: "complete: committed live population", units: "organisms" },
+  trail_energy: { basis: "complete: committed trail-carrier energy holdings; undefined when unavailable", units: "ecological energy" },
+  field_gini: { basis: "sampled: field energy density averaged over recorded render-epoch texel blocks", units: "dimensionless" },
+  region_live: { basis: "complete: committed raw state in the declared periodic disk; field cells selected by their centres", units: "organisms" },
+};
+
+function encode(value) {
+  if (typeof value === "bigint") return String(value);
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(encode).join(",") + "]";
+  return "{" + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ":" + encode(item)).join(",") + "}";
+}
+
+function stream(records) { return records.map(encode).join("\n") + "\n"; }
+function kind(records, record) { return records.filter(row => row.record === record); }
+function firstPoint(records) { return kind(records, "point")[0]; }
+
+function fixture(measures = ["population", "trail_energy"]) {
+  const start = {
+    schema: TRAJECTORY_SCHEMA, record: "start", experiment: DIGEST, name: "Local recovery",
+    control: "baseline", ticks: 7n, metrics_every: 2n,
+    seeds: { discovery: [A, B, C], held_out: [7n] },
+    conditions: [
+      { name: "baseline", ablation: null, set: {} },
+      { name: "treated", ablation: null, set: { "world.side": "16.0" },
+        interventions: [{ kind: "shift-source", tick: 3n, source: 0n, displacement: [-2, 1] }] },
+      { name: "not-yet-run", ablation: null, set: {} },
+    ],
+    measures, definitions: measures.map(name => ({ name, ...definitions[name] })),
+    alignment: "union of recorded committed ticks; exact seed pairs; no interpolation",
+    history: "all validated historical observations, regardless of final run status",
+  };
+  if (measures.some(name => name.startsWith("region_"))) start.measurement_region = { center: [2, 3], radius: 4 };
+  const sources = [
+    { condition: "baseline", split: "discovery", seed: A, ticks: [2n, 4n, 6n, 7n] },
+    { condition: "baseline", split: "discovery", seed: B, ticks: [2n, 4n, 6n, 7n] },
+    { condition: "treated", split: "discovery", seed: A, ticks: [2n, 4n, 5n], status: "capacity-paused" },
+    { condition: "treated", split: "discovery", seed: B, ticks: [2n, 4n, 6n, 7n] },
+    { condition: "baseline", split: "held-out", seed: 7n, ticks: [2n, 7n] },
+    { condition: "treated", split: "held-out", seed: 7n, ticks: [2n, 7n], status: "error" },
+  ];
+  const sampled = measures.includes("field_gini");
+  const runs = sources.map((source, ordinal) => ({
+    schema: TRAJECTORY_SCHEMA, record: "run", ordinal: BigInt(ordinal),
+    condition: source.condition, split: source.split, seed: source.seed,
+    status: source.status || "reached", final_tick: source.status === "error" ? 0n : source.ticks.at(-1),
+    digest: source.status === "error" ? null : DIGEST, config_hash: DIGEST, records_sha256: DIGEST,
+    samples: BigInt(source.ticks.length), first_tick: source.ticks[0], last_tick: source.ticks.at(-1),
+    ...(sampled ? { first_epoch: 10n, last_epoch: 10n + 2n * BigInt(source.ticks.length - 1) } : {}),
+  }));
+  const value = (source, tick, measure) => {
+    if (measure === "trail_energy") {
+      if (tick === 4n || (source.seed === A && tick === 2n) || tick === 6n) return null;
+      return 0;
+    }
+    if (measure === "field_gini") return source.condition === "baseline" ? -5e-16 : -2e-16;
+    return source.condition === "baseline" ? 10 : tick === 7n ? 0 : 8;
+  };
+  const points = [];
+  for (const split of ["discovery", "held-out"]) {
+    const seeds = start.seeds[split === "held-out" ? "held_out" : split];
+    const ticks = [...new Set(sources.filter(source => source.split === split).flatMap(source => source.ticks))].sort((a, b) => a < b ? -1 : 1);
+    for (const tick of ticks) {
+      for (const measure of measures) {
+        const point = {
+          schema: TRAJECTORY_SCHEMA, record: "point", condition: "treated", control: "baseline", split, tick, measure,
+          basis: definitions[measure].basis, n: 0n, control_mean: null, condition_mean: null,
+          delta_mean: null, delta_min: null, delta_max: null,
+          paired_seeds: [], unpaired_seeds: [], undefined_seeds: [],
+        };
+        const controls = [], treatments = [], deltas = [];
+        for (const seed of seeds) {
+          const control = sources.find(source => source.condition === "baseline" && source.split === split && source.seed === seed && source.ticks.includes(tick));
+          const treatment = sources.find(source => source.condition === "treated" && source.split === split && source.seed === seed && source.ticks.includes(tick));
+          if (!control || !treatment) { point.unpaired_seeds.push(seed); continue; }
+          const a = value(control, tick, measure), b = value(treatment, tick, measure);
+          if (a === null || b === null) { point.undefined_seeds.push(seed); continue; }
+          point.paired_seeds.push(seed);
+          controls.push(a); treatments.push(b); deltas.push(b - a);
+        }
+        point.n = BigInt(controls.length);
+        if (controls.length) {
+          const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+          Object.assign(point, {
+            control_mean: mean(controls), condition_mean: mean(treatments), delta_mean: mean(deltas),
+            delta_min: Math.min(...deltas), delta_max: Math.max(...deltas),
+          });
+        }
+        points.push(point);
+      }
+    }
+  }
+  return [start, ...runs, ...points, { schema: TRAJECTORY_SCHEMA, record: "end", comparisons: 2n, points: BigInt(points.length) }];
+}
+
+test("lossless JSON retains adjacent large u64 identities and ordinary strings", () => {
+  const value = losslessJson('{"seeds":[9007199254740992,9007199254740993,18446744073709551615],"text":"seed 9007199254740993 \\"quoted\\"","zero":-0,"real":-2.5e-3}');
+  assert.deepEqual(value.seeds, [A, B, C]);
+  assert.equal(Number(A), Number(B));
+  assert.equal(value.text, 'seed 9007199254740993 "quoted"');
+  assert.equal(Object.is(value.zero, -0), true);
+  assert.equal(value.real, -0.0025);
+  assert.match(exactJson(value), /18446744073709551615/);
+});
+
+test("lossless JSON refuses duplicate keys, invalid syntax, excessive nesting and nonfinite values", () => {
+  for (const input of ['{"x":1,"x":2}', "[1,]", '{"x":}', "01", "1e400", '"bad\ntext"', '{"a":1}true', "[[".repeat(20) + "0" + "]]".repeat(20)]) {
+    assert.throws(() => losslessJson(input));
+  }
+  assert.equal(Object.getPrototypeOf(losslessJson('{"__proto__":{"x":1}}')), null);
+});
+
+test("imports exact seeds, both splits, controls and intervention protocols", () => {
+  const report = parseTrajectories(stream(fixture()));
+  assert.deepEqual(report.header.seeds.discovery, [String(A), String(B), String(C)]);
+  assert.equal(report.groups.length, 2);
+  assert.equal(report.pointCount, 14);
+  assert.equal(report.runs.length, 6);
+  assert.equal(report.header.conditions[1].interventions[0].tick, 3n);
+  assert.equal(seriesFor(report, "treated", "discovery", "population")[0].n, 2);
+  assert.deepEqual(seriesFor(report, "treated", "held-out", "population").map(point => point.tick), [2n, 7n]);
+  assert.deepEqual(seriesFor(report, "not-yet-run", "discovery", "population"), []);
+});
+
+test("keeps missing, undefined and zero distinct at exact observed ticks", () => {
+  const report = parseTrajectories(stream(fixture()));
+  const population = seriesFor(report, "treated", "discovery", "population");
+  assert.deepEqual(population.map(point => point.tick), [2n, 4n, 5n, 6n, 7n]);
+  assert.deepEqual(population[2].unpaired_seeds, [String(A), String(B), String(C)]);
+  assert.equal(population[2].condition_mean, null);
+  assert.equal(population[4].condition_mean, 0);
+  assert.equal(population[4].delta_mean, -10);
+  const trails = seriesFor(report, "treated", "discovery", "trail_energy");
+  assert.deepEqual(trails[0].undefined_seeds, [String(A)]);
+  assert.deepEqual(trails[0].paired_seeds, [String(B)]);
+  assert.equal(trails[0].delta_mean, 0);
+  assert.equal(trails[1].n, 0);
+  assert.equal(trails[1].delta_mean, null);
+});
+
+test("retains history after capacity pauses, failures and errors with final tick zero", () => {
+  const records = fixture();
+  const runs = kind(records, "run");
+  runs[3].status = "failed";
+  const report = parseTrajectories(stream(records));
+  assert.equal(report.runs[2].status, "capacity-paused");
+  assert.equal(report.runs[3].status, "failed");
+  assert.equal(report.runs[5].final_tick, 0n);
+  assert.equal(report.runs[5].last_tick, 7n);
+  assert.equal(seriesFor(report, "treated", "held-out", "population").at(-1).n, 1);
+});
+
+test("counts comparisons with no observations using cataloged treatment splits", () => {
+  const records = fixture();
+  const heldTreatment = kind(records, "run").at(-1);
+  Object.assign(heldTreatment, { samples: 0n, first_tick: null, last_tick: null });
+  const filtered = records.filter(row => !(row.split === "held-out" && (row.record === "point" || row.condition === "baseline")));
+  filtered.at(-1).points = BigInt(kind(filtered, "point").length);
+  const report = parseTrajectories(stream(filtered));
+  assert.equal(report.groups.length, 2);
+  assert.deepEqual(report.groups[1].ticks, []);
+  assert.deepEqual(seriesFor(report, "treated", "held-out", "population"), []);
+});
+
+test("accepts signed sampled diagnostics and checks their epoch metadata", () => {
+  const records = fixture(["field_gini"]);
+  const report = parseTrajectories(stream(records));
+  assert.equal(report.header.definitions[0].units, "dimensionless");
+  assert.equal(seriesFor(report, "treated", "discovery", "field_gini")[0].control_mean, -5e-16);
+  delete kind(records, "run")[0].last_epoch;
+  assert.throws(() => parseTrajectories(stream(records)), /epoch/i);
+});
+
+test("regional measures require a disk; global-only output may also retain it", () => {
+  const regional = fixture(["region_live"]);
+  const report = parseTrajectories(stream(regional));
+  assert.deepEqual(report.header.measurement_region.center, [2, 3]);
+  assert.equal(report.header.measurement_region.radius, 4);
+  delete regional[0].measurement_region;
+  assert.throws(() => parseTrajectories(stream(regional)), /disk/);
+  const global = fixture();
+  global[0].measurement_region = { center: [0, 0], radius: 1 };
+  assert.equal(parseTrajectories(stream(global)).header.measurement_region.radius, 1);
+});
+
+test("refuses incomplete output, a second start, trailing records and wrong counts", () => {
+  const valid = fixture();
+  assert.throws(() => parseTrajectories(stream(valid.slice(0, -1))), /Incomplete/);
+  assert.throws(() => parseTrajectories(stream(valid.slice(1))), /start record/);
+  assert.throws(() => parseTrajectories(stream([valid[0], ...valid])), /start record/);
+  assert.throws(() => parseTrajectories(stream([...valid, valid.at(-1)])), /after the end/);
+  for (const field of ["points", "comparisons"]) {
+    const records = fixture();
+    records.at(-1)[field]++;
+    assert.throws(() => parseTrajectories(stream(records)), /count/);
+  }
+});
+
+test("refuses missing measures, repeated ticks, reordered groups and late run records", () => {
+  const missing = fixture();
+  missing.splice(missing.indexOf(firstPoint(missing)) + 1, 1);
+  missing.at(-1).points--;
+  assert.throws(() => parseTrajectories(stream(missing)), /measure/);
+  const repeated = fixture();
+  kind(repeated, "point")[2].tick = 2n;
+  assert.throws(() => parseTrajectories(stream(repeated)), /increase/);
+  const reordered = fixture();
+  const points = kind(reordered, "point");
+  const start = reordered.indexOf(points[0]);
+  reordered.splice(start, points.length, ...points.slice(-4), ...points.slice(0, -4));
+  assert.throws(() => parseTrajectories(stream(reordered)), /order/);
+  const late = fixture();
+  const [run] = late.splice(1, 1);
+  late.splice(late.length - 1, 0, run);
+  assert.throws(() => parseTrajectories(stream(late)), /history|precede/);
+});
+
+test("refuses contradictory seed partitions and count/null/range claims", () => {
+  const mutations = [
+    records => { firstPoint(records).n = 1n; },
+    records => { firstPoint(records).paired_seeds = [A, A]; },
+    records => { firstPoint(records).paired_seeds = [B, A]; },
+    records => { firstPoint(records).unpaired_seeds = []; },
+    records => { firstPoint(records).unpaired_seeds = [99n]; },
+    records => { firstPoint(records).control_mean = null; },
+    records => { firstPoint(records).delta_min = 4; },
+    records => { firstPoint(records).delta_mean = 100; },
+    records => { kind(records, "point")[4].delta_mean = 0; },
+  ];
+  for (const mutate of mutations) {
+    const records = fixture();
+    mutate(records);
+    assert.throws(() => parseTrajectories(stream(records)));
+  }
+});
+
+test("unpaired coverage cannot contradict both runs' observed endpoint ticks", () => {
+  const records = fixture(["population"]);
+  const point = kind(records, "point").find(point => point.split === "held-out" && point.tick === 2n);
+  Object.assign(point, { n: 0n, paired_seeds: [], unpaired_seeds: [7n],
+    control_mean: null, condition_mean: null, delta_mean: null, delta_min: null, delta_max: null });
+  assert.throws(() => parseTrajectories(stream(records)), /endpoint|unpaired/i);
+});
+
+test("refuses malformed identities, metadata, units, disk and intervention fields", () => {
+  const mutations = [
+    records => { records[0].schema = "other.v1"; },
+    records => { records[0].experiment = "invalid"; },
+    records => { records[0].metrics_every = 0n; },
+    records => { records[0].seeds.discovery[0] = C + 1n; },
+    records => { records[0].seeds.discovery[0] = String(A); },
+    records => { records[0].seeds.held_out = [A]; },
+    records => { records[0].conditions[1].name = "baseline"; },
+    records => { records[0].definitions[0].units = null; },
+    records => { firstPoint(records).basis = "complete: invented"; },
+    records => { records[0].measurement_region = { center: [-1, 0], radius: 1 }; },
+    records => { records[0].conditions[1].interventions[0].tick = -1n; },
+    records => { records[0].conditions[1].interventions[0].displacement = [1]; },
+    records => { records[0].conditions[1].set["world.side"] = 16n; },
+  ];
+  for (const mutate of mutations) {
+    const records = fixture();
+    mutate(records);
+    assert.throws(() => parseTrajectories(stream(records)));
+  }
+});
+
+test("validates run membership, status, hashes, ordinals and observation counts", () => {
+  const mutations = [
+    records => { kind(records, "run")[1].seed = A; },
+    records => { kind(records, "run")[1].ordinal = 0n; },
+    records => { kind(records, "run")[0].status = "extinct"; },
+    records => { kind(records, "run")[0].digest = null; },
+    records => { kind(records, "run")[0].final_tick = 6n; },
+    records => { kind(records, "run")[0].records_sha256 = "bad"; },
+    records => { kind(records, "run")[0].config_hash = ""; },
+    records => { kind(records, "run")[0].samples = 2n; },
+    records => { kind(records, "run")[0].samples = 6n; },
+    records => { kind(records, "run")[0].first_tick = null; },
+    records => { kind(records, "run")[0].first_tick = 1n; },
+  ];
+  for (const mutate of mutations) {
+    const records = fixture();
+    mutate(records);
+    assert.throws(() => parseTrajectories(stream(records)));
+  }
+});
+
+test("does not require separately accumulated means to subtract bit for bit", () => {
+  const records = fixture(["population"]);
+  const point = firstPoint(records);
+  point.control_mean = 1e16;
+  point.condition_mean = 1e16;
+  point.delta_mean = 0.5;
+  point.delta_min = 0;
+  point.delta_max = 1;
+  const parsed = parseTrajectories(stream(records));
+  assert.equal(parsed.groups[0].measures.get("population")[0].delta_mean, 0.5);
+});
+
+test("exact tick selection and chart positions retain adjacent large u64 ticks", () => {
+  const records = fixture();
+  const offset = C - 7n;
+  records[0].ticks = C;
+  for (const row of kind(records, "run")) {
+    row.first_tick += offset;
+    row.last_tick += offset;
+    if (row.final_tick !== 0n) row.final_tick += offset;
+  }
+  for (const point of kind(records, "point")) point.tick += offset;
+  const points = seriesFor(parseTrajectories(stream(records)), "treated", "discovery", "population");
+  const model = chartModel(points);
+  assert.deepEqual(model.points.map(point => point.x), [0, 0.4, 0.6, 0.8, 1]);
+  assert.equal(exactTickIndex(points, String(C - 1n)), 3);
+  assert.equal(exactTickIndex(points, String(C - 4n)), -1);
+  assert.equal(exactTickIndex(points, String(C + 1n)), -1);
+  assert.equal(exactTickIndex(points, "2.0"), -1);
+  assert.equal(nearestPoint(model.points, 0.6), 2);
+  assert.equal(nearestPoint(model.points, -10), 0);
+  assert.equal(nearestPoint(model.points, 10), 4);
+});
+
+test("chart normalization handles signed floating extremes, constant zero and null gaps", () => {
+  const point = (tick, a, b, delta, min = delta, max = delta) => ({
+    tick, control_mean: a, condition_mean: b, delta_mean: delta, delta_min: min, delta_max: max,
+  });
+  const maximum = Number.MAX_VALUE;
+  const model = chartModel([
+    point(1n, -maximum, maximum, 0, -maximum, maximum),
+    point(2n, null, null, null),
+    point(3n, maximum, -maximum, Number.MIN_VALUE, -maximum, maximum),
+  ]);
+  assert.deepEqual(model.points[1], { x: 0.5, control: null, condition: null, delta: null, low: null, high: null });
+  assert.equal(model.points[0].control, 1);
+  assert.equal(model.points[0].condition, 0);
+  for (const values of model.points) for (const value of Object.values(values)) assert.ok(value === null || Number.isFinite(value));
+  const zero = chartModel([point(5n, 0, 0, 0)]);
+  assert.deepEqual(zero.points[0], { x: 0.5, control: 0.5, condition: 0.5, delta: 0.5, low: 0.5, high: 0.5 });
+  assert.equal(chartModel([point(5n, null, null, null)]).means, null);
+  assert.equal(chartModel([]).deltas, null);
+  assert.equal(nearestPoint([], 0.5), -1);
+});
+
+test("keeps treatment groups and their point-specific control cohorts independent", () => {
+  const records = fixture();
+  const header = records[0];
+  header.conditions.push({ name: "second", ablation: null, set: {} });
+  const runs = kind(records, "run");
+  const secondRun = { ...runs[3], ordinal: 6n, condition: "second" };
+  const original = kind(records, "point");
+  const secondPoints = original.filter(point => point.split === "discovery" && point.tick !== 5n).map(point => {
+    const undefinedValue = point.measure === "trail_energy" && (point.tick === 4n || point.tick === 6n);
+    const control = point.measure === "population" ? 12 : 0;
+    const treatment = point.measure === "population" ? 20 : 0;
+    return { ...point, condition: "second", paired_seeds: undefinedValue ? [] : [B],
+      unpaired_seeds: [A, C], undefined_seeds: undefinedValue ? [B] : [], n: undefinedValue ? 0n : 1n,
+      control_mean: undefinedValue ? null : control, condition_mean: undefinedValue ? null : treatment,
+      delta_mean: undefinedValue ? null : treatment - control, delta_min: undefinedValue ? null : treatment - control,
+      delta_max: undefinedValue ? null : treatment - control };
+  });
+  const allPoints = [...original.filter(point => point.split === "discovery"), ...secondPoints,
+    ...original.filter(point => point.split === "held-out")];
+  const report = parseTrajectories(stream([header, ...runs, secondRun, ...allPoints,
+    { schema: TRAJECTORY_SCHEMA, record: "end", comparisons: 3n, points: BigInt(allPoints.length) }]));
+  assert.deepEqual(report.groups.map(group => [group.condition, group.split]), [
+    ["treated", "discovery"], ["second", "discovery"], ["treated", "held-out"],
+  ]);
+  const first = seriesFor(report, "treated", "discovery", "population")[0];
+  const second = seriesFor(report, "second", "discovery", "population")[0];
+  assert.equal(first.control_mean, 10);
+  assert.equal(second.control_mean, 12);
+  assert.equal(second.condition_mean, 20);
+  assert.equal(second.n, 1);
+  assert.deepEqual(seriesFor(report, "second", "held-out", "population"), []);
+});
+
+function localFile(records, name = "local.ndjson") {
+  const text = stream(records);
+  return { name, size: Buffer.byteLength(text), text: async () => text };
+}
+
+test("local loader validates before replacement and keeps the previous report on errors", async () => {
+  const states = [];
+  const loader = createLocalLoader(state => states.push(state));
+  assert.equal(await loader.load(localFile(fixture())), true);
+  const previous = loader.state.report;
+  assert.equal(await loader.load(localFile(fixture().slice(0, -1), "truncated.ndjson")), false);
+  assert.equal(loader.state.report, previous);
+  assert.equal(loader.state.filename, "local.ndjson");
+  assert.match(loader.state.error, /Incomplete/);
+  assert.equal(loader.state.busy, false);
+  assert.ok(states.some(state => state.busy));
+  assert.equal(await loader.load({ name: "unreadable", size: 4, text: async () => { throw new Error("Read failed"); } }), false);
+  assert.equal(loader.state.report, previous);
+});
+
+test("oversized files are refused before reading and concurrent loads keep the latest selection", async () => {
+  const loader = createLocalLoader();
+  let read = false;
+  assert.equal(await loader.load({ size: LIMITS.fileBytes + 1, text: async () => { read = true; return ""; } }), false);
+  assert.equal(read, false);
+  let release;
+  const delayed = { size: 1, name: "old.ndjson", text: () => new Promise(resolve => { release = resolve; }) };
+  const pending = loader.load(delayed);
+  const latest = fixture();
+  latest[0].name = "Latest selection";
+  assert.equal(await loader.load(localFile(latest, "latest.ndjson")), true);
+  release(stream(fixture()));
+  assert.equal(await pending, false);
+  assert.equal(loader.state.filename, "latest.ndjson");
+  assert.equal(loader.state.report.header.name, "Latest selection");
+});
+
+test("bounded input rejects oversized lines, too many seeds and too many points", () => {
+  assert.throws(() => parseTrajectories('"' + "x".repeat(LIMITS.lineBytes) + '"'), /Record exceeds/);
+  const seeds = fixture();
+  seeds[0].seeds.discovery = Array.from({ length: LIMITS.seeds + 1 }, (_, index) => BigInt(index));
+  assert.throws(() => parseTrajectories(stream(seeds)), /limit/);
+  // Keep each row short enough to exercise the point limit before the file limit.
+  const records = fixture(["population"]);
+  records[0].seeds = { discovery: [A], held_out: [] };
+  records[0].ticks = BigInt(LIMITS.points + 1);
+  const runs = kind(records, "run").filter(run => run.split === "discovery" && run.seed === A);
+  for (const run of runs) Object.assign(run, {
+    status: "reached", final_tick: records[0].ticks, samples: records[0].ticks, first_tick: 1n, last_tick: records[0].ticks,
+  });
+  const point = { ...firstPoint(records), paired_seeds: [A], unpaired_seeds: [], n: 1n };
+  const many = [records[0], ...runs, ...Array.from({ length: LIMITS.points + 1 }, (_, index) => ({ ...point, tick: BigInt(index + 1) })),
+    { schema: TRAJECTORY_SCHEMA, record: "end", comparisons: 1n, points: BigInt(LIMITS.points + 1) }];
+  assert.throws(() => parseTrajectories(stream(many)), /Point count exceeds/);
+});
+

@@ -180,7 +180,7 @@ jobs:
       - name: Test historical Cinema recordings
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
-          node --test web/scripts/recording.test.mjs
+          node --test web/scripts/recording.test.mjs web/scripts/trajectories.test.mjs
           cargo -Z git=shallow-deps test --locked -p flife-cli --bin flife historical_render_
           cargo -Z git=shallow-deps test --locked -p flife-cli --test render_run
 

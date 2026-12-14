@@ -1097,6 +1097,13 @@ flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-
 flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > regional-recovery.ndjson
 ```
 
+Open [the local experiment viewer](web/public/trajectories.html), also shipped as `trajectories.html`
+in the offline package, and choose the resulting NDJSON file. Select a treatment, discovery or held-out
+split, and measurement to inspect recorded control/treatment means or paired differences over time.
+Each selected tick shows its exact aggregates and paired, missing and undefined seeds; the run table
+retains failed and paused endings. Difference bars show the observed range across usable seed pairs,
+not a confidence interval. The file stays in the browser, and no values are filled between observations.
+
 The trajectory command reads the experiment catalog and run records without rerunning worlds or changing the
 experiment directory. Its `frankenlife.trajectories.v1` NDJSON stream contains:
 

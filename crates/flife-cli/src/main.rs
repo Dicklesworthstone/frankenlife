@@ -176,7 +176,12 @@ impl RegionBrushFlags {
                 .copied()
                 .map(ScheduledCommand::from),
         );
-        commands.extend(self.trail_regions.iter().copied().map(ScheduledCommand::from));
+        commands.extend(
+            self.trail_regions
+                .iter()
+                .copied()
+                .map(ScheduledCommand::from),
+        );
         commands.extend(
             self.field_removals
                 .iter()
@@ -354,7 +359,11 @@ enum Command {
         /// The run directory `flife run --run-dir` made.
         run_dir: PathBuf,
         /// The committed tick to reach.
-        #[arg(long, required_unless_present = "wall_seconds", conflicts_with = "wall_seconds")]
+        #[arg(
+            long,
+            required_unless_present = "wall_seconds",
+            conflicts_with = "wall_seconds"
+        )]
         until: Option<u64>,
         /// Run for this many elapsed seconds after restoring and admitting commands.
         #[arg(long, value_name = "SECONDS")]
@@ -1080,7 +1089,13 @@ fn main() -> ExitCode {
             exit(match (wall_seconds, persistence) {
                 (Some(seconds), Some(persistence)) => run_with_signal_cancel(|token| {
                     flife_cli::run_for_wall_seconds(
-                        &config, options, &scheduled, Some(&persistence), seconds, Some(token), print,
+                        &config,
+                        options,
+                        &scheduled,
+                        Some(&persistence),
+                        seconds,
+                        Some(token),
+                        print,
                     )
                 }),
                 (Some(seconds), None) => flife_cli::run_for_wall_seconds(
@@ -1088,7 +1103,12 @@ fn main() -> ExitCode {
                 ),
                 (None, Some(persistence)) => run_with_signal_cancel(|token| {
                     flife_cli::run_saved_interruptibly(
-                        &config, options, &scheduled, &persistence, token, print,
+                        &config,
+                        options,
+                        &scheduled,
+                        &persistence,
+                        token,
+                        print,
                     )
                 }),
                 (None, None) => flife_cli::run_with(&config, options, &scheduled, None, print),
@@ -1395,7 +1415,12 @@ fn main() -> ExitCode {
             let horizon = match (until, wall_seconds) {
                 (Some(tick), None) => Until::Tick(tick),
                 (None, Some(seconds)) => Until::WallSeconds(seconds),
-                _ => return fail("invalid_config", "choose --until or --wall-seconds".to_owned()),
+                _ => {
+                    return fail(
+                        "invalid_config",
+                        "choose --until or --wall-seconds".to_owned(),
+                    );
+                }
             };
             exit(run_with_signal_cancel(|token| {
                 flife_cli::resume_with_interrupt(
@@ -1461,7 +1486,9 @@ fn main() -> ExitCode {
 /// an error record) for one refused.
 fn exit(finished: Result<flife_cli::Finished, flife_core::CoreError>) -> ExitCode {
     match finished {
-        Ok(finished) if matches!(finished.stop, Stop::Reached | Stop::WallElapsed { .. }) => ExitCode::SUCCESS,
+        Ok(finished) if matches!(finished.stop, Stop::Reached | Stop::WallElapsed { .. }) => {
+            ExitCode::SUCCESS
+        }
         Ok(_) => ExitCode::from(1),
         Err(error) => fail(error.kind(), error.to_string()),
     }
@@ -1793,8 +1820,13 @@ mod tests {
         assert!(Cli::try_parse_from(["flife", "trajectories"]).is_err());
         assert!(Cli::try_parse_from(["flife", "trajectories", "first", "second"]).is_err());
         let selected = Cli::try_parse_from([
-            "flife", "trajectories", "saved-ensemble", "--measure",
-            "field_energy,mean_speed", "--measure", "field_gini",
+            "flife",
+            "trajectories",
+            "saved-ensemble",
+            "--measure",
+            "field_energy,mean_speed",
+            "--measure",
+            "field_gini",
         ])
         .expect("repeatable and comma-delimited measures");
         let Some(Command::Trajectories { measures, .. }) = selected.command else {

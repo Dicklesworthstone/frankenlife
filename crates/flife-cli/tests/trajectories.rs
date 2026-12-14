@@ -179,7 +179,9 @@ fn regional_design(
     conditions: &str,
     seeds: &str,
 ) -> Experiment {
-    let base = validate(config.clone()).expect("regional base").canonical_toml();
+    let base = validate(config.clone())
+        .expect("regional base")
+        .canonical_toml();
     let mut spec = design(config, ticks, every, conditions, seeds).spec;
     spec.extra_measures = REGIONAL_MEASURES.map(str::to_owned).to_vec();
     spec.measurement_region = Some(REGION);
@@ -436,11 +438,7 @@ fn rewrite_metric_records(
     });
 }
 
-fn rewrite_records(
-    row: &mut CatalogedRun,
-    bytes: &mut Vec<u8>,
-    mut edit: impl FnMut(&mut Value),
-) {
+fn rewrite_records(row: &mut CatalogedRun, bytes: &mut Vec<u8>, mut edit: impl FnMut(&mut Value)) {
     let mut records: Vec<Value> = std::str::from_utf8(bytes)
         .expect("source UTF-8")
         .lines()
@@ -498,22 +496,49 @@ amount = 8.0
     assert_eq!(records[0]["measures"], json!(names));
     for condition in ["local", "remote"] {
         for split in [DISCOVERY, HELD_OUT] {
-            let points: Vec<_> = records.iter().filter(|record| {
-                record["record"] == "point" && record["condition"] == condition
-                    && record["split"] == split && record["measure"] == "region_field_energy"
-            }).collect();
-            assert_eq!(points.iter().map(|point| point["tick"].as_u64().expect("tick"))
-                .collect::<Vec<_>>(), [2, 4, 6, 7]);
+            let points: Vec<_> = records
+                .iter()
+                .filter(|record| {
+                    record["record"] == "point"
+                        && record["condition"] == condition
+                        && record["split"] == split
+                        && record["measure"] == "region_field_energy"
+                })
+                .collect();
+            assert_eq!(
+                points
+                    .iter()
+                    .map(|point| point["tick"].as_u64().expect("tick"))
+                    .collect::<Vec<_>>(),
+                [2, 4, 6, 7]
+            );
             for point in points {
                 let after = point["tick"].as_u64().expect("tick") > 2;
-                assert_eq!(point["control_mean"], 10.0, "five known seam cells at energy two");
-                assert_eq!(point["delta_mean"], if after && condition == "local" { 8.0 } else { 0.0 });
+                assert_eq!(
+                    point["control_mean"], 10.0,
+                    "five known seam cells at energy two"
+                );
+                assert_eq!(
+                    point["delta_mean"],
+                    if after && condition == "local" {
+                        8.0
+                    } else {
+                        0.0
+                    }
+                );
             }
         }
     }
     for point in records.iter().filter(|record| record["record"] == "point") {
         if point["measure"] == "field_energy" {
-            assert_eq!(point["delta_mean"], if point["tick"].as_u64().expect("tick") > 2 { 8.0 } else { 0.0 });
+            assert_eq!(
+                point["delta_mean"],
+                if point["tick"].as_u64().expect("tick") > 2 {
+                    8.0
+                } else {
+                    0.0
+                }
+            );
         }
         if point["measure"] == "region_cells" {
             assert_eq!(point["control_mean"], 5.0);
@@ -522,18 +547,37 @@ amount = 8.0
         if point["measure"] == "region_trail_energy" {
             assert_eq!(point["n"], 0);
             assert!(point["delta_mean"].is_null());
-            assert!(!point["undefined_seeds"].as_array().expect("seeds").is_empty());
+            assert!(
+                !point["undefined_seeds"]
+                    .as_array()
+                    .expect("seeds")
+                    .is_empty()
+            );
         }
     }
     let output = common::output(
         Command::new(env!("CARGO_BIN_EXE_flife"))
-            .arg("trajectories").arg(&out)
-            .args(["--measure", "region_field_energy,field_energy,region_field_energy"]),
+            .arg("trajectories")
+            .arg(&out)
+            .args([
+                "--measure",
+                "region_field_energy,field_energy,region_field_energy",
+            ]),
     );
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let cli_records: Vec<Value> = std::str::from_utf8(&output.stdout).expect("UTF-8")
-        .lines().map(|line| serde_json::from_str(line).expect("CLI JSON")).collect();
-    assert_eq!(cli_records, read_selected(&out, &["region_field_energy", "field_energy"]));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cli_records: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("CLI JSON"))
+        .collect();
+    assert_eq!(
+        cli_records,
+        read_selected(&out, &["region_field_energy", "field_energy"])
+    );
     assert_eq!(snapshot(&out), before);
 
     // The same endpoint-only design still has complete global trajectories;
@@ -547,17 +591,32 @@ amount = 8.0
     let (legacy_rows, _) = raw_samples(&legacy_dir);
     assert!(read(&legacy_dir)[0].get("measurement_region").is_none());
     for row in &rows {
-        let original = legacy_rows.iter().find(|original| original.ordinal == row.ordinal)
+        let original = legacy_rows
+            .iter()
+            .find(|original| original.ordinal == row.ordinal)
             .expect("same world");
         let observed: RunResult = serde_json::from_str(&row.result).expect("observed result");
         let original: RunResult = serde_json::from_str(&original.result).expect("original result");
-        assert_eq!(observed.digest, original.digest, "sampling leaves the world unchanged");
+        assert_eq!(
+            observed.digest, original.digest,
+            "sampling leaves the world unchanged"
+        );
     }
     let mut emitted = 0;
     let error = trajectories::trajectories_with_measures(
-        &legacy_dir, &["region_field_energy".to_owned()], |_| { emitted += 1; Ok(()) },
-    ).expect_err("endpoint-only histories have no regional trajectory");
-    assert!(error.to_string().contains("regional trajectories were not recorded"));
+        &legacy_dir,
+        &["region_field_energy".to_owned()],
+        |_| {
+            emitted += 1;
+            Ok(())
+        },
+    )
+    .expect_err("endpoint-only histories have no regional trajectory");
+    assert!(
+        error
+            .to_string()
+            .contains("regional trajectories were not recorded")
+    );
     assert_eq!(emitted, 0);
 }
 
@@ -599,11 +658,29 @@ name = "unavailable"
     for point in records.iter().filter(|record| record["record"] == "point") {
         if point["condition"] == "unavailable" {
             assert_eq!(point["n"], 0);
-            assert!(point["undefined_seeds"].as_array().expect("undefined").is_empty());
-            assert!(!point["unpaired_seeds"].as_array().expect("unpaired").is_empty());
+            assert!(
+                point["undefined_seeds"]
+                    .as_array()
+                    .expect("undefined")
+                    .is_empty()
+            );
+            assert!(
+                !point["unpaired_seeds"]
+                    .as_array()
+                    .expect("unpaired")
+                    .is_empty()
+            );
         } else {
-            assert_eq!(point["control_mean"], 0.0, "enabled empty trail is measured");
-            assert!(point["undefined_seeds"].as_array().expect("undefined").is_empty());
+            assert_eq!(
+                point["control_mean"], 0.0,
+                "enabled empty trail is measured"
+            );
+            assert!(
+                point["undefined_seeds"]
+                    .as_array()
+                    .expect("undefined")
+                    .is_empty()
+            );
             if point["tick"] == 2 {
                 assert_eq!(point["condition_mean"], 0.0);
             } else {
@@ -619,9 +696,11 @@ name = "unavailable"
     let records = read_selected(&partial, &REGIONAL_MEASURES);
     verify_points(&experiment, &records, &samples);
     assert!(records.iter().any(|record| record["record"] == "point"
-        && record["condition"] == "pulse" && record["split"] == DISCOVERY
+        && record["condition"] == "pulse"
+        && record["split"] == DISCOVERY
         && record["measure"] == "region_trail_energy"
-        && record["paired_seeds"] == json!([11]) && record["unpaired_seeds"] == json!([12])));
+        && record["paired_seeds"] == json!([11])
+        && record["unpaired_seeds"] == json!([12])));
 }
 
 #[test]
@@ -637,8 +716,13 @@ fn declared_regional_payloads_are_checked_before_output_even_for_global_measures
         enabled_features: vec!["dual-carrier-trails".into()],
         ..Default::default()
     });
-    let experiment = regional_design(config, 4, 2,
-        "[[conditions]]\nname = \"treatment\"", "discovery = [11]\nheld_out = []");
+    let experiment = regional_design(
+        config,
+        4,
+        2,
+        "[[conditions]]\nname = \"treatment\"",
+        "discovery = [11]\nheld_out = []",
+    );
     let out = root.join("genuine");
     run(&experiment, &out);
     type Mutation = (&'static str, fn(&mut Value));
@@ -646,24 +730,43 @@ fn declared_regional_payloads_are_checked_before_output_even_for_global_measures
         ("missing-region", |record| {
             record.as_object_mut().expect("record").remove("region");
         }),
-        ("null-region", |record| { record["region"] = Value::Null; }),
-        ("negative-energy", |record| { record["region"]["organism_energy"] = json!(-1.0); }),
+        ("null-region", |record| {
+            record["region"] = Value::Null;
+        }),
+        ("negative-energy", |record| {
+            record["region"]["organism_energy"] = json!(-1.0);
+        }),
         ("impossible-organisms", |record| {
-            record["region"]["organisms"] = json!(record["population"]["live"].as_u64().expect("live") + 1);
+            record["region"]["organisms"] =
+                json!(record["population"]["live"].as_u64().expect("live") + 1);
         }),
         ("impossible-lineages", |record| {
-            record["region"]["lineages"] = json!(record["region"]["organisms"].as_u64().expect("organisms") + 1);
+            record["region"]["lineages"] =
+                json!(record["region"]["organisms"].as_u64().expect("organisms") + 1);
         }),
-        ("wrong-total", |record| { record["region"]["total_energy"] = json!(-0.5); }),
-        ("no-cells", |record| { record["region"]["cells"] = json!(0); }),
+        ("wrong-total", |record| {
+            record["region"]["total_energy"] = json!(-0.5);
+        }),
+        ("no-cells", |record| {
+            record["region"]["cells"] = json!(0);
+        }),
         ("missing-trail", |record| {
-            record["region"]["field_carriers"].as_object_mut().expect("carriers").remove("trail");
+            record["region"]["field_carriers"]
+                .as_object_mut()
+                .expect("carriers")
+                .remove("trail");
         }),
-        ("absent-trail", |record| { record["region"]["field_carriers"]["trail"] = Value::Null; }),
+        ("absent-trail", |record| {
+            record["region"]["field_carriers"]["trail"] = Value::Null;
+        }),
         ("changing-coverage", |record| {
-            if record["tick"] == 2 { record["region"]["cells"] = json!(6); }
+            if record["tick"] == 2 {
+                record["region"]["cells"] = json!(6);
+            }
         }),
-        ("endpoint-disagrees", |record| { record["region"]["cells"] = json!(6); }),
+        ("endpoint-disagrees", |record| {
+            record["region"]["cells"] = json!(6);
+        }),
     ];
     for (label, edit) in mutations {
         let altered = root.join(label);
@@ -673,9 +776,18 @@ fn declared_regional_payloads_are_checked_before_output_even_for_global_measures
         });
         rejected_without_output(&altered);
         let mut emitted = 0;
-        assert!(trajectories::trajectories_with_measures(
-            &altered, &["region_total_energy".to_owned()], |_| { emitted += 1; Ok(()) },
-        ).is_err(), "{label}");
+        assert!(
+            trajectories::trajectories_with_measures(
+                &altered,
+                &["region_total_energy".to_owned()],
+                |_| {
+                    emitted += 1;
+                    Ok(())
+                },
+            )
+            .is_err(),
+            "{label}"
+        );
         assert_eq!(emitted, 0, "{label}");
     }
     // Match the corrupt endpoint as well, so the grid bound is independently
@@ -697,8 +809,13 @@ fn declared_regional_payloads_are_checked_before_output_even_for_global_measures
     let error = trajectories::trajectories(&oversized, |_| {
         emitted += 1;
         Ok(())
-    }).expect_err("regional coverage must fit the recorded grid");
-    assert!(error.to_string().contains("regional field coverage exceeds its recorded grid"));
+    })
+    .expect_err("regional coverage must fit the recorded grid");
+    assert!(
+        error
+            .to_string()
+            .contains("regional field coverage exceeds its recorded grid")
+    );
     assert_eq!(emitted, 0);
 
     // This exact rounding case is also exercised by the engine's independent
@@ -708,19 +825,29 @@ fn declared_regional_payloads_are_checked_before_output_even_for_global_measures
     let large = 18_014_398_509_481_984.0;
     copy_catalog(&experiment, &out, &rounded, |row, bytes| {
         rewrite_metric_records(row, bytes, |record| {
-            if record["tick"] != 2 { return; }
+            if record["tick"] != 2 {
+                return;
+            }
             record["region"]["field_energy"] = json!(large);
             record["region"]["field_carriers"] = json!({"nutrient": large, "trail": 4.0});
-            let organisms = record["region"]["organism_energy"].as_f64().expect("organisms");
+            let organisms = record["region"]["organism_energy"]
+                .as_f64()
+                .expect("organisms");
             record["region"]["total_energy"] = json!(organisms + large);
             record["window"]["holdings"]["field"] = json!(large + 4.0);
-            record["window"]["holdings"]["field_carriers"] = json!({"nutrient": large, "trail": 4.0});
+            record["window"]["holdings"]["field_carriers"] =
+                json!({"nutrient": large, "trail": 4.0});
         });
         true
     });
     let records = read_selected(&rounded, &["region_field_energy", "region_trail_energy"]);
-    let first = records.iter().find(|record| record["record"] == "point"
-        && record["tick"] == 2 && record["measure"] == "region_field_energy")
+    let first = records
+        .iter()
+        .find(|record| {
+            record["record"] == "point"
+                && record["tick"] == 2
+                && record["measure"] == "region_field_energy"
+        })
         .expect("rounded observation");
     assert_eq!(first["control_mean"], large);
     assert_eq!(first["condition_mean"], large);
@@ -730,25 +857,37 @@ fn declared_regional_payloads_are_checked_before_output_even_for_global_measures
 fn regional_sampling_declarations_bind_the_design_manifest_and_recorded_disk() {
     let _serial = SERIAL.lock().expect("isolated allocator");
     let root = directory("regional-declarations");
-    let experiment = regional_design(small_config(), 4, 2,
-        "[[conditions]]\nname = \"treatment\"", "discovery = [11]\nheld_out = []");
+    let experiment = regional_design(
+        small_config(),
+        4,
+        2,
+        "[[conditions]]\nname = \"treatment\"",
+        "discovery = [11]\nheld_out = []",
+    );
     let out = root.join("genuine");
     run(&experiment, &out);
     type Mutation = (&'static str, fn(&mut Value));
     let start_mutations: [Mutation; 3] = [
         ("missing-start-disk", |metrics| {
-            metrics.as_object_mut().expect("metrics").remove("measurement_region");
+            metrics
+                .as_object_mut()
+                .expect("metrics")
+                .remove("measurement_region");
         }),
         ("changed-start-disk", |metrics| {
             metrics["measurement_region"]["center"][0] = json!(15.5);
         }),
-        ("invalid-start-disk", |metrics| { metrics["measurement_region"] = Value::Null; }),
+        ("invalid-start-disk", |metrics| {
+            metrics["measurement_region"] = Value::Null;
+        }),
     ];
     for (label, edit) in start_mutations {
         let altered = root.join(label);
         copy_catalog(&experiment, &out, &altered, |row, bytes| {
             rewrite_records(row, bytes, |record| {
-                if record["record"] == "start" { edit(&mut record["metrics"]); }
+                if record["record"] == "start" {
+                    edit(&mut record["metrics"]);
+                }
             });
             true
         });
@@ -756,10 +895,17 @@ fn regional_sampling_declarations_bind_the_design_manifest_and_recorded_disk() {
     }
     let manifest_mutations: [Mutation; 4] = [
         ("missing-sampling-flag", |provenance| {
-            provenance.as_object_mut().expect("provenance").remove("regional_metrics");
+            provenance
+                .as_object_mut()
+                .expect("provenance")
+                .remove("regional_metrics");
         }),
-        ("disabled-sampling", |provenance| { provenance["regional_metrics"] = json!(false); }),
-        ("invalid-sampling-flag", |provenance| { provenance["regional_metrics"] = json!("true"); }),
+        ("disabled-sampling", |provenance| {
+            provenance["regional_metrics"] = json!(false);
+        }),
+        ("invalid-sampling-flag", |provenance| {
+            provenance["regional_metrics"] = json!("true");
+        }),
         ("changed-manifest-disk", |provenance| {
             provenance["measurement_region"]["radius"] = json!(2.0);
         }),
@@ -851,19 +997,30 @@ direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     run(&recovery, &recovery_dir);
     let before = snapshot(&recovery_dir);
     let (_, samples) = raw_samples(&recovery_dir);
-    let names = ["trail_energy", "nutrient_energy", "field_energy", "mean_speed"];
+    let names = [
+        "trail_energy",
+        "nutrient_energy",
+        "field_energy",
+        "mean_speed",
+    ];
     let records = read_selected(&recovery_dir, &names);
     verify_points(&recovery, &records, &samples);
     assert_eq!(records[0]["measures"], json!(names));
     for definition in records[0]["definitions"].as_array().expect("definitions") {
         if CARRIER_MEASURES.contains(&definition["name"].as_str().expect("name")) {
-            assert!(definition["basis"].as_str().expect("basis").starts_with("complete:"));
+            assert!(
+                definition["basis"]
+                    .as_str()
+                    .expect("basis")
+                    .starts_with("complete:")
+            );
             assert_eq!(definition["units"], "ecological energy");
         }
     }
-    for point in records.iter().filter(|record| {
-        record["record"] == "point" && record["measure"] == "trail_energy"
-    }) {
+    for point in records
+        .iter()
+        .filter(|record| record["record"] == "point" && record["measure"] == "trail_energy")
+    {
         assert_eq!(point["n"], 1, "empty enabled carriers are valid pairs");
         assert_eq!(point["undefined_seeds"], json!([]));
         assert_eq!(point["control_mean"], 0.0);
@@ -878,9 +1035,16 @@ direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         Command::new(env!("CARGO_BIN_EXE_flife"))
             .arg("trajectories")
             .arg(&recovery_dir)
-            .args(["--measure", "trail_energy,nutrient_energy,field_energy,mean_speed"]),
+            .args([
+                "--measure",
+                "trail_energy,nutrient_energy,field_energy,mean_speed",
+            ]),
     );
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let cli_records: Vec<Value> = std::str::from_utf8(&output.stdout)
         .expect("UTF-8")
         .lines()
@@ -907,13 +1071,19 @@ fn carrier_trajectories_verify_breakdowns_independently_of_sampled_diagnostics()
     type Mutation = (&'static str, fn(&mut Value));
     let mutations: [Mutation; 5] = [
         ("legacy-aggregate-only", |record| {
-            record["window"]["holdings"].as_object_mut().expect("holdings").remove("field_carriers");
+            record["window"]["holdings"]
+                .as_object_mut()
+                .expect("holdings")
+                .remove("field_carriers");
         }),
         ("negative-nutrient", |record| {
             record["window"]["holdings"]["field_carriers"]["nutrient"] = json!(-1.0);
         }),
         ("missing-trail", |record| {
-            record["window"]["holdings"]["field_carriers"].as_object_mut().expect("carriers").remove("trail");
+            record["window"]["holdings"]["field_carriers"]
+                .as_object_mut()
+                .expect("carriers")
+                .remove("trail");
         }),
         ("negative-trail", |record| {
             record["window"]["holdings"]["field_carriers"]["trail"] = json!(-1.0);
@@ -933,9 +1103,15 @@ fn carrier_trajectories_verify_breakdowns_independently_of_sampled_diagnostics()
             emitted += 1;
             Ok(())
         });
-        assert!(result.is_err(), "{label} must be refused with verified hashes");
+        assert!(
+            result.is_err(),
+            "{label} must be refused with verified hashes"
+        );
         assert_eq!(emitted, 0, "refuse before output");
-        assert!(!read(&changed).is_empty(), "legacy default measures remain readable");
+        assert!(
+            !read(&changed).is_empty(),
+            "legacy default measures remain readable"
+        );
     }
 
     let complete_only = root.join("without-render-samples");
@@ -954,11 +1130,17 @@ fn carrier_trajectories_verify_breakdowns_independently_of_sampled_diagnostics()
     }
     let mixed = ["nutrient_energy".to_owned(), "mean_speed".to_owned()];
     let mut emitted = 0;
-    assert!(trajectories::trajectories_with_measures(&complete_only, &mixed, |_| {
-        emitted += 1;
-        Ok(())
-    }).is_err());
-    assert_eq!(emitted, 0, "mixed selections still verify their sampled source");
+    assert!(
+        trajectories::trajectories_with_measures(&complete_only, &mixed, |_| {
+            emitted += 1;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(
+        emitted, 0,
+        "mixed selections still verify their sampled source"
+    );
 }
 
 #[test]
@@ -977,7 +1159,12 @@ fn sampled_diagnostics_match_raw_pairs_and_cli_selection_preserves_order() {
     assert_eq!(definitions.len(), SAMPLED_MEASURES.len());
     for (name, definition) in SAMPLED_MEASURES.iter().zip(definitions) {
         assert_eq!(definition["name"], *name);
-        assert!(definition["basis"].as_str().expect("basis").starts_with("sampled:"));
+        assert!(
+            definition["basis"]
+                .as_str()
+                .expect("basis")
+                .starts_with("sampled:")
+        );
         assert_eq!(
             definition["units"],
             if *name == "mean_speed" {
@@ -995,10 +1182,19 @@ fn sampled_diagnostics_match_raw_pairs_and_cli_selection_preserves_order() {
                 record["seed"].as_u64().expect("seed"),
             );
             let samples = &samples[&key];
-            assert_eq!(record["first_epoch"], samples.values().next().expect("first")["sampled"]["epoch"]);
-            assert_eq!(record["last_epoch"], samples.values().next_back().expect("last")["sampled"]["epoch"]);
+            assert_eq!(
+                record["first_epoch"],
+                samples.values().next().expect("first")["sampled"]["epoch"]
+            );
+            assert_eq!(
+                record["last_epoch"],
+                samples.values().next_back().expect("last")["sampled"]["epoch"]
+            );
         } else if record["record"] == "point" {
-            let definition = definitions.iter().find(|entry| entry["name"] == record["measure"]).expect("measure definition");
+            let definition = definitions
+                .iter()
+                .find(|entry| entry["name"] == record["measure"])
+                .expect("measure definition");
             assert_eq!(record["basis"], definition["basis"]);
         }
     }
@@ -1008,15 +1204,27 @@ fn sampled_diagnostics_match_raw_pairs_and_cli_selection_preserves_order() {
     assert_eq!(expected[0]["measures"], json!(selected));
     assert_eq!(
         expected,
-        read_selected(&out, &["population", "field_gini", "mean_speed", "field_gini"])
+        read_selected(
+            &out,
+            &["population", "field_gini", "mean_speed", "field_gini"]
+        )
     );
     let output = common::output(
         Command::new(env!("CARGO_BIN_EXE_flife"))
             .arg("trajectories")
             .arg(&out)
-            .args(["--measure", "population,field_gini", "--measure", "mean_speed,field_gini"]),
+            .args([
+                "--measure",
+                "population,field_gini",
+                "--measure",
+                "mean_speed,field_gini",
+            ]),
     );
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let actual: Vec<Value> = std::str::from_utf8(&output.stdout)
         .expect("UTF-8")
         .lines()
@@ -1027,8 +1235,12 @@ fn sampled_diagnostics_match_raw_pairs_and_cli_selection_preserves_order() {
     let error = trajectories::trajectories_with_measures(
         &root.join("does-not-exist"),
         &["not_a_measure".to_owned()],
-        |_| { emitted += 1; Ok(()) },
-    ).expect_err("unknown names are rejected before opening the catalog");
+        |_| {
+            emitted += 1;
+            Ok(())
+        },
+    )
+    .expect_err("unknown names are rejected before opening the catalog");
     assert!(error.to_string().contains("unknown trajectory measure"));
     assert_eq!(emitted, 0);
     assert_eq!(snapshot(&out), before);
@@ -1040,22 +1252,37 @@ fn sampled_metadata_is_verified_before_output_and_signed_statistics_are_preserve
     let root = directory("sampled-validation");
     let out = root.join("experiment");
     let experiment = design(
-        small_config(), 4, 2,
+        small_config(),
+        4,
+        2,
         "[[conditions]]\nname = \"treatment\"",
         "discovery = [11]\nheld_out = []",
     );
     run(&experiment, &out);
     type Mutation = (&'static str, fn(&mut Value));
     let mutations: [Mutation; 7] = [
-        ("stale-source", |record| record["sampled"]["source_tick"] = json!(0)),
-        ("lagged", |record| record["sampled"]["lag"] = json!(1)),
-        ("reused-epoch", |record| record["sampled"]["epoch"] = json!(0)),
-        ("missing", |record| {
-            record["sampled"]["resources"].as_object_mut().expect("resources").remove("gini");
+        ("stale-source", |record| {
+            record["sampled"]["source_tick"] = json!(0)
         }),
-        ("invalid-number", |record| record["sampled"]["resources"]["gini"] = json!("invalid")),
-        ("invalid-fraction", |record| record["sampled"]["motility"]["moving"] = json!(1.1)),
-        ("undefined-live-speed", |record| record["sampled"]["motility"]["mean_speed"] = Value::Null),
+        ("lagged", |record| record["sampled"]["lag"] = json!(1)),
+        ("reused-epoch", |record| {
+            record["sampled"]["epoch"] = json!(0)
+        }),
+        ("missing", |record| {
+            record["sampled"]["resources"]
+                .as_object_mut()
+                .expect("resources")
+                .remove("gini");
+        }),
+        ("invalid-number", |record| {
+            record["sampled"]["resources"]["gini"] = json!("invalid")
+        }),
+        ("invalid-fraction", |record| {
+            record["sampled"]["motility"]["moving"] = json!(1.1)
+        }),
+        ("undefined-live-speed", |record| {
+            record["sampled"]["motility"]["mean_speed"] = Value::Null
+        }),
     ];
     let names: Vec<_> = ["field_gini", "moving_fraction", "mean_speed"]
         .map(str::to_owned)
@@ -1071,9 +1298,15 @@ fn sampled_metadata_is_verified_before_output_and_signed_statistics_are_preserve
             emitted += 1;
             Ok(())
         });
-        assert!(result.is_err(), "{label} must be refused even with consistent hashes");
+        assert!(
+            result.is_err(),
+            "{label} must be refused even with consistent hashes"
+        );
         assert_eq!(emitted, 0, "{label}: validation precedes output");
-        assert!(!read(&malformed).is_empty(), "defaults do not consume sampled fields");
+        assert!(
+            !read(&malformed).is_empty(),
+            "defaults do not consume sampled fields"
+        );
     }
     let signed = root.join("signed-statistics");
     let uniform = vec![f64::from(1.234_567_f32); 512 * 512];
@@ -1092,7 +1325,10 @@ fn sampled_metadata_is_verified_before_output_and_signed_statistics_are_preserve
         true
     });
     let records = read_selected(&signed, &["field_morans_i", "field_gini"]);
-    let points: Vec<_> = records.iter().filter(|record| record["record"] == "point").collect();
+    let points: Vec<_> = records
+        .iter()
+        .filter(|record| record["record"] == "point")
+        .collect();
     assert_eq!(points.len(), 4);
     for point in points {
         let (control, condition) = if point["measure"] == "field_morans_i" {
@@ -1285,11 +1521,16 @@ name = "unavailable"
     assert_eq!(population["n"], 1);
     assert_eq!(population["paired_seeds"], json!([11]));
     assert_eq!(population["unpaired_seeds"], json!([12]));
-    let selected = read_selected(&partial, &["mean_speed", "organism_morisita", "occupied_fraction"]);
+    let selected = read_selected(
+        &partial,
+        &["mean_speed", "organism_morisita", "occupied_fraction"],
+    );
     verify_points(&experiment, &selected, &partial_samples);
     for point in selected.iter().filter(|record| {
-        record["record"] == "point" && record["condition"] == "starved"
-            && record["split"] == DISCOVERY && record["tick"] == 7
+        record["record"] == "point"
+            && record["condition"] == "starved"
+            && record["split"] == DISCOVERY
+            && record["tick"] == 7
     }) {
         assert_eq!(point["unpaired_seeds"], json!([12]));
         if point["measure"] == "occupied_fraction" {
@@ -1470,7 +1711,10 @@ fn retained_worlds_keep_trajectories_readable_and_validate_recorded_checkpoints(
     assert_eq!(points(records), points(read(&ordinary)));
     let selected = read_selected(&kept, &SAMPLED_MEASURES);
     verify_points(&experiment, &selected, &samples);
-    assert_eq!(points(selected), points(read_selected(&ordinary, &SAMPLED_MEASURES)));
+    assert_eq!(
+        points(selected),
+        points(read_selected(&ordinary, &SAMPLED_MEASURES))
+    );
     assert_eq!(snapshot(&kept), before);
 
     // The trajectory consumes the verified NDJSON. Its independent metric

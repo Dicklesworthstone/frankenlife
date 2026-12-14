@@ -68,7 +68,11 @@ fn a_busy_closing_projection_preserves_the_interrupted_world_and_failure_evidenc
     };
     let error = finish(driven, Some(target), limits.durability, clock)
         .expect_err("surface the observation failure");
-    assert!(error.to_string().contains("committed tick 3, projection tick 2, lag 1"));
+    assert!(
+        error
+            .to_string()
+            .contains("committed tick 3, projection tick 2, lag 1")
+    );
     let manifest: serde_json::Value = serde_json::from_slice(
         &std::fs::read(directory.join(persist::MANIFEST_FILE)).expect("manifest"),
     )

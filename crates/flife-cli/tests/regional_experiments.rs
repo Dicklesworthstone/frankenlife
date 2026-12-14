@@ -17,9 +17,9 @@ use flife_cli::experiment::{DISCOVERY, HELD_OUT, RUNS_DIR};
 use flife_cli::metrics::CarrierHoldings;
 use flife_cli::{
     ControllerChoice, Disk, EXPERIMENT_CATALOG_FILE, EnsembleOptions, EnsembleOutcome, Experiment,
-    ExperimentOptions, Introduction, MEASURES, REPORT_FILE, RegionObservation, RegionTrail, Removal,
-    Report, RunResult, ScheduledCommand, ShardSpec, Spec, Tracker, analyze, found, import_shards,
-    recover, run_ensemble,
+    ExperimentOptions, Introduction, MEASURES, REPORT_FILE, RegionObservation, RegionTrail,
+    Removal, Report, RunResult, ScheduledCommand, ShardSpec, Spec, Tracker, analyze, found,
+    import_shards, recover, run_ensemble,
 };
 use flife_core::ids::LineageId;
 use flife_core::memory::bytes_for;
@@ -207,7 +207,10 @@ fn check_endpoints(experiment: &Experiment, report: &Report) {
         }
         let measures = run.result.measures.expect("completed measures");
         assert!(measures.last.is_none(), "metrics are disabled");
-        assert!(measures.field_carriers.is_none(), "no global carrier opt-in");
+        assert!(
+            measures.field_carriers.is_none(),
+            "no global carrier opt-in"
+        );
         let measured = measures.region.expect("declared regional endpoints");
         let mut organisms = 0_u64;
         let mut lineages = BTreeSet::new();
@@ -232,7 +235,10 @@ fn check_endpoints(experiment: &Experiment, report: &Report) {
             measured.lineages,
             u64::try_from(lineages.len()).expect("count")
         );
-        assert_eq!(measured.organism_energy.to_bits(), organism_energy.to_bits());
+        assert_eq!(
+            measured.organism_energy.to_bits(),
+            organism_energy.to_bits()
+        );
 
         // Cell centres are (x + 0.5, y + 0.5). This disk contains exactly
         // columns 0/15 in rows 0/1/15, including both periodic seams.
@@ -249,7 +255,10 @@ fn check_endpoints(experiment: &Experiment, report: &Report) {
             field += t;
         }
         assert_eq!(measured.cells, 6);
-        assert_eq!(measured.field_carriers.nutrient.to_bits(), nutrient.to_bits());
+        assert_eq!(
+            measured.field_carriers.nutrient.to_bits(),
+            nutrient.to_bits()
+        );
         assert_eq!(
             measured.field_carriers.trail.map(f64::to_bits),
             Some(trail.to_bits())
@@ -314,7 +323,11 @@ fn seam_endpoints_support_discovery_selection_and_pooled_held_out_effects_withou
     for (experiment, report) in [(&a, &reports[0]), (&b, &reports[1])] {
         check_endpoints(experiment, report);
         assert_eq!(report.selection.selected.as_deref(), Some("high"));
-        assert_eq!(report.runs.len(), 5, "three discovery and two held-out runs");
+        assert_eq!(
+            report.runs.len(),
+            5,
+            "three discovery and two held-out runs"
+        );
         assert_eq!(
             report.measures[MEASURES.len()..]
                 .iter()
@@ -339,8 +352,8 @@ fn seam_endpoints_support_discovery_selection_and_pooled_held_out_effects_withou
             }
         }
     }
-    let pooled = analyze(&[left.as_path(), right.as_path()])
-        .expect("pool declared regional endpoints");
+    let pooled =
+        analyze(&[left.as_path(), right.as_path()]).expect("pool declared regional endpoints");
     assert_eq!(pooled.measurement_region, Some(REGION));
     for comparison in &pooled.comparisons {
         for name in NAMES {
@@ -513,7 +526,10 @@ fn absent_trails_are_undefined_while_present_zero_trails_are_measured() {
     let root = directory("availability");
     for dual in [false, true] {
         let experiment = design(dual, 41, &[], EXTRAS, None, Some(REGION)).expect("design");
-        let report = run(&experiment, &root.join(if dual { "dual" } else { "single" }));
+        let report = run(
+            &experiment,
+            &root.join(if dual { "dual" } else { "single" }),
+        );
         let control = report
             .runs
             .iter()
@@ -805,21 +821,33 @@ fn regional_scratch_is_admitted_without_metrics_and_added_to_the_tracker_bound()
             .find(|record| record["record"] == "start")
             .expect("start record");
         assert_eq!(start["memory"]["render"], json!(tracker + scratch));
-        assert_eq!(start["memory"]["peak_bytes"], json!(plain.peak_bytes + scratch));
+        assert_eq!(
+            start["memory"]["peak_bytes"],
+            json!(plain.peak_bytes + scratch)
+        );
 
         if metrics_every == 0 {
             // This budget fits the identical world without the regional
             // observer, but is one byte short with its bounded lineage list.
             let mut tight = RunConfig::from_toml(&base(false)).expect("base configuration");
             tight.execution.maximum_total_bytes = plain.peak_bytes + scratch - 1;
-            let tight = validate(tight).expect("valid tight budget").canonical_toml();
+            let tight = validate(tight)
+                .expect("valid tight budget")
+                .canonical_toml();
             let observed = Experiment::new(experiment.spec.clone(), &tight).expect("tight design");
             let refused = root.join("refused");
             for row in run(&observed, &refused).runs {
                 assert_eq!(row.result.status, "error");
-                assert!(row.result.detail.expect("admission error").contains("peak memory"));
+                assert!(
+                    row.result
+                        .detail
+                        .expect("admission error")
+                        .contains("peak memory")
+                );
                 let records = fs::read_to_string(
-                    refused.join(RUNS_DIR).join(format!("run-{:06}.ndjson", row.ordinal)),
+                    refused
+                        .join(RUNS_DIR)
+                        .join(format!("run-{:06}.ndjson", row.ordinal)),
                 )
                 .expect("refused run records");
                 assert!(records.lines().all(|line| {
@@ -830,10 +858,12 @@ fn regional_scratch_is_admitted_without_metrics_and_added_to_the_tracker_bound()
             unobserved.extra_measures.clear();
             unobserved.measurement_region = None;
             let unobserved = Experiment::new(unobserved, &tight).expect("same world budget");
-            assert!(run(&unobserved, &root.join("fits-without-region"))
-                .runs
-                .iter()
-                .all(|row| row.result.status == "reached"));
+            assert!(
+                run(&unobserved, &root.join("fits-without-region"))
+                    .runs
+                    .iter()
+                    .all(|row| row.result.status == "reached")
+            );
         }
     }
 }
@@ -1145,10 +1175,7 @@ fn regional_metrics_preserve_worlds_across_workers_and_retained_execution() {
             json!(recovered.world.digest().to_hex())
         );
         let final_sample = observations(&kept).pop().expect("final sample");
-        assert_eq!(
-            final_sample["region"],
-            json!(raw_region(&recovered.world))
-        );
+        assert_eq!(final_sample["region"], json!(raw_region(&recovered.world)));
     }
 }
 

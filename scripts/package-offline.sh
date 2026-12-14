@@ -529,7 +529,8 @@ git_dirty="$(git -C "${REPO_ROOT}" status --porcelain -- crates presets scripts/
 log "Staging offline package (version ${version}, rev ${git_rev:0:12}) into ${abs_out}..."
 mkdir -p "${abs_out}/bin" "${abs_out}/presets" "${abs_out}/fixtures" "${abs_out}/notices"
 
-cp "${REPO_ROOT}/web/public/recording.html" "${REPO_ROOT}/web/public/recording.js" "${abs_out}/"
+cp "${REPO_ROOT}/web/public/recording.html" "${REPO_ROOT}/web/public/recording.js" \
+  "${REPO_ROOT}/web/public/trajectories.html" "${REPO_ROOT}/web/public/trajectories.js" "${abs_out}/"
 
 cp "${FLIFE_BIN}" "${abs_out}/bin/flife"
 chmod 755 "${abs_out}/bin/flife"
@@ -563,6 +564,12 @@ Native macOS Studio (when bundled):
 Inspect a Cinema export:
   Open recording.html in a browser and choose the export folder containing manifest.json.
   It plays the recorded PNGs with their ticks, camera settings and mappings.
+
+Explore recovery across experiment seeds:
+  ./bin/flife trajectories /path/to/experiment --measure region_live,region_total_energy > recovery.ndjson
+  Open trajectories.html and choose recovery.ndjson. Select a condition, seed split and measurement.
+  Regional histories require an experiment recorded with regional_metrics = true.
+  Without regional histories, omit --measure to inspect the recorded whole-world measures.
 
 Optional video encoding:
   PNG frame export works with no external tools. MP4 encoding (\`flife render --video\`

@@ -438,8 +438,9 @@ fn check_region_declaration(value: &Value, expected: Option<Disk>) -> Result<(),
     let found: Option<Disk> = value
         .get("measurement_region")
         .map(|value| {
-            serde_json::from_value(value.clone())
-                .map_err(|error| refused(format!("invalid measurement_region declaration: {error}")))
+            serde_json::from_value(value.clone()).map_err(|error| {
+                refused(format!("invalid measurement_region declaration: {error}"))
+            })
         })
         .transpose()?;
     let same = match (found, expected) {
@@ -475,8 +476,7 @@ fn matching_nonnegative_sum(interleaved: f64, separated: f64, terms: u64) -> boo
         return false;
     }
     let gamma = roundings / (1.0 - roundings);
-    (interleaved - separated).abs() / interleaved.max(separated)
-        <= 2.0 * gamma / (1.0 - gamma)
+    (interleaved - separated).abs() / interleaved.max(separated) <= 2.0 * gamma / (1.0 - gamma)
 }
 
 fn regional_sample(
@@ -515,8 +515,7 @@ fn regional_sample(
         || region.lineages > lineages
         || (region.organisms == 0) != (region.lineages == 0)
         || (region.organisms == 0) != (region.organism_energy == 0.0)
-        || region.total_energy.to_bits()
-            != (region.organism_energy + region.field_energy).to_bits()
+        || region.total_energy.to_bits() != (region.organism_energy + region.field_energy).to_bits()
         || (region.cells == 0 && region.field_energy != 0.0)
         || !matching_nonnegative_sum(
             region.field_energy,
@@ -783,15 +782,20 @@ fn validate_records(
                 }
                 check_region_declaration(
                     metrics,
-                    design.measurement_region.filter(|_| design.regional_metrics),
+                    design
+                        .measurement_region
+                        .filter(|_| design.regional_metrics),
                 )?;
                 if design.regional_metrics {
                     let grid: [u64; 2] = serde_json::from_value(
-                        record.get("grid").cloned()
+                        record
+                            .get("grid")
+                            .cloned()
                             .ok_or_else(|| refused("regional run has no field grid"))?,
                     )
                     .map_err(|error| refused(format!("invalid regional field grid: {error}")))?;
-                    grid_cells = grid[0].checked_mul(grid[1])
+                    grid_cells = grid[0]
+                        .checked_mul(grid[1])
                         .filter(|cells| *cells > 0)
                         .ok_or_else(|| refused("regional field grid is empty or overflows"))?;
                 }
@@ -811,9 +815,9 @@ fn validate_records(
                         tick < previous_tick || sequence <= previous_sequence
                     })
                     || digest.len() != 64
-                    || !digest.bytes().all(|byte| {
-                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                    })
+                    || !digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                     || !matches!(
                         text(&record, "mode")?,
                         "pause-and-stream" | "bounded-background"
@@ -834,7 +838,10 @@ fn validate_records(
                     )));
                 }
                 let sample = parse_sample(&record, selected, design)?;
-                if sample.region.is_some_and(|region| region.cells > grid_cells) {
+                if sample
+                    .region
+                    .is_some_and(|region| region.cells > grid_cells)
+                {
                     return Err(refused(format!(
                         "run {} regional field coverage exceeds its recorded grid",
                         row.ordinal
@@ -1054,9 +1061,9 @@ fn validate_manifest(
         .ok_or_else(|| refused(format!("run {} has no artifact list", row.ordinal)))?;
     // Retained experiments also declare a world checkpoint. Trajectories
     // consume the records alone, so they do not need that world's files.
-    let mut matching = artifacts
-        .iter()
-        .filter(|artifact| artifact.get("path").and_then(Value::as_str) == Some(records_path.as_str()));
+    let mut matching = artifacts.iter().filter(|artifact| {
+        artifact.get("path").and_then(Value::as_str) == Some(records_path.as_str())
+    });
     let artifact = matching.next().ok_or_else(|| {
         refused(format!(
             "run {} does not declare its records artifact",
@@ -1097,7 +1104,9 @@ fn load(directory: &Path) -> Result<(String, Design, Vec<Source>), CoreError> {
         ));
     }
     if design.regional_metrics && design.measurement_region.is_none() {
-        return Err(refused("regional sampling has no declared measurement_region"));
+        return Err(refused(
+            "regional sampling has no declared measurement_region",
+        ));
     }
     if design.measurement_region.is_some_and(|region| {
         !region
@@ -1496,9 +1505,14 @@ pub fn trajectories_with_measures(
         metrics_every: design.metrics_every,
         seeds: design.seeds.clone(),
         conditions: design.conditions.clone(),
-        measures: selected.iter().map(|&index| definition(index).name).collect(),
+        measures: selected
+            .iter()
+            .map(|&index| definition(index).name)
+            .collect(),
         definitions: selected.iter().map(|&index| definition(index)).collect(),
-        measurement_region: design.measurement_region.filter(|_| design.regional_metrics),
+        measurement_region: design
+            .measurement_region
+            .filter(|_| design.regional_metrics),
         alignment: "union of recorded committed ticks; exact seed pairs; no interpolation",
         history: "all validated historical observations, regardless of final run status",
     }))?;

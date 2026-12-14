@@ -163,8 +163,8 @@ pub use persist::{
     Introduction, MANIFEST_FILE, Material, Persistence, Recovered, RegionFieldRemoval,
     RegionInjection, RegionMaterial, RegionTrail, Removal, ResumeCommands, ResumeOptions,
     STORE_DIR, ScheduledCommand, SourceEdit, SourceShift, StoreDurability, create, open_session,
-    recover, recover_at, restore_checkpoint, resume, resume_with, resume_with_interrupt, vacant,
-    write_studio_manifest,
+    recover, recover_at, restore_checkpoint, restore_checkpoint_verified, resume, resume_with,
+    resume_with_interrupt, vacant, write_studio_manifest,
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,

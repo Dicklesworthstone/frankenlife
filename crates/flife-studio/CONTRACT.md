@@ -1706,15 +1706,23 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   - Replay founds the configuration's world, or restores a resumed Studio's checkpoint, and steps it from
     there, so its time grows with the ticks since. A world that paused for a capacity shortfall cannot be
     replayed: stepping refuses the pause.
-  - A resumed Studio's timeline depends on its run directory: it names it by absolute path, so a moved directory
-    is refused (`is not a run directory`), and its replay restores the checkpoint through the store's lock, so it
-    is refused while a Studio or `flife resume` holds the run (`another writer holds`). A start from the founding
-    world reads nothing there.
+  - New resumed timelines record the restored checkpoint container's SHA-256 alongside its sequence, tick
+    and retention pin. `--export-source-run DIR` (`CinemaOptions.source_run`) can select a relocated copy of
+    the saved run. Replay verifies the expected container hash under the same checkpoint-store lock used
+    for restoration, before creating output; matching configuration, sequence and tick alone is insufficient.
+    A recorded hash is also checked when replay uses the original path. A legacy timeline without the hash
+    still works at its recorded path, but refuses the override because it cannot verify the original source.
+    A timeline without a checkpoint source refuses the override. Replay still refuses a source held by a
+    Studio or `flife resume` (`another writer holds`). A start from fresh founders reads no source run.
   - Nothing unpins a timeline's checkpoint: deleting the timeline leaves it pinned, and the store keeps it. With
     `persistence.preserve_pinned_discoveries = false`, retention removes it like any other, and the replay is
     refused. The pin is made once the session opens, so a Studio that fails after that (a thread that cannot
     start, an allocation) leaves a pin with no timeline.
-  - The export's manifest carries optional `from` (`TimelineStart`) checkpoint/run-dir provenance when exported from a resumed timeline, alongside the timeline's SHA-256.
+  - The export's manifest carries optional `from` (`TimelineStart`) checkpoint/run-dir provenance when exported
+    from a resumed timeline, alongside the original timeline's SHA-256. A source override does not rewrite
+    either one; optional `replay_source_run` names the canonical override directory actually replayed,
+    while `from.checkpoint.sha256` retains the verified checkpoint identity. The CLI export summary also
+    reports `replay_source_run` when supplied; ordinary exports omit it.
   - `timeline::replay` and `export_cinema` admit the world, peak observer terms (across the timeline's coalesced `Resize`/`Density` flush points or target Cinema resolution, charging `REPLAY_SLOTS = 4` slots and any `V2-16` Epoch + `WorldView` apical-tick bytes), and `export_scratch_bytes` (PNG `flife_cli::encoding_bytes(size, 1)` + NV12/y4m `video_scratch_bytes(size)`) against `[execution] maximum_total_bytes` via `memory::admit_export` BEFORE creating `out/` or stepping the world (`FL-043`, `INV-15`). It steps the world on the reference, with no controller backend.
   - An advance replayed as a show survives the planted-bug run. A show re-lowers the field, whose display
     scale is `max(brightest, scale × 0.98)`. That only moves when the field's brightest value falls by more

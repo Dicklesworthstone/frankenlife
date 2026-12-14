@@ -877,6 +877,21 @@ starting state; camera keyframes remain on the run's absolute tick clock. Histor
 the requested tick, the state checkpoint, and, for volatile runs, the checkpoint supplying the newer command
 history. Gate G10 remains open until central verification closes FL-050.
 
+New timelines recorded while resuming a saved run include the restored checkpoint's SHA-256.
+After moving or copying the run, rerender from its new location with `--export-source-run`:
+
+```sh
+flife-studio archived-run/config.toml --export recorded.ndjson --out rerendered \
+  --export-source-run archived-run --export-every-ticks 4 --export-size 1080p
+```
+
+Replay checks the checkpoint contents before creating the export directory. The original timeline
+and its recorded source remain intact, and the export separately identifies the source it used.
+Copy the complete run, including its checkpoint store; a configuration file alone does not contain
+the saved population. Older timelines without a checkpoint hash still replay at their recorded
+location, but cannot use the source override. Timelines that began from fresh founders do not need
+a saved source and refuse that option.
+
 `--run DIR` keeps the Studio's session in a new run directory (FL-024), as `flife run --run-dir` keeps a run: the
 configuration, the command journal (every brush applied is a journaled command under `write-ahead-before-apply`)
 and checkpoints at the configured interval. The founding one comes first; while the world runs, the Studio holds

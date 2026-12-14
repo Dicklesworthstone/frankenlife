@@ -2651,14 +2651,53 @@ pub fn restore_checkpoint(
     config: &ValidatedConfig,
     sequence: u64,
 ) -> Result<World, CoreError> {
+    restore_checkpoint_checked(run_dir, config, sequence, None)
+}
+
+/// Restore the exact checkpoint named by a recorded container SHA-256, even
+/// after its run directory has moved. Verify all container bytes before
+/// restoring the world, retaining the same store hold through both operations.
+/// Configuration and session checks remain those of [`restore_checkpoint`].
+///
+/// # Errors
+/// As [`restore_checkpoint`], and [`CoreError::StateConflict`] if the verified
+/// container SHA-256 differs from `expected_sha256`. Hexadecimal is accepted
+/// in either case; malformed or truncated digests cannot match.
+pub fn restore_checkpoint_verified(
+    run_dir: &Path,
+    config: &ValidatedConfig,
+    sequence: u64,
+    expected_sha256: &str,
+) -> Result<World, CoreError> {
+    restore_checkpoint_checked(run_dir, config, sequence, Some(expected_sha256))
+}
+
+fn restore_checkpoint_checked(
+    run_dir: &Path,
+    config: &ValidatedConfig,
+    sequence: u64,
+    expected_sha256: Option<&str>,
+) -> Result<World, CoreError> {
     // A run directory (before the catalog is opened, which would make one),
     // whose catalog refuses a run recorded under another configuration.
     read_config(run_dir)?;
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
     let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::ProcessCrash)?;
+    if let Some(expected) = expected_sha256 {
+        let actual = store.verify(sequence)?.to_hex();
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(CoreError::StateConflict {
+                operation: "restore a verified checkpoint",
+                detail: format!(
+                    "checkpoint {sequence} in {} has container SHA-256 {actual}, \
+                     but the recording requires {expected}",
+                    run_dir.display()
+                ),
+            });
+        }
+    }
     let (held, streams) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
-    drop(store);
     let restored = restorable(
         &held,
         streams,
@@ -2666,6 +2705,7 @@ pub fn restore_checkpoint(
         revision,
         session,
     )?;
+    drop(store);
     Ok(restored.world)
 }
 

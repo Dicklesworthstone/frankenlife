@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use flife_cli::CameraPath;
 use flife_core::ids::OrganismId;
@@ -600,6 +600,10 @@ pub struct TimelineCheckpoint {
     /// The holder of the pin that keeps it from retention, in hexadecimal:
     /// the store's `pins/` names it.
     pub pin: String,
+    /// Verified checkpoint container SHA-256. Older recordings omit it and
+    /// can replay only from the original run directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// A brush's region, or a measured one, as a record spells it (FL-022,
@@ -1098,6 +1102,16 @@ pub fn validate_timeline(
         ));
     };
     let opened = from.as_ref().map_or(0, |start| start.tick);
+    if let Some(sha256) = from
+        .as_ref()
+        .and_then(|start| start.checkpoint.as_ref())
+        .and_then(|checkpoint| checkpoint.sha256.as_ref())
+        && (sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(conflict(
+            "the recorded checkpoint SHA-256 must contain exactly 64 hexadecimal digits".into(),
+        ));
+    }
     if opened > *end_tick {
         return Err(conflict(format!(
             "session opened at tick {opened}, after its closing tick {end_tick}"
@@ -1301,11 +1315,47 @@ pub fn validate_timeline(
 /// [`replay`]).
 pub(crate) struct ReplayConfig<'a> {
     pub cpu_workers: Option<NonZeroUsize>,
+    pub source_run: Option<&'a Path>,
     pub target_resolution: Option<([u32; 2], f64)>,
     pub extra_render_bytes: u64,
     pub camera: Option<&'a CameraPath>,
     pub cpu_raster_threads: Option<NonZeroUsize>,
     pub simulation_frames: Option<&'a [crate::export::Planned]>,
+}
+
+/// Resolve an explicit source relocation without altering the recorded
+/// provenance. A sequence and tick alone cannot identify a moved checkpoint.
+pub(crate) fn resolve_source_run(
+    from: Option<&TimelineStart>,
+    source_run: Option<&Path>,
+) -> Result<Option<PathBuf>, CoreError> {
+    let Some(source_run) = source_run else {
+        return Ok(None);
+    };
+    let checkpoint = from
+        .and_then(|start| start.checkpoint.as_ref())
+        .ok_or_else(|| {
+            conflict(
+                "a replay source override requires a timeline recorded from a saved checkpoint; \
+                 omit --export-source-run for a founding timeline"
+                    .into(),
+            )
+        })?;
+    if checkpoint.sha256.is_none() {
+        return Err(conflict(
+            "the recording has no checkpoint SHA-256, so its source cannot be relocated; \
+             replay at the original run directory or record a new resumed Studio timeline \
+             before moving the run"
+                .into(),
+        ));
+    }
+    std::fs::canonicalize(source_run)
+        .map(Some)
+        .map_err(|error| CoreError::StorageFailed {
+            operation: "resolve the replay source run directory",
+            path: source_run.display().to_string(),
+            reason: error.to_string(),
+        })
 }
 
 /// What a replay reached.
@@ -1356,6 +1406,7 @@ pub fn replay(
 ) -> Result<Replayed, CoreError> {
     let cfg = ReplayConfig {
         cpu_workers,
+        source_run: None,
         target_resolution: None,
         extra_render_bytes: 0,
         camera: None,
@@ -1379,6 +1430,7 @@ pub(crate) fn replay_with<S>(
     mut drawn: impl FnMut(&mut S, ReplayFrame<'_>) -> Result<(), CoreError>,
 ) -> Result<(Replayed, MemoryAdmission, S), CoreError> {
     let validated = validate_timeline(config, records)?;
+    let source_run = resolve_source_run(validated.from.as_ref(), options.source_run)?;
     let Some(TimelineRecord::End {
         tick: end,
         digest,
@@ -1415,16 +1467,23 @@ pub(crate) fn replay_with<S>(
         .and_then(|start| Some((start, start.checkpoint.as_ref()?)))
     {
         Some((start, checkpoint)) => {
-            let world = flife_cli::restore_checkpoint(
-                Path::new(&start.run_dir),
-                config,
-                checkpoint.sequence,
-            )?;
+            let run_dir = source_run
+                .as_deref()
+                .unwrap_or_else(|| Path::new(&start.run_dir));
+            let world = match checkpoint.sha256.as_deref() {
+                Some(sha256) => flife_cli::restore_checkpoint_verified(
+                    run_dir,
+                    config,
+                    checkpoint.sequence,
+                    sha256,
+                )?,
+                None => flife_cli::restore_checkpoint(run_dir, config, checkpoint.sequence)?,
+            };
             if world.tick().get() != checkpoint.tick {
                 return Err(conflict(format!(
                     "checkpoint {} of {} holds tick {}, where the Studio restored tick {}",
                     checkpoint.sequence,
-                    start.run_dir,
+                    run_dir.display(),
                     world.tick().get(),
                     checkpoint.tick
                 )));

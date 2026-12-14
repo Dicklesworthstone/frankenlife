@@ -91,6 +91,7 @@ fn simulation_time_frames_carry_no_recorded_overlay() {
         resolution: Some([320, 200]),
         pixels_per_point: Some(1.0),
         camera: None,
+        source_run: None,
     };
     let sampled = CinemaOptions {
         mode: ExportMode::SimulationTime {

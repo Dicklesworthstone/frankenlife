@@ -69,7 +69,10 @@
 //! timeline's header names where the session started: DIR's absolute path,
 //! the checkpoint restored and the tick opened at. The checkpoint is pinned
 //! so retention keeps it, and `--export` (with DIR's `config.toml` as the
-//! configuration) restores it and replays from there.
+//! configuration) restores it and replays from there. New resumed timelines
+//! also record the checkpoint's SHA-256. After moving the run, pass its new
+//! location as `--export-source-run DIR`; replay verifies the recorded
+//! checkpoint before creating the export.
 
 #![forbid(unsafe_code)]
 
@@ -252,6 +255,10 @@ struct Cli {
     /// smoothly across integer ticks during Cinema export (FL-050, G10).
     #[arg(long, value_name = "FILE", requires = "export")]
     export_camera: Option<PathBuf>,
+    /// Read a resumed timeline's checkpoint from this relocated run. Its
+    /// contents must match the checkpoint SHA-256 recorded in the timeline.
+    #[arg(long, value_name = "DIR", requires = "export")]
+    export_source_run: Option<PathBuf>,
     /// Keep the session in run directory DIR (FL-024), which must be
     /// absent or empty: `flife resume`, `branch` and `inspect` take it.
     #[arg(long, value_name = "DIR", conflicts_with = "export")]
@@ -442,6 +449,7 @@ fn export_timeline(config: &ValidatedConfig, cli: &Cli, timeline: &Path, out: &P
         resolution: cli.export_size,
         pixels_per_point: None,
         camera,
+        source_run: cli.export_source_run.clone(),
     };
     let result = if cli.export_stream_mp4 {
         flife_studio::export_cinema_streamed_mp4(config, &text, &options, out)
@@ -463,6 +471,7 @@ fn export_record<'a>(manifest: &'a ExportManifest, out: &Path) -> Record<'a> {
         mode: &manifest.mode,
         out: out.display().to_string(),
         timeline_sha256: &manifest.timeline_sha256,
+        replay_source_run: manifest.replay_source_run.as_deref(),
         frames: manifest.frames.len(),
         ticks: manifest.ticks,
         end_tick: manifest.end_tick,
@@ -868,6 +877,9 @@ enum Record<'a> {
         mode: &'a str,
         out: String,
         timeline_sha256: &'a str,
+        /// The verified source location selected by `--export-source-run`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replay_source_run: Option<&'a str>,
         frames: usize,
         /// The ticks of the first and last frames.
         ticks: [u64; 2],
@@ -2526,6 +2538,20 @@ mod tests {
             (cli.export.as_deref(), cli.out.as_deref(), cli.export_fps),
             (Some("t".as_ref()), Some("d".as_ref()), None)
         );
+        assert!(cli.export_source_run.is_none());
+        let cli = parse(&[
+            "--export",
+            "t",
+            "--out",
+            "d",
+            "--export-source-run",
+            "moved-run",
+        ])
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            cli.export_source_run.as_deref(),
+            Some(std::path::Path::new("moved-run"))
+        );
         let cli = parse(&["--export", "t", "--out", "d", "--export-fps", "60"])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(cli.export_fps.map(std::num::NonZeroU32::get), Some(60));
@@ -2533,15 +2559,26 @@ mod tests {
         let cli = parse(&["--export", "t", "--out", "d", "--export-mp4"])
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(cli.export_mp4);
-        assert!(parse(&["--export", "t", "--out", "d", "--export-stream-mp4"])
-            .unwrap_or_else(|e| panic!("{e}")).export_stream_mp4);
+        assert!(
+            parse(&["--export", "t", "--out", "d", "--export-stream-mp4"])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .export_stream_mp4
+        );
         for args in [
             &["--export-stream-mp4"][..],
-            &["--export", "t", "--out", "d", "--export-mp4", "--export-stream-mp4"],
+            &[
+                "--export",
+                "t",
+                "--out",
+                "d",
+                "--export-mp4",
+                "--export-stream-mp4",
+            ],
             // An export needs its directory, and the directory its export.
             &["--export", "t"][..],
             &["--out", "d"],
             &["--export-fps", "30"],
+            &["--export-source-run", "moved-run"],
             &["--export-mp4"],
             &["--offscreen", "1", "--export-mp4"],
             &["--export", "t", "--out", "d", "--export-fps", "0"],

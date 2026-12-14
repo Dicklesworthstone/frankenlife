@@ -762,6 +762,7 @@ fn export_manifest_v2_provenance_round_trips_and_stays_v1_backward_compatible() 
             sequence: 2,
             tick: 10,
             pin: "deadbeef".to_owned(),
+            sha256: Some("ab".repeat(32)),
         }),
         tick: 10,
     });
@@ -1330,6 +1331,7 @@ fn g10_cinema_60fps_square_4k_and_live_v2_overlay_cycling() {
         resolution: Some([320, 320]),
         pixels_per_point: Some(1.0),
         camera: Some(camera.clone()),
+        source_run: None,
     };
     let manifest_live60 =
         export_cinema(&config, &text, &opts_live60, &out_live60).expect("live-capture 60fps cam");
@@ -1407,6 +1409,7 @@ fn g10_cinema_60fps_square_4k_and_live_v2_overlay_cycling() {
         resolution: Some([640, 400]),
         pixels_per_point: Some(1.0),
         camera: None,
+        source_run: None,
     };
     let opts_density_sim = CinemaOptions {
         mode: ExportMode::SimulationTime {
@@ -1558,6 +1561,7 @@ fn simulation_time_export_preserves_selection_of_newly_introduced_organism() {
         resolution: Some([160, 160]),
         pixels_per_point: Some(1.0),
         camera: None,
+        source_run: None,
     };
     let live_opts = CinemaOptions {
         mode: ExportMode::LiveCapture,

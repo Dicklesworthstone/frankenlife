@@ -580,8 +580,9 @@ impl Studio {
             from,
             skipped,
         } = flife_cli::recover(&run_dir, |_| {})?;
+        let restored_sha256 = checkpoints.last_sha256().map(|digest| digest.to_hex());
         // Recording, the timeline names the run directory absolutely and
-        // the checkpoint by the pin that keeps it.
+        // the checkpoint by its verified contents and the pin that keeps it.
         let recording = if options.record {
             let absolute =
                 std::fs::canonicalize(&run_dir).map_err(|error| CoreError::StorageFailed {
@@ -619,11 +620,12 @@ impl Studio {
                     sequence: checkpoint.sequence,
                     tick: checkpoint.tick,
                     pin: holder.to_hex(),
+                    sha256: restored_sha256.clone(),
                 }),
                 tick,
             });
         }
-        studio.last_checkpoint = from.map(|checkpoint| (checkpoint, None));
+        studio.last_checkpoint = from.map(|checkpoint| (checkpoint, restored_sha256));
         studio.resumed = Some(Resumed {
             checkpoint: from,
             skipped,

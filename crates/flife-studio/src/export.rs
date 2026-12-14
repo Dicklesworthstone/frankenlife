@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::memory::{export_scratch_bytes, streamed_mp4_reservation_bytes};
 use crate::timeline::{
     ReplayConfig, TIMELINE_SCHEMA, TimelineProjection, TimelineRecord, TimelineStart,
-    read_timeline, replay_with, validate_timeline,
+    read_timeline, replay_with, resolve_source_run, validate_timeline,
 };
 
 /// Standard Cinema 1080p output resolution (`1920 × 1080`, FL-050).
@@ -123,6 +123,9 @@ pub struct CinemaOptions {
     /// Threads for the replayed world's field and organism phases; no
     /// result depends on it.
     pub cpu_workers: Option<NonZeroUsize>,
+    /// Relocated saved run to restore instead of the timeline's original
+    /// directory. Requires its recorded checkpoint container SHA-256.
+    pub source_run: Option<PathBuf>,
     /// Also encode the video as H.264 into `capture.mp4`, with the ffmpeg
     /// on the `PATH`, which must list libx264.
     pub mp4: bool,
@@ -145,6 +148,7 @@ impl From<ExportOptions> for CinemaOptions {
         Self {
             frames_per_second: options.frames_per_second,
             cpu_workers: options.cpu_workers,
+            source_run: None,
             mp4: options.mp4,
             mode: ExportMode::LiveCapture,
             resolution: None,
@@ -162,6 +166,7 @@ impl CinemaOptions {
         Self {
             frames_per_second,
             cpu_workers: None,
+            source_run: None,
             mp4: false,
             mode: ExportMode::SimulationTime { every_ticks },
             resolution: Some(CINEMA_1080P),
@@ -177,6 +182,7 @@ impl CinemaOptions {
         Self {
             frames_per_second,
             cpu_workers: None,
+            source_run: None,
             mp4: false,
             mode: ExportMode::SimulationTime { every_ticks },
             resolution: Some(CINEMA_4K),
@@ -192,6 +198,7 @@ impl CinemaOptions {
         Self {
             frames_per_second,
             cpu_workers: None,
+            source_run: None,
             mp4: false,
             mode: ExportMode::SimulationTime { every_ticks },
             resolution: Some(CINEMA_4K_SQUARE),
@@ -458,6 +465,11 @@ pub struct ExportManifest {
     /// Studio timeline (`None` for a founding session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<TimelineStart>,
+    /// Canonical saved run directory used for an explicit source override.
+    /// `from` and `timeline_sha256` retain the original recording's provenance;
+    /// its checkpoint SHA-256 was verified before this source was restored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_source_run: Option<String>,
     /// Its seed.
     pub seed: u64,
     /// The ticks of the first and last frames.
@@ -603,6 +615,7 @@ fn write_cinema(
     let target_resolution = options.resolved_target()?;
     let records = read_timeline(text)?;
     let validated = validate_timeline(config, &records)?;
+    let source_run = resolve_source_run(validated.from.as_ref(), options.source_run.as_deref())?;
     let seconds_per_tick = config.report().timestep.seconds_per_tick();
 
     let sample_tick_range = match options.mode {
@@ -746,6 +759,7 @@ fn write_cinema(
     let replay_cfg = ReplayConfig {
         cpu_raster_threads,
         cpu_workers: options.cpu_workers,
+        source_run: source_run.as_deref(),
         target_resolution,
         extra_render_bytes: extra_render_bytes
             .saturating_add(concurrent_encoder_reservation_bytes.unwrap_or(0)),
@@ -880,6 +894,7 @@ fn write_cinema(
         v2_features,
         v2_visual_mappings,
         from: validated.from,
+        replay_source_run: source_run.map(|directory| directory.display().to_string()),
         seed: validated.seed,
         ticks,
         end_tick: replayed.tick.get(),

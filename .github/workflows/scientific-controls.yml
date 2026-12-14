@@ -201,7 +201,7 @@ jobs:
       - name: Test Studio source controls and command delivery
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
-          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export --test portable_cinema
           cargo -Z git=shallow-deps test --locked -p flife-studio --test frame_times
           cargo -Z git=shallow-deps test --locked -p flife-render --test telemetry
           cargo -Z git=shallow-deps test --locked -p flife-cli --lib render::stream_mp4

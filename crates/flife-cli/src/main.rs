@@ -615,6 +615,11 @@ enum Command {
         /// cumulative_removed, and cumulative_dissipated. These are totals, not rates.
         #[arg(long = "measure", value_name = "NAME", value_delimiter = ',')]
         measures: Vec<String>,
+        /// Include exact control/treatment values and differences for every
+        /// declared seed, alongside the summary. Missing observations remain
+        /// distinct from recorded undefined measures; one-sided values are kept.
+        #[arg(long)]
+        per_seed: bool,
     },
     /// Print a run directory's committed state at an exact historical tick
     /// as NDJSON: a header, every live organism in identity order, with
@@ -1394,11 +1399,12 @@ fn main() -> ExitCode {
         Command::Trajectories {
             directory,
             measures,
+            per_seed,
         } => {
             let mut output = std::io::stdout().lock();
-            let result = flife_cli::trajectories::trajectories_with_measures(
+            let result = flife_cli::trajectories::trajectories_with_options(
                 &directory,
-                &measures,
+                &flife_cli::trajectories::TrajectoryOptions { measures, per_seed },
                 |record| write_trajectory_record(&mut output, record),
             )
             .and_then(|()| output.flush().map_err(trajectory_output_error));
@@ -1835,8 +1841,8 @@ mod tests {
             .expect("trajectory command");
         assert!(matches!(
             parsed.command,
-            Some(Command::Trajectories { directory, measures })
-                if directory == PathBuf::from("saved-ensemble") && measures.is_empty()
+            Some(Command::Trajectories { directory, measures, per_seed })
+                if directory == PathBuf::from("saved-ensemble") && measures.is_empty() && !per_seed
         ));
         assert!(Cli::try_parse_from(["flife", "trajectories"]).is_err());
         assert!(Cli::try_parse_from(["flife", "trajectories", "first", "second"]).is_err());
@@ -1848,12 +1854,17 @@ mod tests {
             "field_energy,mean_speed",
             "--measure",
             "field_gini",
+            "--per-seed",
         ])
         .expect("repeatable and comma-delimited measures");
-        let Some(Command::Trajectories { measures, .. }) = selected.command else {
+        let Some(Command::Trajectories {
+            measures, per_seed, ..
+        }) = selected.command
+        else {
             panic!("trajectory command");
         };
         assert_eq!(measures, ["field_energy", "mean_speed", "field_gini"]);
+        assert!(per_seed);
     }
 
     #[test]

@@ -6,6 +6,8 @@
 //! undefined measures are reported separately, never filled or interpolated.
 //! Selected motility, clustering and resource diagnostics come from recorded
 //! render epochs, with their sampling basis kept distinct from complete state.
+//! Optional per-seed observations retain both sides even when only one was
+//! recorded, distinguishing an absent sample from an undefined measure.
 //!
 //! Only one sample per active run is retained. Readers have bounded buffers
 //! and bounded record sizes; neither record histories nor output are collected.
@@ -86,6 +88,24 @@ const CUMULATIVE_MEASURES: [(&str, &str, &str); 9] = [
 const CUMULATIVE_START: usize = REGIONAL_START + REGIONAL_MEASURES.len();
 const CUMULATIVE_COUNTS: usize = 4;
 const MEASURE_COUNT: usize = CUMULATIVE_START + CUMULATIVE_MEASURES.len();
+
+/// Measures and detail retained in an exported trajectory stream.
+#[derive(Debug, Clone, Default)]
+pub struct TrajectoryOptions {
+    /// Measure names in output order; an empty selection uses [`MEASURES`].
+    pub measures: Vec<String>,
+    /// Include each declared seed's exact observations beside the paired
+    /// summary. No history or additional run readers are retained.
+    pub per_seed: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires &bool"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// Interpretation of a selected trajectory measure.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -216,6 +236,10 @@ pub struct Start {
     pub measures: Vec<&'static str>,
     /// Basis and units in the same order as `measures`.
     pub definitions: Vec<MeasureDefinition>,
+    /// Every point includes exact per-seed observations when true. Omitted
+    /// for the original aggregate-only output.
+    #[serde(skip_serializing_if = "is_false")]
+    pub per_seed: bool,
     /// The exact disk sampled at every metric tick, when regional sampling
     /// was declared. Endpoint-only experiments have no regional trajectory.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -263,6 +287,24 @@ pub struct Run {
     pub last_epoch: Option<u64>,
 }
 
+/// One declared seed's values at a point's exact committed tick.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SeedValue {
+    /// The full seed identity; never converted to a floating-point number.
+    pub seed: u64,
+    /// Control value, if the sample exists and this measure is defined.
+    pub control: Option<f64>,
+    /// Treatment value, if the sample exists and this measure is defined.
+    pub condition: Option<f64>,
+    /// Treatment minus control, defined only when both values are defined.
+    pub delta: Option<f64>,
+    /// Whether the control recorded a sample at this exact tick. True with
+    /// a null value means the recorded measure is undefined, not missing.
+    pub control_observed: bool,
+    /// Whether the treatment recorded a sample at this exact tick.
+    pub condition_observed: bool,
+}
+
 /// One measure at one exact committed tick for one treatment and split.
 #[derive(Debug, Clone, Serialize)]
 pub struct Point {
@@ -298,6 +340,10 @@ pub struct Point {
     pub unpaired_seeds: Vec<u64>,
     /// Both observations exist but at least one value is undefined.
     pub undefined_seeds: Vec<u64>,
+    /// Exact observations in the split's declared seed order, including
+    /// unpaired and undefined observations. Present only with `per_seed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed_values: Option<Vec<SeedValue>>,
 }
 
 /// Successful completion of the entire output stream.
@@ -1457,6 +1503,7 @@ fn compare(
     design: &Design,
     sources: &[Source],
     selected: &[usize],
+    per_seed: bool,
     emit: &mut impl FnMut(&Record) -> Result<(), CoreError>,
 ) -> Result<u64, CoreError> {
     let mut pairs = Vec::with_capacity(comparison.pairs.len());
@@ -1488,24 +1535,32 @@ fn compare(
             let mut paired_seeds = Vec::new();
             let mut unpaired_seeds = Vec::new();
             let mut undefined_seeds = Vec::new();
+            let mut seed_values = per_seed.then(|| Vec::with_capacity(pairs.len()));
             for pair in &pairs {
-                match (
-                    observed(&pair.control, tick),
-                    observed(&pair.condition, tick),
-                ) {
-                    (Some(control), Some(condition)) => {
-                        match (
-                            control.values[measure_index],
-                            condition.values[measure_index],
-                        ) {
-                            (Some(control), Some(condition)) => {
-                                statistics.add(control, condition);
-                                paired_seeds.push(pair.seed);
-                            }
-                            _ => undefined_seeds.push(pair.seed),
+                let control_sample = observed(&pair.control, tick);
+                let condition_sample = observed(&pair.condition, tick);
+                let control = control_sample.and_then(|sample| sample.values[measure_index]);
+                let condition = condition_sample.and_then(|sample| sample.values[measure_index]);
+                if let Some(values) = &mut seed_values {
+                    values.push(SeedValue {
+                        seed: pair.seed,
+                        control,
+                        condition,
+                        delta: control.zip(condition).map(|(a, b)| b - a),
+                        control_observed: control_sample.is_some(),
+                        condition_observed: condition_sample.is_some(),
+                    });
+                }
+                if control_sample.is_some() && condition_sample.is_some() {
+                    match (control, condition) {
+                        (Some(control), Some(condition)) => {
+                            statistics.add(control, condition);
+                            paired_seeds.push(pair.seed);
                         }
+                        _ => undefined_seeds.push(pair.seed),
                     }
-                    _ => unpaired_seeds.push(pair.seed),
+                } else {
+                    unpaired_seeds.push(pair.seed);
                 }
             }
             emit(&Record::Point(Point {
@@ -1525,6 +1580,7 @@ fn compare(
                 paired_seeds,
                 unpaired_seeds,
                 undefined_seeds,
+                seed_values,
             }))?;
             points += 1;
         }
@@ -1582,9 +1638,37 @@ pub fn trajectories(
 pub fn trajectories_with_measures(
     directory: &Path,
     measures: &[String],
+    emit: impl FnMut(&Record) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    trajectories_with_options(
+        directory,
+        &TrajectoryOptions {
+            measures: measures.to_vec(),
+            per_seed: false,
+        },
+        emit,
+    )
+}
+
+/// Stream selected trajectories with optional exact per-seed observations.
+///
+/// With [`TrajectoryOptions::per_seed`], every point contains one [`SeedValue`]
+/// for each seed in its declared split, in declaration order. An observed flag
+/// distinguishes an absent exact-tick sample from a recorded undefined value;
+/// either side's defined value is retained even without its counterpart. Paired
+/// statistics still use only seeds with both values defined. The extra rows
+/// live only until that point's callback returns; histories are never collected.
+/// With the default options, the output is identical to [`trajectories`].
+///
+/// # Errors
+/// The same pre-output validation and callback failures as
+/// [`trajectories_with_measures`].
+pub fn trajectories_with_options(
+    directory: &Path,
+    options: &TrajectoryOptions,
     mut emit: impl FnMut(&Record) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
-    let selected = selection(measures)?;
+    let selected = selection(&options.measures)?;
     let (identity, design, mut sources) = load(directory)?;
     if selected
         .iter()
@@ -1626,6 +1710,7 @@ pub fn trajectories_with_measures(
             .map(|&index| definition(index).name)
             .collect(),
         definitions: selected.iter().map(|&index| definition(index)).collect(),
+        per_seed: options.per_seed,
         measurement_region: design
             .measurement_region
             .filter(|_| design.regional_metrics),
@@ -1653,7 +1738,14 @@ pub fn trajectories_with_measures(
     }
     let mut points = 0;
     for comparison in &comparisons {
-        points += compare(comparison, &design, &sources, &selected, &mut emit)?;
+        points += compare(
+            comparison,
+            &design,
+            &sources,
+            &selected,
+            options.per_seed,
+            &mut emit,
+        )?;
     }
     emit(&Record::End(End {
         schema: SCHEMA,

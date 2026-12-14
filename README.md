@@ -1160,6 +1160,7 @@ flife trajectories runs/repair --measure population,mean_speed,organism_morisita
 flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-recovery.ndjson
 flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > regional-recovery.ndjson
 flife trajectories runs/repair --measure cumulative_births,cumulative_deaths,cumulative_uptake_granted,cumulative_refused_births > recovery-processes.ndjson
+flife trajectories runs/repair --per-seed --measure population,cumulative_births,cumulative_deaths > seed-recovery.ndjson
 ```
 
 Open [the local experiment viewer](web/public/trajectories.html), also shipped as `trajectories.html`
@@ -1229,6 +1230,21 @@ Each point carries `n`, `control_mean`, `condition_mean`, `delta_mean`,
 `delta_min` and `delta_max`; differences are condition minus control. `paired_seeds`,
 `unpaired_seeds` and `undefined_seeds` expose coverage against the full declared seed split.
 When no usable pair exists, `n` is zero and all aggregates are `null`.
+
+Add `--per-seed` to retain the individual observations behind those aggregates. The start record then
+declares `per_seed: true`, and every point includes `seed_values` in the declared seed order. Each row
+contains the exact `seed`, `control_observed` and `condition_observed` flags, nullable `control` and
+`condition` values, and a nullable `delta` (condition minus control). A false observation flag means
+that run has no recorded sample at this tick; a true flag with a null value means the recorded measure
+is undefined. The other side's measured value remains available in either case. Zero is a value,
+and `delta` is present only when both sides have defined values. The aggregate cohort and statistics
+are unchanged. Without `--per-seed`, the added fields are omitted and the existing output is unchanged.
+
+Individual histories help distinguish recovery within a seed from a change in which seeds contribute
+to the mean. For example, a pooled cumulative-birth mean can fall when a high-birth run stops contributing,
+even though every surviving run's own total continues to rise. These details are read from the same
+verified metric records and require no simulation replay; larger exports can be limited to the measures
+needed for the comparison.
 
 Ticks are the union of the actual recorded metric ticks; a seed contributes a pair only where both runs
 were observed at that same committed tick. No interpolation or carried-forward values fill gaps. Earlier

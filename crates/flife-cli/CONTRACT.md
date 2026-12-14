@@ -479,7 +479,7 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     `schema-mismatch`.
   - The record depends on the catalogs alone (no path, host or time): the same catalogs print the same bytes.
 
-- `flife trajectories DIR [--measure NAME,...]` (plan §14.4, §14.6, §15.2–§15.5) reads one experiment
+- `flife trajectories DIR [--measure NAME,...] [--per-seed]` (plan §14.4, §14.6, §15.2–§15.5) reads one experiment
   directory's catalog and finalized run records, then streams `frankenlife.trajectories.v1` NDJSON:
   - `start` declares experiment provenance/design, seed splits, selected measure names and a matching
     `definitions` list declaring each measure's complete or sampled basis and units.
@@ -490,6 +490,15 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     `control_mean`, `condition_mean`, `delta_mean`, `delta_min`, `delta_max`, `paired_seeds`,
     `unpaired_seeds` and `undefined_seeds`. Deltas are condition minus control, with mean and range over
     the usable seed pairs. All five aggregates are nullable and are null when `n = 0`.
+  - Opt-in `--per-seed` adds `start.per_seed = true` and a `seed_values` list to every point, with one
+    row per declared seed in the split's declaration order. Each row has the exact `seed`, boolean
+    `control_observed` and `condition_observed`, nullable `control` and `condition`, and nullable
+    `delta` (condition minus control). An absent observation has a false flag and null value; an
+    observed but undefined measure has a true flag and null value. One-sided defined values survive,
+    including history from failed runs, but enter no paired aggregate. `delta` exists only when both
+    values are defined. Rows come from the active cursors' exact samples and cumulative prefixes,
+    with no additional history retained. The default stream omits both added fields, preserving its
+    existing bytes and aggregate calculations.
   - `end` reports comparison and point counts. A failed callback or output write does not report successful
     completion.
   - The default complete-state measures remain `population`, `field_energy`, `organism_energy`,
@@ -547,8 +556,10 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - In the library: `trajectories(directory: &Path, emit: impl FnMut(&trajectories::Record) ->
     Result<(), CoreError>) -> Result<(), CoreError>`; the root re-exports `TrajectoryRecord`,
     `TRAJECTORY_SCHEMA` and `trajectories`. `trajectories::trajectories_with_measures(directory,
-    measures: &[String], emit)` selects diagnostics; an empty list retains the defaults. The callback is
-    fallible. The CLI writes JSON and its newline
+    measures: &[String], emit)` selects diagnostics; an empty list retains the defaults.
+    `trajectories::trajectories_with_options(directory, &TrajectoryOptions { measures, per_seed }, emit)`
+    additionally selects individual observations. Both existing entry points keep aggregate-only output.
+    The callback is fallible. The CLI writes JSON and its newline
     through a checked writer and propagates final stdout flush errors as `state-conflict` with operation
     `write trajectory output`, exit 2. It creates no output file and changes no source artifact; shell
     redirection may save its stdout.

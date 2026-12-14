@@ -133,6 +133,12 @@ jobs:
           crates/flife-studio/tests/controls.rs crates/flife-studio/tests/brush.rs
           crates/flife-studio/tests/overlay.rs crates/flife-studio/tests/offscreen.rs
 
+      - name: Test individual seed trajectory export
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test trajectories per_seed
+          cargo -Z git=shallow-deps test --locked -p flife-cli --bin flife trajectories_accepts_exactly_one_experiment_directory
+
       - name: Test core model contracts
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >

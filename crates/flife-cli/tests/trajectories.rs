@@ -221,6 +221,21 @@ fn read_selected(directory: &Path, names: &[&str]) -> Vec<Value> {
     records
 }
 
+fn read_per_seed(directory: &Path, names: &[&str]) -> Vec<Value> {
+    let options = trajectories::TrajectoryOptions {
+        measures: names.iter().map(|name| (*name).to_owned()).collect(),
+        per_seed: true,
+    };
+    let mut records = Vec::new();
+    trajectories::trajectories_with_options(directory, &options, |record| {
+        records.push(serde_json::to_value(record).expect("per-seed trajectory JSON"));
+        Ok(())
+    })
+    .expect("read per-seed trajectories");
+    assert_eq!(records[0]["per_seed"], true);
+    records
+}
+
 fn cli(directory: &Path) -> std::process::Output {
     common::output(
         Command::new(env!("CARGO_BIN_EXE_flife"))
@@ -379,6 +394,7 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
         let mut undefined = Vec::new();
         let mut left = Vec::new();
         let mut right = Vec::new();
+        let mut seed_values = Vec::new();
         for &seed in seeds {
             let control = samples
                 .get(&(experiment.spec.control.clone(), split.to_owned(), seed))
@@ -386,6 +402,16 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
             let treatment = samples
                 .get(&(condition.to_owned(), split.to_owned(), seed))
                 .filter(|samples| samples.contains_key(&tick));
+            let control_value = control.and_then(|history| observation(history, tick, measure));
+            let treatment_value = treatment.and_then(|history| observation(history, tick, measure));
+            seed_values.push(json!({
+                "seed": seed,
+                "control": control_value,
+                "condition": treatment_value,
+                "delta": control_value.zip(treatment_value).map(|(a, b)| b - a),
+                "control_observed": control.is_some(),
+                "condition_observed": treatment.is_some(),
+            }));
             match (control, treatment) {
                 (Some(control), Some(treatment)) => {
                     match (
@@ -412,6 +438,19 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
         assert_eq!(point["paired_seeds"], json!(paired));
         assert_eq!(point["unpaired_seeds"], json!(unpaired));
         assert_eq!(point["undefined_seeds"], json!(undefined));
+        if records[0]["per_seed"] == true {
+            assert!(
+                point.get("seed_values").is_some(),
+                "every point in a per-seed stream must include its observations"
+            );
+        }
+        if let Some(actual) = point.get("seed_values") {
+            assert_eq!(
+                actual,
+                &json!(seed_values),
+                "raw seed observations at {tick}"
+            );
+        }
         number(&point["control_mean"], mean(&left));
         number(&point["condition_mean"], mean(&right));
         number(&point["delta_mean"], mean(&differences));
@@ -475,13 +514,22 @@ fn copy_catalog(
 }
 
 fn rejected_without_output(directory: &Path) {
-    let mut emitted = 0;
-    let result = trajectories::trajectories(directory, |_| {
-        emitted += 1;
-        Ok(())
-    });
-    assert!(result.is_err(), "invalid recording must be refused");
-    assert_eq!(emitted, 0, "validation must precede every output callback");
+    for per_seed in [false, true] {
+        let mut emitted = 0;
+        let result = trajectories::trajectories_with_options(
+            directory,
+            &trajectories::TrajectoryOptions {
+                per_seed,
+                ..trajectories::TrajectoryOptions::default()
+            },
+            |_| {
+                emitted += 1;
+                Ok(())
+            },
+        );
+        assert!(result.is_err(), "invalid recording must be refused");
+        assert_eq!(emitted, 0, "validation must precede every output callback");
+    }
     let output = cli(directory);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty(), "no partial scientific NDJSON");
@@ -1769,7 +1817,115 @@ fn recovery_trajectories_match_independent_recorded_pairs_and_change_no_saved_fi
 }
 
 #[test]
-fn extinct_zero_samples_undefined_entropy_errors_and_missing_seed_pairs_are_explicit() {
+fn per_seed_observations_match_raw_history_and_preserve_aggregate_output() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("per-seed");
+    let out = root.join("experiment");
+    // Adjacent seeds beyond JavaScript's exact integer range must remain
+    // distinct identities, in declaration order, throughout the export.
+    let experiment = design(
+        small_config(),
+        7,
+        2,
+        TREATMENTS,
+        "discovery = [9007199254740993, 9007199254740992]\nheld_out = [21]",
+    );
+    run(&experiment, &out);
+    let before = snapshot(&out);
+    let (_, samples) = raw_samples(&out);
+    let measures = [
+        "population",
+        "mean_speed",
+        "cumulative_injected",
+        "cumulative_deaths",
+    ];
+    let aggregate = read_selected(&out, &measures);
+    let detailed = read_per_seed(&out, &measures);
+    verify_points(&experiment, &detailed, &samples);
+    assert!(aggregate[0].get("per_seed").is_none());
+    assert!(
+        aggregate
+            .iter()
+            .all(|record| record.get("seed_values").is_none())
+    );
+    let mut without_detail = detailed.clone();
+    for record in &mut without_detail {
+        let object = record.as_object_mut().expect("record object");
+        object.remove("per_seed");
+        object.remove("seed_values");
+    }
+    assert_eq!(
+        serde_json::to_vec(&without_detail).expect("original-shaped bytes"),
+        serde_json::to_vec(&aggregate).expect("aggregate bytes"),
+        "per-seed detail changes no existing aggregate or provenance field"
+    );
+    let final_injection = detailed
+        .iter()
+        .find(|record| {
+            record["record"] == "point"
+                && record["condition"] == "recovery"
+                && record["split"] == DISCOVERY
+                && record["tick"] == 7
+                && record["measure"] == "cumulative_injected"
+        })
+        .expect("known treatment energy prefix");
+    for (index, &seed) in experiment.spec.seeds.discovery.iter().enumerate() {
+        let observation = &final_injection["seed_values"][index];
+        assert_eq!(observation["seed"].as_u64(), Some(seed));
+        assert_eq!(observation["control_observed"], true);
+        assert_eq!(observation["condition_observed"], true);
+        number(&observation["delta"], Some(3.0 * 2.5 + 5.0));
+    }
+    // The wire type itself retains the entire u64 domain. The experiment
+    // TOML loader separately limits executable seeds to signed TOML integers.
+    let largest = trajectories::SeedValue {
+        seed: u64::MAX,
+        control: Some(0.0),
+        condition: None,
+        delta: None,
+        control_observed: true,
+        condition_observed: false,
+    };
+    let encoded = serde_json::to_string(&largest).expect("full-width seed");
+    assert!(encoded.contains("18446744073709551615"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&encoded).expect("wire seed")["seed"].as_u64(),
+        Some(u64::MAX)
+    );
+    let output = common::output(
+        Command::new(env!("CARGO_BIN_EXE_flife"))
+            .arg("trajectories")
+            .arg(&out)
+            .arg("--measure")
+            .arg(measures.join(","))
+            .arg("--per-seed"),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cli_records: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .expect("trajectory UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("trajectory JSON"))
+        .collect();
+    assert_eq!(cli_records, detailed);
+    assert_eq!(
+        snapshot(&out),
+        before,
+        "inspection writes no source artifact"
+    );
+    let corrupted = root.join("corrupted");
+    copy_catalog(&experiment, &out, &corrupted, |_, bytes| {
+        bytes.push(b'\n');
+        true
+    });
+    rejected_without_output(&corrupted);
+}
+
+#[test]
+fn per_seed_extinct_undefined_failed_and_missing_observations_remain_distinct() {
     let _serial = SERIAL.lock().expect("isolated allocator");
     let root = directory("coverage");
     let out = root.join("experiment");
@@ -1901,10 +2057,83 @@ name = "unavailable"
             );
         }
     }
+
+    let detailed = read_per_seed(
+        &partial,
+        &[
+            "population",
+            "lineage_entropy",
+            "mean_speed",
+            "cumulative_deaths",
+        ],
+    );
+    verify_points(&experiment, &detailed, &partial_samples);
+    for point in detailed.iter().filter(|record| {
+        record["record"] == "point"
+            && record["condition"] == "starved"
+            && record["split"] == DISCOVERY
+            && record["tick"] == 7
+    }) {
+        let present = &point["seed_values"][0];
+        let absent = &point["seed_values"][1];
+        assert_eq!(present["control_observed"], true);
+        assert_eq!(present["condition_observed"], true);
+        assert_eq!(absent["control_observed"], true);
+        assert_eq!(absent["condition_observed"], false);
+        assert!(absent["control"].as_f64().is_some());
+        assert!(absent["condition"].is_null());
+        assert!(absent["delta"].is_null());
+        match point["measure"].as_str().expect("measure") {
+            "population" => assert_eq!(present["condition"], 0.0),
+            "cumulative_deaths" => assert_eq!(present["condition"], 8.0),
+            _ => {
+                assert!(present["condition"].is_null());
+                assert!(present["delta"].is_null());
+            }
+        }
+    }
+    let unavailable = detailed
+        .iter()
+        .find(|record| {
+            record["record"] == "point"
+                && record["condition"] == "unavailable"
+                && record["split"] == DISCOVERY
+                && record["tick"] == 7
+                && record["measure"] == "population"
+        })
+        .expect("one-sided evidence after a run error");
+    assert_eq!(unavailable["seed_values"][0]["control_observed"], true);
+    assert_eq!(unavailable["seed_values"][0]["condition_observed"], false);
+    assert!(unavailable["seed_values"][0]["control"].as_f64().is_some());
+    assert!(unavailable["seed_values"][0]["condition"].is_null());
+
+    let both_missing = root.join("both-missing");
+    copy_catalog(&experiment, &out, &both_missing, |row, _| {
+        !(row.split == DISCOVERY && row.seed == 12)
+    });
+    let (_, sparse_samples) = raw_samples(&both_missing);
+    let sparse = read_per_seed(&both_missing, &["population"]);
+    verify_points(&experiment, &sparse, &sparse_samples);
+    for point in sparse
+        .iter()
+        .filter(|record| record["record"] == "point" && record["split"] == DISCOVERY)
+    {
+        assert_eq!(
+            point["seed_values"][1],
+            json!({
+                "seed": 12,
+                "control": null,
+                "condition": null,
+                "delta": null,
+                "control_observed": false,
+                "condition_observed": false,
+            })
+        );
+    }
 }
 
 #[test]
-fn a_capacity_paused_run_keeps_its_exact_historical_samples_in_comparisons() {
+fn per_seed_capacity_paused_run_keeps_exact_historical_samples() {
     let _serial = SERIAL.lock().expect("isolated allocator");
     let root = directory("paused");
     // The established experiment ending fixture, sampled each tick so
@@ -1986,6 +2215,39 @@ fn a_capacity_paused_run_keeps_its_exact_historical_samples_in_comparisons() {
     {
         assert_eq!(point["undefined_seeds"], json!([]));
     }
+    let detailed = read_per_seed(&out, &["population", "cumulative_births"]);
+    verify_points(&experiment, &detailed, &samples);
+    let mut after_pause = 0;
+    for row in rows.iter().filter(|row| row.condition == "crowded") {
+        let recorded = &samples[&(row.condition.clone(), row.split.clone(), row.seed)];
+        let last = recorded.keys().next_back().expect("history before pause");
+        for point in detailed.iter().filter(|record| {
+            record["record"] == "point"
+                && record["condition"] == "crowded"
+                && record["split"] == row.split
+                && record["tick"].as_u64().is_some_and(|tick| tick > *last)
+        }) {
+            let observation = point["seed_values"]
+                .as_array()
+                .expect("per-seed rows")
+                .iter()
+                .find(|observation| observation["seed"].as_u64() == Some(row.seed))
+                .expect("the paused seed remains visible");
+            assert_eq!(observation["control_observed"], true);
+            assert_eq!(observation["condition_observed"], false);
+            assert!(observation["control"].as_f64().is_some());
+            assert!(observation["condition"].is_null());
+            assert!(
+                observation["delta"].is_null(),
+                "never carry forward a paused value"
+            );
+            after_pause += 1;
+        }
+    }
+    assert!(
+        after_pause > 0,
+        "a stopped run leaves one-sided later evidence"
+    );
 }
 
 #[test]
@@ -2142,21 +2404,28 @@ fn retained_worlds_keep_trajectories_readable_and_validate_recorded_checkpoints(
     rejected_without_output(&malformed);
 }
 
-fn reader_peak(directory: &Path) -> (usize, u64) {
+fn reader_peak(directory: &Path, per_seed: bool) -> (usize, u64) {
     let base = ALLOC.current_usage();
     ALLOC.reset_peak_usage();
     let mut points = 0;
-    trajectories::trajectories(directory, |record| {
-        let value = serde_json::to_value(record).expect("one streamed record");
-        points += u64::from(value["record"] == "point");
-        Ok(())
-    })
+    trajectories::trajectories_with_options(
+        directory,
+        &trajectories::TrajectoryOptions {
+            per_seed,
+            ..trajectories::TrajectoryOptions::default()
+        },
+        |record| {
+            let value = serde_json::to_value(record).expect("one streamed record");
+            points += u64::from(value["record"] == "point");
+            Ok(())
+        },
+    )
     .expect("stream trajectories");
     (ALLOC.peak_usage().saturating_sub(base), points)
 }
 
 #[test]
-fn long_recordings_and_many_emitted_points_do_not_accumulate_in_memory() {
+fn per_seed_long_recordings_and_many_emitted_points_do_not_accumulate_in_memory() {
     let _serial = SERIAL.lock().expect("isolated allocator measurement");
     let root = directory("memory");
     let memory_design = |ticks| {
@@ -2181,11 +2450,8 @@ fn long_recordings_and_many_emitted_points_do_not_accumulate_in_memory() {
     };
     let warm = root.join("warm");
     run(&memory_design(2), &warm);
-    reader_peak(&warm);
     let short = root.join("short");
     run(&memory_design(32), &short);
-    let (short_peak, short_points) = reader_peak(&short);
-    assert_eq!(short_points, 32 * 5);
     let long = root.join("long");
     run(&memory_design(4096), &long);
     let recorded_bytes: u64 = fs::read_dir(long.join(RUNS_DIR))
@@ -2196,10 +2462,16 @@ fn long_recordings_and_many_emitted_points_do_not_accumulate_in_memory() {
         recorded_bytes > 8 * 1024 * 1024,
         "substantial real history: {recorded_bytes}"
     );
-    let (long_peak, long_points) = reader_peak(&long);
-    assert_eq!(long_points, 4096 * 5);
-    assert!(
-        long_peak <= short_peak + 2 * 1024 * 1024,
-        "streamed history must stay bounded: short {short_peak}, long {long_peak}, files {recorded_bytes}"
-    );
+    for per_seed in [false, true] {
+        reader_peak(&warm, per_seed);
+        let (short_peak, short_points) = reader_peak(&short, per_seed);
+        assert_eq!(short_points, 32 * 5);
+        let (long_peak, long_points) = reader_peak(&long, per_seed);
+        assert_eq!(long_points, 4096 * 5);
+        assert!(
+            long_peak <= short_peak + 2 * 1024 * 1024,
+            "streamed history must stay bounded (per_seed={per_seed}): short {short_peak}, \
+             long {long_peak}, files {recorded_bytes}"
+        );
+    }
 }

@@ -29,6 +29,26 @@
     #metrics { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     th, td { padding: .4rem .6rem; border-bottom: 1px solid #314239; text-align: right; }
     th:first-child { text-align: left; }
+    #measurement-chart { overflow-x: auto; }
+    #measurement-chart svg { display: block; width: 100%; min-width: 42rem; }
+    #measurement-chart text { fill: #bacdc2; font-size: 13px; }
+    #measurement-chart .axis { stroke: #718b7c; }
+    #measurement-chart .hit { fill: transparent; }
+    #measurement-chart .control-point { fill: #76e39b; }
+    #measurement-chart .treatment-point { fill: #f4b866; }
+    #measurement-chart .sample { cursor: pointer; outline: none; }
+    #measurement-chart .sample.current .control-point,
+    #measurement-chart .sample.current .treatment-point { stroke: #eff9f4; stroke-width: 2; }
+    #measurement-chart .sample:focus .hit { stroke: #eff9f4; stroke-width: 2; }
+    .control-key { color: #76e39b; } .treatment-key { color: #f4b866; }
+    #measurement-values { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    @media (forced-colors: active) {
+      #measurement-chart text { fill: CanvasText; }
+      #measurement-chart .axis { stroke: CanvasText; }
+      #measurement-chart .control-point, #measurement-chart .treatment-point { fill: CanvasText; }
+      #measurement-chart .sample.current .control-point,
+      #measurement-chart .sample.current .treatment-point, #measurement-chart .sample:focus .hit { stroke: Highlight; }
+    }
     section { border-top: 1px solid #314239; margin-top: 1rem; padding-top: 1.25rem; }
   </style>
   <script defer src="./recording.js"></script>
@@ -86,12 +106,17 @@
       <output id="tick-message" role="status"></output>
       <details hidden id="timeline-panel">
         <summary>Jump to an intervention</summary>
+        <p>Headless recordings include their applied commands. For a Studio export, choose its timeline below;
+          each timeline is checked against its own recording’s SHA-256.</p>
         <div id="timeline-picker">
-          <p>Choose the first recording’s Studio timeline to find frames after an applied command.
-            The viewer checks the timeline against the export’s SHA-256.</p>
-          <label>Studio timeline <input type="file" id="timeline-file"></label>
+          <label><span id="timeline-label">First recording’s Studio timeline</span> <input type="file" id="timeline-file"></label>
+          <output id="timeline-status" role="status"></output>
         </div>
-        <output id="timeline-status" role="status"></output>
+        <div hidden id="comparison-timeline-picker">
+          <label><span id="comparison-timeline-label">Second recording’s Studio timeline</span> <input type="file" id="comparison-timeline-file"></label>
+          <output id="comparison-timeline-status" role="status"></output>
+        </div>
+        <output id="intervention-status" role="status"></output>
         <div hidden id="event-controls">
           <label>Applied intervention <select id="intervention"></select></label>
           <button type="button" id="show-intervention">Show frame</button>
@@ -103,6 +128,23 @@
           Add <code>--region X,Y,RADIUS</code> to compare a periodic disk’s organisms and energy alongside the whole-world totals.</p>
         <label>Branch comparison report <input type="file" id="metrics-file" accept=".json,application/json"></label>
         <output id="metrics-status" role="status"></output>
+        <div hidden id="measurement-history">
+          <h3>Measurements over time</h3>
+          <div class="controls">
+            <label>Scope <select id="measurement-scope"><option value="world">Whole world</option><option value="region">Selected region</option></select></label>
+            <label>Measurement <select id="measurement-kind"></select></label>
+          </div>
+          <p><span class="control-key">● Control</span> · <span class="treatment-key">■ Treatment</span></p>
+          <p id="measurement-note"></p>
+          <p id="measurement-availability"></p>
+          <div id="measurement-chart" tabindex="0" role="region" aria-label="Measurement history chart"></div>
+          <p id="measurement-position"></p>
+          <div class="controls">
+            <label>Measured tick <select id="measurement-sample"></select></label>
+            <button type="button" id="show-measurement">Show recorded frame</button>
+          </div>
+          <output id="measurement-values" role="status"></output>
+        </div>
         <div id="metrics"></div>
       </details>
       <details><summary>Recording provenance</summary><dl id="provenance"></dl><dl id="comparison-provenance"></dl></details>

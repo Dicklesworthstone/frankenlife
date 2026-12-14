@@ -316,6 +316,47 @@ function matchComparison(report, first, second) {
   return { samples, metrics: recordedMetrics, firstIsControl: forward, region: matchRegion(report.region, report.samples) };
 }
 
+// Only validated native observations enter a history. Plot coordinates do not
+// create observations, and a measurement can open only an exactly shared frame.
+function measurementHistory(report, scope, measurement, frames) {
+  const region = scope === "region";
+  const source = region ? report.region : report;
+  const definition = source?.metrics.find(([group, key]) => group + "." + key === measurement);
+  if (!definition) throw new Error("This measurement is not available in the selected scope.");
+  const [group, key, label] = definition;
+  const values = region ? regionalValues : metricValues;
+  const samples = Array.from(source.samples.values(), sample => {
+    const [control, treatment, difference] = values(sample, group, key);
+    const at = frameAtTick(frames, sample.tick);
+    return { tick: sample.tick, control, treatment, difference,
+      frame: at >= 0 && frames[at].tick === sample.tick ? at : -1 };
+  });
+  let minimum = 0, maximum = 0;
+  for (const { control, treatment } of samples) {
+    minimum = Math.min(minimum, control, treatment);
+    maximum = Math.max(maximum, control, treatment);
+  }
+  if (minimum === maximum) maximum = 1;
+  // Normalize before subtracting so finite endpoints cannot overflow a span.
+  const scale = Math.max(Math.abs(minimum), Math.abs(maximum));
+  const low = minimum / scale, span = maximum / scale - low;
+  const from = samples[0].tick, until = samples[samples.length - 1].tick;
+  for (const sample of samples) {
+    sample.x = from === until ? 0.5 : (sample.tick - from) / (until - from);
+    sample.controlY = 1 - (sample.control / scale - low) / span;
+    sample.treatmentY = 1 - (sample.treatment / scale - low) / span;
+  }
+  return { label, samples, minimum, maximum, from, until };
+}
+
+// Command identities belong to a recording/session, not to the comparison.
+// Retain both commands when sibling branches use the same command number.
+function comparisonInterventions(lists, frames) {
+  return lists.flatMap((commands, side) => (commands ?? []).map((command, index) => ({
+    command, side, key: side + ":" + index, frame: frameAtTick(frames, command.published),
+  }))).sort((a, b) => a.command.published - b.command.published || a.side - b.side);
+}
+
 function startViewer() {
   const byId = (id) => document.getElementById(id);
   const folder = byId("folder"), seek = byId("seek"), play = byId("play");
@@ -325,8 +366,10 @@ function startViewer() {
   const otherReadout = byId("comparison-readout");
   let recording, other, frames = [], peers = [], displayedUrls = [], index = 0;
   let folderVersion = 0, reportVersion = 0, pairedReport, shownTick;
-  let timelineVersion = 0, commands;
+  const timelineVersions = [0, 0], commandLists = [undefined, undefined];
+  let interventions = [];
   let version = 0, loading = false, timer, playing = false, playOrigin = 0;
+  let history, historyIndex = 0, historyGroups = [], highlightedSample;
 
   let view = inspectionView(1), drag;
 
@@ -414,9 +457,137 @@ function startViewer() {
     return table;
   }
 
+  function showHistoryPosition() {
+    highlightedSample?.classList.remove("current");
+    highlightedSample = undefined;
+    const at = history?.samples.findIndex(sample => sample.tick === shownTick) ?? -1;
+    if (at >= 0) {
+      highlightedSample = historyGroups[at];
+      highlightedSample.classList.add("current");
+    }
+    byId("measurement-position").textContent = shownTick === undefined ? "" :
+      "Displayed tick " + shownTick + (at < 0 ? " · no measurement at this tick." : " · its measured points are outlined.");
+  }
+
+  function selectHistorySample(at, focus = false) {
+    if (!history?.samples[at]) return;
+    historyGroups[historyIndex]?.setAttribute("tabindex", "-1");
+    historyIndex = at;
+    historyGroups[at].setAttribute("tabindex", "0");
+    if (focus) historyGroups[at].focus();
+    byId("measurement-sample").value = String(at);
+    const sample = history.samples[at];
+    byId("measurement-values").textContent = "Tick " + sample.tick + " · control " + sample.control +
+      " · treatment " + sample.treatment + " · treatment − control " + sample.difference + "." +
+      (sample.frame < 0 ? " No shared recorded frame at this measured tick." : "");
+    byId("show-measurement").disabled = sample.frame < 0;
+  }
+
+  function showMeasuredFrame() {
+    const sample = history?.samples[historyIndex];
+    if (sample?.frame >= 0) { pause(); choose(sample.frame); }
+  }
+
+  function drawHistory() {
+    if (!pairedReport) return;
+    const oldTick = history?.samples[historyIndex]?.tick;
+    const scope = byId("measurement-scope").value;
+    history = measurementHistory(pairedReport, scope, byId("measurement-kind").value, frames);
+    historyGroups = [];
+    const area = byId("measurement-chart");
+    area.replaceChildren();
+    const svgElement = (tag, attributes = {}, text) => {
+      const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    const svg = svgElement("svg", { viewBox: "0 0 720 290", role: "group",
+      "aria-label": (scope === "region" ? "Selected region" : "Whole world") + ": " + history.label,
+      "aria-describedby": "measurement-note" });
+    svg.append(svgElement("line", { x1: 76, x2: 696, y1: 234, y2: 234, class: "axis" }),
+      svgElement("line", { x1: 76, x2: 76, y1: 24, y2: 234, class: "axis" }));
+    const axisValue = value => String(value).length > 10 ? value.toPrecision(4) : String(value);
+    svg.append(svgElement("text", { x: 68, y: 28, "text-anchor": "end" }, axisValue(history.maximum)),
+      svgElement("text", { x: 68, y: 238, "text-anchor": "end" }, axisValue(history.minimum)),
+      svgElement("text", { x: 76, y: 260 }, history.from),
+      svgElement("text", { x: 696, y: 260, "text-anchor": "end" }, history.until),
+      svgElement("text", { x: 386, y: 282, "text-anchor": "middle" }, "Simulation tick"));
+    const select = byId("measurement-sample");
+    select.replaceChildren();
+    for (const [index, sample] of history.samples.entries()) {
+      const x = 76 + sample.x * 620;
+      const controlY = 24 + sample.controlY * 210, treatmentY = 24 + sample.treatmentY * 210;
+      const label = "Tick " + sample.tick + ": control " + sample.control + ", treatment " + sample.treatment +
+        ", difference " + sample.difference + (sample.frame < 0 ? ". No shared recorded frame." : ". Show recorded frame.");
+      const point = svgElement("g", { role: "button", tabindex: "-1", "aria-label": label,
+        "data-tick": sample.tick, "data-shared-frame": sample.frame >= 0, class: "sample" });
+      point.append(svgElement("title", {}, label),
+        svgElement("circle", { cx: x, cy: controlY, r: 12, class: "hit" }),
+        svgElement("circle", { cx: x, cy: treatmentY, r: 12, class: "hit" }),
+        svgElement("circle", { cx: x, cy: controlY, r: 5, class: "control-point" }),
+        svgElement("rect", { x: x - 4, y: treatmentY - 4, width: 8, height: 8, class: "treatment-point" }));
+      point.onclick = () => { selectHistorySample(index); showMeasuredFrame(); };
+      point.onkeydown = event => {
+        const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: history.samples.length - 1 }[event.key];
+        if (target !== undefined) {
+          event.preventDefault();
+          selectHistorySample(Math.max(0, Math.min(history.samples.length - 1, target)), true);
+        } else if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectHistorySample(index);
+          showMeasuredFrame();
+        }
+      };
+      historyGroups.push(point);
+      svg.append(point);
+      select.add(new Option("Tick " + sample.tick + (sample.frame < 0 ? " · no shared frame" : ""), String(index)));
+    }
+    area.append(svg);
+    const selected = history.samples.findIndex(sample => sample.tick === (oldTick ?? shownTick));
+    selectHistorySample(selected < 0 ? 0 : selected);
+    byId("measurement-note").textContent = history.samples.length + " measured " +
+      (history.samples.length === 1 ? "tick. " : "ticks. ") +
+      "Circles are control; squares are treatment. Only recorded observations are plotted; nothing is estimated between them. " +
+      "Choose a point to show its shared frame. Use left/right arrows, Home/End, then Enter on the chart, or select a measured tick below.";
+    const first = (scope === "region" ? pairedReport.region : pairedReport).samples.values().next().value;
+    const carriers = scope === "region" ? first.control.field_carriers : first.control.energy.field_carriers;
+    byId("measurement-availability").textContent = !carriers ? "Separate carrier measurements were not recorded." :
+      carriers.trail == null ? "Trail carrier unavailable in these worlds; it is not plotted as zero." :
+        "Nutrient and trail carrier measurements are available, including measured zero.";
+    showHistoryPosition();
+  }
+
+  function configureHistory() {
+    byId("measurement-history").hidden = !pairedReport;
+    if (!pairedReport) {
+      history = undefined;
+      historyGroups = [];
+      byId("measurement-chart").replaceChildren();
+      return;
+    }
+    const scope = byId("measurement-scope");
+    scope.options[1].disabled = !pairedReport.region;
+    if (!pairedReport.region) scope.value = "world";
+    const source = scope.value === "region" ? pairedReport.region : pairedReport;
+    const select = byId("measurement-kind"), previous = select.value;
+    const label = select.selectedOptions[0]?.textContent;
+    select.replaceChildren();
+    for (const [group, key, name] of source.metrics) select.add(new Option(name, group + "." + key));
+    const same = Array.from(select.options).find(option => option.value === previous || option.textContent === label);
+    if (same) select.value = same.value;
+    drawHistory();
+  }
+
+  byId("measurement-scope").onchange = configureHistory;
+  byId("measurement-kind").onchange = drawHistory;
+  byId("measurement-sample").onchange = event => selectHistorySample(event.currentTarget.selectedIndex);
+  byId("show-measurement").onclick = showMeasuredFrame;
+
   function showMetrics() {
     const area = byId("metrics");
     area.replaceChildren();
+    showHistoryPosition();
     if (!pairedReport || shownTick === undefined) return;
     const sample = pairedReport.samples.get(shownTick);
     if (!sample) {
@@ -547,9 +718,31 @@ function startViewer() {
     ]);
   }
 
+  function sourceLabel(side) {
+    const source = side === 0 ? recording : other;
+    if (!source) return "";
+    const roles = pairedReport ? (pairedReport.firstIsControl ? ["Control", "Treatment"] : ["Treatment", "Control"]) :
+      ["First", "Second"];
+    return (other ? roles[side] + " · " : "") + source.manifest.name;
+  }
+
+  function labelRecordings() {
+    for (const [side, [name, details]] of [
+      ["primary-name", "provenance"], ["comparison-name", "comparison-provenance"],
+    ].entries()) {
+      const source = side === 0 ? recording : other;
+      if (!source) continue;
+      byId(name).textContent = sourceLabel(side);
+      provenance(byId(details), source.manifest, other ? sourceLabel(side) : undefined);
+    }
+    byId("timeline-label").textContent = "Studio timeline for " + sourceLabel(0);
+    byId("comparison-timeline-label").textContent = "Studio timeline for " + sourceLabel(1);
+    listInterventions();
+  }
+
   function selectIntervention() {
-    const selected = commands?.[byId("intervention").selectedIndex];
-    const at = selected ? frameAtTick(frames, selected.published) : -1;
+    const selected = interventions[byId("intervention").selectedIndex];
+    const at = selected?.frame ?? -1;
     const jump = byId("show-intervention");
     jump.disabled = at < 0;
     if (!selected) return;
@@ -558,17 +751,18 @@ function startViewer() {
 
   function listInterventions() {
     const select = byId("intervention");
+    const previous = select.value;
     select.replaceChildren();
-    let visible = 0;
-    for (const command of commands ?? []) {
-      const at = frameAtTick(frames, command.published);
-      if (at >= 0) visible++;
-      select.add(new Option(command.intervention.kind.replaceAll("-", " ") + " #" + command.command +
-        " · boundary " + command.tick + " → published tick " + command.published));
+    interventions = comparisonInterventions(commandLists, frames);
+    for (const { command, side, key } of interventions) {
+      select.add(new Option(sourceLabel(side) + " · " + command.intervention.kind.replaceAll("-", " ") +
+        " #" + command.command + " · boundary " + command.tick + " → published tick " + command.published, key));
     }
+    if (interventions.some(choice => choice.key === previous)) select.value = previous;
     byId("event-controls").hidden = select.length === 0;
-    byId("timeline-status").textContent = commands
-      ? visible + " of " + commands.length + " applied interventions in the displayed tick interval."
+    byId("intervention-status").textContent = commandLists.some(commands => commands !== undefined)
+      ? interventions.filter(choice => choice.frame >= 0).length + " of " + interventions.length +
+        " loaded interventions in the displayed tick interval. Command numbers belong to their own recording."
       : "";
     selectIntervention();
   }
@@ -577,8 +771,12 @@ function startViewer() {
     pause();
     clearFrame();
     other = next;
+    timelineVersions[1]++;
+    commandLists[1] = next?.manifest.schema === "frankenlife.render-recording.v1" ? next.manifest.applied : undefined;
+    byId("comparison-timeline-status").textContent = "";
     reportVersion++;
     pairedReport = undefined;
+    configureHistory();
     byId("metrics-panel").hidden = !next;
     byId("metrics-status").textContent = "";
     frames = next ? aligned.primary : recording.manifest.frames;
@@ -586,25 +784,21 @@ function startViewer() {
     const paired = Boolean(next);
     byId("panels").classList.toggle("paired", paired);
     byId("primary-name").hidden = byId("comparison-panel").hidden = byId("remove-comparison").hidden = !paired;
-    byId("primary-name").textContent = "First · " + recording.manifest.name;
     byId("name").textContent = paired ? "Recording comparison" : recording.manifest.name;
     byId("summary").textContent = paired ? frames.length + " shared ticks · playback uses the first recording’s clock" :
       recording.manifest.mode + " · " + frames.length + " recorded frames";
-    provenance(byId("provenance"), recording.manifest, paired ? byId("primary-name").textContent : undefined);
-    if (paired) {
-      byId("comparison-name").textContent = "Second · " + next.manifest.name;
-      provenance(byId("comparison-provenance"), next.manifest, byId("comparison-name").textContent);
-    } else {
-      byId("comparison-provenance").replaceChildren();
-    }
+    if (!paired) byId("comparison-provenance").replaceChildren();
     byId("comparison-status").textContent = "";
     byId("comparison-picker").hidden = recording.manifest.mode !== "simulation-time";
     seek.max = String(frames.length - 1);
     play.disabled = seek.disabled = frames.length === 1;
     byId("timeline-picker").hidden = recording.manifest.timeline_schema !== "frankenlife.timeline.v1" ||
       !isDigest(recording.manifest.timeline_sha256);
-    byId("timeline-panel").hidden = byId("timeline-picker").hidden && !commands;
-    listInterventions();
+    byId("comparison-timeline-picker").hidden = !next || next.manifest.timeline_schema !== "frankenlife.timeline.v1" ||
+      !isDigest(next.manifest.timeline_sha256);
+    byId("timeline-panel").hidden = byId("timeline-picker").hidden && byId("comparison-timeline-picker").hidden &&
+      commandLists.every(commands => commands === undefined);
+    labelRecordings();
     const first = frames[0].tick, last = frames[frames.length - 1].tick;
     tickInput.min = String(first);
     tickInput.max = String(last);
@@ -643,8 +837,11 @@ function startViewer() {
     pause();
     clearFrame();
     recording = other = undefined;
-    commands = undefined;
-    timelineVersion++;
+    for (const side of [0, 1]) {
+      commandLists[side] = undefined;
+      timelineVersions[side]++;
+    }
+    byId("timeline-status").textContent = "";
     drag = undefined;
     showView(inspectionView(1));
     byId("recording").hidden = true;
@@ -654,7 +851,7 @@ function startViewer() {
       const result = await openRecording(selected);
       if (request !== folderVersion) return;
       recording = result;
-      if (result.manifest.schema === "frankenlife.render-recording.v1") commands = result.manifest.applied;
+      if (result.manifest.schema === "frankenlife.render-recording.v1") commandLists[0] = result.manifest.applied;
       byId("recording").hidden = false;
       setComparison(undefined, undefined, result.manifest.frames[0].tick);
     } catch (error) {
@@ -662,27 +859,32 @@ function startViewer() {
     }
   });
 
-  byId("timeline-file").onchange = async event => {
-    const input = event.currentTarget, file = input.files[0];
-    if (!file || !recording) return;
-    input.value = "";
-    const request = ++timelineVersion;
-    try {
-      const applied = await timelineCommands(file, recording.manifest);
-      if (request !== timelineVersion) return;
-      commands = applied;
-      listInterventions();
-    } catch (error) {
-      if (request === timelineVersion) {
-        byId("timeline-status").textContent = "Cannot load timeline. " + error.message +
-          (commands ? " The previous timeline is still displayed." : "");
+  for (const [side, id] of ["timeline-file", "comparison-timeline-file"].entries()) {
+    byId(id).onchange = async event => {
+      const input = event.currentTarget, file = input.files[0];
+      const source = side === 0 ? recording : other;
+      if (!file || !source) return;
+      input.value = "";
+      const request = ++timelineVersions[side];
+      const feedback = byId(side === 0 ? "timeline-status" : "comparison-timeline-status");
+      const current = () => request === timelineVersions[side] && source === (side === 0 ? recording : other);
+      try {
+        const applied = await timelineCommands(file, source.manifest);
+        if (!current()) return;
+        commandLists[side] = applied;
+        feedback.textContent = file.name + " · " + applied.length + " verified interventions.";
+        listInterventions();
+      } catch (error) {
+        if (current()) {
+          feedback.textContent = "Cannot load timeline. " + error.message +
+            (commandLists[side] ? " The previous timeline is still displayed." : "");
+        }
       }
-    }
-  };
+    };
+  }
   byId("intervention").onchange = selectIntervention;
   byId("show-intervention").onclick = () => {
-    const selected = commands?.[byId("intervention").selectedIndex];
-    const at = selected ? frameAtTick(frames, selected.published) : -1;
+    const at = interventions[byId("intervention").selectedIndex]?.frame ?? -1;
     if (at >= 0) { pause(); choose(at); }
   };
 
@@ -712,13 +914,8 @@ function startViewer() {
       if (request !== reportVersion || pair !== folderVersion) return;
       const result = matchComparison(data, recording.manifest, other.manifest);
       pairedReport = result;
-      const roles = result.firstIsControl ? ["Control", "Treatment"] : ["Treatment", "Control"];
-      for (const [i, [id, source, details]] of [
-        ["primary-name", recording, "provenance"], ["comparison-name", other, "comparison-provenance"],
-      ].entries()) {
-        byId(id).textContent = roles[i] + " · " + source.manifest.name;
-        provenance(byId(details), source.manifest, byId(id).textContent);
-      }
+      labelRecordings();
+      configureHistory();
       byId("metrics-status").textContent = file.name + " · " + result.samples.size + " measured ticks";
       showMetrics();
     } catch (error) {
@@ -756,4 +953,4 @@ function startViewer() {
 }
 
 if (typeof document !== "undefined") startViewer();
-if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, frameAtTick, interventionFrame: frameAtTick, inspectionView, frameDue, alignRecordings, matchComparison, regionalValues };
+if (typeof module !== "undefined") module.exports = { openRecording, verifiedPng, timelineCommands, frameAtTick, interventionFrame: frameAtTick, inspectionView, frameDue, alignRecordings, matchComparison, regionalValues, measurementHistory, comparisonInterventions };

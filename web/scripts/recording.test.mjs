@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import viewer from "../public/recording.js";
 
 const { openRecording, verifiedPng } = viewer;
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=", "base64");
+// Independently encoded 1×1 RGBA image; the browser tests also decode its pixels.
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMoezz7PwAGuwL0CS5HWAAAAABJRU5ErkJggg==", "base64");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const frame = { frame: 7, tick: 100, wall_seconds: 1, file: "frame-000000.png", sha256: hash(png), slots: 0 };
 const next = { ...frame, frame: 10, file: "frame-000001.png", wall_seconds: 2, slots: 3 };
@@ -397,6 +401,328 @@ test("regional carrier totals preserve native summation roundoff", () => {
   assert.notEqual(sample.control.field_carriers.nutrient + sample.control.field_carriers.trail, large);
   assert.deepEqual(viewer.regionalValues(sample, "energy", "total_energy"), [large, large, 0]);
   assert.equal(sample.difference.organism_energy, -1);
+});
+
+test("measurement histories plot only observed ticks and keep scientific roles under reversed folders", () => {
+  const { control, treatment, report } = regionalComparison();
+  report.samples.splice(1, 0, { ...structuredClone(report.samples[0]), tick: 7 });
+  report.region.samples.splice(1, 0, { ...structuredClone(report.region.samples[0]), tick: 7 });
+  const matched = viewer.matchComparison(report, treatment, control);
+  const frames = [4, 6, 10].map(tick => ({ tick }));
+  const history = viewer.measurementHistory(matched, "region", "counts.organisms", frames);
+  assert.deepEqual(history.samples.map(({ tick, control, treatment, difference, frame, x }) =>
+    [tick, control, treatment, difference, frame, x]), [
+    [4, 3, 1, -2, 0, 0], [7, 3, 1, -2, -1, 0.5], [10, 2, 2, 0, 2, 1],
+  ]);
+  assert.equal(history.minimum, 0);
+  assert.equal(history.maximum, 3);
+  assert.equal(history.samples[0].controlY, 0);
+  assert.equal(history.samples[0].treatmentY, 1 - 1 / 3);
+  assert.deepEqual(history.samples.map(sample => sample.tick), [4, 7, 10]);
+  const whole = viewer.measurementHistory(matched, "world", "counts.live", frames);
+  assert.deepEqual(whole.samples.map(sample => [sample.control, sample.treatment]), [[8, 6], [8, 6], [8, 6]]);
+  assert.throws(() => viewer.measurementHistory(matched, "world", "field_carriers.trail", frames), /not available/);
+});
+
+test("a single measured zero and finite extreme holdings have finite chart coordinates", () => {
+  const { control, treatment, report } = regionalComparison();
+  report.at = 10;
+  report.samples = [report.samples[1]];
+  delete report.region;
+  for (const side of [report.samples[0].control.counts, report.samples[0].treatment.counts,
+    report.samples[0].count_difference]) side.live = 0;
+  const match = () => viewer.matchComparison(report, control, treatment);
+  let history = viewer.measurementHistory(match(), "world", "counts.live", [{ tick: 10 }]);
+  assert.deepEqual([history.from, history.until, history.minimum, history.maximum], [10, 10, 0, 1]);
+  assert.deepEqual(history.samples.map(({ x, controlY, treatmentY, frame }) => [x, controlY, treatmentY, frame]),
+    [[0.5, 1, 1, 0]]);
+  for (const energy of [Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE]) {
+    report.samples[0].control.energy.field = report.samples[0].treatment.energy.field = energy;
+    report.samples[0].energy_difference.field = 0;
+    history = viewer.measurementHistory(match(), "world", "energy.field", []);
+    for (const y of [history.samples[0].controlY, history.samples[0].treatmentY]) {
+      assert.ok(Number.isFinite(y) && y >= 0 && y <= 1);
+    }
+    assert.equal(history.samples[0].frame, -1);
+  }
+  assert.throws(() => viewer.measurementHistory(match(), "region", "counts.organisms", []), /not available/);
+});
+
+test("measurement histories distinguish unavailable trails from an enabled carrier measuring zero", () => {
+  const { control, treatment, report } = regionalComparison();
+  for (const sample of report.samples) {
+    for (const side of [sample.control.energy, sample.treatment.energy, sample.energy_difference]) {
+      side.field_carriers = { nutrient: side.field, trail: null };
+    }
+  }
+  const history = () => viewer.measurementHistory(viewer.matchComparison(report, control, treatment),
+    "world", "field_carriers.trail", [{ tick: 10 }]);
+  assert.throws(history, /not available/);
+  for (const sample of report.samples) {
+    for (const side of [sample.control.energy, sample.treatment.energy, sample.energy_difference]) side.field_carriers.trail = 0;
+  }
+  assert.deepEqual(history().samples.map(sample => [sample.control, sample.treatment, sample.difference]), [[0, 0, 0], [0, 0, 0]]);
+});
+
+test("comparison interventions retain session-local duplicate IDs and use shared post-publication frames", () => {
+  const command = (published, id = "7") => ({ command: id, tick: published - 1, published });
+  const primary = [command(4), command(13, "8")];
+  const treatment = [command(7), command(4, "9")];
+  const choices = viewer.comparisonInterventions([primary, treatment], [4, 6, 10].map(tick => ({ tick })));
+  assert.deepEqual(choices.map(({ side, key, command, frame }) => [side, key, command.command, frame]), [
+    [0, "0:0", "7", 0], [1, "1:1", "9", 0], [1, "1:0", "7", 2], [0, "0:1", "8", -1],
+  ]);
+  assert.deepEqual(viewer.comparisonInterventions([undefined, treatment], []).map(choice => choice.frame), [-1, -1]);
+  assert.deepEqual(viewer.comparisonInterventions([primary, undefined], [{ tick: 4 }]).map(choice => choice.side), [0, 0]);
+});
+
+// Optional real-browser coverage; the dependency-free data tests above always
+// run. Use an existing Playwright installation (also resolved through NODE_PATH).
+async function recordingPage(t) {
+  let chromium;
+  try {
+    ({ chromium } = createRequire(import.meta.url)("playwright"));
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    t.skip("Playwright is not installed; browser event checks require an existing Chromium installation.");
+    return;
+  }
+  const [html, script] = await Promise.all([
+    readFile(new URL("../public/recording.html", import.meta.url)),
+    readFile(new URL("../public/recording.js", import.meta.url)),
+  ]);
+  const server = createServer((request, response) => {
+    const javascript = request.url === "/recording.js";
+    response.setHeader("Content-Type", javascript ? "application/javascript" : "text/html");
+    response.end(javascript ? script : html);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.FLIFE_CHROMIUM_EXECUTABLE });
+  } catch (error) {
+    if (process.env.FLIFE_CHROMIUM_EXECUTABLE || !error.message.includes("Executable doesn't exist")) throw error;
+    t.skip("Playwright's Chromium binary is not installed; browser event checks were not run.");
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.goto("http://127.0.0.1:" + server.address().port + "/recording.html");
+  return page;
+}
+
+async function recordingFolders(t, records) {
+  const root = await mkdtemp(join(tmpdir(), "flife-comparison-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folders = [];
+  for (const [index, record] of records.entries()) {
+    const folder = join(root, String(index));
+    await mkdir(folder);
+    await writeFile(join(folder, "manifest.json"), JSON.stringify(record));
+    for (const sample of record.frames) await writeFile(join(folder, sample.file), png);
+    folders.push(folder);
+  }
+  return folders;
+}
+
+function browserRecording(base, name, ticks, applied = []) {
+  return { ...base, schema: "frankenlife.render-recording.v1", mode: "simulation-time", name,
+    start_tick: ticks[0], applied, frames: ticks.map((tick, index) => ({ ...frame, frame: index, tick,
+      wall_seconds: index / 60, file: "recording-" + String(index).padStart(6, "0") + ".png" })) };
+}
+
+const jsonUpload = (name, value) => ({ name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)) });
+
+async function displayedTick(page, tick) {
+  await page.waitForFunction(value => {
+    const images = [...document.querySelectorAll(".picture img")];
+    return images.length > 0 && images.every(image => image.alt.endsWith(" at tick " + value));
+  }, tick);
+}
+
+test("browser charts measured recovery, navigates exact shared frames, and labels both branches' interventions", async t => {
+  const page = await recordingPage(t);
+  if (!page) return;
+  const { control, treatment, report } = regionalComparison();
+  report.samples.splice(1, 0, { ...structuredClone(report.samples[0]), tick: 7 });
+  report.region.samples.splice(1, 0, { ...structuredClone(report.region.samples[0]), tick: 7 });
+  const command = published => ({ command: "1", tick: published - 1, published, energy: 1,
+    intervention: { kind: "inject-energy" } });
+  const records = [browserRecording(control, "Control world", [4, 6, 8, 10], [command(6)]),
+    browserRecording(treatment, "Treatment world", [4, 6, 9, 10], [command(7)])];
+  const folders = await recordingFolders(t, records);
+  await page.locator("#folder").setInputFiles(folders[0]);
+  await displayedTick(page, 4);
+  await page.locator("#comparison-folder").setInputFiles(folders[1]);
+  await page.waitForFunction(() => document.querySelectorAll(".picture img").length === 2);
+  await page.locator("#metrics-file").setInputFiles(jsonUpload("comparison.json", report));
+  await page.locator("#metrics-panel > summary").click();
+  await page.waitForFunction(() => !document.getElementById("measurement-history").hidden);
+  assert.equal(await page.locator("#measurement-chart .sample").count(), 3);
+  assert.equal(await page.locator('#measurement-chart [data-tick="6"]').count(), 0);
+  assert.match(await page.locator("#measurement-availability").textContent(), /not recorded/);
+  assert.equal(await page.locator('#measurement-kind option[value="field_carriers.trail"]').count(), 0);
+  await page.locator("#measurement-scope").selectOption("region");
+  assert.equal(await page.locator("#measurement-kind").inputValue(), "counts.organisms");
+  assert.equal(await page.locator('#measurement-chart [data-tick="4"] .control-point').getAttribute("cy"), "24");
+  // Hand answer: (1 - 1/3) * 210 + 24 - 4 = 160 SVG pixels.
+  assert.ok(Math.abs(Number(await page.locator('#measurement-chart [data-tick="4"] .treatment-point').getAttribute("y")) - 160) < 1e-9);
+  await page.locator("#measurement-sample").selectOption("1");
+  assert.match(await page.locator("#measurement-values").textContent(), /Tick 7 · control 3 · treatment 1/);
+  assert.match(await page.locator("#measurement-values").textContent(), /No shared recorded frame/);
+  assert.equal(await page.locator("#show-measurement").isDisabled(), true);
+  assert.equal(await page.locator("#tick").inputValue(), "4");
+  await page.locator('#measurement-chart [data-tick="10"] .treatment-point').click();
+  await displayedTick(page, 10);
+  assert.equal(await page.locator("#measurement-chart .current").getAttribute("data-tick"), "10");
+  const point = page.locator('#measurement-chart [data-tick="10"]');
+  await point.focus();
+  await point.press("Home");
+  await page.keyboard.press("Enter");
+  await displayedTick(page, 4);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#tick").inputValue(), "4");
+  assert.match(await page.locator("#measurement-values").textContent(), /Tick 7/);
+
+  await page.locator("#timeline-panel > summary").click();
+  const choices = await page.locator("#intervention option").allTextContents();
+  assert.equal(choices.length, 2);
+  assert.match(choices[0], /^Control · Control world.*#1/);
+  assert.match(choices[1], /^Treatment · Treatment world.*#1/);
+  await page.locator("#intervention").selectOption("1:0");
+  assert.equal(await page.locator("#show-intervention").textContent(), "Show tick 10");
+  await page.locator("#show-intervention").click();
+  await displayedTick(page, 10);
+  await page.locator("#intervention").selectOption("0:0");
+  await page.locator("#show-intervention").click();
+  await displayedTick(page, 6);
+  assert.match(await page.locator("#measurement-position").textContent(), /no measurement at this tick/);
+  assert.match(await page.locator("#metrics").textContent(), /No paired measurements at tick 6/);
+  const invalid = structuredClone(report);
+  invalid.region.samples[0].difference.organisms = 8;
+  await page.locator("#metrics-file").setInputFiles(jsonUpload("invalid.json", invalid));
+  await page.waitForFunction(() => document.getElementById("metrics-status").textContent.includes("Cannot load report"));
+  assert.equal(await page.locator("#measurement-chart .sample").count(), 3);
+  assert.equal(await page.locator("#measurement-scope").inputValue(), "region");
+  await page.locator("#comparison-picker > summary").click();
+  await page.locator("#remove-comparison").click();
+  await displayedTick(page, 6);
+  assert.equal(await page.locator("#metrics-panel").isHidden(), true);
+  assert.equal(await page.locator("#measurement-chart .sample").count(), 0);
+  assert.equal(await page.locator("#intervention option").count(), 1);
+
+  // Folder order changes presentation roles, never the scientific series.
+  await page.locator("#folder").setInputFiles(folders[1]);
+  await displayedTick(page, 4);
+  await page.locator("#comparison-folder").setInputFiles(folders[0]);
+  await page.waitForFunction(() => document.querySelectorAll(".picture img").length === 2);
+  await page.locator("#metrics-file").setInputFiles(jsonUpload("comparison.json", report));
+  await page.waitForFunction(() => document.getElementById("primary-name").textContent.startsWith("Treatment"));
+  assert.match(await page.locator('#intervention option[value="0:0"]').textContent(), /^Treatment/);
+  assert.match(await page.locator('#intervention option[value="1:0"]').textContent(), /^Control/);
+  assert.match(await page.locator("#measurement-values").textContent(), /control 3 · treatment 1/);
+});
+
+test("browser verifies both Studio timelines independently and ignores a replaced recording's delayed timeline", async t => {
+  const page = await recordingPage(t);
+  if (!page) return;
+  const { control, treatment, report } = regionalComparison();
+  const command = (id, published) => ({ command: id, tick: published - 1, published,
+    energy: "3ff0000000000000", intervention: { kind: "inject-energy" } });
+  const make = (base, name, applied) => {
+    const text = JSON.stringify({ record: "end", tick: 10, digest: base.digest, applied }) + "\n";
+    const record = browserRecording(base, name, [4, 6, 8, 10]);
+    record.schema = "frankenlife.export.v1";
+    record.timeline_schema = "frankenlife.timeline.v1";
+    record.timeline_sha256 = hash(text);
+    record.commands = applied.length;
+    record.frames = record.frames.map((frame, index) => ({ ...frame, file: "frame-" + String(index).padStart(6, "0") + ".png" }));
+    return { record, upload: { name: name + ".jsonl", mimeType: "application/x-ndjson", buffer: Buffer.from(text) } };
+  };
+  const primary = make(control, "Control", [command(7, 6)]);
+  const secondary = make(treatment, "Treatment", [command(7, 8)]);
+  const replacement = make({ ...treatment, digest: "d".repeat(64) }, "Replacement", [command(9, 10)]);
+  const folders = await recordingFolders(t, [primary.record, secondary.record, replacement.record]);
+  await page.locator("#folder").setInputFiles(folders[0]);
+  await displayedTick(page, 4);
+  await page.locator("#comparison-folder").setInputFiles(folders[1]);
+  await page.waitForFunction(() => document.querySelectorAll(".picture img").length === 2);
+  await page.locator("#metrics-file").setInputFiles(jsonUpload("comparison.json", report));
+  await page.waitForFunction(() => document.getElementById("primary-name").textContent.startsWith("Control"));
+  await page.locator("#timeline-file").setInputFiles(primary.upload);
+  await page.waitForFunction(() => document.getElementById("intervention").length === 1);
+  await page.locator("#comparison-timeline-file").setInputFiles(primary.upload);
+  await page.waitForFunction(() => document.getElementById("comparison-timeline-status").textContent.includes("SHA-256"));
+  assert.equal(await page.locator("#intervention option").count(), 1);
+  await page.locator("#comparison-timeline-file").setInputFiles(secondary.upload);
+  await page.waitForFunction(() => document.getElementById("intervention").length === 2);
+  assert.match(await page.locator('#intervention option[value="0:0"]').textContent(), /^Control.*#7/);
+  assert.match(await page.locator('#intervention option[value="1:0"]').textContent(), /^Treatment.*#7/);
+  await page.locator("#timeline-panel > summary").click();
+  await page.locator("#intervention").selectOption("1:0");
+  await page.locator("#show-intervention").click();
+  await displayedTick(page, 8);
+
+  // Delay only the real selected file's read; its bytes and hash are unchanged.
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      if (this.name !== "delayed.jsonl") return read.call(this);
+      return new Promise(resolve => { window.releaseTimeline = async () => resolve(await read.call(this)); });
+    };
+  });
+  await page.locator("#comparison-timeline-file").setInputFiles({ ...secondary.upload, name: "delayed.jsonl" });
+  await page.waitForFunction(() => typeof window.releaseTimeline === "function");
+  await page.locator("#comparison-folder").setInputFiles(folders[2]);
+  await page.waitForFunction(() => document.getElementById("comparison-name").textContent.includes("Replacement"));
+  await page.locator("#comparison-timeline-file").setInputFiles(replacement.upload);
+  await page.waitForFunction(() => document.getElementById("comparison-timeline-status").textContent.includes("Replacement.jsonl"));
+  await page.evaluate(async () => { await window.releaseTimeline(); });
+  // The valid replacement and the first recording's previously loaded commands survive.
+  await page.waitForFunction(() => document.getElementById("intervention").length === 2);
+  assert.match(await page.locator('#intervention option[value="0:0"]').textContent(), /^First · Control.*#7/);
+  assert.match(await page.locator('#intervention option[value="1:0"]').textContent(), /^Second · Replacement.*#9/);
+  assert.match(await page.locator("#comparison-timeline-status").textContent(), /Replacement.jsonl/);
+  assert.equal(await page.locator("#measurement-history").isHidden(), true);
+});
+
+test("browser handles a single sample, unavailable regions and absent versus zero trail measurements", async t => {
+  const page = await recordingPage(t);
+  if (!page) return;
+  const { control, treatment, report } = regionalComparison();
+  report.at = 10;
+  report.samples = [report.samples[1]];
+  delete report.region;
+  for (const side of [report.samples[0].control.energy, report.samples[0].treatment.energy,
+    report.samples[0].energy_difference]) side.field_carriers = { nutrient: side.field, trail: null };
+  const folders = await recordingFolders(t, [browserRecording(control, "Control", [10]), browserRecording(treatment, "Treatment", [10])]);
+  await page.locator("#folder").setInputFiles(folders[0]);
+  await displayedTick(page, 10);
+  await page.locator("#comparison-folder").setInputFiles(folders[1]);
+  await page.waitForFunction(() => document.querySelectorAll(".picture img").length === 2);
+  await page.locator("#metrics-file").setInputFiles(jsonUpload("single.json", report));
+  await page.locator("#metrics-panel > summary").click();
+  await page.waitForFunction(() => !document.getElementById("measurement-history").hidden);
+  assert.equal(await page.locator('#measurement-scope option[value="region"]').isDisabled(), true);
+  assert.equal(await page.locator("#measurement-chart .sample").count(), 1);
+  assert.match(await page.locator("#measurement-note").textContent(), /^1 measured tick/);
+  assert.match(await page.locator("#measurement-availability").textContent(), /Trail carrier unavailable/);
+  assert.equal(await page.locator('#measurement-kind option[value="field_carriers.trail"]').count(), 0);
+  for (const side of [report.samples[0].control.energy, report.samples[0].treatment.energy,
+    report.samples[0].energy_difference]) side.field_carriers.trail = 0;
+  await page.locator("#metrics-file").setInputFiles(jsonUpload("zero.json", report));
+  await page.waitForFunction(() => document.getElementById("metrics-status").textContent.startsWith("zero.json"));
+  await page.locator("#measurement-kind").selectOption("field_carriers.trail");
+  assert.match(await page.locator("#measurement-values").textContent(), /control 0 · treatment 0 · treatment − control 0/);
+  assert.equal(await page.locator("#measurement-chart .control-point").getAttribute("cx"), "386");
+  assert.equal(await page.locator("#measurement-chart .control-point").getAttribute("cy"), "234");
+  assert.equal(await page.locator("#show-measurement").isDisabled(), false);
 });
 
 test("seeks by tick in a long directory export using only the manifest and requested PNGs", async t => {

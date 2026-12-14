@@ -104,7 +104,28 @@ Measurements appear only at exact report ticks. Incomplete or misaligned regiona
 signed differences are refused. Older reports without regional or carrier measurements remain usable;
 an unavailable trail is never displayed as measured zero.
 
-`node --test web/scripts/recording.test.mjs` from the repository root exercises the local recording path.
+**Measurements over time** plots the report's actual observations as control circles and treatment squares.
+Choose a measurement and either the whole world or the selected region to follow a perturbation's recovery
+across the interval. The chart does not estimate intermediate values. The outlined points identify the
+displayed tick when that tick was measured; the exact selected values and treatment-minus-control difference
+remain available below the chart. A measured tick without a frame shared by both recordings is still shown,
+but cannot seek to a different tick in its place. Choose a point, use the chart's left/right arrows and
+Home/End followed by Enter, or use **Measured tick** and **Show recorded frame**.
+
+**Jump to an intervention** includes both recordings' applied commands. Headless recordings carry these
+commands in their manifests; Studio recordings each accept their own SHA-256-verified timeline. Labels
+identify first/second recordings and become control/treatment after a matching report is loaded. Command
+numbers are local to each recording, so identical numbers in sibling branches remain separate events.
+An intervention opens the first shared frame at or after its publication tick within the displayed interval.
+Replacing or removing a comparison discards its timeline and measurements while retaining the first
+recording's verified commands.
+
+`node --test web/scripts/recording.test.mjs` from the repository root exercises the local recording path,
+including chart coordinates, exact shared-frame selection, carrier availability and session-local commands.
+The same command also runs real-browser file-input, keyboard, chart and independent-timeline regressions
+when Playwright and Chromium are already installed. Otherwise those browser cases explicitly skip.
+`FLIFE_CHROMIUM_EXECUTABLE` can select an existing Chromium executable, and Node's `NODE_PATH` can locate an
+existing Playwright installation; neither is a production dependency of the local viewer.
 
 ## The films
 

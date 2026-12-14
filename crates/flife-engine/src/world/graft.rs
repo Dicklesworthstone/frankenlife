@@ -559,12 +559,11 @@ impl World {
         let after = Holdings::new(
             field
                 .as_ref()
-                .map_or(before.field(), |field| field.current().energy_total()),
-            replacement
-                .as_ref()
-                .map_or(before.organisms(), |(population, ..)| {
-                    organism_total(population)
-                }),
+                .map_or_else(|| before.field(), |field| field.current().energy_total()),
+            replacement.as_ref().map_or_else(
+                || before.organisms(),
+                |(population, ..)| organism_total(population),
+            ),
         )?;
         let grafted = if contents.organisms() {
             u64::try_from(package.population.len()).unwrap_or(u64::MAX)

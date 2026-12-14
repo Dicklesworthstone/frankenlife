@@ -143,6 +143,41 @@ For endpoint comparisons, a specification can declare `extra_measures = ["nutrie
 at its top level. Those complete final-world observations also support discovery selection and `flife analyze`,
 including experiments with `metrics_every = 0`. The existing default measure list and experiment identities
 remain unchanged when the option is omitted.
+
+Experiment conditions can also start from a discovered colony. Add a
+`[conditions.transplant]` table to each transplanted condition; its package path is relative
+to the experiment specification. For example, these conditions compare a whole colony with
+the same organisms in the host's unchanged field:
+
+```toml
+[[conditions]]
+name = "whole-colony"
+[conditions.transplant]
+package = "../discovery/package"
+at = [16.0, 16.0]
+contents = "whole"
+
+[[conditions]]
+name = "organisms-only"
+[conditions.transplant]
+package = "../discovery/package"
+at = [16.0, 16.0]
+contents = "organisms"
+```
+
+Set the specification's `control = "whole-colony"`, and provide the usual base configuration,
+ticks, discovery seeds and held-out seeds. Use `contents = "field"` for an environment-only
+condition, or omit the transplant table for a fresh-host control. Configuration overrides,
+ablations and scheduled interventions still apply to each condition.
+Each host uses its assigned seed while the evolved donor package stays fixed. Package contents,
+crop geometry, placement and component selection enter the experiment identity; moving a package
+does not change that identity. Every job authenticates its donor again, and a changed or incompatible
+package is recorded as a failed run rather than silently substituting fresh founders. The ordinary
+paired reports, trajectory comparisons, shard imports and discovery/held-out selection apply.
+Choose concurrency with `--parallel`. The aggregate `--memory-budget-bytes` option is currently
+refused for pending transplanted jobs because a host reservation cannot bound donor restoration;
+the ordinary per-world and transplant admission still applies.
+
 Add `--retain-worlds` to keep each completed experiment population as an ordinary saved run for
 `inspect`, `resume`, `branch`, `render` and `discover`. The command emits an `experiment-world` record with its
 relative run directory and exact final checkpoint. That checkpoint is pinned so continuing the population does
@@ -159,6 +194,9 @@ flife branch collected/runs/world-000001-000001 follow-up --at 512
 ```
 
 Use the run directory and tick from the chosen `experiment-world` record for other endings.
+Retained transplanted runs include a founding checkpoint after their scheduled commands are
+admitted, even with final-only checkpointing. They resume from their own colony state without
+the original donor package; loss of every usable checkpoint is an explicit refusal.
 
 `frozen-decisions` tests responses to changing inputs: each organism keeps the raw action outputs from its
 first evaluation for its lifetime. Controllers still evaluate and pay their normal costs; recurrent state keeps

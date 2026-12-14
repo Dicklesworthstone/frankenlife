@@ -321,6 +321,29 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
   - `[set]`: dotted overrides of keys the base already has, shared by every condition;
   - `[[conditions]]`: `name`, optional `ablation` (one of `ABLATIONS`), optional `[conditions.set]`, which replaces
     `[set]` key by key;
+  - optional `[conditions.transplant]`: `package` (relative to the specification's directory), `at = [X,Y]`
+    and `contents = "whole" | "organisms" | "field"` (default whole). The condition's seeded host is founded,
+    the verified package components are grafted, and the ordinary session owner executes its interventions
+    and ticks. The donor stays fixed across host seeds. A condition without the table, including a sweep-generated
+    condition, keeps its original founding behavior and canonical bytes. `Experiment::new` resolves supplied
+    package paths from the current directory; `Experiment::load` resolves them beside its specification.
+    The design pins the world-container SHA-256 and digest, exact crop and destination bits, selection and
+    canonical manifest identity. Informational source and input paths do not enter that identity. Every job
+    checks the pinned declaration again and fully verifies/restores the package before grafting. Changed
+    or incompatible donors remain cataloged error jobs, with no invented ending or retained world.
+  - package-founded start records carry the actual initial population and `transplant`: the definition,
+    verified package, original host, selected displacement/endowment, session and startup memory admission.
+    Manifests distinguish `provenance.transplant` (declared) from `provenance.founding_transplant` (observed).
+    The package and graft scratch are dropped before backend admission. A distinct session binds the entire
+    founding definition and host configuration; it cannot fall back to random refounding. Retained runs
+    checkpoint the founding state and all accepted future commands before the first scientific step, regardless
+    of periodic checkpoint cadence. Their durable `transplant.json` preserves origin across resume and shard import.
+    Import compares the observed founding record with the hashed first native record and the pinned definition;
+    pooled analyses and trajectories distinguish packages, crops, destinations and selected components.
+    Pending transplanted jobs refuse the optional ensemble `--memory-budget-bytes` cap before workers
+    or run records are created: a host reservation cannot bound donor restoration. Explicit parallelism
+    and ordinary per-world/transplant admission remain available. Completed-job reuse and report-only
+    collection do not require a donor reservation.
   - ordered `[[conditions.interventions]]` tables: `kind`, `tick` and the existing scheduled-command payload.
     Kinds are `inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`, `edit-source`, `shift-source`,
     `remove-organisms`, `introduce-organisms`, and `introduce-clones`. Cell payloads use `cell = [x, y]`;

@@ -25,7 +25,7 @@ use crate::compare::RegionObservation;
 use crate::discovery::Disk;
 use crate::experiment::{
     DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, HELD_OUT, MANIFEST_SCHEMA, RunResult,
-    Seeds,
+    Seeds, check_transplant_provenance,
 };
 use crate::persist::ScheduledCommand;
 use crate::{ERROR_SCHEMA, RUN_SCHEMA};
@@ -1120,6 +1120,8 @@ fn validate_manifest(
             row.ordinal
         )));
     }
+    check_transplant_provenance(&manifest, condition.transplant.as_ref())
+        .map_err(|detail| refused(format!("run {} {detail}", row.ordinal)))?;
     let protocol = manifest
         .get("provenance")
         .and_then(|provenance| provenance.get("scheduled_interventions"));

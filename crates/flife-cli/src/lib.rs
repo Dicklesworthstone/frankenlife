@@ -140,8 +140,8 @@ pub use experiment::{
     ABLATIONS, Ablation, CancelToken, Condition, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA,
     EXTRA_MEASURES, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment, ExperimentOptions,
     ExperimentRecord, ImportSummary, JOB_IDENTITY_SCHEMA, LastRecord, MANIFEST_SCHEMA, MEASURES,
-    Measure, Measures, REPORT_FILE, REPORT_SCHEMA, Report, RunResult, ShardSpec, Spec, V2Measures,
-    experiment, import_shards, run_ensemble,
+    Measure, Measures, REPORT_FILE, REPORT_SCHEMA, Report, RunResult, ShardSpec, Spec,
+    TransplantSpec, V2Measures, experiment, import_shards, run_ensemble,
 };
 pub use features::{FEATURES_SCHEMA, FeatureInfo, FeatureListing, list_features};
 pub use flife_backend_metal::{BackendBudget, ControllerChoice};
@@ -180,8 +180,9 @@ pub use run::{
 };
 pub use trajectories::{Record as TrajectoryRecord, SCHEMA as TRAJECTORY_SCHEMA, trajectories};
 pub use transplant::{
-    GraftContents, GraftRecord, HeldEnergy, TRANSPLANT_FILE, TransplantHost, TransplantOptions,
-    TransplantPackage, transplant, transplant_session, transplant_session_with_contents,
+    FoundingTransplant, FoundingTransplantRecord, GraftContents, GraftRecord, HeldEnergy,
+    TRANSPLANT_FILE, TransplantHost, TransplantOptions, TransplantPackage, transplant,
+    transplant_session, transplant_session_with_contents,
 };
 pub use v2_diagnostics::{
     COORDINATION_RADIUS_MULTIPLIER, GeometryDiagnostics, MotorAgencyDiagnostics, MotorSample,

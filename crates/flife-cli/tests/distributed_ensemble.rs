@@ -479,7 +479,13 @@ fn cli_ensemble_memory_budget_is_positive_and_refuses_before_jobs() {
             assert_eq!(schedule["memory_reserved_bytes"], budget);
             assert!(directory.join(REPORT_FILE).exists());
         } else {
-            assert_eq!(output.status.code(), Some(1));
+            // Refusals use exit 2; exit 1 is for a cancelled ensemble.
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
             let error: Value = serde_json::from_str(
                 String::from_utf8_lossy(&output.stderr)
                     .lines()

@@ -508,16 +508,10 @@ fn agrees(manifest: f64, restored: f64) -> bool {
     (manifest - restored).abs() <= 4.0 * f64::EPSILON * restored.abs()
 }
 
-/// Read and verify the package in `dir` under `profile` (see the [module
-/// documentation](self)): its manifest and its restored world.
-///
-/// # Errors
-/// [`CoreError::StateConflict`] for a directory without the manifest and
-/// the container, or a manifest that does not parse, has another schema,
-/// boundary or container name, or disagrees with the container or the
-/// restored world; [`CoreError::StorageFailed`] for a file that cannot be
-/// read; and the restore's [`CoreError::IncompatibleCheckpoint`].
-pub fn read_package(dir: &Path, profile: NumericalProfile) -> Result<(Package, World), CoreError> {
+/// Read bounded package metadata without restoring its world. Experiment
+/// designs pin this declaration; execution still verifies the container and
+/// its restored state through `read_package` before using any of its matter.
+pub(crate) fn read_package_manifest(dir: &Path) -> Result<Package, CoreError> {
     for name in [PACKAGE_FILE, PACKAGE_WORLD_FILE] {
         let path = dir.join(name);
         // Absent (or under something that is not a directory) means this is
@@ -563,6 +557,20 @@ pub fn read_package(dir: &Path, profile: NumericalProfile) -> Result<(Package, W
             package.world.path
         )));
     }
+    Ok(package)
+}
+
+/// Read and verify the package in `dir` under `profile` (see the [module
+/// documentation](self)): its manifest and its restored world.
+///
+/// # Errors
+/// [`CoreError::StateConflict`] for a directory without the manifest and
+/// the container, or a manifest that does not parse, has another schema,
+/// boundary or container name, or disagrees with the container or the
+/// restored world; [`CoreError::StorageFailed`] for a file that cannot be
+/// read; and the restore's [`CoreError::IncompatibleCheckpoint`].
+pub fn read_package(dir: &Path, profile: NumericalProfile) -> Result<(Package, World), CoreError> {
+    let package = read_package_manifest(dir)?;
     let path = dir.join(PACKAGE_WORLD_FILE);
     let (held, streams) = split(&path, &package.world)?;
     let sources = streams

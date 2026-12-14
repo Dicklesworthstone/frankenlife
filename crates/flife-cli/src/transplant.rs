@@ -61,7 +61,8 @@
 //! [`World::restored_bytes`]: flife_engine::World::restored_bytes
 //! [`World::graft_bytes_with_contents`]: flife_engine::World::graft_bytes_with_contents
 
-use std::path::Path;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flife_core::canonical::Sha256Digest;
@@ -69,15 +70,17 @@ use flife_core::ids::SessionId;
 use flife_core::memory::total;
 use flife_core::{CoreError, Holdings, ValidatedConfig};
 pub use flife_engine::GraftContents;
-use flife_engine::NumericalProfile;
+use flife_engine::{NumericalProfile, World};
+use flife_field::FieldGrid;
 use flife_runtime::{CommandBook, Journal as _, SessionConfig};
 use flife_store::CommandJournal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::branch::BRANCH_NAME_MAX_BYTES;
 use crate::checkpointing::{self, CheckpointMode};
 use crate::discovery::publish;
-use crate::package::{PackageSource, read_package};
+use crate::memory::MemoryAdmission;
+use crate::package::{Package, PackageSource, read_package, read_package_manifest};
 use crate::persist::{
     CATALOG_FILE, CONFIG_FILE, Checkpoints, Persistence, StoreDurability, build_manifest, create,
     on_plain_thread, vacant, write_manifest,
@@ -86,6 +89,269 @@ use crate::run::{CheckpointAt, RUN_SCHEMA, RUN_SESSION, Record, found};
 
 /// The record a transplant run directory keeps.
 pub const TRANSPLANT_FILE: &str = "transplant.json";
+
+/// A package-founded experimental condition. Scientific identity contains
+/// exact geometry and verified content identifiers, never a machine's path.
+/// Deserialized designs can be analyzed without the original package; only
+/// the resolver supplies an execution location.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoundingTransplant {
+    #[serde(skip)]
+    directory: PathBuf,
+    /// SHA-256 of the package's world container.
+    pub package_sha256: String,
+    /// Scientific digest of the cropped world.
+    pub package_digest: String,
+    /// Canonical package metadata with the informational source path removed.
+    pub manifest_sha256: String,
+    /// Exact source crop centre.
+    pub crop_center_bits: [u64; 2],
+    /// Exact source crop radius.
+    pub crop_radius_bits: u64,
+    /// Exact requested destination in host world units.
+    pub at_bits: [u64; 2],
+    /// whole, organisms or field.
+    pub contents: String,
+}
+
+impl PartialEq for FoundingTransplant {
+    fn eq(&self, other: &Self) -> bool {
+        self.package_sha256 == other.package_sha256
+            && self.package_digest == other.package_digest
+            && self.manifest_sha256 == other.manifest_sha256
+            && self.crop_center_bits == other.crop_center_bits
+            && self.crop_radius_bits == other.crop_radius_bits
+            && self.at_bits == other.at_bits
+            && self.contents == other.contents
+    }
+}
+
+fn manifest_identity(package: &Package) -> Result<String, CoreError> {
+    let mut normalized = package.clone();
+    normalized.source.run_dir.clear();
+    let bytes = serde_json::to_vec(&normalized)
+        .map_err(|error| conflict(format!("encode founding package: {error}")))?;
+    Ok(Sha256Digest::of(&bytes).to_hex())
+}
+
+impl FoundingTransplant {
+    fn of(
+        directory: PathBuf,
+        package: &Package,
+        at: [f64; 2],
+        contents: GraftContents,
+    ) -> Result<Self, CoreError> {
+        Ok(Self {
+            directory,
+            package_sha256: package.world.sha256.clone(),
+            package_digest: package.world.digest.clone(),
+            manifest_sha256: manifest_identity(package)?,
+            crop_center_bits: package.crop.center_bits,
+            crop_radius_bits: package.crop.radius_bits,
+            at_bits: at.map(f64::to_bits),
+            contents: contents.name().into(),
+        })
+    }
+
+    fn selected(&self) -> Result<GraftContents, CoreError> {
+        match self.contents.as_str() {
+            "whole" => Ok(GraftContents::Whole),
+            "organisms" => Ok(GraftContents::Organisms),
+            "field" => Ok(GraftContents::Field),
+            other => Err(conflict(format!(
+                "unknown founding transplant contents {other:?}"
+            ))),
+        }
+    }
+
+    fn offset(&self, config: &ValidatedConfig) -> Result<[i64; 2], CoreError> {
+        let at = self.at_bits.map(f64::from_bits);
+        let center = self.crop_center_bits.map(f64::from_bits);
+        let radius = f64::from_bits(self.crop_radius_bits);
+        let shape = &config.config().world;
+        let sides = [shape.width, shape.height];
+        if !radius.is_finite()
+            || radius <= 0.0
+            || !(0..2).all(|axis| {
+                center[axis].is_finite()
+                    && at[axis].is_finite()
+                    && (0.0..sides[axis]).contains(&at[axis])
+            })
+        {
+            return Err(conflict(
+                "invalid founding transplant crop or destination".into(),
+            ));
+        }
+        for digest in [
+            &self.package_sha256,
+            &self.package_digest,
+            &self.manifest_sha256,
+        ] {
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(conflict(
+                    "invalid founding transplant content identity".into(),
+                ));
+            }
+        }
+        let grid = FieldGrid::from_config(config)?;
+        let cells = [grid.cell_width(), grid.cell_height()];
+        let moved = [0, 1].map(|axis| ((at[axis] - center[axis]) / cells[axis]).round());
+        if moved.iter().any(|&value| {
+            !value.is_finite() || value < i64::MIN as f64 || value >= -(i64::MIN as f64)
+        }) {
+            return Err(conflict(
+                "founding transplant offset exceeds whole-cell coordinates".into(),
+            ));
+        }
+        Ok(moved.map(|value| value as i64))
+    }
+
+    /// A package-founded run must never be recovered by regenerating the
+    /// host's unrelated random founders after losing its checkpoints.
+    pub(crate) fn session(&self, config: &ValidatedConfig) -> Result<SessionId, CoreError> {
+        let definition = serde_json::to_vec(self)
+            .map_err(|error| conflict(format!("encode founding transplant identity: {error}")))?;
+        let name = format!("experiment:{}", Sha256Digest::of(&definition).to_hex());
+        let session = transplant_session_with_contents(
+            &self.package_sha256,
+            config.config_hash(),
+            self.offset(config)?,
+            &name,
+            self.selected()?,
+        );
+        if session == RUN_SESSION {
+            return Err(conflict(
+                "founding transplant identity collides with a fresh run".into(),
+            ));
+        }
+        Ok(session)
+    }
+
+    fn check_package(&self, package: &Package) -> Result<(), CoreError> {
+        let actual = Self::of(
+            PathBuf::new(),
+            package,
+            self.at_bits.map(f64::from_bits),
+            self.selected()?,
+        )?;
+        if self != &actual {
+            return Err(conflict(
+                "the transplant package changed after the experiment was resolved".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Release the package and all graft scratch before the caller grants
+    /// the runtime backend its separate memory allowance.
+    pub(crate) fn found(
+        &self,
+        config: &ValidatedConfig,
+        workers: Option<NonZeroUsize>,
+        checkpoint_bytes: u64,
+    ) -> Result<(World, FoundingTransplantRecord), CoreError> {
+        let session = self.session(config)?;
+        if self.directory.as_os_str().is_empty() {
+            return Err(conflict(
+                "a package-founded run needs a resolved package directory".into(),
+            ));
+        }
+        self.check_package(&read_package_manifest(&self.directory)?)?;
+        let (package, crop) = read_package(&self.directory, NumericalProfile::reference_f32()?)?;
+        self.check_package(&package)?;
+        let mut world = crate::run::found_on(config, workers)?;
+        let contents = self.selected()?;
+        let memory = world.admit_memory_beside(
+            false,
+            checkpoint_bytes,
+            0,
+            total([
+                crop.held_bytes(),
+                crop.restored_bytes(),
+                world.graft_bytes_with_contents(&crop, contents),
+            ]),
+        )?;
+        let host = TransplantHost {
+            config_hash: config.config_hash().to_hex(),
+            founders: u64::try_from(world.population().len()).unwrap_or(u64::MAX),
+            digest: world.digest().to_hex(),
+        };
+        let disk = package.crop.disk();
+        let graft = world.graft_with_contents(
+            &crop,
+            disk.center,
+            disk.radius,
+            self.offset(config)?,
+            contents,
+        )?;
+        drop(crop);
+        let record = FoundingTransplantRecord {
+            schema: RUN_SCHEMA.into(),
+            record: "experiment-founding-transplant".into(),
+            definition: self.clone(),
+            package: TransplantPackage {
+                dir: self.directory.display().to_string(),
+                sha256: package.world.sha256,
+                digest: package.world.digest,
+                source: package.source,
+            },
+            host,
+            graft: GraftRecord::of(graft, self.at_bits.map(f64::from_bits), contents),
+            session: session.get(),
+            memory,
+        };
+        Ok((world, record))
+    }
+}
+
+/// Resolve a package path without retaining a restored donor world. The
+/// bounded declaration is pinned now and authenticated again for every job.
+pub(crate) fn resolve_founding_transplant(
+    directory: &Path,
+    at: [f64; 2],
+    contents: GraftContents,
+) -> Result<FoundingTransplant, CoreError> {
+    let package = read_package_manifest(directory)?;
+    let directory = std::fs::canonicalize(directory)
+        .map_err(|error| conflict(format!("resolve package {}: {error}", directory.display())))?;
+    FoundingTransplant::of(directory, &package, at, contents)
+}
+
+/// Actual founding state and its startup admission, separate from the
+/// configured host and the later controller-backend admission.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundingTransplantRecord {
+    /// Versioned run schema.
+    pub schema: String,
+    /// experiment-founding-transplant.
+    pub record: String,
+    /// Content-bound scientific input.
+    pub definition: FoundingTransplant,
+    /// Verified package and its informational location.
+    pub package: TransplantPackage,
+    /// Host before the selected graft.
+    pub host: TransplantHost,
+    /// What was actually transferred.
+    pub graft: GraftRecord,
+    /// Durable session, distinct from an ordinary founded run.
+    pub session: u64,
+    /// Peak admission for package restoration and graft staging.
+    pub memory: MemoryAdmission,
+}
+
+impl FoundingTransplantRecord {
+    pub(crate) fn publish(
+        &self,
+        directory: &Path,
+        durability: StoreDurability,
+    ) -> Result<(), CoreError> {
+        let mut text = serde_json::to_string_pretty(self)
+            .map_err(|error| conflict(format!("encode founding transplant: {error}")))?;
+        text.push('\n');
+        publish(directory, TRANSPLANT_FILE, text.as_bytes(), durability)
+    }
+}
 
 /// What to transplant, and where.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,7 +370,7 @@ pub struct TransplantOptions {
 }
 
 /// The package a transplant grafted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransplantPackage {
     /// Its directory, as given.
     pub dir: String,
@@ -117,7 +383,7 @@ pub struct TransplantPackage {
 }
 
 /// The host a transplant grafted into.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransplantHost {
     /// Its configuration's canonical hash: the run's.
     pub config_hash: String,
@@ -128,7 +394,7 @@ pub struct TransplantHost {
 }
 
 /// Energy held, as a record reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HeldEnergy {
     /// In the field.
     pub field: f64,
@@ -149,10 +415,10 @@ impl From<Holdings> for HeldEnergy {
 }
 
 /// What the graft did.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GraftRecord {
     /// `whole`, `organisms` or `field`: which package components were transferred.
-    pub contents: &'static str,
+    pub contents: String,
     /// The position asked for.
     pub at: [f64; 2],
     /// Where the disk's centre went: the package's centre moved by
@@ -180,6 +446,27 @@ pub struct GraftRecord {
     pub endowment: HeldEnergy,
     /// The grafted world's holdings.
     pub after: HeldEnergy,
+}
+
+impl GraftRecord {
+    fn of(graft: flife_engine::Graft, at: [f64; 2], contents: GraftContents) -> Self {
+        Self {
+            contents: contents.name().into(),
+            at,
+            center: graft.center,
+            radius: graft.radius,
+            offset: graft.offset,
+            cells: graft.cells,
+            displaced_field: graft.displaced_field,
+            displaced_organisms: graft.displaced_organisms,
+            displaced_organism_energy: graft.displaced_organism_energy,
+            organisms: graft.organisms,
+            lineages: graft.lineages,
+            before: graft.before.into(),
+            endowment: graft.endowment.into(),
+            after: graft.after.into(),
+        }
+    }
 }
 
 /// The session a transplant named `name` runs: the first eight bytes,
@@ -370,22 +657,7 @@ pub fn transplant(
             founders,
             digest: host_digest.to_hex(),
         },
-        graft: GraftRecord {
-            contents: options.contents.name(),
-            at: options.at,
-            center: graft.center,
-            radius: graft.radius,
-            offset: graft.offset,
-            cells: graft.cells,
-            displaced_field: graft.displaced_field,
-            displaced_organisms: graft.displaced_organisms,
-            displaced_organism_energy: graft.displaced_organism_energy,
-            organisms: graft.organisms,
-            lineages: graft.lineages,
-            before: graft.before.into(),
-            endowment: graft.endowment.into(),
-            after: graft.after.into(),
-        },
+        graft: GraftRecord::of(graft, options.at, options.contents),
         checkpoint: CheckpointAt {
             sequence,
             tick: world.tick().get(),

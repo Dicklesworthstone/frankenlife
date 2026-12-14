@@ -9,12 +9,15 @@ use flife_engine::NumericalProfile;
 use flife_runtime::{CommandBook, Durability, Journal, JournalRecord, SessionConfig};
 use flife_store::{CatalogedRun, ChunkStore, CommandJournal, IndexedCheckpoint};
 
-use super::{RecordFile, RetainedWorld, retained_conflict, retained_input, verify_retained_world};
-use crate::RUN_SESSION;
+use super::{
+    RecordFile, RetainedWorld, retained_conflict, retained_input, retained_session,
+    verify_retained_world,
+};
 use crate::persist::{
     CATALOG_FILE, CONFIG_FILE, MANIFEST_FILE, STORE_DIR, ScheduledCommand, StoreDurability, create,
     identified_checkpoint, on_plain_thread, write_manifest,
 };
+use crate::transplant::FoundingTransplantRecord;
 
 pub(super) struct StagedWorld {
     directory: tempfile::TempDir,
@@ -65,12 +68,13 @@ fn checked_book(
     protocol: &[ScheduledCommand],
     manifest: &serde_json::Value,
 ) -> Result<(CommandBook, Durability), CoreError> {
+    let session = retained_session(manifest, config)?;
     let (restored, digest) = identified_checkpoint(
         store,
         world.checkpoint,
         NumericalProfile::reference_f32()?,
         config.config_hash(),
-        RUN_SESSION,
+        session,
     )?;
     restored
         .world
@@ -89,8 +93,8 @@ fn checked_book(
     }
     drop(restored.world);
     let book = restored.book;
-    let durability = SessionConfig::from_config(RUN_SESSION, config)?.durability;
-    let expected = crate::persist::commands(protocol);
+    let durability = SessionConfig::from_config(session, config)?.durability;
+    let expected = crate::persist::scheduled(session, 1, protocol);
     if book.admitted() != expected.len() as u64
         || expected
             .iter()
@@ -195,9 +199,14 @@ pub(super) fn stage(
     store.pin(world.checkpoint, &job_id)?;
     drop(store);
     write_catalog(directory.path(), &book, indexed, durability)?;
+    if let Some(founding) = manifest["provenance"].get("founding_transplant") {
+        let founding: FoundingTransplantRecord = serde_json::from_value(founding.clone())
+            .map_err(|error| retained_conflict(error.to_string()))?;
+        founding.publish(directory.path(), StoreDurability::PowerLoss)?;
+    }
     // Keep the original execution provenance and point only to local artifacts.
     manifest["identity"]["job_id"] = serde_json::json!(job_id.to_hex());
-    manifest["identity"]["session"] = serde_json::json!(RUN_SESSION.get());
+    manifest["identity"]["session"] = serde_json::json!(book.session().get());
     manifest["artifacts"] = serde_json::json!([
         {"path": CONFIG_FILE, "sha256": row.config_hash},
         {"kind": "checkpoint", "sequence": world.checkpoint, "tick": world.tick,

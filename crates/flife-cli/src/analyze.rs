@@ -46,6 +46,7 @@ use crate::experiment::{
 };
 
 use crate::persist::ScheduledCommand;
+use crate::transplant::FoundingTransplant;
 
 /// The analysis's schema.
 pub const ANALYSIS_SCHEMA: &str = "frankenlife.analysis.v1";
@@ -98,6 +99,10 @@ pub struct DesignedCondition {
     /// ticks. Equal founding parameters alone do not define equal treatments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interventions: Vec<ScheduledCommand>,
+    /// Package, placement and selected components of a transplanted founding
+    /// state. It remains comparable without the original package directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transplant: Option<FoundingTransplant>,
 }
 
 /// One experiment analyzed.

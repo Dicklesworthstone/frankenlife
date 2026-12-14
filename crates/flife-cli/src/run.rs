@@ -246,6 +246,10 @@ pub enum Record {
         /// controller backend's budget.
         #[serde(skip_serializing_if = "Option::is_none")]
         memory: Option<MemoryAdmission>,
+        /// Verified colony input, actual transferred matter, and startup
+        /// admission before the runtime controller backend was installed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transplant: Option<Box<crate::transplant::FoundingTransplantRecord>>,
     },
     /// The run so far.
     Progress {
@@ -557,6 +561,7 @@ pub fn start(
         controllers,
         checkpoints: None,
         memory: None,
+        transplant: None,
         metrics: (metrics_every > 0).then(|| Declaration::new(metrics_every)),
     }
 }
@@ -679,6 +684,34 @@ pub(crate) fn run_with_stop_and_observers(
     observers: Observers,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
+    run_with_stop_and_observers_from(
+        config,
+        options,
+        scheduled,
+        persistence,
+        stop_request,
+        observers,
+        None,
+        emit,
+    )
+}
+
+/// Use the ordinary owner, observers and driver for an authenticated
+/// package-founded condition as well as for fresh random founders.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the private driver adds an optional founding input without changing public RunOptions"
+)]
+pub(crate) fn run_with_stop_and_observers_from(
+    config: &ValidatedConfig,
+    options: RunOptions,
+    scheduled: &[ScheduledCommand],
+    persistence: Option<&Persistence>,
+    stop_request: Option<StopRequest>,
+    observers: Observers,
+    founding: Option<&crate::transplant::FoundingTransplant>,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
     run_to(
         config,
         options,
@@ -687,6 +720,7 @@ pub(crate) fn run_with_stop_and_observers(
         Until::Tick(options.ticks),
         stop_request,
         observers,
+        founding,
         emit,
     )
 }
@@ -714,6 +748,7 @@ pub fn run_for_wall_seconds(
         Until::WallSeconds(seconds),
         interrupt.map(StopRequest::Save),
         Observers::default(),
+        None,
         emit,
     )
 }
@@ -730,6 +765,7 @@ fn run_to(
     until: Until,
     stop_request: Option<StopRequest>,
     observers: Observers,
+    founding: Option<&crate::transplant::FoundingTransplant>,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
     if stop_request.as_ref().is_some_and(StopRequest::requested) {
@@ -745,7 +781,11 @@ fn run_to(
     }
     // The session's limits are checked before the world is founded, so an
     // unadmitted durability is refused without founding 4,096 organisms.
-    let limits = SessionConfig::from_config(RUN_SESSION, config)?;
+    let session = match founding {
+        Some(founding) => founding.session(config)?,
+        None => RUN_SESSION,
+    };
+    let limits = SessionConfig::from_config(session, config)?;
     if persistence.is_none() && limits.durability != Durability::Volatile {
         return Err(CoreError::MissingCapability {
             capability: format!(
@@ -754,7 +794,7 @@ fn run_to(
             ),
         });
     }
-    let commands = crate::persist::commands(scheduled);
+    let commands = crate::persist::scheduled(session, 1, scheduled);
     // Checkpoint memory, then the whole peak (FL-043), are admitted before
     // anything is created.
     let checkpointing = persistence
@@ -762,7 +802,19 @@ fn run_to(
             crate::checkpointing::admit(config, persistence.mode, persistence.retained_bytes)
         })
         .transpose()?;
-    let mut world = found_on(config, options.cpu_workers)?;
+    let (mut world, founding_record) = match founding {
+        Some(founding) => {
+            let (world, record) = founding.found(
+                config,
+                options.cpu_workers,
+                checkpointing
+                    .as_ref()
+                    .map_or(0, |admission| admission.peak_bytes),
+            )?;
+            (world, Some(record))
+        }
+        None => (found_on(config, options.cpu_workers)?, None),
+    };
     if let Some(disk) = observers.measurement_region {
         world.check_intervention(&flife_engine::Intervention::RemoveOrganisms {
             center: disk.center,
@@ -837,13 +889,17 @@ fn run_to(
         .transpose()?;
     if let Some(persistence) = persistence {
         crate::persist::create(&persistence.run_dir, config)?;
+        if let Some(record) = &founding_record {
+            record.publish(&persistence.run_dir, persistence.durability)?;
+        }
     }
+    let founders = u64::try_from(world.population().len()).unwrap_or(u64::MAX);
     let cpu_workers = world.cpu_workers();
     let controllers = ControllerSummary::of(&world).backend;
     let metrics = tracker(&world, options.metrics_every)?;
     let (owner, handle, checkpoints) = match persistence {
         Some(persistence) => {
-            let checkpoints = Checkpoints::open(persistence, config, RUN_SESSION)?;
+            let checkpoints = Checkpoints::open(persistence, config, session)?;
             let book = CommandBook::new(limits.session, limits.revision, limits.command_capacity);
             let (owner, handle) =
                 crate::persist::open_session(world, book, limits, &persistence.run_dir)?;
@@ -863,6 +919,15 @@ fn run_to(
         options.metrics_every,
     );
     if let Record::Start {
+        founders: actual,
+        transplant,
+        ..
+    } = &mut opening
+    {
+        *actual = founders;
+        *transplant = founding_record.map(Box::new);
+    }
+    if let Record::Start {
         metrics: Some(declaration),
         ..
     } = &mut opening
@@ -877,6 +942,7 @@ fn run_to(
         resumed_commands: None,
         resumed: None,
         observers_uncheckpointed: false,
+        founding_checkpoint: founding.is_some(),
         metrics,
         region,
         stop_request,
@@ -887,7 +953,11 @@ fn run_to(
         persistence.map(|persistence| RunManifestTarget {
             run_dir: persistence.run_dir.as_path(),
             durability: persistence.durability,
-            kind: "run",
+            kind: if founding.is_some() {
+                "transplant"
+            } else {
+                "run"
+            },
         }),
         limits.durability,
         clock,
@@ -972,6 +1042,9 @@ pub(crate) struct Plan {
     /// A newly enabled persistent observer must be checkpointed even when
     /// the session takes no scientific step and admits no command.
     pub observers_uncheckpointed: bool,
+    /// The initial state cannot be regenerated from configuration. Keep
+    /// its complete command closure before the first scientific step.
+    pub founding_checkpoint: bool,
     /// The metrics tracker, from the world the session was opened with.
     pub metrics: Option<Tracker>,
     /// Optional complete regional holdings, sampled only at metrics boundaries.
@@ -1339,11 +1412,16 @@ where
                     // The starting state, commands included, when it is due and
                     // not already stored.
                     if let Some(checkpoints) = &mut checkpoints
-                        && checkpoints.due(committed)
+                        && (plan.founding_checkpoint || checkpoints.due(committed))
                         && (checkpoints.last_tick() != Some(committed) || state_uncheckpointed)
                     {
                         for record in checkpoints.take(&handle, &cx).await? {
                             emit(&record);
+                        }
+                        if plan.founding_checkpoint {
+                            for record in checkpoints.drain(&handle, &cx).await? {
+                                emit(&record);
+                            }
                         }
                         state_uncheckpointed = false;
                     }

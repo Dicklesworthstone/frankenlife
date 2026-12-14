@@ -1261,11 +1261,15 @@ fn transplant_parent(run_dir: &Path) -> Option<serde_json::Value> {
             .filter(|name| matches!(*name, "whole" | "organisms" | "field"))?,
     };
     value.get("package").map(|package| {
-        serde_json::json!({
+        let mut parent = serde_json::json!({
             "kind": "package",
             "package": package,
             "contents": contents,
-        })
+        });
+        if let Some(definition) = value.get("definition") {
+            parent["transplant"] = definition.clone();
+        }
+        parent
     })
 }
 
@@ -2968,6 +2972,7 @@ pub fn resume_with_interrupt(
         resumed_commands: Some(commands.clone()),
         resumed: Some((from, skipped)),
         observers_uncheckpointed,
+        founding_checkpoint: false,
         metrics,
         region: None,
         stop_request: interrupt.map(crate::run::StopRequest::Save),

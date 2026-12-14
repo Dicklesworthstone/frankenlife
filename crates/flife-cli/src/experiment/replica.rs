@@ -24,6 +24,16 @@ fn omit(value: &mut Value, fields: &[&str]) {
     }
 }
 
+fn founding_facts(founding: &mut Value) {
+    omit(founding, &["memory"]);
+    if let Some(package) = founding.get_mut("package") {
+        omit(package, &["dir"]);
+        if let Some(source) = package.get_mut("source") {
+            omit(source, &["run_dir"]);
+        }
+    }
+}
+
 fn manifest_facts(mut manifest: Value) -> Value {
     omit(&mut manifest, &["hardware"]);
     if let Some(identity) = manifest.get_mut("identity") {
@@ -34,6 +44,12 @@ fn manifest_facts(mut manifest: Value) -> Value {
     }
     if let Some(results) = manifest.get_mut("results") {
         omit(results, &["wall_seconds", "ticks_per_second"]);
+    }
+    if let Some(founding) = manifest
+        .get_mut("provenance")
+        .and_then(|provenance| provenance.get_mut("founding_transplant"))
+    {
+        founding_facts(founding);
     }
     if let Some(artifacts) = manifest.get_mut("artifacts").and_then(Value::as_array_mut) {
         if let Some(records) = artifacts.first_mut() {
@@ -53,7 +69,12 @@ fn manifest_facts(mut manifest: Value) -> Value {
 
 fn record_facts(mut record: Value) -> Value {
     match record["record"].as_str() {
-        Some("start") => omit(&mut record, &["cpu_workers", "controllers", "memory"]),
+        Some("start") => {
+            omit(&mut record, &["cpu_workers", "controllers", "memory"]);
+            if let Some(founding) = record.get_mut("transplant") {
+                founding_facts(founding);
+            }
+        }
         Some("progress") => omit(&mut record, &["wall_seconds"]),
         Some("metrics") => {
             omit(&mut record, &["sample_seconds"]);
@@ -90,6 +111,35 @@ fn same_facts(left: &Value, right: &Value) -> bool {
         }
         _ => left == right,
     }
+}
+
+/// The observed founding record is the source for an imported run's
+/// transplant.json. Bind it to the hashed native records before reusing it.
+pub(super) fn check_founding_record(
+    path: &Path,
+    row: &CatalogedRun,
+    manifest: &Value,
+) -> Result<(), CoreError> {
+    let Some(founding) = manifest["provenance"].get("founding_transplant") else {
+        return Ok(());
+    };
+    let mut records = Records::open(path)?;
+    let opening = records
+        .next()?
+        .ok_or_else(|| conflict(row.ordinal, "missing founding start record"))?;
+    if opening["record"].as_str() != Some("start")
+        || opening["schema"].as_str() != Some(crate::RUN_SCHEMA)
+        || opening["seed"].as_u64() != Some(row.seed)
+        || opening["config_hash"].as_str() != Some(row.config_hash.as_str())
+        || opening["founders"] != manifest["provenance"]["founders"]
+        || !same_facts(&opening["transplant"], founding)
+    {
+        return Err(conflict(
+            row.ordinal,
+            "founding start record disagrees with the transplant manifest",
+        ));
+    }
+    Ok(())
 }
 
 /// The row and its peer must describe one complete execution of this job.
@@ -143,7 +193,10 @@ pub(super) fn verify(
         || primary.config_hash != incoming.config_hash
         || primary.status != incoming.status
         || primary.result != incoming.result
-        || !matches!(incoming.status.as_str(), "reached" | "capacity-paused" | "failed")
+        || !matches!(
+            incoming.status.as_str(),
+            "reached" | "capacity-paused" | "failed"
+        )
     {
         return Err(conflict(ordinal, "identity or scientific result differs"));
     }

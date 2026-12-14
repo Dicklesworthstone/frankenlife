@@ -53,14 +53,14 @@ use asupersync::channel::mpsc;
 use asupersync::runtime::RuntimeBuilder;
 use flife_backend_metal::ControllerChoice;
 use flife_core::config::CONFIG_SCHEMA;
-use flife_core::ids::LineageId;
+use flife_core::ids::{LineageId, SessionId};
 use flife_core::memory::bytes_for;
 use flife_core::model::is_v2_model;
 use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
     Sha256Stream, ValidatedConfig,
 };
-use flife_engine::{Disposition, FieldCarrier, Intervention, World};
+use flife_engine::{Disposition, FieldCarrier, GraftContents, Intervention, World};
 use flife_field::FieldGrid;
 use flife_runtime::{CommandBook, Journal};
 use flife_store::{CatalogedRun, ChunkStore, CommandJournal, ExperimentCatalog};
@@ -76,6 +76,9 @@ use crate::persist::{
     on_plain_thread, read_config,
 };
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
+use crate::transplant::{
+    FoundingTransplant, FoundingTransplantRecord, resolve_founding_transplant,
+};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
 mod replica;
@@ -420,6 +423,28 @@ pub struct ConditionSpec {
     /// Every boundary must precede the experiment's final tick.
     #[serde(default)]
     pub interventions: Vec<ScheduledCommand>,
+    /// A discovery package applied before this condition starts its clock.
+    /// Without one, the host is founded from its configuration alone.
+    #[serde(default)]
+    pub transplant: Option<TransplantSpec>,
+}
+
+/// A package-founded treatment. Its directory is relative to the experiment
+/// specification; the resolved design binds the package contents, not its path.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransplantSpec {
+    /// A discovery bundle's `package/` directory.
+    pub package: PathBuf,
+    /// Requested destination in host world units, snapped to host cells.
+    pub at: [f64; 2],
+    /// `whole`, `organisms`, or `field`; the default transfers both components.
+    #[serde(default = "whole_transplant")]
+    pub contents: String,
+}
+
+fn whole_transplant() -> String {
+    "whole".to_owned()
 }
 
 /// A selection rule (§15.5).
@@ -455,6 +480,10 @@ pub struct Condition {
     /// of the design even when all founding configuration keys are equal.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub interventions: Vec<ScheduledCommand>,
+    /// Scientific identity of the package-founded initial state. The resolved
+    /// local input path is omitted from serialization and condition equality.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transplant: Option<FoundingTransplant>,
 }
 
 impl Condition {
@@ -589,16 +618,22 @@ impl Experiment {
     ) -> Result<Self, CoreError> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| spec_error(path.display().to_string(), error.to_string()))?;
-        let spec: Spec = toml::from_str(&text)
+        let mut spec: Spec = toml::from_str(&text)
             .map_err(|error| spec_error("experiment", error.to_string().trim().to_owned()))?;
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         let base_path = directory.join(&spec.base);
         let base_text = std::fs::read_to_string(&base_path)
             .map_err(|error| spec_error("base", format!("{}: {error}", base_path.display())))?;
+        for condition in &mut spec.conditions {
+            if let Some(transplant) = &mut condition.transplant {
+                transplant.package = directory.join(&transplant.package);
+            }
+        }
         Self::new_with_overrides(spec, &base_text, overrides)
     }
 
-    /// Resolve `spec` against the base configuration `base_text`.
+    /// Resolve `spec` against the base configuration `base_text`. Package
+    /// directories in this in-memory form are relative to the current directory.
     ///
     /// # Errors
     /// As [`Experiment::load`].
@@ -658,6 +693,7 @@ impl Experiment {
                 &condition.disable,
                 &condition.enable,
                 &condition.interventions,
+                condition.transplant.as_ref(),
             )?);
         }
         for combination in Self::combinations(&spec.sweep)? {
@@ -680,6 +716,7 @@ impl Experiment {
                 &[],
                 &[],
                 &[],
+                None,
             )?);
         }
         let mut names = BTreeSet::new();
@@ -767,6 +804,9 @@ impl Experiment {
                     other => other,
                 })?;
             experiment.check_interventions(index, &config)?;
+            if let Some(transplant) = &experiment.conditions[index].transplant {
+                transplant.session(&config)?;
+            }
             if let Some(region) = experiment.spec.measurement_region {
                 let grid = FieldGrid::from_config(&config)?;
                 Intervention::RemoveOrganisms {
@@ -925,6 +965,7 @@ impl Experiment {
         disable: &[String],
         enable: &[String],
         interventions: &[ScheduledCommand],
+        transplant: Option<&TransplantSpec>,
     ) -> Result<Condition, CoreError> {
         let ablation = ablation_name.map(ablation).transpose()?;
         let mut set = BTreeMap::new();
@@ -950,6 +991,22 @@ impl Experiment {
                 ));
             }
         }
+        let transplant = transplant
+            .map(|transplant| {
+                let contents = match transplant.contents.as_str() {
+                    "whole" => GraftContents::Whole,
+                    "organisms" => GraftContents::Organisms,
+                    "field" => GraftContents::Field,
+                    other => {
+                        return Err(spec_error(
+                            format!("condition `{name}` transplant.contents"),
+                            format!("expected whole, organisms or field, not `{other}`"),
+                        ));
+                    }
+                };
+                resolve_founding_transplant(&transplant.package, transplant.at, contents)
+            })
+            .transpose()?;
         Ok(Condition {
             name: name.to_owned(),
             ablation: ablation.map(|ablation| ablation.name),
@@ -958,6 +1015,7 @@ impl Experiment {
             disable: disable.to_vec(),
             enable: enable.to_vec(),
             interventions: interventions.to_vec(),
+            transplant,
         })
     }
 
@@ -1780,6 +1838,7 @@ struct Execution<'a> {
     records: &'a str,
     records_sha256: &'a str,
     book: Option<&'a CommandBook>,
+    founding: Option<&'a FoundingTransplantRecord>,
 }
 
 /// The Appendix B.1 `source` group: build revision, FrankenSuite pins,
@@ -1915,6 +1974,27 @@ fn manifest(
     {
         out.extend(groups);
     }
+    if let Some(transplant) = &condition.transplant {
+        manifest["identity"]["parent"] = transplant_parent(transplant);
+        manifest["identity"]["session"] = serde_json::json!(
+            execution
+                .book
+                .map(|book| book.session().get())
+                .or_else(|| execution.founding.map(|founding| founding.session))
+        );
+        manifest["provenance"]["transplant"] = serde_json::json!(transplant);
+        if let Some(founding) = execution.founding {
+            manifest["provenance"]["founding_transplant"] = serde_json::json!(founding);
+            manifest["provenance"]["host_founders"] = serde_json::json!(founding.host.founders);
+            manifest["provenance"]["founders"] = serde_json::json!(
+                founding
+                    .host
+                    .founders
+                    .checked_sub(founding.graft.displaced_organisms)
+                    .and_then(|survivors| survivors.checked_add(founding.graft.organisms))
+            );
+        }
+    }
     if !condition.interventions.is_empty() {
         // A declared manipulation is not proof it applied: an early ending,
         // missing donor or capacity refusal can leave it cancelled or zero.
@@ -1933,6 +2013,100 @@ fn manifest(
         manifest["provenance"]["regional_metrics"] = serde_json::json!(true);
     }
     manifest
+}
+
+fn transplant_parent(transplant: &FoundingTransplant) -> serde_json::Value {
+    serde_json::json!({"kind": "package", "transplant": transplant})
+}
+
+/// Bind a recorded treatment to the design without opening its original package.
+/// Analysis and imported experiments must remain usable after inputs move, while
+/// a declaration for another package or component selection must never pool.
+pub(crate) fn check_transplant_provenance(
+    manifest: &serde_json::Value,
+    expected: Option<&FoundingTransplant>,
+) -> Result<(), String> {
+    let provenance = &manifest["provenance"];
+    let declared = provenance.get("transplant");
+    let observed = provenance.get("founding_transplant");
+    let parent = &manifest["identity"]["parent"];
+    let Some(expected) = expected else {
+        if declared.is_some() || observed.is_some() || !parent.is_null() {
+            return Err("manifest declares a transplant absent from the condition".into());
+        }
+        return Ok(());
+    };
+    let declared: FoundingTransplant = serde_json::from_value(
+        declared
+            .cloned()
+            .ok_or_else(|| "manifest omits the condition's transplant".to_owned())?,
+    )
+    .map_err(|error| format!("invalid manifest transplant: {error}"))?;
+    if &declared != expected || parent != &transplant_parent(expected) {
+        return Err("manifest transplant differs from the condition".into());
+    }
+    let Some(observed) = observed else {
+        if manifest["results"]["result"]["status"] != "error"
+            || !manifest["identity"]["session"].is_null()
+        {
+            return Err("manifest has no observed founding transplant".into());
+        }
+        return Ok(());
+    };
+    let definition: FoundingTransplant = serde_json::from_value(observed["definition"].clone())
+        .map_err(|error| format!("invalid observed transplant definition: {error}"))?;
+    if &definition != expected
+        || observed["schema"].as_str() != Some(crate::RUN_SCHEMA)
+        || observed["record"].as_str() != Some("experiment-founding-transplant")
+        || observed["session"].as_u64().is_none()
+        || observed["session"] != manifest["identity"]["session"]
+        || observed["package"]["sha256"].as_str() != Some(expected.package_sha256.as_str())
+        || observed["package"]["digest"].as_str() != Some(expected.package_digest.as_str())
+        || observed["host"]["config_hash"] != manifest["model"]["config_hash"]
+        || observed["graft"]["contents"].as_str() != Some(expected.contents.as_str())
+    {
+        return Err("observed founding transplant disagrees with its declaration".into());
+    }
+    let host_founders = observed["host"]["founders"].as_u64();
+    let founders = host_founders
+        .zip(observed["graft"]["displaced_organisms"].as_u64())
+        .zip(observed["graft"]["organisms"].as_u64())
+        .and_then(|((host, displaced), imported)| {
+            host.checked_sub(displaced)?.checked_add(imported)
+        });
+    if founders.is_none()
+        || provenance["host_founders"].as_u64() != host_founders
+        || provenance["founders"].as_u64() != founders
+    {
+        return Err("manifest founding population disagrees with its transplant".into());
+    }
+    Ok(())
+}
+
+/// A retained grafted world has a different founding state from its host's
+/// configuration. It must use its bound session, never plain-run recovery.
+fn retained_session(
+    manifest: &serde_json::Value,
+    config: &ValidatedConfig,
+) -> Result<SessionId, CoreError> {
+    let transplant: Option<FoundingTransplant> = manifest["provenance"]
+        .get("transplant")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|error| retained_conflict(format!("invalid transplant declaration: {error}")))?;
+    check_transplant_provenance(manifest, transplant.as_ref()).map_err(retained_conflict)?;
+    let session = match transplant {
+        Some(transplant) => transplant.session(config)?,
+        None => crate::RUN_SESSION,
+    };
+    if (session != crate::RUN_SESSION || manifest["identity"].get("session").is_some())
+        && manifest["identity"]["session"].as_u64() != Some(session.get())
+    {
+        return Err(retained_conflict(
+            "retained-world session disagrees with its founding state",
+        ));
+    }
+    Ok(session)
 }
 
 fn intervention_outcomes(book: &CommandBook) -> Vec<serde_json::Value> {
@@ -2227,11 +2401,14 @@ fn retained_input(
             row.ordinal
         )));
     }
+    let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+        .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
+    let session = retained_session(&manifest, &config)?;
     let store = ChunkStore::open_existing(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
     let checkpoint = on_plain_thread("read retained checkpoint", || {
         CommandJournal::read_indexed_checkpoint(
             &run_dir.join(CATALOG_FILE),
-            crate::RUN_SESSION,
+            session,
             config.config_hash(),
             world.checkpoint,
         )
@@ -2326,6 +2503,8 @@ pub struct EnsembleOptions {
     /// `execution.maximum_total_bytes` reservations. Each slot reserves the
     /// largest allowance among this stage's pending conditions. This bounds
     /// world reservations, not total process resident memory.
+    /// Pending package-founded conditions are unsupported because restoring
+    /// their donor worlds cannot be bounded by the host reservation.
     pub memory_budget_bytes: Option<NonZeroU64>,
     /// Optional deterministic `K/N` shard filter.
     pub shard: Option<ShardSpec>,
@@ -3137,6 +3316,12 @@ fn verify_import_row<'a>(
             )));
         }
     }
+    check_transplant_provenance(&manifest_val, condition.transplant.as_ref())
+        .map_err(manifest_conflict)?;
+    if condition.transplant.is_some() && parsed_result.status != "error" {
+        retained_session(&manifest_val, &expected_config)
+            .map_err(|error| manifest_conflict(error.to_string()))?;
+    }
     let declared_protocol = manifest_val
         .get("provenance")
         .and_then(|provenance| provenance.get("scheduled_interventions"));
@@ -3225,6 +3410,7 @@ fn verify_import_row<'a>(
 
     let file_name = format!("run-{:06}.ndjson", row.ordinal);
     let src_records = shard_dir.join(RUNS_DIR).join(&file_name);
+    replica::check_founding_record(&src_records, row, &manifest_val)?;
     let existing = existing_by_ordinal.get(&row.ordinal);
     let primary = staged_by_ordinal
         .get(&row.ordinal)
@@ -3640,9 +3826,21 @@ pub fn run_ensemble(
     // skipping work, selecting a condition, or publishing a report.
     let mut retained = Vec::new();
     for row in catalog.runs()? {
+        let condition = experiment
+            .conditions
+            .iter()
+            .find(|condition| condition.name == row.condition)
+            .ok_or_else(|| {
+                retained_conflict(format!("run {} names an unknown condition", row.ordinal))
+            })?;
+        let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+            .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
+        check_transplant_provenance(&manifest, condition.transplant.as_ref())
+            .map_err(retained_conflict)?;
         if !imported_ordinals.contains(&row.ordinal) {
             let records = runs_dir.join(format!("run-{:06}.ndjson", row.ordinal));
             copy_checked_records(&records, std::io::sink(), &row.records_sha256)?;
+            replica::check_founding_record(&records, &row, &manifest)?;
         }
         match retained_from_manifest(&row)? {
             Some(world) => {
@@ -4082,6 +4280,18 @@ fn run_stage_supervised(
         });
     };
 
+    if options.memory_budget_bytes.is_some()
+        && pending
+            .iter()
+            .any(|run| experiment.conditions[run.condition].transplant.is_some())
+    {
+        return Err(CoreError::MissingCapability {
+            capability: "an aggregate experiment memory budget for package-founded conditions: \
+                         package restoration cannot be bounded by the host world reservation"
+                .into(),
+        });
+    }
+
     let memory_per_world_bytes = options
         .memory_budget_bytes
         .map(|_| pending_world_memory(experiment, &pending));
@@ -4325,6 +4535,8 @@ fn run_one_cancellable(
     let recording_cancel = Arc::clone(&cancel);
     let last_metrics: Arc<Mutex<Option<Metrics>>> = Arc::new(Mutex::new(None));
     let last_sink = Arc::clone(&last_metrics);
+    let founding: Arc<Mutex<Option<FoundingTransplantRecord>>> = Arc::new(Mutex::new(None));
+    let founding_sink = Arc::clone(&founding);
     let clock = Instant::now();
     let config = experiment.configuration(planned.condition, planned.seed);
     let persistence = if retain_worlds {
@@ -4353,7 +4565,7 @@ fn run_one_cancellable(
             } else {
                 0
             };
-        crate::run::run_with_stop_and_observers(
+        crate::run::run_with_stop_and_observers_from(
             config,
             RunOptions {
                 ticks: experiment.spec.ticks,
@@ -4374,7 +4586,12 @@ fn run_one_cancellable(
                     None
                 },
             },
+            condition.transplant.as_ref(),
             move |record| {
+                if let Record::Start { transplant, .. } = record {
+                    *founding_sink.lock().unwrap_or_else(PoisonError::into_inner) =
+                        transplant.as_deref().cloned();
+                }
                 if let Record::Metrics(metrics) = record {
                     *last_sink.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some(metrics.as_ref().clone());
@@ -4442,6 +4659,10 @@ fn run_one_cancellable(
     let controllers = finished
         .as_ref()
         .map(|finished| ControllerSummary::of(&finished.closed.world));
+    let founding = founding
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
     let mut manifest = manifest(
         Placement {
             experiment,
@@ -4461,6 +4682,7 @@ fn run_one_cancellable(
             records: &relative,
             records_sha256: &records_sha256,
             book: finished.as_ref().map(|finished| &finished.closed.book),
+            founding: founding.as_ref(),
         },
         host,
     );

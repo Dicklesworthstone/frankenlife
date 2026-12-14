@@ -39,6 +39,7 @@ fn a_busy_closing_projection_preserves_the_interrupted_world_and_failure_evidenc
         resumed_commands: None,
         resumed: None,
         observers_uncheckpointed: false,
+        founding_checkpoint: false,
         metrics,
         region: None,
         stop_request: Some(StopRequest::Save(interrupt.clone())),

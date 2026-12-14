@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flife_cli::experiment::{DISCOVERY, HELD_OUT, RUNS_DIR};
 use flife_cli::trajectories;
 use flife_cli::{
-    ControllerChoice, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions, RunResult, Spec,
+    ControllerChoice, Disk, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions, RunResult, Spec,
 };
 use flife_core::{CoreError, RunConfig, Sha256Digest, validate};
 use flife_store::{CatalogedRun, ExperimentCatalog};
@@ -53,6 +53,20 @@ const SAMPLED_MEASURES: [&str; 8] = [
     "field_top_decile_share",
 ];
 const CARRIER_MEASURES: [&str; 2] = ["nutrient_energy", "trail_energy"];
+const REGIONAL_MEASURES: [&str; 8] = [
+    "region_live",
+    "region_lineages_alive",
+    "region_cells",
+    "region_organism_energy",
+    "region_field_energy",
+    "region_nutrient_energy",
+    "region_trail_energy",
+    "region_total_energy",
+];
+const REGION: Disk = Disk {
+    center: [0.5, 0.5],
+    radius: 1.0,
+};
 const TREATMENTS: &str = r#"
 [[conditions]]
 name = "injury"
@@ -158,6 +172,21 @@ fn run(experiment: &Experiment, out: &Path) {
     .expect("real ensemble");
 }
 
+fn regional_design(
+    config: RunConfig,
+    ticks: u64,
+    every: u64,
+    conditions: &str,
+    seeds: &str,
+) -> Experiment {
+    let base = validate(config.clone()).expect("regional base").canonical_toml();
+    let mut spec = design(config, ticks, every, conditions, seeds).spec;
+    spec.extra_measures = REGIONAL_MEASURES.map(str::to_owned).to_vec();
+    spec.measurement_region = Some(REGION);
+    spec.regional_metrics = true;
+    Experiment::new(spec, &base).expect("regional sampling design")
+}
+
 fn read(directory: &Path) -> Vec<Value> {
     let mut records = Vec::new();
     trajectories::trajectories(directory, |record| {
@@ -237,6 +266,14 @@ fn value(sample: &Value, measure: &str) -> Option<f64> {
         "field_gini" => sample["sampled"]["resources"]["gini"].as_f64(),
         "field_morans_i" => sample["sampled"]["resources"]["morans_i"].as_f64(),
         "field_top_decile_share" => sample["sampled"]["resources"]["top_decile_share"].as_f64(),
+        "region_live" => sample["region"]["organisms"].as_f64(),
+        "region_lineages_alive" => sample["region"]["lineages"].as_f64(),
+        "region_cells" => sample["region"]["cells"].as_f64(),
+        "region_organism_energy" => sample["region"]["organism_energy"].as_f64(),
+        "region_field_energy" => sample["region"]["field_energy"].as_f64(),
+        "region_nutrient_energy" => sample["region"]["field_carriers"]["nutrient"].as_f64(),
+        "region_trail_energy" => sample["region"]["field_carriers"]["trail"].as_f64(),
+        "region_total_energy" => sample["region"]["total_energy"].as_f64(),
         _ => panic!("unexpected measure {measure}"),
     }
 }
@@ -270,6 +307,7 @@ fn verify_points(experiment: &Experiment, records: &[Value], samples: &Samples) 
             MEASURES.contains(&measure)
                 || SAMPLED_MEASURES.contains(&measure)
                 || CARRIER_MEASURES.contains(&measure)
+                || REGIONAL_MEASURES.contains(&measure)
         );
         let seeds = match split {
             DISCOVERY => &experiment.spec.seeds.discovery,
@@ -391,6 +429,18 @@ fn rewrite_metric_records(
     bytes: &mut Vec<u8>,
     mut edit: impl FnMut(&mut Value),
 ) {
+    rewrite_records(row, bytes, |record| {
+        if record["record"] == "metrics" {
+            edit(record);
+        }
+    });
+}
+
+fn rewrite_records(
+    row: &mut CatalogedRun,
+    bytes: &mut Vec<u8>,
+    mut edit: impl FnMut(&mut Value),
+) {
     let mut records: Vec<Value> = std::str::from_utf8(bytes)
         .expect("source UTF-8")
         .lines()
@@ -398,9 +448,7 @@ fn rewrite_metric_records(
         .collect();
     bytes.clear();
     for record in &mut records {
-        if record["record"] == "metrics" {
-            edit(record);
-        }
+        edit(record);
         bytes.extend_from_slice(&serde_json::to_vec(record).expect("rewritten JSON"));
         bytes.push(b'\n');
     }
@@ -408,6 +456,324 @@ fn rewrite_metric_records(
     let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
     manifest["artifacts"][0]["sha256"] = json!(row.records_sha256);
     row.manifest = serde_json::to_string(&manifest).expect("updated manifest");
+}
+
+#[test]
+fn regional_recovery_trajectories_separate_local_and_remote_changes_and_preserve_legacy_runs() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("regional-recovery");
+    let mut config = small_config();
+    config.sources.count = 0;
+    config.world.diffusion = 0.0;
+    config.world.decay_per_second = 0.0;
+    config.field_initialization.energy_per_cell = 2.0;
+    config.chemistry.uptake_capacity_per_second = 0.0;
+    let conditions = r#"
+[[conditions]]
+name = "local"
+[[conditions.interventions]]
+kind = "inject-energy"
+tick = 2
+cell = [15, 0]
+amount = 8.0
+
+[[conditions]]
+name = "remote"
+[[conditions.interventions]]
+kind = "inject-energy"
+tick = 2
+cell = [8, 8]
+amount = 8.0
+"#;
+    let experiment = regional_design(config.clone(), 7, 2, conditions, SEEDS);
+    let out = root.join("recorded");
+    run(&experiment, &out);
+    let before = snapshot(&out);
+    let (rows, samples) = raw_samples(&out);
+    let mut names = REGIONAL_MEASURES.to_vec();
+    names.push("field_energy");
+    let records = read_selected(&out, &names);
+    verify_points(&experiment, &records, &samples);
+    assert_eq!(records[0]["measurement_region"], json!(REGION));
+    assert_eq!(records[0]["measures"], json!(names));
+    for condition in ["local", "remote"] {
+        for split in [DISCOVERY, HELD_OUT] {
+            let points: Vec<_> = records.iter().filter(|record| {
+                record["record"] == "point" && record["condition"] == condition
+                    && record["split"] == split && record["measure"] == "region_field_energy"
+            }).collect();
+            assert_eq!(points.iter().map(|point| point["tick"].as_u64().expect("tick"))
+                .collect::<Vec<_>>(), [2, 4, 6, 7]);
+            for point in points {
+                let after = point["tick"].as_u64().expect("tick") > 2;
+                assert_eq!(point["control_mean"], 10.0, "five known seam cells at energy two");
+                assert_eq!(point["delta_mean"], if after && condition == "local" { 8.0 } else { 0.0 });
+            }
+        }
+    }
+    for point in records.iter().filter(|record| record["record"] == "point") {
+        if point["measure"] == "field_energy" {
+            assert_eq!(point["delta_mean"], if point["tick"].as_u64().expect("tick") > 2 { 8.0 } else { 0.0 });
+        }
+        if point["measure"] == "region_cells" {
+            assert_eq!(point["control_mean"], 5.0);
+            assert_eq!(point["condition_mean"], 5.0);
+        }
+        if point["measure"] == "region_trail_energy" {
+            assert_eq!(point["n"], 0);
+            assert!(point["delta_mean"].is_null());
+            assert!(!point["undefined_seeds"].as_array().expect("seeds").is_empty());
+        }
+    }
+    let output = common::output(
+        Command::new(env!("CARGO_BIN_EXE_flife"))
+            .arg("trajectories").arg(&out)
+            .args(["--measure", "region_field_energy,field_energy,region_field_energy"]),
+    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let cli_records: Vec<Value> = std::str::from_utf8(&output.stdout).expect("UTF-8")
+        .lines().map(|line| serde_json::from_str(line).expect("CLI JSON")).collect();
+    assert_eq!(cli_records, read_selected(&out, &["region_field_energy", "field_energy"]));
+    assert_eq!(snapshot(&out), before);
+
+    // The same endpoint-only design still has complete global trajectories;
+    // none of its earlier unrecorded local history can be reconstructed here.
+    let base = validate(config).expect("base").canonical_toml();
+    let mut spec = experiment.spec.clone();
+    spec.regional_metrics = false;
+    let legacy = Experiment::new(spec, &base).expect("endpoint-only design");
+    let legacy_dir = root.join("endpoint-only");
+    run(&legacy, &legacy_dir);
+    let (legacy_rows, _) = raw_samples(&legacy_dir);
+    assert!(read(&legacy_dir)[0].get("measurement_region").is_none());
+    for row in &rows {
+        let original = legacy_rows.iter().find(|original| original.ordinal == row.ordinal)
+            .expect("same world");
+        let observed: RunResult = serde_json::from_str(&row.result).expect("observed result");
+        let original: RunResult = serde_json::from_str(&original.result).expect("original result");
+        assert_eq!(observed.digest, original.digest, "sampling leaves the world unchanged");
+    }
+    let mut emitted = 0;
+    let error = trajectories::trajectories_with_measures(
+        &legacy_dir, &["region_field_energy".to_owned()], |_| { emitted += 1; Ok(()) },
+    ).expect_err("endpoint-only histories have no regional trajectory");
+    assert!(error.to_string().contains("regional trajectories were not recorded"));
+    assert_eq!(emitted, 0);
+}
+
+#[test]
+fn regional_trajectories_keep_enabled_zero_trails_and_partial_history_distinct() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("regional-trails");
+    let mut config = small_config();
+    config.model = "field-ecology-v2".into();
+    config.sources.count = 0;
+    config.field_initialization.energy_per_cell = 8.0;
+    config.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
+    let conditions = r#"
+[[conditions]]
+name = "pulse"
+[[conditions.interventions]]
+kind = "inject-trail-region"
+tick = 2
+center = [0.5, 0.5]
+radius = 1.0
+amount = 2.0
+direction = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+[[conditions]]
+name = "unavailable"
+[conditions.set]
+"execution.command_durability" = "write-ahead-before-apply"
+"#;
+    let experiment = regional_design(config, 5, 2, conditions, SEEDS);
+    let out = root.join("genuine");
+    run(&experiment, &out);
+    let (_, samples) = raw_samples(&out);
+    let records = read_selected(&out, &["region_trail_energy"]);
+    verify_points(&experiment, &records, &samples);
+    for point in records.iter().filter(|record| record["record"] == "point") {
+        if point["condition"] == "unavailable" {
+            assert_eq!(point["n"], 0);
+            assert!(point["undefined_seeds"].as_array().expect("undefined").is_empty());
+            assert!(!point["unpaired_seeds"].as_array().expect("unpaired").is_empty());
+        } else {
+            assert_eq!(point["control_mean"], 0.0, "enabled empty trail is measured");
+            assert!(point["undefined_seeds"].as_array().expect("undefined").is_empty());
+            if point["tick"] == 2 {
+                assert_eq!(point["condition_mean"], 0.0);
+            } else {
+                assert!(point["condition_mean"].as_f64().expect("trail") > 0.0);
+            }
+        }
+    }
+    let partial = root.join("missing-seed");
+    copy_catalog(&experiment, &out, &partial, |row, _| {
+        !(row.condition == "pulse" && row.split == DISCOVERY && row.seed == 12)
+    });
+    let (_, samples) = raw_samples(&partial);
+    let records = read_selected(&partial, &REGIONAL_MEASURES);
+    verify_points(&experiment, &records, &samples);
+    assert!(records.iter().any(|record| record["record"] == "point"
+        && record["condition"] == "pulse" && record["split"] == DISCOVERY
+        && record["measure"] == "region_trail_energy"
+        && record["paired_seeds"] == json!([11]) && record["unpaired_seeds"] == json!([12])));
+}
+
+#[test]
+fn declared_regional_payloads_are_checked_before_output_even_for_global_measures() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("regional-validation");
+    let mut config = small_config();
+    config.model = "field-ecology-v2".into();
+    config.sources.count = 0;
+    config.field_initialization.energy_per_cell = 8.0;
+    config.v2 = Some(flife_core::V2Config {
+        profile: "minimal".into(),
+        enabled_features: vec!["dual-carrier-trails".into()],
+        ..Default::default()
+    });
+    let experiment = regional_design(config, 4, 2,
+        "[[conditions]]\nname = \"treatment\"", "discovery = [11]\nheld_out = []");
+    let out = root.join("genuine");
+    run(&experiment, &out);
+    type Mutation = (&'static str, fn(&mut Value));
+    let mutations: [Mutation; 11] = [
+        ("missing-region", |record| {
+            record.as_object_mut().expect("record").remove("region");
+        }),
+        ("null-region", |record| { record["region"] = Value::Null; }),
+        ("negative-energy", |record| { record["region"]["organism_energy"] = json!(-1.0); }),
+        ("impossible-organisms", |record| {
+            record["region"]["organisms"] = json!(record["population"]["live"].as_u64().expect("live") + 1);
+        }),
+        ("impossible-lineages", |record| {
+            record["region"]["lineages"] = json!(record["region"]["organisms"].as_u64().expect("organisms") + 1);
+        }),
+        ("wrong-total", |record| { record["region"]["total_energy"] = json!(-0.5); }),
+        ("no-cells", |record| { record["region"]["cells"] = json!(0); }),
+        ("missing-trail", |record| {
+            record["region"]["field_carriers"].as_object_mut().expect("carriers").remove("trail");
+        }),
+        ("absent-trail", |record| { record["region"]["field_carriers"]["trail"] = Value::Null; }),
+        ("changing-coverage", |record| {
+            if record["tick"] == 2 { record["region"]["cells"] = json!(6); }
+        }),
+        ("endpoint-disagrees", |record| { record["region"]["cells"] = json!(6); }),
+    ];
+    for (label, edit) in mutations {
+        let altered = root.join(label);
+        copy_catalog(&experiment, &out, &altered, |row, bytes| {
+            rewrite_metric_records(row, bytes, edit);
+            true
+        });
+        rejected_without_output(&altered);
+        let mut emitted = 0;
+        assert!(trajectories::trajectories_with_measures(
+            &altered, &["region_total_energy".to_owned()], |_| { emitted += 1; Ok(()) },
+        ).is_err(), "{label}");
+        assert_eq!(emitted, 0, "{label}");
+    }
+    // Match the corrupt endpoint as well, so the grid bound is independently
+    // exercised rather than being caught only by final-sample agreement.
+    let oversized = root.join("coverage-exceeds-grid");
+    copy_catalog(&experiment, &out, &oversized, |row, bytes| {
+        rewrite_metric_records(row, bytes, |record| {
+            record["region"]["cells"] = json!(257);
+        });
+        let mut result: Value = serde_json::from_str(&row.result).expect("result");
+        result["measures"]["region"]["cells"] = json!(257);
+        row.result = serde_json::to_string(&result).expect("changed result");
+        let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        manifest["results"]["result"] = result;
+        row.manifest = serde_json::to_string(&manifest).expect("changed manifest");
+        true
+    });
+    let mut emitted = 0;
+    let error = trajectories::trajectories(&oversized, |_| {
+        emitted += 1;
+        Ok(())
+    }).expect_err("regional coverage must fit the recorded grid");
+    assert!(error.to_string().contains("regional field coverage exceeds its recorded grid"));
+    assert_eq!(emitted, 0);
+
+    // This exact rounding case is also exercised by the engine's independent
+    // carrier fixture: 2^54 + 2 + 2 rounds down when interleaved, while summing
+    // the two small trail cells first preserves four. Preserve both readings.
+    let rounded = root.join("native-summation-roundoff");
+    let large = 18_014_398_509_481_984.0;
+    copy_catalog(&experiment, &out, &rounded, |row, bytes| {
+        rewrite_metric_records(row, bytes, |record| {
+            if record["tick"] != 2 { return; }
+            record["region"]["field_energy"] = json!(large);
+            record["region"]["field_carriers"] = json!({"nutrient": large, "trail": 4.0});
+            let organisms = record["region"]["organism_energy"].as_f64().expect("organisms");
+            record["region"]["total_energy"] = json!(organisms + large);
+            record["window"]["holdings"]["field"] = json!(large + 4.0);
+            record["window"]["holdings"]["field_carriers"] = json!({"nutrient": large, "trail": 4.0});
+        });
+        true
+    });
+    let records = read_selected(&rounded, &["region_field_energy", "region_trail_energy"]);
+    let first = records.iter().find(|record| record["record"] == "point"
+        && record["tick"] == 2 && record["measure"] == "region_field_energy")
+        .expect("rounded observation");
+    assert_eq!(first["control_mean"], large);
+    assert_eq!(first["condition_mean"], large);
+}
+
+#[test]
+fn regional_sampling_declarations_bind_the_design_manifest_and_recorded_disk() {
+    let _serial = SERIAL.lock().expect("isolated allocator");
+    let root = directory("regional-declarations");
+    let experiment = regional_design(small_config(), 4, 2,
+        "[[conditions]]\nname = \"treatment\"", "discovery = [11]\nheld_out = []");
+    let out = root.join("genuine");
+    run(&experiment, &out);
+    type Mutation = (&'static str, fn(&mut Value));
+    let start_mutations: [Mutation; 3] = [
+        ("missing-start-disk", |metrics| {
+            metrics.as_object_mut().expect("metrics").remove("measurement_region");
+        }),
+        ("changed-start-disk", |metrics| {
+            metrics["measurement_region"]["center"][0] = json!(15.5);
+        }),
+        ("invalid-start-disk", |metrics| { metrics["measurement_region"] = Value::Null; }),
+    ];
+    for (label, edit) in start_mutations {
+        let altered = root.join(label);
+        copy_catalog(&experiment, &out, &altered, |row, bytes| {
+            rewrite_records(row, bytes, |record| {
+                if record["record"] == "start" { edit(&mut record["metrics"]); }
+            });
+            true
+        });
+        rejected_without_output(&altered);
+    }
+    let manifest_mutations: [Mutation; 4] = [
+        ("missing-sampling-flag", |provenance| {
+            provenance.as_object_mut().expect("provenance").remove("regional_metrics");
+        }),
+        ("disabled-sampling", |provenance| { provenance["regional_metrics"] = json!(false); }),
+        ("invalid-sampling-flag", |provenance| { provenance["regional_metrics"] = json!("true"); }),
+        ("changed-manifest-disk", |provenance| {
+            provenance["measurement_region"]["radius"] = json!(2.0);
+        }),
+    ];
+    for (label, edit) in manifest_mutations {
+        let altered = root.join(label);
+        copy_catalog(&experiment, &out, &altered, |row, _| {
+            let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+            edit(&mut manifest["provenance"]);
+            row.manifest = serde_json::to_string(&manifest).expect("manifest JSON");
+            true
+        });
+        rejected_without_output(&altered);
+    }
 }
 
 #[test]

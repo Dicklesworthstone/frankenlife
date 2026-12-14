@@ -59,9 +59,10 @@ energy did not add the requested founders.
   local founder-lineage counts and organism, field and total energy, alongside
   the original whole-world measures. The example makes no claim of statistical
   power from five seeds.
-- `runs/run-NNNNNN.ndjson` contains sampled population trajectories, energy
-  flows, birth/death counts and lineage summaries. The final record includes
-  the committed world digest.
+- `runs/run-NNNNNN.ndjson` contains complete whole-world and regional observations,
+  sampled spatial diagnostics, energy flows, birth/death counts and lineage summaries.
+  Each metrics record's `region` gives the injured disk's population, living lineages,
+  cells and energy at that exact committed tick. The final record includes the world digest.
 - `experiment.sqlite` retains the canonical design, every run's result and
   manifest. A manifest's `provenance.scheduled_interventions` records the
   requested schedule; `provenance.intervention_outcomes` records the actual
@@ -80,17 +81,34 @@ organisms in different seeds. Report failed, extinct and capacity-paused runs
 alongside successful ones; the experiment machinery retains all of them.
 
 The `[measurement_region]` is the same fixed periodic disk used by the injury.
-Its endpoint holdings are measured from the committed world even when
-`metrics_every = 0`; they do not depend on rendering or the position of the last
-metrics sample. These are local end-state observations, not a time series of
-local recovery. The recorded trajectories remain whole-world observations.
-Growth elsewhere in the world does not increase `region_live` unless those
-organisms are inside the disk at the final boundary.
+This example enables `regional_metrics = true`, so the disk is observed every
+32 ticks and at the final boundary. Read the local recovery curves without
+rerunning the experiment:
 
-Changing the measurement disk changes the experiment identity. Use a fresh
-output directory for this regional version if an earlier version of this example
-has already been run. `flife analyze` can pool compatible experiments with
-disjoint seeds only when they declare the same region and the same measures.
+```sh
+./target/release/flife trajectories artifacts/perturbation-recovery \
+  --measure region_live,region_lineages_alive,region_total_energy \
+  > artifacts/perturbation-recovery-curves.ndjson
+```
+
+The output declares the exact disk and reports treatment-minus-control differences
+for each seed split at the ticks both runs actually recorded. Missing observations
+remain missing, and valid history from a run that later failed remains visible.
+`region_organism_energy`, `region_field_energy`, `region_nutrient_energy` and
+`region_trail_energy` can separate regional holdings; an unavailable trail is
+undefined, while an enabled empty trail is a measured zero. These observations
+come from the committed raw world and do not depend on render samples. Growth
+elsewhere only changes `region_live` when organisms enter the declared disk.
+
+Regional endpoints still work with `metrics_every = 0` after disabling
+`regional_metrics`; that mode records no regional recovery history. Older archives
+with only endpoints support their original whole-world trajectories and cannot
+supply local histories that were not recorded.
+
+Changing the disk or enabling regional recording changes the experiment identity.
+Use a fresh output directory if an earlier version of this example has already
+been run. `flife analyze` can pool compatible experiments with disjoint seeds only
+when they declare the same region and the same measures.
 
 ## Try a chosen-genome rescue
 

@@ -596,7 +596,10 @@ enum Command {
         /// and trail_energy (undefined when unavailable). Sampled choices include mean_speed,
         /// moving_fraction, occupied_fraction, organism_morisita,
         /// organism_morans_i, field_gini, field_morans_i, and
-        /// field_top_decile_share.
+        /// field_top_decile_share. Experiments recorded with regional_metrics
+        /// also support region_live, region_lineages_alive, region_cells,
+        /// region_organism_energy, region_field_energy, region_nutrient_energy,
+        /// region_trail_energy, and region_total_energy in their declared disk.
         #[arg(long = "measure", value_name = "NAME", value_delimiter = ',')]
         measures: Vec<String>,
     },

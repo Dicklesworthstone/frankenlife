@@ -838,7 +838,6 @@ fn regional_scratch_is_admitted_without_metrics_and_added_to_the_tracker_bound()
     }
 }
 
-
 fn periodic_design(dual: bool, enabled: bool) -> Experiment {
     let mut spec = design(dual, 81, &[], EXTRAS, None, Some(REGION))
         .expect("regional endpoint design")
@@ -1194,4 +1193,84 @@ fn regional_metrics_are_explicit_and_require_a_nonzero_recording_cadence() {
     let declaration: Value = serde_json::from_str(enabled.design()).expect("regional design");
     assert_eq!(declaration["regional_metrics"], true);
     assert_ne!(enabled.identity(), endpoint.identity());
+}
+
+#[test]
+fn regional_sampling_shard_import_requires_the_declared_manifest_opt_in() {
+    let root = directory("periodic-import-provenance");
+    let experiment = periodic_design(false, true);
+    let source = root.join("source");
+    run(&experiment, &source);
+    let rows = ExperimentCatalog::read(&source.join(EXPERIMENT_CATALOG_FILE))
+        .expect("source catalog")
+        .runs()
+        .expect("source rows");
+    assert!(rows.len() > 1, "valid rows precede the corrupted final row");
+    let last = rows.last().expect("source row").ordinal;
+    let accepted = root.join("accepted");
+    let summary = import_shards(&experiment, &accepted, std::slice::from_ref(&source))
+        .expect("an unchanged true declaration is accepted");
+    assert_eq!(summary.imported, rows.len());
+
+    for (label, declaration) in [
+        ("missing", None),
+        ("false", Some(json!(false))),
+        ("nonboolean", Some(json!("true"))),
+        ("null", Some(Value::Null)),
+    ] {
+        let shard = root.join(label);
+        fs::create_dir_all(shard.join(RUNS_DIR)).expect("shard directory");
+        let mut catalog = ExperimentCatalog::open(
+            &shard.join(EXPERIMENT_CATALOG_FILE),
+            &experiment.identity().to_hex(),
+            experiment.design(),
+        )
+        .expect("controlled shard catalog");
+        for mut row in rows.clone() {
+            if row.ordinal == last {
+                let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+                let provenance = manifest["provenance"]
+                    .as_object_mut()
+                    .expect("declared provenance");
+                if let Some(value) = &declaration {
+                    provenance.insert("regional_metrics".into(), value.clone());
+                } else {
+                    provenance.remove("regional_metrics");
+                }
+                row.manifest = serde_json::to_string(&manifest).expect("controlled declaration");
+            }
+            let records = format!("run-{:06}.ndjson", row.ordinal);
+            fs::copy(
+                source.join(RUNS_DIR).join(&records),
+                shard.join(RUNS_DIR).join(records),
+            )
+            .expect("genuine record bytes and hashes are unchanged");
+            catalog.record(&row).expect("controlled shard row");
+        }
+        drop(catalog);
+
+        let imported = root.join(format!("{label}-import"));
+        let error = import_shards(&experiment, &imported, std::slice::from_ref(&shard))
+            .expect_err("regional sampling provenance is required");
+        assert!(
+            error.to_string().contains("regional_metrics"),
+            "{label}: {error}"
+        );
+        assert!(
+            ExperimentCatalog::read(&imported.join(EXPERIMENT_CATALOG_FILE))
+                .expect("destination catalog")
+                .runs()
+                .expect("destination rows")
+                .is_empty(),
+            "{label}: no earlier valid row is published"
+        );
+        assert_eq!(
+            fs::read_dir(imported.join(RUNS_DIR))
+                .expect("destination artifacts")
+                .count(),
+            0,
+            "{label}: no earlier valid records are published"
+        );
+        assert!(!imported.join(REPORT_FILE).exists());
+    }
 }

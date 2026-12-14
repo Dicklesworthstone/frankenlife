@@ -478,6 +478,18 @@ texel scratch) into `MemoryAdmission::render` before creating a run directory or
     breakdown with nonnegative finite numbers or explicit trail null, before output. Older aggregate-only
     records remain readable with the original selections; missing breakdowns are never inferred from totals.
     Carrier-only selections require no render epoch, sampled fields or lag metadata.
+  - Experiments that recorded `regional_metrics = true` additionally support `region_live`,
+    `region_lineages_alive`, `region_cells`, `region_organism_energy`, `region_field_energy`,
+    `region_nutrient_energy`, `region_trail_energy` and `region_total_energy`. These are complete
+    raw-world observations in `start.measurement_region`, independent of render samples. An unavailable
+    regional trail is undefined; an enabled empty trail is zero. Endpoint-only archives retain their
+    legacy whole-world selections and omit the trajectory start's disk; regional selections refuse.
+  - Regional sampling is bound across the canonical design, every manifest and the run's metrics
+    declaration. Declared regional payloads are validated even for whole-world selections: nonnegative
+    finite holdings, consistent counts and sums, coverage within the recorded grid, constant disk-cell
+    coverage and carrier availability, and agreement with the final endpoint for non-error runs.
+    Native carrier summation roundoff is bounded by the number of recorded cells, not clipped away.
+    Invalid declarations or samples refuse before any output; valid history before a later error remains usable.
   - Additional measures are `mean_speed`, `moving_fraction`, `occupied_fraction`,
     `organism_morisita`, `organism_morans_i`, `field_gini`, `field_morans_i` and
     `field_top_decile_share`. Motility uses recorded F32 velocities; dispersion uses recorded F32

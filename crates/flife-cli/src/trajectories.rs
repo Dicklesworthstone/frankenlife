@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::analyze::DesignedCondition;
+use crate::compare::RegionObservation;
+use crate::discovery::Disk;
 use crate::experiment::{
     DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, HELD_OUT, MANIFEST_SCHEMA, RunResult,
     Seeds,
@@ -58,7 +60,18 @@ const SAMPLED_MEASURES: [(&str, &str, &str); 8] = [
 ];
 const CARRIER_MEASURES: [&str; 2] = ["nutrient_energy", "trail_energy"];
 const CARRIER_START: usize = MEASURES.len() + SAMPLED_MEASURES.len();
-const MEASURE_COUNT: usize = CARRIER_START + CARRIER_MEASURES.len();
+const REGIONAL_MEASURES: [&str; 8] = [
+    "region_live",
+    "region_lineages_alive",
+    "region_cells",
+    "region_organism_energy",
+    "region_field_energy",
+    "region_nutrient_energy",
+    "region_trail_energy",
+    "region_total_energy",
+];
+const REGIONAL_START: usize = CARRIER_START + CARRIER_MEASURES.len();
+const MEASURE_COUNT: usize = REGIONAL_START + REGIONAL_MEASURES.len();
 
 /// Interpretation of a selected trajectory measure.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -83,6 +96,22 @@ fn definition(index: usize) -> MeasureDefinition {
             name: MEASURES[index],
             basis,
             units,
+        }
+    } else if index >= REGIONAL_START {
+        let offset = index - REGIONAL_START;
+        MeasureDefinition {
+            name: REGIONAL_MEASURES[offset],
+            basis: if offset == 6 {
+                "complete: committed trail-carrier holdings in the declared periodic disk; undefined when unavailable"
+            } else {
+                "complete: committed raw state in the declared periodic disk; field cells selected by their centres"
+            },
+            units: match offset {
+                0 => "organisms",
+                1 => "lineages",
+                2 => "field cells",
+                _ => "ecological energy",
+            },
         }
     } else if index >= CARRIER_START {
         MeasureDefinition {
@@ -160,6 +189,10 @@ pub struct Start {
     pub measures: Vec<&'static str>,
     /// Basis and units in the same order as `measures`.
     pub definitions: Vec<MeasureDefinition>,
+    /// The exact disk sampled at every metric tick, when regional sampling
+    /// was declared. Endpoint-only experiments have no regional trajectory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
     /// The exact-tick alignment policy, with no interpolation or zero fill.
     pub alignment: &'static str,
     /// Status filtering policy: valid historical observations remain usable.
@@ -274,6 +307,10 @@ struct Design {
     control: String,
     seeds: Seeds,
     conditions: Vec<DesignedCondition>,
+    #[serde(default)]
+    measurement_region: Option<Disk>,
+    #[serde(default)]
+    regional_metrics: bool,
 }
 
 struct Source {
@@ -290,6 +327,7 @@ struct Observations {
     last: Option<u64>,
     first_epoch: Option<u64>,
     last_epoch: Option<u64>,
+    last_region: Option<RegionObservation<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +335,7 @@ struct Sample {
     tick: u64,
     epoch: Option<u64>,
     values: [Option<f64>; MEASURE_COUNT],
+    region: Option<RegionObservation<u64>>,
 }
 
 struct PairPlan {
@@ -395,7 +434,131 @@ fn sampled_value(sampled: &Value, index: usize, live: u64) -> Result<Option<f64>
     Ok(value)
 }
 
-fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError> {
+fn check_region_declaration(value: &Value, expected: Option<Disk>) -> Result<(), CoreError> {
+    let found: Option<Disk> = value
+        .get("measurement_region")
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| refused(format!("invalid measurement_region declaration: {error}")))
+        })
+        .transpose()?;
+    let same = match (found, expected) {
+        (None, None) => true,
+        (Some(found), Some(expected)) => {
+            found.radius.to_bits() == expected.radius.to_bits()
+                && found
+                    .center
+                    .into_iter()
+                    .zip(expected.center)
+                    .all(|(found, expected)| found.to_bits() == expected.to_bits())
+        }
+        _ => false,
+    };
+    if !same {
+        return Err(refused(
+            "measurement_region declaration disagrees with the experiment",
+        ));
+    }
+    Ok(())
+}
+
+// Comparing two sums of nonnegative terms must allow their different reduction
+// orders. Each order has at most 2*terms+1 additions. The standard gamma_n
+// error bound, applied to both sums, allows native interleaved-carrier roundoff
+// without rounding a recorded observation or accepting an arbitrary tolerance.
+fn matching_nonnegative_sum(interleaved: f64, separated: f64, terms: u64) -> bool {
+    if interleaved == separated {
+        return true;
+    }
+    let roundings = (2.0 * terms as f64 + 1.0) * f64::EPSILON;
+    if !separated.is_finite() || roundings >= 0.25 {
+        return false;
+    }
+    let gamma = roundings / (1.0 - roundings);
+    (interleaved - separated).abs() / interleaved.max(separated)
+        <= 2.0 * gamma / (1.0 - gamma)
+}
+
+fn regional_sample(
+    record: &Value,
+    holdings: &Value,
+    live: u64,
+    lineages: u64,
+    declared: bool,
+) -> Result<Option<RegionObservation<u64>>, CoreError> {
+    if !declared {
+        if record.get("region").is_some() {
+            return Err(refused(
+                "regional metric payload has no declared regional sampling",
+            ));
+        }
+        return Ok(None);
+    }
+    let region: RegionObservation<u64> = serde_json::from_value(object(record, "region")?.clone())
+        .map_err(|error| refused(format!("invalid regional metric payload: {error}")))?;
+    if ![
+        region.organism_energy,
+        region.field_energy,
+        region.field_carriers.nutrient,
+        region.total_energy,
+    ]
+    .into_iter()
+    .chain(region.field_carriers.trail)
+    .all(|value| value.is_finite() && value >= 0.0)
+    {
+        return Err(refused(
+            "regional metrics have negative or non-finite holdings",
+        ));
+    }
+    if region.lineages > region.organisms
+        || region.organisms > live
+        || region.lineages > lineages
+        || (region.organisms == 0) != (region.lineages == 0)
+        || (region.organisms == 0) != (region.organism_energy == 0.0)
+        || region.total_energy.to_bits()
+            != (region.organism_energy + region.field_energy).to_bits()
+        || (region.cells == 0 && region.field_energy != 0.0)
+        || !matching_nonnegative_sum(
+            region.field_energy,
+            region.field_carriers.nutrient + region.field_carriers.trail.unwrap_or(0.0),
+            region.cells,
+        )
+    {
+        return Err(refused(
+            "regional metrics have inconsistent counts or energy totals",
+        ));
+    }
+    let whole_organisms = finite(holdings, "organisms")?;
+    if region.organism_energy > whole_organisms
+        && !matching_nonnegative_sum(region.organism_energy, whole_organisms, live)
+    {
+        return Err(refused("regional organism energy exceeds the whole world"));
+    }
+    let whole: crate::metrics::CarrierHoldings =
+        serde_json::from_value(object(holdings, "field_carriers")?.clone())
+            .map_err(|error| refused(format!("invalid whole-world carrier holdings: {error}")))?;
+    if ![whole.nutrient]
+        .into_iter()
+        .chain(whole.trail)
+        .all(|value| value.is_finite() && value >= 0.0)
+        || whole.trail.is_some() != region.field_carriers.trail.is_some()
+        // Each regional carrier sum is a subsequence of the whole carrier's
+        // nonnegative, cell-ordered sum, so it cannot exceed it.
+        || region.field_carriers.nutrient > whole.nutrient
+        || region
+            .field_carriers
+            .trail
+            .zip(whole.trail)
+            .is_some_and(|(region, whole)| region > whole)
+    {
+        return Err(refused(
+            "regional carrier holdings disagree with the whole world",
+        ));
+    }
+    Ok(Some(region))
+}
+
+fn parse_sample(record: &Value, selected: &[usize], design: &Design) -> Result<Sample, CoreError> {
     let population = object(record, "population")?;
     let lineages = object(record, "lineages")?;
     let holdings = object(object(record, "window")?, "holdings")?;
@@ -422,7 +585,10 @@ fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError>
         Some(alive as f64),
         entropy,
     ]);
-    if selected.iter().any(|&index| index >= CARRIER_START) {
+    if selected
+        .iter()
+        .any(|index| (CARRIER_START..REGIONAL_START).contains(index))
+    {
         // Older records have only an aggregate. Refuse a selected breakdown
         // that was never recorded; do not infer zero trails or nutrient totals.
         let carriers = object(holdings, "field_carriers")?;
@@ -451,7 +617,25 @@ fn parse_sample(record: &Value, selected: &[usize]) -> Result<Sample, CoreError>
     } else {
         None
     };
-    Ok(Sample { tick, epoch, values })
+    let region = regional_sample(record, holdings, live, alive, design.regional_metrics)?;
+    if let Some(region) = region {
+        values[REGIONAL_START..].copy_from_slice(&[
+            Some(region.organisms as f64),
+            Some(region.lineages as f64),
+            Some(region.cells as f64),
+            Some(region.organism_energy),
+            Some(region.field_energy),
+            Some(region.field_carriers.nutrient),
+            region.field_carriers.trail,
+            Some(region.total_energy),
+        ]);
+    }
+    Ok(Sample {
+        tick,
+        epoch,
+        values,
+        region,
+    })
 }
 
 /// The line buffer never exceeds MAX_RECORD_BYTES, even for a corrupt file.
@@ -545,6 +729,7 @@ fn validate_records(
     let mut errored = false;
     let mut keeps_checkpoints = false;
     let mut last_checkpoint = None;
+    let mut grid_cells = 0;
     while let Some(record) = records.next()? {
         if record.get("record").is_none() && text(&record, "schema")? == ERROR_SCHEMA {
             if errored || ended || row.status != "error" {
@@ -596,6 +781,20 @@ fn validate_records(
                         row.ordinal
                     )));
                 }
+                check_region_declaration(
+                    metrics,
+                    design.measurement_region.filter(|_| design.regional_metrics),
+                )?;
+                if design.regional_metrics {
+                    let grid: [u64; 2] = serde_json::from_value(
+                        record.get("grid").cloned()
+                            .ok_or_else(|| refused("regional run has no field grid"))?,
+                    )
+                    .map_err(|error| refused(format!("invalid regional field grid: {error}")))?;
+                    grid_cells = grid[0].checked_mul(grid[1])
+                        .filter(|cells| *cells > 0)
+                        .ok_or_else(|| refused("regional field grid is empty or overflows"))?;
+                }
                 keeps_checkpoints = record.get("checkpoints").is_some_and(Value::is_object);
                 started = true;
             }
@@ -634,7 +833,13 @@ fn validate_records(
                         row.ordinal
                     )));
                 }
-                let sample = parse_sample(&record, selected)?;
+                let sample = parse_sample(&record, selected, design)?;
+                if sample.region.is_some_and(|region| region.cells > grid_cells) {
+                    return Err(refused(format!(
+                        "run {} regional field coverage exceeds its recorded grid",
+                        row.ordinal
+                    )));
+                }
                 let previous = observations.last.unwrap_or(0);
                 let window = object(&record, "window")?;
                 if sample.tick <= previous
@@ -660,6 +865,17 @@ fn validate_records(
                     observations.first_epoch.get_or_insert(epoch);
                     observations.last_epoch = Some(epoch);
                 }
+                if let (Some(previous), Some(region)) = (observations.last_region, sample.region)
+                    && (previous.cells != region.cells
+                        || previous.field_carriers.trail.is_some()
+                            != region.field_carriers.trail.is_some())
+                {
+                    return Err(refused(format!(
+                        "run {} regional coverage or carrier availability changes at tick {}",
+                        row.ordinal, sample.tick
+                    )));
+                }
+                observations.last_region = sample.region;
                 observations.samples += 1;
                 observations.first.get_or_insert(sample.tick);
                 observations.last = Some(sample.tick);
@@ -713,6 +929,18 @@ fn validate_records(
             row.ordinal
         )));
     }
+    if design.regional_metrics && row.status != "error" && result.tick > 0 {
+        let endpoint = result
+            .measures
+            .and_then(|measures| measures.region)
+            .ok_or_else(|| refused("regional run has no recorded regional endpoint"))?;
+        if observations.last_region != Some(endpoint) {
+            return Err(refused(format!(
+                "run {} final regional sample disagrees with its endpoint",
+                row.ordinal
+            )));
+        }
+    }
     let actual = records.digest();
     if actual != row.records_sha256 {
         return Err(refused(format!(
@@ -728,6 +956,7 @@ fn validate_manifest(
     result: &RunResult,
     identity: &str,
     condition: &DesignedCondition,
+    design: &Design,
 ) -> Result<(), CoreError> {
     let manifest: Value = serde_json::from_str(&row.manifest).map_err(|error| {
         refused(format!(
@@ -805,6 +1034,19 @@ fn validate_manifest(
             )));
         }
     }
+    let absent_provenance = Value::Null;
+    let provenance = manifest.get("provenance").unwrap_or(&absent_provenance);
+    check_region_declaration(provenance, design.measurement_region)?;
+    let regional_metrics = match provenance.get("regional_metrics") {
+        None => false,
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(_) => return Err(refused("manifest regional_metrics is not a boolean")),
+    };
+    if regional_metrics != design.regional_metrics {
+        return Err(refused(
+            "manifest regional sampling disagrees with the experiment",
+        ));
+    }
     let records_path = format!("runs/run-{:06}.ndjson", row.ordinal);
     let artifacts = manifest
         .get("artifacts")
@@ -853,6 +1095,19 @@ fn load(directory: &Path) -> Result<(String, Design, Vec<Source>), CoreError> {
         return Err(refused(
             "experiment recorded no trajectories: metrics_every is zero",
         ));
+    }
+    if design.regional_metrics && design.measurement_region.is_none() {
+        return Err(refused("regional sampling has no declared measurement_region"));
+    }
+    if design.measurement_region.is_some_and(|region| {
+        !region
+            .center
+            .into_iter()
+            .all(|value| value.is_finite() && value >= 0.0)
+            || !region.radius.is_finite()
+            || region.radius <= 0.0
+    }) {
+        return Err(refused("invalid measurement_region in experiment design"));
     }
     let conditions: BTreeMap<_, _> = design
         .conditions
@@ -923,7 +1178,7 @@ fn load(directory: &Path) -> Result<(String, Design, Vec<Source>), CoreError> {
                 row.ordinal
             )));
         }
-        validate_manifest(&row, &result, &identity, condition)?;
+        validate_manifest(&row, &result, &identity, condition, &design)?;
         let path = directory
             .join("runs")
             .join(format!("run-{:06}.ndjson", row.ordinal));
@@ -1017,15 +1272,15 @@ impl Cursor {
             records,
             pending: None,
         };
-        cursor.advance(selected)?;
+        cursor.advance(selected, design)?;
         Ok(cursor)
     }
 
-    fn advance(&mut self, selected: &[usize]) -> Result<(), CoreError> {
+    fn advance(&mut self, selected: &[usize], design: &Design) -> Result<(), CoreError> {
         self.pending = None;
         while let Some(record) = self.records.next()? {
             if record.get("record").and_then(Value::as_str) == Some("metrics") {
-                self.pending = Some(parse_sample(&record, selected)?);
+                self.pending = Some(parse_sample(&record, selected, design)?);
                 break;
             }
         }
@@ -1161,7 +1416,7 @@ fn compare(
                 .flatten()
             {
                 if cursor.pending.is_some_and(|sample| sample.tick == tick) {
-                    cursor.advance(selected)?;
+                    cursor.advance(selected, design)?;
                 }
             }
         }
@@ -1210,6 +1465,11 @@ pub fn trajectories_with_measures(
 ) -> Result<(), CoreError> {
     let selected = selection(measures)?;
     let (identity, design, mut sources) = load(directory)?;
+    if selected.iter().any(|&index| index >= REGIONAL_START) && !design.regional_metrics {
+        return Err(refused(
+            "regional trajectories were not recorded: enable regional_metrics in the experiment specification",
+        ));
+    }
     let comparisons = comparisons(&design, &sources)?;
     // Reject oversized comparisons before scanning potentially long files.
     // All metadata, artifacts and observations are still checked before output.
@@ -1238,6 +1498,7 @@ pub fn trajectories_with_measures(
         conditions: design.conditions.clone(),
         measures: selected.iter().map(|&index| definition(index).name).collect(),
         definitions: selected.iter().map(|&index| definition(index)).collect(),
+        measurement_region: design.measurement_region.filter(|_| design.regional_metrics),
         alignment: "union of recorded committed ticks; exact seed pairs; no interpolation",
         history: "all validated historical observations, regardless of final run status",
     }))?;

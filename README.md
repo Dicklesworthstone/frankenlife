@@ -1094,6 +1094,7 @@ flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair -
 flife trajectories runs/repair > repair-trajectories.ndjson
 flife trajectories runs/repair --measure population,mean_speed,organism_morisita,field_gini > recovery-diagnostics.ndjson
 flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-recovery.ndjson
+flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > regional-recovery.ndjson
 ```
 
 The trajectory command reads the experiment catalog and run records without rerunning worlds or changing the
@@ -1101,7 +1102,7 @@ experiment directory. Its `frankenlife.trajectories.v1` NDJSON stream contains:
 
 | Record | Contents |
 |---|---|
-| `start` | Experiment provenance, design, discovery and held-out seeds, and measure declarations |
+| `start` | Experiment provenance, design, discovery and held-out seeds, measure declarations and, when recorded, the measurement disk |
 | `run` | Every cataloged run's ending status and tick, records hash, metrics count, and first/last observed tick |
 | `point` | One condition versus its control, split, committed tick and measure, with paired means and differences |
 | `end` | The numbers of comparisons and points emitted |
@@ -1114,6 +1115,17 @@ in ecological energy units. An unavailable trail is an undefined observation, an
 `undefined_seeds`; an enabled empty trail contributes a valid zero. Carrier measures use committed
 holdings independently of render samples. Older archives that recorded only aggregate energy still
 support their existing selections; requesting an unrecorded breakdown is refused before output.
+
+Experiments recorded with `regional_metrics = true` also support `region_live`,
+`region_lineages_alive`, `region_cells`, `region_organism_energy`, `region_field_energy`,
+`region_nutrient_energy`, `region_trail_energy` and `region_total_energy`. These are complete raw-world
+observations inside the declared periodic disk, using the same geometry as regional interventions.
+The stream's `start.measurement_region` identifies that disk. Counts and energy are paired at exact
+recorded ticks, with the same missing-seed and unavailable-carrier handling as whole-world measures.
+The reader checks the disk and sampling declaration against the design and every run manifest,
+validates regional coverage and energy, and checks the final sample against its recorded endpoint.
+Endpoint-only archives remain usable for whole-world trajectories; selecting regional histories that
+were never recorded is refused before output. The perturbation-recovery example enables this recording.
 
 The following sampled diagnostics are also available:
 

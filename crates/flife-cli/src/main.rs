@@ -642,6 +642,99 @@ enum Command {
         #[command(subcommand)]
         action: V7Action,
     },
+    /// Pure-field `field-ecology-v8`: organisms with evolved recurrent networks that meet only
+    /// through 32 independent energy channels.
+    V8 {
+        #[command(subcommand)]
+        action: V8Action,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum V8Action {
+    /// Advance a preset or a checkpoint, printing NDJSON counts, and keep pictures, a film or a
+    /// checkpoint of it.
+    Run {
+        /// A `field-ecology-v8*` TOML preset or a checkpoint this command wrote.
+        input: PathBuf,
+        /// Ticks to advance.
+        #[arg(long, default_value_t = 1000)]
+        ticks: u64,
+        /// Ticks between reports; 0 for only the last.
+        #[arg(long, default_value_t = 0)]
+        every: u64,
+        /// Replaces the preset's seed.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Replaces one value of the preset; repeatable.
+        #[arg(long = "set", value_name = "SECTION.KEY=VALUE")]
+        set: Vec<String>,
+        /// `metal`, or `cpu` for the bit-identical reference, which also measures the energy
+        /// residual and draws nothing.
+        #[arg(long, default_value = "metal", value_parser = ["metal", "cpu"])]
+        backend: String,
+        /// Ticks between frames; 0 for only the last.
+        #[arg(long, default_value_t = 0)]
+        frame_every: u64,
+        /// Directory for the frames as PNG files.
+        #[arg(long)]
+        pictures: Option<PathBuf>,
+        /// H.264 film of the frames.
+        #[arg(long)]
+        video: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+        #[arg(long, default_value_t = 18)]
+        crf: u32,
+        #[arg(long, default_value_t = 1080)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        /// Magnification over the whole world fitted to the frame.
+        #[arg(long, default_value_t = 1.0)]
+        zoom: f32,
+        /// Grid position at the frame's centre, `X,Y`; the world's centre by default.
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value_t = 1.0)]
+        exposure: f32,
+        /// Checkpoint written after the last tick.
+        #[arg(long)]
+        checkpoint: Option<PathBuf>,
+    },
+    /// Run worlds whose constants are drawn around a preset's, recording every one, dead worlds
+    /// included. Mutation and the founders' distribution never move, and no world is scored.
+    Search {
+        /// A `field-ecology-v8*` TOML preset.
+        input: PathBuf,
+        /// Receives `draws.ndjson` and one directory of pictures per world.
+        #[arg(long)]
+        out: PathBuf,
+        /// Number of draws.
+        #[arg(long, default_value_t = 16)]
+        draws: u64,
+        /// Number of the first draw, to continue an earlier search.
+        #[arg(long, default_value_t = 0)]
+        first: u64,
+        #[arg(long, default_value_t = 1)]
+        draw_seed: u64,
+        /// Largest factor a constant moves by, up or down.
+        #[arg(long, default_value_t = 2.0)]
+        spread: f64,
+        /// Ticks each world advances.
+        #[arg(long, default_value_t = 3000)]
+        ticks: u64,
+        /// Ticks between pictures; 0 for only the last.
+        #[arg(long, default_value_t = 1500)]
+        frame_every: u64,
+        /// Replaces one value of the preset in every world; repeatable. A constant the search draws
+        /// is drawn around this value.
+        #[arg(long = "set", value_name = "SECTION.KEY=VALUE")]
+        set: Vec<String>,
+        /// Picture width and height in pixels.
+        #[arg(long, default_value_t = 720)]
+        size: u32,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1573,6 +1666,7 @@ fn main() -> ExitCode {
         Command::V5 { action } => run_v5_action(action),
         Command::V6 { action } => run_v6_action(action),
         Command::V7 { action } => run_v7_action(action),
+        Command::V8 { action } => run_v8_action(action),
         Command::Run {
             config,
             ticks,
@@ -3717,8 +3811,94 @@ fn run_with_signal_cancel<T>(f: impl FnOnce(CancelToken) -> T) -> T {
     })
 }
 
+fn run_v8_action(action: V8Action) -> ExitCode {
+    let done = match action {
+        V8Action::Run {
+            input,
+            ticks,
+            every,
+            seed,
+            set,
+            backend,
+            frame_every,
+            pictures,
+            video,
+            fps,
+            crf,
+            width,
+            height,
+            zoom,
+            center,
+            exposure,
+            checkpoint,
+        } => parse_center_f32(center).and_then(|centre| {
+            let options = flife_cli::v8_cli::V8RunOptions {
+                ticks,
+                report_every: every,
+                seed,
+                set,
+                cpu: backend == "cpu",
+                frame_every,
+                pictures,
+                video,
+                fps,
+                crf,
+                size: [width, height],
+                zoom,
+                centre,
+                exposure,
+                checkpoint,
+            };
+            flife_cli::v8_cli::run_v8(&input, &options, print).map(|_| ())
+        }),
+        V8Action::Search {
+            input,
+            out,
+            draws,
+            first,
+            draw_seed,
+            spread,
+            ticks,
+            frame_every,
+            set,
+            size,
+        } => {
+            let options = flife_cli::v8_cli::V8SearchOptions {
+                draws: first..first.saturating_add(draws),
+                draw_seed,
+                spread,
+                out,
+                run: flife_cli::v8_cli::V8RunOptions {
+                    ticks,
+                    report_every: 0,
+                    seed: None,
+                    set,
+                    cpu: false,
+                    frame_every,
+                    pictures: None,
+                    video: None,
+                    fps: 30,
+                    crf: 18,
+                    size: [size, size],
+                    zoom: 1.0,
+                    centre: None,
+                    exposure: 1.0,
+                    checkpoint: None,
+                },
+            };
+            flife_cli::v8_cli::search_v8(&input, &options, print)
+        }
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(error.kind(), error.to_string()),
+    }
+}
+
 fn cellular_subcommand_for_model(model: &str) -> Option<&'static str> {
-    if model.starts_with("field-ecology-v7") {
+    if model.starts_with("field-ecology-v8") {
+        Some("v8")
+    } else if model.starts_with("field-ecology-v7") {
         Some("v7")
     } else if model.starts_with("field-ecology-v6") {
         Some("v6")
@@ -3739,6 +3919,16 @@ fn reject_cellular_model_on_v1_command(
 ) -> Result<(), ExitCode> {
     let model = config.config().model.as_str();
     if let Some(sub) = cellular_subcommand_for_model(model) {
+        if sub == "v8" {
+            // V8 draws while it runs, so it has no `render-epoch`.
+            return Err(fail(
+                "usage",
+                format!(
+                    "`{model}` presets use `flife v8 run <PRESET>` (or `flife-studio <PRESET>` \
+                     for live interactive Studio), not top-level `{command}`"
+                ),
+            ));
+        }
         return Err(fail(
             "usage",
             format!(
@@ -4150,7 +4340,7 @@ mod tests {
     }
 
     #[test]
-    fn cellular_subcommand_for_model_routes_v3_through_v7_and_allows_v1_v2() {
+    fn cellular_subcommand_for_model_routes_v3_through_v8_and_allows_v1_v2() {
         assert_eq!(cellular_subcommand_for_model("field-ecology-v1"), None);
         assert_eq!(cellular_subcommand_for_model("field-ecology-v2"), None);
         assert_eq!(cellular_subcommand_for_model("field-ecology-v3"), Some("v3"));
@@ -4158,5 +4348,9 @@ mod tests {
         assert_eq!(cellular_subcommand_for_model("field-ecology-v5"), Some("v5"));
         assert_eq!(cellular_subcommand_for_model("field-ecology-v6"), Some("v6"));
         assert_eq!(cellular_subcommand_for_model("field-ecology-v7"), Some("v7"));
+        assert_eq!(
+            cellular_subcommand_for_model("field-ecology-v8-no-push"),
+            Some("v8")
+        );
     }
 }

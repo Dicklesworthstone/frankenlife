@@ -874,6 +874,23 @@ test.
 - A run that pauses on capacity or fails a tick ends with that `stop` and exit status 1. Its records up to that
   point are still emitted.
 
+**`flife v8` (`v8_cli`; `flife-uew`).** Headless `field-ecology-v8` worlds, outside sessions, run directories and the
+journal.
+- `run INPUT` takes a preset or a sealed V8 checkpoint and prints one `frankenlife.v8.report.v1` record per
+  `--every` ticks: population, ceiling, births, random newcomers, deaths and refused births counted from this run's
+  start, surviving lineages, the largest one's share, and the share of empty grid cells. `--set SECTION.KEY=VALUE`
+  replaces a preset's value and `--seed` its seed.
+- Metal is the default backend. `--backend cpu` runs the reference on the same bits and adds `worst_residual`, the
+  largest energy residual of any tick as a share of the energy held; Metal does not measure it.
+- `--pictures` and `--video` draw between ticks and never change the world. `--checkpoint` seals it.
+- `search INPUT` runs random draws of the preset's constants and appends one `frankenlife.v8.draw.v1` record each,
+  with the exact `--set` values that repeat it. A draw that ends in a numerical fault is recorded and the search goes
+  on. It ranks nothing: choosing among the pictures is a person's or an agent's judgment, to be stated as such.
+- Refusals: a `--seed` or `--set` on a checkpoint, a search from a checkpoint, an unknown key or invalid value, a
+  damaged checkpoint, and a missing Metal device.
+- A full pool refuses births and counts them; it neither pauses nor fails the run.
+- Tests: `tests/v8.rs`.
+
 **Independent tests.** `tests/smoke.rs` (5 tests):
 - `the_preset_is_appendix_a_with_exactly_its_declared_changes`. It parses both TOML documents leaf by leaf, from
   the plan's own Appendix A. It refuses any difference except the eight declared, and checks that the header

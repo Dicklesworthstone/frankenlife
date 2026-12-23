@@ -371,7 +371,7 @@ fn literal(value: &toml::Value) -> Result<String, CoreError> {
 }
 
 /// `text` parsed as one TOML value.
-fn parse_literal(text: &str) -> Result<toml::Value, CoreError> {
+pub(crate) fn parse_literal(text: &str) -> Result<toml::Value, CoreError> {
     let table: toml::Table = toml::from_str(&format!("v = {text}"))
         .map_err(|error| spec_error("set", error.to_string().trim().to_owned()))?;
     table
@@ -381,7 +381,11 @@ fn parse_literal(text: &str) -> Result<toml::Value, CoreError> {
 }
 
 /// Set the existing dotted `key` of `table` to `value`.
-fn assign(table: &mut toml::Table, key: &str, value: toml::Value) -> Result<(), CoreError> {
+pub(crate) fn assign(
+    table: &mut toml::Table,
+    key: &str,
+    value: toml::Value,
+) -> Result<(), CoreError> {
     if matches!(key, "seed" | "schema") {
         return Err(spec_error(
             key,

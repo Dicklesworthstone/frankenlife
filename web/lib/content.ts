@@ -63,7 +63,7 @@ export const filmFacts = {
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V8 holds its whole world still from tick 400 on. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V8 keeps its whole world in view from tick 400 on, with no camera moves. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -83,7 +83,7 @@ export const filmNotes: Record<
     tab: "V8 · Tissue",
     chip: "v8 · pure field 1024²",
     title: "V8 tissue world, from its first bodies to joined tissues",
-    line: `field-ecology-v8 on 1,024 × 1,024 cells under 96 broad lamps that stand still, ticks ${v8Film.from.tick.toLocaleString("en-US")} to ${v8Film.to.tick.toLocaleString("en-US")}: ${v8First.toLocaleString("en-US")} organisms become ${v8Last.toLocaleString("en-US")}, with no birth refused. They never touch; they meet only through 32 kinds of energy. Small shelled bodies grow, run into one another and join into tissues with cores, veins and holes. A colour shows where an organism returns its energy, not its family.`,
+    line: `field-ecology-v8 on 1,024 × 1,024 cells under 96 broad lamps that stand still, ticks ${v8Film.from.tick.toLocaleString("en-US")} to ${v8Film.to.tick.toLocaleString("en-US")}: ${v8First.toLocaleString("en-US")} organisms become ${v8Last.toLocaleString("en-US")}, with no birth refused. No force acts between them; they meet only through 32 kinds of energy. Small shelled bodies grow, run into one another and join into tissues with cores, veins and holes. A colour shows which kinds of energy an organism gives back, not its family.`,
   },
   "v7-baffles": {
     tab: "V7 · Baffles",
@@ -365,7 +365,7 @@ export const chapters: Chapter[] = [
     label: "Version 8",
     title: "Tissues from a [pure field].",
     thesis:
-      "No organism here touches, bites or sticks to another. They meet only through 32 kinds of energy, and with inherited diets, pushes and networks they grow joined tissues, vein nets and bodies inside bodies.",
+      "No rule here lets one organism push, bite or stick to another. They meet only through 32 kinds of energy, and with inherited diets, pushes and networks they grow joined tissues, vein nets and bodies inside bodies.",
     colour: 6,
     sections: [
       { id: "v8-worlds", label: "What grows" },

@@ -249,7 +249,8 @@ torus. `scripts/stills-v8.ts` draws the chapter's nine stills, each with the one
 ```bash
 # From the repository root; WORK outside git. The world takes 20 GB of memory, so run one at a time.
 bun web/scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
-  --flife target/release/flife --work WORK --from 400 --to 3600 --social 2800
+  --flife target/release/flife --work WORK --from 400 --to 3600 --social 2800 --crf 34
+# CRF 34 gives 111 MB (33 Mbit/s); the default 30 gave 314 MB (94 Mbit/s), more than any other film here.
 bun web/scripts/stills-v8.ts --flife target/release/flife --work WORK-STILLS
 # Look at what is in WORK, then run the same line again with --publish true: it reuses the finished files.
 ```

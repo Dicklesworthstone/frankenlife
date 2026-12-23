@@ -171,11 +171,12 @@ export function SiteHeader() {
       {/* Below 1,024 px: the chapters in a dock at the bottom of the screen. */}
       <nav
         aria-label="Chapters"
-        className="fixed inset-x-0 bottom-0 z-50 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-50 px-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] min-[360px]:px-3 lg:hidden"
       >
+        {/* Columns as wide as their labels, and never under 24 px: twelve equal ones would run "World" into "Rules". */}
         <ul
           className="glass-modern mx-auto grid max-w-md rounded-2xl p-1"
-          style={{ gridTemplateColumns: `repeat(${chapters.length}, minmax(0, 1fr))` }}
+          style={{ gridTemplateColumns: `repeat(${chapters.length}, minmax(24px, auto))` }}
         >
           {chapters.map((chapter) => {
             const Icon = ICONS[chapter.id] ?? Microscope;
@@ -187,7 +188,7 @@ export function SiteHeader() {
                   aria-current={on ? "location" : undefined}
                   style={{ "--sphere": chapterColour(chapter.colour) } as CSSProperties}
                   className={cn(
-                    "flex min-h-[3.25rem] flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-bold tracking-wide transition-colors",
+                    "flex min-h-[3.25rem] flex-col items-center justify-center gap-1 rounded-xl text-[9px] font-bold transition-colors min-[360px]:text-[10px] min-[360px]:tracking-wide",
                     on ? "bg-white/[0.07] text-white" : "text-slate-400 active:bg-white/[0.06]",
                   )}
                 >

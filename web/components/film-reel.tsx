@@ -210,10 +210,11 @@ export function FilmReel({
                   id={`${idPrefix}-version-${meta.id}`}
                   type="button"
                   aria-pressed={on}
+                  aria-label={`${meta.badge}, ${meta.label}, ${versionFilms.length} ${versionFilms.length === 1 ? "film" : "films"}`}
                   onClick={() => selectVersion(meta.id)}
                   onKeyDown={(event) => onVersionKey(event, at)}
                   className={cn(
-                    "flex min-h-11 flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:outline-none sm:px-3",
+                    "flex min-h-11 flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:outline-none sm:px-3 lg:px-2",
                     on
                       ? meta.accent
                       : "border-white/10 bg-black/45 text-slate-400 hover:border-white/25 hover:text-white",
@@ -233,7 +234,8 @@ export function FilmReel({
                   </span>
                   <span
                     className={cn(
-                      "mt-0.5 truncate font-mono text-[9px] tracking-[0.1em] uppercase",
+                      // Eight in a row leave room for the word only from about 1,366 px.
+                      "mt-0.5 max-w-full truncate font-mono text-[9px] uppercase sm:tracking-[0.1em] lg:hidden min-[85.25rem]:block min-[85.25rem]:tracking-normal",
                       on ? "text-slate-200" : "text-slate-500",
                     )}
                   >

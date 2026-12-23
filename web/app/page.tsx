@@ -880,8 +880,8 @@ export default function Home() {
             kicker={
               <>
                 More than a million organisms on 1,024 × 1,024 cells, each with its own diet, pushes and network. Nothing
-                in the rules mentions a body, a wall or a vein. A colour shows where an organism returns its energy, not
-                its family.{" "}
+                in the rules mentions a body, a wall or a vein. A colour shows which kinds of energy an organism gives
+                back, not its family.{" "}
                 <a className={link} href={siteConfig.v8Report}>
                   Version 8 in the README
                 </a>

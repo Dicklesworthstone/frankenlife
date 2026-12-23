@@ -38,7 +38,7 @@ const PANELS: {
       { id: "v8-tissue-scroll", text: "Scroll 4×" },
       { id: "v8-tissue-cells", text: "Cells 24×" },
     ],
-    body: "The film's world: 96 wide lamps that never move. Bodies run into one another, join, and open holes and cavities. The close-ups come from two seeds, 55 and 71, that first ran after the settings were chosen.",
+    body: "The film's world: 96 wide lamps that never move. Bodies run into one another, join, and open holes and cavities. The close-ups are spots picked by eye, in two seeds, 55 and 71, that first ran after the settings were chosen.",
   },
   {
     title: "Without lamps, and with small ones",
@@ -47,7 +47,7 @@ const PANELS: {
       { id: "v8-foam", text: "Even light" },
       { id: "v8-bodies", text: "Small patches" },
     ],
-    body: "Two worlds a quarter of the size, on 512 × 512 cells. Even light has no edges to copy, so every outline in it is the organisms' own. Small drifting patches keep each body apart.",
+    body: "Two worlds a quarter of the size, on 512 × 512 cells. Even light has no edges to copy, so every outline in it is the organisms' own. Small drifting patches keep most bodies apart.",
   },
 ];
 

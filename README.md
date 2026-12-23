@@ -338,7 +338,7 @@ Stage-1 (`V2-10`), Stage-2 (`V2-17`, `104 / 104` multi-seed `320×320` runs), an
 
 ### Modular extension: FieldEcologyV8
 
-`field-ecology-v8` goes back to a strictly pure field (`INV-08`): organisms never touch, bite or stick to each other.
+`field-ecology-v8` goes back to a strictly pure field (`INV-08`): no rule lets one organism push, bite or stick to another.
 They meet only through 32 separate kinds of energy, each spreading and fading at its own rate. Every organism inherits
 which kinds it eats and which pull or push it, plus its own 104 → 16 recurrent → 68 controller (3,192 F16 values). Energy
 is scarce and organisms return part of what they spend, so neighbours live on each other's leavings.

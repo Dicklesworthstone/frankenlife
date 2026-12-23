@@ -49,6 +49,7 @@ import {
   V7HardwareAndResiduals,
   V7Switchboard,
 } from "@/components/v7-sections";
+import { V8ControlsStrip, V8Limits, V8Rules, V8Worlds } from "@/components/v8-sections";
 import {
   branchObservation,
   type Chapter,
@@ -112,6 +113,7 @@ const FIRST_COMMANDS = 4;
 
 /** The hero's index of what the page shows, each a jump to it. */
 const heroChips = [
+  { label: "V8 pure-field tissues", href: "#ch-v8" },
   { label: "V7 3D cellular Particle-NCA", href: "#ch-v7" },
   { label: "V6 continuum protoplasm", href: "#ch-v6" },
   { label: "V5 neural biomorphs", href: "#ch-v5" },
@@ -366,7 +368,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Provenance"
             title="What you are [watching]."
-            kicker="Every frame is flife's, from a committed checkpoint at its tick: v1/v2 replays reach the same digest bit for bit on any machine, and V3.1, V4, V5, V6 & V7 pass Gate G4 parity across Reference CPU and GPU backends."
+            kicker="Every frame is flife's, from the committed world at its tick: v1/v2 replays reach the same digest bit for bit on any machine, V3.1, V4, V5, V6 & V7 pass Gate G4 parity across Reference CPU and GPU backends, and V8's CPU and Metal engines agree bit for bit on the small worlds its tests run."
           >
             <Reveal>
               <FilmFacts />
@@ -867,7 +869,70 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 10 · What it can show ──────────────────────────────────── */}
+        {/* ─── 10 · Version 8 ─────────────────────────────────────────── */}
+        <ChapterBlock chapter={chapter("v8")}>
+          <Section
+            id="v8-worlds"
+            index={index("v8", "v8-worlds")}
+            layout="wide"
+            eyebrow="field-ecology-v8 · 32 kinds of energy · no contact forces"
+            title="Bodies that join into [tissues]."
+            kicker={
+              <>
+                More than a million organisms on 1,024 × 1,024 cells, each with its own diet, pushes and network. Nothing
+                in the rules mentions a body, a wall or a vein. A colour shows where an organism returns its energy, not
+                its family.{" "}
+                <a className={link} href={siteConfig.v8Report}>
+                  Version 8 in the README
+                </a>
+                .
+              </>
+            }
+          >
+            <V8Worlds />
+          </Section>
+
+          <Section
+            id="v8-rules"
+            index={index("v8", "v8-rules")}
+            layout="wide"
+            eyebrow="How it works"
+            title="Five [rules], and none names a neighbour."
+            kicker="An organism reads the field where it stands, eats from it, is pushed along its gradients and writes back into it."
+          >
+            <Reveal>
+              <V8Rules />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v8-controls"
+            index={index("v8", "v8-controls")}
+            layout="wide"
+            eyebrow="Controls"
+            title="Take a cause [away]."
+            kicker="Without heredity only dust is left. Without the push there are small solid lumps, but no walls, veins or holes."
+          >
+            <Reveal>
+              <V8ControlsStrip />
+            </Reveal>
+          </Section>
+
+          <Section
+            id="v8-limits"
+            index={index("v8", "v8-limits")}
+            layout="wide"
+            eyebrow="Limits"
+            title="What it does [not] show."
+            kicker="How the settings were chosen, what the lamps do, and what these worlds still lack."
+          >
+            <Reveal>
+              <V8Limits />
+            </Reveal>
+          </Section>
+        </ChapterBlock>
+
+        {/* ─── 11 · What it can show ──────────────────────────────────── */}
         <ChapterBlock chapter={chapter("evidence")}>
           <Section
             id="replay"
@@ -1119,15 +1184,15 @@ export default function Home() {
           </Section>
         </ChapterBlock>
 
-        {/* ─── 10 · Use it ────────────────────────────────────────────── */}
+        {/* ─── 12 · Use it ────────────────────────────────────────────── */}
         <ChapterBlock chapter={chapter("lab")}>
           <Section
             id="worlds"
             index={index("lab", "worlds")}
             layout="wide"
             eyebrow="Presets"
-            title="Twenty-eight [worlds] to open."
-            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets, three Version 6 Continuum Protoplasm presets and three Version 7 Overdamped Particle-NCA presets, each a file in presets/ that opens live in flife-studio."
+            title="Thirty-two [worlds] to open."
+            kicker="Three operating profiles, five showcase worlds, two v2 presets, five V3.1 pure-field presets, four Version 4 presets, three Version 5 biomorph presets, three Version 6 Continuum Protoplasm presets, three Version 7 Overdamped Particle-NCA presets and four Version 8 pure-field presets, each a file in presets/ that opens live in flife-studio."
           >
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {presets.map((preset, at) => (
@@ -1151,7 +1216,9 @@ export default function Home() {
                                     ? "border-violet-400/50 bg-violet-400/15 text-violet-200"
                                     : preset.kind === "v7"
                                       ? "border-cyan-400/60 bg-cyan-400/15 text-cyan-200"
-                                      : "border-amber-400/30 bg-amber-400/10 text-amber-200",
+                                      : preset.kind === "v8"
+                                        ? "border-orange-400/60 bg-orange-400/15 text-orange-200"
+                                        : "border-amber-400/30 bg-amber-400/10 text-amber-200",
                       )}
                     >
                       {preset.chosen}
@@ -1252,7 +1319,7 @@ export default function Home() {
             <details className="group mt-3 rounded-2xl border border-white/[0.08] bg-black/20">
               <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-5 text-sm font-semibold text-slate-300 hover:text-white [&::-webkit-details-marker]:hidden">
                 <Terminal className="h-4 w-4 text-green-400" aria-hidden="true" />
-                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1, V4, V5, V6 &amp; V7 runs, 4K films
+                {commands.length - FIRST_COMMANDS} more: branches, v2 worlds, V3.1, V4, V5, V6, V7 &amp; V8 runs, 4K films
                 <span aria-hidden="true" className="ml-auto font-mono text-xs text-slate-500 group-open:rotate-45">
                   +
                 </span>
@@ -1306,9 +1373,9 @@ export default function Home() {
   );
 }
 
-/** Founders and population ceiling on one logarithmic axis, 1,000 to 1,000,000. */
+/** Founders and population ceiling on one logarithmic axis, 1,000 to 4,000,000. */
 function PopulationBar({ founders, ceiling }: { founders: number; ceiling: number }) {
-  const at = (n: number) => `${((Math.log10(n) - 3) / 3) * 100}%`;
+  const at = (n: number) => `${(Math.log10(n / 1_000) / Math.log10(4_000)) * 100}%`;
   return (
     <div className="mt-4">
       <div

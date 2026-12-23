@@ -15,6 +15,7 @@ import v4StillsManifest from "./v4-stills.json";
 import v5StillsManifest from "./v5-stills.json";
 import v6StillsManifest from "./v6-stills.json";
 import v7StillsManifest from "./v7-stills.json";
+import v8StillsManifest from "./v8-stills.json";
 
 export const MEDIA_SCHEMA = "frankenlife.website-media.v1";
 
@@ -99,14 +100,17 @@ export type FilmManifest = {
     timestep: [number, number];
     /** The registered model the world runs (flife-core's registry). */
     model?: string;
-    /** The committed world the film starts from, by tick and digest. */
-    from: { tick: number; digest: string };
+    /**
+     * The committed world the film starts from, by tick and digest. `flife v8` prints no digest, so a V8 film names
+     * the SHA-256 of the lossless picture flife drew of that tick instead (scripts/media-v8.ts).
+     */
+    from: { tick: number; digest?: string; picture?: string };
     /** Each frame's tick and live organisms, in order. */
     ticks: number[];
     live: number[];
     every: number;
-    /** The committed world at the last frame. */
-    to: { tick: number; digest: string };
+    /** The committed world at the last frame, named the same way. */
+    to: { tick: number; digest?: string; picture?: string };
   };
   render: {
     /** The command, with the run directory as RUN and the frames as FRAMES. */
@@ -315,6 +319,16 @@ export const v6Stills = v6StillsManifest as unknown as { schema: string; stills:
 /** The Version 7 stills (lib/v7-stills.json). */
 export const v7Stills = v7StillsManifest as unknown as { schema: string; stills: V3Still[] };
 
+/** One Version 8 still (scripts/stills-v8.ts): a world grown from its preset and drawn by the one command it names. */
+export type V8Still = Omit<V3Still, "group"> & {
+  group: "flagship" | "control";
+  /** The share of the field's cells with no organism in them. */
+  empty: number;
+};
+
+/** The Version 8 stills (lib/v8-stills.json). */
+export const v8Stills = v8StillsManifest as unknown as { schema: string; revision: string; stills: V8Still[] };
+
 /** Every static file the site serves from /media/ (public/media/), once each, as the manifests name them. */
 export const staticMedia: MediaFile[] = collectStaticMedia(films, [
   controls,
@@ -324,6 +338,7 @@ export const staticMedia: MediaFile[] = collectStaticMedia(films, [
   v5Stills,
   v6Stills,
   v7Stills,
+  v8Stills,
 ]);
 
 /** A film's videos: the film, then its phone encode if it has one, each as the site names it. */

@@ -11,6 +11,12 @@ import { filmById } from "@/lib/media";
 // Chapter 1 zooms into the confluent film; its organisms on its first frame, from flife render's record of that frame.
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
+// The Version 8 film's organisms alive at its first and last frame, from its manifest.
+const v8Film = filmById("v8-tissue").world;
+const v8First = v8Film.live[0] ?? 0;
+const v8Last = v8Film.live.at(-1) ?? 0;
+const million = (count: number) => `${(count / 1e6).toFixed(1)}M`;
+
 export const siteConfig = {
   name: "FrankenLife",
   // Where Cloudflare serves the site: wrangler.jsonc's custom domain (www. redirects here).
@@ -27,6 +33,7 @@ export const siteConfig = {
   v3Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v3_emergence/README.md",
   v4Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v4_emergence/README.md",
   v7Report: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/v7_emergence/README.md",
+  v8Report: "https://github.com/Dicklesworthstone/frankenlife#modular-extension-fieldecologyv8",
   websiteFilms: "https://github.com/Dicklesworthstone/frankenlife/blob/main/experiments/website-films/README.md",
   license: "https://github.com/Dicklesworthstone/frankenlife/blob/main/LICENSE",
   agents: "https://github.com/Dicklesworthstone/frankenlife/blob/main/AGENTS.md",
@@ -39,24 +46,24 @@ export const filmFacts = {
   ceiling: 262_144,
   tiles: [
     {
-      value: "38k – 262k",
+      value: `38k – ${million(v8Last)}`,
       label: "independent brains live",
-      body: "The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: `V8 grows from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")} organisms on 1,024² cells, with no birth refused. ` + "The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
       value: "3D Voronoi · glow",
       label: "darkfield & cellular microscopy",
-      body: "V7 transitions smoothly from silky 1× darkfield bioluminescence into directional-lit 3D specular beveled-Voronoi cellular microscopy (2.8×–18×) with pixel-exact SDF granite arches; V6 renders Power-Diagram Voronoi; V5 draws articulated filaments; V4 draws Voronoi tissues; v1/v2 colour founder lineage lit by energy.",
+      body: "V8 draws each organism as a disc, cut where a neighbour is nearer and coloured by the energy it gives back. V7 transitions smoothly from silky 1× darkfield bioluminescence into directional-lit 3D specular beveled-Voronoi cellular microscopy (2.8×–18×) with pixel-exact SDF granite arches; V6 renders Power-Diagram Voronoi; V5 draws articulated filaments; V4 draws Voronoi tissues; v1/v2 colour founder lineage lit by energy.",
     },
     {
       value: "Real rules",
-      label: "across seventeen films",
-      body: "V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
+      label: "across eighteen films",
+      body: "V8 has no contact forces: organisms meet only through 32 kinds of energy. V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V8 holds its whole world still from tick 400 on. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -72,6 +79,12 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v8-tissue": {
+    tab: "V8 · Tissue",
+    chip: "v8 · pure field 1024²",
+    title: "V8 tissue world, from its first bodies to joined tissues",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells under 96 broad lamps that stand still, ticks ${v8Film.from.tick.toLocaleString("en-US")} to ${v8Film.to.tick.toLocaleString("en-US")}: ${v8First.toLocaleString("en-US")} organisms become ${v8Last.toLocaleString("en-US")}, with no birth refused. They never touch; they meet only through 32 kinds of energy. Small shelled bodies grow, run into one another and join into tissues with cores, veins and holes. A colour shows where an organism returns its energy, not its family.`,
+  },
   "v7-baffles": {
     tab: "V7 · Baffles",
     chip: "v7 · 100k baffles 512²",
@@ -184,7 +197,7 @@ export const filmNotes: Record<
 };
 
 /**
- * The page's seven chapters, in order. Each wears one colour of the film's
+ * The page's chapters, in order. Each wears one colour of the film's
  * lineage palette (`LINEAGE[colour]`, lib/palette.ts), as the film colours each
  * founder's descendants; `short` is the phone dock's label.
  */
@@ -346,8 +359,24 @@ export const chapters: Chapter[] = [
     ],
   },
   {
-    id: "evidence",
+    id: "v8",
     number: "10",
+    short: "V8",
+    label: "Version 8",
+    title: "Tissues from a [pure field].",
+    thesis:
+      "No organism here touches, bites or sticks to another. They meet only through 32 kinds of energy, and with inherited diets, pushes and networks they grow joined tissues, vein nets and bodies inside bodies.",
+    colour: 6,
+    sections: [
+      { id: "v8-worlds", label: "What grows" },
+      { id: "v8-rules", label: "Five rules" },
+      { id: "v8-controls", label: "Take a cause away" },
+      { id: "v8-limits", label: "What it does not show" },
+    ],
+  },
+  {
+    id: "evidence",
+    number: "11",
     short: "Proof",
     label: "Evidence",
     title: "Claims, [kept apart].",
@@ -363,15 +392,15 @@ export const chapters: Chapter[] = [
   },
   {
     id: "lab",
-    number: "11",
+    number: "12",
     short: "Lab",
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Twenty-eight worlds to open across v1 through v7, a native Studio to watch and touch them, and a command line that records everything.",
+      "Thirty-two worlds to open across v1 through v8, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 2,
     sections: [
-      { id: "worlds", label: "Twenty-eight worlds" },
+      { id: "worlds", label: "Thirty-two worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -1080,7 +1109,7 @@ export const presets: {
   grid: number;
   torus: number;
   dt: string;
-  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5" | "v6" | "v7";
+  kind: "profile" | "search" | "v2" | "v3" | "v4" | "v5" | "v6" | "v7" | "v8";
   chosen: string;
   body: string;
   /** A separately named preset that is this one with one change (lib/presets.test.ts checks which). */
@@ -1425,6 +1454,54 @@ export const presets: {
     kind: "v7",
     chosen: "V7 · 485 gens · 95.3% win",
     body: "Top-down Beer-Lambert canopy shading (0.24) and downward gravity (0.26) on 512²: 113.4k brains evolved 485 gens (14.2M births, 0 refused) into turquoise brain-coral and violet vacuole leviathans plus segmented swimming caterpillars over 63.3% dark abyssal void.",
+  },
+  {
+    file: "tissue-lamps-v8",
+    model: "field-ecology-v8 · broad still lamps",
+    founders: 2560000,
+    ceiling: 3145728,
+    grid: 1024,
+    torus: 1024,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · the opening film",
+    body: "Under 96 broad lamps that stand still, 1.3 to 1.5 million organisms at tick 3,000 over three seeds, in joined tissues with cores, veins and holes. It takes 20 GB of memory.",
+  },
+  {
+    file: "foam-uniform-v8",
+    model: "field-ecology-v8 · even light",
+    founders: 640000,
+    ceiling: 1572864,
+    grid: 512,
+    torus: 512,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · no lamps at all",
+    body: "Light falls on every cell alike, so no outline comes from a lamp: rimmed bodies, nested chambers and scrolls packed side by side. 339,000 to 379,000 organisms at tick 4,000 over three seeds.",
+  },
+  {
+    file: "bodies-patches-v8",
+    model: "field-ecology-v8 · drifting patches",
+    founders: 640000,
+    ceiling: 1572864,
+    grid: 512,
+    torus: 512,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · separate bodies",
+    body: "Small patches of light drift, and each keeps a separate body with a cage, a shell or a nucleus. Their motion draws the tails. 289,000 to 363,000 organisms at tick 3,000 over three seeds.",
+  },
+  {
+    file: "bodies-patches-large-v8",
+    model: "field-ecology-v8 · drifting patches",
+    founders: 2560000,
+    ceiling: 3145728,
+    grid: 1024,
+    torus: 1024,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · four times the area",
+    body: "The same drifting patches on 1,024² cells: 1.2 to 1.3 million organisms at tick 3,000 over three seeds, and the same kinds of body in each.",
   },
 ];
 
@@ -2752,6 +2829,56 @@ export const v7Residuals = [
   },
 ];
 
+// Version 8 (README "FieldEcologyV8"; the figures of the film's world are its stills', lib/v8-stills.json).
+export const v8Rules = [
+  {
+    name: "Many kinds of energy",
+    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the film's world, lamps feed 16 of them. The other 16 reach the field only through what organisms give back.",
+  },
+  {
+    name: "An inherited diet",
+    body: "Each organism inherits which kinds feed it and how fast it eats them. Thin food is hard to eat, so a crowd that lives on its own leavings outlasts a lone organism.",
+  },
+  {
+    name: "An inherited push",
+    body: "It also inherits which kinds draw it in and which drive it off. Those pushes along the gradients around it move it, with drag and a small random jitter. No rule names another organism.",
+  },
+  {
+    name: "Its own network",
+    body: "104 inputs, 16 recurrent units and 68 outputs decide when it divides and which kinds of energy it gives back. With its diet and pushes that makes 3,192 inherited values, and a quarter of births change some of them.",
+  },
+  {
+    name: "Leavings and newcomers",
+    body: "Most of what an organism spends returns to the field, 88% in the film's world, so neighbours live on one another's leavings. Each tick also adds up to 256 newcomers with random genomes, and almost all of their lines die out.",
+  },
+];
+
+/** The controls on V8's three kinds of world, seed by seed (README "FieldEcologyV8"). */
+export const v8Controls = [
+  { world: "Drifting patches", preset: "bodies-patches-v8", tick: 3000, seeds: [9775, 22, 33], full: ["289k", "306k", "363k"], fresh: ["30k", "42k", "50k"], noPush: ["20k", "43k", "44k"] },
+  { world: "Even light", preset: "foam-uniform-v8", tick: 4000, seeds: [22, 33, 44], full: ["378k", "379k", "339k"], fresh: ["22k", "25k", "23k"], noPush: ["173k", "227k", "202k"] },
+  { world: "Broad lamps", preset: "tissue-lamps-v8", tick: 3000, seeds: [55], full: ["1,323k"], fresh: ["145k"], noPush: ["689k"] },
+];
+
+export const v8Limits = [
+  {
+    title: "The settings were picked by eye",
+    body: "The constants come from random draws, and Claude chose among the pictures. For the film's world that choice rested on seeds 22, 33 and 44; seeds 55, the film's, and 71 ran only afterwards, and both grew the same kinds of tissue. No person has reviewed them yet.",
+  },
+  {
+    title: "Lamps place the tissues",
+    body: "The lamps decide where a tissue can live and why its outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps.",
+  },
+  {
+    title: "Edges are still soft",
+    body: "Next to the films that inspired the project, these bodies have softer edges, no thin double membranes and fewer sizes of structure inside one another. Tissues also broaden with age.",
+  },
+  {
+    title: "Large worlds ran on Metal alone",
+    body: "The CPU reference and Metal agree bit for bit on the small worlds the tests run. The worlds shown here are too large for that check, and at this size each control has run on one seed.",
+  },
+];
+
 // Plan §22.1 / README "Milestones and gates": evidence gates, not calendar promises.
 export const milestones = [
   { id: "M0", name: "Compatible foundation", deliverable: "Runtime, typed arrays, an independent-network batch and a FrankenManim frame in one program", gates: ["G0"] },
@@ -2760,7 +2887,7 @@ export const milestones = [
   { id: "M3", name: "Qualified acceleration", deliverable: "CPU/Metal parity, persistent buffers, fused population inference, variable topology", gates: ["G4"] },
   { id: "M4", name: "Screenshot-scale world", deliverable: "400k independent networks near 10k parameters on a 1024² field, interactive, honest clocks", gates: ["G7", "G8"] },
   { id: "M5", name: "Scientific and visual release", deliverable: "A seed gallery, ablations, experiment reports, reliable Cinema export", gates: ["G9", "G10"] },
-  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches), v3 / V3.1 (pure-field fluid), v4 (cadherin tissues), v5 (finite-valence biomorphs), v6 (Power-Diagram Voronoi protoplasm), and rebuilt field-ecology-v7 (512² cell-resolution overdamped Stokes-flow Particle-NCA: 88k–113k independent 820-param SO(2)-equivariant F16 brains, cadherin receptor saturation, nematic membranes, cyclic RPS predation on S³, analytical SDF granite arches & directional-lit 3D specular beveled-Voronoi microscopy — 100k Metal evolutions beating frozen brains 100.0% to 0.0% head-to-head while zero-heredity controls go extinct)", gates: [] },
+  { id: "M6", name: "Additional model families", deliverable: "field-ecology-v2 (21 switches), v3 / V3.1 (pure-field fluid), v4 (cadherin tissues), v5 (finite-valence biomorphs), v6 (Power-Diagram Voronoi protoplasm), rebuilt field-ecology-v7 (512² cell-resolution overdamped Stokes-flow Particle-NCA: 88k–113k independent 820-param SO(2)-equivariant F16 brains, cadherin receptor saturation, nematic membranes, cyclic RPS predation on S³, analytical SDF granite arches & directional-lit 3D specular beveled-Voronoi microscopy — 100k Metal evolutions beating frozen brains 100.0% to 0.0% head-to-head while zero-heredity controls go extinct), and field-ecology-v8 (a strictly pure field again: 32 kinds of energy, inherited diets, pushes and networks, and more than a million organisms on 1,024² cells)", gates: [] },
 ];
 
 export const stack = [
@@ -2915,6 +3042,14 @@ export const commands = [
     ].join("\n"),
   },
   {
+    comment: "Grow the Version 8 tissue world and draw it (20 GB of memory), film the smaller world of drifting patches, or take heredity away from it",
+    command: [
+      "cargo run --release -p flife-cli -- v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 --pictures tissue",
+      "cargo run --release -p flife-cli -- v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video patches.mp4",
+      `cargo run --release -p flife-cli -- v8 run presets/bodies-patches-v8.toml --backend metal --set 'model="field-ecology-v8-fresh-offspring"' --ticks 3000 --pictures no-heredity`,
+    ].join("\n"),
+  },
+  {
     comment: "Render 4K at 60 fps (2160 × 2160 square or 3840 × 2160 widescreen) from a kept run, or export a Studio timeline in 4K Cinema mode",
     command: [
       "cargo run --release -p flife-cli -- render --run-dir my-run --ticks 2400 --every 4 --width 2160 --height 2160 --fps 60 --out frames --video world-4k60.mp4",
@@ -2943,6 +3078,7 @@ export const cliSurface = [
   { name: "v5", body: "Run, initialize Checkpoint v7 (FLV5CK07), inspect connected-body stats, run paired --ab ablations and render darkfield expressed / genome / Pareto-role stills and 4K60 films for field-ecology-v5 on Reference CPU and Apple Metal 3.0" },
   { name: "v6", body: "Run, initialize Checkpoint v8 (FLV6CK08), compute the deterministic kinship-gated 5-axis Darwinian emergence scorecard, mix --ab switches, and batch-render Power-Diagram weighted-Voronoi 4K60 films & stills for field-ecology-v6 on Reference CPU and Apple Metal 3.0" },
   { name: "v7", body: "Run, initialize Checkpoint v10 (FLV7FILE), score emergence, compete checkpoints in head-to-head Darwinian tournaments, mix --ab switches, and GPU-render darkfield / 3D specular beveled-Voronoi / Gate G5 raw 4K60 films & stills for field-ecology-v7 on Reference CPU and Apple Metal 3.0" },
+  { name: "v8", body: "Grow a field-ecology-v8 world on the CPU reference or Metal, keeping its counts, pictures, film or checkpoint, or search random sets of constants around a preset's" },
 ];
 
 export const inspiration =

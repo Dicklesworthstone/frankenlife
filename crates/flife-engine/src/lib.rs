@@ -61,6 +61,7 @@ pub mod v4_world;
 pub mod v5_world;
 pub mod v6_world;
 pub mod v7_world;
+pub mod v8_world;
 pub mod world;
 
 pub use ancestry::{

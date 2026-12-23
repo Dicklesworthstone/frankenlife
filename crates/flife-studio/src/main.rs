@@ -1194,7 +1194,7 @@ fn main() -> ExitCode {
                 if cli.run.is_some() {
                     return fail(
                         "missing-capability",
-                        "`--run DIR` is only supported on V1/V2 Studio sessions; press `S` in live V3–V7 Studio or use `flife v3..v7 run --out-ckpt` for cellular checkpoints"
+                        "`--run DIR` is only supported on V1/V2 Studio sessions; press `S` in live V3–V8 Studio, or use `flife v3..v7 run --out-ckpt` or `flife v8 run --checkpoint` for cellular checkpoints"
                             .to_owned(),
                         2,
                     );
@@ -1202,7 +1202,7 @@ fn main() -> ExitCode {
                 if cli.timeline.is_some() || cli.export.is_some() {
                     return fail(
                         "missing-capability",
-                        "`--timeline`/`--export` is only supported on V1/V2 Studio sessions; use `flife v7 batch-render` (or `v6`/`v5`/`v4`/`v3` render commands) for cellular video export"
+                        "`--timeline`/`--export` is only supported on V1/V2 Studio sessions; use `flife v8 run --video`, `flife v7 batch-render` (or `v6`/`v5`/`v4`/`v3` render commands) for cellular video export"
                             .to_owned(),
                         2,
                     );
@@ -1210,7 +1210,7 @@ fn main() -> ExitCode {
                 if !cli.disable.is_empty() || !cli.enable.is_empty() || cli.v1_compat > 0 {
                     return fail(
                         "usage",
-                        "`--enable`/`--disable`/`--v1-compat` are `field-ecology-v2` flags; use `--ab KEY=VALUE` on V3–V7 presets"
+                        "`--enable`/`--disable`/`--v1-compat` are `field-ecology-v2` flags; use `--ab KEY=VALUE` on V3–V8 presets"
                             .to_owned(),
                         2,
                     );

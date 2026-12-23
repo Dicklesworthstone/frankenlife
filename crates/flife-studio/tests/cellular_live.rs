@@ -314,7 +314,9 @@ fn every_preset_in_repo_validates_and_routes_cleanly() {
         let model = validated.config().model.as_str();
         let detected = detect_cellular_input(&path)
             .unwrap_or_else(|e| panic!("preset {} failed detect: {e}", path.display()));
-        let expected = if model.starts_with("field-ecology-v7") {
+        let expected = if model.starts_with("field-ecology-v8") {
+            Some(CellularKind::V8Config)
+        } else if model.starts_with("field-ecology-v7") {
             Some(CellularKind::V7Config)
         } else if model.starts_with("field-ecology-v6") {
             Some(CellularKind::V6Config)

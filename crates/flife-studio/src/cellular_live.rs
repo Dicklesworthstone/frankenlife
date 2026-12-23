@@ -25,7 +25,7 @@
 //!   - `W`: dump the selected organism's full heritable genome & F16 controller weights (`INV-09` pure)
 //!   - `H`: toggle HUD & selection reticle visibility (clean full-bleed microscope view)
 //!   - `P`: save an atomic lossless PNG frame (`studio_v{3..7}_tick_NNNNNNNN.png`)
-//!   - `S`: save a sealed checkpoint (`studio_v{3..7}_tick_NNNNNNNN.*`) on any live V3–V7 world
+//!   - `S`: save a sealed checkpoint (`studio_v{3..8}_tick_NNNNNNNN.*`) on any live V3–V8 world
 //!   - `B`: toggle stone/barrier wall overlays on live V3–V7 worlds
 //!   - Scroll wheel: zoom about pointer (`1x..=4096x`)
 //!   - Primary drag: pan seamlessly across the torus
@@ -52,6 +52,7 @@ use flife_backend_metal::v4::MetalV4Engine;
 use flife_backend_metal::v5::V5MetalWorld;
 use flife_backend_metal::v6::V6MetalWorld;
 use flife_backend_metal::v7::{V7ColorMode, V7MetalOrganism, V7MetalWorld, V7RenderStyle};
+use flife_backend_metal::v8::{V8MetalWorld, V8Specimen, V8View};
 use flife_cli::v3_cli::{V3InitOverrides, load_v3_config, v3_metal_to_world};
 use flife_cli::v4_cli::{
     V4InitOverrides, load_v4_config, v4_metal_to_world, v4_world_to_metal_orgs,
@@ -65,15 +66,20 @@ use flife_cli::v6_cli::{
     load_v6_world_from_path as load_v6_world, metal_to_cpu_orgs as v6_metal_to_cpu_orgs,
 };
 use flife_cli::v7_cli::{V7InitOverrides, from_metal_orgs as v7_from_metal_orgs, load_v7_world};
+use flife_cli::v8_cli::load_v8;
+use flife_core::binary16::F16;
+use flife_core::model::V8_CHANNELS;
 use flife_core::{ConfigIssue, CoreError, RunConfig, Tick, ValidatedConfig};
 use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
 use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
 use flife_engine::v5_world::{V5_FILE_MAGIC, V5World};
 use flife_engine::v6_world::{V6_FILE_MAGIC, V6World};
 use flife_engine::v7_world::{V7_FILE_MAGIC, V7World};
+use flife_engine::v8_world::V8State;
 use flife_field::v5::{V5_BARRIER_PLANE, V5_ENERGY_PLANE, V5_FIRST_CHEM_PLANE};
 use flife_field::v6::{V6_PLANE_CHEM0, V6_PLANE_E_AMB, V6_PLANE_E_ORG};
 use flife_field::v7::{V7_PLANE_E_AMB, V7_PLANE_E_ORG, V7_PLANE_SCENT0};
+use flife_genome::v8::{INPUT_WEIGHTS, PUSH, RATE};
 use flife_manim::{
     BLOOM_SIGMA_POINTS, DOT_RADIUS_MIN_POINTS, HALO_ALPHA, HUD_PLATE_COLOR, HUD_PLATE_OPACITY,
     HUD_TEXT_POINTS, HudFont, Look, SPHERE_SHADING, Viewport, dot_radius_with, halo_factor,
@@ -104,9 +110,13 @@ pub const CELLULAR_STUDIO_SCHEMA: &str = "frankenlife.studio.cellular.v1";
 
 const SPEED_STEPS: [u32; 6] = [1, 2, 4, 8, 16, 32];
 
-/// Detected cellular simulation input kind (`v7`..`v3`, preset TOML or sealed checkpoint).
+/// Detected cellular simulation input kind (`v8`..`v3`, preset TOML or sealed checkpoint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellularKind {
+    /// `field-ecology-v8*` preset TOML.
+    V8Config,
+    /// Sealed `FLV8FILE` checkpoint.
+    V8Checkpoint,
     /// `field-ecology-v7*` preset TOML.
     V7Config,
     /// Sealed `FLV7FILE` Checkpoint v10.
@@ -141,7 +151,8 @@ impl CellularKind {
     pub const fn is_checkpoint(self) -> bool {
         matches!(
             self,
-            Self::V7Checkpoint
+            Self::V8Checkpoint
+                | Self::V7Checkpoint
                 | Self::V6Checkpoint
                 | Self::V5Checkpoint
                 | Self::V4Checkpoint
@@ -161,6 +172,9 @@ pub fn detect_cellular_input(path: &Path) -> Result<Option<CellularKind>, CoreEr
         path: path.display().to_string(),
         reason: error.to_string(),
     })?;
+    if V8State::is_checkpoint(&raw) {
+        return Ok(Some(CellularKind::V8Checkpoint));
+    }
     if raw.len() >= 8 {
         if raw[..8] == V7_FILE_MAGIC {
             return Ok(Some(CellularKind::V7Checkpoint));
@@ -184,7 +198,9 @@ pub fn detect_cellular_input(path: &Path) -> Result<Option<CellularKind>, CoreEr
     let Ok(cfg) = RunConfig::from_toml(text) else {
         return Ok(None);
     };
-    if cfg.model.starts_with("field-ecology-v7") {
+    if cfg.model.starts_with("field-ecology-v8") {
+        Ok(Some(CellularKind::V8Config))
+    } else if cfg.model.starts_with("field-ecology-v7") {
         Ok(Some(CellularKind::V7Config))
     } else if cfg.model.starts_with("field-ecology-v6") {
         Ok(Some(CellularKind::V6Config))
@@ -423,6 +439,21 @@ enum CellularRecord<'a> {
         tracking: bool,
         handed_off: bool,
     },
+    /// An inspected v8 organism, which has no contacts and no bite.
+    Organism {
+        schema: &'static str,
+        tick: u64,
+        id: u64,
+        lineage: u64,
+        ticks_since_division: u32,
+        position: [f64; 2],
+        energy: f64,
+        eats: &'a [usize],
+        climbs: &'a [usize],
+        flees: &'a [usize],
+        tracking: bool,
+        handed_off: bool,
+    },
     Weights {
         schema: &'static str,
         model: &'a str,
@@ -446,9 +477,47 @@ struct CellularWeightDump {
     tick: u64,
     id: u64,
     lineage: u64,
+    /// 0 for models that do not count generations.
     generation: u32,
     genome_traits: Vec<f32>,
     weights_f16_bits: Vec<u16>,
+}
+
+/// What a v8 organism inherited, as energy channels, strongest gene first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct V8Chemistry {
+    /// Channels it takes up fastest.
+    eats: Vec<usize>,
+    /// Channels whose gradient it climbs.
+    climbs: Vec<usize>,
+    /// Channels whose gradient it descends.
+    flees: Vec<usize>,
+}
+
+impl V8Chemistry {
+    fn of(genome: &[u16]) -> Self {
+        let strongest = |first: usize, sign: f32| {
+            let mut genes: Vec<(f32, usize)> = genome
+                .iter()
+                .skip(first)
+                .take(V8_CHANNELS as usize)
+                .enumerate()
+                .map(|(channel, &bits)| (sign * F16::from_bits(bits).to_f32(), channel))
+                .filter(|(gene, _)| *gene > 0.0)
+                .collect();
+            genes.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            genes
+                .into_iter()
+                .take(3)
+                .map(|(_, channel)| channel)
+                .collect()
+        };
+        Self {
+            eats: strongest(RATE, 1.0),
+            climbs: strongest(PUSH, 1.0),
+            flees: strongest(PUSH, -1.0),
+        }
+    }
 }
 
 /// Pure read-only cellular organism inspection snapshot (`INV-09`).
@@ -467,6 +536,73 @@ struct CellularInspection {
     bite: f32,
     share: f32,
     handed_off: bool,
+    /// Only v8 organisms have one; the contact fields then mean nothing.
+    chemistry: Option<V8Chemistry>,
+}
+
+impl CellularInspection {
+    fn of_v8(engine: &V8MetalWorld, one: &V8Specimen, handed_off: bool) -> Self {
+        let v8 = engine.config().config().v8.as_ref();
+        Self {
+            tick: engine.tick(),
+            id: one.cell.id,
+            lineage: one.cell.lineage,
+            generation: 0,
+            age_ticks: one.cell.age,
+            position: one.cell.pos.map(f64::from),
+            energy: f64::from(one.cell.energy),
+            radius: v8.map_or(0.0, |v8| v8.visual.cell_radius),
+            contacts: 0,
+            kin_contacts: 0,
+            bite: 0.0,
+            share: 0.0,
+            handed_off,
+            chemistry: Some(V8Chemistry::of(&one.genome)),
+        }
+    }
+
+    fn record(&self, tracking: bool) -> CellularRecord<'_> {
+        if let Some(chemistry) = &self.chemistry {
+            return CellularRecord::Organism {
+                schema: CELLULAR_STUDIO_SCHEMA,
+                tick: self.tick,
+                id: self.id,
+                lineage: self.lineage,
+                ticks_since_division: self.age_ticks,
+                position: self.position,
+                energy: self.energy,
+                eats: &chemistry.eats,
+                climbs: &chemistry.climbs,
+                flees: &chemistry.flees,
+                tracking,
+                handed_off: self.handed_off,
+            };
+        }
+        CellularRecord::Inspected {
+            schema: CELLULAR_STUDIO_SCHEMA,
+            tick: self.tick,
+            id: self.id,
+            lineage: self.lineage,
+            generation: self.generation,
+            age_ticks: self.age_ticks,
+            position: self.position,
+            energy: self.energy,
+            contacts: self.contacts,
+            kin_contacts: self.kin_contacts,
+            bite: self.bite,
+            share: self.share,
+            tracking,
+            handed_off: self.handed_off,
+        }
+    }
+
+    /// The banner shown when tracking passes to a living relative.
+    fn heir_banner(&self) -> String {
+        match self.chemistry {
+            Some(_) => format!("track -> relative #{}", self.id),
+            None => format!("track -> heir #{} (gen {})", self.id, self.generation),
+        }
+    }
 }
 
 fn emit_json(quiet: bool, record: &impl Serialize) {
@@ -586,6 +722,11 @@ struct SharedState {
 }
 
 enum CellularEngine {
+    V8Metal {
+        engine: Box<V8MetalWorld>,
+        /// The inspected organism's slot, which it keeps for life.
+        watched: Option<usize>,
+    },
     V7Metal {
         engine: Box<V7MetalWorld>,
         gx: u32,
@@ -752,6 +893,7 @@ fn inspection_from_row(tick: u64, row: &LiveOrgRow, handed_off: bool) -> Cellula
         bite: row.bite,
         share: row.share,
         handed_off,
+        chemistry: None,
     }
 }
 
@@ -874,6 +1016,7 @@ impl CellularEngine {
     fn step_batch(&mut self, steps: u32) -> Result<u64, CoreError> {
         let n = u64::from(steps.max(1));
         match self {
+            Self::V8Metal { engine, .. } => engine.run(n)?,
             Self::V7Metal { engine, .. } => {
                 if n == 1 {
                     engine.step()?;
@@ -943,6 +1086,13 @@ impl CellularEngine {
             })?;
         }
         match self {
+            Self::V8Metal { engine, .. } => {
+                let state = engine.state()?;
+                let out = dir.join(format!("studio_v8_tick_{:08}.flv8", state.tick));
+                let bytes = state.encode(engine.config());
+                write_bytes_atomic(&out, "write a v8 checkpoint", &bytes)?;
+                Ok((state.tick, state.population(), out))
+            }
             Self::V7Metal { engine, .. } => {
                 let tick = engine.tick();
                 let (planes, next_id, orgs) = engine.snapshot_full()?;
@@ -1035,6 +1185,24 @@ impl CellularEngine {
 
     fn dump_weights_by_id(&self, id: u64) -> Result<Option<CellularWeightDump>, CoreError> {
         match self {
+            Self::V8Metal { engine, .. } => {
+                let slot = engine.cells()?.iter().position(|cell| cell.id == id);
+                let one = slot.map_or(Ok(None), |slot| engine.specimen(slot))?;
+                Ok(one.map(|one| {
+                    let (chemistry, weights) = one.genome.split_at(INPUT_WEIGHTS);
+                    CellularWeightDump {
+                        tick: engine.tick(),
+                        id,
+                        lineage: one.cell.lineage,
+                        generation: 0,
+                        genome_traits: chemistry
+                            .iter()
+                            .map(|&bits| F16::from_bits(bits).to_f32())
+                            .collect(),
+                        weights_f16_bits: weights.to_vec(),
+                    }
+                }))
+            }
             Self::V7Metal { engine, .. } => {
                 let tick = engine.tick();
                 Ok(engine.inspect_organism_weights(id)?.map(|o| {
@@ -1166,12 +1334,18 @@ impl CellularEngine {
         }
     }
 
-    fn inspect_v7_metal_nearest(
-        &self,
+    /// The organism nearest to a click, read from a world that lives on the device.
+    fn inspect_nearest_on_device(
+        &mut self,
         wx: f64,
         wy: f64,
         max_radius: f64,
     ) -> Result<Option<CellularInspection>, CoreError> {
+        if let Self::V8Metal { engine, watched } = self {
+            *watched = engine.nearest([wx as f32, wy as f32], max_radius as f32)?;
+            let one = watched.map_or(Ok(None), |slot| engine.specimen(slot))?;
+            return Ok(one.map(|one| CellularInspection::of_v8(engine, &one, false)));
+        }
         let Self::V7Metal {
             engine,
             cell_radius,
@@ -1197,14 +1371,34 @@ impl CellularEngine {
                 bite: c.bite,
                 share: c.share,
                 handed_off: false,
+                chemistry: None,
             }))
     }
 
-    fn inspect_v7_metal_by_id(
-        &self,
+    /// Organism `id` as it is now, or, once it is dead, the best-fed living
+    /// member of `fallback_lineage`.
+    fn inspect_by_id_on_device(
+        &mut self,
         id: u64,
         fallback_lineage: Option<u64>,
     ) -> Result<Option<CellularInspection>, CoreError> {
+        if let Self::V8Metal { engine, watched } = self {
+            let one = watched.map_or(Ok(None), |slot| engine.specimen(slot))?;
+            if let Some(one) = one.filter(|one| one.cell.id == id) {
+                return Ok(Some(CellularInspection::of_v8(engine, &one, false)));
+            }
+            let cells = engine.cells()?;
+            let living = || cells.iter().enumerate().filter(|(_, cell)| cell.alive());
+            let itself = living().find(|(_, cell)| cell.id == id);
+            let relative = || {
+                living()
+                    .filter(|(_, cell)| Some(cell.lineage) == fallback_lineage)
+                    .max_by(|(_, a), (_, b)| a.energy.total_cmp(&b.energy).then(b.id.cmp(&a.id)))
+            };
+            *watched = itself.or_else(relative).map(|(slot, _)| slot);
+            let one = watched.map_or(Ok(None), |slot| engine.specimen(slot))?;
+            return Ok(one.map(|one| CellularInspection::of_v8(engine, &one, one.cell.id != id)));
+        }
         let Self::V7Metal {
             engine,
             cell_radius,
@@ -1230,11 +1424,49 @@ impl CellularEngine {
                 bite: c.bite,
                 share: c.share,
                 handed_off,
+                chemistry: None,
             }))
     }
 
     fn snapshot(&mut self, v7_req: V7RenderRequest) -> Result<CellularSnapshot, CoreError> {
         match self {
+            Self::V8Metal { engine, .. } => {
+                // V8 lengths are grid cells, so the camera's world window is the view's.
+                let rgba = engine.render(&V8View {
+                    width: v7_req.width,
+                    height: v7_req.height,
+                    centre: [v7_req.cam_x, v7_req.cam_y],
+                    scale: v7_req.width as f32 / v7_req.view_w,
+                    exposure: v7_req.exposure,
+                })?;
+                let counters = engine.counters()?;
+                let world = &engine.config().config().world;
+                Ok(CellularSnapshot {
+                    tick: counters.tick,
+                    population: counters.population as usize,
+                    gx: world.grid_width,
+                    gy: world.grid_height,
+                    cell_radius: 0.0,
+                    orgs: Vec::new(),
+                    gpu_frame: Some(GpuRgbaFrame {
+                        width: v7_req.width,
+                        height: v7_req.height,
+                        rgba,
+                        req: v7_req,
+                    }),
+                    energy: Vec::new(),
+                    barrier: Vec::new(),
+                    pressure: Vec::new(),
+                    vorticity: Vec::new(),
+                    morph0: Vec::new(),
+                    morph1: Vec::new(),
+                    morph2: Vec::new(),
+                    protease: Vec::new(),
+                    epi_div: 0.0,
+                    mean_contacts: 0.0,
+                    rms_vorticity: 0.0,
+                })
+            }
             Self::V7Metal {
                 engine,
                 gx,
@@ -1973,6 +2205,7 @@ struct InitMeta {
     default_size: [u32; 2],
     title: String,
     is_v4: bool,
+    /// The engine draws its own frames on the device (V7 and V8 on Metal).
     is_v7_metal: bool,
     clamp_y: bool,
     cell_radius: f64,
@@ -1998,6 +2231,58 @@ fn build_engine(
     );
 
     match kind {
+        CellularKind::V8Config | CellularKind::V8Checkpoint => {
+            let refuse = |what: &str| {
+                Err(CoreError::MissingCapability {
+                    capability: format!("{what} for a v8 world"),
+                })
+            };
+            if !want_metal {
+                return refuse("a live view on the CPU");
+            }
+            if options.color_override.is_some()
+                || options.field_layer_override.is_some()
+                || options.show_barriers_override.is_some()
+            {
+                return refuse("colour, field-layer and wall choices");
+            }
+            let (config, state) = load_v8(path, None, &options.ab_switches)?;
+            let cfg = config.config();
+            let mut meta = InitMeta {
+                model: cfg.model.clone(),
+                model_tag: "v8",
+                backend: "metal-v8".to_owned(),
+                device: String::new(),
+                world: [cfg.world.width, cfg.world.height],
+                grid: [cfg.world.grid_width, cfg.world.grid_height],
+                dt_seconds: config.report().timestep.seconds_per_tick(),
+                fps: cfg.presentation.frames_per_second.clamp(15, 120),
+                default_size: [
+                    cfg.presentation.width.clamp(320, 1600),
+                    cfg.presentation.height.clamp(320, 1600),
+                ],
+                title: format!("FrankenLife Studio V8 — {}", cfg.name),
+                is_v4: true,
+                is_v7_metal: true,
+                clamp_y: false,
+                cell_radius: cfg.v8.as_ref().map_or(0.42, |v| v.visual.cell_radius),
+                default_show_barriers: false,
+                v7_exposure: 1.0,
+                initial_color: CellularColorMode::Expressed,
+            };
+            let engine = match state {
+                None => V8MetalWorld::new(config)?,
+                Some(state) => V8MetalWorld::from_state(config, &state)?,
+            };
+            meta.device = engine.device_name();
+            Ok((
+                CellularEngine::V8Metal {
+                    engine: Box::new(engine),
+                    watched: None,
+                },
+                meta,
+            ))
+        }
         CellularKind::V7Config | CellularKind::V7Checkpoint => {
             let overrides = if kind == CellularKind::V7Checkpoint {
                 V7InitOverrides::default()
@@ -2654,7 +2939,7 @@ fn spawn_worker(
                     .ok()
                     .and_then(|mut g| g.take());
                 if let Some((pick_gen, [wx, wy, max_r])) = pending_pick {
-                    match engine.inspect_v7_metal_nearest(wx, wy, max_r) {
+                    match engine.inspect_nearest_on_device(wx, wy, max_r) {
                         Ok(picked) => {
                             inspect_seq = inspect_seq.wrapping_add(1);
                             if let Ok(mut tg) = shared.v7_inspect_track.lock() {
@@ -2708,7 +2993,7 @@ fn spawn_worker(
                     if !run_now || shared.want_snapshot.swap(false, Ordering::AcqRel) {
                         let track_req = shared.v7_inspect_track.lock().ok().and_then(|g| *g);
                         if let Some((req_gen, tid, fb_lin)) = track_req {
-                            match engine.inspect_v7_metal_by_id(tid, fb_lin) {
+                            match engine.inspect_by_id_on_device(tid, fb_lin) {
                                 Ok(updated) => {
                                     inspect_seq = inspect_seq.wrapping_add(1);
                                     if let Ok(mut tg) = shared.v7_inspect_track.lock() {
@@ -3408,25 +3693,7 @@ pub fn run_cellular_studio(
                                     );
                                     tracking = false;
                                     if let Some(ref cell) = picked {
-                                        emit_json(
-                                            options.quiet,
-                                            &CellularRecord::Inspected {
-                                                schema: CELLULAR_STUDIO_SCHEMA,
-                                                tick: cell.tick,
-                                                id: cell.id,
-                                                lineage: cell.lineage,
-                                                generation: cell.generation,
-                                                age_ticks: cell.age_ticks,
-                                                position: cell.position,
-                                                energy: cell.energy,
-                                                contacts: cell.contacts,
-                                                kin_contacts: cell.kin_contacts,
-                                                bite: cell.bite,
-                                                share: cell.share,
-                                                tracking,
-                                                handed_off: false,
-                                            },
-                                        );
+                                        emit_json(options.quiet, &cell.record(tracking));
                                     }
                                     selected_cell = picked;
                                 }
@@ -3668,30 +3935,12 @@ pub fn run_cellular_studio(
                                 selected_cell.as_ref().is_none_or(|p| p.id != cell.id);
                             if cell.handed_off {
                                 status_banner = Some((
-                                    format!("track -> heir #{} (gen {})", cell.id, cell.generation),
+                                    cell.heir_banner(),
                                     Instant::now() + Duration::from_secs(3),
                                 ));
                             }
                             if changed_id || cell.handed_off {
-                                emit_json(
-                                    options.quiet,
-                                    &CellularRecord::Inspected {
-                                        schema: CELLULAR_STUDIO_SCHEMA,
-                                        tick: cell.tick,
-                                        id: cell.id,
-                                        lineage: cell.lineage,
-                                        generation: cell.generation,
-                                        age_ticks: cell.age_ticks,
-                                        position: cell.position,
-                                        energy: cell.energy,
-                                        contacts: cell.contacts,
-                                        kin_contacts: cell.kin_contacts,
-                                        bite: cell.bite,
-                                        share: cell.share,
-                                        tracking,
-                                        handed_off: cell.handed_off,
-                                    },
-                                );
+                                emit_json(options.quiet, &cell.record(tracking));
                             }
                             selected_cell = Some(cell);
                         }
@@ -3715,29 +3964,9 @@ pub fn run_cellular_studio(
             match inspect_by_id_in_rows(snap.tick, &snap.orgs, prev.id, fallback_lin) {
                 Some(cell) => {
                     if cell.handed_off {
-                        status_banner = Some((
-                            format!("track -> heir #{} (gen {})", cell.id, cell.generation),
-                            Instant::now() + Duration::from_secs(3),
-                        ));
-                        emit_json(
-                            options.quiet,
-                            &CellularRecord::Inspected {
-                                schema: CELLULAR_STUDIO_SCHEMA,
-                                tick: cell.tick,
-                                id: cell.id,
-                                lineage: cell.lineage,
-                                generation: cell.generation,
-                                age_ticks: cell.age_ticks,
-                                position: cell.position,
-                                energy: cell.energy,
-                                contacts: cell.contacts,
-                                kin_contacts: cell.kin_contacts,
-                                bite: cell.bite,
-                                share: cell.share,
-                                tracking,
-                                handed_off: true,
-                            },
-                        );
+                        status_banner =
+                            Some((cell.heir_banner(), Instant::now() + Duration::from_secs(3)));
+                        emit_json(options.quiet, &cell.record(tracking));
                     }
                     selected_cell = Some(cell);
                 }
@@ -3799,6 +4028,19 @@ pub fn run_cellular_studio(
                 .unwrap_or_default();
             let sel_line = selected_cell.as_ref().map_or_else(String::new, |c| {
                 let track_tag = if tracking { " [TRACK]" } else { "" };
+                if let Some(chemistry) = &c.chemistry {
+                    return format!(
+                        "\nsel #{} lin {} | E={:.2} | split {} ticks ago | channels: eats {:?} climbs {:?} flees {:?}{}",
+                        c.id,
+                        c.lineage,
+                        c.energy,
+                        c.age_ticks,
+                        chemistry.eats,
+                        chemistry.climbs,
+                        chemistry.flees,
+                        track_tag,
+                    );
+                }
                 format!(
                     "\nsel #{} lin {} gen {} age {} | E={:.2} | contacts {}/{} | bite {:.2} share {:.2}{}",
                     c.id,
@@ -3813,7 +4055,24 @@ pub fn run_cellular_studio(
                     track_tag,
                 )
             });
-            let hud_str = if let Some(gpu_f) = snap.gpu_frame.as_ref() {
+            let hud_str = if meta.model_tag == "v8" {
+                format!(
+                    "{} ({}x) | tick {} | pop {} | {:.1} tps | {:.0} fps | {:.1}x\n\
+                     {} [{}] | nearest-organism discs, colour from push genes and aim\n\
+                     Click:inspect T:track W:genome H:hud P:png S:save Space . [/] 0 Esc{}{}",
+                    run_label,
+                    speed_mult,
+                    snap.tick,
+                    snap.population,
+                    disp_tps,
+                    disp_fps,
+                    viewport.zoom(),
+                    meta.model,
+                    meta.backend,
+                    banner_suffix,
+                    sel_line,
+                )
+            } else if let Some(gpu_f) = snap.gpu_frame.as_ref() {
                 format!(
                     "{} ({}x) | tick {} | pop {} | {:.1} tps ({:.2}x) | {:.0} fps | {:.1}x\n\
                      {} [{}] | style:{} (R/C/F) | color:{} (1/2/3/4) | walls:{} (B)\n\
@@ -4240,20 +4499,21 @@ pub fn run_cellular_studio(
             stat_window_frames = 0;
 
             if let Some(snap) = last_snap.as_ref() {
-                let (clock_color, clock_field, clock_look) =
-                    if let Some(gpu_f) = snap.gpu_frame.as_ref() {
-                        (
-                            v7_color_label(gpu_f.req.color_mode),
-                            if gpu_f.req.show_barriers {
-                                "sdf-barriers"
-                            } else {
-                                "no-barriers"
-                            },
-                            v7_style_label(gpu_f.req.style),
-                        )
-                    } else {
-                        (color_mode.name(), field_layer.name(), look.name())
-                    };
+                let (clock_color, clock_field, clock_look) = if meta.model_tag == "v8" {
+                    ("push-and-aim", "none", "discs")
+                } else if let Some(gpu_f) = snap.gpu_frame.as_ref() {
+                    (
+                        v7_color_label(gpu_f.req.color_mode),
+                        if gpu_f.req.show_barriers {
+                            "sdf-barriers"
+                        } else {
+                            "no-barriers"
+                        },
+                        v7_style_label(gpu_f.req.style),
+                    )
+                } else {
+                    (color_mode.name(), field_layer.name(), look.name())
+                };
                 emit_json(
                     options.quiet,
                     &CellularRecord::Clock {
@@ -4782,6 +5042,128 @@ mod tests {
     }
 
     #[test]
+    fn a_v8_world_steps_draws_saves_and_reopens_live() {
+        let preset =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets/foam-uniform-v8.toml");
+        assert_eq!(
+            detect_cellular_input(&preset).expect("detects"),
+            Some(CellularKind::V8Config)
+        );
+        let options = CellularStudioOptions {
+            ab_switches: [
+                "world.width=64.0",
+                "world.height=64.0",
+                "world.grid_width=64",
+                "world.grid_height=64",
+                "population.initial_count=1200",
+                "population.maximum_count=1500",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            ..CellularStudioOptions::default()
+        };
+        let (mut engine, meta) = match build_engine(&preset, CellularKind::V8Config, &options) {
+            Ok(pair) => pair,
+            Err(CoreError::MissingCapability { .. }) => return,
+            Err(err) => panic!("metal v8 build failed: {err}"),
+        };
+        assert_eq!((meta.model_tag, meta.world), ("v8", [64.0, 64.0]));
+        engine.step_batch(4).expect("steps");
+        let req = V7RenderRequest {
+            width: 96,
+            height: 96,
+            cam_x: 32.0,
+            cam_y: 32.0,
+            view_w: 64.0,
+            view_h: 64.0,
+            style: V7RenderStyle::Auto,
+            color_mode: V7ColorMode::Bioelectric,
+            show_barriers: false,
+            exposure: 1.0,
+        };
+        let snap = engine.snapshot(req).expect("snapshot");
+        let frame = snap.gpu_frame.as_ref().expect("a drawn frame").rgba.clone();
+        let lit = frame.chunks(4).filter(|p| p[0] > 0 || p[1] > 0 || p[2] > 0);
+        assert!(snap.tick == 4 && snap.population > 0 && lit.count() > 500);
+
+        let dir = std::env::temp_dir().join(format!("flife_studio_v8_{}", std::process::id()));
+        let (tick, population, path) = engine.save_checkpoint_in(&dir).expect("saves");
+        assert_eq!((tick, population), (4, snap.population));
+        let kind = detect_cellular_input(&path)
+            .expect("detects")
+            .expect("cellular");
+        assert_eq!(kind, CellularKind::V8Checkpoint);
+        let (mut again, _) =
+            build_engine(&path, kind, &CellularStudioOptions::default()).expect("reopens");
+        for world in [&mut engine, &mut again] {
+            world.step_batch(20).expect("steps");
+        }
+
+        // A click finds an organism, follows it, and names what it inherited.
+        let picked = engine
+            .inspect_nearest_on_device(32.0, 32.0, 64.0)
+            .expect("reads")
+            .expect("somebody lives");
+        let chemistry = picked.chemistry.as_ref().expect("a v8 organism");
+        assert!(!chemistry.eats.is_empty() && picked.energy > 0.0);
+        let followed = engine
+            .inspect_by_id_on_device(picked.id, None)
+            .expect("reads");
+        assert_eq!(followed.as_ref(), Some(&picked));
+        let dump = engine
+            .dump_weights_by_id(picked.id)
+            .expect("reads")
+            .expect("alive");
+        assert_eq!(
+            (dump.genome_traits.len(), dump.weights_f16_bits.len()),
+            (100, 3092)
+        );
+        assert!(
+            engine
+                .dump_weights_by_id(u64::MAX)
+                .expect("reads")
+                .is_none()
+        );
+        // A dead organism is gone, or hands over to a relative when tracked.
+        assert!(
+            engine
+                .inspect_by_id_on_device(u64::MAX, None)
+                .expect("reads")
+                .is_none()
+        );
+        let relative = engine
+            .inspect_by_id_on_device(u64::MAX, Some(picked.lineage))
+            .expect("reads")
+            .expect("the lineage lives");
+        assert!(relative.handed_off && relative.lineage == picked.lineage);
+        assert!(
+            serde_json::to_string(&relative.record(true))
+                .expect("json")
+                .contains("\"eats\":[")
+        );
+
+        // Looking changed nothing.
+        let states = [&engine, &again].map(|world| match world {
+            CellularEngine::V8Metal { engine, .. } => engine.state().expect("state").digest(),
+            _ => panic!("not a v8 world"),
+        });
+        assert!(states[0] == states[1], "a reopened world diverged");
+
+        assert!(
+            build_engine(&path, kind, &options).is_err(),
+            "new rules on a checkpoint"
+        );
+        let coloured = CellularStudioOptions {
+            color_override: Some(CellularColorMode::Lineage),
+            ..CellularStudioOptions::default()
+        };
+        assert!(matches!(
+            build_engine(&preset, CellularKind::V8Config, &coloured),
+            Err(CoreError::MissingCapability { .. })
+        ));
+    }
+
+    #[test]
     fn v7_metal_inspect_and_png_capture_end_to_end() {
         let presets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../presets");
         let unique = std::time::SystemTime::now()
@@ -4823,14 +5205,14 @@ mod tests {
 
         // Wide pick finds a real live organism on Metal GPU, then exact ID lookup matches it.
         let picked = engine
-            .inspect_v7_metal_nearest(32.0, 32.0, 64.0)
+            .inspect_nearest_on_device(32.0, 32.0, 64.0)
             .expect("v7 metal nearest pick")
             .expect("must find live organism");
         assert_eq!(picked.tick, 2);
         assert!(picked.energy > 0.0 && picked.energy.is_finite());
 
         let exact = engine
-            .inspect_v7_metal_by_id(picked.id, Some(picked.lineage))
+            .inspect_by_id_on_device(picked.id, Some(picked.lineage))
             .expect("v7 metal id lookup")
             .expect("must find same organism by id");
         assert_eq!((exact.id, exact.lineage, exact.handed_off), (picked.id, picked.lineage, false));

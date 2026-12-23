@@ -103,8 +103,11 @@ describe("FL-056 browser capability and artifact-size qualification", () => {
   test("every recorded film carries complete simulation provenance and respects plan §20.3 WASM32 limits", () => {
     for (const manifest of films) {
       expect(manifest.world.config_hash).toMatch(/^[0-9a-f]{64}$/);
-      expect(manifest.world.from.digest).toMatch(/^[0-9a-f]{64}$/);
-      expect(manifest.world.to.digest).toMatch(/^[0-9a-f]{64}$/);
+      // `flife v8` prints no world digest, so a V8 film names its first and last frames by their lossless pictures.
+      const isV8 = manifest.world.model?.startsWith("field-ecology-v8") ?? false;
+      const { from, to } = manifest.world;
+      expect(isV8 ? from.picture : from.digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(isV8 ? to.picture : to.digest).toMatch(/^[0-9a-f]{64}$/);
       expect(manifest.render.flife_sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(manifest.render.revision.length).toBeGreaterThanOrEqual(7);
       expect(manifest.world.ticks.length).toBe(manifest.video.frames);

@@ -10,13 +10,13 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { controls, films, stills, v3Stills, v4Stills, v5Stills, v6Stills, v7Stills } from "../lib/media";
+import { controls, films, stills, v3Stills, v4Stills, v5Stills, v6Stills, v7Stills, v8Stills } from "../lib/media";
 import { filmVideoFiles, verifyFilmVideos, verifyMediaDirectory } from "./media-verify";
 
 const PUBLIC = fileURLToPath(new URL("../public", import.meta.url));
 const FILMS = fileURLToPath(new URL("../media-r2", import.meta.url));
 const errors = [
-  ...verifyMediaDirectory(films, [controls, stills, v3Stills, v4Stills, v5Stills, v6Stills, v7Stills], PUBLIC),
+  ...verifyMediaDirectory(films, [controls, stills, v3Stills, v4Stills, v5Stills, v6Stills, v7Stills, v8Stills], PUBLIC),
   ...verifyFilmVideos(films, FILMS, true),
 ];
 const videos = films.flatMap(filmVideoFiles);

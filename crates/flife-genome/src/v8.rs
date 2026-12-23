@@ -69,7 +69,7 @@ fn genes(
         stream,
         entity,
         ordinal,
-        lane: Lane::new(0, LaneKind::Weight, group as u64)?,
+        lane: Lane::new(0, LaneKind::GeneGroup, group as u64)?,
         draw,
     }))
 }

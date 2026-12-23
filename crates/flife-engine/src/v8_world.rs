@@ -5,9 +5,11 @@
 //! move and write back; settle those whole-quantum changes into the field; then
 //! give free slots to newcomers and to newborns.
 //!
-//! Slots are handed out in ascending slot order and a full pool is shared by a
-//! lottery keyed by the parent's identity, so a run depends only on its
-//! configuration (`INV-11`). The Metal engine must reproduce it bit for bit.
+//! Every draw is addressed by an organism's key, which storage never touches, so
+//! permuting slots changes only which identity number each newborn gets
+//! (`INV-11`). The exception is a full pool: a keyed lottery admits about as many
+//! divisions as there is room, and any overshoot is cut in slot order. The Metal
+//! engine must reproduce this one bit for bit.
 
 use flife_core::binary16::F16;
 use flife_core::model::{
@@ -77,7 +79,12 @@ struct Act {
     died: bool,
 }
 
-fn organism_draw(rng: &SemanticRng, id: u64, tick: u64, kind: LaneKind) -> Result<Block, CoreError> {
+fn organism_draw(
+    rng: &SemanticRng,
+    id: u64,
+    tick: u64,
+    kind: LaneKind,
+) -> Result<Block, CoreError> {
     Ok(rng.block(Address {
         stream: Stream::Birth,
         entity: id,
@@ -206,7 +213,7 @@ impl V8World {
         let size = [self.medium.width, self.medium.height];
         self.counts.fill(0);
         for cell in self.state.cells.iter().filter(|c| c.alive()) {
-            let words = organism_draw(&self.rng, cell.id, tick, LaneKind::Position)?;
+            let words = organism_draw(&self.rng, cell.key, tick, LaneKind::Step)?;
             self.counts[standing_on(cell.pos, words[2], size)] += 1;
         }
 
@@ -231,13 +238,24 @@ impl V8World {
         let spawned = free.len().min(self.v8.spawns_per_tick as usize);
         let energy = self.config.config().population.initial_energy as f32;
         for &slot in &free[..spawned] {
-            newcomer(&mut self.state, slot, energy, &self.rng, &self.medium, &self.v8)?;
+            newcomer(
+                &mut self.state,
+                slot,
+                energy,
+                &self.rng,
+                &self.medium,
+                &self.v8,
+            )?;
         }
         let free = &free[spawned..];
         let mut born = 0;
         for &(slot, share) in &wants {
-            let words =
-                organism_draw(&self.rng, self.state.cells[slot].id, tick, LaneKind::Attempt)?;
+            let words = organism_draw(
+                &self.rng,
+                self.state.cells[slot].key,
+                tick,
+                LaneKind::Attempt,
+            )?;
             let drawn = wants.len() <= free.len()
                 || uniform(words[0] as u32) * (wants.len() as f32) < free.len() as f32;
             if drawn && born < free.len() {
@@ -271,7 +289,7 @@ impl V8World {
         let (w, h) = (self.medium.width, self.medium.height);
         let v8 = &self.v8;
         let mut cell = self.state.cells[slot];
-        let words = organism_draw(&self.rng, cell.id, tick, LaneKind::Position)?;
+        let words = organism_draw(&self.rng, cell.key, tick, LaneKind::Step)?;
         let genome = &self.state.genomes[slot * GENOME..(slot + 1) * GENOME];
         let gene = |i: usize| F16::from_bits(genome[i]).to_f32();
 
@@ -279,7 +297,8 @@ impl V8World {
         let (qx, qy) = (cell.pos[0] - 0.5, cell.pos[1] - 0.5);
         let (bx, by) = ((qx + 0.5).floor(), (qy + 0.5).floor());
         let ((wx, sx), (wy, sy)) = (spline(qx - bx), spline(qy - by));
-        let (mut level, mut gx, mut gy) = ([0.0_f32; CHANNELS], [0.0_f32; CHANNELS], [0.0; CHANNELS]);
+        let (mut level, mut gx, mut gy) =
+            ([0.0_f32; CHANNELS], [0.0_f32; CHANNELS], [0.0; CHANNELS]);
         for a in 0..3 {
             let row = wrap(by as i32 + a as i32 - 1, h) * w;
             for b in 0..3 {
@@ -380,16 +399,19 @@ impl V8World {
 
         // Move.
         let m = &v8.motion;
-        let mut strength = m.push_strength as f32 * math::exp(gene(PUSH_GAIN) * 0.693_147_2);
+        let mut strength =
+            m.push_strength as f32 * math::exp(gene(PUSH_GAIN) * core::f32::consts::LN_2);
         if self.config.config().model == FIELD_ECOLOGY_V8_NO_PUSH {
             strength = 0.0;
         }
         push = [push[0] * strength, push[1] * strength];
         let limit = m.maximum_push as f32;
         let squash = limit / (limit + (push[0] * push[0] + push[1] * push[1]).sqrt());
-        let damping = (m.damping as f32 * math::exp(gene(DAMPING) * 0.693_147_2)).clamp(0.02, 1.0);
+        let damping = (m.damping as f32 * math::exp(gene(DAMPING) * core::f32::consts::LN_2))
+            .clamp(0.02, 1.0);
         for (axis, vel) in cell.vel.iter_mut().enumerate() {
-            *vel = *vel * (1.0 - damping) + push[axis] * squash + normal(words[axis]) * m.noise as f32;
+            *vel =
+                *vel * (1.0 - damping) + push[axis] * squash + normal(words[axis]) * m.noise as f32;
         }
         let speed = (cell.vel[0] * cell.vel[0] + cell.vel[1] * cell.vel[1]).sqrt();
         let top = m.maximum_speed as f32;
@@ -400,7 +422,8 @@ impl V8World {
         // Spend, and return what is recycled along the aim.
         let life = &v8.life;
         let mut spend = life.upkeep as f32 * (1.0 + cell.age as f32 * life.ageing_rate as f32);
-        spend += life.movement_cost as f32 * (cell.vel[0] * cell.vel[0] + cell.vel[1] * cell.vel[1]);
+        spend +=
+            life.movement_cost as f32 * (cell.vel[0] * cell.vel[0] + cell.vel[1] * cell.vel[1]);
         if output[2] > 0.0 {
             spend += life.write_fraction as f32 * math::sigmoid(output[3]) * cell.energy;
         }
@@ -415,7 +438,8 @@ impl V8World {
             returned += i64::from(written);
             self.quanta[here * CHANNELS + c] += written - taken[c];
         }
-        let heat = f64::from(cell.energy) + f64::from(taken.iter().sum::<i32>()) / f64::from(QUANTA)
+        let heat = f64::from(cell.energy)
+            + f64::from(taken.iter().sum::<i32>()) / f64::from(QUANTA)
             - f64::from(kept)
             - returned as f64 / f64::from(QUANTA);
 
@@ -459,16 +483,18 @@ impl V8World {
         parent.energy = shared - given;
         parent.age = 0;
         let bud = self.v8.life.bud_distance as f32;
+        let [dx, dy, ..] = organism_draw(&self.rng, parent.key, tick, LaneKind::Position)?;
         let newborn = V8Cell {
             pos: [
-                around(parent.pos[0] + normal(words[2]) * bud, self.medium.width as f32),
-                around(parent.pos[1] + normal(words[3]) * bud, self.medium.height as f32),
+                around(parent.pos[0] + normal(dx) * bud, self.medium.width as f32),
+                around(parent.pos[1] + normal(dy) * bud, self.medium.height as f32),
             ],
             vel: parent.vel,
             energy: given,
             age: 0,
             id: issue(&mut self.state.next_id)?,
             lineage: parent.lineage,
+            key: words[2],
         };
         self.state.cells[slot] = parent;
         self.state.cells[child] = newborn;
@@ -480,9 +506,9 @@ impl V8World {
             .copy_within(slot * HIDDEN..(slot + 1) * HIDDEN, child * HIDDEN);
         let genome = &mut self.state.genomes[child * GENOME..(child + 1) * GENOME];
         if self.config.config().model == FIELD_ECOLOGY_V8_FRESH_OFFSPRING {
-            founder(&self.rng, newborn.id, &self.v8, genome)?;
+            founder(&self.rng, newborn.key, &self.v8, genome)?;
         } else if uniform(words[1] as u32) < self.v8.heredity.mutating_birth_probability as f32 {
-            mutate(&self.rng, parent.id, tick, &self.v8, genome)?;
+            mutate(&self.rng, parent.key, tick, &self.v8, genome)?;
         }
         Ok(before - f64::from(parent.energy) - f64::from(newborn.energy))
     }
@@ -520,15 +546,27 @@ fn newcomer(
     });
     state.cells[slot] = V8Cell {
         pos: [
-            around(uniform(words[0] as u32) * medium.width as f32, medium.width as f32),
-            around(uniform(words[1] as u32) * medium.height as f32, medium.height as f32),
+            around(
+                uniform(words[0] as u32) * medium.width as f32,
+                medium.width as f32,
+            ),
+            around(
+                uniform(words[1] as u32) * medium.height as f32,
+                medium.height as f32,
+            ),
         ],
         vel: [0.0; 2],
         energy,
         age: 0,
         id,
         lineage: id,
+        key: id,
     };
     state.hidden[slot * HIDDEN..(slot + 1) * HIDDEN].fill(0);
-    founder(rng, id, v8, &mut state.genomes[slot * GENOME..(slot + 1) * GENOME])
+    founder(
+        rng,
+        id,
+        v8,
+        &mut state.genomes[slot * GENOME..(slot + 1) * GENOME],
+    )
 }

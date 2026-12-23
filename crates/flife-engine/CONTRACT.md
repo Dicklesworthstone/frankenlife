@@ -725,6 +725,31 @@ each runs and owns the field.
   it under a counting allocator: 591.2 MiB peak against a 761.9 MiB bound on the preset (779.0 while the package's
   container was read whole). Without `graft_bytes` the bound was 573.8 MiB, and the heap passed it.
 
+**`field-ecology-v8` (`v8_world`; `flife-uew`).** A separate engine with its own state; nothing above applies to it.
+It is the reference that `flife-backend-metal`'s `v8` must equal bit for bit.
+- Rules. 32 independent nonnegative energy channels, each with its own diffusion and decay. Every organism inherits
+  what each channel's energy is worth to it, how it pushes the organism, and how fast it is eaten, plus a
+  104 → 16 recurrent → 68 network. Motion is the sum of pushes along relative gradients. Spent and wasted energy
+  returns along a sharp softmax aim. Division is a network output. No rule names two organisms (INV-08), except
+  that organisms choosing the same grid cell share its grant by their count.
+- Tick order: lights, transport and light, count, every organism against that one snapshot, settle, newcomers,
+  newborns.
+- Energy (INV-03, INV-04, INV-05). Grants and returns are whole quanta of 1/65,536, rounded down and divided by the
+  crowd, so a grid cell is never overdrawn. The tick's account closes to F32 rounding; the test bounds the residual
+  as a share of the energy held.
+- Capacity (INV-12). A full pool refuses divisions by a keyed lottery and counts them as `refused`: an imposed
+  limit, not an ecological result.
+- Memory (INV-15). A population ceiling whose genomes exceed `maximum_allocated_genome_bytes` is an invalid
+  configuration. The Metal engine also refuses to open beyond `maximum_total_bytes`; the reference does not check it.
+- Determinism (INV-11). Draws are addressed by an organism's `key`, never its slot or identity number. Permuting
+  slots changes only the numbers newborns receive, except in a full pool, where the lottery's overshoot is cut in
+  slot order.
+- Controls are model identities of their own: `-fresh-offspring` gives each newborn a random genome, `-no-push`
+  removes motion along gradients.
+- Tests: `tests/v8_world.rs`, and `flife-backend-metal`'s `tests/v8_metal.rs` for parity.
+- Not covered: sessions, the journal, run directories, experiments, inspection and interventions. A V8 world is
+  driven directly by `flife v8` and the Studio, and checkpoints as one sealed file (`flife_field::v8_state`).
+
 **Refusal cases.**
 - FL-042: `cropped` of a stopped world (`StateConflict`, "crop world"); `graft` into a world that is not
   founding, of another cell size, topology catalog or parameter type, of a package holding matter outside its

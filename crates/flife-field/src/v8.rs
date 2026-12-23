@@ -28,7 +28,7 @@ pub const QUANTA: f32 = 65_536.0;
 pub const TINY_DENSITY: f32 = 1.0e-12;
 
 /// `u32` words of one [`V8Cell`] in a device buffer.
-pub const CELL_WORDS: usize = 10;
+pub const CELL_WORDS: usize = 12;
 
 /// One organism's body. `id == 0` marks an empty slot.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -45,6 +45,12 @@ pub struct V8Cell {
     pub id: u64,
     /// Identity of the founder it descends from.
     pub lineage: u64,
+    /// The entity its random draws are addressed by. A founder's is its
+    /// identity; a newborn's is drawn from its parent's key and the tick.
+    /// Identities are numbered in slot order, so drawing by them would let
+    /// storage steer the world. Two equal keys would share draws, never an
+    /// identity.
+    pub key: u64,
 }
 
 impl V8Cell {
@@ -68,6 +74,8 @@ impl V8Cell {
             (self.id >> 32) as u32,
             self.lineage as u32,
             (self.lineage >> 32) as u32,
+            self.key as u32,
+            (self.key >> 32) as u32,
         ]
     }
 
@@ -81,6 +89,7 @@ impl V8Cell {
             age: w[5],
             id: w[6] as u64 | ((w[7] as u64) << 32),
             lineage: w[8] as u64 | ((w[9] as u64) << 32),
+            key: w[10] as u64 | ((w[11] as u64) << 32),
         }
     }
 }
@@ -135,12 +144,13 @@ fn draw(
     stream: Stream,
     entity: u64,
     ordinal: u64,
+    kind: LaneKind,
 ) -> Result<Block, CoreError> {
     Ok(rng.block(Address {
         stream,
         entity,
         ordinal,
-        lane: Lane::new(0, LaneKind::Direction, 8)?,
+        lane: Lane::new(0, kind, 0)?,
         draw: 0,
     }))
 }
@@ -162,7 +172,13 @@ impl V8Medium {
         let mut diffusion = [0.0; CHANNELS];
         let mut keep = [0.0; CHANNELS];
         for (channel, (d, k)) in diffusion.iter_mut().zip(&mut keep).enumerate() {
-            let words = draw(&rng, Stream::SourceChemistry, channel as u64, 0)?;
+            let words = draw(
+                &rng,
+                Stream::SourceChemistry,
+                channel as u64,
+                0,
+                LaneKind::Channel,
+            )?;
             let between = |low: f64, high: f64, word: u64| {
                 pow_positive(high / low, share(word))
                     .map(|ratio| low * ratio)
@@ -199,14 +215,21 @@ impl V8Medium {
     /// # Errors
     /// [`CoreError`] from the random address.
     pub fn sources(&self, v8: &V8Config) -> Result<Vec<V8Source>, CoreError> {
-        let count = if self.uniform { 0 } else { v8.light.source_count };
+        let count = if self.uniform {
+            0
+        } else {
+            v8.light.source_count
+        };
         (0..count)
             .map(|s| {
-                let words = draw(&self.rng, Stream::SourcePlacement, u64::from(s), 0)?;
+                let placement =
+                    |kind| draw(&self.rng, Stream::SourcePlacement, u64::from(s), 0, kind);
+                let [x, y, radius, _] = placement(LaneKind::Position)?;
+                let [heading, ..] = placement(LaneKind::Direction)?;
                 Ok(V8Source {
-                    at: [share(words[0]), share(words[1])],
-                    heading: share(words[2]),
-                    radius: v8.light.source_radius * (0.5 + share(words[3])),
+                    at: [share(x), share(y)],
+                    heading: share(heading),
+                    radius: v8.light.source_radius * (0.5 + share(radius)),
                     channel: s % v8.light.lit_channels,
                 })
             })
@@ -225,8 +248,14 @@ impl V8Medium {
     ) -> Result<Vec<[f32; 4]>, CoreError> {
         let mut out = Vec::with_capacity(sources.len());
         for (s, source) in sources.iter_mut().enumerate() {
-            let words = draw(&self.rng, Stream::SourcePath, s as u64, tick)?;
-            source.heading = (source.heading + (share(words[0]) - 0.5) * 0.0095).rem_euclid(1.0);
+            let [turn, ..] = draw(
+                &self.rng,
+                Stream::SourcePath,
+                s as u64,
+                tick,
+                LaneKind::Direction,
+            )?;
+            source.heading = (source.heading + (share(turn) - 0.5) * 0.0095).rem_euclid(1.0);
             let (sine, cosine) =
                 sin_cos_turns(source.heading).ok_or_else(|| CoreError::NumericalInvalid {
                     quantity: "v8 source heading",
@@ -261,8 +290,10 @@ impl V8Medium {
                 let out = &mut to[here..here + CHANNELS];
                 for (c, out) in out.iter_mut().enumerate() {
                     let v = from[here + c];
-                    let sides =
-                        from[near[0] + c] + from[near[1] + c] + from[near[2] + c] + from[near[3] + c];
+                    let sides = from[near[0] + c]
+                        + from[near[1] + c]
+                        + from[near[2] + c]
+                        + from[near[3] + c];
                     let corners =
                         from[far[0] + c] + from[far[1] + c] + from[far[2] + c] + from[far[3] + c];
                     let laplacian = (4.0 * sides + corners - 20.0 * v) * 0.166_666_67;
@@ -352,6 +383,7 @@ mod tests {
             age: 7,
             id: 0x1234_5678_9ABC_DEF0,
             lineage: 42,
+            key: 0xFEDC_BA98_7654_3210,
         };
         assert_eq!(V8Cell::from_words(&cell.to_words()), cell);
     }

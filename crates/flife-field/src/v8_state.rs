@@ -6,7 +6,7 @@ use flife_core::model::{V8_GENOME_LENGTH, V8_RECURRENT_WIDTH};
 use flife_core::v8::WORLD_V8_CHUNK_VERSION;
 use flife_core::{CoreError, Sha256Digest, ValidatedConfig};
 
-use crate::v8::{CELL_WORDS, CHANNELS, V8Cell, V8Medium, V8Source};
+use crate::v8::{CELL_WORDS, CHANNELS, V8Cell, V8Medium, V8Source, v8_table};
 
 const GENOME: usize = V8_GENOME_LENGTH as usize;
 const HIDDEN: usize = V8_RECURRENT_WIDTH as usize;
@@ -40,7 +40,14 @@ impl V8State {
         let world = &config.config().world;
         let field = world.grid_width as usize * world.grid_height as usize * CHANNELS;
         let slots = config.config().population.maximum_count as usize;
+        let light = &v8_table(config)?.light;
+        let lights = if light.mode == "uniform" {
+            0
+        } else {
+            light.source_count as usize
+        };
         for (buffer, got, want) in [
+            ("v8 lights", self.sources.len(), lights),
             ("v8 field", self.field.len(), field),
             ("v8 cells", self.cells.len(), slots),
             ("v8 genomes", self.genomes.len(), slots * GENOME),
@@ -141,7 +148,10 @@ impl V8State {
         let bad = |reason: &str| CoreError::IncompatibleCheckpoint {
             reason: format!("v8 checkpoint: {reason}"),
         };
-        let body = bytes.len().checked_sub(32).ok_or_else(|| bad("truncated"))?;
+        let body = bytes
+            .len()
+            .checked_sub(32)
+            .ok_or_else(|| bad("truncated"))?;
         let (body, seal) = bytes.split_at(body);
         if !Self::is_checkpoint(body) {
             return Err(bad("not an FLV8FILE"));

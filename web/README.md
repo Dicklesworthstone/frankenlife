@@ -1,9 +1,9 @@
 # FrankenLife website
 
 The project's page: Next.js 16 as a static export, served by Cloudflare as Workers static assets behind a
-small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows films rendered by `flife render` from committed worlds (the v1 confluent
-world, and the same world as field-ecology-v2 with one mechanism on: veins, then polarity), with a readout of each
-frame's tick and live organisms taken from the render's own records. The Rust workspace does not
+small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows eighteen films rendered by
+`flife` from committed worlds, from the v1 confluent world to field-ecology-v8's tissue world, with a readout of each
+frame's tick and live organisms taken from flife's own records. The Rust workspace does not
 build or read this directory (`.rchignore` keeps it out of remote builds too).
 
 Every word and figure outside the explainers is in `lib/content.ts`. Each one is stated by the
@@ -15,9 +15,9 @@ repository's change.
 
 ## The page's design
 
-The page is six chapters, defined by `chapters` in `lib/content.ts`: the world, why it is different, how
-it works, version 2, what it can show, and how to use it. The header's chapter links (a bottom dock below
-1,024 px, where the six do not fit beside the name), each
+The page is twelve chapters, defined by `chapters` in `lib/content.ts`: the world, why it is different, how
+it works, one each for versions 2 to 8, what it can show, and how to use it. The header's chapter links (a bottom
+dock below 1,024 px, where they do not fit beside the name), each
 chapter's index and every section's number ("03.2") come from that list, so adding a section there is
 enough to number and link it. `components/section.tsx` has the two section layouts: `wide`, where an
 explainer gets the full width under its heading, and `split`, a sticky heading beside lists and prose.
@@ -97,10 +97,10 @@ film has a committed manifest, `lib/films/<id>.json`, written by `bun run media 
 each file by its SHA-256 and records how it was made: the world (preset, configuration hash, seed, torus,
 the starting tick and digest), every frame's tick and live count, the render command, flife's revision and
 binary hash, and the ffmpeg arguments. `lib/films/index.ts` lists the films the page shows, in the hero's
-order; the first opens the page and the share card is cut from it. The page shows three films: the
-confluent world, which opens it and which the explainers are also cut from (the zoom ladder, the controls),
-and the same world with one v2 mechanism on, `confluent-veins` (vascular-field) and `confluent-polarity`
-(pcp-polarity). A world without a preset names its committed configuration in `lib/content.ts`
+order; the first, now Version 8's `v8-tissue`, opens the page and the share card is cut from it. The explainers
+(the zoom ladder, the controls) are cut from the v1 confluent film; `confluent-veins` (vascular-field) and
+`confluent-polarity` (pcp-polarity) are its world with one v2 mechanism on; versions 3 to 7 have two or three
+films each, made by their own `scripts/media-v3.ts` to `media-v7.ts`. A world without a preset names its committed configuration in `lib/content.ts`
 (`filmNotes`), and `lib/film-configs.test.ts` checks that configuration against the manifest. To add a film,
 list its manifest in `lib/films/index.ts` and move the files of any film it replaces from `public/media` to
 `media-retired/`.
@@ -235,6 +235,24 @@ previous render's files out of `public/media/` before building; `bun run build` 
 
 The same configuration, seed and starting checkpoint give the same frames on any machine. The world's
 digest at the last frame is in the manifest (`world.to.digest`) and in the render's `end` record.
+
+## The Version 8 film and stills
+
+`flife v8 run` draws its own frames, so a Version 8 film needs no run directory: `scripts/media-v8.ts` runs the
+preset from tick 0 and passes the frames through a named pipe to one ffmpeg, which writes the 2160² film and the
+1080² phone encode. No master file is kept. It refuses a world in which any birth was refused for lack of room, and
+one whose frame and count totals differ. V8 prints no world digest, so the manifest names the first and last frames
+by the SHA-256 of the lossless pictures a second run of the same preset drew. The camera is still and shows the whole
+torus. `scripts/stills-v8.ts` draws the chapter's nine stills, each with the one command its record in
+`lib/v8-stills.json` names.
+
+```bash
+# From the repository root; WORK outside git. The world takes 20 GB of memory, so run one at a time.
+bun web/scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
+  --flife target/release/flife --work WORK --from 400 --to 3600 --social 2800
+bun web/scripts/stills-v8.ts --flife target/release/flife --work WORK-STILLS
+# Look at what is in WORK, then run the same line again with --publish true: it reuses the finished files.
+```
 
 ## The share images
 

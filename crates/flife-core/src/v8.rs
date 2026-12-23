@@ -22,7 +22,10 @@ use serde::Deserialize;
 
 use crate::config::RunConfig;
 use crate::error::ConfigIssue;
-use crate::model::{V8_ACTION_WIDTH, V8_CHANNELS, V8_RECURRENT_WIDTH, V8_SENSOR_WIDTH, is_v8_model};
+use crate::model::{
+    V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_RECURRENT_WIDTH, V8_SENSOR_WIDTH,
+    is_v8_model,
+};
 use crate::schema::FloatBound;
 
 /// F32 elementary functions made of exactly reproducible operations.
@@ -33,7 +36,7 @@ pub mod math {
     #[must_use]
     pub fn exp(x: f32) -> f32 {
         let x = x.clamp(-60.0, 60.0);
-        let k = (x * 1.442_695).round_ties_even();
+        let k = (x * core::f32::consts::LOG2_E).round_ties_even();
         let r = (x - k * 0.693_359_4) - k * -0.000_212_194_44;
         let mut p = 0.000_198_756_92;
         p = p * r + 0.001_398_2;
@@ -266,6 +269,9 @@ v8_table! {
         cell_radius: Positive,
         /// Weight of the aim against the push genes in the colour.
         aim_tint: NonNegative,
+        /// Organisms per grid cell at which a body, seen from afar, is halfway
+        /// from its dimmest to its brightest.
+        half_brightness_density: Positive,
     }
 }
 
@@ -329,7 +335,11 @@ impl V8Config {
             ("source_radius", light.source_radius, FloatBound::Positive),
             ("source_speed", light.source_speed, FloatBound::NonNegative),
             ("amplitude", light.amplitude, FloatBound::NonNegative),
-            ("light_saturation", light.light_saturation, FloatBound::Positive),
+            (
+                "light_saturation",
+                light.light_saturation,
+                FloatBound::Positive,
+            ),
         ] {
             out.push(V8Number {
                 section: "v8.light",
@@ -376,17 +386,26 @@ pub fn validate_v8(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         if config.v8.is_some() {
             add(
                 "v8",
-                format!("[v8] requires a field-ecology-v8* model, got `{}`", config.model),
+                format!(
+                    "[v8] requires a field-ecology-v8* model, got `{}`",
+                    config.model
+                ),
             );
         }
         return;
     }
     let Some(v8) = config.v8.as_ref() else {
-        add("v8", "field-ecology-v8* models require a [v8] table".to_owned());
+        add(
+            "v8",
+            "field-ecology-v8* models require a [v8] table".to_owned(),
+        );
         return;
     };
     if config.contact.is_some() {
-        add("contact", "field-ecology-v8 has no contact rule (INV-08)".to_owned());
+        add(
+            "contact",
+            "field-ecology-v8 has no contact rule (INV-08)".to_owned(),
+        );
     }
     if config.v2.is_some()
         || config.v3.is_some()
@@ -395,7 +414,10 @@ pub fn validate_v8(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         || config.v6.is_some()
         || config.v7.is_some()
     {
-        add("v8", "field-ecology-v8 cannot be combined with [v2]..[v7]".to_owned());
+        add(
+            "v8",
+            "field-ecology-v8 cannot be combined with [v2]..[v7]".to_owned(),
+        );
     }
     let world = &config.world;
     if world.width != f64::from(world.grid_width) || world.height != f64::from(world.grid_height) {
@@ -424,15 +446,29 @@ pub fn validate_v8(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         );
     }
     if !(1..=V8_CHANNELS).contains(&v8.light.lit_channels) {
-        add("v8.light.lit_channels", format!("must be in 1..={V8_CHANNELS}"));
+        add(
+            "v8.light.lit_channels",
+            format!("must be in 1..={V8_CHANNELS}"),
+        );
     }
     if v8.light.mode == "patches" && !(1..=1024).contains(&v8.light.source_count) {
-        add("v8.light.source_count", "patches need 1..=1024 sources".to_owned());
+        add(
+            "v8.light.source_count",
+            "patches need 1..=1024 sources".to_owned(),
+        );
     }
     if v8.spawns_per_tick > config.population.maximum_count.min(4096) {
         add(
             "v8.spawns_per_tick",
             "must be <= 4096 and <= population.maximum_count".to_owned(),
+        );
+    }
+    // Both engines allocate an F16 genome for every slot when a world opens.
+    let genomes = u64::from(config.population.maximum_count) * u64::from(V8_GENOME_LENGTH) * 2;
+    if genomes > config.execution.maximum_allocated_genome_bytes {
+        add(
+            "execution.maximum_allocated_genome_bytes",
+            format!("population.maximum_count genomes need {genomes} bytes"),
         );
     }
     let controller = &config.controller;
@@ -465,10 +501,19 @@ mod tests {
         for i in -4000..=4000 {
             let x = i as f32 * 0.01;
             let truth = f64::from(x);
-            assert!((f64::from(math::exp(x)) / truth.exp() - 1.0).abs() < 4.0e-7, "exp {x}");
-            assert!((f64::from(math::tanh(x)) - truth.tanh()).abs() < 3.0e-7, "tanh {x}");
+            assert!(
+                (f64::from(math::exp(x)) / truth.exp() - 1.0).abs() < 4.0e-7,
+                "exp {x}"
+            );
+            assert!(
+                (f64::from(math::tanh(x)) - truth.tanh()).abs() < 3.0e-7,
+                "tanh {x}"
+            );
             let y = truth.exp() as f32;
-            assert!((f64::from(math::ln(y)) - f64::from(y).ln()).abs() < 4.0e-6, "ln {y}");
+            assert!(
+                (f64::from(math::ln(y)) - f64::from(y).ln()).abs() < 4.0e-6,
+                "ln {y}"
+            );
         }
     }
 
@@ -478,7 +523,13 @@ mod tests {
         let lane = Lane::new(0, LaneKind::Attempt, 0).unwrap();
         let (mut sum, mut squares, count) = (0.0_f64, 0.0_f64, 40_000);
         for entity in 0..count / 4 {
-            for word in rng.block(Address { stream: Stream::Birth, entity, ordinal: 0, lane, draw: 0 }) {
+            for word in rng.block(Address {
+                stream: Stream::Birth,
+                entity,
+                ordinal: 0,
+                lane,
+                draw: 0,
+            }) {
                 let z = f64::from(normal(word));
                 sum += z;
                 squares += z * z;

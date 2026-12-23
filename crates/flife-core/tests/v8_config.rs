@@ -11,6 +11,7 @@ fn swap(from: &str, to: &str) -> String {
     PRESET.replace(from, to)
 }
 
+#[expect(clippy::panic, reason = "test helper")]
 fn issues(text: &str) -> Vec<String> {
     match ValidatedConfig::from_toml(text) {
         Err(CoreError::InvalidConfig(found)) => found.into_iter().map(|i| i.path).collect(),
@@ -49,8 +50,11 @@ fn number_keys_are_unique_because_they_name_shader_constants() {
 #[test]
 fn a_changed_constant_changes_the_run_and_a_control_changes_the_model() {
     let base = ValidatedConfig::from_toml(PRESET).expect("preset validates");
-    let light = ValidatedConfig::from_toml(&swap("amplitude = 0.00516145", "amplitude = 0.004"))
-        .expect("dimmer light validates");
+    let light = ValidatedConfig::from_toml(&swap(
+        "amplitude = 0.0008290250601896186",
+        "amplitude = 0.0007",
+    ))
+    .expect("dimmer light validates");
     assert_ne!(base.config_hash(), light.config_hash());
     let control = ValidatedConfig::from_toml(&swap(
         "model = \"field-ecology-v8\"",
@@ -66,14 +70,47 @@ fn a_changed_constant_changes_the_run_and_a_control_changes_the_model() {
 #[test]
 fn rules_that_would_break_the_field_or_the_budget_are_refused() {
     for (from, to, path) in [
-        ("diffusion_max = 0.22", "diffusion_max = 0.4", "v8.field.diffusion_max"),
-        ("decay_min = 0.000217517", "decay_min = 0.0", "v8.field.decay_max"),
-        ("absorb_fraction = 0.229783", "absorb_fraction = 1.5", "v8.uptake.absorb_fraction"),
-        ("maximum_speed = 0.8", "maximum_speed = 2.0", "v8.motion.maximum_speed"),
-        ("mode = \"uniform\"", "mode = \"spotlights\"", "v8.light.mode"),
-        ("lit_channels = 3", "lit_channels = 33", "v8.light.lit_channels"),
+        (
+            "diffusion_max = 0.22",
+            "diffusion_max = 0.4",
+            "v8.field.diffusion_max",
+        ),
+        (
+            "decay_min = 0.00018377850891612192",
+            "decay_min = 0.0",
+            "v8.field.decay_max",
+        ),
+        (
+            "absorb_fraction = 0.30269200405999097",
+            "absorb_fraction = 1.5",
+            "v8.uptake.absorb_fraction",
+        ),
+        (
+            "maximum_speed = 0.8",
+            "maximum_speed = 2.0",
+            "v8.motion.maximum_speed",
+        ),
+        (
+            "mode = \"uniform\"",
+            "mode = \"spotlights\"",
+            "v8.light.mode",
+        ),
+        (
+            "lit_channels = 8",
+            "lit_channels = 33",
+            "v8.light.lit_channels",
+        ),
+        (
+            "maximum_count = 1572864",
+            "maximum_count = 2100000",
+            "execution.maximum_allocated_genome_bytes",
+        ),
         ("width = 512.0", "width = 256.0", "world.width"),
-        ("hidden_widths = [16]", "hidden_widths = [8]", "controller.hidden_widths"),
+        (
+            "hidden_widths = [16]",
+            "hidden_widths = [8]",
+            "controller.hidden_widths",
+        ),
     ] {
         let text = if from == "width = 512.0" {
             PRESET.replacen(from, to, 1)
@@ -81,12 +118,18 @@ fn rules_that_would_break_the_field_or_the_budget_are_refused() {
             swap(from, to)
         };
         let found = issues(&text);
-        assert!(found.iter().any(|p| p == path), "{path} missing from {found:?}");
+        assert!(
+            found.iter().any(|p| p == path),
+            "{path} missing from {found:?}"
+        );
     }
 }
 
 #[test]
 fn the_v8_table_belongs_only_to_v8_models() {
-    let found = issues(&swap("model = \"field-ecology-v8\"", "model = \"field-ecology-v7\""));
+    let found = issues(&swap(
+        "model = \"field-ecology-v8\"",
+        "model = \"field-ecology-v7\"",
+    ));
     assert!(found.iter().any(|p| p == "v8"), "{found:?}");
 }

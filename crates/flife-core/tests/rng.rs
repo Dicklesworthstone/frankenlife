@@ -205,6 +205,9 @@ fn semantic_blocks_match_numpy() {
     assert_eq!(founder.get(), 0x0002_0000_0003_0065);
     assert_eq!(lane(0, LaneKind::Attempt, 0).get(), 0x000a_0000_0000_0000);
     assert_eq!(lane(0, LaneKind::Position, 0).get(), 0x0009_0000_0000_0000);
+    assert_eq!(lane(0, LaneKind::Step, 0).get(), 0x000b_0000_0000_0000);
+    assert_eq!(lane(0, LaneKind::Channel, 0).get(), 0x000c_0000_0000_0000);
+    assert_eq!(lane(0, LaneKind::GeneGroup, 7).get(), 0x000d_0000_0000_0007);
 }
 
 #[test]
@@ -239,6 +242,9 @@ fn lanes_pack_injectively_and_refuse_overflow() {
         LaneKind::Direction,
         LaneKind::Position,
         LaneKind::Attempt,
+        LaneKind::Step,
+        LaneKind::Channel,
+        LaneKind::GeneGroup,
     ];
     let codes: HashSet<u64> = kinds.iter().map(|kind| kind.code()).collect();
     assert_eq!(codes.len(), kinds.len());

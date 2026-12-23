@@ -123,6 +123,14 @@ pub enum LaneKind {
     Position,
     /// A Bernoulli attempt, such as a parent's reproduction attempt.
     Attempt,
+    /// What one organism draws every tick of `field-ecology-v8`: its motion
+    /// noise, the grid cell it feeds from, a random input and its hazard.
+    Step,
+    /// One field channel's transport rates (`field-ecology-v8`).
+    Channel,
+    /// Four consecutive values of a packed genome, named by the group's
+    /// index (`field-ecology-v8`).
+    GeneGroup,
 }
 
 impl LaneKind {
@@ -140,6 +148,9 @@ impl LaneKind {
             Self::Direction => 8,
             Self::Position => 9,
             Self::Attempt => 10,
+            Self::Step => 11,
+            Self::Channel => 12,
+            Self::GeneGroup => 13,
         }
     }
 }

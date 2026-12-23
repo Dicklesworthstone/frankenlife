@@ -143,8 +143,9 @@ are no hidden defaults.
     NumPy-exact `PhiloxRng`, which is Philox4x64-10 of `counter + 1`.
   - Stream codes are frozen eight-byte ASCII tags: `founders`, `mutation`, `srcchems`, `srcpaths`, `srcplace`
     and (FL-011) `birthing`.
-  - A lane packs `candidate << 56 | kind << 48 | index` with frozen kind codes 1–10, and a neuron index
-    `layer << 32 | output << 16 | input`. A value out of range is refused (`Overflow`), never wrapped.
+  - A lane packs `candidate << 56 | kind << 48 | index` with frozen kind codes 1–13, and a neuron index
+    `layer << 32 | output << 16 | input`. A value out of range is refused (`Overflow`), never wrapped. Codes 11–13
+    (`Step`, `Channel`, `GeneGroup`) belong to `field-ecology-v8` (`flife-uew`).
   - Distinct addresses never share a block, because the counter map is injective and Philox is a bijection for
     a fixed key.
   - Nothing is stateful. A block depends on the seed and its address, never on worker, task order, storage slot,

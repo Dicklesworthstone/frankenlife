@@ -1,9 +1,18 @@
-# field-ecology-v8 under uniform light: 512 x 512 cells, up to 393,216 organisms.
+# field-ecology-v8 under even light: 512 x 512 cells, up to 1,572,864 organisms
+# (their genomes alone take 10 GB of memory).
 #
-# Light falls on every grid cell alike, so nothing outside the organisms can draw
-# a body's outline. In the scratch prototype this world grew rimmed cavities,
-# vacuolated bodies and closed compartments (bead flife-uew holds the evidence,
-# the controls and what they refuted).
+# Light falls on every grid cell alike, so the organisms alone draw every outline:
+# rimmed bodies, nested chambers, layered shells, scrolls and nets with holes. A
+# world without heredity shows only a thin dust of newcomers, and one without the
+# push only small solid lumps of one colour. Each control ran at these values with
+# seeds 22, 33 and 44 to tick 4,000 (table in the README).
+#
+# Selection: draw 15 of 16 random sets of constants (`flife v8 search`). Six draws
+# looked best by eye at tick 4,000 and ran on, to tick 8,000 with seeds 22 and 33
+# and to 12,000 with their own; this one kept its outlines best. Seeds 44, 55 and
+# 66 were tried only after that choice: all three show outlines, 55 the plainest.
+# How crisp they look varies with the seed and the tick. The seed below is one of
+# those the choice rested on.
 #
 # The V8 engine reads: seed, model, [world] grid size, [population] counts and
 # initial_energy, [execution] and [v8]. The other tables are what
@@ -12,7 +21,7 @@
 schema = "frankenlife.config.v1"
 name = "foam-uniform-v8"
 model = "field-ecology-v8"
-seed = 7007
+seed = 33
 
 [world]
 width = 512.0
@@ -33,9 +42,9 @@ tiny_energy_policy = "dissipate-and-record"
 tiny_energy_threshold = 1.0e-12
 
 [population]
-initial_count = 160000
-maximum_count = 393216
-initial_energy = 1.0
+initial_count = 640000
+maximum_count = 1572864
+initial_energy = 0.25
 initial_velocity = "zero"
 initial_positions = "uniform"
 capacity_policy = "pause-before-commit"
@@ -170,9 +179,9 @@ command_queue_capacity = 256
 control_queue_capacity = 16
 command_durability = "volatile-in-memory"
 render_queue_capacity = 3
-maximum_logical_genome_bytes = 4294967296
-maximum_allocated_genome_bytes = 4294967296
-maximum_total_bytes = 8589934592
+maximum_logical_genome_bytes = 12884901888
+maximum_allocated_genome_bytes = 12884901888
+maximum_total_bytes = 17179869184
 checkpoint_retained_bytes = 268435456
 observer_pressure_policy = "drop-observer-or-pause-unchanged-world"
 
@@ -210,47 +219,47 @@ spawns_per_tick = 64
 [v8.light]
 mode = "uniform"
 source_count = 0
-lit_channels = 3
+lit_channels = 8
 source_radius = 0.09
 source_speed = 0.0
-amplitude = 0.00516145
+amplitude = 0.0008290250601896186
 light_saturation = 3.0
 
 [v8.field]
 diffusion_min = 0.0791052
 diffusion_max = 0.22
-decay_min = 0.000217517
-decay_max = 0.00516367
+decay_min = 0.00018377850891612192
+decay_max = 0.004366097028365642
 
 [v8.sensing]
-presence_floor = 0.153361
+presence_floor = 0.20475525547958157
 gradient_gain = 3.0
 half_presence = 0.05
-energy_scale = 2.0
+energy_scale = 0.5
 
 [v8.uptake]
-absorb_fraction = 0.229783
-maximum_grant = 0.25
-diet_breadth = 1.91033
-cooperative_half_saturation = 0.4
-recycle_fraction = 0.987669
-aim_gain = 31.7498
+absorb_fraction = 0.30269200405999097
+maximum_grant = 0.0625
+diet_breadth = 3.696475089525555
+cooperative_half_saturation = 0.20772348056172169
+recycle_fraction = 0.8783447945680227
+aim_gain = 37.800445516601236
 
 [v8.motion]
-push_strength = 1.32113
-maximum_push = 0.110477
+push_strength = 1.368205057264239
+maximum_push = 0.08498472883233983
 gate_coupling = 0.809811
-damping = 0.562447
-noise = 0.0111951
+damping = 0.6618786578950906
+noise = 0.009067238762366786
 maximum_speed = 0.8
 
 [v8.life]
-upkeep = 0.0387162
+upkeep = 0.01910906846325941
 ageing_rate = 0.0004
-movement_cost = 0.01
-write_fraction = 0.054869
+movement_cost = 0.0025
+write_fraction = 0.07732401827484331
 hazard = 0.0002
-divide_minimum_energy = 1.33497
+divide_minimum_energy = 0.3772483504178134
 division_loss = 0.05
 bud_distance = 0.3
 
@@ -271,3 +280,4 @@ strong_push_fraction = 0.546343
 [v8.visual]
 cell_radius = 0.42
 aim_tint = 1.0
+half_brightness_density = 0.5

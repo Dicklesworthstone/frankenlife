@@ -1,4 +1,4 @@
-// Keep FilmProvenance CLI reproduction commands accurate across every V1–V7 film manifest.
+// Keep FilmProvenance CLI reproduction commands accurate across every V1–V8 film manifest.
 
 import { describe, expect, test } from "bun:test";
 
@@ -8,14 +8,19 @@ import { films } from "@/lib/media";
 import { reproduceCommands } from "./film-provenance";
 
 describe("FilmProvenance reproduceCommands", () => {
-  test("every V1–V7 film manifest emits its exact generation's CLI run command", () => {
-    expect(films.length).toBeGreaterThanOrEqual(17);
+  test("every V1–V8 film manifest emits its exact generation's CLI run command", () => {
+    expect(films.length).toBeGreaterThanOrEqual(18);
     for (const f of films) {
       const cmds = reproduceCommands(f, filmNotes[f.id]?.config);
       expect(cmds.length).toBeGreaterThanOrEqual(3);
       const runLine = cmds[1] ?? "";
       const model = f.world.model ?? "";
-      if (model.startsWith("field-ecology-v7")) {
+      if (model.startsWith("field-ecology-v8")) {
+        expect(runLine).toStartWith(`flife v8 run ${f.world.preset} `);
+        expect(runLine).toContain(`--ticks ${f.world.to.tick} `);
+        expect(runLine).toEndWith("--video world.mp4");
+        expect(cmds[2]).toContain(`from tick ${f.world.from.tick} on`);
+      } else if (model.startsWith("field-ecology-v7")) {
         expect(runLine).toStartWith("flife v7 run ");
         expect(runLine).toContain("--out-ckpt RUN/ckpt.flv7");
         expect(cmds[2]).toContain("flife v7 batch-render RUN/ckpt.flv7");

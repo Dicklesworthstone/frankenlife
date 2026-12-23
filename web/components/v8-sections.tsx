@@ -1,0 +1,246 @@
+"use client";
+
+// The Version 8 (`field-ecology-v8`) chapter: the worlds it grows, the rules behind them, what each control loses,
+// and what is not shown. Every picture and its counts are lib/v8-stills.json's (scripts/stills-v8.ts); the words and
+// the controls' seeds are lib/content.ts's (README.md, "FieldEcologyV8").
+
+import { useState } from "react";
+
+import { Reticle } from "@/components/franken";
+import { Reveal } from "@/components/reveal";
+import { WatchFilm } from "@/components/watch-film";
+import { filmNotes, v8Controls, v8Limits, v8Rules } from "@/lib/content";
+import { type V8Still, v8Stills } from "@/lib/media";
+import { cn, grouped } from "@/lib/utils";
+
+const byId = (id: string): V8Still => {
+  const found = v8Stills.stills.find((still) => still.id === id);
+  if (!found) throw new Error(`lib/v8-stills.json has no still ${id}`);
+  return found;
+};
+const percent = (share: number) => `${Math.round(share * 100)}%`;
+
+type View = { id: string; text: string };
+
+const PANELS: {
+  title: string;
+  views: View[];
+  label: string;
+  body: string;
+}[] = [
+  {
+    title: "Under broad lamps",
+    label: "Which picture of the tissue worlds",
+    views: [
+      { id: "v8-tissue-wide", text: "Whole" },
+      { id: "v8-tissue-organ", text: "Body 5×" },
+      { id: "v8-tissue-veins", text: "Veins 5×" },
+      { id: "v8-tissue-scroll", text: "Scroll 4×" },
+      { id: "v8-tissue-cells", text: "Cells 24×" },
+    ],
+    body: "The film's world: 96 wide lamps that never move. Bodies run into one another, join, and open holes and cavities. The close-ups come from two seeds, 55 and 71, that first ran after the settings were chosen.",
+  },
+  {
+    title: "Without lamps, and with small ones",
+    label: "Which picture of the smaller worlds",
+    views: [
+      { id: "v8-foam", text: "Even light" },
+      { id: "v8-bodies", text: "Small patches" },
+    ],
+    body: "Two worlds a quarter of the size, on 512 × 512 cells. Even light has no edges to copy, so every outline in it is the organisms' own. Small drifting patches keep each body apart.",
+  },
+];
+
+/** Two panels, each one still at a time: the broad-lamp worlds, near and far, and the two smaller worlds. */
+export function V8Worlds() {
+  const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
+  return (
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      {PANELS.map((panel, at) => {
+        const still = byId(chosen[at] ?? "");
+        return (
+          <Reveal key={panel.title} delay={at * 0.08}>
+            <article className="panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]">
+              <a
+                href={still.src}
+                className="focus-inset relative block aspect-square overflow-hidden rounded-t-[1.75rem] bg-black"
+                aria-label={`${still.label}, ${grouped(still.live)} alive: open the ${still.width} × ${still.height} still`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element -- static export; the manifest names the file */}
+                <img
+                  key={still.id}
+                  src={still.src}
+                  width={still.width}
+                  height={still.height}
+                  sizes="(min-width: 1024px) 50vw, 100vw"
+                  loading="lazy"
+                  decoding="async"
+                  alt={`${still.label}: ${still.caption}`}
+                  className="h-full w-full object-cover"
+                />
+                <Reticle inset={10} size={14} />
+                <span className="absolute right-3 bottom-3 rounded-full border border-white/10 bg-black/80 px-2.5 py-1 font-mono text-[11px] font-bold text-white tabular-nums backdrop-blur-md">
+                  {grouped(still.live)} alive
+                </span>
+              </a>
+              <div className="flex flex-1 flex-col p-5 sm:p-7">
+                <div role="group" aria-label={panel.label} className="flex flex-wrap gap-1.5">
+                  {panel.views.map((view) => {
+                    const on = view.id === still.id;
+                    return (
+                      <button
+                        key={view.id}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => setChosen((prev) => prev.map((id, index) => (index === at ? view.id : id)))}
+                        className={cn(
+                          "min-h-10 rounded-lg border px-3 text-[12.5px] font-bold transition-colors focus-visible:ring-2 focus-visible:ring-orange-300 focus-visible:outline-none",
+                          on
+                            ? "border-orange-300 bg-orange-300 text-black"
+                            : "border-white/10 text-slate-300 hover:border-white/25 hover:text-white",
+                        )}
+                      >
+                        {view.text}
+                      </button>
+                    );
+                  })}
+                </div>
+                <h3 className="mt-5 text-2xl font-extrabold tracking-tight text-white">{panel.title}</h3>
+                <p className="mt-3 text-[15px] leading-relaxed text-slate-300">{panel.body}</p>
+                <p className="mt-3 text-[13.5px] leading-relaxed text-slate-400">{still.caption}</p>
+                <p className="mt-3 font-mono text-[11px] leading-relaxed text-slate-500">
+                  {still.preset} · seed {still.seed} · tick {grouped(still.tick)} · {percent(still.empty)} of cells empty
+                </p>
+                {at === 0 ? (
+                  <div className="mt-auto pt-6">
+                    <WatchFilm id="v8-tissue" label={`Watch ${filmNotes["v8-tissue"]?.tab ?? "V8"} (4K60)`} />
+                  </div>
+                ) : null}
+              </div>
+            </article>
+          </Reveal>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The five rules, as a ruled list. */
+export function V8Rules() {
+  return (
+    <ol className="panel ruled overflow-hidden rounded-[1.75rem]">
+      {v8Rules.map((rule, at) => (
+        <li key={rule.name} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-1 p-5 sm:grid-cols-[2rem_14rem_minmax(0,1fr)] sm:p-6">
+          <span aria-hidden="true" className="font-mono text-sm text-[color:var(--chapter)] tabular-nums">
+            {at + 1}
+          </span>
+          <h3 className="text-base font-extrabold text-white">{rule.name}</h3>
+          <p className="col-start-2 text-[15px] leading-relaxed text-slate-400 sm:col-start-3">{rule.body}</p>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const CONDITIONS = [
+  { id: "v8-tissue-wide", name: "Full rules" },
+  { id: "v8-ctrl-no-heredity", name: "Offspring get random genomes" },
+  { id: "v8-ctrl-no-push", name: "Energy cannot push" },
+] as const;
+
+/** The film's world beside its two controls, then the organisms alive in all three kinds of world, seed by seed. */
+export function V8ControlsStrip() {
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {CONDITIONS.map(({ id, name }) => {
+          const still = byId(id);
+          return (
+            <figure key={id} className="panel relative h-full overflow-hidden rounded-[1.5rem]">
+              <a
+                href={still.src}
+                className="focus-inset relative block aspect-square rounded-t-[1.5rem] bg-black"
+                aria-label={`${name}, ${grouped(still.live)} alive: open the ${still.width} × ${still.height} still`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element -- static export; the manifest names the file */}
+                <img
+                  src={still.src}
+                  width={still.width}
+                  height={still.height}
+                  sizes="(min-width: 768px) 33vw, 100vw"
+                  loading="lazy"
+                  decoding="async"
+                  alt={`${name}: ${still.caption}`}
+                  className="h-full w-full object-cover"
+                />
+                <Reticle inset={10} size={14} />
+                <span className="absolute right-3 bottom-3 rounded-full border border-white/10 bg-black/80 px-2.5 py-1 font-mono text-[11px] font-bold text-white tabular-nums backdrop-blur-md">
+                  {grouped(still.live)} alive
+                </span>
+              </a>
+              <figcaption className="p-5">
+                <span className="text-base font-bold text-white">{name}</span>
+                <p className="mt-1.5 text-[13.5px] leading-relaxed text-slate-400">{still.caption}</p>
+              </figcaption>
+            </figure>
+          );
+        })}
+      </div>
+      <figure className="panel rounded-[1.75rem] p-5 sm:p-7">
+        <figcaption>
+          <h3 className="text-base font-bold text-white">Organisms alive, seed by seed</h3>
+          <p className="mt-1 text-[13.5px] leading-relaxed text-slate-400">
+            Every world starts from the same founders as its controls, and no birth was refused for lack of room.
+          </p>
+        </figcaption>
+        {/* Focusable, so a keyboard can scroll the table sideways on a phone (axe: scrollable-region-focusable). */}
+        <div tabIndex={0} role="region" aria-label="Organisms alive in each condition" className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[40rem] border-collapse text-left text-[13.5px] tabular-nums">
+            <thead>
+              <tr className="border-b border-white/10 text-xs text-slate-400">
+                <th scope="col" className="py-2 pr-4 font-medium">World</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Seeds</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Full rules</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Random genomes</th>
+                <th scope="col" className="py-2 font-medium">No push</th>
+              </tr>
+            </thead>
+            <tbody>
+              {v8Controls.map((row) => (
+                <tr key={row.preset} className="border-b border-white/[0.05] align-top last:border-b-0">
+                  <th scope="row" className="py-3 pr-4 font-bold text-white">
+                    {row.world}
+                    <span className="block font-mono text-[11px] font-normal text-slate-500">
+                      {row.preset}, tick {grouped(row.tick)}
+                    </span>
+                  </th>
+                  <td className="py-3 pr-4 text-slate-400">{row.seeds.join(" / ")}</td>
+                  <td className="py-3 pr-4 font-bold text-orange-200">{row.full.join(" / ")}</td>
+                  <td className="py-3 pr-4 text-slate-300">{row.fresh.join(" / ")}</td>
+                  <td className="py-3 text-slate-300">{row.noPush.join(" / ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </figure>
+    </div>
+  );
+}
+
+/** What Version 8 does not show, or still lacks. */
+export function V8Limits() {
+  return (
+    <ul className="grid grid-cols-1 gap-x-10 gap-y-6 rounded-[1.75rem] border border-amber-300/15 bg-amber-300/[0.03] p-6 sm:p-8 md:grid-cols-2">
+      {v8Limits.map((item) => (
+        <li key={item.title} className="flex gap-3">
+          <span aria-hidden="true" className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300/80" />
+          <div>
+            <h3 className="text-[15px] font-bold text-amber-100">{item.title}</h3>
+            <p className="mt-1 text-[14px] leading-relaxed text-slate-400">{item.body}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Atom, Cog, Dna, ExternalLink, Eye, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Sparkles, Terminal, Waves, Zap } from "lucide-react";
+import { Atom, Cog, Dna, Droplets, ExternalLink, Eye, FlaskConical, type LucideIcon, Microscope, ShieldCheck, Sparkles, Terminal, Waves, Zap } from "lucide-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 import { chapters, siteConfig } from "@/lib/content";
@@ -17,9 +17,13 @@ const ICONS: Record<string, LucideIcon> = {
   v5: Sparkles,
   v6: Atom,
   v7: Zap,
+  v8: Droplets,
   evidence: FlaskConical,
   lab: Terminal,
 };
+
+/** A chapter about one version of the model: "v2" to "v8". */
+const VERSION_CHAPTER = /^v\d+$/;
 
 const chapterColour = (index: number) => LINEAGE[index % LINEAGE.length] ?? "#4ade80";
 
@@ -108,11 +112,11 @@ export function SiteHeader() {
               />
               <span className="text-[15px] font-extrabold tracking-tight text-white">{siteConfig.name}</span>
             </a>
-            {/* From 1,024 px: the seven chapters fit beside the name and GitHub only on a screen >= 1,024 px wide,
+            {/* From 1,024 px: the chapters fit beside the name and GitHub only on a screen >= 1,024 px wide,
                 so narrower screens, tablets and phones held sideways included, get the dock. */}
             <nav aria-label="Chapters" className="hidden min-w-0 flex-1 justify-center lg:flex">
               <ul className="flex items-center gap-0.5">
-                {chapters.map((chapter, index) => {
+                {chapters.map((chapter) => {
                   const on = active === chapter.id;
                   return (
                     <li key={chapter.id}>
@@ -132,8 +136,8 @@ export function SiteHeader() {
                             on ? "scale-125 opacity-100" : "opacity-40 group-hover:opacity-80",
                           )}
                         />
-                        <span className="hidden font-mono text-[11px] text-slate-500 xl:inline">{String(index + 1).padStart(2, "0")}</span>
-                        {chapter.label}
+                        {/* "V8", not "Version 8": twelve full labels would run under the name and the GitHub button. */}
+                        {VERSION_CHAPTER.test(chapter.id) ? chapter.short : chapter.label}
                       </a>
                     </li>
                   );

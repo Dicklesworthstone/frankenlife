@@ -99,11 +99,14 @@ describe("cameraSpans", () => {
     expect(spans.reduce((sum, span) => sum + span.seconds, 0)).toBeCloseTo(3200 / 2 / 60, 12);
   });
 
-  test("V1–V5 films open on the whole torus for at least a third of their length; V6 & V7 open on hero macro, visit Voronoi microscopy and 1× wide", () => {
+  test("V1–V5 films open on the whole torus for at least a third of their length; V6 & V7 open on hero macro, visit Voronoi microscopy and 1× wide; V8 never leaves the whole torus", () => {
     for (const each of films) {
       const { world, video, render } = each;
       const spans = cameraSpans(render.camera?.keys ?? [], world.from.tick, world.to.tick, world.every, video.fps);
-      if (each.world.model?.startsWith("field-ecology-v6") || each.world.model?.startsWith("field-ecology-v7")) {
+      if (each.world.model?.startsWith("field-ecology-v8")) {
+        expect(render.camera).toBeNull();
+        expect(render.zoom).toBeUndefined();
+      } else if (each.world.model?.startsWith("field-ecology-v6") || each.world.model?.startsWith("field-ecology-v7")) {
         expect(spans[0]?.kind).toBe("hold");
         expect(spans[0]?.zoom ?? 0).toBeGreaterThanOrEqual(2.5);
         expect(spans[0]?.seconds ?? 0).toBeGreaterThanOrEqual(2);

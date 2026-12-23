@@ -29,18 +29,24 @@ function shotZooms(keys: { zoom: number }[]): string {
   return zooms.map((zoom) => `${zoom}×`).join(", ");
 }
 
-/** Build the exact CLI reproduction commands for any V1–V7 film manifest. */
+/** Build the exact CLI reproduction commands for any V1–V8 film manifest. */
 export function reproduceCommands(film: FilmManifest, noteConfig?: string): string[] {
   const { world, render } = film;
   const cfg = world.preset ?? noteConfig ?? "CONFIG";
   const filmTicks = Math.max(world.to.tick - world.from.tick, world.every);
+  const isV8 = world.model?.startsWith("field-ecology-v8") ?? false;
   const isV7 = world.model?.startsWith("field-ecology-v7") ?? false;
   const isV6 = world.model?.startsWith("field-ecology-v6") ?? false;
   const isV5 = world.model?.startsWith("field-ecology-v5") ?? false;
   const isV4 = world.model?.startsWith("field-ecology-v4") ?? false;
   const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
   const lines = ["# flife is `cargo run --release -p flife-cli --` in the repository"];
-  if (isV7) {
+  if (isV8) {
+    lines.push(
+      render.command.replace("OUT.mp4", "world.mp4"),
+      `# this film is that video from tick ${world.from.tick} on, encoded again for the web (web/scripts/media-v8.ts)`,
+    );
+  } else if (isV7) {
     lines.push(
       `flife v7 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.flv7`,
       render.command.replace("FRAMES", "frames"),
@@ -96,7 +102,10 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
   const isV5 = world.model?.startsWith("field-ecology-v5") ?? false;
   const isV6 = world.model?.startsWith("field-ecology-v6") ?? false;
   const isV7 = world.model?.startsWith("field-ecology-v7") ?? false;
+  const isV8 = world.model?.startsWith("field-ecology-v8") ?? false;
   const reproduce = reproduceCommands(film, note?.config);
+  /** How a frame's world is named: its digest, or for V8, which prints none, the picture flife drew of it. */
+  const mark = world.from.digest ? "digest" : "picture (SHA-256)";
 
   return (
     <article className="panel relative rounded-[1.75rem] p-6 sm:p-8">
@@ -120,8 +129,8 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
             <Row label="Founders" value={`${grouped(world.founders)} on a ${world.grid[0]} × ${world.grid[1]} field`} />
             <Row label="Evolved first" value={`${grouped(world.from.tick)} ticks (${seconds(world.from.tick).toFixed(0)} simulated seconds)`} />
             <Row label="Alive in the film" value={lowest === highest ? grouped(lowest) : `${grouped(lowest)} – ${grouped(highest)}`} />
-            <Row label="First digest" value={world.from.digest} mono />
-            <Row label="Last digest" value={world.to.digest} mono />
+            <Row label={`First ${mark}`} value={world.from.digest ?? world.from.picture ?? ""} mono />
+            <Row label={`Last ${mark}`} value={world.to.digest ?? world.to.picture ?? ""} mono />
           </dl>
         </div>
         <div>
@@ -167,7 +176,14 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
           <code>{reproduce.join("\n")}</code>
         </pre>
         <p className="px-4 pb-4 text-xs leading-relaxed text-slate-400">
-          {isV7 ? (
+          {isV8 ? (
+            <>
+              The run went from tick 0 to {grouped(world.to.tick)} on Apple M5 Ultra Metal, with no birth refused for
+              lack of room. A second run of the same preset drew the lossless first and last pictures named above. The
+              CPU reference and Metal agree bit for bit on the small V8 worlds the tests run; this large one ran on
+              Metal alone.
+            </>
+          ) : isV7 ? (
             <>
               The 100,000-tick Checkpoint v10 (<code>FLV7FILE</code>) and GPU-native 4K60 3D beveled-Voronoi film ran
               end-to-end on Apple M5 Ultra Metal ({render.controllers}, 89–213 ticks/s); Reference CPU (F64) and Apple

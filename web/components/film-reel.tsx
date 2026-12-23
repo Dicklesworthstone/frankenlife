@@ -8,7 +8,7 @@ import { filmNotes } from "@/lib/content";
 import { type FilmManifest, films } from "@/lib/media";
 import { cn } from "@/lib/utils";
 
-export type FilmVersionId = "v7" | "v6" | "v5" | "v4" | "v3" | "v2" | "v1";
+export type FilmVersionId = "v8" | "v7" | "v6" | "v5" | "v4" | "v3" | "v2" | "v1";
 
 export type FilmVersionMeta = {
   id: FilmVersionId;
@@ -19,6 +19,13 @@ export type FilmVersionMeta = {
 };
 
 export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
+  {
+    id: "v8",
+    badge: "V8",
+    label: "Tissues",
+    accent: "border-orange-400/75 bg-orange-500/18 text-white shadow-[0_0_28px_-10px_rgba(251,146,60,0.95)]",
+    dot: "bg-orange-300",
+  },
   {
     id: "v7",
     badge: "V7",
@@ -70,9 +77,10 @@ export const FILM_VERSIONS: readonly FilmVersionMeta[] = [
   },
 ];
 
-/** Map any committed film manifest to its engine version bucket (`v7`..`v1`). */
+/** Map any committed film manifest to its engine version bucket (`v8`..`v1`). */
 export function versionOfFilm(entry: FilmManifest): FilmVersionId {
   const model = entry.world.model ?? "";
+  if (model.includes("v8") || entry.id.startsWith("v8-")) return "v8";
   if (model.includes("v7") || entry.id.startsWith("v7-")) return "v7";
   if (model.includes("v6") || entry.id.startsWith("v6-")) return "v6";
   if (model.includes("v5") || entry.id.startsWith("v5-")) return "v5";
@@ -82,7 +90,7 @@ export function versionOfFilm(entry: FilmManifest): FilmVersionId {
   return "v1";
 }
 
-/** Group `manifests` by version in canonical `V5 -> V4 -> V3 -> V2 -> V1` order, omitting empty versions. */
+/** Group `manifests` by version, newest first (`FILM_VERSIONS`), omitting empty versions. */
 export function groupFilmsByVersion(
   manifests: readonly FilmManifest[] = films,
 ): { meta: FilmVersionMeta; films: FilmManifest[] }[] {
@@ -94,9 +102,9 @@ export function groupFilmsByVersion(
 
 /**
  * Two-tier version + film switcher for the hero specimen player:
- * 1. An always-visible 4-column version bar (`V4`, `V3`, `V2`, `V1`) with zero
- *    horizontal clipping so every generation of FrankenLife — including V1 — is
- *    one click away on desktop and mobile.
+ * 1. An always-visible version bar (`V8` to `V1`; two rows of four on a phone, one
+ *    row on a wide screen) with zero horizontal clipping, so every generation of
+ *    FrankenLife — including V1 — is one click away on desktop and mobile.
  * 2. A cleanly wrapped film tab bar for the selected version.
  *
  * One `<Film />` player stays mounted at a time (`key={shown.id}`), so only the
@@ -185,11 +193,11 @@ export function FilmReel({
     <div className={className}>
       {films.length > 1 ? (
         <div className="mb-3 space-y-2 px-1 lg:mb-4">
-          {/* Tier 1: Always-visible Engine Version switcher (V7, V6, V5, V4, V3, V2, V1) */}
+          {/* Tier 1: Always-visible Engine Version switcher (V8 to V1) */}
           <div
             role="group"
             aria-label="Choose simulation version"
-            className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 lg:grid-cols-7"
+            className="grid grid-cols-4 gap-1.5 lg:grid-cols-8"
           >
             {groups.map(({ meta, films: versionFilms }, at) => {
               const on = meta.id === activeVersion;

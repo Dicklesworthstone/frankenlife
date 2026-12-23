@@ -33,6 +33,7 @@ use crate::model::{
     V7_STATE_CHANNELS, dense_parameter_count, genome_bank_bytes, is_v2_model, is_v3_model,
     is_v4_model, is_v5_model, is_v6_model, is_v7_model, skip_recurrent_parameter_count,
     v4_brain_parameter_count, v5_brain_parameter_count, v6_brain_parameter_count,
+    V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_SENSOR_WIDTH, is_v8_model,
     v7_brain_parameter_count,
 };
 use crate::registry::{self, REGISTRY};
@@ -43,6 +44,7 @@ use crate::v4::{self, V4Abi, V4Feature};
 use crate::v5::{self, V5Abi, V5Feature};
 use crate::v6::{self, V6Abi, V6Feature};
 use crate::v7::{self, V7Abi, V7Feature};
+use crate::v8;
 
 /// Quantities derived while validating (plan A.2).
 #[derive(Debug, Clone, PartialEq)]
@@ -413,6 +415,11 @@ fn check_text(path: &str, text: &str, issues: &mut Issues) {
                 issues.add(path, problem);
             }
         }
+        p if p.starts_with("v8.") => {
+            if let Some(problem) = v8::validate_v8_text(p, text) {
+                issues.add(path, problem);
+            }
+        }
         _ => issues.add(path, "has no text format rule"),
     }
 }
@@ -436,6 +443,7 @@ pub fn validate(mut config: RunConfig) -> Result<ValidatedConfig, CoreError> {
     v5::validate_v5(&config, &mut issues.0);
     v6::validate_v6(&config, &mut issues.0);
     v7::validate_v7(&config, &mut issues.0);
+    v8::validate_v8(&config, &mut issues.0);
     let report = check_model(&config, &mut issues);
     match report {
         Some(report) if issues.0.is_empty() => Ok(ValidatedConfig { config, report }),
@@ -461,8 +469,9 @@ fn check_contact(config: &RunConfig, issues: &mut Issues) {
         || is_v5_model(model)
         || is_v6_model(model)
         || is_v7_model(model)
+        || is_v8_model(model)
     {
-        // `v3`..`v7` validators refuse legacy `[contact]` explicitly.
+        // `v3`..`v8` validators refuse legacy `[contact]` explicitly.
         return;
     }
     if is_v2_model(model) {
@@ -763,6 +772,12 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
             "independent-excitable-mlp-v7 belongs only to field-ecology-v7* models",
         );
     }
+    if family == "independent-channel-recurrent-mlp-v8" && !is_v8_model(&config.model) {
+        issues.add(
+            "controller.family",
+            "independent-channel-recurrent-mlp-v8 belongs only to field-ecology-v8* models",
+        );
+    }
 }
 
 /// The cross-key rules. Returns the report when every derived quantity
@@ -784,7 +799,26 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     let v5_model = is_v5_model(&config.model);
     let v6_model = is_v6_model(&config.model);
     let v7_model = is_v7_model(&config.model);
-    let default_parameter_count = if v7_model {
+    let default_parameter_count = if is_v8_model(&config.model) {
+        for (path, expected, got) in [
+            ("world.moment_channels", V8_CHANNELS, world.moment_channels),
+            ("controller.input_width", V8_SENSOR_WIDTH, controller.input_width),
+            ("controller.output_width", V8_ACTION_WIDTH, controller.output_width),
+        ] {
+            if got != expected {
+                issues.add(path, format!("field-ecology-v8 needs {expected}, got {got}"));
+            }
+        }
+        if sensors.schema != "channel-weber-104-v8" {
+            issues.add(
+                "sensors.schema",
+                "field-ecology-v8 requires sensors.schema = \"channel-weber-104-v8\"",
+            );
+        }
+        // The whole genome counts, inherited chemistry included: it is what
+        // each organism stores.
+        Ok(u64::from(V8_GENOME_LENGTH))
+    } else if v7_model {
         if world.moment_channels != V7_STATE_CHANNELS {
             issues.add(
                 "world.moment_channels",

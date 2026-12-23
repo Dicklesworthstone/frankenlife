@@ -121,7 +121,7 @@ fn scope_of(section: &str, key: &str) -> Scope {
         ("", _) => Scope::Run,
         ("execution", "determinism" | "math_mode") => Scope::Numerics,
         ("execution", _) => Scope::Execution,
-        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual" | "v6.visual" | "v7.visual", _) => {
+        ("presentation" | "recording" | "persistence" | "v2.visual" | "v3.visual" | "v4.visual" | "v5.visual" | "v6.visual" | "v7.visual" | "v8.visual", _) => {
             Scope::Presentation
         }
         _ => Scope::Model,
@@ -2167,6 +2167,21 @@ pub fn fields(config: &RunConfig) -> Vec<Field<'_>> {
         r.text("v7.visual", "color_mode", &vis.color_mode);
         r.boolean("v7.visual", "show_barriers", vis.show_barriers);
         r.float("v7.visual", "exposure", vis.exposure, U::Dimensionless, Positive);
+    }
+
+    if let Some(v8) = &config.v8 {
+        r.int("v8", "cooldown_ticks", v8.cooldown_ticks, U::Ticks, Any);
+        r.int("v8", "spawns_per_tick", v8.spawns_per_tick, U::Count, Any);
+        r.text("v8.light", "mode", &v8.light.mode);
+        r.int("v8.light", "source_count", v8.light.source_count, U::Count, Any);
+        r.int("v8.light", "lit_channels", v8.light.lit_channels, U::Count, AtLeastOne);
+        // Every table's keys must stay together, so the light's integers come
+        // first and the rest of the table follows from the shared list.
+        let numbers = v8.numbers();
+        let light = numbers.iter().filter(|n| n.section == "v8.light");
+        for n in light.chain(numbers.iter().filter(|n| n.section != "v8.light")) {
+            r.float(n.section, n.key, n.value, U::Dimensionless, n.bound);
+        }
     }
 
     r.0

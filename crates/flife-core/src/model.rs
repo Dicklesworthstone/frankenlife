@@ -188,6 +188,49 @@ pub const FIELD_ECOLOGY_V7_FRESH_OFFSPRING: &str = "field-ecology-v7-fresh-offsp
 /// `gene_id` and `interact_k` traits mutate normally (neural agency control).
 pub const FIELD_ECOLOGY_V7_FIXED_CONTROLLER: &str = "field-ecology-v7-fixed-controller";
 
+/// Pure-field ecology of 32 independent energy channels (`field-ecology-v8`):
+/// inherited per-channel energy values, pushes and uptake rates, cooperative
+/// shared uptake, and aimed waste. No rule names two organisms.
+pub const FIELD_ECOLOGY_V8: &str = "field-ecology-v8";
+
+/// [`FIELD_ECOLOGY_V8`] with founder-drawn newborn genomes (no heredity control).
+pub const FIELD_ECOLOGY_V8_FRESH_OFFSPRING: &str = "field-ecology-v8-fresh-offspring";
+
+/// [`FIELD_ECOLOGY_V8`] with every field push switched off (no taxis control).
+pub const FIELD_ECOLOGY_V8_NO_PUSH: &str = "field-ecology-v8-no-push";
+
+/// Whether `model` names one of the three `field-ecology-v8*` models.
+#[must_use]
+pub fn is_v8_model(model: &str) -> bool {
+    matches!(
+        model,
+        FIELD_ECOLOGY_V8 | FIELD_ECOLOGY_V8_FRESH_OFFSPRING | FIELD_ECOLOGY_V8_NO_PUSH
+    )
+}
+
+/// Independent energy channels in `field-ecology-v8`.
+pub const V8_CHANNELS: u32 = 32;
+
+/// `field-ecology-v8` network inputs: 32 levels, 64 relative gradients, 8 body scalars.
+pub const V8_SENSOR_WIDTH: u32 = 104;
+
+/// `field-ecology-v8` recurrent hidden width.
+pub const V8_RECURRENT_WIDTH: u32 = 16;
+
+/// `field-ecology-v8` network outputs: division, birth share, write gate,
+/// write amount, 32 waste aims and 32 uptake gates.
+pub const V8_ACTION_WIDTH: u32 = 68;
+
+/// `field-ecology-v8` inherited chemistry: 32 energy values, 32 pushes,
+/// 32 uptake rates, damping, push gain and two unused values.
+pub const V8_CHEMISTRY_GENES: u32 = 100;
+
+/// Heritable values of one `field-ecology-v8` genome: the chemistry, then
+/// input weights, recurrent weights, hidden biases, output weights and output biases.
+pub const V8_GENOME_LENGTH: u32 = V8_CHEMISTRY_GENES
+    + V8_RECURRENT_WIDTH * (V8_SENSOR_WIDTH + V8_RECURRENT_WIDTH + 1)
+    + V8_ACTION_WIDTH * (V8_RECURRENT_WIDTH + 1);
+
 /// Whether `model` names one of the four `field-ecology-v2*` models.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {

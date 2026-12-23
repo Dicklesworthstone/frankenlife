@@ -447,6 +447,39 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V7-EPIC, §15.3, §21.6",
         "V7-01",
     ),
+    entry("field-ecology-v8", Role::Model, "V8-EPIC, §17.2", "V8-01"),
+    entry(
+        "field-ecology-v8-fresh-offspring",
+        Role::Model,
+        "V8-EPIC, §15.3, §21.6",
+        "V8-01",
+    ),
+    entry(
+        "field-ecology-v8-no-push",
+        Role::Model,
+        "V8-EPIC, §15.3, §21.6",
+        "V8-01",
+    ),
+    entry(
+        "channel-weber-104-v8",
+        Role::SensorSchema,
+        "V8-01",
+        "V8-01",
+    ),
+    entry(
+        "independent-channel-recurrent-mlp-v8",
+        Role::ControllerFamily,
+        "V8-01",
+        "V8-01",
+    ),
+    entry(
+        "channel-104-68-catalog-v8",
+        Role::TopologyCatalog,
+        "V8-01",
+        "V8-01",
+    ),
+    entry("metal-v8", Role::Backend, "V8-03", "V8-03"),
+    entry("channel-voronoi-v8", Role::ColorMapping, "V8-05", "V8-05"),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-field::tests/field_layout.rs::minimum_image_is_half_open_and_adds_no_rounding",

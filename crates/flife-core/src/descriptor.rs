@@ -14,7 +14,9 @@ use std::fmt::Write as _;
 
 use crate::canonical::Sha256Digest;
 use crate::config::CONFIG_SCHEMA;
-use crate::model::{is_v2_model, is_v3_model, is_v4_model, is_v5_model, is_v6_model, is_v7_model};
+use crate::model::{
+    is_v2_model, is_v3_model, is_v4_model, is_v5_model, is_v6_model, is_v7_model, is_v8_model,
+};
 use crate::registry::{self, AlgorithmEntry};
 use crate::schema::{self, Kind, Scope, Value};
 use crate::validate::ValidatedConfig;
@@ -42,6 +44,7 @@ impl ModelDescriptor {
         let v5_model = is_v5_model(&config.config().model);
         let v6_model = is_v6_model(&config.config().model);
         let v7_model = is_v7_model(&config.config().model);
+        let v8_model = is_v8_model(&config.config().model);
         let _ = writeln!(canonical, "{DESCRIPTOR_SCHEMA}");
         let _ = writeln!(canonical, "model\t{}", config.config().model);
         let _ = writeln!(canonical, "config-schema\t{CONFIG_SCHEMA}");
@@ -98,6 +101,9 @@ impl ModelDescriptor {
                 }
                 (Kind::Text, Value::Str(text)) if v7_model && path.starts_with("v7.") => {
                     let _ = writeln!(canonical, "v7_mode\t{path}\t{text}");
+                }
+                (Kind::Text, Value::Str(text)) if v8_model && path.starts_with("v8.") => {
+                    let _ = writeln!(canonical, "v8_mode\t{path}\t{text}");
                 }
                 _ => {}
             }
@@ -165,6 +171,10 @@ impl ModelDescriptor {
                 v7.inv08_pure_field()
             );
             let _ = writeln!(canonical, "v7_abi\t{}", v7.abi().descriptor_tag());
+        }
+        if v8_model {
+            let _ = writeln!(canonical, "v8_inv08_pure_field\ttrue");
+            let _ = writeln!(canonical, "v8_abi\t{}", crate::v8::V8Config::abi_tag());
         }
         let digest = Sha256Digest::of(canonical.as_bytes());
         Self {

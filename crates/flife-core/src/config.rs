@@ -16,6 +16,7 @@ use crate::v4::{V4Abi, V4Config, V4Feature};
 use crate::v5::{V5Abi, V5Config, V5Feature};
 use crate::v6::{V6Abi, V6Config, V6Feature};
 use crate::v7::{V7Abi, V7Config, V7Feature};
+use crate::v8::V8Config;
 
 /// The configuration schema this build reads.
 pub const CONFIG_SCHEMA: &str = "frankenlife.config.v1";
@@ -102,6 +103,10 @@ pub struct RunConfig {
     /// Omitted when `None` so all earlier canonical TOML hashes stay byte-identical.
     #[serde(default)]
     pub v7: Option<V7Config>,
+    /// `[v8]`: 32-channel pure-field ecology for `field-ecology-v8*` models.
+    /// Omitted when `None` so all earlier canonical TOML hashes stay byte-identical.
+    #[serde(default)]
+    pub v8: Option<V8Config>,
 }
 
 /// `[contact]` (plan §5.4): the contact models' body and its adhesion.

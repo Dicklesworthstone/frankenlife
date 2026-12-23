@@ -336,6 +336,68 @@ Stage-1 (`V2-10`), Stage-2 (`V2-17`, `104 / 104` multi-seed `320×320` runs), an
   - `presets/matchboard-giant-v4.toml` (`1024×1024`, `512²` field, `cap = 1,048,576` — `395,162` live cells, peak `468,968`, `194` lineages, `0` refused births; `270.7 tps` on Apple M5 Ultra Metal vs `165.2 tps` on 1× RTX 4090)
 - **Measured V4 Gate G4 parity, matched-seed causal ablations, 3-seed Gate G9 ensemble & honest residuals:** Full results — including `5–55 ppb` Metal↔CUDA relative energy parity, `1.7e-5` CPU↔GPU parity, `5.00e-11` CPU-resume `INV-03` closure at `113,655` cells, `0` `compute-sanitizer --tool memcheck` errors, Full V4 winning `3/3` held-out seeds against `fixed-controller` (`+2.7×` pop, `+4.0×` speed, `+17×` predation, `+10×` clonal divergence), `chemistry-only`, and `fresh-offspring` (`0` alive), and live interactive macOS Metal rendering in `flife-studio` — live in [`experiments/v4_emergence/README.md`](experiments/v4_emergence/README.md).
 
+### Modular extension: FieldEcologyV8
+
+`field-ecology-v8` goes back to a strictly pure field (`INV-08`): organisms never touch, bite or stick to each other.
+They meet only through 32 separate kinds of energy, each spreading and fading at its own rate. Every organism inherits
+which kinds it eats and which pull or push it, plus its own 104 → 16 recurrent → 68 controller (3,192 F16 values). Energy
+is scarce and organisms return part of what they spend, so neighbours live on each other's leavings.
+
+```bash
+flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every 500 \
+  --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
+flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
+flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 search presets/foam-uniform-v8.toml --out out/search --draws 16    # random sets of constants, judged by eye
+scripts/studio.sh presets/bodies-patches-v8.toml                            # live window
+```
+
+**Observed** on an Apple M5 Ultra (Metal), `bodies-patches-v8` at tick 3,000, seeds 9775 / 22 / 33, no birth refused:
+
+| Rules | Organisms | Empty cells | By eye, in all three seeds |
+|---|---|---|---|
+| Full | 289k / 306k / 363k | 73 / 69 / 65% | separate bodies with cages, shells, nuclei and tails |
+| Offspring get random genomes | 30k / 42k / 50k | 92 / 89 / 87% | faint speckled smudges |
+| No push | 20k / 43k / 44k | 96 / 92 / 92% | tiny one-coloured specks |
+| Every kind of energy spreads alike | 313k / 327k / 326k | 70 / 68 / 68% | bodies as rich as under full rules |
+| Light patches held still | 279k / 301k / 333k | 71 / 69 / 69% | round, still bodies with nuclei and rings, no tails |
+| Even light, same mean | 412k / 510k / 521k | 15 / 11 / 11% | continuous foam, no separate bodies |
+
+So heredity and the push are both needed. The drifting light patches separate the bodies, and their motion draws the
+tails; the cages, rings and nuclei come from the organisms, since they also form under still, smooth patches.
+
+`foam-uniform-v8` asks the harder question: what do organisms draw when light falls on every cell alike? Its constants
+are one of 16 random draws from `flife v8 search`. At tick 4,000, seeds 22 / 33 / 44, no birth refused:
+
+| Rules, even light | Organisms | Empty cells | By eye, in all three seeds |
+|---|---|---|---|
+| Full | 378k / 379k / 339k | 23 / 22 / 29% | rimmed bodies, nested chambers, scrolls and nets with holes, packed side by side |
+| Offspring get random genomes | 22k / 25k / 23k | 93 / 92 / 93% | a thin dust of newcomers |
+| No push | 173k / 227k / 202k | 66 / 57 / 61% | small solid lumps of one colour, no rims or chambers |
+| Every kind of energy spreads alike | 419k / 415k / 422k | 17 / 21 / 20% | as rich as under full rules |
+
+Seeds 44, 55 and 66 were first run after the constants were chosen, and all three show such outlines; how crisp they are
+varies with the seed and the tick. Seed 33 ran on to tick 20,000 (434k organisms) and grew spirals. In the largest, over
+its last 800 ticks, orange gave way to maroon, maroon to blue and blue to orange: a one-way loop, as in
+rock-paper-scissors. That is one spiral in one run, and a colour shows where an organism returns its energy, not its
+family.
+
+The same even-light rules on 1,024 × 1,024 cells, seed 33 alone, held 1,688,394 organisms at tick 8,000: a patchwork of
+tissues with different textures, 17% of cells empty, no family above 11%, at 31 ticks a second beside other work.
+
+Longer and larger runs of the patchy world, no birth refused:
+
+- `bodies-patches-v8` for 100,000 ticks, seed 9775 alone: 341k organisms at tick 5,000, 684k at 50,000 and 710k at
+  100,000, with 58 to 64% of cells empty from tick 25,000 on. Shelled and caged bodies last the whole run, but colours
+  narrow: the largest family holds 26 to 32% from tick 15,000 on.
+- `bodies-patches-large-v8` (1,024 × 1,024 cells), seeds 9775 / 22 / 33: 1.26 / 1.23 / 1.33 million organisms at tick
+  3,000 with about 70% of cells empty, the same kinds of body in each. Seed 9775 reached 1,705,147 at tick 6,000, still
+  growing, with 14,836 families, at 19 ticks a second beside other work.
+
+Limits: the constants were picked by eye from random draws, and "by eye" above is Claude's reading of the pictures, not a
+human review. The CPU reference and Metal agree bit for bit on the small worlds the tests run; the large worlds ran on
+Metal alone.
+
 ---
 
 ## Why the scale is hard
@@ -799,6 +861,7 @@ flife experiment            # seed ensembles, sweeps and ablations against a con
 flife discover              # a pinned discovery bundle: reference, selection, thumbnail, full-world export, local package (exists)
 flife transplant            # a local package grafted into a founded host, as a run that resumes (exists)
 flife analyze <dir> <dir>…  # experiments' cataloged effects pooled by condition, refused unless comparable (exists)
+flife v8 run | search       # field-ecology-v8 worlds: counts, pictures, films and checkpoints; random draws of its constants (exists)
 flife render                # simulation-time frames and video through FrankenManim (including 4K60 and V2 overlays); render --run-dir continues from checkpoint (exists)
 flife-studio <preset>       # the interactive microscope + headless 1080p/4K Cinema --export (exists, macOS)
 ```

@@ -15,7 +15,7 @@ use flife_field::v8::{CELL_WORDS, CHANNELS, V8Cell, V8Medium, V8Source, v8_table
 use flife_field::v8_state::V8State;
 use ft_kernel_metal::compute::{Grid, MathMode, Pipeline};
 
-use crate::owner::{Binding, Buffer, DeviceOwner, Kernel, Limits, metal};
+use crate::owner::{Binding, Buffer, DeviceOwner, Kernel, Limits, Owned, metal};
 
 const KERNELS: &str = include_str!("v8_kernels.metal");
 const GENOME: usize = flife_core::model::V8_GENOME_LENGTH as usize;
@@ -30,6 +30,10 @@ const CLOCK_WORDS: usize = 18;
 const CLOCK_ROW: usize = 12;
 /// The word of `Clock::newcomers`.
 const CLOCK_NEWCOMERS: usize = 14;
+/// The word of `View::slot`.
+const VIEW_SLOT: usize = 7;
+/// `u32` words of one organism: body, genome and memory.
+const SPECIMEN_WORDS: usize = CELL_WORDS + (GENOME + HIDDEN) / 2;
 
 /// Cumulative counts since the world was founded or restored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,6 +52,19 @@ pub struct V8Counters {
     pub refused: u64,
     /// Live organisms.
     pub population: u64,
+}
+
+/// One organism with everything it inherited and remembers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V8Specimen {
+    /// The slot it keeps for life.
+    pub slot: usize,
+    /// Its body.
+    pub cell: V8Cell,
+    /// Its 3,192 binary16 genes.
+    pub genome: Vec<u16>,
+    /// Its 16 binary16 memory values.
+    pub hidden: Vec<u16>,
 }
 
 /// What one picture shows.
@@ -80,6 +97,7 @@ struct Pipelines {
     clear: Pipeline,
     splat: Pipeline,
     shade: Pipeline,
+    fetch: Pipeline,
 }
 
 struct Buffers {
@@ -99,12 +117,15 @@ struct Buffers {
     clock: Buffer<u32>,
     deaths: Buffer<u32>,
     view: Buffer<u32>,
+    specimen: Buffer<u32>,
 }
 
+/// One picture size's buffers, given back to the device when the size changes.
 struct Canvas {
     pixels: usize,
-    nearest: Buffer<u32>,
-    rgba: Buffer<u32>,
+    nearest: Owned<u32>,
+    crowd: Owned<u32>,
+    rgba: Owned<u32>,
 }
 
 /// A `field-ecology-v8` world resident on the Metal device.
@@ -253,7 +274,10 @@ impl V8MetalWorld {
         // The kernels take the seed alone, so refuse another random family.
         SemanticRng::from_config(&config)?;
         let sources = medium.sources(&v8)?;
-        let owner = DeviceOwner::open(Limits::UNBOUNDED)?;
+        let owner = DeviceOwner::open(Limits {
+            bytes: config.config().execution.maximum_total_bytes,
+            ..Limits::UNBOUNDED
+        })?;
         let source = prelude(&config, &v8, &medium, sources.len()) + KERNELS;
         let library = owner.library(&source, MathMode::Safe)?;
         let pipeline = |name: &str| library.pipeline(name).map_err(metal);
@@ -272,6 +296,7 @@ impl V8MetalWorld {
             clear: pipeline("v8_clear")?,
             splat: pipeline("v8_splat")?,
             shade: pipeline("v8_shade")?,
+            fetch: pipeline("v8_fetch")?,
         };
         let slots = config.config().population.maximum_count as usize;
         let densities = medium.cells() * CHANNELS;
@@ -296,6 +321,7 @@ impl V8MetalWorld {
             clock: owner.zeroed(CLOCK_WORDS)?,
             deaths: owner.zeroed(1)?,
             view: owner.zeroed(8)?,
+            specimen: owner.zeroed(SPECIMEN_WORDS)?,
         };
         Ok(Self {
             config,
@@ -472,6 +498,12 @@ impl V8MetalWorld {
         Ok(())
     }
 
+    /// The device's name.
+    #[must_use]
+    pub fn device_name(&self) -> String {
+        self.owner.device_name()
+    }
+
     /// Read the cumulative counters.
     ///
     /// # Errors
@@ -527,8 +559,71 @@ impl V8MetalWorld {
         Ok(cells.iter().map(V8Cell::from_words).collect())
     }
 
+    /// Read one slot back and nothing else; `None` when nobody lives there.
+    ///
+    /// # Errors
+    /// [`CoreError`] from the device.
+    pub fn specimen(&self, slot: usize) -> Result<Option<V8Specimen>, CoreError> {
+        let slots = self.config.config().population.maximum_count as usize;
+        if slot >= slots {
+            return Ok(None);
+        }
+        let (b, p) = (&self.buffers, &self.pipelines);
+        self.owner.write_slice(b.view, VIEW_SLOT, &[slot as u32])?;
+        self.owner.submit_batch(&[Kernel {
+            pipeline: &p.fetch,
+            bindings: &[
+                b.cells.reads(),
+                b.genomes.reads(),
+                b.hidden.reads(),
+                b.view.reads(),
+                b.specimen.writes(),
+            ],
+            grid: cover(SPECIMEN_WORDS, &p.fetch),
+        }])?;
+        let mut words = [0; SPECIMEN_WORDS];
+        self.owner.read_back(b.specimen, &mut words)?;
+        let Some((body, rest)) = words.split_first_chunk::<CELL_WORDS>() else {
+            return Ok(None);
+        };
+        let cell = V8Cell::from_words(body);
+        let (genome, hidden) = rest.split_at(GENOME / 2);
+        Ok(cell.alive().then(|| V8Specimen {
+            slot,
+            cell,
+            genome: unpack(genome),
+            hidden: unpack(hidden),
+        }))
+    }
+
+    /// The slot of the organism nearest to `at` and no farther than `reach`
+    /// grid cells, across the world's edges. The lower identity wins a tie.
+    ///
+    /// # Errors
+    /// [`CoreError`] from the device.
+    pub fn nearest(&self, at: [f32; 2], reach: f32) -> Result<Option<usize>, CoreError> {
+        let size = [self.medium.width as f32, self.medium.height as f32];
+        let apart = |cell: &V8Cell| {
+            let [dx, dy] = [0, 1].map(|axis| {
+                let d = (cell.pos[axis] - at[axis]).rem_euclid(size[axis]);
+                d.min(size[axis] - d)
+            });
+            dx * dx + dy * dy
+        };
+        let cells = self.cells()?;
+        Ok(cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.alive())
+            .map(|(slot, cell)| (apart(cell), cell.id, slot))
+            .filter(|(d, _, _)| *d <= reach * reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, _, slot)| slot))
+    }
+
     /// Draw the world as `width x height` RGBA bytes: each organism is a disc
-    /// of `v8.visual.cell_radius`, cut where a neighbour is nearer.
+    /// of `v8.visual.cell_radius`, cut where a neighbour is nearer. From afar,
+    /// where discs overlap too much to count, crowded places are brighter.
     ///
     /// # Errors
     /// [`CoreError`] for an empty or nonfinite view, or from the device.
@@ -550,10 +645,13 @@ impl V8MetalWorld {
             Some(canvas) if canvas.pixels == pixels => canvas,
             _ => Canvas {
                 pixels,
-                nearest: self.owner.zeroed(pixels * 2)?,
-                rgba: self.owner.zeroed(pixels)?,
+                nearest: self.owner.zeroed_owned(pixels * 2)?,
+                crowd: self.owner.zeroed_owned(self.medium.cells())?,
+                rgba: self.owner.zeroed_owned(pixels)?,
             },
         };
+        let nearest = canvas.nearest.buffer();
+        let (crowd, rgba) = (canvas.crowd.buffer(), canvas.rgba.buffer());
         let words = [
             view.centre[0].to_bits(),
             view.centre[1].to_bits(),
@@ -570,22 +668,30 @@ impl V8MetalWorld {
         self.owner.submit_batch(&[
             Kernel {
                 pipeline: &p.clear,
-                bindings: &[canvas.nearest.writes(), b.view.reads()],
-                grid: cover(pixels, &p.clear),
+                bindings: &[nearest.writes(), b.view.reads(), crowd.writes()],
+                grid: cover(pixels.max(self.medium.cells()), &p.clear),
             },
             Kernel {
                 pipeline: &p.splat,
-                bindings: &[b.cells.reads(), canvas.nearest.writes(), b.view.reads()],
+                bindings: &[
+                    b.cells.reads(),
+                    nearest.writes(),
+                    b.view.reads(),
+                    crowd.writes(),
+                ],
                 grid: cover(slots, &p.splat),
             },
             Kernel {
                 pipeline: &p.shade,
                 bindings: &[
-                    canvas.nearest.reads(),
+                    nearest.reads(),
                     b.cells.reads(),
                     b.tints.reads(),
                     b.view.reads(),
-                    canvas.rgba.writes(),
+                    rgba.writes(),
+                    crowd.reads(),
+                    b.genomes.reads(),
+                    b.hidden.reads(),
                 ],
                 grid: Grid::grid_2d(
                     view.width.div_ceil(8) as usize,
@@ -596,7 +702,7 @@ impl V8MetalWorld {
             },
         ])?;
         let mut packed = vec![0; pixels];
-        self.owner.read_back(canvas.rgba, &mut packed)?;
+        self.owner.read_back(rgba, &mut packed)?;
         self.canvas = Some(canvas);
         Ok(packed.iter().flat_map(|word| word.to_le_bytes()).collect())
     }

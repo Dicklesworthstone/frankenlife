@@ -21,7 +21,9 @@ constant int GENOME = OUTPUT_BIASES + OUTPUTS;
 constant uint BLOCK = 256;
 constant uint BLOCKS = (SLOTS + BLOCK - 1u) / BLOCK;
 constant float QUANTA = 65536.0f;
-constant ulong LANE_WEIGHT = 2ul << 48, LANE_POSITION = 9ul << 48, LANE_ATTEMPT = 10ul << 48;
+// flife_core::rng::LaneKind's frozen codes.
+constant ulong LANE_POSITION = 9ul << 48, LANE_ATTEMPT = 10ul << 48;
+constant ulong LANE_STEP = 11ul << 48, LANE_GENES = 13ul << 48;
 
 struct Cell {
     packed_float2 pos;
@@ -30,6 +32,7 @@ struct Cell {
     uint age;
     packed_uint2 id;
     packed_uint2 lineage;
+    packed_uint2 key; // what its random draws are addressed by
 };
 
 // Counters that live on the device between ticks.
@@ -184,10 +187,30 @@ kernel void v8_settle(device float* field [[buffer(0)]], device int* quanta [[bu
 }
 
 // ------------------------------------------------------------------- organisms
+// Aim: a sharp softmax of 32 wishes. Returns the sum of the shares.
+inline float aim_at(thread const float* wish, thread float* aim) {
+    float best = wish[0], total = 0.0f;
+    for (int c = 1; c < F; ++c) best = max(best, wish[c]);
+    for (int c = 0; c < F; ++c) {
+        aim[c] = fexp(P_aim_gain * (wish[c] - best));
+        total += aim[c];
+    }
+    return total;
+}
+// An organism's colour: its push genes and its aim.
+inline float3 hue_of(device const half* gene, thread const float* aim, float total) {
+    float3 hue = float3(0.0f);
+    for (int c = 0; c < F; ++c) {
+        float z = float(gene[PUSH + c]) + P_aim_tint * aim[c] / total, turn = float(c) * 2.399963f;
+        hue += float3(z * cos(turn), z * sin(turn), float(gene[c]) * ((c * 7) % 5 < 2 ? 1.0f : -0.7f));
+    }
+    return hue;
+}
+
 kernel void v8_count(device const Cell* cells [[buffer(0)]], device atomic_uint* counts [[buffer(1)]],
                      device const Clock& clock [[buffer(2)]], uint i [[thread_position_in_grid]]) {
     if (i >= SLOTS || !alive(cells[i].id)) return;
-    Words w = philox(S_BIRTH, wide(cells[i].id), clock.tick, LANE_POSITION, 0ul);
+    Words w = philox(S_BIRTH, wide(cells[i].key), clock.tick, LANE_STEP, 0ul);
     atomic_fetch_add_explicit(&counts[standing_on(cells[i].pos, w.w[2])], 1u, memory_order_relaxed);
 }
 
@@ -203,7 +226,7 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
     Cell cell = cells[i];
     float2 pos = cell.pos, vel = cell.vel;
     device const half* gene = genomes + ulong(i) * ulong(GENOME);
-    Words w = philox(S_BIRTH, wide(cell.id), clock.tick, LANE_POSITION, 0ul);
+    Words w = philox(S_BIRTH, wide(cell.key), clock.tick, LANE_STEP, 0ul);
 
     // Sense: a quadratic B-spline value and its continuous gradient.
     float qx = pos.x - 0.5f, qy = pos.y - 0.5f;
@@ -267,13 +290,8 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
         output[k] = z;
     }
 
-    // Aim: a sharp softmax over the channels.
-    float best = output[4], total = 0.0f, aim[F];
-    for (int c = 1; c < F; ++c) best = max(best, output[4 + c]);
-    for (int c = 0; c < F; ++c) {
-        aim[c] = fexp(P_aim_gain * (output[4 + c] - best));
-        total += aim[c];
-    }
+    float aim[F];
+    float total = aim_at(output + 4, aim);
 
     // Eat: shared among the organisms on this grid cell, in whole quanta
     // rounded down, so together they never take more than is there.
@@ -337,19 +355,15 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
         cells[i].age = 0u;
         cells[i].id = uint2(0u);
         cells[i].lineage = uint2(0u);
+        cells[i].key = uint2(0u);
         tints[i] = float3(0.0f);
         atomic_fetch_add_explicit(deaths, 1u, memory_order_relaxed);
         return;
     }
 
-    // Colour, which nothing above reads (INV-09): the push genes and the aim,
-    // slowly averaged so behaviour shows without flicker.
-    float3 hue = float3(0.0f);
-    for (int c = 0; c < F; ++c) {
-        float z = float(gene[PUSH + c]) + P_aim_tint * aim[c] / total, turn = float(c) * 2.399963f;
-        hue += float3(z * cos(turn), z * sin(turn), float(gene[c]) * ((c * 7) % 5 < 2 ? 1.0f : -0.7f));
-    }
-    float3 before = tints[i];
+    // Colour, which nothing above reads (INV-09), slowly averaged so behaviour
+    // shows without flicker. Zero means no tick has coloured it yet.
+    float3 hue = hue_of(gene, aim, total), before = tints[i];
     tints[i] = all(before == float3(0.0f)) ? hue : mix(before, hue, 0.02f);
 
     cells[i].pos = float2(around(pos.x + vel.x, float(W)), around(pos.y + vel.y, float(H)));
@@ -401,7 +415,7 @@ kernel void v8_admit(device const Cell* cells [[buffer(0)]], device const float*
         if (!alive(cells[i].id)) { open[empty++] = i; continue; }
         if (!(wants[i] > 0.0f)) continue;
         if (crowded) {
-            Words w = philox(S_BIRTH, wide(cells[i].id), clock.tick, LANE_ATTEMPT, 0ul);
+            Words w = philox(S_BIRTH, wide(cells[i].key), clock.tick, LANE_ATTEMPT, 0ul);
             if (!(uniform_draw(low(w.w[0])) * float(clock.wanting) < float(clock.room))) continue;
         }
         ranks[i] = ++admitted;
@@ -443,7 +457,7 @@ inline float founder_gene(int g, ulong w) {
 }
 inline void found(device half* gene, ulong id) {
     for (int group = 0; group < GENOME / 4; ++group) {
-        Words w = philox(S_FOUNDERS, id, 0ul, LANE_WEIGHT | ulong(group), 0ul);
+        Words w = philox(S_FOUNDERS, id, 0ul, LANE_GENES | ulong(group), 0ul);
         for (int j = 0; j < 4; ++j) gene[group * 4 + j] = half(founder_gene(group * 4 + j, w.w[j]));
     }
 }
@@ -469,6 +483,7 @@ kernel void v8_spawn(device Cell* cells [[buffer(0)]], device half* genomes [[bu
     cells[slot].age = 0u;
     cells[slot].id = narrow(id);
     cells[slot].lineage = narrow(id);
+    cells[slot].key = narrow(id);
     for (int k = 0; k < HIDDEN; ++k) memories[slot * uint(HIDDEN) + uint(k)] = 0.0h;
     found(genomes + ulong(slot) * ulong(GENOME), id);
 }
@@ -482,26 +497,29 @@ kernel void v8_divide(device Cell* cells [[buffer(0)]], device half* genomes [[b
     uint rank = tallies[(i / BLOCK) * 4u + 2u] + ranks[i] - 1u;
     if (rank >= clock.room) return;
     uint child = open[clock.newcomers + rank];
-    ulong id = clock.next_id + ulong(clock.newcomers) + ulong(rank), parent = wide(cells[i].id);
+    ulong id = clock.next_id + ulong(clock.newcomers) + ulong(rank), parent = wide(cells[i].key);
     Words w = philox(S_BIRTH, parent, clock.tick, LANE_ATTEMPT, 0ul);
     float shared = cells[i].energy * (1.0f - P_division_loss);
     float given = shared * wants[i];
+    Words offset = philox(S_BIRTH, parent, clock.tick, LANE_POSITION, 0ul);
     float2 pos = cells[i].pos;
     cells[i].energy = shared - given;
     cells[i].age = 0u;
-    cells[child].pos = float2(around(pos.x + normal_draw(w.w[2]) * P_bud_distance, float(W)),
-                              around(pos.y + normal_draw(w.w[3]) * P_bud_distance, float(H)));
+    cells[child].pos = float2(around(pos.x + normal_draw(offset.w[0]) * P_bud_distance, float(W)),
+                              around(pos.y + normal_draw(offset.w[1]) * P_bud_distance, float(H)));
     cells[child].vel = cells[i].vel;
     cells[child].energy = given;
     cells[child].age = 0u;
     cells[child].id = narrow(id);
     cells[child].lineage = cells[i].lineage;
-    tints[child] = tints[i];
+    cells[child].key = narrow(w.w[2]);
+    // A child of random genes must not wear its parent's colour.
+    tints[child] = FRESH ? float3(0.0f) : float3(tints[i]);
     for (int k = 0; k < HIDDEN; ++k) memories[child * uint(HIDDEN) + uint(k)] = memories[i * uint(HIDDEN) + uint(k)];
     device const half* from = genomes + ulong(i) * ulong(GENOME);
     device half* to = genomes + ulong(child) * ulong(GENOME);
     if (FRESH) {
-        found(to, id);
+        found(to, w.w[2]);
         return;
     }
     bool mutates = uniform_draw(low(w.w[1])) < P_mutating_birth_probability;
@@ -511,11 +529,11 @@ kernel void v8_divide(device Cell* cells [[buffer(0)]], device half* genomes [[b
             for (int j = 0; j < 4; ++j) to[g + j] = from[g + j];
             continue;
         }
-        Words chance = philox(S_MUTATION, parent, clock.tick, LANE_WEIGHT | ulong(group), 0ul);
+        Words chance = philox(S_MUTATION, parent, clock.tick, LANE_GENES | ulong(group), 0ul);
         for (int j = 0; j < 4; ++j) {
             float z = float(from[g + j]);
             if (uniform_draw(low(chance.w[j])) < (g + j < INPUT_WEIGHTS ? P_chemistry_probability : P_weight_probability)) {
-                Words change = philox(S_MUTATION, parent, clock.tick, LANE_WEIGHT | ulong(group), 1ul);
+                Words change = philox(S_MUTATION, parent, clock.tick, LANE_GENES | ulong(group), 1ul);
                 z = quantize(bounded(g + j, z + normal_draw(change.w[j]) * P_mutation_std));
             }
             to[g + j] = half(z);
@@ -540,16 +558,36 @@ kernel void v8_finish(device Clock& clock [[buffer(0)]], device uint* deaths [[b
 struct View {
     packed_float2 centre;
     float scale, radius, exposure;
-    uint width, height, spare;
+    uint width, height, slot;
 };
 
+// Copy one slot's body, genome and memory out, so that a look at one organism
+// does not read every genome back.
+kernel void v8_fetch(device const uint* cells [[buffer(0)]], device const uint* genomes [[buffer(1)]],
+                     device const uint* hidden [[buffer(2)]], device const View& view [[buffer(3)]],
+                     device uint* specimen [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    const uint body = uint(sizeof(Cell) / 4), genes = uint(GENOME) / 2u, memory = uint(HIDDEN) / 2u;
+    ulong slot = view.slot;
+    if (i < body) {
+        specimen[i] = cells[slot * body + i];
+    } else if (i - body < genes) {
+        specimen[i] = genomes[slot * genes + (i - body)];
+    } else if (i - body - genes < memory) {
+        specimen[i] = hidden[slot * memory + (i - body - genes)];
+    }
+}
+
 kernel void v8_clear(device ulong* nearest_cell [[buffer(0)]], device const View& view [[buffer(1)]],
-                     uint i [[thread_position_in_grid]]) {
+                     device uint* crowd [[buffer(2)]], uint i [[thread_position_in_grid]]) {
     if (i < view.width * view.height) nearest_cell[i] = ~0ul;
+    if (i < uint(W * H)) crowd[i] = 0u;
 }
 kernel void v8_splat(device const Cell* cells [[buffer(0)]], device atomic_ulong* nearest_cell [[buffer(1)]],
-                     device const View& view [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+                     device const View& view [[buffer(2)]], device atomic_uint* crowd [[buffer(3)]],
+                     uint i [[thread_position_in_grid]]) {
     if (i >= SLOTS || !alive(cells[i].id)) return;
+    int home = min(int(cells[i].pos.y), H - 1) * W + min(int(cells[i].pos.x), W - 1);
+    atomic_fetch_add_explicit(&crowd[home], 1u, memory_order_relaxed);
     float2 size = float2(float(W), float(H));
     float2 middle = 0.5f * float2(float(view.width), float(view.height));
     float r = max(view.radius * view.scale, 0.75f);
@@ -578,9 +616,25 @@ inline float3 hsv(float h, float s, float v) {
     float3 k = abs(fract(h + float3(1.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f);
     return v * mix(float3(1.0f), clamp(k - 1.0f, 0.0f, 1.0f), s);
 }
+// The colour of an organism that no tick has coloured yet: a newcomer, or
+// anyone in a world just reopened. Memory is what the last tick acted on, so
+// it gives back that tick's aim.
+inline float3 first_hue(device const half* gene, device const half* memory) {
+    float wish[F], aim[F];
+    for (int c = 0; c < F; ++c) {
+        float z = float(gene[OUTPUT_BIASES + 4 + c]);
+        device const half* out = gene + OUTPUT_WEIGHTS + (4 + c) * HIDDEN;
+        for (int j = 0; j < HIDDEN; ++j) z += float(out[j]) * float(memory[j]);
+        wish[c] = z;
+    }
+    float total = aim_at(wish, aim);
+    return hue_of(gene, aim, total);
+}
 kernel void v8_shade(device const ulong* nearest_cell [[buffer(0)]], device const Cell* cells [[buffer(1)]],
                      device const packed_float3* tints [[buffer(2)]], device const View& view [[buffer(3)]],
-                     device uchar4* out [[buffer(4)]], uint2 id [[thread_position_in_grid]]) {
+                     device uchar4* out [[buffer(4)]], device const uint* crowd [[buffer(5)]],
+                     device const half* genomes [[buffer(6)]], device const half* memories [[buffer(7)]],
+                     uint2 id [[thread_position_in_grid]]) {
     if (id.x >= view.width || id.y >= view.height) return;
     uint at = id.y * view.width + id.x;
     ulong z = nearest_cell[at];
@@ -590,14 +644,34 @@ kernel void v8_shade(device const ulong* nearest_cell [[buffer(0)]], device cons
     }
     uint i = uint(z);
     float3 t = tints[i];
+    if (all(t == float3(0.0f))) t = first_hue(genomes + ulong(i) * ulong(GENOME), memories + i * uint(HIDDEN));
     float3 colour = hsv(atan2(t.y, t.x) / 6.2831853f, clamp(0.45f + 0.16f * length(t.xy), 0.35f, 0.96f),
                         clamp(0.82f + 0.07f * t.z, 0.55f, 1.0f));
     float r = view.radius * view.scale;
+    float2 size = float2(float(W), float(H));
+    float2 middle = 0.5f * float2(float(view.width), float(view.height));
+    float2 here = (float2(id) + 0.5f - middle) / view.scale + float2(view.centre);
+    float afar = clamp((6.0f - r) / 3.0f, 0.0f, 1.0f);
+    if (afar > 0.0f) {
+        // Discs drawn over each other cannot be counted, so show the crowding,
+        // smoothed over three grid cells each way, as brightness.
+        float2 q = here - 0.5f, base = floor(q + 0.5f), f = q - base;
+        float2 w[3] = {0.5f * (0.5f - f) * (0.5f - f), 0.75f - f * f, 0.5f * (0.5f + f) * (0.5f + f)};
+        float density = 0.0f;
+        for (int a = 0; a < 3; ++a) {
+            int row = int(base.y) + a - 1;
+            row = (row % H + H) % H;
+            for (int b = 0; b < 3; ++b) {
+                int column = int(base.x) + b - 1;
+                density += w[b].x * w[a].y * float(crowd[row * W + (column % W + W) % W]);
+            }
+        }
+        float light = 0.22f + 0.98f * density / (density + P_half_brightness_density);
+        colour *= mix(1.0f, light, afar);
+    }
     if (r > 5.0f) {
         // Close up, light each disc and darken where it meets a neighbour.
-        float2 size = float2(float(W), float(H));
-        float2 middle = 0.5f * float2(float(view.width), float(view.height));
-        float2 p = (float2(id) + 0.5f - middle) / view.scale + float2(view.centre) - float2(cells[i].pos);
+        float2 p = here - float2(cells[i].pos);
         p -= size * round(p / size);
         float light = 0.80f + 0.30f * dot(p / view.radius, float2(-0.6f, -0.7f));
         float e = float(max(1, int(r * 0.07f)));

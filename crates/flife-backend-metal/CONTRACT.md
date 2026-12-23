@@ -569,6 +569,16 @@ duplication.
 - A backend of the engine path: an error hands the tick's phase 5 to the reference and drops the backend
   (`flife-engine`'s `World::uptake_report`).
 
+**`field-ecology-v8` (`v8`; `flife-uew`).** A whole engine, not a phase backend: the world lives on the device and
+the host moves only the lights. After any number of ticks its state has the digest of `flife-engine`'s `v8_world`.
+- Up to 16 ticks go in one command. Slots are handed out in ascending order, never in the order threads finish.
+- The picture never changes the world (INV-09). Each organism is a disc of `v8.visual.cell_radius`, cut where a
+  neighbour is nearer: bevelled close up, and brighter where crowded from afar, where discs overlap too much to count.
+- Colour comes from the push genes and the aim, averaged over about 50 ticks. The average is presentation, so a
+  checkpoint does not hold it: a reopened world shows the last tick's aim and settles again. A child starts in its
+  parent's colour, except in the `-fresh-offspring` control, whose children share no genes with their parents.
+- Tests: `tests/v8_metal.rs`.
+
 **Refusal cases.** No Metal device, which is always the case off macOS: `MissingCapability`. A kernel that does not
 compile, or a failed dispatch: `StateConflict`. An empty batch to `upload`: `LayoutMismatch`. FL-028's owner refuses:
 - a buffer of no elements: `LayoutMismatch`;

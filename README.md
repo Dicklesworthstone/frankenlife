@@ -476,6 +476,8 @@ flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --widt
 flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 \
   --pictures out/tissue                            # joined tissues under broad lamps; takes 20 GB of memory
 flife v8 search presets/foam-uniform-v8.toml --out out/search --draws 16    # random sets of constants, judged by eye
+flife v8 search presets/mosaic-lamps-v8.toml --out out/wide --draws 16 --wide --share 0.45 --spread 3 --one-light \
+  --ticks 16000 --frame-every 4000 --size 1024     # also moves the lamps, turnover and mutation; one world at a time
 scripts/studio.sh presets/bodies-patches-v8.toml                            # live window
 flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 40000 --checkpoint out/slow.flv8
 scripts/studio.sh out/slow.flv8                  # live window on the grown world, from the repository root

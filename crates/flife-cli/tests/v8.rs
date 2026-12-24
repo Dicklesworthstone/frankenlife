@@ -112,6 +112,9 @@ fn a_search_repeats_by_draw_number_and_lights_a_patchy_world_evenly_too() {
             draws,
             draw_seed: 3,
             spread: 2.0,
+            share: 1.0,
+            wide: false,
+            even_twin: true,
             out: out.join(name),
             run,
         };
@@ -141,7 +144,10 @@ fn a_search_repeats_by_draw_number_and_lights_a_patchy_world_evenly_too() {
             .iter()
             .any(|item| item.starts_with("v8.heredity") || item.starts_with("v8.founders"))
     };
-    assert!(!all.iter().any(touched), "a search never moves heredity");
+    assert!(
+        !all.iter().any(touched),
+        "only a wide search moves heredity"
+    );
 }
 
 #[cfg(target_os = "macos")]

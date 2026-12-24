@@ -976,7 +976,7 @@ enum V8Action {
         checkpoint: Option<PathBuf>,
     },
     /// Run worlds whose constants are drawn around a preset's, recording every one, dead worlds
-    /// included. Mutation and the founders' distribution never move, and no world is scored.
+    /// included. The founders' distribution never moves, and no world is scored.
     Search {
         /// A `field-ecology-v8*` TOML preset.
         input: PathBuf,
@@ -994,6 +994,16 @@ enum V8Action {
         /// Largest factor a constant moves by, up or down.
         #[arg(long, default_value_t = 2.0)]
         spread: f64,
+        /// Chance that each constant moves at all, so that a world changes only some of them.
+        #[arg(long, default_value_t = 1.0)]
+        share: f64,
+        /// Also move the lamps, how fast lives turn over, and mutation. A change in the lamps'
+        /// number or size keeps the light the world gets.
+        #[arg(long)]
+        wide: bool,
+        /// Skip the second run of each lamp-lit world under even light.
+        #[arg(long)]
+        one_light: bool,
         /// Ticks each world advances.
         #[arg(long, default_value_t = 3000)]
         ticks: u64,
@@ -4253,6 +4263,9 @@ fn run_v8_action(action: V8Action) -> ExitCode {
             first,
             draw_seed,
             spread,
+            share,
+            wide,
+            one_light,
             ticks,
             frame_every,
             set,
@@ -4262,6 +4275,9 @@ fn run_v8_action(action: V8Action) -> ExitCode {
                 draws: first..first.saturating_add(draws),
                 draw_seed,
                 spread,
+                share,
+                wide,
+                even_twin: !one_light,
                 out,
                 run: flife_cli::v8_cli::V8RunOptions {
                     ticks,

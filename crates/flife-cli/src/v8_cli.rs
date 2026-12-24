@@ -265,7 +265,7 @@ pub const V8_DRAW_SCHEMA: &str = "frankenlife.v8.draw.v1";
 
 /// World constants a search moves; those listed together move by one factor.
 /// `true` marks a share of one, which moves in odds and so stays inside
-/// `(0, 1)`. Mutation and the founders' distribution never move.
+/// `(0, 1)`. The founders' distribution never moves.
 const SEARCHED: &[(&[&str], bool)] = &[
     (&["v8.light.amplitude"], false),
     (&["v8.field.decay_min", "v8.field.decay_max"], true),
@@ -284,6 +284,26 @@ const SEARCHED: &[(&[&str], bool)] = &[
     (&["v8.life.divide_minimum_energy"], false),
 ];
 
+/// What a wide search moves as well: the lamps, how lives turn over and how
+/// births mutate. Kept apart so that a narrow draw stays the same world.
+const WIDE: &[(&[&str], bool)] = &[
+    (&["v8.light.source_count"], false),
+    (&["v8.light.source_radius"], false),
+    (&["v8.light.source_speed"], false),
+    (&["v8.cooldown_ticks"], false),
+    (&["v8.spawns_per_tick"], false),
+    (&["v8.field.diffusion_min"], false),
+    (&["v8.sensing.half_presence"], false),
+    (&["v8.sensing.gradient_gain"], false),
+    (&["v8.motion.gate_coupling"], true),
+    (&["v8.life.hazard"], true),
+    (&["v8.life.bud_distance"], false),
+    (&["v8.heredity.mutating_birth_probability"], true),
+    (&["v8.heredity.chemistry_probability"], true),
+    (&["v8.heredity.weight_probability"], true),
+    (&["v8.heredity.mutation_std"], false),
+];
+
 /// Which worlds a search draws and what it keeps of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V8SearchOptions {
@@ -294,6 +314,12 @@ pub struct V8SearchOptions {
     pub draw_seed: u64,
     /// Largest factor a constant moves by, up or down (log-uniform).
     pub spread: f64,
+    /// Chance that a constant moves at all; `1` moves every one.
+    pub share: f64,
+    /// Move the lamps, turnover and mutation as well.
+    pub wide: bool,
+    /// Also run each lamp-lit draw under even light of about the same mean.
+    pub even_twin: bool,
     /// Receives `draws.ndjson` and one directory of pictures per world.
     pub out: PathBuf,
     /// How each world runs. `set` holds for every world; its film, picture
@@ -327,15 +353,20 @@ pub struct V8Draw {
     pub pictures: PathBuf,
 }
 
+/// One drawn world.
+#[derive(Debug)]
+struct Drawn {
+    world_seed: u64,
+    set: Vec<String>,
+    /// The amplitude under the preset's own lamps, before a change of their
+    /// number or size was paid for.
+    amplitude: f64,
+}
+
 /// The world seed and constants of draw `draw` around `base`.
-fn draw_world(
-    base: &V8Config,
-    draw: u64,
-    draw_seed: u64,
-    spread: f64,
-) -> Result<(u64, Vec<String>), CoreError> {
+fn draw_world(base: &V8Config, draw: u64, options: &V8SearchOptions) -> Result<Drawn, CoreError> {
     // Not a draw of any world: a generator of its own under the search's seed.
-    let rng = SemanticRng::new(draw_seed);
+    let rng = SemanticRng::new(options.draw_seed);
     let word = |ordinal| {
         Ok::<_, CoreError>(rng.word0(Address {
             stream: Stream::Founders,
@@ -346,10 +377,37 @@ fn draw_world(
         }))
     };
     let numbers = base.numbers();
+    let light = &base.light;
+    // Whole numbers, with the largest each may be.
+    let counts = [
+        ("v8.light.source_count", light.source_count, 1024),
+        ("v8.cooldown_ticks", base.cooldown_ticks, u32::MAX),
+        ("v8.spawns_per_tick", base.spawns_per_tick, 4096),
+    ];
     let mut set = Vec::new();
-    for (row, (keys, share)) in (1..).zip(SEARCHED) {
-        let factor = spread.powf(2.0 * half_open_unit(word(row)?) - 1.0);
+    let mut amplitude = light.amplitude;
+    let (mut lamps, mut radius) = (light.source_count, light.source_radius);
+    let wide: &[_] = if options.wide { WIDE } else { &[] };
+    for (row, (keys, share)) in (1..).zip(SEARCHED.iter().chain(wide)) {
+        // Drawn from ordinals of its own, so the share never changes a factor.
+        if options.share < 1.0 && half_open_unit(word(1000 + row)?) >= options.share {
+            continue;
+        }
+        let factor = options.spread.powf(2.0 * half_open_unit(word(row)?) - 1.0);
         for key in *keys {
+            if light.mode != "patches" && key.starts_with("v8.light.source_") {
+                continue;
+            }
+            if let Some((_, count, most)) = counts.iter().find(|(name, ..)| name == key) {
+                // A count switched off stays off; any other keeps at least one.
+                let moved = (f64::from(*count) * factor).round() as u32;
+                let moved = moved.clamp((*count).min(1), *most);
+                if *key == "v8.light.source_count" {
+                    lamps = moved;
+                }
+                set.push(format!("{key}={moved}"));
+                continue;
+            }
             let value = numbers
                 .iter()
                 .find(|n| {
@@ -365,21 +423,43 @@ fn draw_world(
             let moved = if *share && value < 1.0 {
                 let odds = value / (1.0 - value) * factor;
                 odds / (1.0 + odds)
+            } else if *share {
+                (value * factor).min(1.0)
+            } else if *key == "v8.field.diffusion_min" {
+                (value * factor).min(base.field.diffusion_max)
             } else {
                 value * factor
             };
+            match *key {
+                "v8.light.amplitude" => amplitude = moved,
+                "v8.light.source_radius" => radius = moved,
+                _ => {}
+            }
             set.push(format!("{key}={moved:?}"));
         }
     }
-    Ok((word(0)? >> 33, set))
+    // More or wider lamps are each dimmer: only the amplitude row changes how
+    // much light a world gets, so no draw looks better just by being brighter.
+    let cover =
+        f64::from(lamps) / f64::from(light.source_count) * (radius / light.source_radius).powi(2);
+    if light.mode == "patches" && cover != 1.0 {
+        set.retain(|item| !item.starts_with("v8.light.amplitude="));
+        set.push(format!("v8.light.amplitude={:?}", amplitude / cover));
+    }
+    Ok(Drawn {
+        world_seed: word(0)? >> 33,
+        set,
+        amplitude,
+    })
 }
 
 /// Run worlds whose constants are drawn around a preset's and record every one
 /// of them, dead worlds included. A search picks between worlds and never
 /// reaches into one: nothing here scores a picture or steers a population.
 ///
-/// A preset lit by patches also runs each draw under even light of about the
-/// same mean, because a light's edge can draw an outline no organism made.
+/// With `even_twin`, a preset lit by patches also runs each draw under even
+/// light of about the same mean, because a light's edge can draw an outline no
+/// organism made.
 ///
 /// # Errors
 /// [`CoreError`] for a checkpoint, an invalid preset or spread, a missing
@@ -402,6 +482,9 @@ pub fn search_v8(
     }
     if !(options.spread.is_finite() && options.spread >= 1.0) {
         return Err(refuse("`--spread` must be a finite factor of at least 1"));
+    }
+    if !(options.share > 0.0 && options.share <= 1.0) {
+        return Err(refuse("`--share` must be above 0 and at most 1"));
     }
     let run = config.config();
     let base = run
@@ -428,14 +511,13 @@ pub fn search_v8(
         .open(&path)
         .map_err(store)?;
     for draw in options.draws.clone() {
-        let (world_seed, drawn) = draw_world(base, draw, options.draw_seed, options.spread)?;
+        let Drawn {
+            world_seed,
+            set: drawn,
+            amplitude,
+        } = draw_world(base, draw, options)?;
         let mut worlds = vec![(light.mode.clone(), Vec::new())];
-        if light.mode == "patches" {
-            let amplitude = drawn
-                .iter()
-                .find_map(|item| item.strip_prefix("v8.light.amplitude="))
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(light.amplitude);
+        if light.mode == "patches" && options.even_twin {
             worlds.push((
                 "uniform".to_owned(),
                 vec![
@@ -638,4 +720,191 @@ pub fn run_v8(
     }
     on_report(&report);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preset(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../presets")
+            .join(name)
+    }
+
+    fn constants(name: &str) -> V8Config {
+        let (config, _) = load_v8(&preset(name), None, &[]).expect("preset");
+        config.config().v8.clone().expect("[v8]")
+    }
+
+    fn search(spread: f64, share: f64, wide: bool) -> V8SearchOptions {
+        V8SearchOptions {
+            draws: 0..1,
+            draw_seed: 1,
+            spread,
+            share,
+            wide,
+            even_twin: false,
+            out: PathBuf::new(),
+            run: V8RunOptions {
+                ticks: 0,
+                report_every: 0,
+                seed: None,
+                set: Vec::new(),
+                cpu: true,
+                frame_every: 0,
+                pictures: None,
+                video: None,
+                fps: 30,
+                crf: 18,
+                size: [64, 64],
+                zoom: 1.0,
+                centre: None,
+                exposure: 1.0,
+                checkpoint: None,
+            },
+        }
+    }
+
+    fn values(set: &[String]) -> HashMap<&str, f64> {
+        set.iter()
+            .map(|item| item.split_once('=').expect("key=value"))
+            .map(|(key, value)| (key, value.parse().expect("number")))
+            .collect()
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a / b - 1.0).abs() < 1.0e-12
+    }
+
+    /// Draw 0 of `flife v8 search presets/foam-uniform-v8.toml`, copied from
+    /// the record that the build of 2026-12-23, before `--wide`, wrote on Metal.
+    /// `base` holds that preset's constants at the time (commit 0e1642d); they
+    /// changed later that day.
+    #[test]
+    fn a_narrow_draw_is_the_world_it_was_before_wide_searches() {
+        let base = [
+            "v8.light.amplitude=0.00516145",
+            "v8.field.decay_min=0.000217517",
+            "v8.field.decay_max=0.00516367",
+            "v8.sensing.presence_floor=0.153361",
+            "v8.uptake.absorb_fraction=0.229783",
+            "v8.uptake.diet_breadth=1.91033",
+            "v8.uptake.cooperative_half_saturation=0.4",
+            "v8.uptake.recycle_fraction=0.987669",
+            "v8.uptake.aim_gain=31.7498",
+            "v8.motion.push_strength=1.32113",
+            "v8.motion.maximum_push=0.110477",
+            "v8.motion.damping=0.562447",
+            "v8.motion.noise=0.0111951",
+            "v8.life.upkeep=0.0387162",
+            "v8.life.write_fraction=0.054869",
+            "v8.life.divide_minimum_energy=1.33497",
+        ]
+        .map(str::to_owned);
+        let recorded = [
+            "v8.light.amplitude=0.003386538362499934",
+            "v8.field.decay_min=0.00030296128981731194",
+            "v8.field.decay_max=0.0071780957477036965",
+            "v8.sensing.presence_floor=0.17160640957856085",
+            "v8.uptake.absorb_fraction=0.3071919534030303",
+            "v8.uptake.diet_breadth=1.2408820435453471",
+            "v8.uptake.cooperative_half_saturation=0.598961495284989",
+            "v8.uptake.recycle_fraction=0.9936683348319291",
+            "v8.uptake.aim_gain=24.2247698313798",
+            "v8.motion.push_strength=2.3926461871042757",
+            "v8.motion.maximum_push=0.09813082987903271",
+            "v8.motion.damping=0.5698836673915365",
+            "v8.motion.noise=0.0068105351621307155",
+            "v8.life.upkeep=0.03236804649826063",
+            "v8.life.write_fraction=0.0652064769276193",
+            "v8.life.divide_minimum_energy=1.0510677554581767",
+        ]
+        .map(str::to_owned);
+        let (config, _) = load_v8(&preset("foam-uniform-v8.toml"), None, &base).expect("preset");
+        let base = config.config().v8.clone().expect("[v8]");
+        let drawn = draw_world(&base, 0, &search(2.0, 1.0, false)).expect("draws");
+        assert_eq!(drawn.world_seed, 1_867_655_681);
+        assert_eq!(drawn.set.len(), recorded.len());
+        for (now, then) in drawn.set.iter().zip(&recorded) {
+            let (key, value) = now.split_once('=').expect("key=value");
+            let (old_key, old) = then.split_once('=').expect("key=value");
+            assert_eq!(key, old_key);
+            assert!(
+                close(value.parse().expect("f64"), old.parse().expect("f64")),
+                "{now} was {then}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wide_draw_adds_to_the_narrow_one_and_keeps_the_light() {
+        let base = constants("mosaic-lamps-v8.toml");
+        let glow = |lamps: f64, radius: f64, amplitude: f64| lamps * radius.powi(2) * amplitude;
+        for draw in 0..100 {
+            let narrow = draw_world(&base, draw, &search(4.0, 1.0, false)).expect("draws");
+            let wide = draw_world(&base, draw, &search(4.0, 1.0, true)).expect("draws");
+            assert_eq!(narrow.world_seed, wide.world_seed);
+            assert_eq!(wide.set.len(), narrow.set.len() + WIDE.len());
+            let (few, many) = (values(&narrow.set), values(&wide.set));
+            for (key, value) in &few {
+                assert!(*key == "v8.light.amplitude" || many[key] == *value, "{key}");
+            }
+            // The light a world gets moves only as the narrow draw moves it.
+            assert!(close(
+                glow(
+                    many["v8.light.source_count"],
+                    many["v8.light.source_radius"],
+                    many["v8.light.amplitude"],
+                ),
+                glow(
+                    f64::from(base.light.source_count),
+                    base.light.source_radius,
+                    few["v8.light.amplitude"],
+                ),
+            ));
+            assert_eq!(wide.amplitude, few["v8.light.amplitude"]);
+            load_v8(
+                &preset("mosaic-lamps-v8.toml"),
+                Some(wide.world_seed),
+                &wide.set,
+            )
+            .expect("every drawn world is a valid one");
+        }
+    }
+
+    #[test]
+    fn a_share_moves_that_part_of_the_constants_and_by_the_same_factors() {
+        let base = constants("mosaic-lamps-v8.toml");
+        let (mut moved, mut all) = (0, 0);
+        for draw in 0..200 {
+            let whole = draw_world(&base, draw, &search(3.0, 1.0, true)).expect("draws");
+            let part = draw_world(&base, draw, &search(3.0, 0.4, true)).expect("draws");
+            let whole = values(&whole.set);
+            let part = values(&part.set);
+            for (key, value) in &part {
+                assert!(
+                    *key == "v8.light.amplitude" || whole[key] == *value,
+                    "{key}"
+                );
+            }
+            moved += part.len();
+            all += whole.len();
+        }
+        let share = f64::from(moved as u32) / f64::from(all as u32);
+        assert!((0.37..0.45).contains(&share), "moved {share} of them");
+    }
+
+    #[test]
+    fn even_light_has_no_lamps_to_move() {
+        let base = constants("foam-uniform-v8.toml");
+        let drawn = draw_world(&base, 3, &search(3.0, 1.0, true)).expect("draws");
+        assert!(
+            !drawn
+                .set
+                .iter()
+                .any(|item| item.starts_with("v8.light.source_"))
+        );
+        assert_eq!(values(&drawn.set)["v8.light.amplitude"], drawn.amplitude);
+    }
 }

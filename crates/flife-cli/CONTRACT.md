@@ -1359,10 +1359,14 @@ journal.
 - `search INPUT` runs random draws of the preset's constants and appends one `frankenlife.v8.draw.v1` record each,
   with the exact `--set` values that repeat it. A draw that ends in a numerical fault is recorded and the search goes
   on. It ranks nothing: choosing among the pictures is a person's or an agent's judgment, to be stated as such.
-- Refusals: a `--seed` or `--set` on a checkpoint, a search from a checkpoint, an unknown key or invalid value, a
-  damaged checkpoint, and a missing Metal device.
+- `search --wide` also moves the lamps, turnover and mutation, and keeps the light a world gets when the lamps' number
+  or size changes. `--share P` moves each constant with chance `P`, by the factor it would have had anyway.
+  `--one-light` skips the run of each lamp-lit draw under even light. Without these a draw number names the world it
+  always did.
+- Refusals: a `--seed` or `--set` on a checkpoint, a search from a checkpoint, a `--spread` below 1, a `--share` outside
+  `(0, 1]`, an unknown key or invalid value, a damaged checkpoint, and a missing Metal device.
 - A full pool refuses births and counts them; it neither pauses nor fails the run.
-- Tests: `tests/v8.rs`.
+- Tests: `tests/v8.rs`, and `v8_cli`'s unit tests for the draws.
 
 **Independent tests.** `tests/smoke.rs` (5 tests):
 - `the_preset_is_appendix_a_with_exactly_its_declared_changes`. It parses both TOML documents leaf by leaf, from

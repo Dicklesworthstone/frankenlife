@@ -605,6 +605,12 @@ This is the nearest V8 has come to frames of Fraser Price's published films, and
 thin dense walls with clean black between them, while ours sit evenly spaced inside a body, so most edges here are soft;
 and his bodies stack many narrow layers where ours have two or three broad ones.
 
+Thin walls do form, but rarely and not for long. In the two small worlds watched closely, a broad body of one family came
+first. Holes opened inside it and grew until the crowd left between them was a wall a few organisms wide. In one of those
+worlds the genes and the field show a food chain behind it. The wall family gives back almost only one kind of energy, which
+no lamp feeds. The family filling the chamber gets half its food from that kind and is drawn to the wall family, whose own
+genes push it away. That is one pair. Across six other worlds, thin families were not in general the ones being followed.
+
 A film of `organs-lamps-v8` (seed 207, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8
 chapter there shows close-ups and controls. `web/scripts/media-v8.ts` makes the films from the presets.

@@ -421,15 +421,15 @@ stopped, near the same population.
 
 ## The run
 
-With nothing else heavy on the Mac (note the load average before and after):
+With nothing else heavy on the Mac:
 
 ```text
-FLIFE_G6_INTERACTIVE_RUN=INTERACTIVE_RUN FLIFE_G6_DESKTOP_RUN=DESKTOP_RUN \
-  cargo test --release --locked -p flife-studio --features synthetic-input --test window_g6
+scripts/studio.sh --window-test INTERACTIVE_RUN DESKTOP_RUN
 ```
 
-Where cargo is the rch shim, keep this build on the Mac as `scripts/studio.sh` does
-(`env -u RCH_REQUIRE_REMOTE RCH_SHIM_LOCAL_IDE=1`, with `CARGO_TARGET_DIR` on the build disk).
+It keeps the build on the Mac, as it does for the Studio itself, prints the load average before and after, and
+runs `cargo test --release --locked -p flife-studio --features synthetic-input --test window_g6` with the two
+directories in `FLIFE_G6_INTERACTIVE_RUN` and `FLIFE_G6_DESKTOP_RUN`.
 
 `crates/flife-studio/tests/window_g6.rs` runs FL-024's three small-world cases first. It then resumes each world
 in a window at its `[presentation]` size (1920 × 1080 points, 3840 × 2160 pixels at 2× Retina), with Metal

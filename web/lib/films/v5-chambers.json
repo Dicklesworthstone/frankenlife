@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v5-chambers-poster-ecfdce819cdb.jpg",
-    "sha256": "ecfdce819cdba4521aa2956dd23f63357a347addf1598d0b7dc7fa7f4341d8cc",
-    "bytes": 3475970,
+    "src": "/media/v5-chambers-poster-e8ead4a95198.jpg",
+    "sha256": "e8ead4a951981a2948af8a747e232f8f29205225e85fd8745a40e53cb7852935",
+    "bytes": 2068719,
     "frame": 0,
     "avif": {
       "src": "/media/v5-chambers-poster-5741be000cfc.avif",

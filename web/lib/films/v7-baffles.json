@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v7-baffles-poster-4a0b71eab13d.jpg",
-    "sha256": "4a0b71eab13d89e210dbaba8f92a2ce54227faf26226ae1ce1be17f77f685e34",
-    "bytes": 3105393,
+    "src": "/media/v7-baffles-poster-e290ef7a8199.jpg",
+    "sha256": "e290ef7a819927f1f9afc3da5f671bc6e891a9d9a0bd7545a7cea999441a5ee6",
+    "bytes": 1889689,
     "frame": 0,
     "avif": {
       "src": "/media/v7-baffles-poster-dde94f6669c3.avif",

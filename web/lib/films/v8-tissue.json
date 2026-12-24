@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v8-tissue-poster-89e042302821.jpg",
-    "sha256": "89e04230282119829a662b7fb424c972a7ef6e260940aa90d886fcb09c20b335",
-    "bytes": 2367874,
+    "src": "/media/v8-tissue-poster-2890a43f7c87.jpg",
+    "sha256": "2890a43f7c8780c4a9121bb6f55b409db2bdacaf7b927ab063e07ea937f1fca8",
+    "bytes": 1413909,
     "frame": 0,
     "avif": {
       "src": "/media/v8-tissue-poster-d41058066a2e.avif",

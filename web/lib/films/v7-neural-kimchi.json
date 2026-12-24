@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v7-neural-kimchi-poster-a70d3b1de139.jpg",
-    "sha256": "a70d3b1de1399d57a71ca180574c44ec1b64b1eb65176cb2445ab37a2cc34c9d",
-    "bytes": 3677501,
+    "src": "/media/v7-neural-kimchi-poster-03c53839e986.jpg",
+    "sha256": "03c53839e98628f5e9ae08d27259a19e347b8d39ca9082044d8d710a0b9a925a",
+    "bytes": 2136368,
     "frame": 0,
     "avif": {
       "src": "/media/v7-neural-kimchi-poster-7e0486a615d1.avif",

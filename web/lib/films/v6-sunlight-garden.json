@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v6-sunlight-garden-poster-bf0b3def865c.jpg",
-    "sha256": "bf0b3def865c7afad4919110e0d1333f51b738b5e99e7f06a44035f93399716a",
-    "bytes": 1418226,
+    "src": "/media/v6-sunlight-garden-poster-762b9594db36.jpg",
+    "sha256": "762b9594db36c3bd4be7673b9cedb1e24f8cd46f2532b09e4779b03280b2b8a0",
+    "bytes": 806587,
     "frame": 0,
     "avif": {
       "src": "/media/v6-sunlight-garden-poster-e75cf844fd1a.avif",

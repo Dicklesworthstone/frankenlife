@@ -1465,6 +1465,18 @@ export const presets: {
     body: "Top-down Beer-Lambert canopy shading (0.24) and downward gravity (0.26) on 512²: 113.4k brains evolved 485 gens (14.2M births, 0 refused) into turquoise brain-coral and violet vacuole leviathans plus segmented swimming caterpillars over 63.3% dark abyssal void.",
   },
   {
+    file: "mosaic-lamps-v8",
+    model: "field-ecology-v8 · slow lives, drifting lamps",
+    founders: 262144,
+    ceiling: 1572864,
+    grid: 1024,
+    torus: 1024,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · the newest world",
+    body: "The slow world's rules under 96 broad lamps that drift about 0.4 of its width in 40,000 ticks. It fills with separate bodies of many colours on black, with walls, layers and cores: 912,558 organisms at tick 40,000 on seed 203. It takes 10 GB of memory.",
+  },
+  {
     file: "mosaic-uniform-v8",
     model: "field-ecology-v8 · slow lives, even light",
     founders: 524288,
@@ -2854,7 +2866,7 @@ export const v7Residuals = [
 export const v8Rules = [
   {
     name: "Many kinds of energy",
-    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the two filmed worlds, light feeds 16 of them. The other 16 reach the field only through what organisms give back.",
+    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the filmed worlds, light feeds 16 of them. The other 16 reach the field only through what organisms give back.",
   },
   {
     name: "An inherited diet",
@@ -2870,12 +2882,13 @@ export const v8Rules = [
   },
   {
     name: "Leavings and newcomers",
-    body: "Most of what an organism spends returns to the field, 88% in the two filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 16 in the slow world and 256 under the broad lamps, and almost all of their lines die out.",
+    body: "Most of what an organism spends returns to the field, 88% in the filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 16 in the slow worlds and 256 in the fast one under still lamps, and almost all of their lines die out.",
   },
 ];
 
 /** The controls on V8's four kinds of world, seed by seed (README "FieldEcologyV8"). */
 export const v8Controls = [
+  { world: "Slow lives, drifting lamps", preset: "mosaic-lamps-v8", tick: 24000, seeds: [201], full: ["467k"], fresh: ["58k"], noPush: ["84k"] },
   { world: "Slow lives, even light", preset: "mosaic-uniform-v8", tick: 28000, seeds: [112], full: ["1,264k"], fresh: ["24k"], noPush: ["26k"] },
   { world: "Drifting patches", preset: "bodies-patches-v8", tick: 3000, seeds: [9775, 22, 33], full: ["289k", "306k", "363k"], fresh: ["30k", "42k", "50k"], noPush: ["20k", "43k", "44k"] },
   { world: "Even light", preset: "foam-uniform-v8", tick: 4000, seeds: [22, 33, 44], full: ["378k", "379k", "339k"], fresh: ["22k", "25k", "23k"], noPush: ["173k", "227k", "202k"] },
@@ -2885,19 +2898,23 @@ export const v8Controls = [
 export const v8Limits = [
   {
     title: "The settings were picked by eye",
-    body: "The constants began as random draws, and Claude chose among the pictures. The slow world's rest on seeds 102, 104, 107, 108 and 110, and its film shows seed 107; seed 112 first ran afterwards and grew the same kinds of body. The broad-lamp world's rest on seeds 22, 33 and 44, and seeds 55 and 71 first ran afterwards. No person has reviewed them yet.",
+    body: "The constants began as random draws, and Claude chose among the pictures. The slow world's rest on seeds 102, 104, 107, 108 and 110, and its film shows seed 107; seed 112 first ran afterwards and grew the same kinds of body. The broad-lamp world's rest on seeds 22, 33 and 44, and seeds 55 and 71 first ran afterwards. The drifting lamps were picked on seeds 22, 101, 102, 105 and 112. No person has reviewed them yet.",
   },
   {
-    title: "The slow world never settles",
+    title: "One seed in three failed",
+    body: "For the slow world under drifting lamps, a pass mark was written down before three seeds ran for the first time. Seeds 202 and 203 passed. In seed 201 one family spread from tick 24,000 and held 63% of all organisms by tick 40,000, so it failed.",
+  },
+  {
+    title: "The slow world in even light never settles",
     body: "Its numbers boom and crash. After tick 32,000, seed 112 held anywhere from 227,000 to 1.17 million organisms, and one family at times holds up to 72% of them. The film shows a chosen stretch of seed 107; by tick 56,000 one family holds 69% there and the picture is plainer.",
   },
   {
-    title: "Lamps place the tissues",
-    body: "In the broad-lamp world the lamps decide where a tissue can live and why its outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world has no lamps.",
+    title: "Lamps place the bodies",
+    body: "In both worlds with broad lamps, the lamps decide where life can feed and why a body's outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
   },
   {
     title: "Many edges are still soft",
-    body: "Next to the films that inspired the project, many bodies still have softer edges, some are broad plain sheets, and fewer sizes of structure sit inside one another.",
+    body: "The films that inspired the project show thin, sharp walls. Most edges here are soft bands, some bodies are broad plain clouds, and fewer sizes of structure sit inside one another.",
   },
   {
     title: "Large worlds ran on Metal alone",

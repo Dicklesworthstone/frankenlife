@@ -87,9 +87,9 @@
     }
   },
   "poster": {
-    "src": "/media/confluent-polarity-poster-9fdaaeff0824.jpg",
-    "sha256": "9fdaaeff08243486ae3e844ee84d739cf6b98db241d530e38c2787c138247b67",
-    "bytes": 3169513,
+    "src": "/media/confluent-polarity-poster-25bb18f80728.jpg",
+    "sha256": "25bb18f8072811d50e31ee69872c3feec29fd071956ce92067339be12993db89",
+    "bytes": 2133466,
     "frame": 0,
     "avif": {
       "src": "/media/confluent-polarity-poster-ec661e6fd12b.avif",

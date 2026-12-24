@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v3-membranes-poster-96a25bbf0942.jpg",
-    "sha256": "96a25bbf09428070134715a1a8b47389b50ef4a21ca63a5addf245de7786dd3d",
-    "bytes": 2737202,
+    "src": "/media/v3-membranes-poster-32d9dd4f8560.jpg",
+    "sha256": "32d9dd4f856098e69e15b390e6b67bbb4e07fc16bdbba6c1ba96c225a3815def",
+    "bytes": 1660155,
     "frame": 0,
     "avif": {
       "src": "/media/v3-membranes-poster-119ebae683c2.avif",

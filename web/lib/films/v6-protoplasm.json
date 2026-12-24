@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v6-protoplasm-poster-33f3b6ba77a1.jpg",
-    "sha256": "33f3b6ba77a1a938bb9c1aa9d98fb12c9e472a0ab19a49d06051eb52adc7f23e",
-    "bytes": 1557339,
+    "src": "/media/v6-protoplasm-poster-ed80e53f6084.jpg",
+    "sha256": "ed80e53f6084b205e8a5cd3f3c8b97a95457980dda91c759bf5691f6c5eb6108",
+    "bytes": 872327,
     "frame": 0,
     "avif": {
       "src": "/media/v6-protoplasm-poster-b21d83e23187.avif",

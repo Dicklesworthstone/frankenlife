@@ -87,9 +87,9 @@
     }
   },
   "poster": {
-    "src": "/media/confluent-veins-poster-caebe7e521c3.jpg",
-    "sha256": "caebe7e521c3dde4c544749d94895d5b741df42a5734266ae67e145452177bc0",
-    "bytes": 3097534,
+    "src": "/media/confluent-veins-poster-dcf7e0da0915.jpg",
+    "sha256": "dcf7e0da0915d660505eb718efc0e6ba6710ea15a4c5ecd5e1de2c23849561cb",
+    "bytes": 2089365,
     "frame": 0,
     "avif": {
       "src": "/media/confluent-veins-poster-cd70f576faec.avif",

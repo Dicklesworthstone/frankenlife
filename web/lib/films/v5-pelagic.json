@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v5-pelagic-poster-c805732edc2b.jpg",
-    "sha256": "c805732edc2b39c9b7a14298942dcdfc3e78088fd91ee388488c8c44cdcfdf0c",
-    "bytes": 3735463,
+    "src": "/media/v5-pelagic-poster-3e4fb9bafc4b.jpg",
+    "sha256": "3e4fb9bafc4bd03bbcbf92ae1257edd3c9003aff0b6435bf2574d08626b3a3a7",
+    "bytes": 2212589,
     "frame": 0,
     "avif": {
       "src": "/media/v5-pelagic-poster-48f59d67df24.avif",

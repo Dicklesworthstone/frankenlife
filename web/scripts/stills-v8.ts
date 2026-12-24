@@ -40,7 +40,48 @@ type Spec = {
 
 const TISSUE = "presets/tissue-lamps-v8.toml";
 const MOSAIC = "presets/mosaic-uniform-v8.toml";
+const LAMPS = "presets/mosaic-lamps-v8.toml";
 const SPECS: Spec[] = [
+  {
+    id: "v8-lamps-wide",
+    group: "flagship",
+    label: "Slow world under drifting lamps, all of it",
+    caption: "Seed 203 at tick 32,000: dozens of separate bodies of many colours on black, among them a layered blue, pink and red one at the top right.",
+    preset: LAMPS,
+    seed: 203,
+    ticks: 32000,
+  },
+  {
+    id: "v8-lamps-body",
+    group: "flagship",
+    label: "The layered body, 4×",
+    caption: "The same world and tick, four times closer: a pink outer layer, a blue layer curving inside it, and a red centre with a small dark core of its own.",
+    preset: LAMPS,
+    seed: 203,
+    ticks: 32000,
+    zoom: 4,
+    center: [826, 200],
+  },
+  {
+    id: "v8-lamps-cells",
+    group: "flagship",
+    label: "Single organisms, 20×",
+    caption: "The same world and tick, twenty times closer, at that body's lower edge: blue, brown and pink organisms keep to separate layers, with a dark gap along part of the join. Each bead is one organism with its own network.",
+    preset: LAMPS,
+    seed: 203,
+    ticks: 32000,
+    zoom: 20,
+    center: [826, 272],
+  },
+  {
+    id: "v8-lamps-seed",
+    group: "flagship",
+    label: "Another seed, all of it",
+    caption: "Seed 202 at tick 24,000, with more black between its bodies: a folded red one at the right edge and a yellow-green one near the middle.",
+    preset: LAMPS,
+    seed: 202,
+    ticks: 24000,
+  },
   {
     id: "v8-mosaic-wide",
     group: "flagship",

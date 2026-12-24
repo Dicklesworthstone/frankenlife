@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v4-predation-poster-4b03b8908957.jpg",
-    "sha256": "4b03b8908957dda994fa1e8b411af51d71f7cee5d5d89d09861159ff26a9190c",
-    "bytes": 3327234,
+    "src": "/media/v4-predation-poster-1105c161c8af.jpg",
+    "sha256": "1105c161c8afe089612259e1dab7a67127a6ce97736cc81baa25fed5f949aa49",
+    "bytes": 1925109,
     "frame": 0,
     "avif": {
       "src": "/media/v4-predation-poster-fe86c007f480.avif",

@@ -31,6 +31,17 @@ const PANELS: {
   film?: string;
 }[] = [
   {
+    title: "Slow lives, drifting lamps",
+    label: "Which picture of the world under drifting lamps",
+    views: [
+      { id: "v8-lamps-wide", text: "Whole" },
+      { id: "v8-lamps-body", text: "Body 4×" },
+      { id: "v8-lamps-cells", text: "Cells 20×" },
+      { id: "v8-lamps-seed", text: "Another seed" },
+    ],
+    body: "The newest world. It keeps the slow lives described below and swaps their even light for 96 broad lamps that drift slowly. Different places can then feed different families, and the feeding places move, so the world fills with separate bodies of many colours on black, with walls, layers and cores. The lamps are far wider than any wall. Under the same lamps, on the one seed tried, the world without inheritance grew only faint dust, and the world without the push only tiny clumps.",
+  },
+  {
     title: "Slow lives, even light",
     label: "Which picture of the slow worlds",
     views: [
@@ -40,7 +51,7 @@ const PANELS: {
       { id: "v8-mosaic-net", text: "Another seed" },
       { id: "v8-mosaic-net-close", text: "Its net 4×" },
     ],
-    body: "The newest world. Everything an organism spends, eats and gives back runs 16 times slower, while movement keeps its speed, so organisms have time to sort themselves before they starve or divide. Every cell gets the same dim light, so no outline comes from a lamp. The world stays almost empty for 20,000 ticks, then grows bodies with walls and cores, pocketed tissue and fine nets.",
+    body: "Everything an organism spends, eats and gives back runs 16 times slower, while movement keeps its speed, so organisms have time to sort themselves before they starve or divide. Every cell gets the same dim light, so no outline comes from a lamp. The world stays almost empty for 20,000 ticks, then grows bodies with walls and cores, pocketed tissue and fine nets.",
     film: "v8-mosaic",
   },
   {
@@ -67,14 +78,14 @@ const PANELS: {
   },
 ];
 
-/** Three panels, each one still at a time: the slow worlds across the page, then the broad-lamp and the smaller worlds. */
+/** Four panels, each one still at a time: the two slow worlds across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
-        const lead = at === 0;
+        const lead = at < 2;
         return (
           <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
             <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>

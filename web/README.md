@@ -190,7 +190,7 @@ list its manifest in `lib/films/index.ts` and move the files of any film it repl
 
 Until a film's first frame, the page shows its poster as an AVIF: 1080² on a phone, which plays the 1080²
 encode (`poster.small`, about 250 KB), and the film's own size elsewhere (`poster.avif`, about 650 KB),
-against the 2160² JPEG's 3 MB, which stays for a browser without AVIF and for the figures that zoom into it
+against the 2160² JPEG's 1 to 4 MB, which stays for a browser without AVIF and for the figures that zoom into it
 (`buildPosterAvifArgs` in `scripts/media-options.ts`, which `scripts/media.ts` runs). Under Lighthouse's
 mobile throttling the JPEG took more than 16 s on a phone, and the page's largest paint waited 10 s for the
 video. A picture under the video chooses the poster, since a video's own poster attribute names one file for
@@ -331,18 +331,23 @@ still and shows the whole torus.
 
 A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
 world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
-and runs those ticks for every view. It draws the chapter's fourteen stills, each with the command its record in
+and runs those ticks for every view. It draws the chapter's eighteen stills, each with the command its record in
 `lib/v8-stills.json` names.
 
 ```bash
 # From the repository root; WORK outside git. These worlds take 10 to 20 GB of memory, and up to 31 GB for a moment when
 # a checkpoint is opened, so run one at a time.
+bun web/scripts/media-v8.ts --film v8-lamps --config presets/mosaic-lamps-v8.toml \
+  --flife target/release/flife --work WORK-LAMPS --from 24000 --to 36000 --every 5 --social 32000 --crf 34 \
+  --small-crf 28 --poster-q 6 --poster-crf 48
 bun web/scripts/media-v8.ts --film v8-mosaic --config presets/mosaic-uniform-v8.toml \
   --flife target/release/flife --work WORK-SLOW --from 40000 --to 52000 --every 5 --social 48000 --crf 34 \
   --small-crf 28 --poster-q 6 --poster-crf 48    # dense frames: at the defaults, its files break the site's size limits
 bun web/scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
   --flife target/release/flife --work WORK --from 400 --to 3600 --social 2800 --crf 34
 # CRF 34 gives 111 MB (33 Mbit/s); the default 30 gave 314 MB (94 Mbit/s), more than any other film here.
+# On 2026-12-24 the JPEG posters of every film but `v8-mosaic` and `confluent` were encoded again from the published
+# JPEGs with ffmpeg's -q:v 5, so that the static files stay under their limit. `media.ts` still writes -q:v 3.
 bun web/scripts/stills-v8.ts --flife target/release/flife --work WORK-STILLS
 # Look at what is in WORK, then run the same line again with --publish true: it reuses the finished files.
 ```

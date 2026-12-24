@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v5-genesis-poster-83b28fb8d38b.jpg",
-    "sha256": "83b28fb8d38b00c8ad13457bc317567cc35b5f4a9128d271bb38891b6453335c",
-    "bytes": 3590884,
+    "src": "/media/v5-genesis-poster-95922d4018fe.jpg",
+    "sha256": "95922d4018fe52e1d01b86e45009702ba82230303ccdc8d6f3abc6f4c284fcfd",
+    "bytes": 2182778,
     "frame": 0,
     "avif": {
       "src": "/media/v5-genesis-poster-2e7468d11a71.avif",

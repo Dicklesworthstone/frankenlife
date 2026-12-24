@@ -9,6 +9,94 @@
   "report": "README.md, FieldEcologyV8",
   "stills": [
     {
+      "id": "v8-organs-body",
+      "group": "flagship",
+      "label": "A body with parts, 3×",
+      "caption": "Seed 207 at tick 32,000, three times closer: green, purple and dark red parts lie side by side inside one rounded body, and a blue band folds over its right side.",
+      "preset": "presets/organs-lamps-v8.toml",
+      "preset_revision": "64f1efb43b7f2293185081088a3ee781204756bb",
+      "model": "field-ecology-v8",
+      "seed": 207,
+      "grid": 1024,
+      "tick": 32000,
+      "live": 691978,
+      "empty": 0.6401,
+      "zoom": 3,
+      "hardware": "Apple M5 Ultra, Metal",
+      "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 3 --center 512,180 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-organs-body-c070b0563a50.jpg",
+      "sha256": "c070b0563a5050de3f7e497dfb24adf4a21881c0044487e5258c3ded57f2b135",
+      "bytes": 1897844
+    },
+    {
+      "id": "v8-organs-chamber",
+      "group": "flagship",
+      "label": "A crescent round a chamber, 4×",
+      "caption": "The same world and tick, four times closer: a lilac crescent wraps a duller body, and a small ring-shaped gap in it holds a bright centre.",
+      "preset": "presets/organs-lamps-v8.toml",
+      "preset_revision": "64f1efb43b7f2293185081088a3ee781204756bb",
+      "model": "field-ecology-v8",
+      "seed": 207,
+      "grid": 1024,
+      "tick": 32000,
+      "live": 691978,
+      "empty": 0.6401,
+      "zoom": 4,
+      "hardware": "Apple M5 Ultra, Metal",
+      "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 4 --center 435,799 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-organs-chamber-b54d09af1384.jpg",
+      "sha256": "b54d09af138440d566f7ecc9734b424f581f53c7add93d0a15b4946220aebae1",
+      "bytes": 1611776
+    },
+    {
+      "id": "v8-organs-cells",
+      "group": "flagship",
+      "label": "Single organisms, 20×",
+      "caption": "The same world and tick, twenty times closer, where the first body's green and red parts face the blue band across a dark gap. The blue organisms crowd into a line along it. Each bead is one organism with its own network.",
+      "preset": "presets/organs-lamps-v8.toml",
+      "preset_revision": "64f1efb43b7f2293185081088a3ee781204756bb",
+      "model": "field-ecology-v8",
+      "seed": 207,
+      "grid": 1024,
+      "tick": 32000,
+      "live": 691978,
+      "empty": 0.6401,
+      "zoom": 20,
+      "hardware": "Apple M5 Ultra, Metal",
+      "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 20 --center 645,171 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-organs-cells-d2e66d4f0d00.jpg",
+      "sha256": "d2e66d4f0d00233631583ed12b5c81a9a2d12b8b4b04d0d1b7920c22109c6ae4",
+      "bytes": 819886
+    },
+    {
+      "id": "v8-organs-seed",
+      "group": "flagship",
+      "label": "Another seed, all of it",
+      "caption": "Seed 206 at tick 24,000: bodies of many colours, among them a pale green one with dark holes at the bottom and a green one with a red cap at the left.",
+      "preset": "presets/organs-lamps-v8.toml",
+      "preset_revision": "64f1efb43b7f2293185081088a3ee781204756bb",
+      "model": "field-ecology-v8",
+      "seed": 206,
+      "grid": 1024,
+      "tick": 24000,
+      "live": 402101,
+      "empty": 0.7349,
+      "zoom": 1,
+      "hardware": "Apple M5 Ultra, Metal",
+      "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --seed 206 --ticks 24000 --width 1440 --height 1440 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-organs-seed-7077abe88eff.jpg",
+      "sha256": "7077abe88eff4e48d7793cdeebca53cea259b36682ead6e1ef2dc939e5ccbe40",
+      "bytes": 2120911
+    },
+    {
       "id": "v8-lamps-wide",
       "group": "flagship",
       "label": "Slow world under drifting lamps, all of it",
@@ -27,7 +115,8 @@
       "height": 1440,
       "src": "/media/v8-lamps-wide-4c03086aa24a.jpg",
       "sha256": "4c03086aa24acc5d1159b4f2a7437084757c73f6394c88e9c893cae404195ba2",
-      "bytes": 2493549
+      "bytes": 2493549,
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
     },
     {
       "id": "v8-lamps-body",
@@ -48,7 +137,8 @@
       "height": 1440,
       "src": "/media/v8-lamps-body-77bcc9427afe.jpg",
       "sha256": "77bcc9427afeb22ca7fc7ac38503c8f663c3e0d75d7b45341bdd3fb7e3891ee2",
-      "bytes": 1558581
+      "bytes": 1558581,
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
     },
     {
       "id": "v8-lamps-cells",
@@ -69,7 +159,8 @@
       "height": 1440,
       "src": "/media/v8-lamps-cells-72b57357500e.jpg",
       "sha256": "72b57357500e9f50ae5f622e140fcb298c8b1ba5925750b772230cbcd0b00fb2",
-      "bytes": 710324
+      "bytes": 710324,
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
     },
     {
       "id": "v8-lamps-seed",
@@ -90,7 +181,8 @@
       "height": 1440,
       "src": "/media/v8-lamps-seed-6bf643221014.jpg",
       "sha256": "6bf64322101452c9b6ffb1765b0e5388835b683ebedc4609efc9314f0fb68d27",
-      "bytes": 1973826
+      "bytes": 1973826,
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
     },
     {
       "id": "v8-mosaic-wide",
@@ -111,7 +203,8 @@
       "height": 1440,
       "src": "/media/v8-mosaic-wide-23de64b0f433.jpg",
       "sha256": "23de64b0f4333f00d5736db7c62511604aa51c81ece2141ca38cc829260c1675",
-      "bytes": 2488563
+      "bytes": 2488563,
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
     },
     {
       "id": "v8-mosaic-holes",
@@ -132,7 +225,8 @@
       "height": 1440,
       "src": "/media/v8-mosaic-holes-a06ce3e74cb3.jpg",
       "sha256": "a06ce3e74cb385559c6ae389b023b9bef7d710d1e676e53593a96b44293a38e2",
-      "bytes": 2428733
+      "bytes": 2428733,
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
     },
     {
       "id": "v8-mosaic-cells",
@@ -153,7 +247,8 @@
       "height": 1440,
       "src": "/media/v8-mosaic-cells-c817bfa89b49.jpg",
       "sha256": "c817bfa89b49f25519155ccedd91a2fe5423da759efcaf848283fc882c7bede5",
-      "bytes": 819816
+      "bytes": 819816,
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
     },
     {
       "id": "v8-mosaic-net",
@@ -174,7 +269,8 @@
       "height": 1440,
       "src": "/media/v8-mosaic-net-7f10596d2be3.jpg",
       "sha256": "7f10596d2be3b265c1e55bc9e6552ffb94931559d01b5f01dccbbe8f4a1f06be",
-      "bytes": 2922820
+      "bytes": 2922820,
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
     },
     {
       "id": "v8-mosaic-net-close",
@@ -195,7 +291,8 @@
       "height": 1440,
       "src": "/media/v8-mosaic-net-close-d76cb5278361.jpg",
       "sha256": "d76cb5278361606b145e5c87e37c70714d328464a232aa32422a23b6bebea708",
-      "bytes": 2279049
+      "bytes": 2279049,
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
     },
     {
       "id": "v8-tissue-wide",
@@ -216,7 +313,8 @@
       "height": 1440,
       "src": "/media/v8-tissue-wide-b497820a32ee.jpg",
       "sha256": "b497820a32ee092d038f08ddebc0c748cae8f29e16ad2c2ecee8aea98c08f876",
-      "bytes": 2521780
+      "bytes": 2521780,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-tissue-organ",
@@ -237,7 +335,8 @@
       "height": 1440,
       "src": "/media/v8-tissue-organ-e44e1fde2d91.jpg",
       "sha256": "e44e1fde2d91c773cbc2c9e96f8cc494ca850bf60b5faec1baf6a9a6fb71c977",
-      "bytes": 2272571
+      "bytes": 2272571,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-tissue-veins",
@@ -258,7 +357,8 @@
       "height": 1440,
       "src": "/media/v8-tissue-veins-8411afda4038.jpg",
       "sha256": "8411afda40389dc02d1c70a8b5702aa054242ed28295f00b472b43126a341bf7",
-      "bytes": 1591228
+      "bytes": 1591228,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-tissue-scroll",
@@ -279,7 +379,8 @@
       "height": 1440,
       "src": "/media/v8-tissue-scroll-07308d15d80b.jpg",
       "sha256": "07308d15d80b47e689fa8287ae6e81037a1a9bea35bc4035d424b4bb334091fe",
-      "bytes": 2261217
+      "bytes": 2261217,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-tissue-cells",
@@ -300,7 +401,8 @@
       "height": 1440,
       "src": "/media/v8-tissue-cells-e64c660898de.jpg",
       "sha256": "e64c660898ded9d08e5423f36d910085144ae1877b0a6c1eb00dc407a6c36a63",
-      "bytes": 776829
+      "bytes": 776829,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-ctrl-no-heredity",
@@ -321,7 +423,8 @@
       "height": 1440,
       "src": "/media/v8-ctrl-no-heredity-bedd02089ac2.jpg",
       "sha256": "bedd02089ac2031776d6f3d606a570a4eb9083873797013b4eb9e6f2ddc14996",
-      "bytes": 1736878
+      "bytes": 1736878,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-ctrl-no-push",
@@ -342,7 +445,8 @@
       "height": 1440,
       "src": "/media/v8-ctrl-no-push-f6884fe74d3d.jpg",
       "sha256": "f6884fe74d3d175f8872b5e77df01d50e3303de4d3a297fa87e6118cd108f7f6",
-      "bytes": 1811247
+      "bytes": 1811247,
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
     },
     {
       "id": "v8-foam",
@@ -363,7 +467,8 @@
       "height": 1440,
       "src": "/media/v8-foam-fe1091179ba6.jpg",
       "sha256": "fe1091179ba601dc73aa8464accde4cee95940390b33e39f8eac2bf65ba87baf",
-      "bytes": 2786801
+      "bytes": 2786801,
+      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3"
     },
     {
       "id": "v8-bodies",
@@ -384,7 +489,8 @@
       "height": 1440,
       "src": "/media/v8-bodies-8ba742947c28.jpg",
       "sha256": "8ba742947c28f33f740dbe9096a7b36392dc2766179729a23fbd1570d4889a64",
-      "bytes": 1030321
+      "bytes": 1030321,
+      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3"
     }
   ]
 }

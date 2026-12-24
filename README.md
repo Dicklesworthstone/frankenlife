@@ -601,9 +601,9 @@ This is the nearest V8 has come to frames of Fraser Price's published films, and
 thin dense walls with clean black between them, while ours sit evenly spaced inside a body, so most edges here are soft;
 and his bodies stack many narrow layers where ours have two or three broad ones.
 
-Films of the slow world (seed 107) and the broad-lamp world (seed 55, from tick 400 to 3,600) open
-[frankenlife.org](https://frankenlife.org), whose Version 8 chapter shows close-ups and controls;
-`web/scripts/media-v8.ts` makes them from the presets.
+A film of `organs-lamps-v8` (seed 207, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
+by films of `mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8
+chapter there shows close-ups and controls. `web/scripts/media-v8.ts` makes the films from the presets.
 
 Longer and larger runs of the patchy world, no birth refused:
 

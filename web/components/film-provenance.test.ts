@@ -17,7 +17,7 @@ describe("FilmProvenance reproduceCommands", () => {
       const model = f.world.model ?? "";
       if (model.startsWith("field-ecology-v8")) {
         expect(runLine).toStartWith(`flife v8 run ${f.world.preset} `);
-        if (f.id === "v8-mosaic" || f.id === "v8-lamps") {
+        if (f.id === "v8-mosaic" || f.id === "v8-lamps" || f.id === "v8-organs") {
           expect(runLine).toEndWith(`--ticks ${f.world.from.tick} --checkpoint FROM.flv8`);
           expect(cmds[2]).toStartWith("flife v8 run FROM.flv8 ");
           expect(cmds[2]).toContain(`--ticks ${f.world.to.tick - f.world.from.tick} `);

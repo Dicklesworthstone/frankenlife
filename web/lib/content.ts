@@ -11,7 +11,10 @@ import { filmById } from "@/lib/media";
 // Chapter 1 zooms into the confluent film; its organisms on its first frame, from flife render's record of that frame.
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
-// The three Version 8 films' organisms alive at their first and last frames, from their manifests.
+// The four Version 8 films' organisms alive at their first and last frames, from their manifests.
+const v8Organs = filmById("v8-organs").world;
+const v8OrgansFirst = v8Organs.live[0] ?? 0;
+const v8OrgansLast = v8Organs.live.at(-1) ?? 0;
 const v8Drift = filmById("v8-lamps").world;
 const v8DriftFirst = v8Drift.live[0] ?? 0;
 const v8DriftLast = v8Drift.live.at(-1) ?? 0;
@@ -54,7 +57,7 @@ export const filmFacts = {
     {
       value: `38k – ${million(v8Last)}`,
       label: "independent brains live",
-      body: `V8's world of drifting lamps goes from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")} organisms in its film, its slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: `V8's newest world goes from ${v8OrgansFirst.toLocaleString("en-US")} to ${v8OrgansLast.toLocaleString("en-US")} organisms in its film, the drifting-lamps world before it from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")}, the slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
       value: "3D Voronoi · glow",
@@ -63,7 +66,7 @@ export const filmFacts = {
     },
     {
       value: "Real rules",
-      label: "across twenty films",
+      label: "across twenty-one films",
       body: "V8 has no contact forces: organisms meet only through 32 kinds of energy. V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
@@ -85,6 +88,12 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v8-organs": {
+    tab: "V8 · Many-part bodies",
+    chip: "v8 · found by search 1024²",
+    title: "V8 slow world under fewer, slower lamps, as bodies grow parts",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells under 44 broad lamps that drift very slowly, ticks ${v8Organs.from.tick.toLocaleString("en-US")} to ${v8Organs.to.tick.toLocaleString("en-US")}: ${v8OrgansFirst.toLocaleString("en-US")} organisms at the start and ${v8OrgansLast.toLocaleString("en-US")} at the end, with no birth refused. The rules are those of the drifting-lamps world, with twelve constants that an automatic search found. An orange body is hollowed out from inside, a lilac disc opens round a small chamber, and one body holds green, purple and red parts side by side. Seed 207 was chosen: two blind Claude judges ranked it first of four. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
   "v8-lamps": {
     tab: "V8 · Drifting lamps",
     chip: "v8 · lamp drift 1024²",
@@ -415,10 +424,10 @@ export const chapters: Chapter[] = [
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Thirty-two worlds to open across v1 through v8, a native Studio to watch and touch them, and a command line that records everything.",
+      "Thirty-five worlds to open across v1 through v8, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 2,
     sections: [
-      { id: "worlds", label: "Thirty-two worlds" },
+      { id: "worlds", label: "Thirty-five worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -1474,6 +1483,18 @@ export const presets: {
     body: "Top-down Beer-Lambert canopy shading (0.24) and downward gravity (0.26) on 512²: 113.4k brains evolved 485 gens (14.2M births, 0 refused) into turquoise brain-coral and violet vacuole leviathans plus segmented swimming caterpillars over 63.3% dark abyssal void.",
   },
   {
+    file: "organs-lamps-v8",
+    model: "field-ecology-v8 · slow lives, fewer and slower lamps",
+    founders: 262144,
+    ceiling: 1572864,
+    grid: 1024,
+    torus: 1024,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · the newest world, on film",
+    body: "The drifting-lamps world with twelve constants moved at once, as an automatic search found them: fewer and slower lamps, children nearer their parents, fewer newcomers and later division. More of its bodies hold parts of different colours: 711,547 organisms at tick 40,000 on seed 207. It takes 10 GB of memory.",
+  },
+  {
     file: "mosaic-lamps-v8",
     model: "field-ecology-v8 · slow lives, drifting lamps",
     founders: 262144,
@@ -1482,7 +1503,7 @@ export const presets: {
     torus: 1024,
     dt: "1/1",
     kind: "v8",
-    chosen: "V8 · the newest world",
+    chosen: "V8 · drifting lamps, on film",
     body: "The slow world's rules under 96 broad lamps that drift about 0.4 of its width in 40,000 ticks. It fills with separate bodies of many colours on black, with walls, layers and cores: 912,558 organisms at tick 40,000 on seed 203. It takes 10 GB of memory.",
   },
   {
@@ -1494,7 +1515,7 @@ export const presets: {
     torus: 1024,
     dt: "1/1",
     kind: "v8",
-    chosen: "V8 · the opening film",
+    chosen: "V8 · even light, on film",
     body: "Feeding, spending and ageing run 16 times slower than under the broad lamps, and every cell gets the same dim light. Almost empty until tick 20,000, richest from about 40,000: 487,202 organisms at tick 48,000, in coiled and walled bodies, pocketed tissue and nets. It takes 10 GB of memory.",
   },
   {
@@ -2891,12 +2912,13 @@ export const v8Rules = [
   },
   {
     name: "Leavings and newcomers",
-    body: "Most of what an organism spends returns to the field, 88% in the filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 16 in the slow worlds and 256 in the fast one under still lamps, and almost all of their lines die out.",
+    body: "Most of what an organism spends returns to the field, 85% to 88% in the filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 16 in the slow worlds and 256 in the fast one under still lamps, and almost all of their lines die out.",
   },
 ];
 
-/** The controls on V8's four kinds of world, seed by seed (README "FieldEcologyV8"). */
+/** The controls on V8's five kinds of world, seed by seed (README "FieldEcologyV8"). */
 export const v8Controls = [
+  { world: "Slow lives, fewer and slower lamps", preset: "organs-lamps-v8", tick: 24000, seeds: [207], full: ["547k"], fresh: ["42k"], noPush: ["85k"] },
   { world: "Slow lives, drifting lamps", preset: "mosaic-lamps-v8", tick: 24000, seeds: [201], full: ["467k"], fresh: ["58k"], noPush: ["84k"] },
   { world: "Slow lives, even light", preset: "mosaic-uniform-v8", tick: 28000, seeds: [112], full: ["1,264k"], fresh: ["24k"], noPush: ["26k"] },
   { world: "Drifting patches", preset: "bodies-patches-v8", tick: 3000, seeds: [9775, 22, 33], full: ["289k", "306k", "363k"], fresh: ["30k", "42k", "50k"], noPush: ["20k", "43k", "44k"] },
@@ -2907,7 +2929,11 @@ export const v8Controls = [
 export const v8Limits = [
   {
     title: "The settings were picked by eye",
-    body: "The constants began as random draws, and Claude chose among the pictures. The slow world's rest on seeds 102, 104, 107, 108 and 110, and its film shows seed 107; seed 112 first ran afterwards and grew the same kinds of body. The broad-lamp world's rest on seeds 22, 33 and 44, and seeds 55 and 71 first ran afterwards. The drifting lamps were picked on seeds 22, 101, 102, 105 and 112. No person has reviewed them yet.",
+    body: "The constants began as random draws, and Claude chose among the pictures. The slow world's rest on seeds 102, 104, 107, 108 and 110, and its film shows seed 107; seed 112 first ran afterwards and grew the same kinds of body. The broad-lamp world's rest on seeds 22, 33 and 44, and seeds 55 and 71 first ran afterwards. The drifting lamps were picked on seeds 22, 101, 102, 105 and 112. No person has reviewed any of them yet.",
+  },
+  {
+    title: "The newest world came from a search",
+    body: "It drew 15 random sets around the drifting-lamps world, each moving 8 to 18 constants at once, and Claude picked one before opening its settings. On four seeds neither world had run, 204 to 207, two blind Claude judges ranked each of its pictures above every one of the older world's. The film shows 207, their first choice. Only that seed ran past tick 24,000.",
   },
   {
     title: "One seed in three failed",
@@ -2919,7 +2945,7 @@ export const v8Limits = [
   },
   {
     title: "Lamps place the bodies",
-    body: "In both worlds with broad lamps, the lamps decide where life can feed and why a body's outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
+    body: "In the three worlds with broad lamps, the lamps decide where life can feed and why a body's outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
   },
   {
     title: "Many edges are still soft",

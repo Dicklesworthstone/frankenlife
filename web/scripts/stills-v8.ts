@@ -41,7 +41,50 @@ type Spec = {
 const TISSUE = "presets/tissue-lamps-v8.toml";
 const MOSAIC = "presets/mosaic-uniform-v8.toml";
 const LAMPS = "presets/mosaic-lamps-v8.toml";
+const ORGANS = "presets/organs-lamps-v8.toml";
 const SPECS: Spec[] = [
+  {
+    id: "v8-organs-body",
+    group: "flagship",
+    label: "A body with parts, 3×",
+    caption: "Seed 207 at tick 32,000, three times closer: green, purple and dark red parts lie side by side inside one rounded body, and a blue band folds over its right side.",
+    preset: ORGANS,
+    seed: 207,
+    ticks: 32000,
+    zoom: 3,
+    center: [512, 180],
+  },
+  {
+    id: "v8-organs-chamber",
+    group: "flagship",
+    label: "A crescent round a chamber, 4×",
+    caption: "The same world and tick, four times closer: a lilac crescent wraps a duller body, and a small ring-shaped gap in it holds a bright centre.",
+    preset: ORGANS,
+    seed: 207,
+    ticks: 32000,
+    zoom: 4,
+    center: [435, 799],
+  },
+  {
+    id: "v8-organs-cells",
+    group: "flagship",
+    label: "Single organisms, 20×",
+    caption: "The same world and tick, twenty times closer, where the first body's green and red parts face the blue band across a dark gap. The blue organisms crowd into a line along it. Each bead is one organism with its own network.",
+    preset: ORGANS,
+    seed: 207,
+    ticks: 32000,
+    zoom: 20,
+    center: [645, 171],
+  },
+  {
+    id: "v8-organs-seed",
+    group: "flagship",
+    label: "Another seed, all of it",
+    caption: "Seed 206 at tick 24,000: bodies of many colours, among them a pale green one with dark holes at the bottom and a green one with a red cap at the left.",
+    preset: ORGANS,
+    seed: 206,
+    ticks: 24000,
+  },
   {
     id: "v8-lamps-wide",
     group: "flagship",
@@ -258,15 +301,23 @@ const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ti
 const picture = (directory: string, tick: number) => join(directory, `t${String(tick).padStart(7, "0")}.png`);
 const quoted = (args: string[]) => args.map((arg) => (arg.includes('"') ? `'${arg}'` : arg)).join(" ");
 const kept = only
-  ? (JSON.parse(readFileSync(PUBLISHED, "utf8")) as { revision: string; flife_sha256: string; stills: { id: string }[] })
+  ? (JSON.parse(readFileSync(PUBLISHED, "utf8")) as {
+      revision: string;
+      flife_sha256: string;
+      stills: { id: string; preset_revision?: string }[];
+    })
   : undefined;
+// The record's `revision` is one commit for the whole set, and most presets are newer than it. So each still also
+// names the last commit that changed its own preset.
+const presetRevision = (spec: Spec) => run("git", ["log", "-1", "--format=%H", "--", spec.preset]).trim();
 if (kept && kept.flife_sha256 !== sha256(flife)) throw new Error("another flife drew the published stills: draw them all, without --only");
 
 const stills = SPECS.map((spec) => {
   if (!wanted(spec)) {
     const still = kept?.stills.find(({ id }) => id === spec.id);
     if (!still) throw new Error(`${spec.id} was never published: name it in --only`);
-    return { ...still, label: spec.label, caption: spec.caption };
+    const preset_revision = still.preset_revision ?? presetRevision(spec);
+    return { ...still, label: spec.label, caption: spec.caption, preset_revision };
   }
   const preset = Bun.TOML.parse(readFileSync(join(REPO, spec.preset), "utf8")) as { seed: number; model: string; world: { grid_width: number } };
   const founding = ["v8", "run", spec.preset, "--backend", "metal"];
@@ -317,6 +368,7 @@ const stills = SPECS.map((spec) => {
     label: spec.label,
     caption: spec.caption,
     preset: spec.preset,
+    preset_revision: presetRevision(spec),
     model: spec.model ?? preset.model,
     seed: spec.seed,
     grid: preset.world.grid_width,

@@ -31,6 +31,18 @@ const PANELS: {
   film?: string;
 }[] = [
   {
+    title: "Bodies with many parts",
+    label: "Which picture of the newest world",
+    views: [
+      { id: "v8-organs-body", text: "Body 3×" },
+      { id: "v8-organs-chamber", text: "Chamber 4×" },
+      { id: "v8-organs-cells", text: "Cells 20×" },
+      { id: "v8-organs-seed", text: "Another seed" },
+    ],
+    body: "The newest world. Its rules are those of the drifting-lamps world below, with twelve constants that an automatic search moved together: fewer and slower lamps, children nearer their parents, fewer newcomers, and more energy needed to divide. More of its bodies hold parts of different colours side by side. On four new seeds, two blind Claude judges ranked each of its pictures above every one of the older world's; no person has judged it. The close-ups are spots picked by eye.",
+    film: "v8-organs",
+  },
+  {
     title: "Slow lives, drifting lamps",
     label: "Which picture of the world under drifting lamps",
     views: [
@@ -39,7 +51,7 @@ const PANELS: {
       { id: "v8-lamps-cells", text: "Cells 20×" },
       { id: "v8-lamps-seed", text: "Another seed" },
     ],
-    body: "The newest world. It keeps the slow lives described below and swaps their even light for 96 broad lamps that drift slowly. Different places can then feed different families, and the feeding places move, so the world fills with separate bodies of many colours on black, with walls, layers and cores. The lamps are far wider than any wall. Under the same lamps, on the one seed tried, the world without inheritance grew only faint dust, and the world without the push only tiny clumps.",
+    body: "This world keeps the slow lives described below and swaps their even light for 96 broad lamps that drift slowly. Different places can then feed different families, and the feeding places move, so the world fills with separate bodies of many colours on black, with walls, layers and cores. The lamps are far wider than any wall. Under the same lamps, on the one seed tried, the world without inheritance grew only faint dust, and the world without the push only tiny clumps.",
     film: "v8-lamps",
   },
   {
@@ -79,14 +91,14 @@ const PANELS: {
   },
 ];
 
-/** Four panels, each one still at a time: the two slow worlds across the page, then the broad-lamp and the smaller worlds. */
+/** Five panels, each one still at a time: the three slow worlds across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
-        const lead = at < 2;
+        const lead = at < 3;
         return (
           <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
             <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>

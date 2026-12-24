@@ -14,6 +14,8 @@ use flife_core::CoreError;
 use flife_runtime::journal::block_on_inline;
 use fsqlite::{Connection, FrankenError, SqliteValue};
 
+use crate::journal::transaction;
+
 /// The experiment catalog's format marker.
 pub const EXPERIMENT_CATALOG_FORMAT: &str = "frankenlife.experiment-catalog.v1";
 
@@ -347,30 +349,13 @@ impl ExperimentCatalog {
         }))
     }
 
-    /// Run `body` as one transaction: commit if it succeeds, roll back if it
-    /// fails.
+    /// [`transaction`] on this catalog.
     async fn transaction<T>(
         &self,
         operation: &'static str,
-        body: impl AsyncFnOnce(&Connection) -> Result<T, CoreError>,
+        body: impl AsyncFn(&Connection) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        self.connection
-            .execute("BEGIN")
-            .await
-            .map_err(|error| storage(operation, &self.path, &error))?;
-        match body(&self.connection).await {
-            Ok(value) => {
-                if let Err(error) = self.connection.execute("COMMIT").await {
-                    let _ = self.connection.execute("ROLLBACK").await;
-                    return Err(storage(operation, &self.path, &error));
-                }
-                Ok(value)
-            }
-            Err(error) => {
-                let _ = self.connection.execute("ROLLBACK").await;
-                Err(error)
-            }
-        }
+        transaction(&self.connection, &self.path, operation, body).await
     }
 }
 

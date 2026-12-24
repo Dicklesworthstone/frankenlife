@@ -35,13 +35,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use flife_cli::experiment::{DISCOVERY, EXACT_TEST_MAX_SEEDS, HELD_OUT, RUNS_DIR, sign_flip_p};
+use flife_cli::experiment::{
+    DISCOVERY, EXACT_TEST_MAX_SEEDS, EnsembleOptions, HELD_OUT, RUNS_DIR, import_shards,
+    run_ensemble, sign_flip_p,
+};
 use flife_cli::{
-    ABLATIONS, ControllerChoice, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions,
+    ABLATIONS, ControllerChoice, Disk, EXPERIMENT_CATALOG_FILE, Experiment, ExperimentOptions,
     ExperimentRecord, LastRecord, MANIFEST_SCHEMA, MEASURES, Measures, Metrics, Part, REPORT_FILE,
     Record, Report, RunOptions, RunResult, Spec, analyze,
 };
-use flife_core::{CoreError, Sha256Digest};
+use flife_core::{CoreError, RunConfig, Sha256Digest, V2Config, validate};
 use flife_store::{CatalogedRun, ExperimentCatalog};
 use serde_json::Value;
 
@@ -327,6 +330,10 @@ fn repeated_experiments_report_byte_identically_at_any_worker_count_and_across_a
     child.kill().expect("SIGKILL");
     let status = child.wait().expect("the killed child");
     assert!(!status.success());
+    assert!(
+        killed.join("experiment.lock").is_file(),
+        "a crashed writer's marker remains; its OS lease must not"
+    );
     let held = catalog_runs(&killed, &spec);
     assert!(
         held.len() >= 4 && held.len() < total,
@@ -392,6 +399,116 @@ fn repeated_experiments_report_byte_identically_at_any_worker_count_and_across_a
         matches!(refused, Err(CoreError::StateConflict { .. })),
         "{refused:?}"
     );
+}
+
+#[test]
+fn experiment_writers_are_exclusive_but_catalog_readers_are_not() {
+    let root = scratch("exclusive-writer");
+    let header = EMISSION
+        .replace("ticks = 120", "ticks = 4")
+        .replace("discovery = [1, 2, 3]", "discovery = [1]")
+        .replace("held_out = [11, 12]", "held_out = []");
+    let spec = write_spec(&root, &header, EMISSION_CONDITIONS);
+    let experiment = Experiment::load(&spec).expect("loads");
+    let out = root.join("out");
+    let options = ExperimentOptions {
+        cpu_workers: std::num::NonZeroUsize::new(1),
+        controllers: ControllerChoice::Cpu,
+    };
+    let mut checked = false;
+    let report = flife_cli::experiment(&experiment, &out, options, |record| {
+        if checked || !matches!(record, ExperimentRecord::ExperimentRun { .. }) {
+            return;
+        }
+        checked = true;
+        let catalog = ExperimentCatalog::read(&out.join(EXPERIMENT_CATALOG_FILE))
+            .expect("read-only observers remain available during execution");
+        let rows = catalog.runs().expect("reads committed results");
+        assert_eq!(rows.len(), 1);
+        drop(catalog);
+        let records = out.join(RUNS_DIR).join("run-000001.ndjson");
+        let held = fs::read(&records).expect("first complete records");
+        let refused = |error: CoreError| {
+            assert!(
+                matches!(
+                    error,
+                    CoreError::StateConflict {
+                        operation: "open experiment directory",
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("another writer"));
+        };
+        refused(
+            flife_cli::experiment(&experiment, &out, options, |_| {
+                panic!("a competing writer must refuse before emitting or running")
+            })
+            .expect_err("same-process writer refused"),
+        );
+        refused(import_shards(&experiment, &out, &[]).expect_err("import writer refused"));
+        refused(
+            run_ensemble(
+                &experiment,
+                &out,
+                &EnsembleOptions {
+                    report_only: true,
+                    ..EnsembleOptions::default()
+                },
+                |_| panic!("report assembly must refuse before output"),
+            )
+            .expect_err("report writer refused"),
+        );
+        let child = Command::new(env!("CARGO_BIN_EXE_flife"))
+            .args(["experiment", "--cpu-workers", "1", "--out"])
+            .arg(&out)
+            .arg(&spec)
+            .output()
+            .expect("competing process starts");
+        assert!(!child.status.success());
+        assert!(child.stdout.is_empty(), "no competing scientific work");
+        assert!(String::from_utf8_lossy(&child.stderr).contains("another writer"));
+        assert_eq!(fs::read(&records).expect("preserved records"), held);
+        assert_eq!(catalog_runs(&out, &spec), rows);
+    })
+    .expect("the original writer completes");
+    assert!(checked, "contention was exercised while the writer was active");
+    let before = fs::read(out.join(REPORT_FILE)).expect("the original report");
+    assert_eq!(run(&spec, &out, 1, ControllerChoice::Cpu), report);
+    assert_eq!(fs::read(out.join(REPORT_FILE)).expect("continued report"), before);
+}
+
+#[test]
+fn an_experiment_error_releases_its_writer_for_continuation() {
+    let root = scratch("writer-error");
+    let header = EMISSION
+        .replace("ticks = 120", "ticks = 4")
+        .replace("discovery = [1, 2, 3]", "discovery = [1]")
+        .replace("held_out = [11, 12]", "held_out = []");
+    let spec = write_spec(&root, &header, EMISSION_CONDITIONS);
+    let experiment = Experiment::load(&spec).expect("loads");
+    let out = root.join("out");
+    assert!(
+        run_ensemble(
+            &experiment,
+            &out,
+            &EnsembleOptions {
+                report_only: true,
+                ..EnsembleOptions::default()
+            },
+            |_| {},
+        )
+        .is_err(),
+        "an incomplete experiment cannot produce a report"
+    );
+    assert!(out.join("experiment.lock").is_file());
+    assert!(!out.join(REPORT_FILE).exists());
+    let imported = import_shards(&experiment, &out, &[]).expect("failed writer released");
+    assert_eq!(imported.imported, 0);
+    let report = run(&spec, &out, 1, ControllerChoice::Cpu);
+    assert_eq!(report.runs.len(), 3);
+    assert!(report.runs.iter().all(|run| run.result.status == "reached"));
 }
 
 #[test]
@@ -896,6 +1013,16 @@ discovery = [5]
 
     assert_eq!(measures("chemistry-only").emitter_ticks, 0);
     assert!(measures("chemistry-only").births > 0);
+    let shuffled = measures("shuffled-inheritance");
+    assert!(shuffled.births > 0 && shuffled.mutated_parameters > 0);
+    assert!(shuffled.topology_changes > 0);
+    assert!(shuffled.shuffled_births > 0);
+    assert!(shuffled.shuffled_births <= shuffled.births);
+    assert_eq!(control.shuffled_births, 0);
+    let legacy = serde_json::to_value(control).expect("serializes baseline measures");
+    assert!(legacy.get("shuffled_births").is_none());
+    let decoded: Measures = serde_json::from_value(legacy).expect("reads absent exposure as zero");
+    assert_eq!(decoded, control);
 
     let inherited = heredity("control");
     let fresh = heredity("fresh-offspring");
@@ -905,6 +1032,145 @@ discovery = [5]
     };
     assert!(share(&inherited) > 0.9, "{inherited}");
     assert!(share(&fresh) < 0.25, "{fresh}");
+}
+
+#[test]
+fn frozen_decision_controls_keep_the_model_family_and_reproduce_across_workers() {
+    for model in ["field-ecology-v1", "field-ecology-v2"] {
+        let root = scratch(&format!("frozen-{model}"));
+        let specification = write_spec(
+            &root,
+            r#"
+name = "responsive-decisions"
+hypothesis = "H2: responses to changing inputs matter beyond the first decisions"
+ticks = 32
+metrics_every = 8
+control = "control"
+selection = "Every seed and condition is retained."
+
+[seeds]
+discovery = [5]
+"#,
+            r#"
+[[conditions]]
+name = "control"
+
+[[conditions]]
+name = "frozen"
+ablation = "frozen-decisions"
+"#,
+        );
+        fs::write(
+            root.join("base.toml"),
+            appendix_a().replacen(
+                "model = \"field-ecology-v1\"",
+                &format!("model = \"{model}\""),
+                1,
+            ),
+        )
+        .expect("writes the chosen model family");
+        let experiment = Experiment::load(&specification).expect("control is registered");
+        let control = experiment.configuration(0, 5).expect("control");
+        let frozen = experiment.configuration(1, 5).expect("frozen");
+        assert_eq!(control.config().model, model);
+        assert_eq!(frozen.config().model, format!("{model}-frozen-decisions"));
+        assert_eq!(control.v2_feature_bitmask(), frozen.v2_feature_bitmask());
+        assert_eq!(control.config().controller, frozen.config().controller);
+        assert_eq!(control.config().costs, frozen.config().costs);
+        assert_eq!(control.config().mutation, frozen.config().mutation);
+
+        let first = run(
+            &specification,
+            &root.join("one-worker"),
+            1,
+            ControllerChoice::Cpu,
+        );
+        let parallel = run(
+            &specification,
+            &root.join("four-workers"),
+            4,
+            ControllerChoice::Cpu,
+        );
+        assert_eq!(first, parallel, "{model}: worker-neutral experiment report");
+        assert_eq!(first.runs.len(), 2);
+        assert!(first.runs.iter().all(|run| run.result.status == "reached"));
+        let normal = first
+            .runs
+            .iter()
+            .find(|run| run.condition == "control")
+            .expect("baseline result");
+        let held = first
+            .runs
+            .iter()
+            .find(|run| run.condition == "frozen")
+            .expect("frozen result");
+        assert!(normal.result.digest.is_some() && held.result.digest.is_some());
+        assert_ne!(normal.result.digest, held.result.digest, "{model}");
+    }
+}
+
+#[test]
+fn shuffled_inheritance_controls_preserve_configuration_and_model_family() {
+    for model in [
+        "field-ecology-v1",
+        "field-ecology-v2",
+        "field-ecology-v1-shuffled-inheritance",
+        "field-ecology-v2-shuffled-inheritance",
+    ] {
+        let base = appendix_a().replacen(
+            "model = \"field-ecology-v1\"",
+            &format!("model = \"{model}\""),
+            1,
+        );
+        let text = format!(
+            "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+             [[conditions]]\nname = \"control\"\n\
+             [[conditions]]\nname = \"shuffled\"\nablation = \"shuffled-inheritance\"\n"
+        );
+        let experiment = Experiment::new(spec(&text), &base).expect("a registered control");
+        let control = experiment.configuration(0, 1).expect("the baseline");
+        let shuffled = experiment
+            .configuration(1, 1)
+            .expect("the shuffled condition");
+        let mut expected = control.config().clone();
+        if !model.ends_with("-shuffled-inheritance") {
+            expected.model = format!("{model}-shuffled-inheritance");
+        }
+        assert_eq!(shuffled.config(), &expected, "{model}");
+        assert_eq!(shuffled.v2_feature_bitmask(), control.v2_feature_bitmask());
+    }
+}
+
+#[test]
+fn shuffled_decision_controls_preserve_configuration_and_model_family() {
+    for model in [
+        "field-ecology-v1",
+        "field-ecology-v2",
+        "field-ecology-v1-shuffled-decisions",
+        "field-ecology-v2-shuffled-decisions",
+    ] {
+        let base = appendix_a().replacen(
+            "model = \"field-ecology-v1\"",
+            &format!("model = \"{model}\""),
+            1,
+        );
+        let text = format!(
+            "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+             [[conditions]]\nname = \"control\"\n\
+             [[conditions]]\nname = \"shuffled\"\nablation = \"shuffled-decisions\"\n"
+        );
+        let experiment = Experiment::new(spec(&text), &base).expect("a registered control");
+        let control = experiment.configuration(0, 1).expect("the baseline");
+        let shuffled = experiment
+            .configuration(1, 1)
+            .expect("the shuffled condition");
+        let mut expected = control.config().clone();
+        if !model.ends_with("-shuffled-decisions") {
+            expected.model = format!("{model}-shuffled-decisions");
+        }
+        assert_eq!(shuffled.config(), &expected, "{model}");
+        assert_eq!(shuffled.v2_feature_bitmask(), control.v2_feature_bitmask());
+    }
 }
 
 #[test]
@@ -924,6 +1190,7 @@ fn a_run_is_measured_by_its_last_metrics_record_only_at_its_end() {
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every: 50,
+            trace_ancestry: false,
         },
         move |record| {
             if let Record::Metrics(metrics) = record {
@@ -947,6 +1214,140 @@ fn a_run_is_measured_by_its_last_metrics_record_only_at_its_end() {
 
 fn spec(text: &str) -> Spec {
     toml::from_str(text).expect("parses")
+}
+
+const CONTACT: &str = "
+[contact]
+diameter = 0.25
+stiffness = 0.5
+adhesion = 0.25
+adhesion_range = 2.0
+";
+
+#[test]
+fn contact_ablations_preserve_every_rule_except_the_named_control() {
+    let conditions = r#"
+[[conditions]]
+name = "control"
+
+[[conditions]]
+name = "chemistry-only"
+ablation = "chemistry-only"
+
+[[conditions]]
+name = "fresh-offspring"
+ablation = "fresh-offspring"
+"#;
+    let text = format!(
+        "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n{conditions}"
+    );
+    for (model, extra) in [
+        ("field-ecology-v1-contact", ""),
+        (
+            "field-ecology-v1-contact-inhibition",
+            "sweeps = 3\ninhibition = 0.75\n",
+        ),
+        ("field-ecology-v1-contact-sorting", "repulsion = 0.6\n"),
+    ] {
+        let base = format!(
+            "{}{CONTACT}{extra}",
+            appendix_a().replacen(
+                "model = \"field-ecology-v1\"",
+                &format!("model = \"{model}\""),
+                1,
+            )
+        );
+        let experiment = Experiment::new(spec(&text), &base).expect("contact controls resolve");
+        let control = experiment.configuration(0, 1).expect("the contact control");
+        assert!(control.config().contact.is_some());
+        for (index, ablation) in [(1, "chemistry-only"), (2, "fresh-offspring")] {
+            let actual = experiment
+                .configuration(index, 1)
+                .expect("the ablated world");
+            let mut expected = control.config().clone();
+            expected.model = format!("{model}-{ablation}");
+            assert_eq!(actual.config(), &expected, "{model}: {ablation}");
+            assert_ne!(actual.config_hash(), control.config_hash());
+            assert_eq!(
+                experiment.conditions[index].set["model"],
+                format!("\"{model}-{ablation}\"")
+            );
+        }
+    }
+}
+
+#[test]
+fn ablations_refuse_to_silently_replace_other_model_rules() {
+    for (model, ablation) in [
+        ("field-ecology-v1-ungated-motion", "chemistry-only"),
+        ("field-ecology-v1-ungated-motion", "frozen-decisions"),
+        ("field-ecology-v2-fixed-controller", "frozen-decisions"),
+        ("field-ecology-v1-contact", "shuffled-decisions"),
+        ("field-ecology-v1-chemistry-only", "shuffled-decisions"),
+        ("field-ecology-v2-frozen-decisions", "shuffled-decisions"),
+        ("field-ecology-v2-shuffled-decisions", "chemistry-only"),
+        ("field-ecology-v1-ungated-motion", "fresh-offspring"),
+        ("field-ecology-v1-chemistry-only", "fresh-offspring"),
+        ("field-ecology-v1-fresh-offspring", "chemistry-only"),
+        ("field-ecology-v2-fixed-controller", "chemistry-only"),
+        ("field-ecology-v1-fresh-offspring", "fixed-controller"),
+        ("field-ecology-v2-fresh-offspring", "fixed-controller"),
+        ("field-ecology-v1-ungated-motion", "shuffled-inheritance"),
+        ("field-ecology-v1-chemistry-only", "shuffled-inheritance"),
+        ("field-ecology-v1-fresh-offspring", "shuffled-inheritance"),
+        ("field-ecology-v2-fixed-controller", "shuffled-inheritance"),
+        ("field-ecology-v1-shuffled-inheritance", "chemistry-only"),
+        ("field-ecology-v2-shuffled-inheritance", "fresh-offspring"),
+    ] {
+        let mut base = appendix_a().replacen(
+            "model = \"field-ecology-v1\"",
+            &format!("model = \"{model}\""),
+            1,
+        );
+        if model == "field-ecology-v1-contact" {
+            base.push_str(CONTACT);
+        }
+        flife_core::ValidatedConfig::from_toml(&base).expect("valid base for ablation");
+        let text = format!(
+            "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+             [[conditions]]\nname = \"control\"\n\
+             [[conditions]]\nname = \"ablated\"\nablation = \"{ablation}\"\n"
+        );
+        let error = Experiment::new(spec(&text), &base).expect_err("no matching combined model");
+        assert!(
+            error.to_string().contains("no registered control"),
+            "{model}: {ablation}: {error}"
+        );
+    }
+}
+
+#[test]
+fn fixed_controller_checks_the_model_selected_by_condition_overrides() {
+    let text = format!(
+        "schema = \"frankenlife.experiment.v1\"\nbase = \"base.toml\"\n{EMISSION}\n{ECOLOGY}\n\
+         [[conditions]]\nname = \"control\"\n\
+         [[conditions]]\nname = \"fixed\"\nablation = \"fixed-controller\"\n"
+    );
+    for model in [
+        "field-ecology-v1-fresh-offspring",
+        "field-ecology-v2-fresh-offspring",
+    ] {
+        for shared in [false, true] {
+            let mut input = spec(&text);
+            let overrides = if shared {
+                &mut input.set
+            } else {
+                &mut input.conditions[1].set
+            };
+            overrides.insert("model".into(), toml::Value::String(model.into()));
+            let error = Experiment::new(input, appendix_a())
+                .expect_err("fresh offspring cannot inherit fixed controllers");
+            assert!(
+                error.to_string().contains("no registered control"),
+                "shared={shared}, {model}: {error}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1054,6 +1455,8 @@ fn specifications_that_would_hide_a_choice_are_refused() {
         matches!(taken, Err(CoreError::StateConflict { .. })),
         "{taken:?}"
     );
+    assert_eq!(fs::read_dir(&root).expect("lists").count(), 1);
+    assert_eq!(fs::read_to_string(root.join("notes.txt")).expect("notes"), "mine");
 }
 
 #[test]
@@ -1371,3 +1774,413 @@ name = "control"
     );
     assert!(huge_err.to_string().contains("combinations"), "{huge_err}");
 }
+
+/// The disk crosses the x seam and contains exactly eight cell centres:
+/// (0,0), (15,0), (1,0), (14,0), (0,1), (15,1), (0,15), (15,15).
+/// Two equal interventions differ only in whether they land inside it.
+fn regional_fixture(dual: bool) -> (String, Spec) {
+    let mut config = RunConfig::from_toml(appendix_a()).expect("reference configuration");
+    config.world.width = 16.0;
+    config.world.height = 16.0;
+    config.world.grid_width = 16;
+    config.world.grid_height = 16;
+    config.world.diffusion = 0.0;
+    config.world.decay_per_second = 0.0;
+    config.population.initial_count = 0;
+    config.population.maximum_count = 64;
+    config.sources.count = 0;
+    config.sources.sigma_world_units = 1.5;
+    config.field_initialization.energy_per_cell = 2.0;
+    config.chemistry.uptake_capacity_per_second = 0.0;
+    config.reproduction.maximum_attempt_rate_per_second = 0.0;
+    config.emission.maximum_fractional_rate_per_second = 0.0;
+    config.costs.basal_energy_per_second = 0.0;
+    config.costs.sensor_energy_per_second_at_unit_scale = 0.0;
+    config.costs.neural_energy_per_parameter_evaluation = 0.0;
+    config.costs.motion_energy_per_speed_squared_second = 0.0;
+    config.execution.cpu_workers = 1;
+    config.execution.command_durability = "volatile-in-memory".into();
+    if dual {
+        config.model = "field-ecology-v2".into();
+        config.v2 = Some(V2Config {
+            profile: "minimal".into(),
+            enabled_features: vec!["dual-carrier-trails".into()],
+            ..Default::default()
+        });
+    }
+    let base = validate(config)
+        .expect("stationary field fixture")
+        .canonical_toml();
+    let mut text = String::from(
+        r#"
+schema = "frankenlife.experiment.v1"
+name = "regional-endpoints"
+hypothesis = "A local perturbation changes local holdings; a remote one does not"
+base = "unused.toml"
+ticks = 1
+metrics_every = 0
+control = "control"
+selection = "Select by declared discovery endpoints, retaining every outcome"
+extra_measures = ["region_live", "region_lineages_alive", "region_cells",
+                  "region_organism_energy", "region_field_energy",
+                  "region_nutrient_energy", "region_trail_energy", "region_total_energy"]
+measurement_region = { center = [0.0, 0.5], radius = 1.5 }
+
+[seeds]
+discovery = [11]
+held_out = [21]
+
+[[conditions]]
+name = "control"
+"#,
+    );
+    for (name, cell) in [("local", [15, 0]), ("remote", [8, 8])] {
+        text.push_str(&format!(
+            "\n[[conditions]]\nname = \"{name}\"\n\
+             [[conditions.interventions]]\nkind = \"introduce-organisms\"\n\
+             tick = 0\ncell = {cell:?}\ncount = 2\nenergy = 3.0\n\
+             [[conditions.interventions]]\nkind = \"inject-energy\"\n\
+             tick = 0\ncell = {cell:?}\namount = 8.0\n"
+        ));
+    }
+    (base, spec(&text))
+}
+
+fn run_regional(experiment: &Experiment, out: &Path) -> Report {
+    flife_cli::experiment(
+        experiment,
+        out,
+        ExperimentOptions {
+            cpu_workers: Some(std::num::NonZeroUsize::MIN),
+            controllers: ControllerChoice::Cpu,
+        },
+        |_| {},
+    )
+    .expect("regional experiment")
+}
+
+#[test]
+fn regional_endpoints_measure_the_periodic_disk_and_select_without_metrics() {
+    let root = scratch("regional-endpoints");
+    let (base, mut input) = regional_fixture(false);
+    let legacy = {
+        let mut input = input.clone();
+        input.extra_measures.clear();
+        input.measurement_region = None;
+        Experiment::new(input, &base).expect("same worlds without observations")
+    };
+    input.select = Some(
+        toml::from_str("measure = \"region_total_energy\"\nrule = \"max\"")
+            .expect("regional selection"),
+    );
+    let measured = Experiment::new(input, &base).expect("regional design");
+    let report = run_regional(&measured, &root.join("measured"));
+    let unobserved = run_regional(&legacy, &root.join("unobserved"));
+    assert_eq!(report.measurement_region, measured.spec.measurement_region);
+    assert_eq!(report.selection.selected.as_deref(), Some("local"));
+    assert_eq!(report.runs.len(), 5, "three discovery and two held-out runs");
+    assert_eq!(report.measures.len(), MEASURES.len() + 8);
+    for row in &report.runs {
+        assert!(row.result.complete());
+        assert_eq!(row.result.tick, 1);
+        let measures = row.result.measures.expect("completed measures");
+        assert!(measures.last.is_none(), "metrics are disabled");
+        assert!(
+            measures.field_carriers.is_none(),
+            "whole-world extras were not declared"
+        );
+        let region = measures.region.expect("regional endpoint");
+        let local = row.condition == "local";
+        assert_eq!(region.organisms, if local { 2 } else { 0 });
+        assert_eq!(region.lineages, if local { 2 } else { 0 });
+        assert_eq!(region.cells, 8);
+        assert_eq!(region.organism_energy, if local { 6.0 } else { 0.0 });
+        assert_eq!(region.field_energy, if local { 24.0 } else { 16.0 });
+        assert_eq!(region.field_carriers.nutrient, region.field_energy);
+        assert_eq!(region.field_carriers.trail, None);
+        assert_eq!(region.total_energy, if local { 30.0 } else { 16.0 });
+        let original = unobserved
+            .runs
+            .iter()
+            .find(|candidate| {
+                candidate.condition == row.condition
+                    && candidate.split == row.split
+                    && candidate.seed == row.seed
+            })
+            .expect("same unobserved job");
+        assert_eq!(
+            row.result.digest, original.result.digest,
+            "measurement leaves the world unchanged"
+        );
+        let serialized = serde_json::to_value(&original.result).expect("legacy result");
+        assert!(serialized["measures"].get("region").is_none());
+    }
+    for comparison in &report.comparisons {
+        let local = comparison.condition == "local";
+        assert_eq!(
+            comparison.effects["region_live"].differences,
+            [if local { 2.0 } else { 0.0 }]
+        );
+        assert_eq!(
+            comparison.effects["region_total_energy"].differences,
+            [if local { 14.0 } else { 0.0 }]
+        );
+        assert_eq!(comparison.effects["region_trail_energy"].n, 0);
+        assert_eq!(
+            comparison.effects["region_trail_energy"].undefined_seeds,
+            comparison.seeds
+        );
+    }
+    let legacy_design: Value = serde_json::from_str(legacy.design()).expect("legacy design");
+    let legacy_report = serde_json::to_value(&unobserved).expect("legacy report");
+    assert!(legacy_design.get("measurement_region").is_none());
+    assert!(legacy_report.get("measurement_region").is_none());
+    let imported = root.join("imported");
+    import_shards(&measured, &imported, &[root.join("measured")]).expect("regional shard import");
+    assert_eq!(run_regional(&measured, &imported), report);
+}
+
+#[test]
+fn regional_zero_trail_is_observed_and_missing_regional_payloads_are_refused() {
+    let root = scratch("regional-availability");
+    let (base, input) = regional_fixture(true);
+    let experiment = Experiment::new(input, &base).expect("dual-carrier regional design");
+    let source = root.join("source");
+    let report = run_regional(&experiment, &source);
+    for row in &report.runs {
+        let region = row
+            .result
+            .measures
+            .expect("measures")
+            .region
+            .expect("region");
+        assert_eq!(region.field_carriers.trail, Some(0.0));
+        let encoded = serde_json::to_value(region).expect("endpoint JSON");
+        assert_eq!(encoded["field_carriers"]["trail"], 0.0);
+    }
+    for comparison in &report.comparisons {
+        let effect = &comparison.effects["region_trail_energy"];
+        assert_eq!(effect.n, 1);
+        assert_eq!(effect.differences, [0.0]);
+        assert!(effect.undefined_seeds.is_empty());
+    }
+    let rows = ExperimentCatalog::read(&source.join(EXPERIMENT_CATALOG_FILE))
+        .expect("catalog")
+        .runs()
+        .expect("runs");
+    for label in [
+        "missing-region",
+        "missing-trail",
+        "negative-energy",
+        "wrong-total",
+        "wrong-count",
+    ] {
+        let mut malformed = rows.clone();
+        for row in &mut malformed {
+            let mut result: Value = serde_json::from_str(&row.result).expect("result JSON");
+            match label {
+                "missing-region" => {
+                    result["measures"]
+                        .as_object_mut()
+                        .expect("measures")
+                        .remove("region");
+                }
+                "missing-trail" => {
+                    result["measures"]["region"]["field_carriers"]
+                        .as_object_mut()
+                        .expect("carriers")
+                        .remove("trail");
+                }
+                "negative-energy" => {
+                    result["measures"]["region"]["organism_energy"] = (-1.0).into();
+                }
+                "wrong-total" => result["measures"]["region"]["total_energy"] = 999.0.into(),
+                _ => result["measures"]["region"]["lineages"] = 999.into(),
+            }
+            row.result = serde_json::to_string(&result).expect("malformed result");
+        }
+        assert!(Report::of(&experiment, &malformed, None).is_err(), "{label}");
+        let shard = root.join(label);
+        fs::create_dir_all(shard.join(RUNS_DIR)).expect("tampered shard directory");
+        let mut catalog = ExperimentCatalog::open(
+            &shard.join(EXPERIMENT_CATALOG_FILE),
+            &experiment.identity().to_hex(),
+            experiment.design(),
+        )
+        .expect("tampered catalog");
+        for mut row in malformed {
+            let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+            manifest["results"]["result"] = serde_json::from_str(&row.result).expect("result");
+            row.manifest = serde_json::to_string(&manifest).expect("matching malformed manifest");
+            let file = format!("run-{:06}.ndjson", row.ordinal);
+            fs::copy(
+                source.join(RUNS_DIR).join(&file),
+                shard.join(RUNS_DIR).join(file),
+            )
+            .expect("genuine records");
+            catalog.record(&row).expect("tampered row");
+        }
+        drop(catalog);
+        let destination = root.join(format!("{label}-import"));
+        let error = import_shards(&experiment, &destination, &[shard])
+            .expect_err("incomplete endpoint refuses");
+        let expected = if label == "missing-trail" {
+            "trail"
+        } else {
+            "regional"
+        };
+        assert!(error.to_string().contains(expected), "{label}: {error}");
+        assert!(
+            ExperimentCatalog::read(&destination.join(EXPERIMENT_CATALOG_FILE))
+                .expect("destination")
+                .runs()
+                .expect("rows")
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn regional_declarations_validate_every_grid_and_change_experiment_identity() {
+    let (base, input) = regional_fixture(false);
+    let original = Experiment::new(input.clone(), &base).expect("regional design");
+    for region in [
+        None,
+        Some(Disk {
+            center: [f64::NAN, 0.5],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [0.0, f64::INFINITY],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [-0.5, 0.5],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [16.0, 0.5],
+            radius: 1.5,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: 0.0,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: -1.0,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: f64::INFINITY,
+        }),
+        Some(Disk {
+            center: [0.0, 0.5],
+            radius: 8.1,
+        }),
+    ] {
+        let mut changed = input.clone();
+        changed.measurement_region = region;
+        let error = Experiment::new(changed, &base).expect_err("invalid regional geometry");
+        assert!(error.to_string().contains("measurement_region"), "{error}");
+    }
+    let mut undeclared = input.clone();
+    undeclared.extra_measures.clear();
+    assert!(
+        Experiment::new(undeclared, &base).is_err(),
+        "unused region refuses"
+    );
+    let mut unselected = input.clone();
+    unselected.extra_measures = vec!["region_live".into()];
+    unselected.select = Some(
+        toml::from_str("measure = \"region_total_energy\"\nrule = \"max\"")
+            .expect("selection"),
+    );
+    assert!(
+        Experiment::new(unselected, &base).is_err(),
+        "selection requires its exact extra"
+    );
+    let mut other_grid = input.clone();
+    other_grid.measurement_region = Some(Disk {
+        center: [12.0, 0.5],
+        radius: 1.5,
+    });
+    for (key, value) in [
+        ("world.width", 8.0),
+        ("sensors.maximum_scale_world_units", 8.0),
+        ("sources.sigma_world_units", 0.75),
+    ] {
+        other_grid.conditions[1]
+            .set
+            .insert(key.into(), toml::Value::Float(value));
+    }
+    let error = Experiment::new(other_grid, &base).expect_err("region must fit every condition");
+    assert!(
+        error.to_string().contains("condition `local` measurement_region"),
+        "{error}"
+    );
+    assert!(toml::from_str::<Disk>("center = [0.0, 0.5]\nradius = 1.5\nextra = 1").is_err());
+
+    let root = scratch("regional-declaration-identity");
+    let source = root.join("source");
+    run_regional(&original, &source);
+    for (index, region) in [
+        Disk {
+            center: [0.5, 0.5],
+            radius: 1.5,
+        },
+        Disk {
+            center: [0.0, 0.5],
+            radius: 2.0,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut changed = input.clone();
+        changed.measurement_region = Some(region);
+        let changed = Experiment::new(changed, &base).expect("different valid region");
+        assert_ne!(original.identity(), changed.identity());
+        assert_ne!(
+            original.job_id(1, "control", DISCOVERY, 11),
+            changed.job_id(1, "control", DISCOVERY, 11)
+        );
+        assert!(
+            import_shards(
+                &changed,
+                &root.join(format!("changed-{index}")),
+                std::slice::from_ref(&source),
+            )
+            .is_err()
+        );
+    }
+    let shard = root.join("changed-manifest");
+    fs::create_dir_all(shard.join(RUNS_DIR)).expect("changed manifest directory");
+    let mut catalog = ExperimentCatalog::open(
+        &shard.join(EXPERIMENT_CATALOG_FILE),
+        &original.identity().to_hex(),
+        original.design(),
+    )
+    .expect("unchanged design");
+    let rows = ExperimentCatalog::read(&source.join(EXPERIMENT_CATALOG_FILE))
+        .expect("source catalog")
+        .runs()
+        .expect("source rows");
+    for mut row in rows {
+        let mut manifest: Value = serde_json::from_str(&row.manifest).expect("manifest");
+        manifest["provenance"]["measurement_region"]["radius"] = 2.0.into();
+        row.manifest = serde_json::to_string(&manifest).expect("different declared region");
+        let file = format!("run-{:06}.ndjson", row.ordinal);
+        fs::copy(
+            source.join(RUNS_DIR).join(&file),
+            shard.join(RUNS_DIR).join(file),
+        )
+        .expect("genuine records");
+        catalog.record(&row).expect("tampered manifest");
+    }
+    drop(catalog);
+    let error = import_shards(&original, &root.join("manifest-import"), &[shard])
+        .expect_err("manifest region must agree with the design");
+    assert!(error.to_string().contains("measurement_region"), "{error}");
+}
+

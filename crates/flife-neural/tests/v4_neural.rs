@@ -19,16 +19,15 @@ fn v4_cellular_brain_shape_linear_output_and_epigenetic_unit_norm() {
     assert!((out[0] - 3.5).abs() < 1e-3);
 
     // Epigenetic expression always lands on unit sphere S^3:
-    for idx in shape.off_ereg..shape.total_params {
-        weights[idx] = F16::from_f64(0.5).to_bits();
-    }
+    weights[shape.off_ereg..shape.total_params].fill(F16::from_f64(0.5).to_bits());
     let c_eff = express_epigenetic_chem(
         &[1.0, 0.0, 0.0, 0.0],
         &[0.5, -0.5, 0.25, 0.75],
         &weights[shape.off_ereg..],
         1.1,
     );
-    let norm = (c_eff[0] * c_eff[0] + c_eff[1] * c_eff[1] + c_eff[2] * c_eff[2] + c_eff[3] * c_eff[3])
-        .sqrt();
+    let norm =
+        (c_eff[0] * c_eff[0] + c_eff[1] * c_eff[1] + c_eff[2] * c_eff[2] + c_eff[3] * c_eff[3])
+            .sqrt();
     assert!((norm - 1.0).abs() < 1e-5);
 }

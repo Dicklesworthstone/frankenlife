@@ -3,8 +3,9 @@
 //!
 //! An experiment is a TOML specification ([`Spec`], schema
 //! [`EXPERIMENT_SCHEMA`]): a base configuration, conditions that change it
-//! (each a named [`Ablation`], explicit key overrides, or a combination
-//! from a sweep), a control condition, discovery seeds and held-out seeds,
+//! (named [`Ablation`]s, explicit key overrides, ordered intervention
+//! protocols, or combinations from a sweep), a control condition,
+//! discovery seeds and held-out seeds,
 //! and the selection procedure in words. [`experiment`] runs every
 //! condition on every discovery seed, then, when the specification has a
 //! `[select]` rule, picks one condition from the discovery runs alone and
@@ -14,15 +15,19 @@
 //! Every run is cataloged when it ends ([`flife_store::ExperimentCatalog`]),
 //! whether it reached its tick, died out, paused at a capacity limit or
 //! failed, with its result and its run manifest (Appendix B.1), and its
-//! records are kept in `runs/`. An experiment directory that already
-//! catalogs the same experiment continues: cataloged runs are not run
-//! again. No run is ever left out.
+//! records are kept in `runs/`. On continuation the ensemble checks each
+//! cataloged records file against its SHA-256 before reusing the run. A
+//! verified shard import can restore a missing file without rerunning it.
+//! Execution, shard import and report publication hold an exclusive OS writer
+//! lease on the experiment directory; read-only catalog access stays available.
+//! A worker-local failure cancels unfinished jobs while already completed jobs
+//! are still cataloged, provided publication to the catalog itself succeeds.
 //!
 //! The report ([`Report`], `report.json`) is computed from the catalog
 //! alone and holds only scientific content: the same specification gives
 //! byte-identical reports on any qualified host, at any worker count, and
 //! across an interruption. For each non-control condition and each split
-//! it compares every [`MEASURES`] entry with the control seed by seed:
+//! it compares the declared [`Experiment::measures`] with the control seed by seed:
 //! the mean difference, how many seeds rose, fell or tied, and an exact
 //! two-sided sign-flip test over the paired differences (AGENTS.md's
 //! "effect e over k of n seeds versus control"). Runs that did not reach
@@ -35,8 +40,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::io::Write as _;
-use std::num::NonZeroUsize;
+use std::io::{BufWriter, Write};
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,19 +53,36 @@ use asupersync::channel::mpsc;
 use asupersync::runtime::RuntimeBuilder;
 use flife_backend_metal::ControllerChoice;
 use flife_core::config::CONFIG_SCHEMA;
+use flife_core::ids::{LineageId, SessionId};
+use flife_core::memory::bytes_for;
 use flife_core::model::is_v2_model;
 use flife_core::{
     ConfigIssue, CoreError, FeatureOverride, ModelDescriptor, RunConfig, Sha256Digest,
-    ValidatedConfig,
+    Sha256Stream, ValidatedConfig,
 };
-use flife_engine::World;
-use flife_store::{CatalogedRun, ExperimentCatalog};
+use flife_engine::{Disposition, FieldCarrier, GraftContents, Intervention, World};
+use flife_field::FieldGrid;
+use flife_runtime::{CommandBook, Journal};
+use flife_store::{CatalogedRun, ChunkStore, CommandJournal, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
+use crate::commands::CommandState;
+use crate::compare::RegionObservation;
+use crate::discovery::Disk;
 use crate::metrics::Metrics;
 use crate::observe::{Survey, Tally};
+use crate::persist::{
+    CATALOG_FILE, CONFIG_FILE, Persistence, STORE_DIR, ScheduledCommand, StoreDurability,
+    on_plain_thread, read_config,
+};
 use crate::run::{ControllerSummary, Finished, Record, RunOptions, Stop};
+use crate::transplant::{
+    FoundingTransplant, FoundingTransplantRecord, resolve_founding_transplant,
+};
 use crate::v2_diagnostics::{self, V2Diagnostics};
+
+mod replica;
+mod retained_import;
 
 /// The schema of an experiment specification and of the records
 /// `flife experiment` prints.
@@ -83,6 +105,9 @@ pub const REPORT_FILE: &str = "report.json";
 
 /// The directory of the runs' record files.
 pub const RUNS_DIR: &str = "runs";
+
+/// Persistent lock inode: ownership is the OS lease, never this file's existence.
+const WRITER_LOCK_FILE: &str = "experiment.lock";
 
 /// The most paired seeds the exact sign-flip test enumerates (`2^20`
 /// sign assignments). Larger splits report no p-value.
@@ -128,13 +153,27 @@ pub const ABLATIONS: &[Ablation] = &[
     },
     Ablation {
         name: "fixed-controller",
-        question: "Does controller evolution matter? (§21.6): children inherit their parent's \
+        question: "Does controller evolution matter? (§21.6): offspring genomes retain their donor's \
                    controller unchanged; traits still mutate",
         set: &[
             ("mutation.weight_probability", "0.0"),
             ("mutation.replacement_probability", "0.0"),
             ("architecture_mutation.enabled", "false"),
         ],
+    },
+    Ablation {
+        name: "frozen-decisions",
+        question: "Do decisions responding to changing inputs matter? (§15.3, H2): each organism \
+                   holds its first evaluated raw actions for life; evaluations, costs, recurrent \
+                   state and newborn first evaluations continue normally",
+        set: &[("model", "\"field-ecology-v1-frozen-decisions\"")],
+    },
+    Ablation {
+        name: "shuffled-decisions",
+        question: "Does matching neural decisions to their organism matter? (§15.3, H2): \
+                   permute raw action vectors within each tick's due cohort; own recurrent state, \
+                   evaluation costs and cadence stay unchanged, as do singleton cohorts",
+        set: &[("model", "\"field-ecology-v1-shuffled-decisions\"")],
     },
     Ablation {
         name: "chemistry-only",
@@ -147,6 +186,13 @@ pub const ABLATIONS: &[Ablation] = &[
         question: "Does inheritance matter? (§15.3): each newborn gets the genome a founder \
                    would have at its identity, unmutated, instead of its parent's mutated genome",
         set: &[("model", "\"field-ecology-v1-fresh-offspring\"")],
+    },
+    Ablation {
+        name: "shuffled-inheritance",
+        question: "Does genomic inheritance along reproductive lineages matter? (§15.3, §21.6): \
+                   normally mutated genomes are permuted among each tick's admitted newborns, \
+                   preserving the cohort's genomes and birth budgets; singleton cohorts are unchanged",
+        set: &[("model", "\"field-ecology-v1-shuffled-inheritance\"")],
     },
 ];
 
@@ -164,24 +210,114 @@ pub fn ablation(name: &str) -> Result<&'static Ablation, CoreError> {
         })
 }
 
-/// Model-family-aware overrides for a named ablation (V2-01): routes
-/// `chemistry-only`, `fresh-offspring`, and `fixed-controller` to the
-/// `field-ecology-v2-*` control models when `base_model` is `field-ecology-v2*`,
-/// while keeping `field-ecology-v1*` 100% unchanged.
+/// A control must keep the base world's other mechanisms. In particular,
+/// replacing a contact model with the pure-field baseline would remove
+/// contact along with the mechanism the experiment intended to ablate.
+/// Refuse combinations without a registered model rather than silently
+/// replacing an existing control or changing the motion law.
 fn ablation_set_for_model(
     ablation: &'static Ablation,
     base_model: &str,
-) -> &'static [(&'static str, &'static str)] {
-    if is_v2_model(base_model) {
-        match ablation.name {
-            "chemistry-only" => &[("model", "\"field-ecology-v2-chemistry-only\"")],
-            "fresh-offspring" => &[("model", "\"field-ecology-v2-fresh-offspring\"")],
-            "fixed-controller" => &[("model", "\"field-ecology-v2-fixed-controller\"")],
-            _ => ablation.set,
+) -> Result<&'static [(&'static str, &'static str)], CoreError> {
+    Ok(match (ablation.name, base_model) {
+        ("chemistry-only", "field-ecology-v1" | "field-ecology-v1-chemistry-only")
+        | ("fresh-offspring", "field-ecology-v1" | "field-ecology-v1-fresh-offspring") => {
+            ablation.set
         }
-    } else {
-        ablation.set
-    }
+        (
+            "chemistry-only",
+            "field-ecology-v1-contact" | "field-ecology-v1-contact-chemistry-only",
+        ) => &[("model", "\"field-ecology-v1-contact-chemistry-only\"")],
+        (
+            "fresh-offspring",
+            "field-ecology-v1-contact" | "field-ecology-v1-contact-fresh-offspring",
+        ) => &[("model", "\"field-ecology-v1-contact-fresh-offspring\"")],
+        (
+            "chemistry-only",
+            "field-ecology-v1-contact-inhibition"
+            | "field-ecology-v1-contact-inhibition-chemistry-only",
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-inhibition-chemistry-only\"",
+        )],
+        (
+            "fresh-offspring",
+            "field-ecology-v1-contact-inhibition"
+            | "field-ecology-v1-contact-inhibition-fresh-offspring",
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-inhibition-fresh-offspring\"",
+        )],
+        (
+            "chemistry-only",
+            "field-ecology-v1-contact-sorting" | "field-ecology-v1-contact-sorting-chemistry-only",
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-sorting-chemistry-only\"",
+        )],
+        (
+            "fresh-offspring",
+            "field-ecology-v1-contact-sorting" | "field-ecology-v1-contact-sorting-fresh-offspring",
+        ) => &[(
+            "model",
+            "\"field-ecology-v1-contact-sorting-fresh-offspring\"",
+        )],
+        ("chemistry-only", "field-ecology-v2" | "field-ecology-v2-chemistry-only") => {
+            &[("model", "\"field-ecology-v2-chemistry-only\"")]
+        }
+        ("fresh-offspring", "field-ecology-v2" | "field-ecology-v2-fresh-offspring") => {
+            &[("model", "\"field-ecology-v2-fresh-offspring\"")]
+        }
+        ("frozen-decisions", "field-ecology-v1" | "field-ecology-v1-frozen-decisions") => {
+            ablation.set
+        }
+        ("frozen-decisions", "field-ecology-v2" | "field-ecology-v2-frozen-decisions") => {
+            &[("model", "\"field-ecology-v2-frozen-decisions\"")]
+        }
+        ("shuffled-decisions", "field-ecology-v1" | "field-ecology-v1-shuffled-decisions") => {
+            ablation.set
+        }
+        ("shuffled-decisions", "field-ecology-v2" | "field-ecology-v2-shuffled-decisions") => {
+            &[("model", "\"field-ecology-v2-shuffled-decisions\"")]
+        }
+        ("shuffled-inheritance", "field-ecology-v1" | "field-ecology-v1-shuffled-inheritance") => {
+            ablation.set
+        }
+        ("shuffled-inheritance", "field-ecology-v2" | "field-ecology-v2-shuffled-inheritance") => {
+            &[("model", "\"field-ecology-v2-shuffled-inheritance\"")]
+        }
+        ("fixed-controller", "field-ecology-v2" | "field-ecology-v2-fixed-controller") => {
+            &[("model", "\"field-ecology-v2-fixed-controller\"")]
+        }
+        ("fixed-controller", model) if model.ends_with("-fresh-offspring") => {
+            return Err(spec_error(
+                "ablation",
+                format!(
+                    "`fixed-controller` has no registered control for `{base_model}`: \
+                     founder-drawn offspring do not inherit their parent's controller"
+                ),
+            ));
+        }
+        (
+            "chemistry-only"
+            | "fresh-offspring"
+            | "frozen-decisions"
+            | "shuffled-decisions"
+            | "shuffled-inheritance",
+            _,
+        ) => {
+            return Err(spec_error(
+                "ablation",
+                format!(
+                    "`{}` has no registered control preserving the other rules of `{base_model}`",
+                    ablation.name
+                ),
+            ));
+        }
+        // Configuration-only controls also compose with an existing
+        // model control: keep that model identity and change these keys.
+        _ => ablation.set,
+    })
 }
 
 /// An experiment specification, as parsed.
@@ -202,6 +338,19 @@ pub struct Spec {
     /// for none.
     #[serde(default)]
     pub metrics_every: u64,
+    /// Optional end-state measures from [`EXTRA_MEASURES`], appended in
+    /// declaration order to the unchanged [`MEASURES`] baseline.
+    #[serde(default)]
+    pub extra_measures: Vec<String>,
+    /// A disk shared by all conditions for complete regional endpoint
+    /// measures. Requires at least one `region_*` extra measure.
+    #[serde(default)]
+    pub measurement_region: Option<Disk>,
+    /// Also record complete holdings in the disk at every metrics boundary.
+    /// Requires a measurement region and a nonzero metrics interval. False
+    /// preserves endpoint-only experiments and their canonical identities.
+    #[serde(default)]
+    pub regional_metrics: bool,
     /// The control condition's name.
     pub control: String,
     /// The selection procedure, in words (§15.5): which runs a claim may
@@ -269,13 +418,40 @@ pub struct ConditionSpec {
     /// (applied after `v1_compat` and `disable`).
     #[serde(default)]
     pub enable: Vec<String>,
+    /// Interventions scheduled at committed boundaries, in admission order.
+    /// Each table has `kind`, `tick` and that intervention's payload fields.
+    /// Every boundary must precede the experiment's final tick.
+    #[serde(default)]
+    pub interventions: Vec<ScheduledCommand>,
+    /// A discovery package applied before this condition starts its clock.
+    /// Without one, the host is founded from its configuration alone.
+    #[serde(default)]
+    pub transplant: Option<TransplantSpec>,
+}
+
+/// A package-founded treatment. Its directory is relative to the experiment
+/// specification; the resolved design binds the package contents, not its path.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransplantSpec {
+    /// A discovery bundle's `package/` directory.
+    pub package: PathBuf,
+    /// Requested destination in host world units, snapped to host cells.
+    pub at: [f64; 2],
+    /// `whole`, `organisms`, or `field`; the default transfers both components.
+    #[serde(default = "whole_transplant")]
+    pub contents: String,
+}
+
+fn whole_transplant() -> String {
+    "whole".to_owned()
 }
 
 /// A selection rule (§15.5).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Select {
-    /// One of [`MEASURES`].
+    /// One of the experiment's declared [`Experiment::measures`].
     pub measure: String,
     /// `max` or `min` of its mean over the complete discovery runs.
     pub rule: String,
@@ -300,6 +476,14 @@ pub struct Condition {
     /// Per-condition enabled `field-ecology-v2` feature slugs or aliases.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub enable: Vec<String>,
+    /// Validated interventions in declaration order. Their identity is part
+    /// of the design even when all founding configuration keys are equal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub interventions: Vec<ScheduledCommand>,
+    /// Scientific identity of the package-founded initial state. The resolved
+    /// local input path is omitted from serialization and condition equality.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transplant: Option<FoundingTransplant>,
 }
 
 impl Condition {
@@ -336,6 +520,7 @@ pub struct Experiment {
     pub control: usize,
     base: toml::Table,
     base_hash: Sha256Digest,
+    measures: Vec<Measure>,
     design: String,
     identity: Sha256Digest,
 }
@@ -437,16 +622,22 @@ impl Experiment {
     ) -> Result<Self, CoreError> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| spec_error(path.display().to_string(), error.to_string()))?;
-        let spec: Spec = toml::from_str(&text)
+        let mut spec: Spec = toml::from_str(&text)
             .map_err(|error| spec_error("experiment", error.to_string().trim().to_owned()))?;
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         let base_path = directory.join(&spec.base);
         let base_text = std::fs::read_to_string(&base_path)
             .map_err(|error| spec_error("base", format!("{}: {error}", base_path.display())))?;
+        for condition in &mut spec.conditions {
+            if let Some(transplant) = &mut condition.transplant {
+                transplant.package = directory.join(&transplant.package);
+            }
+        }
         Self::new_with_overrides(spec, &base_text, overrides)
     }
 
-    /// Resolve `spec` against the base configuration `base_text`.
+    /// Resolve `spec` against the base configuration `base_text`. Package
+    /// directories in this in-memory form are relative to the current directory.
     ///
     /// # Errors
     /// As [`Experiment::load`].
@@ -518,6 +709,8 @@ impl Experiment {
                 condition.v1_compat,
                 &condition.disable,
                 &condition.enable,
+                &condition.interventions,
+                condition.transplant.as_ref(),
             )?);
         }
         for combination in Self::combinations(&spec.sweep)? {
@@ -539,6 +732,8 @@ impl Experiment {
                 false,
                 &[],
                 &[],
+                &[],
+                None,
             )?);
         }
         let mut names = BTreeSet::new();
@@ -565,14 +760,24 @@ impl Experiment {
                 "an experiment compares at least one condition with its control",
             ));
         }
+        let measures = resolve_extra_measures(&spec.extra_measures)
+            .map_err(|detail| spec_error("extra_measures", detail))?;
+        check_measurement_region(&measures, spec.measurement_region)
+            .map_err(|detail| spec_error("measurement_region", detail))?;
+        check_regional_metrics(
+            spec.regional_metrics,
+            spec.measurement_region,
+            spec.metrics_every,
+        )
+        .map_err(|detail| spec_error("regional_metrics", detail))?;
         if let Some(select) = &spec.select {
-            if !MEASURES
+            if !measures
                 .iter()
                 .any(|measure| measure.name == select.measure)
             {
                 return Err(spec_error(
                     "select.measure",
-                    format!("`{}` is not a measure", select.measure),
+                    format!("`{}` is not a declared measure", select.measure),
                 ));
             }
             if !matches!(select.rule.as_str(), "max" | "min") {
@@ -586,6 +791,7 @@ impl Experiment {
             control,
             base,
             base_hash,
+            measures,
             design: String::new(),
             identity: Sha256Digest::of(&[]),
         };
@@ -597,7 +803,7 @@ impl Experiment {
             .copied()
             .unwrap_or(0);
         for index in 0..experiment.conditions.len() {
-            experiment
+            let config = experiment
                 .configuration(index, first)
                 .map_err(|error| match error {
                     CoreError::InvalidConfig(issues) => CoreError::InvalidConfig(
@@ -614,6 +820,28 @@ impl Experiment {
                     ),
                     other => other,
                 })?;
+            experiment.check_interventions(index, &config)?;
+            if let Some(transplant) = &experiment.conditions[index].transplant {
+                transplant.session(&config)?;
+            }
+            if let Some(region) = experiment.spec.measurement_region {
+                let grid = FieldGrid::from_config(&config)?;
+                Intervention::RemoveOrganisms {
+                    center: region.center,
+                    radius: region.radius,
+                    disposition: Disposition::Remove,
+                }
+                .check(&grid)
+                .map_err(|error| {
+                    spec_error(
+                        format!(
+                            "condition `{}` measurement_region",
+                            experiment.conditions[index].name
+                        ),
+                        error.to_string(),
+                    )
+                })?;
+            }
         }
         experiment.design = serde_json::to_string(&Design {
             schema: EXPERIMENT_SCHEMA,
@@ -627,11 +855,92 @@ impl Experiment {
             seeds: &experiment.spec.seeds,
             select: experiment.spec.select.as_ref(),
             conditions: &experiment.conditions,
-            measures: MEASURES.iter().map(|measure| measure.name).collect(),
+            measures: experiment
+                .measures
+                .iter()
+                .map(|measure| measure.name)
+                .collect(),
+            measurement_region: experiment.spec.measurement_region,
+            regional_metrics: experiment.spec.regional_metrics,
         })
         .map_err(|error| spec_error("experiment", error.to_string()))?;
         experiment.identity = Sha256Digest::of(experiment.design.as_bytes());
         Ok(experiment)
+    }
+
+    /// Validate a treatment without founding a world. Donor existence remains
+    /// an application-time question: a future clone command may legitimately
+    /// name a newborn or an organism that has already died at its boundary.
+    fn check_interventions(&self, index: usize, config: &ValidatedConfig) -> Result<(), CoreError> {
+        let condition = self
+            .conditions
+            .get(index)
+            .ok_or_else(|| spec_error("conditions", format!("no condition {index}")))?;
+        if condition.interventions.is_empty() {
+            return Ok(());
+        }
+        let path = format!("condition `{}` interventions", condition.name);
+        let capacity = config.config().execution.command_queue_capacity;
+        if wide(condition.interventions.len()) > u64::from(capacity) {
+            return Err(spec_error(
+                &path,
+                format!(
+                    "{} commands exceed execution.command_queue_capacity {capacity}; \
+                     the entire treatment is admitted before stepping",
+                    condition.interventions.len()
+                ),
+            ));
+        }
+        let grid = FieldGrid::from_config(config)?;
+        for (position, command) in condition.interventions.iter().enumerate() {
+            let path = format!("{path}[{position}]");
+            if command.tick() >= self.spec.ticks {
+                return Err(spec_error(
+                    &path,
+                    format!(
+                        "boundary {} cannot apply within {} published ticks; \
+                         a command at t changes the publication at t + 1",
+                        command.tick(),
+                        self.spec.ticks
+                    ),
+                ));
+            }
+            let intervention = command.intervention();
+            intervention
+                .check(&grid)
+                .map_err(|error| spec_error(&path, error.to_string()))?;
+            if matches!(
+                intervention,
+                Intervention::InjectTrailRegion { .. }
+                    | Intervention::RemoveFieldRegion {
+                        carrier: FieldCarrier::Trail,
+                        ..
+                    }
+            ) && !config
+                .config()
+                .v2
+                .as_ref()
+                .is_some_and(|v2| v2.is_enabled(flife_core::V2Feature::DualCarrierTrails))
+            {
+                return Err(spec_error(
+                    &path,
+                    "trail intervention requires dual-carrier-trails",
+                ));
+            }
+            if let Intervention::EditSource { source, .. }
+            | Intervention::ShiftSource { source, .. } = intervention
+                && source >= config.config().sources.count
+            {
+                return Err(spec_error(
+                    &path,
+                    format!(
+                        "source {source} is outside 0..{}",
+                        config.config().sources.count
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn check_seeds(seeds: &Seeds) -> Result<(), CoreError> {
@@ -672,15 +981,23 @@ impl Experiment {
         v1_compat: bool,
         disable: &[String],
         enable: &[String],
+        interventions: &[ScheduledCommand],
+        transplant: Option<&TransplantSpec>,
     ) -> Result<Condition, CoreError> {
         let ablation = ablation_name.map(ablation).transpose()?;
         let mut set = BTreeMap::new();
         for (key, value) in shared.iter().chain(own) {
             set.insert(key.clone(), literal(value)?);
         }
-        let ablation_set = ablation.map_or(&[][..], |ablation| {
-            ablation_set_for_model(ablation, base_model)
-        });
+        let effective_model = own
+            .get("model")
+            .or_else(|| shared.get("model"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or(base_model);
+        let ablation_set = ablation
+            .map(|ablation| ablation_set_for_model(ablation, effective_model))
+            .transpose()?
+            .unwrap_or(&[]);
         for &(key, value) in ablation_set {
             if set.insert(key.to_owned(), value.to_owned()).is_some() {
                 return Err(spec_error(
@@ -691,6 +1008,22 @@ impl Experiment {
                 ));
             }
         }
+        let transplant = transplant
+            .map(|transplant| {
+                let contents = match transplant.contents.as_str() {
+                    "whole" => GraftContents::Whole,
+                    "organisms" => GraftContents::Organisms,
+                    "field" => GraftContents::Field,
+                    other => {
+                        return Err(spec_error(
+                            format!("condition `{name}` transplant.contents"),
+                            format!("expected whole, organisms or field, not `{other}`"),
+                        ));
+                    }
+                };
+                resolve_founding_transplant(&transplant.package, transplant.at, contents)
+            })
+            .transpose()?;
         Ok(Condition {
             name: name.to_owned(),
             ablation: ablation.map(|ablation| ablation.name),
@@ -698,6 +1031,8 @@ impl Experiment {
             v1_compat,
             disable: disable.to_vec(),
             enable: enable.to_vec(),
+            interventions: interventions.to_vec(),
+            transplant,
         })
     }
 
@@ -803,6 +1138,13 @@ impl Experiment {
         &self.design
     }
 
+    /// The unchanged baseline plus explicitly requested extra measures, in
+    /// the order recorded in the experiment's canonical design.
+    #[must_use]
+    pub fn measures(&self) -> &[Measure] {
+        &self.measures
+    }
+
     /// The base configuration's canonical hash.
     #[must_use]
     pub const fn base_hash(&self) -> Sha256Digest {
@@ -855,6 +1197,11 @@ struct Design<'a> {
     /// The measures a report compares: a catalog of runs measured by
     /// another set is another experiment.
     measures: Vec<&'static str>,
+    /// Omitted for legacy designs, preserving their canonical bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    measurement_region: Option<Disk>,
+    #[serde(skip_serializing_if = "is_false")]
+    regional_metrics: bool,
 }
 
 // ------------------------------------------------------------------ results
@@ -873,6 +1220,11 @@ pub struct Measures {
     pub least_live: u64,
     /// Births committed.
     pub births: u64,
+    /// Births whose genome was inherited from a different reproductive
+    /// parent's offspring. Zero for unchanged singleton cohorts and models
+    /// without inheritance shuffling; omitted zero values also read as zero.
+    #[serde(default, skip_serializing_if = "crate::observe::is_zero")]
+    pub shuffled_births: u64,
     /// Deaths committed.
     pub deaths: u64,
     /// The largest live generation at the end.
@@ -885,7 +1237,7 @@ pub struct Measures {
     pub emitter_ticks: u64,
     /// Energy organisms paid to emit.
     pub emission_paid: f64,
-    /// Births whose child changed topology.
+    /// Accepted genomes whose mutation changed topology, before shuffling.
     pub topology_changes: u64,
     /// Parameters the births perturbed or replaced.
     pub mutated_parameters: u64,
@@ -902,6 +1254,15 @@ pub struct Measures {
     /// when neither `[contact]` nor `so2-motor` is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2: Option<V2Measures>,
+    /// Complete final carrier holdings, recorded only when an extra
+    /// carrier measure was declared. `None` means unrecorded, including
+    /// legacy results; a recorded `trail: None` means the carrier is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_carriers: Option<crate::metrics::CarrierHoldings>,
+    /// Complete holdings in the declared measurement disk at the committed
+    /// ending, independent of metrics recordings. Omitted unless declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionObservation<u64>>,
 }
 
 /// Complete end-state `V2-10` / `V2-17` periodic tissue geometry and
@@ -1046,6 +1407,7 @@ impl Measures {
             peak_live: wide(tally.peak_live),
             least_live: wide(tally.least_live.unwrap_or(survey.live)),
             births: tally.births,
+            shuffled_births: tally.shuffled_births,
             deaths: tally.deaths,
             max_generation: u64::from(survey.max_generation),
             lineages_alive: wide(survey.lineages_alive),
@@ -1059,6 +1421,8 @@ impl Measures {
                 .filter(|metrics| metrics.tick == survey.tick)
                 .map(LastRecord::of),
             v2: None,
+            field_carriers: None,
+            region: None,
         }
     }
 
@@ -1133,7 +1497,8 @@ const fn sample(name: &'static str, read: Read) -> Measure {
     }
 }
 
-/// Every measure the report compares, by name, with its basis.
+/// The default measures, by name and basis. Explicit additions are defined
+/// by [`EXTRA_MEASURES`] and resolved by [`Experiment::measures`].
 pub const MEASURES: [Measure; 33] = [
     end("survived", |m| Some(real(m.survived))),
     end("final_live", |m| Some(real(m.final_live))),
@@ -1190,6 +1555,111 @@ pub const MEASURES: [Measure; 33] = [
     end("corr_me_energy", |m| m.v2.and_then(|v| v.corr_me_energy)),
 ];
 
+/// Explicit opt-in measures. They do not alter legacy experiment designs
+/// or results unless named in [`Spec::extra_measures`].
+pub const EXTRA_MEASURES: [Measure; 10] = [
+    end("nutrient_energy", |m| m.field_carriers.map(|c| c.nutrient)),
+    end("trail_energy", |m| m.field_carriers.and_then(|c| c.trail)),
+    end("region_live", |m| m.region.map(|r| real(r.organisms))),
+    end("region_lineages_alive", |m| {
+        m.region.map(|r| real(r.lineages))
+    }),
+    end("region_cells", |m| m.region.map(|r| real(r.cells))),
+    end("region_organism_energy", |m| {
+        m.region.map(|r| r.organism_energy)
+    }),
+    end("region_field_energy", |m| m.region.map(|r| r.field_energy)),
+    end("region_nutrient_energy", |m| {
+        m.region.map(|r| r.field_carriers.nutrient)
+    }),
+    end("region_trail_energy", |m| {
+        m.region.and_then(|r| r.field_carriers.trail)
+    }),
+    end("region_total_energy", |m| m.region.map(|r| r.total_energy)),
+];
+
+fn records_carriers(measures: &[Measure]) -> bool {
+    measures
+        .iter()
+        .any(|measure| matches!(measure.name, "nutrient_energy" | "trail_energy"))
+}
+
+/// Sampling is a separate opt-in from an endpoint-only measurement. It changes
+/// the recorded evidence and experiment identity, never the world's rules.
+pub(crate) fn check_regional_metrics(
+    enabled: bool,
+    region: Option<Disk>,
+    metrics_every: u64,
+) -> Result<(), String> {
+    if enabled && (region.is_none() || metrics_every == 0) {
+        return Err(
+            "regional_metrics requires measurement_region and a nonzero metrics_every".into(),
+        );
+    }
+    Ok(())
+}
+
+/// A regional declaration must be explicit in both directions. Validate
+/// its shape here; the constructor also checks it against every condition's
+/// grid using the engine's measurement-disk contract.
+pub(crate) fn check_measurement_region(
+    measures: &[Measure],
+    region: Option<Disk>,
+) -> Result<(), String> {
+    let regional = measures
+        .iter()
+        .any(|measure| measure.name.starts_with("region_"));
+    match (regional, region) {
+        (true, None) => Err("regional measures require measurement_region".into()),
+        (false, Some(_)) => {
+            Err("measurement_region requires at least one regional extra measure".into())
+        }
+        (_, Some(region))
+            if !region
+                .center
+                .into_iter()
+                .all(|value| value.is_finite() && value >= 0.0)
+                || !region.radius.is_finite()
+                || region.radius <= 0.0 =>
+        {
+            Err(
+                "measurement_region needs a finite nonnegative center and positive finite radius"
+                    .into(),
+            )
+        }
+        _ => Ok(()),
+    }
+}
+
+fn resolve_extra_measures(names: &[String]) -> Result<Vec<Measure>, String> {
+    let mut measures = MEASURES.to_vec();
+    for name in names {
+        if measures.iter().any(|measure| measure.name == name.as_str()) {
+            return Err(format!("measure `{name}` is already declared"));
+        }
+        let measure = EXTRA_MEASURES
+            .iter()
+            .find(|measure| measure.name == name.as_str())
+            .ok_or_else(|| format!("unknown extra measure `{name}`"))?;
+        measures.push(*measure);
+    }
+    Ok(measures)
+}
+
+/// Resolve a catalog's declaration without replacing it with this build's
+/// optional measures. Only the unchanged baseline plus known extras is valid.
+pub(crate) fn declared_measures(names: &[String]) -> Result<Vec<Measure>, String> {
+    if names.len() < MEASURES.len()
+        || names
+            .iter()
+            .zip(MEASURES)
+            .any(|(name, measure)| name.as_str() != measure.name)
+    {
+        return Err("the declared measures must begin with the unchanged baseline".into());
+    }
+    resolve_extra_measures(&names[MEASURES.len()..])
+}
+
 /// A run's scientific result, as cataloged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunResult {
@@ -1219,18 +1689,45 @@ impl RunResult {
         self.status == "reached"
     }
 
-    fn of(finished: &Finished, last: Option<&Metrics>) -> Result<Self, CoreError> {
+    fn of(
+        finished: &Finished,
+        last: Option<&Metrics>,
+        record_carriers: bool,
+        measurement_region: Option<Disk>,
+    ) -> Result<Self, CoreError> {
         let (status, detail) = match &finished.stop {
             Stop::Reached => ("reached", None),
+            Stop::WallElapsed { .. } => {
+                return Err(CoreError::StateConflict {
+                    operation: "complete experiment job",
+                    detail: "the experiment requires its declared tick horizon".to_owned(),
+                });
+            }
+            Stop::Interrupted => {
+                return Err(CoreError::Cancelled {
+                    reason: "interrupted experiment run".to_owned(),
+                });
+            }
             Stop::CapacityPaused { detail } => ("capacity-paused", Some(detail.clone())),
             Stop::Failed { kind, detail, .. } => ("failed", Some(format!("{kind}: {detail}"))),
         };
-        let measures = Measures::of_world(
+        let mut measures = Measures::of_world(
             &finished.tally,
             &finished.survey,
             last,
             &finished.closed.world,
         )?;
+        if record_carriers {
+            measures.field_carriers = Some(finished.closed.world.field().carrier_energy().into());
+        }
+        if let Some(region) = measurement_region {
+            measures.region = Some(RegionObservation::measured(
+                finished
+                    .closed
+                    .world
+                    .measure_region(region.center, region.radius)?,
+            )?);
+        }
         Ok(Self {
             status: status.to_owned(),
             detail,
@@ -1357,6 +1854,8 @@ struct Execution<'a> {
     controllers: Option<&'a ControllerSummary>,
     records: &'a str,
     records_sha256: &'a str,
+    book: Option<&'a CommandBook>,
+    founding: Option<&'a FoundingTransplantRecord>,
 }
 
 /// The Appendix B.1 `source` group: build revision, FrankenSuite pins,
@@ -1446,7 +1945,13 @@ fn manifest(
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let model = config.map(|config| config_groups(config, experiment.spec.ticks, 0));
+    let model = config.map(|config| {
+        config_groups(
+            config,
+            experiment.spec.ticks,
+            execution.book.map_or(0, CommandBook::admitted),
+        )
+    });
     let ticks_per_second = (execution.wall_seconds > 0.0 && result.tick > 0)
         .then(|| real(result.tick) / execution.wall_seconds);
     let job_id = experiment.job_id(ordinal, &condition.name, split, seed);
@@ -1486,7 +1991,153 @@ fn manifest(
     {
         out.extend(groups);
     }
+    if let Some(transplant) = &condition.transplant {
+        manifest["identity"]["parent"] = transplant_parent(transplant);
+        manifest["identity"]["session"] = serde_json::json!(
+            execution
+                .book
+                .map(|book| book.session().get())
+                .or_else(|| execution.founding.map(|founding| founding.session))
+        );
+        manifest["provenance"]["transplant"] = serde_json::json!(transplant);
+        if let Some(founding) = execution.founding {
+            manifest["provenance"]["founding_transplant"] = serde_json::json!(founding);
+            manifest["provenance"]["host_founders"] = serde_json::json!(founding.host.founders);
+            manifest["provenance"]["founders"] = serde_json::json!(
+                founding
+                    .host
+                    .founders
+                    .checked_sub(founding.graft.displaced_organisms)
+                    .and_then(|survivors| survivors.checked_add(founding.graft.organisms))
+            );
+        }
+    }
+    if !condition.interventions.is_empty() {
+        // A declared manipulation is not proof it applied: an early ending,
+        // missing donor or capacity refusal can leave it cancelled or zero.
+        // Keep the authoritative book's receipts alongside the declaration.
+        manifest["provenance"]["scheduled_interventions"] =
+            serde_json::json!(condition.interventions);
+        manifest["provenance"]["interventions"] =
+            serde_json::json!(execution.book.map(CommandBook::admitted));
+        manifest["provenance"]["intervention_outcomes"] =
+            serde_json::json!(execution.book.map(intervention_outcomes));
+    }
+    if let Some(region) = experiment.spec.measurement_region {
+        manifest["provenance"]["measurement_region"] = serde_json::json!(region);
+    }
+    if experiment.spec.regional_metrics {
+        manifest["provenance"]["regional_metrics"] = serde_json::json!(true);
+    }
     manifest
+}
+
+fn transplant_parent(transplant: &FoundingTransplant) -> serde_json::Value {
+    serde_json::json!({"kind": "package", "transplant": transplant})
+}
+
+/// Bind a recorded treatment to the design without opening its original package.
+/// Analysis and imported experiments must remain usable after inputs move, while
+/// a declaration for another package or component selection must never pool.
+pub(crate) fn check_transplant_provenance(
+    manifest: &serde_json::Value,
+    expected: Option<&FoundingTransplant>,
+) -> Result<(), String> {
+    let provenance = &manifest["provenance"];
+    let declared = provenance.get("transplant");
+    let observed = provenance.get("founding_transplant");
+    let parent = &manifest["identity"]["parent"];
+    let Some(expected) = expected else {
+        if declared.is_some() || observed.is_some() || !parent.is_null() {
+            return Err("manifest declares a transplant absent from the condition".into());
+        }
+        return Ok(());
+    };
+    let declared: FoundingTransplant = serde_json::from_value(
+        declared
+            .cloned()
+            .ok_or_else(|| "manifest omits the condition's transplant".to_owned())?,
+    )
+    .map_err(|error| format!("invalid manifest transplant: {error}"))?;
+    if &declared != expected || parent != &transplant_parent(expected) {
+        return Err("manifest transplant differs from the condition".into());
+    }
+    let Some(observed) = observed else {
+        if manifest["results"]["result"]["status"] != "error"
+            || !manifest["identity"]["session"].is_null()
+        {
+            return Err("manifest has no observed founding transplant".into());
+        }
+        return Ok(());
+    };
+    let definition: FoundingTransplant = serde_json::from_value(observed["definition"].clone())
+        .map_err(|error| format!("invalid observed transplant definition: {error}"))?;
+    if &definition != expected
+        || observed["schema"].as_str() != Some(crate::RUN_SCHEMA)
+        || observed["record"].as_str() != Some("experiment-founding-transplant")
+        || observed["session"].as_u64().is_none()
+        || observed["session"] != manifest["identity"]["session"]
+        || observed["package"]["sha256"].as_str() != Some(expected.package_sha256.as_str())
+        || observed["package"]["digest"].as_str() != Some(expected.package_digest.as_str())
+        || observed["host"]["config_hash"] != manifest["model"]["config_hash"]
+        || observed["graft"]["contents"].as_str() != Some(expected.contents.as_str())
+    {
+        return Err("observed founding transplant disagrees with its declaration".into());
+    }
+    let host_founders = observed["host"]["founders"].as_u64();
+    let founders = host_founders
+        .zip(observed["graft"]["displaced_organisms"].as_u64())
+        .zip(observed["graft"]["organisms"].as_u64())
+        .and_then(|((host, displaced), imported)| {
+            host.checked_sub(displaced)?.checked_add(imported)
+        });
+    if founders.is_none()
+        || provenance["host_founders"].as_u64() != host_founders
+        || provenance["founders"].as_u64() != founders
+    {
+        return Err("manifest founding population disagrees with its transplant".into());
+    }
+    Ok(())
+}
+
+/// A retained grafted world has a different founding state from its host's
+/// configuration. It must use its bound session, never plain-run recovery.
+fn retained_session(
+    manifest: &serde_json::Value,
+    config: &ValidatedConfig,
+) -> Result<SessionId, CoreError> {
+    let transplant: Option<FoundingTransplant> = manifest["provenance"]
+        .get("transplant")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|error| retained_conflict(format!("invalid transplant declaration: {error}")))?;
+    check_transplant_provenance(manifest, transplant.as_ref()).map_err(retained_conflict)?;
+    let session = match transplant {
+        Some(transplant) => transplant.session(config)?,
+        None => crate::RUN_SESSION,
+    };
+    if (session != crate::RUN_SESSION || manifest["identity"].get("session").is_some())
+        && manifest["identity"]["session"].as_u64() != Some(session.get())
+    {
+        return Err(retained_conflict(
+            "retained-world session disagrees with its founding state",
+        ));
+    }
+    Ok(session)
+}
+
+fn intervention_outcomes(book: &CommandBook) -> Vec<serde_json::Value> {
+    book.history()
+        .accepted
+        .into_iter()
+        .map(|(command, accepted)| {
+            serde_json::json!({
+                "id": command.id.get(),
+                "effective_tick": accepted.effective.get(),
+                "status": book.status(command.id).map(CommandState::from),
+            })
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ running
@@ -1638,16 +2289,240 @@ impl FromStr for EnsembleStage {
     }
 }
 
+/// A completed experiment world's normal run directory and exact final
+/// checkpoint. The path is relative to the experiment directory. Continuing
+/// that run does not change which checkpoint the experiment result references.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RetainedWorld {
+    /// Relative path of the ordinary run directory.
+    pub path: String,
+    /// Sequence in that run's chunk store.
+    pub checkpoint: u64,
+    /// The committed tick of the experiment result.
+    pub tick: u64,
+    /// SHA-256 of the exact resumable checkpoint container.
+    pub checkpoint_sha256: String,
+    /// Scientific world digest at that boundary.
+    pub world_digest: String,
+}
+
+fn retained_conflict(detail: impl Into<String>) -> CoreError {
+    CoreError::StateConflict {
+        operation: "retain experiment world",
+        detail: detail.into(),
+    }
+}
+
+/// A fresh attempt is a new directory, including after a process crash. An
+/// interrupted experiment has no complete observer tally to resume, so reusing
+/// its partial world would silently change the reported scientific measures.
+fn retained_attempt(runs: &Path, ordinal: u64) -> Result<PathBuf, CoreError> {
+    let mut attempt = 1_u64;
+    loop {
+        let path = runs.join(format!("world-{ordinal:06}-{attempt:06}"));
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(path),
+            Err(error) => {
+                return Err(RecordFile::storage_error(
+                    &path,
+                    "inspect retained world attempt",
+                    &error,
+                ));
+            }
+            Ok(_) => {
+                attempt = attempt.checked_add(1).ok_or(CoreError::Overflow {
+                    quantity: "retained world attempt",
+                })?;
+            }
+        }
+    }
+}
+
+fn retained_from_manifest(row: &CatalogedRun) -> Result<Option<RetainedWorld>, CoreError> {
+    let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+        .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
+    let Some(artifacts) = manifest
+        .get("artifacts")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let mut worlds = artifacts
+        .iter()
+        .filter(|artifact| artifact["kind"] == "world");
+    let Some(artifact) = worlds.next() else {
+        return Ok(None);
+    };
+    if worlds.next().is_some() {
+        return Err(retained_conflict(format!(
+            "run {} declares more than one retained world",
+            row.ordinal
+        )));
+    }
+    let world: RetainedWorld = serde_json::from_value(artifact.clone())
+        .map_err(|error| retained_conflict(format!("run {} world: {error}", row.ordinal)))?;
+    let prefix = format!("{RUNS_DIR}/world-{:06}-", row.ordinal);
+    let attempt = world
+        .path
+        .strip_prefix(&prefix)
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|attempt| *attempt > 0);
+    if attempt.is_none_or(|attempt| world.path != format!("{prefix}{attempt:06}")) {
+        return Err(retained_conflict(format!(
+            "run {} has an invalid retained-world path {}",
+            row.ordinal, world.path
+        )));
+    }
+    let result: RunResult = serde_json::from_str(&row.result)
+        .map_err(|error| retained_conflict(format!("run {} result: {error}", row.ordinal)))?;
+    if result.tick != world.tick || result.digest.as_ref() != Some(&world.world_digest) {
+        return Err(retained_conflict(format!(
+            "run {} retained world disagrees with its cataloged result",
+            row.ordinal
+        )));
+    }
+    Ok(Some(world))
+}
+
+/// Bind the reference to this run's configuration and exact cataloged checkpoint.
+fn retained_input(
+    directory: &Path,
+    row: &CatalogedRun,
+    world: &RetainedWorld,
+) -> Result<(ChunkStore, ValidatedConfig, flife_store::IndexedCheckpoint), CoreError> {
+    let run_dir = directory.join(&world.path);
+    if !std::fs::symlink_metadata(directory.join(RUNS_DIR)).is_ok_and(|metadata| metadata.is_dir())
+        || !std::fs::symlink_metadata(&run_dir).is_ok_and(|metadata| metadata.is_dir())
+        || !std::fs::symlink_metadata(run_dir.join(STORE_DIR))
+            .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(retained_conflict(format!(
+            "run {} retained world is missing or is not a directory: {}",
+            row.ordinal,
+            run_dir.display()
+        )));
+    }
+    for file in [CONFIG_FILE, CATALOG_FILE] {
+        let path = run_dir.join(file);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            return Err(retained_conflict(format!(
+                "invalid retained world file {}",
+                path.display()
+            )));
+        }
+    }
+    let config = read_config(&run_dir)?;
+    if config.config_hash().to_hex() != row.config_hash {
+        return Err(retained_conflict(format!(
+            "run {} retained world has another configuration",
+            row.ordinal
+        )));
+    }
+    let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+        .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
+    let session = retained_session(&manifest, &config)?;
+    let store = ChunkStore::open_existing(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
+    let checkpoint = on_plain_thread("read retained checkpoint", || {
+        CommandJournal::read_indexed_checkpoint(
+            &run_dir.join(CATALOG_FILE),
+            session,
+            config.config_hash(),
+            world.checkpoint,
+        )
+    })?
+    .filter(|checkpoint| {
+        checkpoint.tick.get() == world.tick && checkpoint.digest.to_hex() == world.checkpoint_sha256
+    })
+    .ok_or_else(|| {
+        retained_conflict(format!(
+            "run {} retained checkpoint is absent from its run catalog",
+            row.ordinal
+        ))
+    })?;
+    Ok((store, config, checkpoint))
+}
+
+fn verify_retained_world(
+    directory: &Path,
+    row: &CatalogedRun,
+    world: &RetainedWorld,
+) -> Result<(), CoreError> {
+    let (store, _, indexed) = retained_input(directory, row, world)?;
+    if store.verify(world.checkpoint)? != indexed.digest {
+        return Err(retained_conflict(format!(
+            "run {} retained checkpoint {} changed",
+            row.ordinal, world.checkpoint
+        )));
+    }
+    Ok(())
+}
+
+fn retain_finished(
+    finished: &Finished,
+    run_dir: &Path,
+    job_id: Sha256Digest,
+) -> Result<Option<RetainedWorld>, CoreError> {
+    // Stop-and-preserve faults deliberately do not checkpoint a new final
+    // state. Keep their error result, but never advertise a resumable ending.
+    if matches!(&finished.stop, Stop::Failed { stopped: true, .. }) {
+        return Ok(None);
+    }
+    if finished.closed.book.is_closed() {
+        return Err(retained_conflict(
+            "the completed world has a closed command book",
+        ));
+    }
+    let world = &finished.closed.world;
+    let book = &finished.closed.book;
+    let checkpoints = on_plain_thread("read retained world checkpoint", || {
+        let mut journal = CommandJournal::open(&run_dir.join(CATALOG_FILE))?;
+        journal.open_run(book.session(), book.revision())?;
+        journal.checkpoints()
+    })?;
+    let checkpoint = checkpoints
+        .last()
+        .filter(|checkpoint| checkpoint.tick == world.tick())
+        .ok_or_else(|| retained_conflict("the completed world has no final checkpoint"))?;
+    let mut store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::PowerLoss)?;
+    let digest = store.verify(checkpoint.sequence)?;
+    if digest != checkpoint.digest {
+        return Err(retained_conflict(
+            "the final checkpoint disagrees with its index",
+        ));
+    }
+    store.pin(checkpoint.sequence, &job_id)?;
+    let name = run_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| retained_conflict("the retained-world directory has no UTF-8 name"))?;
+    Ok(Some(RetainedWorld {
+        path: format!("{RUNS_DIR}/{name}"),
+        checkpoint: checkpoint.sequence,
+        tick: world.tick().get(),
+        checkpoint_sha256: digest.to_hex(),
+        world_digest: world.digest().to_hex(),
+    }))
+}
+
 /// Execution options for [`run_ensemble`] (FL-057, plan §20.4).
 #[derive(Debug, Clone)]
 pub struct EnsembleOptions {
-    /// Threads for each run's organism phases (`None` divides `auto_workers`
-    /// evenly across `parallel` concurrent jobs to honor the worker budget).
+    /// Threads for each run's organism phases. `None` shares `auto_workers`
+    /// across admitted jobs when `parallel > 1`; an explicitly sequential
+    /// request retains each condition's configured worker count.
     pub cpu_workers: Option<NonZeroUsize>,
     /// Where due controllers are evaluated.
     pub controllers: ControllerChoice,
-    /// Concurrent independent jobs supervised under Asupersync (default `1`).
+    /// Maximum concurrent independent jobs supervised under Asupersync (default
+    /// `1`). Automatic parallel execution also caps this at `auto_workers`.
     pub parallel: NonZeroUsize,
+    /// Optional shared allowance for concurrent worlds' declared
+    /// `execution.maximum_total_bytes` reservations. Each slot reserves the
+    /// largest allowance among this stage's pending conditions. This bounds
+    /// world reservations, not total process resident memory.
+    /// Pending package-founded conditions are unsupported because restoring
+    /// their donor worlds cannot be bounded by the host reservation.
+    pub memory_budget_bytes: Option<NonZeroU64>,
     /// Optional deterministic `K/N` shard filter.
     pub shard: Option<ShardSpec>,
     /// Which ensemble stage(s) to execute.
@@ -1657,6 +2532,10 @@ pub struct EnsembleOptions {
     /// Assemble `report.json` strictly from cataloged/imported runs without
     /// executing missing jobs (refuses if any planned run is missing).
     pub report_only: bool,
+    /// Preserve completed worlds as ordinary run directories for inspection,
+    /// branching, discoveries and continuation. Interrupted jobs still restart
+    /// from founding; their unadvertised attempts are never overwritten.
+    pub retain_worlds: bool,
     /// Optional cooperative cancellation signal.
     pub cancel: Option<CancelToken>,
 }
@@ -1667,10 +2546,12 @@ impl Default for EnsembleOptions {
             cpu_workers: None,
             controllers: ControllerChoice::Auto,
             parallel: NonZeroUsize::MIN,
+            memory_budget_bytes: None,
             shard: None,
             stage: EnsembleStage::All,
             imports: Vec::new(),
             report_only: false,
+            retain_worlds: false,
             cancel: None,
         }
     }
@@ -1742,6 +2623,46 @@ pub enum ExperimentRecord {
         /// Counts of shards, newly imported runs, and idempotent skips.
         summary: ImportSummary,
     },
+    /// Operational worker admission for a nonempty execution stage. These
+    /// host-dependent choices do not enter job identities or scientific reports.
+    ExperimentWorkers {
+        /// [`EXPERIMENT_SCHEMA`].
+        schema: &'static str,
+        /// `discovery` or `held-out`.
+        split: &'static str,
+        /// Assigned jobs that are not already cataloged.
+        pending: usize,
+        /// Requested maximum concurrent worlds.
+        requested_parallel: usize,
+        /// Concurrent-world limit after pending-job, CPU and memory caps.
+        admitted_parallel: usize,
+        /// Worker allowance for each world's organism phases. `None` means an
+        /// explicitly sequential request uses each condition's configuration.
+        cpu_workers_per_run: Option<usize>,
+        /// Shared host budget for automatic parallel execution; absent for
+        /// explicit per-world overrides and configuration-driven sequential runs.
+        automatic_worker_budget: Option<usize>,
+        /// Optional aggregate allowance for declared world memory reservations.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_budget_bytes: Option<u64>,
+        /// Largest declared allowance among the pending conditions, or zero
+        /// when no pending condition has a valid world configuration.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_per_world_bytes: Option<u64>,
+        /// Per-world reservation times the final admitted concurrency.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_reserved_bytes: Option<u64>,
+    },
+    /// A cataloged job's final world, verified at its original checkpoint even
+    /// if that run directory has subsequently been continued.
+    ExperimentWorld {
+        /// [`EXPERIMENT_SCHEMA`].
+        schema: &'static str,
+        /// The job's ordinal.
+        ordinal: u64,
+        /// Its normal run directory and the exact retained checkpoint.
+        world: RetainedWorld,
+    },
     /// A run ended and was cataloged.
     ExperimentRun {
         /// [`EXPERIMENT_SCHEMA`].
@@ -1812,6 +2733,154 @@ pub enum ExperimentRecord {
     },
 }
 
+/// Bound the recording buffer independently of run duration and record count.
+/// Serialization writes directly into it, including records larger than the buffer.
+const RECORD_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Hash only bytes accepted by the writer, including short writes. Publication
+/// still requires the buffered bytes to be flushed and the file to be synced.
+struct HashedWriter<W> {
+    writer: W,
+    hash: Sha256Stream,
+}
+
+impl<W: Write> Write for HashedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.writer.write(bytes)?;
+        self.hash.update(&bytes[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+fn write_record(output: &mut impl Write, record: &impl Serialize) -> Result<(), serde_json::Error> {
+    serde_json::to_writer(&mut *output, record)?;
+    output.write_all(b"\n").map_err(serde_json::Error::io)
+}
+
+/// An artifact is visible under its final name only after its complete contents
+/// are synced. Interrupted jobs leave no published records or catalog row; a
+/// process crash can leave a partial file, which the same job replaces on retry.
+struct RecordFile {
+    path: PathBuf,
+    temporary: PathBuf,
+    output: Option<BufWriter<HashedWriter<std::fs::File>>>,
+    error: Option<CoreError>,
+    published: bool,
+}
+
+impl RecordFile {
+    fn create(path: &Path) -> Result<Self, CoreError> {
+        let temporary = path.with_extension("partial");
+        let file = std::fs::File::create(&temporary)
+            .map_err(|error| Self::storage_error(path, "create experiment records", &error))?;
+        Ok(Self {
+            path: path.to_owned(),
+            temporary,
+            output: Some(BufWriter::with_capacity(
+                RECORD_BUFFER_BYTES,
+                HashedWriter {
+                    writer: file,
+                    hash: Sha256Stream::new(),
+                },
+            )),
+            error: None,
+            published: false,
+        })
+    }
+
+    fn storage_error(path: &Path, operation: &'static str, error: &std::io::Error) -> CoreError {
+        CoreError::StorageFailed {
+            operation,
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        }
+    }
+
+    fn record(&mut self, record: &impl Serialize) {
+        if self.error.is_some() {
+            return;
+        }
+        let result = self
+            .output
+            .as_mut()
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "write experiment records",
+                detail: "the record file has already been sealed".to_owned(),
+            })
+            .and_then(|output| {
+                write_record(output, record).map_err(|error| {
+                    if error.is_io() {
+                        CoreError::StorageFailed {
+                            operation: "write experiment records",
+                            path: self.path.display().to_string(),
+                            reason: error.to_string(),
+                        }
+                    } else {
+                        CoreError::StateConflict {
+                            operation: "serialize experiment record",
+                            detail: error.to_string(),
+                        }
+                    }
+                })
+            });
+        if let Err(error) = result {
+            self.error = Some(error);
+        }
+    }
+
+    fn finish(&mut self) -> Result<Sha256Digest, CoreError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        let mut output = self.output.take().ok_or_else(|| CoreError::StateConflict {
+            operation: "publish experiment records",
+            detail: "the record file has already been sealed".to_owned(),
+        })?;
+        output
+            .flush()
+            .map_err(|error| Self::storage_error(&self.path, "flush experiment records", &error))?;
+        output
+            .get_ref()
+            .writer
+            .sync_all()
+            .map_err(|error| Self::storage_error(&self.path, "sync experiment records", &error))?;
+        let (output, _) = output.into_parts();
+        let hash = output.hash.finish();
+        drop(output.writer);
+        std::fs::rename(&self.temporary, &self.path).map_err(|error| {
+            Self::storage_error(&self.path, "publish experiment records", &error)
+        })?;
+        self.published = true;
+        sync_artifact_directory(self.path.parent().unwrap_or_else(|| Path::new(".")))?;
+        Ok(hash)
+    }
+}
+
+impl Drop for RecordFile {
+    fn drop(&mut self) {
+        // Discard unwritten buffered bytes on cancellation or failure. The
+        // final artifact is untouched; only this job's temporary is removed.
+        if let Some(output) = self.output.take() {
+            let (file, _) = output.into_parts();
+            drop(file);
+        }
+        if !self.published {
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+/// Persist published directory entries before recording their success.
+fn sync_artifact_directory(directory: &Path) -> Result<(), CoreError> {
+    std::fs::File::open(directory)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| RecordFile::storage_error(directory, "sync experiment artifacts", &error))
+}
+
 /// Write `bytes` to `path` through a temporary file, flushed, then renamed.
 fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let failed = |operation: &'static str, error: std::io::Error| CoreError::StorageFailed {
@@ -1827,7 +2896,8 @@ fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     file.sync_all()
         .map_err(|error| failed("flush file", error))?;
     drop(file);
-    std::fs::rename(&temporary, path).map_err(|error| failed("rename file", error))
+    std::fs::rename(&temporary, path).map_err(|error| failed("rename file", error))?;
+    sync_artifact_directory(path.parent().unwrap_or_else(|| Path::new(".")))
 }
 
 /// A planned run.
@@ -1870,21 +2940,68 @@ pub fn experiment(
     }
 }
 
-/// Prepare `directory` and open its experiment catalog, refusing any non-empty
-/// directory that does not already hold an `experiment.sqlite` for `experiment`.
-fn open_experiment_dir(
-    experiment: &Experiment,
-    directory: &Path,
-) -> Result<(PathBuf, ExperimentCatalog), CoreError> {
-    let catalog_path = directory.join(EXPERIMENT_CATALOG_FILE);
-    if directory.exists() && !catalog_path.exists() {
-        let mut entries =
-            std::fs::read_dir(directory).map_err(|error| CoreError::StorageFailed {
-                operation: "read experiment directory",
-                path: directory.display().to_string(),
-                reason: error.to_string(),
+/// The catalog, run records, retained worlds and final report share one writer.
+/// Keep this guard alive until the catalog and every worker have been dropped.
+struct ExperimentWriter {
+    directory: PathBuf,
+    lock: std::fs::File,
+}
+
+impl ExperimentWriter {
+    fn open(directory: &Path) -> Result<Self, CoreError> {
+        // Refusing an unrelated directory must not leave even a lock file in it.
+        Self::check_directory(directory)?;
+        std::fs::create_dir_all(directory).map_err(|error| {
+            RecordFile::storage_error(directory, "create experiment directory", &error)
+        })?;
+        let lock_path = directory.join(WRITER_LOCK_FILE);
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| {
+                RecordFile::storage_error(&lock_path, "open experiment lock", &error)
             })?;
-        if entries.next().is_some() {
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(CoreError::StateConflict {
+                    operation: "open experiment directory",
+                    detail: format!("another writer holds {}", directory.display()),
+                });
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(RecordFile::storage_error(
+                    &lock_path,
+                    "lock experiment directory",
+                    &error,
+                ));
+            }
+        }
+        let writer = Self {
+            directory: directory.to_path_buf(),
+            lock,
+        };
+        // A competing creator may have populated the directory since preflight.
+        Self::check_directory(directory)?;
+        Ok(writer)
+    }
+
+    fn check_directory(directory: &Path) -> Result<(), CoreError> {
+        if !directory.exists() || directory.join(EXPERIMENT_CATALOG_FILE).exists() {
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(directory).map_err(|error| {
+            RecordFile::storage_error(directory, "read experiment directory", &error)
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                RecordFile::storage_error(directory, "read experiment directory", &error)
+            })?;
+            if entry.file_name().to_str() == Some(WRITER_LOCK_FILE) {
+                continue;
+            }
             return Err(CoreError::StateConflict {
                 operation: "create experiment directory",
                 detail: format!(
@@ -1893,18 +3010,37 @@ fn open_experiment_dir(
                 ),
             });
         }
+        Ok(())
     }
+}
+
+impl Drop for ExperimentWriter {
+    fn drop(&mut self) {
+        // A helper spawned on another thread may transiently inherit the open
+        // file description. Explicit unlock keeps it from prolonging the lease.
+        let _ = self.lock.unlock();
+    }
+}
+
+/// Open the catalog only while its directory's writer lease is held. Initialize
+/// it before `runs/` so a crash before the catalog exists leaves only the lock.
+fn open_experiment_dir(
+    experiment: &Experiment,
+    writer: &ExperimentWriter,
+) -> Result<(PathBuf, ExperimentCatalog), CoreError> {
+    let directory = &writer.directory;
+    let catalog_path = directory.join(EXPERIMENT_CATALOG_FILE);
+    let catalog = ExperimentCatalog::open(
+        &catalog_path,
+        &experiment.identity.to_hex(),
+        &experiment.design,
+    )?;
     let runs_dir = directory.join(RUNS_DIR);
     std::fs::create_dir_all(&runs_dir).map_err(|error| CoreError::StorageFailed {
         operation: "create experiment directory",
         path: runs_dir.display().to_string(),
         reason: error.to_string(),
     })?;
-    let catalog = ExperimentCatalog::open(
-        &catalog_path,
-        &experiment.identity.to_hex(),
-        &experiment.design,
-    )?;
     Ok((runs_dir, catalog))
 }
 
@@ -1915,11 +3051,13 @@ fn open_experiment_dir(
 /// `experiment.design()` verbatim, and every imported run's `(ordinal,
 /// condition, split, seed, config_hash, job_id)` and `runs/run-NNNNNN.ndjson`
 /// SHA-256 are verified before committing durably to `directory`. Re-importing
-/// an already-present identical run is idempotent; any conflicting row or
-/// tampered/missing record file is refused with [`CoreError::StateConflict`].
+/// an already-present run is idempotent. Independently repeated jobs may vary in
+/// execution metadata when their scientific records, outcomes and declared artifacts
+/// agree. The destination retains its original evidence or the first verified donor.
 ///
 /// # Errors
-/// [`CoreError::StateConflict`] for experiment identity mismatch, tampered or
+/// [`CoreError::StateConflict`] when another writer holds the destination,
+/// for experiment identity mismatch, tampered or
 /// missing records, unexpected ordinals/conditions, or conflicting duplicates;
 /// [`CoreError::StorageFailed`] for I/O errors.
 pub fn import_shards(
@@ -1927,18 +3065,112 @@ pub fn import_shards(
     directory: &Path,
     shard_dirs: &[PathBuf],
 ) -> Result<ImportSummary, CoreError> {
-    let (runs_dir, mut catalog) = open_experiment_dir(experiment, directory)?;
+    let writer = ExperimentWriter::open(directory)?;
+    let (runs_dir, mut catalog) = open_experiment_dir(experiment, &writer)?;
     import_shards_into(experiment, directory, &runs_dir, &mut catalog, shard_dirs)
+        .map(|(summary, _)| summary)
 }
 
 /// Verified import payload ready to commit durably into the destination
 /// directory and catalog (all schema, identity, `RunResult`, manifest, and
-/// record-file SHA-256 checks passed before any destination mutation).
+/// record-file SHA-256 checks passed before any artifact or catalog row is published).
 struct VerifiedImport<'a> {
     row: &'a CatalogedRun,
+    files: Option<ImportFiles>,
+}
+
+struct ImportFiles {
     file_name: String,
-    src_bytes: Vec<u8>,
-    already_cataloged: bool,
+    staged: Option<tempfile::TempPath>,
+    world: Option<retained_import::StagedWorld>,
+}
+
+/// Stream the exact bytes used for publication through the digest. A sink
+/// verifies an already present file without retaining its contents in memory.
+fn copy_checked_records(
+    source: &Path,
+    writer: impl Write,
+    expected: &str,
+) -> Result<(), CoreError> {
+    let mut input = std::fs::File::open(source).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            CoreError::StateConflict {
+                operation: "verify experiment records",
+                detail: format!("missing records {}", source.display()),
+            }
+        } else {
+            RecordFile::storage_error(source, "open experiment records", &error)
+        }
+    })?;
+    let mut output = HashedWriter {
+        writer,
+        hash: Sha256Stream::new(),
+    };
+    std::io::copy(&mut input, &mut output)
+        .map_err(|error| RecordFile::storage_error(source, "stream experiment records", &error))?;
+    let actual = output.hash.finish().to_hex();
+    if actual != expected {
+        return Err(CoreError::StateConflict {
+            operation: "verify experiment records",
+            detail: format!(
+                "records {} SHA-256 mismatch: expected {expected}, found {actual}",
+                source.display()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Stage missing artifacts on the destination filesystem. Closing each file
+/// bounds memory and open descriptors as the batch grows. A failed check
+/// drops all staged paths without publishing any run.
+fn stage_import_records(
+    source: &Path,
+    directory: &Path,
+    file_name: &str,
+    expected: &str,
+) -> Result<Option<tempfile::TempPath>, CoreError> {
+    let dest = directory.join(file_name);
+    if dest
+        .try_exists()
+        .map_err(|error| RecordFile::storage_error(&dest, "inspect destination records", &error))?
+    {
+        copy_checked_records(source, std::io::sink(), expected)?;
+        copy_checked_records(&dest, std::io::sink(), expected)?;
+        return Ok(None);
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix(".flife-import-")
+        .tempfile_in(directory)
+        .map_err(|error| RecordFile::storage_error(&dest, "stage import records", &error))?;
+    copy_checked_records(source, &mut file, expected)?;
+    file.as_file()
+        .sync_all()
+        .map_err(|error| RecordFile::storage_error(&dest, "sync staged records", &error))?;
+    Ok(Some(file.into_temp_path()))
+}
+
+fn publish_import_records(
+    staged: Option<tempfile::TempPath>,
+    dest: &Path,
+    expected: &str,
+) -> Result<(), CoreError> {
+    if let Some(staged) = staged {
+        match staged.persist_noclobber(dest) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(RecordFile::storage_error(
+                    dest,
+                    "publish imported records",
+                    &error.error,
+                ));
+            }
+        }
+    }
+    // Concurrent imports and duplicate shards may publish the same ordinal.
+    // Reuse their final file only if the bytes agree.
+    copy_checked_records(dest, std::io::sink(), expected)
 }
 
 fn verify_import_row<'a>(
@@ -1947,7 +3179,7 @@ fn verify_import_row<'a>(
     shard_dir: &Path,
     dest_runs_dir: &Path,
     existing_by_ordinal: &BTreeMap<u64, CatalogedRun>,
-    staged_by_ordinal: &BTreeMap<u64, &'a CatalogedRun>,
+    staged_by_ordinal: &BTreeMap<u64, (&'a CatalogedRun, &'a Path)>,
     row: &'a CatalogedRun,
 ) -> Result<VerifiedImport<'a>, CoreError> {
     let condition = experiment
@@ -1970,10 +3202,8 @@ fn verify_import_row<'a>(
             ),
         });
     }
-    let expected_config_hash = experiment
-        .configuration(planned.condition, planned.seed)?
-        .config_hash()
-        .to_hex();
+    let expected_config = experiment.configuration(planned.condition, planned.seed)?;
+    let expected_config_hash = expected_config.config_hash().to_hex();
     if row.config_hash != expected_config_hash {
         return Err(CoreError::StateConflict {
             operation: "import experiment shard",
@@ -2007,6 +3237,16 @@ fn verify_import_row<'a>(
             ),
         });
     }
+    check_declared_result(
+        &parsed_result,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )
+    .and_then(|()| check_region_cells(&parsed_result, &expected_config))
+    .map_err(|detail| CoreError::StateConflict {
+        operation: "import experiment shard",
+        detail: format!("shard {} run {} {detail}", shard_dir.display(), row.ordinal),
+    })?;
     let expected_exp_id = experiment.identity.to_hex();
     let expected_job_id = experiment
         .job_id(
@@ -2093,6 +3333,60 @@ fn verify_import_row<'a>(
             )));
         }
     }
+    check_transplant_provenance(&manifest_val, condition.transplant.as_ref())
+        .map_err(manifest_conflict)?;
+    if condition.transplant.is_some() && parsed_result.status != "error" {
+        retained_session(&manifest_val, &expected_config)
+            .map_err(|error| manifest_conflict(error.to_string()))?;
+    }
+    let declared_protocol = manifest_val
+        .get("provenance")
+        .and_then(|provenance| provenance.get("scheduled_interventions"));
+    if !condition.interventions.is_empty() || declared_protocol.is_some() {
+        let declared: Vec<ScheduledCommand> =
+            serde_json::from_value(declared_protocol.cloned().ok_or_else(|| {
+                manifest_conflict("manifest missing scheduled intervention protocol".to_owned())
+            })?)
+            .map_err(|error| {
+                manifest_conflict(format!(
+                    "manifest intervention protocol is invalid: {error}"
+                ))
+            })?;
+        // Compare typed canonical representations, preserving signed zero
+        // and every payload bit without depending on JSON object key order.
+        if json(&declared)? != json(&condition.interventions)? {
+            return Err(manifest_conflict(
+                "manifest intervention protocol disagrees with the condition".to_owned(),
+            ));
+        }
+    }
+    let declared_region = manifest_val
+        .get("provenance")
+        .and_then(|provenance| provenance.get("measurement_region"));
+    if experiment.spec.measurement_region.is_some() || declared_region.is_some() {
+        let region: Disk = serde_json::from_value(declared_region.cloned().ok_or_else(|| {
+            manifest_conflict("manifest missing measurement_region declaration".to_owned())
+        })?)
+        .map_err(|error| {
+            manifest_conflict(format!("manifest measurement_region is invalid: {error}"))
+        })?;
+        if json(&Some(region))? != json(&experiment.spec.measurement_region)? {
+            return Err(manifest_conflict(
+                "manifest measurement_region disagrees with the experiment".to_owned(),
+            ));
+        }
+    }
+    let declared_regional_metrics = manifest_val
+        .get("provenance")
+        .and_then(|provenance| provenance.get("regional_metrics"));
+    if (experiment.spec.regional_metrics || declared_regional_metrics.is_some())
+        && declared_regional_metrics.and_then(serde_json::Value::as_bool)
+            != Some(experiment.spec.regional_metrics)
+    {
+        return Err(manifest_conflict(
+            "manifest regional_metrics disagrees with the experiment".to_owned(),
+        ));
+    }
     let manifest_res = manifest_val
         .get("results")
         .and_then(|results| results.get("result"))
@@ -2103,6 +3397,13 @@ fn verify_import_row<'a>(
         serde_json::from_value(manifest_res.clone()).map_err(|error| {
             manifest_conflict(format!("manifest result is invalid RunResult: {error}"))
         })?;
+    check_declared_result(
+        &parsed_manifest_res,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )
+    .and_then(|()| check_region_cells(&parsed_manifest_res, &expected_config))
+    .map_err(|detail| manifest_conflict(format!("manifest result {detail}")))?;
     if parsed_manifest_res != parsed_result {
         return Err(manifest_conflict(
             "manifest result disagrees with cataloged result".to_owned(),
@@ -2126,80 +3427,69 @@ fn verify_import_row<'a>(
 
     let file_name = format!("run-{:06}.ndjson", row.ordinal);
     let src_records = shard_dir.join(RUNS_DIR).join(&file_name);
-    let src_bytes = std::fs::read(&src_records).map_err(|error| CoreError::StateConflict {
-        operation: "import experiment shard",
-        detail: format!(
-            "shard {} missing or unreadable records {}: {error}",
-            shard_dir.display(),
-            src_records.display()
-        ),
-    })?;
-    let actual_sha = Sha256Digest::of(&src_bytes).to_hex();
-    if actual_sha != row.records_sha256 {
-        return Err(CoreError::StateConflict {
-            operation: "import experiment shard",
-            detail: format!(
-                "shard {} run {} records SHA-256 mismatch: catalog has {}, file has {actual_sha}",
-                shard_dir.display(),
-                row.ordinal,
-                row.records_sha256
-            ),
-        });
-    }
-
-    if let Some(staged) = staged_by_ordinal.get(&row.ordinal)
-        && *staged != row
+    replica::check_founding_record(&src_records, row, &manifest_val)?;
+    let existing = existing_by_ordinal.get(&row.ordinal);
+    let primary = staged_by_ordinal
+        .get(&row.ordinal)
+        .map(|(run, dir)| (*run, dir.join(RUNS_DIR).join(&file_name)))
+        .or_else(|| existing.map(|run| (run, dest_runs_dir.join(&file_name))));
+    if let Some((primary, path)) = primary
+        && primary != row
     {
-        return Err(CoreError::StateConflict {
-            operation: "import experiment shard",
-            detail: format!(
-                "shard {} run {} conflicts with another shard in the same import batch",
-                shard_dir.display(),
-                row.ordinal
+        replica::verify(
+            primary,
+            &path,
+            row,
+            &src_records,
+            manifest_val,
+            &parsed_result,
+        )?;
+        if let Some(world) = retained_from_manifest(row)? {
+            verify_retained_world(shard_dir, row, &world)?;
+            if existing.is_some() && !staged_by_ordinal.contains_key(&row.ordinal) {
+                let destination = dest_runs_dir
+                    .parent()
+                    .ok_or_else(|| retained_conflict("missing experiment directory"))?;
+                let kept = retained_from_manifest(primary)?
+                    .ok_or_else(|| retained_conflict("original retained world is missing"))?;
+                verify_retained_world(destination, primary, &kept)?;
+            }
+        }
+        return Ok(VerifiedImport { row, files: None });
+    }
+    let already_cataloged = existing.is_some();
+    let staged =
+        stage_import_records(&src_records, dest_runs_dir, &file_name, &row.records_sha256)?;
+    let world = match retained_from_manifest(row)? {
+        Some(world) if staged_by_ordinal.contains_key(&row.ordinal) => {
+            // The identical ordinal already has a staged destination. Verify
+            // that this shard still holds its own claimed checkpoint.
+            verify_retained_world(shard_dir, row, &world)?;
+            None
+        }
+        Some(world) => retained_import::stage(
+            shard_dir,
+            dest_runs_dir,
+            row,
+            &world,
+            &condition.interventions,
+            experiment.job_id(
+                planned.ordinal,
+                &condition.name,
+                planned.split,
+                planned.seed,
             ),
-        });
-    }
-
-    let already_cataloged = match existing_by_ordinal.get(&row.ordinal) {
-        Some(existing) if existing == row => true,
-        Some(_) => {
-            return Err(CoreError::StateConflict {
-                operation: "import experiment shard",
-                detail: format!(
-                    "shard {} run {} conflicts with an existing cataloged run",
-                    shard_dir.display(),
-                    row.ordinal
-                ),
-            });
-        }
-        None => false,
+            already_cataloged,
+        )?,
+        None => None,
     };
-
-    let dest_records = dest_runs_dir.join(&file_name);
-    if dest_records.exists() {
-        let dest_bytes =
-            std::fs::read(&dest_records).map_err(|error| CoreError::StorageFailed {
-                operation: "read destination run records",
-                path: dest_records.display().to_string(),
-                reason: error.to_string(),
-            })?;
-        if Sha256Digest::of(&dest_bytes).to_hex() != row.records_sha256 {
-            return Err(CoreError::StateConflict {
-                operation: "import experiment shard",
-                detail: format!(
-                    "destination {} exists with mismatched SHA-256 for run {}",
-                    dest_records.display(),
-                    row.ordinal
-                ),
-            });
-        }
-    }
-
     Ok(VerifiedImport {
         row,
-        file_name,
-        src_bytes,
-        already_cataloged,
+        files: Some(ImportFiles {
+            file_name,
+            staged,
+            world,
+        }),
     })
 }
 
@@ -2212,16 +3502,27 @@ fn commit_verified_imports(
     let mut imported = 0_usize;
     let mut skipped_existing = 0_usize;
     for item in verified {
-        let dest_records = dest_runs_dir.join(&item.file_name);
-        if !dest_records.exists() {
-            write_durably(&dest_records, &item.src_bytes)?;
-        }
-        if item.already_cataloged || existing_by_ordinal.contains_key(&item.row.ordinal) {
+        let Some(files) = item.files else {
             skipped_existing += 1;
-        } else {
+            continue;
+        };
+        let dest_records = dest_runs_dir.join(&files.file_name);
+        let new_artifact = files.staged.is_some() || files.world.is_some();
+        if let Some(world) = files.world {
+            world.publish()?;
+        }
+        publish_import_records(files.staged, &dest_records, &item.row.records_sha256)?;
+        if new_artifact {
+            sync_artifact_directory(dest_runs_dir)?;
+        }
+        if let std::collections::btree_map::Entry::Vacant(slot) =
+            existing_by_ordinal.entry(item.row.ordinal)
+        {
             catalog.record(item.row)?;
-            existing_by_ordinal.insert(item.row.ordinal, item.row.clone());
+            slot.insert(item.row.clone());
             imported += 1;
+        } else {
+            skipped_existing += 1;
         }
     }
     Ok((imported, skipped_existing))
@@ -2237,13 +3538,16 @@ fn import_shards_into(
     dest_runs_dir: &Path,
     catalog: &mut ExperimentCatalog,
     shard_dirs: &[PathBuf],
-) -> Result<ImportSummary, CoreError> {
+) -> Result<(ImportSummary, BTreeSet<u64>), CoreError> {
     if shard_dirs.is_empty() {
-        return Ok(ImportSummary {
-            shards: 0,
-            imported: 0,
-            skipped_existing: 0,
-        });
+        return Ok((
+            ImportSummary {
+                shards: 0,
+                imported: 0,
+                skipped_existing: 0,
+            },
+            BTreeSet::new(),
+        ));
     }
     let expected_identity = experiment.identity.to_hex();
     let dest_canon = std::fs::canonicalize(dest_dir).ok();
@@ -2295,9 +3599,9 @@ fn import_shards_into(
         .map(|run| (run.ordinal, run))
         .collect();
 
-    // Pass 1 (pure read-only verification): verify EVERY discovery row and
-    // reject any unknown split across ALL shards before mutating `dest`.
-    let mut staged_discovery: BTreeMap<u64, &CatalogedRun> = BTreeMap::new();
+    // Pass 1 (verify and stage privately): verify EVERY discovery row and
+    // reject any unknown split across ALL shards before publishing any run.
+    let mut staged_discovery: BTreeMap<u64, (&CatalogedRun, &Path)> = BTreeMap::new();
     let mut verified_discovery: Vec<VerifiedImport<'_>> = Vec::new();
     for (shard_dir, runs) in &shard_rows {
         for row in runs {
@@ -2322,7 +3626,11 @@ fn import_shards_into(
                     &staged_discovery,
                     row,
                 )?;
-                staged_discovery.entry(row.ordinal).or_insert(row);
+                if item.files.is_some() {
+                    staged_discovery
+                        .entry(row.ordinal)
+                        .or_insert((row, shard_dir));
+                }
                 verified_discovery.push(item);
             } else if row.split != HELD_OUT {
                 return Err(CoreError::StateConflict {
@@ -2338,7 +3646,7 @@ fn import_shards_into(
         }
     }
 
-    // Pass 2 (pure read-only verification): resolve held-out plan from
+    // Pass 2 (verify and stage privately): resolve held-out plan from
     // `existing + staged_discovery` and verify EVERY held-out row BEFORE
     // committing either pass, so a bad held-out shard leaves zero partial writes!
     let mut verified_held_out: Vec<VerifiedImport<'_>> = Vec::new();
@@ -2360,7 +3668,7 @@ fn import_shards_into(
         }
         let selection = if experiment.spec.select.is_some() {
             let mut combined: BTreeMap<u64, CatalogedRun> = existing_by_ordinal.clone();
-            for (&ord, &row) in &staged_discovery {
+            for (&ord, &(row, _)) in &staged_discovery {
                 combined.entry(ord).or_insert_with(|| row.clone());
             }
             let combined_vec: Vec<CatalogedRun> = combined.into_values().collect();
@@ -2377,7 +3685,7 @@ fn import_shards_into(
         );
         let held_out_by_ord: BTreeMap<u64, Planned> =
             held_out.iter().map(|&p| (p.ordinal, p)).collect();
-        let mut staged_held_out: BTreeMap<u64, &CatalogedRun> = BTreeMap::new();
+        let mut staged_held_out: BTreeMap<u64, (&CatalogedRun, &Path)> = BTreeMap::new();
         for (shard_dir, runs) in &shard_rows {
             for row in runs {
                 if row.split != HELD_OUT {
@@ -2403,7 +3711,11 @@ fn import_shards_into(
                     &staged_held_out,
                     row,
                 )?;
-                staged_held_out.entry(row.ordinal).or_insert(row);
+                if item.files.is_some() {
+                    staged_held_out
+                        .entry(row.ordinal)
+                        .or_insert((row, shard_dir));
+                }
                 verified_held_out.push(item);
             }
         }
@@ -2411,6 +3723,11 @@ fn import_shards_into(
 
     // Commit phase: every shard and every row is verified before any file or
     // catalog write occurs.
+    let verified_ordinals = verified_discovery
+        .iter()
+        .chain(&verified_held_out)
+        .map(|item| item.row.ordinal)
+        .collect();
     let (imp_disc, skip_disc) = commit_verified_imports(
         dest_runs_dir,
         catalog,
@@ -2424,11 +3741,14 @@ fn import_shards_into(
         verified_held_out,
     )?;
 
-    Ok(ImportSummary {
-        shards: shard_rows.len(),
-        imported: imp_disc + imp_held,
-        skipped_existing: skip_disc + skip_held,
-    })
+    Ok((
+        ImportSummary {
+            shards: shard_rows.len(),
+            imported: imp_disc + imp_held,
+            skipped_existing: skip_disc + skip_held,
+        },
+        verified_ordinals,
+    ))
 }
 
 fn resolved_held_out_conditions(
@@ -2458,8 +3778,11 @@ fn resolved_held_out_conditions(
 ///
 /// # Errors
 /// [`CoreError::StateConflict`] for incompatible option combinations, directory
-/// conflicts, tampered/mismatched shard imports, or incomplete `--report-only`
-/// ensembles; [`CoreError::StorageFailed`] for catalog or record I/O failures.
+/// conflicts (including another active writer), tampered/mismatched shard
+/// imports, or incomplete `--report-only`
+/// ensembles; [`CoreError::StorageFailed`] for catalog or record I/O failures;
+/// [`CoreError::BudgetExhausted`] when a pending world's declared allowance
+/// exceeds the optional aggregate memory budget.
 #[expect(
     clippy::too_many_lines,
     reason = "orchestrates import, discovery, selection, held-out, cancellation, and durable report assembly"
@@ -2476,11 +3799,38 @@ pub fn run_ensemble(
             detail: "`--report-only` requires `--stage all` without `--shard`".to_owned(),
         });
     }
-    let (runs_dir, mut catalog) = open_experiment_dir(experiment, directory)?;
+    // Seeds never change persistence policy. Check every resolved condition
+    // before opening the destination or starting jobs, including conditions
+    // that may later be selected for held-out runs.
+    if options.retain_worlds {
+        let seed = experiment
+            .spec
+            .seeds
+            .discovery
+            .first()
+            .copied()
+            .ok_or_else(|| {
+                spec_error("seeds.discovery", "at least one discovery seed is required")
+            })?;
+        for (index, condition) in experiment.conditions.iter().enumerate() {
+            let config = experiment.configuration(index, seed)?;
+            if !config.config().persistence.preserve_pinned_discoveries {
+                return Err(retained_conflict(format!(
+                    "condition {} sets persistence.preserve_pinned_discoveries=false; \
+                     --retain-worlds requires true so later continuation preserves the \
+                     experiment's exact final checkpoint",
+                    condition.name
+                )));
+            }
+        }
+    }
+    let writer = ExperimentWriter::open(directory)?;
+    let (runs_dir, mut catalog) = open_experiment_dir(experiment, &writer)?;
 
     let mut import_summary: Option<ImportSummary> = None;
+    let mut imported_ordinals = BTreeSet::new();
     if !options.imports.is_empty() {
-        let summary = import_shards_into(
+        let (summary, verified) = import_shards_into(
             experiment,
             directory,
             &runs_dir,
@@ -2488,6 +3838,45 @@ pub fn run_ensemble(
             &options.imports,
         )?;
         import_summary = Some(summary);
+        imported_ordinals = verified;
+    }
+
+    // Imports may have restored missing files. Check the local evidence before
+    // skipping work, selecting a condition, or publishing a report.
+    let mut retained = Vec::new();
+    for row in catalog.runs()? {
+        let condition = experiment
+            .conditions
+            .iter()
+            .find(|condition| condition.name == row.condition)
+            .ok_or_else(|| {
+                retained_conflict(format!("run {} names an unknown condition", row.ordinal))
+            })?;
+        let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
+            .map_err(|error| retained_conflict(format!("run {} manifest: {error}", row.ordinal)))?;
+        check_transplant_provenance(&manifest, condition.transplant.as_ref())
+            .map_err(retained_conflict)?;
+        if !imported_ordinals.contains(&row.ordinal) {
+            let records = runs_dir.join(format!("run-{:06}.ndjson", row.ordinal));
+            copy_checked_records(&records, std::io::sink(), &row.records_sha256)?;
+            replica::check_founding_record(&records, &row, &manifest)?;
+        }
+        match retained_from_manifest(&row)? {
+            Some(world) => {
+                verify_retained_world(directory, &row, &world)?;
+                retained.push((row.ordinal, world));
+            }
+            None if options.retain_worlds
+                && matches!(row.status.as_str(), "reached" | "capacity-paused") =>
+            {
+                return Err(retained_conflict(format!(
+                    "cataloged run {} was completed without a retained world; \
+                     use --retain-worlds with a new experiment directory to recreate it",
+                    row.ordinal
+                )));
+            }
+            None => {}
+        }
     }
 
     emit(&ExperimentRecord::ExperimentStart {
@@ -2505,6 +3894,14 @@ pub fn run_ensemble(
         emit(&ExperimentRecord::ExperimentImport {
             schema: EXPERIMENT_SCHEMA,
             summary,
+        });
+    }
+
+    for (ordinal, world) in retained {
+        emit(&ExperimentRecord::ExperimentWorld {
+            schema: EXPERIMENT_SCHEMA,
+            ordinal,
+            world,
         });
     }
 
@@ -2748,18 +4145,108 @@ enum WorkerMsg {
     Error(CoreError),
 }
 
-/// Effective per-job worker budget: honors explicit `cpu_workers`, or divides
-/// `auto_workers` evenly across `parallel` concurrent jobs so independent
-/// worlds share the host's single worker budget (plan §3.4, §12.5).
-fn per_job_workers(explicit: Option<NonZeroUsize>, parallel: NonZeroUsize) -> Option<NonZeroUsize> {
+/// Drain every worker after cancellation. A worker-local failure does not
+/// invalidate another job's published artifacts; only a catalog failure stops
+/// further publication to the shared catalog.
+#[derive(Default)]
+struct StageCompletions {
+    executed: usize,
+    cancelled: usize,
+    fatal: Option<CoreError>,
+    catalog_failed: bool,
+}
+
+impl StageCompletions {
+    fn fail(&mut self, error: CoreError, cancel: &AtomicBool) {
+        cancel.store(true, Ordering::Release);
+        if self.fatal.is_none() {
+            self.fatal = Some(error);
+        }
+    }
+
+    fn receive(
+        &mut self,
+        message: WorkerMsg,
+        catalog: &mut ExperimentCatalog,
+        cancel: &AtomicBool,
+        emit: &mut impl FnMut(&ExperimentRecord),
+    ) {
+        match message {
+            WorkerMsg::Completed(ran) => {
+                if self.catalog_failed {
+                    return;
+                }
+                if let Err(error) = catalog.record(&ran.row) {
+                    // Neither a conflicting job identity nor a failed catalog
+                    // transaction permits later writes, even if an earlier
+                    // worker error remains the error returned to the caller.
+                    self.catalog_failed = true;
+                    self.fail(error, cancel);
+                    return;
+                }
+                if let Some(world) = ran.world {
+                    emit(&ExperimentRecord::ExperimentWorld {
+                        schema: EXPERIMENT_SCHEMA,
+                        ordinal: ran.row.ordinal,
+                        world,
+                    });
+                }
+                emit(&ExperimentRecord::ExperimentRun {
+                    schema: EXPERIMENT_SCHEMA,
+                    ordinal: ran.row.ordinal,
+                    job_id: ran.job_id,
+                    condition: ran.row.condition,
+                    split: ran.split,
+                    seed: ran.row.seed,
+                    result: Box::new(ran.result),
+                    wall_seconds: ran.wall_seconds,
+                });
+                self.executed += 1;
+            }
+            WorkerMsg::Cancelled => self.cancelled += 1,
+            WorkerMsg::Error(error) => self.fail(error, cancel),
+        }
+    }
+}
+
+/// Admit concurrent worlds before dividing the automatic CPU budget. A
+/// requested parallel run that fits only one job still uses that budget,
+/// rather than falling back to a potentially larger configured worker count.
+/// Explicit per-world overrides and explicitly sequential requests retain
+/// their existing semantics (plan §3.4, §12.5).
+fn ensemble_workers(
+    explicit: Option<NonZeroUsize>,
+    requested: NonZeroUsize,
+    pending: NonZeroUsize,
+    budget: NonZeroUsize,
+) -> (NonZeroUsize, Option<NonZeroUsize>) {
+    let parallel = requested.min(pending);
     if explicit.is_some() {
-        return explicit;
+        return (parallel, explicit);
     }
-    if parallel.get() <= 1 {
-        return None;
+    if requested == NonZeroUsize::MIN {
+        return (parallel, None);
     }
-    let budget = crate::run::auto_workers().get();
-    NonZeroUsize::new((budget / parallel).max(1))
+    let parallel = parallel.min(budget);
+    let workers = NonZeroUsize::new(budget.get() / parallel).unwrap_or(NonZeroUsize::MIN);
+    (parallel, Some(workers))
+}
+
+/// Read each pending condition once without founding worlds. Configuration
+/// failures remain ordinary cataloged run failures in `run_one_cancellable`;
+/// they never create a world and therefore need no memory reservation here.
+fn pending_world_memory(experiment: &Experiment, pending: &[Planned]) -> u64 {
+    let mut conditions = BTreeSet::new();
+    let mut largest = 0;
+    for run in pending {
+        if !conditions.insert(run.condition) {
+            continue;
+        }
+        if let Ok(config) = experiment.configuration(run.condition, run.seed) {
+            largest = largest.max(config.config().execution.maximum_total_bytes);
+        }
+    }
+    largest
 }
 
 #[expect(
@@ -2803,21 +4290,75 @@ fn run_stage_supervised(
             was_cancelled: true,
         });
     }
-    if pending.is_empty() {
+    let Some(pending_count) = NonZeroUsize::new(pending.len()) else {
         return Ok(StageStats {
             executed: 0,
             skipped,
             cancelled: 0,
             was_cancelled: false,
         });
+    };
+
+    if options.memory_budget_bytes.is_some()
+        && pending
+            .iter()
+            .any(|run| experiment.conditions[run.condition].transplant.is_some())
+    {
+        return Err(CoreError::MissingCapability {
+            capability: "an aggregate experiment memory budget for package-founded conditions: \
+                         package restoration cannot be bounded by the host world reservation"
+                .into(),
+        });
     }
 
-    let worker_count = options.parallel.get().min(pending.len());
-    let effective_parallel = NonZeroUsize::new(worker_count).unwrap_or(NonZeroUsize::MIN);
+    let memory_per_world_bytes = options
+        .memory_budget_bytes
+        .map(|_| pending_world_memory(experiment, &pending));
+    let memory_parallel = match (
+        options.memory_budget_bytes,
+        memory_per_world_bytes.and_then(NonZeroU64::new),
+    ) {
+        (Some(budget), Some(per_world)) => {
+            crate::memory::admit_ensemble_parallelism(pending_count, budget, per_world)?
+        }
+        _ => pending_count,
+    };
+    let budget = crate::run::auto_workers();
+    let (effective_parallel, cpu_workers) = ensemble_workers(
+        options.cpu_workers,
+        options.parallel,
+        memory_parallel,
+        budget,
+    );
+    let worker_count = effective_parallel.get();
+    let memory_reserved_bytes = memory_per_world_bytes
+        .map(|per_world| {
+            let workers = u64::try_from(worker_count).map_err(|_| CoreError::Overflow {
+                quantity: "ensemble memory reservation",
+            })?;
+            per_world.checked_mul(workers).ok_or(CoreError::Overflow {
+                quantity: "ensemble memory reservation",
+            })
+        })
+        .transpose()?;
     let run_opts = ExperimentOptions {
-        cpu_workers: per_job_workers(options.cpu_workers, effective_parallel),
+        cpu_workers,
         controllers: options.controllers,
     };
+    emit(&ExperimentRecord::ExperimentWorkers {
+        schema: EXPERIMENT_SCHEMA,
+        split: pending[0].split,
+        pending: pending_count.get(),
+        requested_parallel: options.parallel.get(),
+        admitted_parallel: worker_count,
+        cpu_workers_per_run: cpu_workers.map(NonZeroUsize::get),
+        automatic_worker_budget: (options.cpu_workers.is_none()
+            && options.parallel > NonZeroUsize::MIN)
+            .then_some(budget.get()),
+        memory_budget_bytes: options.memory_budget_bytes.map(NonZeroU64::get),
+        memory_per_world_bytes,
+        memory_reserved_bytes,
+    });
     if worker_count <= 1 {
         let mut executed = 0_usize;
         let mut cancelled = 0_usize;
@@ -2837,9 +4378,17 @@ fn run_stage_supervised(
                 run_opts,
                 host,
                 Some(Arc::clone(&cancel_arc)),
+                options.retain_worlds,
             )? {
                 Some(ran) => {
                     catalog.record(&ran.row)?;
+                    if let Some(world) = ran.world {
+                        emit(&ExperimentRecord::ExperimentWorld {
+                            schema: EXPERIMENT_SCHEMA,
+                            ordinal: ran.row.ordinal,
+                            world,
+                        });
+                    }
                     emit(&ExperimentRecord::ExperimentRun {
                         schema: EXPERIMENT_SCHEMA,
                         ordinal: run.ordinal,
@@ -2884,9 +4433,7 @@ fn run_stage_supervised(
     let channel_cap = pending.len().saturating_add(worker_count).max(1);
     let (tx, mut rx) = mpsc::channel::<WorkerMsg>(channel_cap);
     let queue = Arc::new(Mutex::new(VecDeque::from(pending)));
-    let mut executed = 0_usize;
-    let mut cancelled = 0_usize;
-    let mut fatal: Option<CoreError> = None;
+    let mut completions = StageCompletions::default();
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -2915,6 +4462,7 @@ fn run_stage_supervised(
                         run_opts,
                         host,
                         Some(Arc::clone(&cancel_worker)),
+                        options.retain_worlds,
                     ) {
                         Ok(Some(ran)) => WorkerMsg::Completed(Box::new(ran)),
                         Ok(None) => {
@@ -2939,57 +4487,24 @@ fn run_stage_supervised(
         let supervisor_result = runtime.block_on(async {
             let cx = Cx::detached_cancel_context();
             while let Ok(msg) = rx.recv(&cx).await {
-                match msg {
-                    WorkerMsg::Completed(ran) => {
-                        if fatal.is_some() {
-                            continue;
-                        }
-                        if let Err(error) = catalog.record(&ran.row) {
-                            cancel_arc.store(true, Ordering::Release);
-                            fatal = Some(error);
-                            continue;
-                        }
-                        emit(&ExperimentRecord::ExperimentRun {
-                            schema: EXPERIMENT_SCHEMA,
-                            ordinal: ran.row.ordinal,
-                            job_id: ran.job_id,
-                            condition: ran.row.condition,
-                            split: ran.split,
-                            seed: ran.row.seed,
-                            result: Box::new(ran.result),
-                            wall_seconds: ran.wall_seconds,
-                        });
-                        executed += 1;
-                    }
-                    WorkerMsg::Cancelled => {
-                        cancelled += 1;
-                    }
-                    WorkerMsg::Error(error) => {
-                        cancel_arc.store(true, Ordering::Release);
-                        if fatal.is_none() {
-                            fatal = Some(error);
-                        }
-                    }
-                }
+                completions.receive(msg, catalog, &cancel_arc, emit);
             }
             Ok::<_, CoreError>(())
         });
-        if let Err(error) = supervisor_result
-            && fatal.is_none()
-        {
-            fatal = Some(error);
+        if let Err(error) = supervisor_result {
+            completions.fail(error, &cancel_arc);
         }
     });
 
-    if let Some(error) = fatal {
+    if let Some(error) = completions.fatal {
         return Err(error);
     }
 
     Ok(StageStats {
-        executed,
+        executed: completions.executed,
         skipped,
-        cancelled,
-        was_cancelled: cancel_arc.load(Ordering::Acquire) || cancelled > 0,
+        cancelled: completions.cancelled,
+        was_cancelled: cancel_arc.load(Ordering::Acquire) || completions.cancelled > 0,
     })
 }
 
@@ -2999,11 +4514,12 @@ struct Ran {
     split: &'static str,
     result: RunResult,
     wall_seconds: f64,
+    world: Option<RetainedWorld>,
 }
 
-/// Run one planned run and write its records; the caller catalogs it.
-/// Returns `Ok(None)` when cooperatively cancelled without writing partial
-/// records or cataloging a bogus row.
+/// Run one planned run and stream its records; the caller catalogs it only
+/// after publication. Returns `Ok(None)` when cooperatively cancelled,
+/// without publishing partial records or cataloging a bogus row.
 fn run_one_cancellable(
     experiment: &Experiment,
     planned: Planned,
@@ -3011,6 +4527,7 @@ fn run_one_cancellable(
     options: ExperimentOptions,
     host: &Host,
     cancel: Option<Arc<AtomicBool>>,
+    retain_worlds: bool,
 ) -> Result<Option<Ran>, CoreError> {
     if cancel
         .as_ref()
@@ -3030,14 +4547,44 @@ fn run_one_cancellable(
             planned.seed,
         )
         .to_hex();
-    let lines = Arc::new(Mutex::new(String::new()));
-    let sink = Arc::clone(&lines);
+    let records_path = runs_dir.join(format!("run-{:06}.ndjson", planned.ordinal));
+    let records = Arc::new(Mutex::new(RecordFile::create(&records_path)?));
+    let sink = Arc::clone(&records);
+    let cancel = cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let recording_cancel = Arc::clone(&cancel);
     let last_metrics: Arc<Mutex<Option<Metrics>>> = Arc::new(Mutex::new(None));
     let last_sink = Arc::clone(&last_metrics);
+    let founding: Arc<Mutex<Option<FoundingTransplantRecord>>> = Arc::new(Mutex::new(None));
+    let founding_sink = Arc::clone(&founding);
     let clock = Instant::now();
     let config = experiment.configuration(planned.condition, planned.seed);
+    let persistence = if retain_worlds {
+        match config.as_ref() {
+            Ok(config) => Some(Persistence {
+                checkpoint_every: 0,
+                mode: crate::checkpointing::CheckpointMode::PauseAndStream,
+                ..Persistence::new(retained_attempt(runs_dir, planned.ordinal)?, config)
+            }),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let finished = config.as_ref().map_err(Clone::clone).and_then(|config| {
-        crate::run::run_with_cancel(
+        // A finished world still owns its backend buffers. Reserve regional
+        // lineage scratch before the backend receives its allowance, not in
+        // a second post-run admission which would omit those buffers.
+        let endpoint_observers =
+            if experiment.spec.measurement_region.is_some() {
+                let maximum_count = usize::try_from(config.config().population.maximum_count)
+                    .map_err(|_| CoreError::Overflow {
+                        quantity: "regional measurement population",
+                    })?;
+                bytes_for::<LineageId>(maximum_count)
+            } else {
+                0
+            };
+        crate::run::run_with_stop_and_observers_from(
             config,
             RunOptions {
                 ticks: experiment.spec.ticks,
@@ -3045,27 +4592,47 @@ fn run_one_cancellable(
                 cpu_workers: options.cpu_workers,
                 controllers: options.controllers,
                 metrics_every: experiment.spec.metrics_every,
+                trace_ancestry: false,
             },
-            &[],
-            None,
-            cancel,
+            &condition.interventions,
+            persistence.as_ref(),
+            Some(crate::run::StopRequest::Cancel(cancel)),
+            crate::run::Observers {
+                endpoint_bytes: endpoint_observers,
+                measurement_region: if experiment.spec.regional_metrics {
+                    experiment.spec.measurement_region
+                } else {
+                    None
+                },
+            },
+            condition.transplant.as_ref(),
             move |record| {
+                if let Record::Start { transplant, .. } = record {
+                    *founding_sink.lock().unwrap_or_else(PoisonError::into_inner) =
+                        transplant.as_deref().cloned();
+                }
                 if let Record::Metrics(metrics) = record {
                     *last_sink.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some(metrics.as_ref().clone());
                 }
-                if let Ok(line) = serde_json::to_string(record) {
-                    let mut held = sink.lock().unwrap_or_else(PoisonError::into_inner);
-                    held.push_str(&line);
-                    held.push('\n');
+                let mut held = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                held.record(record);
+                if held.error.is_some() {
+                    // Stop at the next committed boundary, but report the
+                    // recording error below, not a user cancellation or a
+                    // falsely successful scientific result.
+                    recording_cancel.store(true, Ordering::Release);
                 }
             },
         )
     });
+    let mut records = records.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(error) = &records.error {
+        return Err(error.clone());
+    }
     if matches!(&finished, Err(CoreError::Cancelled { .. })) {
         return Ok(None);
     }
-    let wall_seconds = clock.elapsed().as_secs_f64();
     let result = match &finished {
         Ok(finished) => match RunResult::of(
             finished,
@@ -3073,31 +4640,49 @@ fn run_one_cancellable(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref(),
+            records_carriers(experiment.measures()),
+            experiment.spec.measurement_region,
         ) {
             Ok(result) => result,
             Err(error) => RunResult::error(&error),
         },
         Err(error) => RunResult::error(error),
     };
-    let mut records = std::mem::take(&mut *lines.lock().unwrap_or_else(PoisonError::into_inner));
+    // End-state diagnostics can fail even after the driver saved a world.
+    // An error result has no scientific ending and must not claim that world.
+    let retained = match (&finished, &persistence) {
+        (Ok(finished), Some(persistence)) if result.digest.is_some() => retain_finished(
+            finished,
+            &persistence.run_dir,
+            experiment.job_id(
+                planned.ordinal,
+                &condition.name,
+                planned.split,
+                planned.seed,
+            ),
+        )?,
+        _ => None,
+    };
+    let wall_seconds = clock.elapsed().as_secs_f64();
     if let Err(error) = &finished {
         let line = serde_json::json!({
             "schema": crate::ERROR_SCHEMA,
             "kind": error.kind(),
             "detail": error.to_string(),
         });
-        records.push_str(&line.to_string());
-        records.push('\n');
+        records.record(&line);
     }
     let relative = format!("{RUNS_DIR}/run-{:06}.ndjson", planned.ordinal);
-    let records_path = runs_dir.join(format!("run-{:06}.ndjson", planned.ordinal));
-    write_durably(&records_path, records.as_bytes())?;
-    let records_sha256 = Sha256Digest::of(records.as_bytes()).to_hex();
+    let records_sha256 = records.finish()?.to_hex();
     let finished = finished.ok();
     let controllers = finished
         .as_ref()
         .map(|finished| ControllerSummary::of(&finished.closed.world));
-    let manifest = manifest(
+    let founding = founding
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let mut manifest = manifest(
         Placement {
             experiment,
             ordinal: planned.ordinal,
@@ -3115,9 +4700,20 @@ fn run_one_cancellable(
             controllers: controllers.as_ref(),
             records: &relative,
             records_sha256: &records_sha256,
+            book: finished.as_ref().map(|finished| &finished.closed.book),
+            founding: founding.as_ref(),
         },
         host,
     );
+    if let Some(world) = &retained {
+        let mut artifact =
+            serde_json::to_value(world).map_err(|error| retained_conflict(error.to_string()))?;
+        artifact["kind"] = serde_json::json!("world");
+        manifest["artifacts"]
+            .as_array_mut()
+            .ok_or_else(|| retained_conflict("the run manifest has no artifact list"))?
+            .push(artifact);
+    }
     Ok(Some(Ran {
         row: CatalogedRun {
             ordinal: planned.ordinal,
@@ -3136,6 +4732,7 @@ fn run_one_cancellable(
         split: planned.split,
         result,
         wall_seconds,
+        world: retained,
     }))
 }
 
@@ -3215,8 +4812,146 @@ pub(crate) fn results(runs: &[CatalogedRun]) -> Result<Vec<(CatalogedRun, RunRes
         .collect()
 }
 
-fn measure_of(name: &str) -> Option<Read> {
-    MEASURES
+fn check_declared_result(
+    result: &RunResult,
+    measures: &[Measure],
+    measurement_region: Option<Disk>,
+) -> Result<(), String> {
+    check_measurement_region(measures, measurement_region)?;
+    if measurement_region.is_none() && result.measures.is_some_and(|m| m.region.is_some()) {
+        return Err("has a regional payload without a declared measurement_region".into());
+    }
+    if !result.complete() {
+        return Ok(());
+    }
+    if records_carriers(measures) {
+        let carriers = result
+            .measures
+            .and_then(|measure| measure.field_carriers)
+            .ok_or_else(|| "completed without the declared field_carriers payload".to_owned())?;
+        if ![carriers.nutrient]
+            .into_iter()
+            .chain(carriers.trail)
+            .all(|value| value.is_finite() && value >= 0.0)
+        {
+            return Err("has negative or non-finite field_carriers holdings".into());
+        }
+    }
+    if measurement_region.is_some() {
+        let holdings = result
+            .measures
+            .ok_or_else(|| "completed without the declared regional endpoint payload".to_owned())?;
+        let region = holdings
+            .region
+            .ok_or_else(|| "completed without the declared regional endpoint payload".to_owned())?;
+        if ![
+            region.organism_energy,
+            region.field_energy,
+            region.field_carriers.nutrient,
+            region.total_energy,
+        ]
+        .into_iter()
+        .chain(region.field_carriers.trail)
+        .all(|value| value.is_finite() && value >= 0.0)
+        {
+            return Err("has negative or non-finite regional holdings".into());
+        }
+        if region.lineages > region.organisms
+            || region.organisms > holdings.final_live
+            || region.lineages > holdings.lineages_alive
+            || (region.organisms == 0) != (region.lineages == 0)
+            || region.total_energy.to_bits()
+                != (region.organism_energy + region.field_energy).to_bits()
+        {
+            return Err("has inconsistent regional counts or total energy".into());
+        }
+        if (region.organisms == 0 && region.organism_energy != 0.0)
+            || (region.cells == 0
+                && (region.field_energy != 0.0
+                    || region.field_carriers.nutrient != 0.0
+                    || region
+                        .field_carriers
+                        .trail
+                        .is_some_and(|value| value != 0.0)))
+        {
+            return Err("has region energy without the organisms or field cells holding it".into());
+        }
+        if holdings
+            .field_carriers
+            .is_some_and(|whole| whole.trail.is_some() != region.field_carriers.trail.is_some())
+        {
+            return Err("has inconsistent regional and whole-world trail availability".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_region_cells(result: &RunResult, config: &ValidatedConfig) -> Result<(), String> {
+    if let Some(region) = result.measures.and_then(|measures| measures.region) {
+        let world = &config.config().world;
+        let cells = u64::from(world.grid_width) * u64::from(world.grid_height);
+        if region.cells > cells {
+            return Err("has more region cells than its configured field grid".into());
+        }
+    }
+    Ok(())
+}
+
+/// Completed runs must actually contain any endpoint holdings their design
+/// declares. An absent payload is unrecorded evidence, not an absent carrier.
+pub(crate) fn check_declared_results(
+    results: &[(CatalogedRun, RunResult)],
+    measures: &[Measure],
+    measurement_region: Option<Disk>,
+) -> Result<(), CoreError> {
+    for (run, result) in results {
+        check_declared_result(result, measures, measurement_region).map_err(|detail| {
+            CoreError::StateConflict {
+                operation: "read experiment catalog",
+                detail: format!("run {} {detail}", run.ordinal),
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// A resolved experiment can also bound regional cell counts against every
+/// condition's grid. Catalog-only pooling has no base configuration contents.
+fn check_experiment_results(
+    experiment: &Experiment,
+    results: &[(CatalogedRun, RunResult)],
+) -> Result<(), CoreError> {
+    check_declared_results(
+        results,
+        experiment.measures(),
+        experiment.spec.measurement_region,
+    )?;
+    if experiment.spec.measurement_region.is_none() {
+        return Ok(());
+    }
+    for (index, condition) in experiment.conditions.iter().enumerate() {
+        let Some((first, _)) = results
+            .iter()
+            .find(|(run, _)| run.condition == condition.name)
+        else {
+            continue;
+        };
+        let config = experiment.configuration(index, first.seed)?;
+        for (run, result) in results
+            .iter()
+            .filter(|(run, _)| run.condition == condition.name)
+        {
+            check_region_cells(result, &config).map_err(|detail| CoreError::StateConflict {
+                operation: "read experiment catalog",
+                detail: format!("run {} {detail}", run.ordinal),
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn measure_of(measures: &[Measure], name: &str) -> Option<Read> {
+    measures
         .iter()
         .find(|measure| measure.name == name)
         .map(|measure| measure.read)
@@ -3228,13 +4963,14 @@ fn select(experiment: &Experiment, runs: &[CatalogedRun]) -> Result<Option<Selec
     let Some(rule) = &experiment.spec.select else {
         return Ok(None);
     };
-    let read = measure_of(&rule.measure).ok_or_else(|| {
+    let read = measure_of(experiment.measures(), &rule.measure).ok_or_else(|| {
         spec_error(
             "select.measure",
-            format!("`{}` is not a measure", rule.measure),
+            format!("`{}` is not a declared measure", rule.measure),
         )
     })?;
     let results = results(runs)?;
+    check_experiment_results(experiment, &results)?;
     let mut candidates = Vec::new();
     let mut best: Option<(f64, &str)> = None;
     for (index, condition) in experiment.conditions.iter().enumerate() {
@@ -3333,7 +5069,7 @@ pub struct Comparison {
     /// Seeds left out because either run did not reach its tick, or one
     /// was not run.
     pub unpaired_seeds: Vec<u64>,
-    /// Each measure's effect, in [`MEASURES`] order.
+    /// Each declared measure's effect, keyed by its stable name.
     pub effects: BTreeMap<&'static str, Effect>,
 }
 
@@ -3386,6 +5122,12 @@ pub struct Report {
     pub comparisons: Vec<Comparison>,
     /// Every cataloged run, in run order: none left out.
     pub runs: Vec<ReportedRun>,
+    /// The declared periodic disk for complete regional endpoint measures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
+    /// Whether the records also contain complete regional recovery time series.
+    #[serde(skip_serializing_if = "is_false")]
+    pub regional_metrics: bool,
 }
 
 /// A measure as the report declares it.
@@ -3460,10 +5202,13 @@ pub(crate) fn paired(
 }
 
 /// Each measure's effect over `paired` (control first in each pair), in
-/// [`MEASURES`] order; a pair whose measure is undefined in either run is
+/// the declared order; a pair whose measure is undefined in either run is
 /// left out of that measure by seed.
-pub(crate) fn effects(paired: &[(u64, Measures, Measures)]) -> BTreeMap<&'static str, Effect> {
-    MEASURES
+pub(crate) fn effects(
+    paired: &[(u64, Measures, Measures)],
+    measures: &[Measure],
+) -> BTreeMap<&'static str, Effect> {
+    measures
         .iter()
         .map(|measure| {
             let mut pairs = Vec::new();
@@ -3512,6 +5257,7 @@ impl Report {
         selection: Option<Selection>,
     ) -> Result<Self, CoreError> {
         let results = results(runs)?;
+        check_experiment_results(experiment, &results)?;
         let control = &experiment.conditions[experiment.control].name;
         let mut counts: BTreeMap<String, BTreeMap<String, Counts>> = BTreeMap::new();
         for (run, result) in &results {
@@ -3544,7 +5290,7 @@ impl Report {
                     continue;
                 }
                 let (paired, unpaired) = paired(&results, control, &condition.name, split, seeds);
-                let effects = effects(&paired);
+                let effects = effects(&paired, experiment.measures());
                 comparisons.push(Comparison {
                     split: split.to_owned(),
                     condition: condition.name.clone(),
@@ -3572,7 +5318,8 @@ impl Report {
                 candidates: Vec::new(),
             }),
             counts,
-            measures: MEASURES
+            measures: experiment
+                .measures()
                 .iter()
                 .map(|measure| ReportedMeasure {
                     name: measure.name,
@@ -3591,6 +5338,8 @@ impl Report {
                     result,
                 })
                 .collect(),
+            measurement_region: experiment.spec.measurement_region,
+            regional_metrics: experiment.spec.regional_metrics,
         })
     }
 
@@ -3606,5 +5355,478 @@ impl Report {
             })?;
         text.push('\n');
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    #![allow(
+        clippy::expect_used,
+        reason = "test failures identify the recording operation"
+    )]
+
+    use super::*;
+    use serde::ser::SerializeMap as _;
+
+    fn completion_fixture(
+        directory: &Path,
+    ) -> (Experiment, ExperimentWriter, PathBuf, ExperimentCatalog) {
+        let spec: Spec = toml::from_str(
+            r#"schema = "frankenlife.experiment.v1"
+name = "supervised-completions"
+hypothesis = "Independent completed worlds survive a sibling's failure."
+base = "base.toml"
+ticks = 2
+metrics_every = 1
+control = "control"
+selection = "Keep every declared seed."
+[seeds]
+discovery = [11, 12]
+held_out = []
+[set]
+"world.width" = 16.0
+"world.height" = 16.0
+"world.grid_width" = 16
+"world.grid_height" = 16
+"population.initial_count" = 8
+"population.maximum_count" = 16
+"sources.count" = 2
+"sources.sigma_world_units" = 1.5
+"reproduction.maximum_attempt_rate_per_second" = 0.0
+"execution.cpu_workers" = 1
+"execution.command_durability" = "volatile-in-memory"
+[[conditions]]
+name = "control"
+[[conditions]]
+name = "no-emission"
+ablation = "no-emission"
+"#,
+        )
+        .expect("completion specification");
+        let experiment = Experiment::new(
+            spec,
+            include_str!("../../../presets/reference-small-world.toml"),
+        )
+        .expect("completion experiment");
+        let writer = ExperimentWriter::open(directory).expect("experiment writer");
+        let (runs, catalog) =
+            open_experiment_dir(&experiment, &writer).expect("experiment directory");
+        (experiment, writer, runs, catalog)
+    }
+
+    fn completion_job(ordinal: u64) -> Planned {
+        Planned {
+            ordinal,
+            condition: 0,
+            split: DISCOVERY,
+            seed: ordinal + 10,
+        }
+    }
+
+    fn completed_job(experiment: &Experiment, runs: &Path, ordinal: u64, retain: bool) -> Ran {
+        let ran = run_one_cancellable(
+            experiment,
+            completion_job(ordinal),
+            runs,
+            ExperimentOptions {
+                cpu_workers: Some(NonZeroUsize::MIN),
+                controllers: ControllerChoice::Cpu,
+            },
+            &Host::current(),
+            None,
+            retain,
+        )
+        .expect("completed world")
+        .expect("uncancelled world");
+        assert_eq!(ran.result.status, "reached");
+        ran
+    }
+
+    #[test]
+    fn completed_worlds_are_cataloged_after_a_sibling_recording_failure() {
+        let root = tempfile::tempdir().expect("directory");
+        let (experiment, _writer, runs, mut catalog) = completion_fixture(root.path());
+        let completed = completed_job(&experiment, &runs, 1, true);
+        let row = completed.row.clone();
+        let world = completed.world.clone().expect("retained endpoint");
+        // Make a different job fail at its actual record-file creation, without
+        // depending on permission bits, thread ordering or a full filesystem.
+        std::fs::create_dir(runs.join("run-000002.partial")).expect("blocked record path");
+        let error = run_one_cancellable(
+            &experiment,
+            completion_job(2),
+            &runs,
+            ExperimentOptions {
+                cpu_workers: Some(NonZeroUsize::MIN),
+                controllers: ControllerChoice::Cpu,
+            },
+            &Host::current(),
+            None,
+            true,
+        )
+        .err()
+        .expect("sibling storage failure");
+        assert!(matches!(error, CoreError::StorageFailed { .. }));
+
+        let cancel = AtomicBool::new(false);
+        let mut completions = StageCompletions::default();
+        let mut emitted = Vec::new();
+        for message in [
+            WorkerMsg::Error(error.clone()),
+            WorkerMsg::Cancelled,
+            WorkerMsg::Completed(Box::new(completed)),
+            WorkerMsg::Error(CoreError::Overflow {
+                quantity: "later worker failure",
+            }),
+        ] {
+            completions.receive(message, &mut catalog, &cancel, &mut |record| {
+                emitted.push(record.clone());
+            });
+        }
+        assert!(cancel.load(Ordering::Acquire));
+        assert_eq!(completions.fatal, Some(error));
+        assert!(!completions.catalog_failed);
+        assert_eq!(completions.executed, 1);
+        assert_eq!(completions.cancelled, 1);
+        assert!(matches!(
+            emitted.as_slice(),
+            [
+                ExperimentRecord::ExperimentWorld { ordinal: 1, world: saved, .. },
+                ExperimentRecord::ExperimentRun { ordinal: 1, .. },
+            ] if saved == &world
+        ));
+
+        drop(catalog);
+        let mut catalog = ExperimentCatalog::open(
+            &root.path().join(EXPERIMENT_CATALOG_FILE),
+            &experiment.identity.to_hex(),
+            experiment.design(),
+        )
+        .expect("reopen durable catalog");
+        assert_eq!(catalog.runs().expect("durable jobs"), vec![row.clone()]);
+        let records = std::fs::read(runs.join("run-000001.ndjson")).expect("published records");
+        assert_eq!(Sha256Digest::of(&records).to_hex(), row.records_sha256);
+        verify_retained_world(root.path(), &row, &world).expect("exact completed checkpoint");
+
+        let mut resumed = Vec::new();
+        let stats = run_stage_supervised(
+            &experiment,
+            &mut catalog,
+            &[completion_job(1)],
+            &runs,
+            &EnsembleOptions::default(),
+            &Host::current(),
+            &mut |record| resumed.push(record.clone()),
+        )
+        .expect("resume completed work");
+        assert_eq!(stats.executed, 0);
+        assert_eq!(stats.skipped, 1);
+        assert_eq!(stats.cancelled, 0);
+        assert!(!stats.was_cancelled);
+        assert!(resumed.is_empty(), "the completed world must not rerun");
+    }
+
+    #[test]
+    fn catalog_failure_stops_later_completions_without_replacing_the_first_error() {
+        for earlier_worker_error in [false, true] {
+            let root = tempfile::tempdir().expect("directory");
+            let (experiment, _writer, runs, mut catalog) = completion_fixture(root.path());
+            let mut conflicting = completed_job(&experiment, &runs, 1, false);
+            let completed = completed_job(&experiment, &runs, 2, false);
+            let original = conflicting.row.clone();
+            catalog.record(&original).expect("original job identity");
+            conflicting.row.records_sha256 = Sha256Digest::of(b"different records").to_hex();
+
+            let cancel = AtomicBool::new(false);
+            let mut completions = StageCompletions::default();
+            let mut emitted = Vec::new();
+            let worker_error = CoreError::StorageFailed {
+                operation: "publish sibling records",
+                path: runs.join("run-000003.ndjson").display().to_string(),
+                reason: "injected earlier worker failure".into(),
+            };
+            if earlier_worker_error {
+                completions.receive(
+                    WorkerMsg::Error(worker_error.clone()),
+                    &mut catalog,
+                    &cancel,
+                    &mut |record| emitted.push(record.clone()),
+                );
+            }
+            completions.receive(
+                WorkerMsg::Completed(Box::new(conflicting)),
+                &mut catalog,
+                &cancel,
+                &mut |record| emitted.push(record.clone()),
+            );
+            assert!(cancel.load(Ordering::Acquire));
+            assert!(completions.catalog_failed);
+            if earlier_worker_error {
+                assert_eq!(completions.fatal, Some(worker_error));
+            } else {
+                assert!(matches!(
+                    completions.fatal,
+                    Some(CoreError::StateConflict {
+                        operation: "catalog run",
+                        ..
+                    })
+                ));
+            }
+            let first_error = completions.fatal.clone();
+            for message in [
+                WorkerMsg::Completed(Box::new(completed)),
+                WorkerMsg::Cancelled,
+                WorkerMsg::Error(CoreError::Overflow {
+                    quantity: "later worker failure",
+                }),
+            ] {
+                completions.receive(message, &mut catalog, &cancel, &mut |record| {
+                    emitted.push(record.clone());
+                });
+            }
+            assert_eq!(completions.fatal, first_error);
+            assert_eq!(completions.executed, 0);
+            assert_eq!(completions.cancelled, 1);
+            assert!(emitted.is_empty(), "only cataloged jobs may be announced");
+            drop(catalog);
+            assert_eq!(
+                ExperimentCatalog::read(&root.path().join(EXPERIMENT_CATALOG_FILE))
+                    .expect("reopen catalog")
+                    .runs()
+                    .expect("unchanged jobs"),
+                vec![original],
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_ensemble_workers_share_one_host_budget() {
+        let nonzero = |value| NonZeroUsize::new(value).expect("positive test count");
+        for (requested, pending, budget, expected_parallel, expected_workers) in [
+            (1000, 1000, 8, 8, 1),
+            (1000, 2, 8, 2, 4),
+            (3, 20, 8, 3, 2),
+            (16, 20, 1, 1, 1),
+            (16, 1, 8, 1, 8),
+        ] {
+            assert_eq!(
+                ensemble_workers(None, nonzero(requested), nonzero(pending), nonzero(budget)),
+                (nonzero(expected_parallel), Some(nonzero(expected_workers))),
+            );
+        }
+        for budget in 1..=16 {
+            for requested in 2..=32 {
+                for pending in 1..=32 {
+                    let (parallel, workers) = ensemble_workers(
+                        None,
+                        nonzero(requested),
+                        nonzero(pending),
+                        nonzero(budget),
+                    );
+                    let workers = workers.expect("automatic parallel worker allowance").get();
+                    let admitted = parallel.get();
+                    assert!(admitted <= requested && admitted <= pending && admitted <= budget);
+                    assert!(admitted * workers <= budget);
+                    assert!(budget - admitted * workers < admitted);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ensemble_workers_preserve_explicit_and_sequential_configuration_choices() {
+        let nonzero = |value| NonZeroUsize::new(value).expect("positive test count");
+        assert_eq!(
+            ensemble_workers(None, NonZeroUsize::MIN, nonzero(5), nonzero(8)),
+            (NonZeroUsize::MIN, None),
+        );
+        assert_eq!(
+            ensemble_workers(Some(nonzero(3)), nonzero(12), nonzero(5), nonzero(2)),
+            (nonzero(5), Some(nonzero(3))),
+        );
+        assert_eq!(
+            ensemble_workers(Some(nonzero(3)), nonzero(12), NonZeroUsize::MIN, nonzero(2)),
+            (NonZeroUsize::MIN, Some(nonzero(3))),
+        );
+    }
+
+    #[test]
+    fn writer_lease_recovers_unfinished_initialization_and_unlocks_shared_descriptors() {
+        let root = tempfile::tempdir().expect("directory");
+        let writer = ExperimentWriter::open(root.path()).expect("first writer");
+        let inherited = writer.lock.try_clone().expect("inherited descriptor");
+        assert!(!root.path().join(EXPERIMENT_CATALOG_FILE).exists());
+        assert!(matches!(
+            ExperimentWriter::open(root.path()),
+            Err(CoreError::StateConflict { .. })
+        ));
+        drop(writer);
+        // Only an unlocked marker survived initialization. An inherited file
+        // description must not keep ownership alive after the guard is gone.
+        let retry = ExperimentWriter::open(root.path()).expect("recovered writer");
+        assert!(root.path().join(WRITER_LOCK_FILE).is_file());
+        drop(inherited);
+        drop(retry);
+    }
+
+    fn path(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "flife-records-{}-{}-{name}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).expect("test directory");
+        directory.join("records.ndjson")
+    }
+
+    #[test]
+    fn streamed_records_preserve_ndjson_bytes_and_incremental_digest() {
+        let path = path("bytes");
+        let records = [
+            serde_json::json!({"tick": 1, "text": "a quoted \"line\"\n🦀", "energy": -0.0}),
+            serde_json::json!({"tick": 2, "payload": "x".repeat(3 * RECORD_BUFFER_BYTES)}),
+            serde_json::json!({"tick": 3, "values": [null, true, 1.25, -2]}),
+        ];
+        // This is the former recording path, kept only as the serialization
+        // compatibility oracle. The production path never holds this string.
+        let mut previous = String::new();
+        let mut file = RecordFile::create(&path).expect("open records");
+        for record in &records {
+            previous.push_str(&serde_json::to_string(record).expect("serialize"));
+            previous.push('\n');
+            file.record(record);
+        }
+        assert!(!path.exists(), "an unfinished job has no published records");
+        assert!(
+            std::fs::metadata(path.with_extension("partial"))
+                .expect("partial")
+                .len()
+                > RECORD_BUFFER_BYTES as u64,
+            "records reach disk before the run ends"
+        );
+        let hash = file.finish().expect("publish");
+        assert_eq!(hash, Sha256Digest::of(previous.as_bytes()));
+        assert_eq!(std::fs::read(&path).expect("records"), previous.as_bytes());
+        assert!(!path.with_extension("partial").exists());
+    }
+
+    #[test]
+    fn shard_import_publishes_the_verified_snapshot_without_clobbering() {
+        let root = tempfile::tempdir().expect("directory");
+        let source = root.path().join("source");
+        let dest = root.path().join("run.ndjson");
+        let bytes = b"0123456789abcdef\n".repeat(RECORD_BUFFER_BYTES);
+        let hash = Sha256Digest::of(&bytes).to_hex();
+        std::fs::write(&source, &bytes).expect("source records");
+        let stage = || stage_import_records(&source, root.path(), "run.ndjson", &hash);
+        let staged = stage().expect("stage");
+        let duplicate = stage().expect("stage competing copy");
+        let loser = stage().expect("stage another competing copy");
+        assert!(!dest.exists());
+        std::fs::write(&source, b"changed after verification").expect("replace source");
+        assert!(stage().is_err());
+        publish_import_records(staged, &dest, &hash).expect("publish snapshot");
+        assert_eq!(std::fs::read(&dest).expect("destination"), bytes);
+        publish_import_records(duplicate, &dest, &hash).expect("reuse equivalent winner");
+        std::fs::write(&dest, b"another artifact").expect("replace destination");
+        assert!(publish_import_records(loser, &dest, &hash).is_err());
+        assert_eq!(
+            std::fs::read(&dest).expect("conflict preserved"),
+            b"another artifact"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).expect("contents").count(), 2);
+    }
+
+    struct ShortWriter {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.bytes.len() == self.limit {
+                return Err(std::io::Error::other("recording sink filled"));
+            }
+            let count = bytes.len().min(3).min(self.limit - self.bytes.len());
+            self.bytes.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn short_writes_hash_only_accepted_bytes_and_preserve_write_errors() {
+        let mut output = HashedWriter {
+            writer: ShortWriter {
+                bytes: Vec::new(),
+                limit: 9,
+            },
+            hash: Sha256Stream::new(),
+        };
+        let error = write_record(&mut output, &"abcdefghijklmnopqrstuvwxyz")
+            .expect_err("the sink fills partway through the record");
+        assert!(error.is_io());
+        assert_eq!(output.writer.bytes, b"\"abcdefgh");
+        assert_eq!(output.hash.finish(), Sha256Digest::of(b"\"abcdefgh"));
+    }
+
+    struct InvalidRecord;
+
+    impl Serialize for InvalidRecord {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("written", &true)?;
+            Err(serde::ser::Error::custom("a record cannot be serialized"))
+        }
+    }
+
+    #[test]
+    fn serialization_failure_is_sticky_and_preserves_previous_artifact() {
+        let path = path("serialization-error");
+        std::fs::write(&path, b"previous complete artifact\n").expect("previous artifact");
+        {
+            let mut file = RecordFile::create(&path).expect("open records");
+            file.record(&InvalidRecord);
+            file.record(&serde_json::json!({"ignored": true}));
+            assert!(matches!(
+                file.finish(),
+                Err(CoreError::StateConflict {
+                    operation: "serialize experiment record",
+                    ..
+                })
+            ));
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("previous artifact"),
+            b"previous complete artifact\n"
+        );
+        assert!(!path.with_extension("partial").exists());
+    }
+
+    #[test]
+    fn interrupted_recording_discards_temporary_and_can_be_retried() {
+        let path = path("interruption");
+        {
+            let mut file = RecordFile::create(&path).expect("open records");
+            file.record(&"x".repeat(2 * RECORD_BUFFER_BYTES));
+            assert!(path.with_extension("partial").exists());
+        }
+        assert!(!path.exists());
+        assert!(!path.with_extension("partial").exists());
+        // A process crash bypasses Drop; retry must replace its temporary too.
+        std::fs::write(path.with_extension("partial"), b"interrupted JSON").expect("crash prefix");
+        let mut file = RecordFile::create(&path).expect("retry opens records");
+        file.record(&serde_json::json!({"complete": true}));
+        file.finish().expect("retry publishes");
+        assert_eq!(
+            std::fs::read(&path).expect("records"),
+            b"{\"complete\":true}\n"
+        );
     }
 }

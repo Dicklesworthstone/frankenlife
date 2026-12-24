@@ -11,6 +11,10 @@
 //!   directory from a checkpoint of another, as a new session that
 //!   inherits its commands and shares its stored chunks; each branch then
 //!   resumes on its own.
+//! - [`mod@compare`]: paired observations of related runs (FL-039).
+//!   [`compare()`] reconstructs both histories at aligned committed ticks
+//!   and reports exact count and energy differences without changing the
+//!   saved runs.
 //! - [`checkpointing`]: how a run directory's checkpoints are taken
 //!   (FL-038): `pause-and-stream`, streamed into the chunk store a page at
 //!   a time while the run waits, or `bounded-background`, drained by a
@@ -28,6 +32,10 @@
 //!   with its manifest whatever its ending, continues after a kill, and
 //!   writes a [`Report`] of paired comparisons with the control that
 //!   depends only on the catalog.
+//! - [`mod@trajectories`]: paired time-series observations from an experiment.
+//!   [`trajectories()`] verifies recorded artifacts, then streams aligned
+//!   committed-tick comparisons with explicit missing and undefined seeds;
+//!   no simulation runs and no source artifact changes.
 //! - [`mod@discovery`]: saved discoveries (FL-042). [`discover()`] saves a
 //!   run checkpoint's discovery (selection, thumbnail, presentation,
 //!   description) into a bundle directory with a full-world export and,
@@ -64,10 +72,13 @@
 //! `flife render (<config> | --run-dir DIR [--at T]) --ticks N --out FRAMES [--video V]`,
 //! `flife resume DIR --until T`, `flife step DIR [--ticks N]`,
 //! `flife branch PARENT DIR [--at T] [--name N] [--inject …] [--remove …]`,
-//! `flife inspect DIR [--at T] [--field]`,
+//! `flife compare CONTROL TREATMENT --at T [--until U] [--every K]`,
+//! `flife inspect DIR [--at T] [--field] [--ancestry ORGANISM]`,
+//! `flife commands DIR [--id ID] [--pending]`,
 //! `flife discover DIR BUNDLE [--at T] [--region X,Y,R | --lineage L]`,
 //! `flife transplant PACKAGE DIR --config HOST --at X,Y [--name N]`,
-//! `flife experiment SPEC --out DIR` and `flife analyze DIR DIR…`. The
+//! `flife experiment SPEC --out DIR`, `flife analyze DIR DIR…`, and
+//! `flife trajectories DIR`. The
 //! repository's presets live in `presets/`.
 
 #![forbid(unsafe_code)]
@@ -77,6 +88,8 @@ pub mod branch;
 pub mod camera;
 pub mod capabilities;
 pub mod checkpointing;
+pub mod commands;
+pub mod compare;
 pub mod discovery;
 pub mod experiment;
 pub mod features;
@@ -88,6 +101,7 @@ pub mod package;
 pub mod persist;
 pub mod render;
 pub mod run;
+pub mod trajectories;
 pub mod transplant;
 pub mod v2_diagnostics;
 pub mod v3_cli;
@@ -103,7 +117,7 @@ pub use analyze::{
 };
 pub use branch::{
     BRANCH_NAME_MAX_BYTES, BranchOptions, BranchParent, ForkRecord, FoundingChunks, Inherited,
-    branch, branch_session,
+    branch, branch_session, branch_with_config,
 };
 pub use camera::{CameraKey, CameraPath, CameraView};
 pub use capabilities::{
@@ -114,6 +128,15 @@ pub use checkpointing::{
     BOUNDED_BACKGROUND, CHECKPOINT_FIXED_BYTES, CheckpointAdmission, CheckpointMode,
     PAUSE_AND_STREAM, admit,
 };
+pub use commands::{
+    COMMANDS_SCHEMA, CommandIntervention, CommandListing, CommandState, CommandTarget,
+    CommandsOptions, ListedCommand, commands,
+};
+pub use compare::{
+    COMPARISON_SCHEMA, CompareOptions, Comparison, ComparisonCounts, ComparisonEnergy,
+    ComparisonSample, ComparisonSource, ComparisonState, MAX_COMPARISON_SAMPLES, RegionComparison,
+    RegionObservation, RegionSample, compare, compare_with_region,
+};
 pub use discovery::{
     Camera, DESCRIPTION_MAX_BYTES, DISCOVERY_FILE, DISCOVERY_SCHEMA, DiscoverOptions, Discovery,
     Disk, Exports, FullWorld, LocalPackage, Presentation, REGION_FILL, Selected, Selection, Source,
@@ -121,19 +144,20 @@ pub use discovery::{
 };
 pub use experiment::{
     ABLATIONS, Ablation, CancelToken, Condition, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA,
-    EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment, ExperimentOptions,
+    EXTRA_MEASURES, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment, ExperimentOptions,
     ExperimentRecord, ImportSummary, JOB_IDENTITY_SCHEMA, LastRecord, MANIFEST_SCHEMA, MEASURES,
-    Measure, Measures, REPORT_FILE, REPORT_SCHEMA, Report, RunResult, ShardSpec, Spec, V2Measures,
-    experiment, import_shards, run_ensemble,
+    Measure, Measures, REPORT_FILE, REPORT_SCHEMA, Report, RunResult, ShardSpec, Spec,
+    TransplantSpec, V2Measures, experiment, import_shards, run_ensemble,
 };
 pub use features::{FEATURES_SCHEMA, FeatureInfo, FeatureListing, list_features};
 pub use flife_backend_metal::{BackendBudget, ControllerChoice};
 pub use flife_manim::{ColorMapping, FieldComponent, FieldMapping, Look, Particles, Style};
 pub use inspect::{
     CELLULAR_INSPECT_SCHEMA, CellularCheckpointInspection, CellularInspectedOrganism,
-    CellularInspectedWeights, INSPECT_SCHEMA, InspectOptions, Inspected, InspectedCheckpoint,
-    InspectedDiagnostics, InspectedExtent, InspectedField, InspectedLayer, InspectedOrganism,
-    InspectedWeights, Inspection, inspect, inspect_cellular_checkpoint,
+    CellularInspectedWeights, INSPECT_SCHEMA, InspectOptions, Inspected, InspectedAncestor,
+    InspectedAncestry, InspectedCheckpoint, InspectedDiagnostics, InspectedExtent, InspectedField,
+    InspectedLayer, InspectedOrganism, InspectedWeights, Inspection, MAX_ANCESTRY_QUERIES, inspect,
+    inspect_cellular_checkpoint,
 };
 pub use memory::{MemoryAdmission, RESERVE_BYTES};
 pub use metrics::{Declaration, METRICS_SCHEMA, Metrics, Tracked, Tracker};
@@ -143,25 +167,30 @@ pub use package::{
     PACKAGE_WORLD_FILE, Package, PackageSource, PackageWorld, read_package, write_package,
 };
 pub use persist::{
-    CATALOG_FILE, CONFIG_FILE, Checkpoints, HistoricalRun, Injection, Introduction, MANIFEST_FILE,
-    Material, Persistence, Recovered, RegionInjection, RegionMaterial, Removal, ResumeOptions,
-    STORE_DIR, ScheduledCommand, SourceEdit, StoreDurability, create, open_session, recover,
-    recover_at, restore_checkpoint, resume, vacant, write_studio_manifest,
+    CATALOG_FILE, CONFIG_FILE, Checkpoints, CloneIntroduction, HistoricalRun, Injection,
+    Introduction, MANIFEST_FILE, Material, Persistence, Recovered, RegionFieldRemoval,
+    RegionInjection, RegionMaterial, RegionTrail, Removal, ResumeCommands, ResumeOptions,
+    STORE_DIR, ScheduledCommand, SourceEdit, SourceShift, StoreDurability, create, open_session,
+    recover, recover_at, restore_checkpoint, restore_checkpoint_verified, resume, resume_with,
+    resume_with_interrupt, vacant, write_studio_manifest,
 };
 pub use render::{
     ENCODERS, ENCODING_BYTES_FIXED, ENCODING_BYTES_PER_PIXEL, PNG_TO_H264, RENDER_SCHEMA,
-    RenderOptions, RenderProjection, RenderRecord, RenderedRun, Y4M_TO_H264, encode_y4m,
-    encoding_bytes, render, render_run, render_run_at, resolve_color_mapping, validate_v2_visual_style,
-    video_encoder,
+    RenderOptions, RenderProjection, RenderRecord, RenderedRun, StreamingMp4, Y4M_TO_H264,
+    encode_y4m, encoding_bytes, render, render_run, render_run_at, resolve_color_mapping,
+    validate_v2_visual_style, video_encoder,
 };
 pub use run::{
     AUTO_WORKER_CEILING, CheckpointAt, Finished, JournalMarks, Persisted, RUN_SCHEMA, RUN_SESSION,
-    Record, RunOptions, SkippedCheckpoint, Stop, Until, auto_workers, configure,
-    configure_with_observers, found, found_on, run, run_with, start,
+    Record, RunOptions, SkippedCheckpoint, Stop, Until, WallInterval, auto_workers, configure,
+    configure_with_observers, found, found_on, run, run_for_wall_seconds, run_saved_interruptibly,
+    run_with, start,
 };
+pub use trajectories::{Record as TrajectoryRecord, SCHEMA as TRAJECTORY_SCHEMA, trajectories};
 pub use transplant::{
-    GraftRecord, HeldEnergy, TRANSPLANT_FILE, TransplantHost, TransplantOptions, TransplantPackage,
-    transplant, transplant_session,
+    FoundingTransplant, FoundingTransplantRecord, GraftContents, GraftRecord, HeldEnergy,
+    TRANSPLANT_FILE, TransplantHost, TransplantOptions, TransplantPackage, transplant,
+    transplant_session, transplant_session_with_contents,
 };
 pub use v2_diagnostics::{
     COORDINATION_RADIUS_MULTIPLIER, GeometryDiagnostics, MotorAgencyDiagnostics, MotorSample,
@@ -232,21 +261,18 @@ pub(crate) fn write_bytes_atomic(
 /// (handling `ckpt_t0000200.fl5`, `studio_v5_tick_00000042.flv5`, `ckpt_900.flv6`,
 /// `ckpt_1000.flv6`, `epoch_000010.v3epoch`, etc.), falling back to filename order.
 pub(crate) fn trailing_tick_sort_key(p: &std::path::Path) -> (Option<u64>, &std::ffi::OsStr) {
-    let num = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .and_then(|stem| {
-            let start = stem
-                .bytes()
-                .rposition(|b| !b.is_ascii_digit())
-                .map_or(0, |i| i + 1);
-            let digits = &stem[start..];
-            if digits.is_empty() {
-                None
-            } else {
-                digits.parse::<u64>().ok()
-            }
-        });
+    let num = p.file_stem().and_then(|s| s.to_str()).and_then(|stem| {
+        let start = stem
+            .bytes()
+            .rposition(|b| !b.is_ascii_digit())
+            .map_or(0, |i| i + 1);
+        let digits = &stem[start..];
+        if digits.is_empty() {
+            None
+        } else {
+            digits.parse::<u64>().ok()
+        }
+    });
     (num, p.as_os_str())
 }
 
@@ -294,7 +320,7 @@ mod cellular_helper_tests {
 
     #[test]
     fn trailing_tick_sort_key_orders_prefixed_and_unpadded_cellular_filenames() {
-        let mut paths = vec![
+        let mut paths = [
             PathBuf::from("ckpt_t1000.fl5"),
             PathBuf::from("ckpt_t900.fl5"),
             PathBuf::from("studio_v5_tick_00000042.flv5"),

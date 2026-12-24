@@ -4,9 +4,10 @@
 //! An [`Intervention`] is the canonical, world-space form of an accepted
 //! simulation-changing command. The session owner seals the interventions
 //! effective at tick `n` in their admission order and hands them to
-//! [`World::advance_with`](crate::World::advance_with). A removal applies
-//! first, at the boundary itself (phase 1); an injection applies with phase
-//! 2's external sources, after transport, into the tick's observation field,
+//! [`World::advance_with`](crate::World::advance_with). Organism removal applies
+//! first, at the boundary itself (phase 1); field injection and removal apply
+//! in sealed order after transport and phase 2's external sources, into the
+//! tick's observation field,
 //! so every organism senses it during tick `n`. The published tick reports
 //! every one in its sealed position.
 //!
@@ -36,6 +37,18 @@
 //! records the energy actually added. Increasing the radius or refining the
 //! grid never multiplies the declared energy. Material targets Carrier 0;
 //! a dual-carrier world's trail energy and moments are left unchanged.
+//! `InjectTrailRegion` applies that same conservative disk brush to Carrier 1
+//! instead, with eight local trail components. It requires `dual-carrier-trails`;
+//! a zero direction injects unstructured trail energy. Carrier 0 is unchanged,
+//! and the added trail energy is recorded as external `command-injection`.
+//!
+//! `RemoveFieldRegion` removes a fraction of the selected carrier's existing
+//! energy and signed moments over the same periodic disk. Every component
+//! is multiplied by `1 - fraction` in F64 and rounded once to F32. Fraction
+//! zero touches no bits; fraction one clears the selected cells exactly.
+//! The actual F32 energy loss is recorded as external `command-removal`.
+//! It changes neither organisms nor the other carrier. Trail removal requires
+//! `dual-carrier-trails`, including for a zero fraction.
 //!
 //! `EditSource` replaces an existing source's power and admissible chemical
 //! direction at the boundary, preserving its path and Gaussian support. Zero
@@ -43,6 +56,11 @@
 //! deposits account for the edited power through the ordinary source ledger.
 //! `World::check_intervention` also validates the source identity against the
 //! world, because a field grid alone does not describe its source population.
+//! `ShiftSource` translates a source's entire moving path on the torus from
+//! this boundary onward. Its signed world-unit displacement composes with
+//! earlier shifts in sealed order. The first affected sample is the normal
+//! midpoint of tick `n`; path speed, phase, power, chemistry and support stay
+//! unchanged, and no existing field material moves with the source.
 //!
 //! `RemoveOrganisms` takes out every organism whose committed position lies
 //! in a disk on the torus: within `radius` of `center` by the minimum-image
@@ -78,16 +96,28 @@
 //! births and the introductions before it, or the genome quota cannot cover
 //! all of their genomes, it introduces nothing and applies zero energy. It
 //! never pauses the run.
+//!
+//! `IntroduceClones` uses the same transaction with a chosen donor's genome
+//! instead of founder draws. The donor is read from the committed population
+//! at the command's boundary, before any of that tick's removals or deaths;
+//! an absent donor refuses the whole introduction with zero applied energy.
+//! Each clone receives a separate, fully charged parameter allocation with
+//! exactly the donor's topology, parameter bits and heritable traits. It is
+//! an externally introduced founder, not a reproductive descendant: its
+//! lineage, age, neural state, velocity and cooldown start as for any other
+//! introduction. The donor identity stays in the command for provenance.
 
 use flife_core::clock::{TickSpan, stable_phase};
-use flife_core::ids::{Generation, LineageId};
+use flife_core::ids::{Generation, GenomeId, LineageId, OrganismId};
 use flife_core::ledger::{CompensatedSum, Flow, TickLedger, add_down, sub_down};
 use flife_core::rng::SemanticRng;
 use flife_core::{CoreError, Tick};
+use flife_field::grid::{CARRIER1_MOMENT_CHANNELS, CarrierLayout};
 use flife_field::sources::squared_norm;
 use flife_field::state::CHANNELS;
 use flife_field::{Deposits, ExchangeKernel, FieldGrid, FieldState};
-use flife_genome::{GenomeQuota, TopologyCatalog, TraitLimits, founder_v2};
+use flife_genome::{Genome, GenomeQuota, TopologyCatalog, TraitLimits, WeightsMut, founder_v2};
+use flife_neural::Weights;
 
 use crate::emission::INITIAL_SECRETORY_READINESS;
 use crate::lifecycle::{Death, Disposition, Recycling};
@@ -99,9 +129,42 @@ use crate::world::{founder_draws, founder_polarity};
 /// of the field.
 pub const MATERIAL_CHANNELS: usize = CHANNELS;
 
+/// The local chemical components of the independent Carrier-1 trail field.
+pub const TRAIL_CHANNELS: usize = CARRIER1_MOMENT_CHANNELS as usize;
+
 /// The most organisms one introduction may add: the reference preset's
 /// founder count.
 pub const MAXIMUM_INTRODUCTION: u32 = 4096;
+
+/// The independent field reservoir an intervention changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldCarrier {
+    /// Carrier 0: the nutrient energy and its active chemical moments.
+    Nutrient,
+    /// Carrier 1: the non-uptake trail energy and its eight chemical moments.
+    Trail,
+}
+
+impl FieldCarrier {
+    /// Stable carrier name in command records and user interfaces.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Nutrient => "nutrient",
+            Self::Trail => "trail",
+        }
+    }
+
+    /// The carrier named by its exact canonical name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "nutrient" => Some(Self::Nutrient),
+            "trail" => Some(Self::Trail),
+            _ => None,
+        }
+    }
+}
 
 /// A validated change to the world, effective at one tick boundary. Three
 /// variants carry a material's 32 components, so no variant is much larger
@@ -153,6 +216,34 @@ pub enum Intervention {
         /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
     },
+    /// External energy and signed trail material distributed over a toroidal
+    /// disk in a world with `dual-carrier-trails`. Only Carrier 1 changes.
+    /// A zero direction injects trail energy without a chemical signature.
+    InjectTrailRegion {
+        /// The disk's centre in `[0, L_x) × [0, L_y)` world units.
+        center: [f64; 2],
+        /// Positive radius, at most half the shorter world side.
+        radius: f64,
+        /// Total external trail energy for the whole brush, finite,
+        /// positive and at most `f32::MAX`; never an amount per cell.
+        amount: f64,
+        /// Carrier-local trail composition: eight finite components with
+        /// `||direction||₂ ≤ 1`, in trail channel order `0..8`.
+        direction: [f64; TRAIL_CHANNELS],
+    },
+    /// Remove existing field energy and chemistry in a periodic disk after
+    /// transport and source deposition, in sealed field-intervention order.
+    /// The other carrier and all organisms remain untouched by this command.
+    RemoveFieldRegion {
+        /// The disk's centre in `[0, L_x) × [0, L_y)` world units.
+        center: [f64; 2],
+        /// Positive radius, at most half the shorter world side.
+        radius: f64,
+        /// Finite fraction in `[0, 1]`: zero is a no-op, one erases the disk.
+        fraction: f64,
+        /// Nutrient or trail energy and its own associated moments.
+        carrier: FieldCarrier,
+    },
     /// Replace an existing source's power and chemical direction at this
     /// boundary. The source's path and Gaussian support are preserved; an
     /// explicit power overrides an oasis schedule. No energy is transferred
@@ -165,6 +256,16 @@ pub enum Intervention {
         power: f64,
         /// Composition per unit energy: finite, `||direction||₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
+    },
+    /// Translate an existing source's current and future moving path on
+    /// the torus, beginning with this tick's midpoint deposition. Repeated
+    /// shifts compose in sealed order. No energy is transferred by a shift.
+    ShiftSource {
+        /// Stable zero-based identity in `0..sources.count`.
+        source: u32,
+        /// Finite signed world-unit displacement, x then y; each coordinate
+        /// wraps by its world side before composition with the prior offset.
+        displacement: [f64; 2],
     },
     /// Every organism within `radius` world units of `center` on the torus
     /// dies at the boundary, removed with `disposition`.
@@ -190,6 +291,21 @@ pub enum Intervention {
         /// `f32::MAX`.
         energy: f64,
     },
+    /// Introduce `count` founders with a chosen donor's exact genome and
+    /// declared external endowments. The donor is resolved in the committed
+    /// population at the target boundary; if absent, nothing is introduced.
+    /// Mutable organism/controller state is initialized afresh.
+    IntroduceClones {
+        /// Stable identity of the organism whose genome to copy.
+        donor: OrganismId,
+        /// The field cell containing the introduced organisms.
+        cell: [u32; 2],
+        /// How many: at least one and at most [`MAXIMUM_INTRODUCTION`].
+        count: u32,
+        /// Each clone's declared external energy, finite, positive and at
+        /// most `f32::MAX`.
+        energy: f64,
+    },
 }
 
 impl Intervention {
@@ -203,7 +319,9 @@ impl Intervention {
     /// not finite, not strictly positive, or above half the shorter world
     /// side; for an introduction of no organisms or more than
     /// [`MAXIMUM_INTRODUCTION`], or an endowment refused as an amount is;
-    /// for a source edit with a nonfinite or negative power. Source identity
+    /// for a source edit with a nonfinite or negative power or a shift with
+    /// a nonfinite displacement; for field removal outside finite `[0, 1]`.
+    /// Source identity
     /// is checked separately by [`crate::World::check_intervention`].
     pub fn check(&self, grid: &FieldGrid) -> Result<(), CoreError> {
         match *self {
@@ -234,6 +352,31 @@ impl Intervention {
                 check_energy(amount, "injection amount")?;
                 check_direction(direction)
             }
+            Self::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => {
+                check_region(grid, center, radius)?;
+                check_energy(amount, "injection amount")?;
+                check_direction(direction)
+            }
+            Self::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                ..
+            } => {
+                check_region(grid, center, radius)?;
+                if !(fraction.is_finite() && (0.0..=1.0).contains(&fraction)) {
+                    return Err(CoreError::NumericalInvalid {
+                        quantity: "field removal fraction",
+                        detail: format!("{fraction:e} is not a finite fraction in [0, 1]"),
+                    });
+                }
+                Ok(())
+            }
             Self::EditSource {
                 power,
                 ref direction,
@@ -246,6 +389,16 @@ impl Intervention {
                     });
                 }
                 check_direction(direction)
+            }
+            Self::ShiftSource { displacement, .. } => {
+                if displacement.iter().all(|coordinate| coordinate.is_finite()) {
+                    Ok(())
+                } else {
+                    Err(CoreError::NumericalInvalid {
+                        quantity: "source displacement",
+                        detail: format!("{displacement:?} is not a finite world-unit displacement"),
+                    })
+                }
             }
             Self::RemoveOrganisms { center, radius, .. } => {
                 let (width, height) = (grid.world_width(), grid.world_height());
@@ -277,6 +430,12 @@ impl Intervention {
                 cell,
                 count,
                 energy,
+            }
+            | Self::IntroduceClones {
+                cell,
+                count,
+                energy,
+                ..
             } => {
                 check_cell(grid, cell, "introduction cell")?;
                 if !(1..=MAXIMUM_INTRODUCTION).contains(&count) {
@@ -301,9 +460,14 @@ impl Intervention {
             Self::InjectEnergy { amount, .. }
             | Self::InjectMaterial { amount, .. }
             | Self::InjectEnergyRegion { amount, .. }
-            | Self::InjectMaterialRegion { amount, .. } => amount,
-            Self::EditSource { .. } | Self::RemoveOrganisms { .. } => 0.0,
-            Self::IntroduceOrganisms { count, energy, .. } => f64::from(count) * energy,
+            | Self::InjectMaterialRegion { amount, .. }
+            | Self::InjectTrailRegion { amount, .. } => amount,
+            Self::EditSource { .. }
+            | Self::ShiftSource { .. }
+            | Self::RemoveOrganisms { .. }
+            | Self::RemoveFieldRegion { .. } => 0.0,
+            Self::IntroduceOrganisms { count, energy, .. }
+            | Self::IntroduceClones { count, energy, .. } => f64::from(count) * energy,
         }
     }
 
@@ -319,8 +483,12 @@ impl Intervention {
             | Self::InjectMaterial { .. }
             | Self::InjectEnergyRegion { .. }
             | Self::InjectMaterialRegion { .. }
+            | Self::InjectTrailRegion { .. }
+            | Self::RemoveFieldRegion { .. }
             | Self::EditSource { .. }
-            | Self::IntroduceOrganisms { .. } => Ok(false),
+            | Self::ShiftSource { .. }
+            | Self::IntroduceOrganisms { .. }
+            | Self::IntroduceClones { .. } => Ok(false),
             Self::RemoveOrganisms { center, radius, .. } => {
                 let [dx, dy] = grid.displacement(center, position)?;
                 Ok(within_radius(dx, dy, radius))
@@ -376,9 +544,10 @@ pub struct AppliedIntervention {
     /// The intervention.
     pub intervention: Intervention,
     /// The energy it moved: for an injection, the energy that entered the
-    /// field, never more than declared; for a removal, the energy the
-    /// organisms it removed held; for an introduction, the endowments of
-    /// the organisms it introduced, `count × energy` rounded once, or zero;
+    /// field, never more than declared; for field removal, the actual F32
+    /// energy loss; for organism removal, the energy the removed organisms
+    /// held; for an introduction, the endowments of the organisms it
+    /// introduced, `count × energy` rounded once, or zero;
     /// zero for a source edit, whose later deposits use `source-power`.
     pub applied: f64,
     /// The organisms it removed: none for an injection or an introduction.
@@ -412,6 +581,12 @@ pub(crate) fn remove(
     applied: &mut Vec<AppliedIntervention>,
 ) -> Result<(), CoreError> {
     let to = tick.next()?;
+    if !interventions
+        .iter()
+        .any(|entry| matches!(entry, Intervention::RemoveOrganisms { .. }))
+    {
+        return Ok(());
+    }
     let mut gone = vec![false; rows.len()];
     for (position, intervention) in interventions.iter().enumerate() {
         let Intervention::RemoveOrganisms { disposition, .. } = *intervention else {
@@ -460,9 +635,9 @@ pub(crate) fn remove(
     Ok(())
 }
 
-/// Apply `interventions`' injections in order into `field`, the tick's
-/// observation buffer, recording each in `ledger` and appending it to
-/// `applied`.
+/// Apply `interventions`' field injections and removals in order into
+/// `field`, the tick's observation buffer, recording each in `ledger` and
+/// appending it to `applied`.
 pub(crate) fn apply(
     tick: Tick,
     interventions: &[Intervention],
@@ -474,8 +649,10 @@ pub(crate) fn apply(
         if matches!(
             intervention,
             Intervention::EditSource { .. }
+                | Intervention::ShiftSource { .. }
                 | Intervention::RemoveOrganisms { .. }
                 | Intervention::IntroduceOrganisms { .. }
+                | Intervention::IntroduceClones { .. }
         ) {
             continue;
         }
@@ -498,13 +675,47 @@ pub(crate) fn apply(
                 amount,
                 ref direction,
             } => inject_region(field, center, radius, amount, Some(direction))?,
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => {
+                let carrier = field.carrier1().ok_or_else(|| CoreError::MissingCapability {
+                    capability: "trail injection requires a dual-carrier-trails field".into(),
+                })?;
+                inject_region_into(field, center, radius, amount, Some(direction), carrier)?
+            }
+            Intervention::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => {
+                let layout = match carrier {
+                    FieldCarrier::Nutrient => field.carrier0(),
+                    FieldCarrier::Trail => field.carrier1().ok_or_else(|| {
+                        CoreError::MissingCapability {
+                            capability: "trail removal requires a dual-carrier-trails field".into(),
+                        }
+                    })?,
+                };
+                remove_field_region(field, center, radius, fraction, layout)?
+            }
             Intervention::EditSource { .. }
+            | Intervention::ShiftSource { .. }
             | Intervention::RemoveOrganisms { .. }
-            | Intervention::IntroduceOrganisms { .. } => {
+            | Intervention::IntroduceOrganisms { .. }
+            | Intervention::IntroduceClones { .. } => {
                 continue;
             }
         };
-        ledger.record(Flow::CommandInjection, energy)?;
+        let flow = if matches!(intervention, Intervention::RemoveFieldRegion { .. }) {
+            Flow::CommandRemoval
+        } else {
+            Flow::CommandInjection
+        };
+        ledger.record(flow, energy)?;
         applied.push(AppliedIntervention {
             tick,
             position,
@@ -560,6 +771,7 @@ pub(crate) fn introduce(
     tick: Tick,
     interventions: &[Intervention],
     founding: &Founding<'_>,
+    population: &Population,
     survivors: usize,
     identities: &mut Identities,
     quota: &mut GenomeQuota,
@@ -570,19 +782,29 @@ pub(crate) fn introduce(
     let to = tick.next()?;
     let cooldown_deadline = to.checked_add(founding.cooldown)?;
     for (position, intervention) in interventions.iter().enumerate() {
-        let Intervention::IntroduceOrganisms {
-            cell,
-            count,
-            energy,
-        } = *intervention
-        else {
-            continue;
+        let (cell, count, energy, donor) = match *intervention {
+            Intervention::IntroduceOrganisms {
+                cell,
+                count,
+                energy,
+            } => (cell, count, energy, None),
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => (cell, count, energy, Some(donor)),
+            _ => continue,
         };
         intervention.check(founding.grid)?;
+        let template = donor.and_then(|id| population.genome(id));
         let live = u64::try_from(survivors.saturating_add(entrants.len())).unwrap_or(u64::MAX);
-        let staged = if live.saturating_add(u64::from(count)) <= founding.maximum_population {
+        let staged = if (donor.is_none() || template.is_some())
+            && live.saturating_add(u64::from(count)) <= founding.maximum_population
+        {
             stage_introduction(
                 founding,
+                template,
                 cell,
                 count,
                 energy,
@@ -624,6 +846,7 @@ pub(crate) fn introduce(
 )]
 fn stage_introduction(
     founding: &Founding<'_>,
+    template: Option<&Genome>,
     cell: [u32; 2],
     count: u32,
     energy: f64,
@@ -643,20 +866,24 @@ fn stage_introduction(
             bytes: u64::try_from(length.saturating_mul(size_of::<Entrant>())).unwrap_or(u64::MAX),
         })?;
     let mut trial_identities = identities.clone();
-    let mut trial_quota = quota.clone();
+    let mut trial_quota = quota.try_clone()?;
     let grid = founding.grid;
     for _ in 0..count {
         let id = trial_identities.organisms.issue()?;
         let genome_id = trial_identities.genomes.issue()?;
-        let genome = match founder_v2(
-            founding.rng,
-            id,
-            genome_id,
-            founding.catalog,
-            &mut trial_quota,
-            founding.limits,
-            founding.initial_scale,
-        ) {
+        let proposed = match template {
+            Some(genome) => copy_genome(founding, genome, genome_id, &mut trial_quota),
+            None => founder_v2(
+                founding.rng,
+                id,
+                genome_id,
+                founding.catalog,
+                &mut trial_quota,
+                founding.limits,
+                founding.initial_scale,
+            ),
+        };
+        let genome = match proposed {
             Ok(genome) => genome,
             // The trial quota and every genome staged so far are dropped
             // together, so nothing was charged.
@@ -701,8 +928,43 @@ fn stage_introduction(
     Ok(Some(staged))
 }
 
+/// Copy an admitted donor's complete immutable genotype into an independent
+/// founder allocation. In particular, F16 values are copied as bits, never
+/// widened and requantized; optional V2 traits keep their exact values.
+fn copy_genome(
+    founding: &Founding<'_>,
+    donor: &Genome,
+    id: GenomeId,
+    quota: &mut GenomeQuota,
+) -> Result<Genome, CoreError> {
+    let traits = donor.traits().reseal(founding.limits)?;
+    let mut buffer = quota.allocate(founding.catalog, donor.topology())?;
+    match (buffer.values_mut(), donor.parameters()) {
+        (WeightsMut::F32(to), Weights::F32(from)) if to.len() == from.len() => {
+            to.copy_from_slice(from);
+        }
+        (WeightsMut::F16(to), Weights::F16(from)) if to.len() == from.len() => {
+            to.copy_from_slice(from);
+        }
+        _ => {
+            quota.abandon(buffer)?;
+            return Err(CoreError::LayoutMismatch {
+                buffer: "cloned genome",
+                detail: format!(
+                    "donor {} does not fit its topology's parameter buffer",
+                    donor.id()
+                ),
+            });
+        }
+    }
+    Genome::seal(buffer, id, founding.catalog, traits, None, founding.limits).or_else(|unsealed| {
+        quota.abandon(unsealed.buffer)?;
+        Err(unsealed.error)
+    })
+}
+
 /// An admissible material packet, shared by the cell and region brushes.
-fn check_direction(direction: &[f64; MATERIAL_CHANNELS]) -> Result<(), CoreError> {
+fn check_direction(direction: &[f64]) -> Result<(), CoreError> {
     // A nonfinite component makes the sum of squares NaN or infinite,
     // outside the interval, so this test refuses it as well.
     let norm_squared = squared_norm(direction);
@@ -778,6 +1040,16 @@ fn inject_energy(
     cell: [u32; 2],
     amount: f64,
 ) -> Result<(usize, f64), CoreError> {
+    let carrier = field.carrier0();
+    inject_energy_into(field, cell, amount, carrier)
+}
+
+fn inject_energy_into(
+    field: &mut FieldState,
+    cell: [u32; 2],
+    amount: f64,
+    carrier: CarrierLayout,
+) -> Result<(usize, f64), CoreError> {
     let index =
         field
             .grid()
@@ -786,7 +1058,12 @@ fn inject_energy(
                 quantity: "injection cell",
                 detail: format!("{cell:?} is outside the grid"),
             })?;
-    let plane = field.energy_mut();
+    let plane = field.plane_mut(carrier.energy_plane).ok_or_else(|| {
+        CoreError::LayoutMismatch {
+            buffer: "field",
+            detail: format!("carrier energy plane {} is missing", carrier.energy_plane),
+        }
+    })?;
     let before = plane[index];
     // The F64 addition itself can round up exactly to the next F32 cell
     // value. Round it down first so even a sub-ULP request never adds more
@@ -819,15 +1096,25 @@ fn inject_packet(
     amount: f64,
     direction: Option<&[f64; MATERIAL_CHANNELS]>,
 ) -> Result<(usize, f64), CoreError> {
-    let (index, energy) = inject_energy(field, cell, amount)?;
+    let carrier = field.carrier0();
+    inject_packet_into(field, cell, amount, direction.map(|values| &values[..]), carrier)
+}
+
+fn inject_packet_into(
+    field: &mut FieldState,
+    cell: [u32; 2],
+    amount: f64,
+    direction: Option<&[f64]>,
+    carrier: CarrierLayout,
+) -> Result<(usize, f64), CoreError> {
+    let (index, energy) = inject_energy_into(field, cell, amount, carrier)?;
     if let Some(direction) = direction {
-        let active = field.carrier0_moments_count();
-        for (channel, &component) in (0_u32..).zip(direction.iter().take(active)) {
+        for (channel, &component) in (0..carrier.moment_count).zip(direction.iter()) {
             if component == 0.0 {
                 continue;
             }
             let plane = field
-                .moment_mut(channel)
+                .plane_mut(carrier.first_moment_plane + channel)
                 .ok_or_else(|| CoreError::LayoutMismatch {
                     buffer: "field",
                     detail: format!("moment channel {channel} is missing"),
@@ -861,13 +1148,31 @@ fn inject_region(
     amount: f64,
     direction: Option<&[f64; MATERIAL_CHANNELS]>,
 ) -> Result<f64, CoreError> {
+    let carrier = field.carrier0();
+    inject_region_into(
+        field,
+        center,
+        radius,
+        amount,
+        direction.map(|values| &values[..]),
+        carrier,
+    )
+}
+
+fn inject_region_into(
+    field: &mut FieldState,
+    center: [f64; 2],
+    radius: f64,
+    amount: f64,
+    direction: Option<&[f64]>,
+    carrier: CarrierLayout,
+) -> Result<f64, CoreError> {
     let grid = *field.grid();
     let mut count = 0_u64;
-    for y in 0..grid.cells_y() {
-        for x in 0..grid.cells_x() {
-            count += u64::from(crate::measure::cell_in_disk(&grid, center, radius, x, y)?);
-        }
-    }
+    crate::measure::visit_disk_cells(&grid, center, radius, |_, _| {
+        count += 1;
+        Ok(())
+    })?;
     if count == 0 {
         #[expect(
             clippy::cast_possible_truncation,
@@ -882,7 +1187,7 @@ fn inject_region(
             cell[0].min(grid.cells_x() - 1),
             cell[1].min(grid.cells_y() - 1),
         ];
-        return Ok(inject_packet(field, cell, amount, direction)?.1);
+        return Ok(inject_packet_into(field, cell, amount, direction, carrier)?.1);
     }
 
     #[expect(
@@ -892,33 +1197,119 @@ fn inject_region(
     let share = amount / count as f64;
     let mut remaining = amount;
     let mut applied = CompensatedSum::ZERO;
-    for y in 0..grid.cells_y() {
-        for x in 0..grid.cells_x() {
-            if !crate::measure::cell_in_disk(&grid, center, radius, x, y)? {
-                continue;
-            }
-            let allocation = share.min(remaining);
-            if allocation == 0.0 {
-                continue;
-            }
-            let index = grid
-                .cell_index(x, y)
+    crate::measure::visit_disk_cells(&grid, center, radius, |x, y| {
+        let allocation = share.min(remaining);
+        if allocation == 0.0 {
+            return Ok(());
+        }
+        let index = grid
+            .cell_index(x, y)
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "field",
+                detail: format!("region cell ({x}, {y}) is outside the grid"),
+            })?;
+        let energy_at = |field: &FieldState| {
+            field
+                .plane(carrier.energy_plane)
+                .map(|plane| f64::from(plane[index]))
                 .ok_or_else(|| CoreError::LayoutMismatch {
                     buffer: "field",
-                    detail: format!("region cell ({x}, {y}) is outside the grid"),
-                })?;
-            let before = f64::from(field.energy()[index]);
-            let (_, added) = inject_packet(field, [x, y], allocation, direction)?;
-            let after = f64::from(field.energy()[index]);
-            // Ceiling(after - before) covers any rounding of the reported
-            // F64 delta. Rounding the remaining budget down then guarantees
-            // that the actual sum of cell gains never exceeds `amount`.
-            let charged = -sub_down(before, after);
-            remaining = sub_down(remaining, charged).max(0.0);
-            applied.add(added);
+                    detail: format!("carrier energy plane {} is missing", carrier.energy_plane),
+                })
+        };
+        let before = energy_at(field)?;
+        let (_, added) = inject_packet_into(field, [x, y], allocation, direction, carrier)?;
+        let after = energy_at(field)?;
+        // Ceiling(after - before) covers any rounding of the reported
+        // F64 delta. Rounding the remaining budget down then guarantees
+        // that the actual sum of cell gains never exceeds `amount`.
+        let charged = -sub_down(before, after);
+        remaining = sub_down(remaining, charged).max(0.0);
+        applied.add(added);
+        Ok(())
+    })?;
+    Ok(applied.value())
+}
+
+/// Proportional removal from one carrier, with the same disk and sub-cell
+/// fallback as injection. The selected cells are visited once in canonical
+/// row-major order; the ledger observes their stored energy loss.
+fn remove_field_region(
+    field: &mut FieldState,
+    center: [f64; 2],
+    radius: f64,
+    fraction: f64,
+    carrier: CarrierLayout,
+) -> Result<f64, CoreError> {
+    if fraction == 0.0 {
+        return Ok(0.0);
+    }
+    let grid = *field.grid();
+    let retained = 1.0 - fraction;
+    let mut selected = false;
+    let mut removed = CompensatedSum::ZERO;
+    crate::measure::visit_disk_cells(&grid, center, radius, |x, y| {
+        selected = true;
+        removed.add(scale_carrier_cell(field, [x, y], retained, carrier)?);
+        Ok(())
+    })?;
+    if !selected {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "validated wrapped coordinates divided by cell size, clamped to the grid"
+        )]
+        let cell = [
+            (center[0] / grid.cell_width()).floor() as u32,
+            (center[1] / grid.cell_height()).floor() as u32,
+        ];
+        let cell = [
+            cell[0].min(grid.cells_x() - 1),
+            cell[1].min(grid.cells_y() - 1),
+        ];
+        removed.add(scale_carrier_cell(field, cell, retained, carrier)?);
+    }
+    Ok(removed.value())
+}
+
+fn scale_carrier_cell(
+    field: &mut FieldState,
+    cell: [u32; 2],
+    retained: f64,
+    carrier: CarrierLayout,
+) -> Result<f64, CoreError> {
+    let index = field.grid().cell_index(cell[0], cell[1]).ok_or_else(|| {
+        CoreError::LayoutMismatch {
+            buffer: "field",
+            detail: format!("removal cell {cell:?} is outside the grid"),
+        }
+    })?;
+    let planes = std::iter::once(carrier.energy_plane)
+        .chain(carrier.first_moment_plane..carrier.first_moment_plane + carrier.moment_count);
+    let mut removed = 0.0;
+    for plane in planes {
+        let values = field
+            .plane_mut(plane)
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "field",
+                detail: format!("carrier plane {plane} is missing"),
+            })?;
+        let before = values[index];
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "all components use the same retained fraction and one nearest-F32 rounding"
+        )]
+        let after = if retained == 0.0 {
+            0.0
+        } else {
+            (f64::from(before) * retained) as f32
+        };
+        values[index] = after;
+        if plane == carrier.energy_plane {
+            removed = f64::from(before) - f64::from(after);
         }
     }
-    Ok(applied.value())
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -930,7 +1321,10 @@ mod tests {
     use flife_core::{Flow, Holdings, ResidualBudget, Tick, TickClosure, TickLedger};
     use flife_field::{BufferLimits, ConeTolerance, FieldGrid, FieldState};
 
-    use super::{AppliedIntervention, Intervention, MATERIAL_CHANNELS, apply, inject_region};
+    use super::{
+        AppliedIntervention, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS, apply,
+        inject_region,
+    };
 
     /// A cell of the 4 × 3 grid other than the first.
     const CELL: [u32; 2] = [2, 1];
@@ -966,7 +1360,7 @@ mod tests {
     }
 
     fn total(field: &FieldState) -> f64 {
-        field.energy().iter().map(|&energy| f64::from(energy)).sum()
+        field.energy_total()
     }
 
     /// `interventions` applied at tick 0, closed exactly against the field's
@@ -1185,6 +1579,288 @@ mod tests {
         field
             .check_invariants(ConeTolerance::EXACT)
             .expect("both cones");
+    }
+
+    #[test]
+    fn trail_regions_deposit_signed_packets_without_changing_carrier_zero() {
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        field.energy_mut().fill(17.0);
+        field.moment_mut(0).expect("moment").fill(3.0);
+        field.moment_mut(23).expect("moment").fill(-2.0);
+        for y in 0..4 {
+            for x in 0..4 {
+                let mut moments = [0.0; TRAIL_CHANNELS];
+                moments[4] = -0.0;
+                moments[7] = -0.25;
+                field.set_trail_cell(x, y, 1.0, &moments).expect("trail");
+            }
+        }
+        let before = field.clone();
+        let mut direction = [0.0; TRAIL_CHANNELS];
+        direction[0] = 0.6;
+        direction[7] = -0.8;
+        let brush = Intervention::InjectTrailRegion {
+            center: [0.0, 0.0],
+            radius: 0.8,
+            amount: 0.4,
+            direction,
+        };
+        let (records, closure) = applied(&mut field, &[brush]);
+        let delta = f64::from(1.1_f32.next_down()) - 1.0;
+        for plane in 0..25 {
+            assert_eq!(field.plane(plane), before.plane(plane), "Carrier-0 plane {plane}");
+        }
+        for index in 0..16 {
+            let selected = [0, 3, 12, 15].contains(&index);
+            assert_eq!(
+                field.trail_energy().expect("trail")[index],
+                if selected { 1.1_f32.next_down() } else { 1.0 }
+            );
+            assert_eq!(
+                field.trail_moment(0).expect("first trail channel")[index],
+                if selected { (0.6 * delta) as f32 } else { 0.0 }
+            );
+            assert_eq!(
+                field.trail_moment(7).expect("last trail channel")[index],
+                if selected { (-0.25 - 0.8 * delta) as f32 } else { -0.25 }
+            );
+            assert_eq!(
+                field.trail_moment(4).expect("untouched trail channel")[index].to_bits(),
+                (-0.0_f32).to_bits()
+            );
+        }
+        assert_eq!(records[0].intervention, brush);
+        assert_eq!(records[0].applied, 4.0 * delta);
+        assert_eq!(closure.flow(Flow::CommandInjection), 4.0 * delta);
+        assert!(records[0].applied < brush.declared_energy());
+        field.check_invariants(ConeTolerance::EXACT).expect("both cones");
+    }
+
+    #[test]
+    fn trail_region_energy_is_one_total_under_refinement_and_subcell_fallback() {
+        for (side, expected_cells) in [(4, 4), (8, 12)] {
+            let grid = FieldGrid::new(side, side, 4.0, 4.0).expect("grid");
+            let mut field =
+                FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+            let (records, closure) = applied(
+                &mut field,
+                &[Intervention::InjectTrailRegion {
+                    center: [2.0, 2.0],
+                    radius: 1.0,
+                    amount: 12.0,
+                    direction: [0.0; TRAIL_CHANNELS],
+                }],
+            );
+            assert_eq!(
+                field.trail_energy().expect("trail").iter().filter(|&&value| value > 0.0).count(),
+                expected_cells
+            );
+            assert!(field.energy().iter().all(|&value| value == 0.0));
+            assert_eq!(total(&field), 12.0);
+            assert_eq!(records[0].applied, 12.0);
+            assert_eq!(closure.flow(Flow::CommandInjection), 12.0);
+            field.check_invariants(ConeTolerance::EXACT).expect("neutral trail");
+        }
+
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        field.trail_energy_mut().expect("trail")[9] = 1.0;
+        let mut direction = [0.0; TRAIL_CHANNELS];
+        direction[7] = -1.0;
+        let (records, closure) = applied(
+            &mut field,
+            &[Intervention::InjectTrailRegion {
+                center: [1.25, 2.2],
+                radius: 0.01,
+                amount: f64::from(f32::EPSILON).next_down(),
+                direction,
+            }],
+        );
+        assert_eq!(field.trail_energy().expect("trail")[9], 1.0);
+        assert_eq!(records[0].applied, 0.0, "a sub-quantum request cannot round up");
+        assert_eq!(closure.flow(Flow::CommandInjection), 0.0);
+        assert!(field.trail_moment(7).expect("trail moment").iter().all(|&value| value == 0.0));
+
+        let (records, closure) = applied(
+            &mut field,
+            &[Intervention::InjectTrailRegion {
+                center: [1.25, 2.2],
+                radius: 0.01,
+                amount: 3.0,
+                direction,
+            }],
+        );
+        assert_eq!(field.trail_energy().expect("trail")[9], 4.0);
+        assert_eq!(field.trail_moment(7).expect("trail moment")[9], -3.0);
+        assert_eq!(records[0].applied, 3.0);
+        assert_eq!(closure.flow(Flow::CommandInjection), 3.0);
+        assert!(field.energy().iter().all(|&value| value == 0.0));
+    }
+
+    fn removal_field() -> FieldState {
+        let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
+        let mut field =
+            FieldState::zeroed_dual_carrier(grid, &BufferLimits::host()).expect("field");
+        field.energy_mut().fill(8.0);
+        field.moment_mut(0).expect("nutrient moment").fill(3.0);
+        field.moment_mut(5).expect("signed zero").fill(-0.0);
+        field.moment_mut(23).expect("nutrient moment").fill(-4.0);
+        field.trail_energy_mut().expect("trail").fill(4.0);
+        field.trail_moment_mut(0).expect("trail moment").fill(1.0);
+        field.trail_moment_mut(4).expect("signed zero").fill(-0.0);
+        field.trail_moment_mut(7).expect("trail moment").fill(-2.0);
+        field
+    }
+
+    #[test]
+    fn field_removal_scales_only_its_carrier_and_records_actual_energy() {
+        for (carrier, selected_planes, removed) in [
+            (FieldCarrier::Nutrient, 0..25, 8.0),
+            (FieldCarrier::Trail, 25..34, 4.0),
+        ] {
+            let mut field = removal_field();
+            let before = field.clone();
+            let command = Intervention::RemoveFieldRegion {
+                center: [0.0, 0.0],
+                radius: 0.8,
+                fraction: 0.25,
+                carrier,
+            };
+            let (records, closure) = applied(&mut field, &[command]);
+            for plane in 0..34 {
+                for index in 0..16 {
+                    let expected = if selected_planes.contains(&plane)
+                        && [0, 3, 12, 15].contains(&index)
+                    {
+                        // Hand-set quarter-removal oracle, independent of
+                        // the production cell scaler and disk visitor.
+                        match plane {
+                            0 => 6.0_f32,
+                            1 => 2.25,
+                            6 | 30 => -0.0,
+                            24 => -3.0,
+                            25 => 3.0,
+                            26 => 0.75,
+                            33 => -1.5,
+                            _ => 0.0,
+                        }
+                    } else {
+                        before.plane(plane).expect("plane")[index]
+                    };
+                    assert_eq!(
+                        field.plane(plane).expect("plane")[index].to_bits(),
+                        expected.to_bits(),
+                        "{carrier:?} plane {plane} cell {index}"
+                    );
+                }
+            }
+            assert_eq!(records[0].intervention, command);
+            assert_eq!(records[0].applied, removed);
+            assert_eq!(records[0].removed, 0);
+            assert_eq!(records[0].introduced, 0);
+            assert_eq!(closure.flow(Flow::CommandRemoval), removed);
+            assert_eq!(closure.flow(Flow::CommandInjection), 0.0);
+            assert_eq!(total(&before) - total(&field), removed);
+            field.check_invariants(ConeTolerance::EXACT).expect("both cones");
+        }
+    }
+
+    #[test]
+    fn field_removal_zero_tiny_and_full_fractions_preserve_their_exact_limits() {
+        for carrier in [FieldCarrier::Nutrient, FieldCarrier::Trail] {
+            let mut field = removal_field();
+            let before = field.clone();
+            let command = |fraction| Intervention::RemoveFieldRegion {
+                center: [1.25, 2.2],
+                radius: 0.01,
+                fraction,
+                carrier,
+            };
+            for fraction in [0.0, -0.0, f64::MIN_POSITIVE] {
+                let (records, closure) = applied(&mut field, &[command(fraction)]);
+                for plane in 0..34 {
+                    assert_eq!(
+                        field.plane(plane).expect("plane")
+                            .iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        before.plane(plane).expect("plane")
+                            .iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                    );
+                }
+                assert_eq!(records[0].applied, 0.0);
+                assert_eq!(closure.flow(Flow::CommandRemoval), 0.0);
+            }
+            let (records, closure) = applied(&mut field, &[command(1.0)]);
+            let (selected_planes, removed) = match carrier {
+                FieldCarrier::Nutrient => (0..25, 8.0),
+                FieldCarrier::Trail => (25..34, 4.0),
+            };
+            for plane in 0..34 {
+                for index in 0..16 {
+                    let expected = if selected_planes.contains(&plane) && index == 9 {
+                        0.0_f32
+                    } else {
+                        before.plane(plane).expect("plane")[index]
+                    };
+                    assert_eq!(
+                        field.plane(plane).expect("plane")[index].to_bits(),
+                        expected.to_bits()
+                    );
+                }
+            }
+            assert_eq!(records[0].applied, removed);
+            assert_eq!(closure.flow(Flow::CommandRemoval), removed);
+            field.check_invariants(ConeTolerance::EXACT).expect("erased cell");
+        }
+    }
+
+    #[test]
+    fn field_removal_rounding_and_sealed_order_are_visible_in_the_ledger() {
+        let mut field = removal_field();
+        let erase = Intervention::RemoveFieldRegion {
+            center: [1.5, 2.5],
+            radius: 0.1,
+            fraction: 0.1,
+            carrier: FieldCarrier::Nutrient,
+        };
+        let (records, closure) = applied(&mut field, &[erase]);
+        let actual = 8.0 - f64::from(7.2_f32);
+        assert_eq!(records[0].applied, actual);
+        assert_eq!(closure.flow(Flow::CommandRemoval), actual);
+        assert_ne!(
+            actual, 0.8,
+            "report stored energy, not requested fraction times energy"
+        );
+
+        for (injection_first, expected_energy, expected_removed) in
+            [(true, 0.0, 10.0), (false, 2.0, 8.0)]
+        {
+            let mut field = removal_field();
+            let erase = Intervention::RemoveFieldRegion {
+                center: [1.5, 2.5],
+                radius: 0.1,
+                fraction: 1.0,
+                carrier: FieldCarrier::Nutrient,
+            };
+            let inject = Intervention::InjectEnergy {
+                cell: [1, 2],
+                amount: 2.0,
+            };
+            let commands = if injection_first {
+                [inject, erase]
+            } else {
+                [erase, inject]
+            };
+            let (records, closure) = applied(&mut field, &commands);
+            assert_eq!(field.energy()[9], expected_energy);
+            assert_eq!(field.moment(0).expect("moment")[9], 0.0);
+            assert_eq!(records[0].intervention, commands[0]);
+            assert_eq!(records[1].intervention, commands[1]);
+            assert_eq!(closure.flow(Flow::CommandInjection), 2.0);
+            assert_eq!(closure.flow(Flow::CommandRemoval), expected_removed);
+        }
     }
 
     #[test]

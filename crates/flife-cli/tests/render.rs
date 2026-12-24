@@ -31,6 +31,7 @@ fn rendering_writes_png_frames_and_leaves_the_world_as_a_plain_run_leaves_it() {
         controllers: ControllerChoice::Auto,
         render_threads: NonZeroUsize::MIN,
         video: None,
+        recording: false,
         fps: 30,
         style: Style::default(),
         camera: None,
@@ -316,6 +317,7 @@ fn a_camera_path_moves_the_view_and_leaves_the_world_alone() {
             controllers: ControllerChoice::Cpu,
             render_threads: NonZeroUsize::MIN,
             video: None,
+            recording: false,
             fps: 30,
             style: Style::default(),
             camera,
@@ -533,12 +535,25 @@ fn a_video_holds_the_frames_in_bt709_limited_range_and_says_so() {
         controllers: ControllerChoice::Auto,
         render_threads: NonZeroUsize::MIN,
         video: Some(video.clone()),
+        recording: false,
         fps: 30,
         style: Style::default(),
         camera: None,
     };
     let mut records = Vec::new();
-    render(&config, &options, |record| records.push(record.clone())).expect("renders");
+    render(&config, &options, |record| {
+        if let RenderRecord::Frame { frame, path, .. } = record {
+            let bytes = std::fs::read(path).expect("a reported frame is already readable");
+            decode(&bytes, &PngLimits::default()).expect("the reported PNG is complete");
+            if *frame == 2 {
+                // A longer earlier render can leave a valid next frame in this directory.
+                std::fs::copy(path, options.out.join("frame-000003.png"))
+                    .expect("a trailing frame");
+            }
+        }
+        records.push(record.clone());
+    })
+    .expect("renders");
     let paths: Vec<String> = records
         .iter()
         .filter_map(|record| match record {
@@ -749,6 +764,7 @@ fn render_threads_multi_matches_single_thread_png_bytes() {
             controllers: ControllerChoice::Cpu,
             render_threads: NonZeroUsize::new(threads).expect("non-zero threads"),
             video: None,
+            recording: false,
             fps: 30,
             style: Style::default(),
             camera: None,

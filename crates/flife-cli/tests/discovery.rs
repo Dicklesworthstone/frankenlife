@@ -589,10 +589,21 @@ fn a_region_discovery_is_a_pinned_reference_and_a_reproducible_world() {
         one(&kept, "inspect")["checkpoint"]["sha256"],
         published["sha256"]
     );
+    // Their ticks are still inspected, by replay from the newest checkpoint at
+    // or before them: AT's, or the founding world's before it. One that had
+    // stayed would be named as its own start.
     for removed in [105, 119, 120, 126, 133] {
+        let (status, rebuilt) = inspect(&run_dir, removed);
+        assert_eq!(status, Some(0), "tick {removed} is rebuilt by replay");
+        let rebuilt = one(&rebuilt, "inspect");
+        assert_eq!(rebuilt["tick"], removed);
+        let start = if removed < AT {
+            Value::Null
+        } else {
+            serde_json::json!(AT)
+        };
         assert_eq!(
-            inspect(&run_dir, removed).0,
-            Some(2),
+            rebuilt["checkpoint"]["tick"], start,
             "retention removed the unpinned checkpoint at {removed}"
         );
     }

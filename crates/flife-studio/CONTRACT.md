@@ -12,8 +12,8 @@ bounded snapshot at its committed boundary (§14.2), with what the committed fie
 children's and descendants' counts and the ancestors its line passes through (the world traces its ancestry from
 the founding), and what it sensed, its controller's activations and what its budget stages paid and received once
 the session has stepped while watching it, and draws it as a panel in the
-overlay, read again once a second while the world runs. FL-022 (`flife-2jj`, part) adds energy, removal, material and
-seeded-introduction brushes: a click becomes a world-space command that the session applies at its next open boundary, the region a click would act on is outlined on the world, and the Studio reports the tick it applied
+overlay, read again once a second while the world runs. FL-022 (`flife-2jj`, part) adds energy, removal, material,
+seeded-introduction and selected-genome cloning brushes: a click becomes a world-space command that the session applies at its next open boundary, the region a click would act on is outlined on the world, and the Studio reports the tick it applied
 at and the energy it moved (§14.3, §12.3); T has the camera track the selected organism (§14.3's camera-follow
 target). FL-024 (`flife-xut`, part) reports its clocks honestly (§12.2): the
 scientific ticks committed per wall second and the simulation-time to wall-time ratio, beside the frames presented.
@@ -46,11 +46,25 @@ writes that replay through FrankenManim's frame and encoding paths: a PNG a fram
 clock with its repeats and drops declared, and a manifest of the provenance (G10), the projection among it. Asked
 (`ExportOptions::mp4`, `--export-mp4`), it also encodes that y4m as H.264 MP4 with the ffmpeg on the `PATH`
 (`flife_cli::encode_y4m`): the samples tagged with what they hold, not converted, and the manifest names the
-ffmpeg, its arguments and the MP4's SHA-256. A
-resumed Studio records too: its header names where the session started (`TimelineStart`: the run directory's
+ffmpeg, its arguments and the MP4's SHA-256. For long exports, `--export-stream-mp4` sends the same fixed-rate
+Y4M samples directly to ffmpeg during replay. The output directory contains the lossless PNG sequence, the
+finished `capture.mp4` and the manifest. `encoded.source_sha256` identifies the exact raw stream, so it can
+be compared with the `video.sha256` of a Y4M export. The MP4 is published after successful replay and encoding.
+The direct encoder uses one decoding, filter and encoding thread each, one reference frame, zero B frames and
+zero lookahead. `encoded.settings` records the ffmpeg arguments through the output format. The final argument
+is a temporary filename. `concurrent_encoder_reservation_bytes` is included in `admitted_peak_bytes` before
+the output directory is created. It allows 128 MiB for the process, 48 bytes per padded pixel for image planes
+and encoder workspace, and 256 bytes per output slot for MP4 indexing. Each dimension rounds up to 64 pixels
+and adds a 64-pixel margin on each edge. Actual process RSS depends on the ffmpeg build, allocator and OS.
+The reservation is a planning estimate. The OS does not enforce it.
+A resumed Studio records too: its header names where the session started (`TimelineStart`: the run directory's
 absolute path, the checkpoint restored and the tick opened at), the Studio pins that checkpoint for the timeline,
 and `replay` restores it (`flife_cli::restore_checkpoint`) instead of founding, then steps it to the tick opened
 at with the commands the book applied.
+`TimelineIntervention::ShiftSource` records the stable source identity and both signed displacement components
+as exact hexadecimal F64 bits, so source relocation supplied through the command API or a resumed run replays
+at the same boundary (`tests/timeline.rs::source_shift_timeline_preserves_signed_displacement_bits`). Source
+relocation has no dedicated Studio gesture; the existing CLI and session command APIs supply it.
 FL-024 (`flife-xut`, part) keeps a session in a run directory (`StudioOptions::run`, the binary's `--run DIR`;
 `Keeping`, §14.1's durable checkpoint tick, §16.3): the configuration, the command journal and checkpoints, kept by
 `flife-cli`'s own run-directory library, so `flife resume`, `flife branch` and `flife inspect` take it, and the
@@ -96,6 +110,22 @@ directory, with its pending commands and its checkpoint chain.
     resize, and counts every drop.
 
 **Outputs.**
+- Source editing (FL-022, plan §14.3): the host retains one fixed-size `SourceSnapshot` and an explicit
+  `SourceDraft`, with at most one bounded inspection outstanding. `S` opens the editor, brackets cycle stable
+  zero-based source identities, `-`/`=` adjust power within eight steps of the inspected value (one lower step
+  is off), and `/` copies the selected organism's inspected affinity. A click applies absolute power and
+  composition; a drag submits a signed world-unit path translation, preserving power, chemistry and phase.
+  Neither draft changes nor selection change science. Source changes, tool switches and lost capture cancel
+  unfinished drags. The latest snapshot's tick labels its predicted next deposit, and its one-sigma ring is
+  drawn through the existing region/timeline path. Observation refresh after steps and once per second while
+  running does not overwrite a draft; old replies cannot seed a newly selected source, even after cycling back.
+  Source edits use `Intent::Intervene`, so admission, application ticks, journal, checkpoint and replay are the
+  same as other brushes. Source records keep the stable identity, exact power/direction or displacement, and
+  seen/application ticks. The source overlay replaces organism detail while armed to stay within its existing
+  text budget. Pure state tests are in `src/sources.rs`, input/session regressions in `tests/controls.rs` and
+  `tests/brush.rs`; `tests/offscreen.rs::source_tool_applies_the_displayed_draft_and_drag_through_the_session`
+  covers the native host on a Metal device. A Linux run does not qualify that native test.
+
 - `Controls`: a pure state machine from `InputEvent`s to `Intent`s and presentation state. It holds the pointer, the
   held buttons, focus, the surface metrics and a tally by kind. `follow(status)` tracks the session's current run,
   and `refused(intent)` handles an intent the lane refused.
@@ -114,9 +144,15 @@ directory, with its pending commands and its checkpoint chain.
     | `[` or `]` | show the field's chosen component, then choose the previous or next of its 32 channels, wrapping (FL-019) |
     | 0 | the whole torus again (a `CameraMove::Reset`) |
     | E | arm the energy brush, or disarm it (FL-022) |
+    | Shift+E | arm nutrient-field depletion |
+    | Shift+R | arm trail-field depletion when `dual-carrier-trails` is enabled |
     | X | arm the removal brush, or disarm it (FL-022) |
     | M | arm the material brush, or disarm it (FL-022) |
+    | Shift+M | arm the trail brush when `dual-carrier-trails` is enabled; otherwise explain its unavailability |
     | I | arm the introduction brush, or disarm it (FL-022) |
+    | K | arm the selected-genome cloning brush, or disarm it (FL-022) |
+    | S | arm the source editor; brackets choose a source, minus/equal edit draft power, slash copies inspected affinity; click applies the draft, drag shifts the selected path |
+    | `[` or `]` with a depletion brush | decrease or increase the removed fraction through 25%, 50%, 75%, 100% |
     | W (without ⌘) | dump the selected organism's whole controller (a `CameraMove::Weights`, FL-021) |
     | T | track the selected organism, or stop (a `CameraMove::Track`, plan §14.3) |
     | G | arm the measuring tool, or put it and its disk away (plan §14.3's temporary measurement region) |
@@ -231,7 +267,7 @@ directory, with its pending commands and its checkpoint chain.
   `Studio::resumed()` is `Some(Resumed { checkpoint, skipped, tick })` for a resumed Studio: the checkpoint it
   restored (`None` when only the founding world and journal were there), the checkpoints skipped as invalid, and
   the tick it opened at.
-- `brush` (FL-022): `Brush::{Energy, Removal, Material, Introduction}` and `Stroke`, a click's world-space payload.
+- `brush` (FL-022): `Brush::{Energy, Removal, Material, Trail, DepleteNutrient, DepleteTrail, Introduction, Cloning, Source}` and `Stroke`, a click's world-space payload.
   `preview(brush, viewport, logical, cells, pointer, supplies)` is plan §14.3's preview: `Preview::Stroke` with
   exactly the stroke `stroke` makes for a click at the pointer and, for a cell, that cell's world rectangle
   (`cell_region`), or `OffWorld` (no pointer or content area, or the margin), or `NoMaterial` (the material brush
@@ -260,11 +296,40 @@ directory, with its pending commands and its checkpoint chain.
   as fallback if none are covered. The material direction is captured from `Supplies::material`; no material
   means no stroke. `drawing_brush` previews exactly that release, `preview_region` outlines its disk in the
   adding colour, and the line names the total energy and radius. `DrawnNoMaterial` explains that the release
-  needs a selected organism. Clicks retain their single-cell payloads; introduction drags still pan.
+  needs a selected organism. Clicks retain their single-cell payloads; introduction and cloning drags still pan.
+  `Brush::Trail` makes a `Stroke::TrailRegion` on both click and drag, mapped directly to
+  `InjectTrailRegion` with eight local Carrier-1 components. A click shares removal's 12-screen-point disk;
+  a drag shares `drawn`'s geometry. Its independent amount step uses the same 1–4,096 energy range, initially
+  64, and is a total across the disk. `trail_for` extracts components 24–31 of the already inspected
+  effective-affinity template in `Supplies::material`, normalizes them independently through the existing
+  conservative unit-direction routine, and returns no direction for a zero or invalid tail. This is an
+  affinity-based composition template, not a claim to copy the organism's controller-chosen emission.
+  Nutrient channels do not enter that normalization. No additional genome readback or simulation path is added.
+  `NoTrailMaterial` and `DrawnNoTrailMaterial` explain a missing direction; their previews never outline an
+  injection. A valid preview names the total energy, world radius and Carrier 1, with the eight signed local
+  components displayed in two bounded rows. The disk has the existing adding colour.
+  The host enables Shift+M from `V2Feature::DualCarrierTrails`, independently of `V2VisualMappings`.
+  Without that capability, the key cancels a held gesture, disarms the previous tool, and displays
+  `Preview::TrailUnavailable`; it never falls back to nutrient injection. Choosing another tool clears that
+  notice. Switching into or out of the trail brush, disabling its capability, or losing focus/capture discards
+  its held gesture. One release queues one stroke with the amount captured at release, through the existing
+  `Intent::Intervene` owner path and its durable command/timeline payload. Plain M and T retain their meanings.
+  `DepleteNutrient` (Shift+E) and `DepleteTrail` (Shift+R) make `Stroke::DepleteField` on click and drag,
+  with the same periodic disk geometry and a separately remembered fraction per carrier. Brackets choose
+  25%, 50%, 75% or 100%, initially 100%; they resume their field-channel function with another brush armed.
+  Depletion needs no selected organism or composition. Its preview states the chosen carrier, percentage and
+  radius, and that organisms remain; its disk uses the removal colour. The command is `RemoveFieldRegion`,
+  removing that fraction of the chosen field reservoir and proportionally scaling its moments at the sealed
+  boundary. It does not delete organisms or disable sources. Actual removed energy is returned by the session.
+  Nutrient depletion is available on both models. Trail depletion uses the same scientific capability gate
+  as trail injection and explains `TrailDepletionUnavailable` when absent, with the previous tool disarmed.
+  Tool changes, focus/capture loss and loss of the trail capability cancel held gestures. Each release submits
+  one exact carrier/fraction payload; JSON records include both fields, and the timeline preserves geometry
+  and fraction bits while refusing unknown or missing carrier names. Plain E and R keep their original behavior.
   `stroke(brush, viewport, logical, cells, at, supplies)` maps the logical point `at` through the viewport to the
   world point under it, `None` in the letterbox margin or while the content area is empty. `Supplies::settings`
-  is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and the introduction's
-  count as a power of two of its default, `BRUSH_ENERGY × 2^k` for `k` in `ENERGY_STEPS` = −6 to 6 (1 to 4,096
+  is a `BrushSettings` (FL-022's amount, count and disposition): each energy brush's amount and separate counts
+  for founder introduction (`count()`) and cloning (`clone_count()`), each a power of two of its default, `BRUSH_ENERGY × 2^k` for `k` in `ENERGY_STEPS` = −6 to 6 (1 to 4,096
   energy) and `BRUSH_INTRODUCTION × 2^k` for `k` in `INTRODUCTION_STEPS` = −3 to 3 (1 to 64 organisms), and the
   removal's `Disposition`; `BrushSettings::DEFAULT` is 64, 8 and `Recycle`. `scaled(brush, up)` doubles or halves
   that brush's own amount or count, unchanged at the end of its range and for the removal;
@@ -287,7 +352,24 @@ directory, with its pending commands and its checkpoint chain.
     the brush adds the material that organism converts best; the cell's composition moves towards it;
   - introduction: `Stroke::Introduction { cell, count, energy }` in the same cell, `count` organisms (by default
     `BRUSH_INTRODUCTION`, 8) drawn as founders, each with `Supplies::founder_energy` (`population.initial_energy`);
-    `Intervention::IntroduceOrganisms`.
+    `Intervention::IntroduceOrganisms`;
+  - cloning: `Stroke::Cloning { donor, cell, count, energy }` in the same cell, carrying
+    `Supplies::donor`, the selected stable `OrganismId`. K arms it; `-` and `=` halve and double
+    its own count from 1 to 64, initially 8. Each clone receives `Supplies::founder_energy` as declared
+    external energy; `Intervention::IntroduceClones` copies the donor's immutable genome with fresh
+    founder state. Selection and cloning clicks drained in one input batch retain their order: a stroke
+    keeps the donor and count at its click, even if a later click selects another organism. No inspection
+    or full-genome readback is needed to make the stroke.
+    Without a selection, no stroke is submitted and `Preview::NoDonor` explains why. With a donor,
+    the preview outlines the destination cell in the adding colour and names the full donor identity,
+    count, per-clone endowment, total external energy and cell index, for example
+    `clone #42: 8 x 2.00 = +16.0 energy; cell [10, 13]`.
+    The session resolves that exact donor at its next admissible boundary. An absent donor, or insufficient
+    capacity for the whole introduction, yields zero introduced organisms and zero applied energy under
+    the engine's existing all-or-none introduction semantics. The `submitted` record includes `donor`
+    as a full `u64`; its absence leaves other brushes' record shapes unchanged.
+    K toggles the tool only. Already submitted strokes follow the existing command lifecycle:
+    closing an unkept paused session cancels pending strokes, while kept sessions suspend them for recovery.
 
   The removal's preview line says where its energy goes: recycled, `…: 50% of their energy to the field, the rest
   dissipated, none out of the world`; dissipated, `…: all their energy dissipated, none to the field, none out of
@@ -304,9 +386,13 @@ directory, with its pending commands and its checkpoint chain.
   pointer would measure (`None` off the world). `overlay::measuring_lines` says it: `a click measures within 1.23
   world units of the pointer; a drag draws the disk`, `a release measures within 4.56 world units of the press`
   (or that it measures nothing off the world), and for the disk placed, `radius 4.56 world units: measuring`
-  until the measurement of that disk (its centre and radius equal) is in, then `radius 4.56 world units at tick
-  5,120: 17 organisms of 41.2 energy, 3 lineages` and `field 812.5 energy in 1,064 cells`. The lines leave the
-  centre out, as a brush's preview does: the outline shows where, and the `measured` record says it exactly. In
+  until the measurement of that disk (its centre and radius equal) is in, then `r 4.56 world units  tick 5,120
+  3 lineages  1,064 cells` and `energy: 17 organisms = 41.2  nutrient 700.2  trail 112.2`. Here `r` is the radius,
+  and the energy line gives the organisms' total energy and each field carrier's energy, with double spaces
+  separating the readings to fit the existing HUD budget. Trail energy reads `off` without that carrier and
+  `0.0` when enabled but empty. The aggregate field energy remains in the `measured` record; the two-line HUD
+  shows the carrier breakdown instead. The lines leave
+  the centre out, as a brush's preview does: the outline shows where, and the record says it exactly. In
   the overlay `measuring` joins the line naming the brush and the selection, and the lines follow it where a
   brush's preview would.
 - `Studio` is the main-thread host. It opens the window at `PixelDensity::Backing`: the window keeps its size in
@@ -469,8 +555,10 @@ directory, with its pending commands and its checkpoint chain.
   - plan §14.3: one `measured` per measurement answered, on a disk's placing, about once a second while it stays
     placed and the world runs, and after each `stepped` or `finished` status (`Studio::measure_again`): the
     `seen_tick`, the committed `tick` it was read at, the disk's `center` and `radius`, and what it holds:
-    `organisms`, `organism_energy`, `lineages`, `cells` and `field_energy`. The overlay shows the newest while it
-    is of the disk placed;
+    `organisms`, `organism_energy`, `lineages`, `cells`, `field_energy`, and `field_carriers` with exact `nutrient`
+    and `trail` energy holdings. `trail` is null when unavailable and numeric zero when enabled but empty; it is
+    never inferred from a sampled render image. The original aggregate `field_energy` retains its original
+    reduction order. The overlay shows the newest while it is of the disk placed;
   - plan §2.2: one `following` per follow answered, on a click's selection: the `origin` the line is followed
     from, the `seen_tick` and the committed `tick` it was begun at; and one `handed` per frame that hands the
     selection to an heir: the line's `origin`, the `organism` that has it now, the tick it has had it `since`,
@@ -480,6 +568,24 @@ directory, with its pending commands and its checkpoint chain.
     center and zoom, and the bytes the Metal route has copied so far: to the device (`upload_bytes`, and the
     most in one frame, `peak_upload_bytes`) and back to the host (`readback_bytes`, none for frames presented to
     the window);
+  - `--live-seconds N` runs a real native window for a bounded observation, with an optional
+    `--live-warmup-seconds W` before it. For example, `flife-studio presets/screenshot-world.toml
+    --controllers metal --live-warmup-seconds 30 --live-seconds 600` measures ten minutes while
+    the window and its input remain active. The `live-interval` record uses the same half-open
+    host-clock interval for successful native presentations and every tick report the owner counted,
+    including ticks with no projected render epoch. Both rates include pacing and time spent occluded.
+    Closing early gives the actual measured duration. Closing during warmup gives zero duration
+    and null rates. The `inter_present` percentiles are gaps between successful presentations.
+    `longest_without_present_ms` also covers the leading and trailing gaps. Camera distributions
+    cover moves observed and drawn during the window. `camera_changing_polls` counts camera-changing
+    input polls. `camera_polls_awaiting_presentation` counts those whose view had not reached a
+    successful presentation by the end, including occluded and in-flight changes.
+    Population extrema include every input and
+    output population. Mean parameter extrema describe nonempty input populations. `contiguous_reports`
+    indicates whether the owner delivered an unbroken report sequence. These observations run
+    independently of the HUD setting. The record and the opening profile and closing backend
+    diagnostics together describe the native run. Device and host measurements remain necessary
+    to qualify a profile.
   - FL-024, while `show_clock_telemetry` is set: a `clock` record after each `frame` summary but the first, over
     the wall time since the previous one (`wall_seconds`): the `ticks` the session committed in it and
     `ticks_per_second`; `simulation_rate`, simulated seconds per wall second (the ticks times `Δt`, 1 being real
@@ -489,11 +595,17 @@ directory, with its pending commands and its checkpoint chain.
     in the render feed (`Studio::committed`), so a slow world reads slow. It also carries the controller
     `evaluations` the shown epoch's tally gained over the window and `evaluations_per_second`;
   - FL-024, plan §14.1: a `telemetry` record after each `frame` summary (and its `clock`), from the shown epoch:
-    `shown_tick`, `live`, `parameters`, `genome_logical_bytes`, `genome_allocated_bytes`, `headroom_bytes` (the
+    `shown_tick`, `live`, `organism_energy`, aggregate `field_energy`, the exact `field_carriers` object (the same
+    nutrient/trail and null/zero semantics as `measured`), `parameters`, `genome_logical_bytes`,
+    `genome_allocated_bytes`, `headroom_bytes` (the
     budget less the admitted peak), the tally's `counted_from_tick`, `births`, `introductions`, `deaths`,
     `evaluations`, `rejected_births` and `uptake` (null without a tally), the ledger's `injected`, `removed`,
     `dissipated` and `residual`, `faulted`, the `capacity_pauses` reported, and `full_evaluations_per_second`, the
-    clock's evaluations a second over the live population (null without a counted clock or a live population);
+    clock's evaluations per second divided by the mean input population over the counted ticks.
+    The clock's `controller_work` gives the start and end tick, measured parameter evaluations and
+    their wall rate, both tick-mean input banks, and both equivalent sweep rates. Empty banks
+    and windows with zero scientific ticks have null normalized rates.
+    The added holdings are recorded from that shown epoch without adding persistent HUD lines;
   - the statuses reported while the Studio closes (a run's end, with `--run` the closing checkpoint, the close),
     then `end`, with the committed tick, the world digest, the newest checkpoint's tick (`checkpoint_tick`, with
     `--run`), the strokes offered and the brush clicks that made none
@@ -509,8 +621,12 @@ directory, with its pending commands and its checkpoint chain.
     (`camera_moves_unmoved`), and `camera_latency`, each move's time from its arrival to the end of the frame
     that drew it, as the same percentiles; and in a window or offscreen, `camera_latency_bound`, each drawn
     move's `MoveLatencyBound` (from the poll before the one that drained it to the end of the frame that drew
-    it), as the same percentiles, absent before a move is drawn. It is a window's only latency figure, since
-    a window's input carries no event time.
+    it), as the same percentiles, absent before a move is drawn. Both the live `frame` and closing `end`
+    records include that bound and `camera_response`: cumulative host time from draining input that changed
+    the camera to the renderer returning a successful presentation or offscreen readback. Clock telemetry
+    shows the response p95 and sample count in the HUD. Pipelined measurements follow the submitted frame;
+    an occluded camera change is counted on its next successful draw. OS queueing before the drain and
+    monitor scan-out are outside the response measurement.
 - `FrameTimes` counts frame times in 0.1 ms buckets (`FRAME_TIME_BUCKET`) up to one second
   (`FRAME_TIME_RANGE`), longer frames above it, and keeps the longest exactly: fixed memory for a run of any
   length. `percentile(p)` is the upper edge of the bucket holding the `⌈p · frames⌉`-th shortest frame (at most
@@ -675,6 +791,11 @@ presentation state, not scientific state.
     unchanged (3), each the direct world's dump at tick 4, none for the unknown one; the closed world the direct
     one.
 - `tests/brush.rs` (12 tests, FL-022, no window):
+  - Trail-brush regressions cover signed affinity-tail normalization, Carrier-0 exclusion, periodic click/drag
+    geometry, independent amount settings, exact canonical payloads, and applying the stroke to a real V2 world.
+  - Field-depletion regressions cover independent quarter-step settings, periodic click/drag geometry and
+    removal outlines without a selected organism, real V1 nutrient and V2 trail session applications matching
+    hand-specified direct-world commands, exact returned energy, and refusal of trail depletion on V1.
   - the preview at every point of the lattice, for every brush with and without a material, at fit, zoomed 2.75
     and across the seams, is `Preview::Stroke` of exactly `stroke`'s stroke there, a cell's region holding the
     world point, outlined (`preview_region`) as that cell, or the removal's disc, adding energy except for a
@@ -762,6 +883,14 @@ presentation state, not scientific state.
     advanced (at least one a tick, as the preset evaluates every organism every tick); once paused a window reads
     0 ticks and 0 evaluations.
 - `tests/overlay.rs` (10 tests, FL-024, FL-022, FL-021, FL-019 and plan §14.3, no window):
+  - Trail previews identify Carrier 1, total external energy, world radius and the captured signed template;
+    unavailable capability and missing direction have explicit messages. The bounded-font test includes every
+    trail energy setting and its two composition rows. These are added regression targets, not a claim that
+    native-window or GPU qualification was performed in this change.
+  - Depletion previews state the carrier and removed percentage; all four fractions of both brushes join the
+    existing longest-overlay budget check. `tests/controls.rs` covers captured fractions, unchanged ordinary
+    shortcuts, capability refusals and gesture cancellation. The timeline's exact-bit format is covered by
+    `tests/timeline.rs::field_depletion_timeline_preserves_exact_fraction_geometry_and_carrier`.
   - each preview's line exactly: the energy, material and introduction brushes' cell and bounds, the removal's
     radius and recycled share, three significant digits of a fine grid's cell (`250.000 to 250.250`) and of a deep
     zoom's radius (`0.000123`), `1.23e5` from 100,000, 100% and 0% recycled, a removal dissipated and one taken
@@ -773,13 +902,13 @@ presentation state, not scientific state.
     is not shown, nor one while a disk is drawn; three significant figures of a fine radius, `1.23e5` from
     100,000; in `overlay_text`, `measuring` before the selection and the lines after; put away, nothing. The
     longest overlay's layout also takes the measuring tool's widest click and its widest placed disk measured,
-    26 lines: the longest overlay now, 52,402 triangles at two pixels a point against the 52,428 the budget's
-    quarter of headroom allows (the centre is left out of the lines to fit it);
+    26 lines, with unavailable, enabled-empty and populated trail carriers. It asserts the same vertex and
+    triangle caps and quarter of headroom; no display cap is raised for the carrier readout;
   - plan §14.1's telemetry exactly, for chosen metrics: `4,608 live · 9,124,000 parameters`, `controllers every
     tick · 128.0 full evaluations/s`, `genomes 38.2 MiB of 1.00 GiB · 412 MiB headroom`, `18,586 births · 18,255
     deaths · no capacity pause · no fault`, `injected 1234.5 · uptake 456.7 · dissipated 789.1 · residual
     1.2e-12`, `field-ecology-v1 · seed 42 · no checkpoint`, between the clocks and the key in `overlay_text`; a
-    cadence of 4 ticks, no rate without a counted clock or a live population; bytes from `512 B` to `16.0 EiB`
+    cadence of 4 ticks, no rate without a counted work interval; bytes from `512 B` to `16.0 EiB`
     and no headroom below `0 B`; introductions and removal shown only when present, a negative residual; a tally
     from tick 512 says so on both its lines, and none says `births and deaths not counted` and leaves uptake out;
     one and 2,345 capacity pauses, a fault, scientific notation from 100,000 and a zero residual; a checkpoint's
@@ -1015,7 +1144,7 @@ presentation state, not scientific state.
   `telemetry` record equals the world stepped directly to its shown tick: the live count, parameters, quota bytes,
   every tally count, the uptake and the ledger's terms bit for bit, the headroom by the `open` record's admission,
   no fault and no capacity pause. Each `clock` record before one counts exactly the evaluations the telemetry
-  gained since the last, and the record's full evaluations a second are the clock's rate over the live count.
+  gained since the last, and the record's full evaluations a second use the tick-mean input population.
   Every overlay T recorded has the telemetry lines of the direct world at its tick (the cadence line up to its
   rate, which depends on the clock's window). The records' shown ticks never go back, and advance over the run.
   - The same world with room for its 384 founders and no one more: its first birth pauses the run before it commits
@@ -1350,8 +1479,11 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   series: the binary reads it again about once a second while the world runs and after each step or finished
   command, and the overlay and the `measured` records show each reading, but nothing keeps them or charts them.
   It is not kept in the run, as plan §14.3 calls it temporary. The overlay's lines leave the centre out to fit
-  the widest within the HUD's budget, whose headroom it now nearly fills (52,402 of the 52,428 triangles the
-  longest overlay may take). The tool has run offscreen and through the session thread only: no window test here
+  the widest within the HUD's budget. Carrier holdings are exact committed-state observations; the readout
+  distinguishes an unavailable trail carrier from an empty enabled one. The new session regression uses a
+  one-cell disk with known nutrient and trail injections and verifies that measuring changes no state. These
+  are regression targets, not new native-window qualification. The tool has run offscreen and through the
+  session thread only: no window test here
   pressed G, and the binary's measuring (its refreshes, its record's printing, its overlay lines) runs only in a
   window, which no test here opens.
 - Camera smoothing, trails and a pinch-zoom gesture are not implemented (§13.5 allows smoothing and trails; G6's
@@ -1391,7 +1523,8 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   brush. The panel names the two nearest and counts the rest; the record names up to eight. The Studio founds
   its world, so it traces from tick 0; a world traced later (`since`) is the engine's case, tested in
   `flife-engine`'s `tests/ancestry.rs`, and the panel's `since tick` line in `tests/overlay.rs`. Ancestry is
-  observer state: no digest, checkpoint or report carries it, and the engine's tests show a traced world's reports
+  observer state: an optional checkpoint chunk now preserves its counts, retained ancestors and original `since`
+  across resume and branches; it remains absent from scientific digests and reports. The engine's tests compare a traced world's reports
   and digests equal an untraced one's. W dumps the selected organism's whole controller at the session's committed
   boundary as a `weights` record, the layout `flife inspect --weights` writes for a run directory; the window shows
   no sign of it (only the record does), and with nothing selected W does nothing. The dump's copy (at most the
@@ -1557,6 +1690,8 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   `--run`'s (FL-024).
 - FL-023 / FL-050 timeline and export:
   - `export` provides live-capture export (the frames the Studio drew at its wall times); `export_cinema` (`--export-size <1080p|4k|WxH>`, `--export-every-ticks <N>`, `--export-camera <FILE>`) adds FL-050 Cinema export at 1080p (`1920×1080 @ 1x`) and 4K (`3840×2160 @ 2x`) with exact integer-tick `ExportMode::SimulationTime` sampling and torus-aware smoothstep `CameraPath` evaluation. `flife render` remains the headless CLI renderer for configurations and run directories without a Studio timeline.
+  - With `--export-every-ticks`, Linux and other hosts without Metal render the sampled ticks on FrankenManim’s CPU renderer. The manifest identifies the renderer and its RGBA8 conversion. Live-capture replay requires Metal to reproduce the pixels the Studio presented.
+  - To export a clip, use `--export-tick-range 121..=150 --export-every-ticks 5`. This produces six frames at ticks 121, 126, 131, 136, 141 and 146. Video time starts at zero. Camera keys and interventions keep their absolute ticks, and replay verifies the original recording’s closing digest.
   - The video is y4m, FrankenManim's raw 4:2:0 path; `--export-mp4` also encodes it as H.264 MP4. That runs
     the ffmpeg first on the `PATH`, as `flife render --video` does, not FrankenManim's negotiated ffmpeg boundary
     (`fmn-output`, which hashes and runs a private copy of the executable). The manifest names that ffmpeg's
@@ -1571,15 +1706,23 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
   - Replay founds the configuration's world, or restores a resumed Studio's checkpoint, and steps it from
     there, so its time grows with the ticks since. A world that paused for a capacity shortfall cannot be
     replayed: stepping refuses the pause.
-  - A resumed Studio's timeline depends on its run directory: it names it by absolute path, so a moved directory
-    is refused (`is not a run directory`), and its replay restores the checkpoint through the store's lock, so it
-    is refused while a Studio or `flife resume` holds the run (`another writer holds`). A start from the founding
-    world reads nothing there.
+  - New resumed timelines record the restored checkpoint container's SHA-256 alongside its sequence, tick
+    and retention pin. `--export-source-run DIR` (`CinemaOptions.source_run`) can select a relocated copy of
+    the saved run. Replay verifies the expected container hash under the same checkpoint-store lock used
+    for restoration, before creating output; matching configuration, sequence and tick alone is insufficient.
+    A recorded hash is also checked when replay uses the original path. A legacy timeline without the hash
+    still works at its recorded path, but refuses the override because it cannot verify the original source.
+    A timeline without a checkpoint source refuses the override. Replay still refuses a source held by a
+    Studio or `flife resume` (`another writer holds`). A start from fresh founders reads no source run.
   - Nothing unpins a timeline's checkpoint: deleting the timeline leaves it pinned, and the store keeps it. With
     `persistence.preserve_pinned_discoveries = false`, retention removes it like any other, and the replay is
     refused. The pin is made once the session opens, so a Studio that fails after that (a thread that cannot
     start, an allocation) leaves a pin with no timeline.
-  - The export's manifest carries optional `from` (`TimelineStart`) checkpoint/run-dir provenance when exported from a resumed timeline, alongside the timeline's SHA-256.
+  - The export's manifest carries optional `from` (`TimelineStart`) checkpoint/run-dir provenance when exported
+    from a resumed timeline, alongside the original timeline's SHA-256. A source override does not rewrite
+    either one; optional `replay_source_run` names the canonical override directory actually replayed,
+    while `from.checkpoint.sha256` retains the verified checkpoint identity. The CLI export summary also
+    reports `replay_source_run` when supplied; ordinary exports omit it.
   - `timeline::replay` and `export_cinema` admit the world, peak observer terms (across the timeline's coalesced `Resize`/`Density` flush points or target Cinema resolution, charging `REPLAY_SLOTS = 4` slots and any `V2-16` Epoch + `WorldView` apical-tick bytes), and `export_scratch_bytes` (PNG `flife_cli::encoding_bytes(size, 1)` + NV12/y4m `video_scratch_bytes(size)`) against `[execution] maximum_total_bytes` via `memory::admit_export` BEFORE creating `out/` or stepping the world (`FL-043`, `INV-15`). It steps the world on the reference, with no controller backend.
   - An advance replayed as a show survives the planted-bug run. A show re-lowers the field, whose display
     scale is `max(brightest, scale × 0.98)`. That only moves when the field's brightest value falls by more
@@ -1598,3 +1741,26 @@ reference CPU world; offscreen, any thread of a process on a host with a Metal d
     and speeds (a frame of tick 1,280 read `running · tick 1,271 · 34.4 ticks/s`), so it would misstate the sampled
     frame; a live capture still draws it (`tests/cinema_overlay.rs`, found in FL-024's G5 review).
   - Kept-session shutdown (`keep::close`, `session.rs`): explicitly drops `Checkpoints` (releasing the chunk-store writer lock) immediately after `drain(...)` before suspending the session or awaiting watcher teardown.
+
+
+## Selected-genome cloning regression coverage (FL-022)
+
+The new tests exercise the existing input and session interfaces:
+
+- `tests/brush.rs::cloning_previews_the_selected_donor_count_and_external_endowment` checks a
+  hand-computed destination cell and rectangle at three display densities, the stable donor, count,
+  endowment, adding outline, absent selection and letterbox refusal.
+- `tests/brush.rs::a_paused_studio_session_clones_the_donor_and_reports_absence` drives the real session
+  thread and compares its receipts and final world against direct `IntroduceClones` interventions;
+  `closing_with_a_pending_clone_stroke_leaves_the_world_unchanged` checks the existing close path.
+- `tests/controls.rs::k_arms_cloning_and_captures_its_independent_count` checks native key rules, count
+  bounds and independence, click-time settings, disarming, panning and lost pointer capture.
+- `tests/overlay.rs` includes exact clone-preview text and the new brush in the existing exhaustive
+  widest-overlay budget test. The binary's payload test preserves a donor of `u64::MAX`.
+- `tests/offscreen.rs::cloning_uses_the_selection_at_each_click_and_the_existing_command_path`
+  checks selection and cloning in one input batch, a later selection and count change, the submitted
+  donor, application, and the final direct-world digest. It requires Metal and returns early without it.
+
+These tests were added and source-reviewed, but were not executed in the implementation session because
+the executor was unavailable. No native-window, Metal, HUD-budget or behavioral qualification is claimed
+for this increment.

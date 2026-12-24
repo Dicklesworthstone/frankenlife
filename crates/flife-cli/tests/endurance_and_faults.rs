@@ -261,6 +261,7 @@ fn multi_stage_checkpoint_restart_and_corrupted_chunk_recovery() {
         ticks: 192,
         every: 64,
         metrics_every: 0,
+        trace_ancestry: false,
         cpu_workers: Some(workers),
         controllers: ControllerChoice::Cpu,
     };
@@ -282,6 +283,7 @@ fn multi_stage_checkpoint_restart_and_corrupted_chunk_recovery() {
         ticks: 96,
         every: 48,
         metrics_every: 0,
+        trace_ancestry: false,
         cpu_workers: Some(workers),
         controllers: ControllerChoice::Cpu,
     };
@@ -294,6 +296,7 @@ fn multi_stage_checkpoint_restart_and_corrupted_chunk_recovery() {
         until: Until::Tick(192),
         every: 48,
         metrics_every: 0,
+        trace_ancestry: false,
         cpu_workers: Some(workers),
         controllers: ControllerChoice::Cpu,
         durability: StoreDurability::ProcessCrash,
@@ -532,4 +535,252 @@ fn capacity_pause_and_numerical_fault_subruns_preserve_committed_state() {
         "expected StateConflict naming {STOP_AND_PRESERVE}, got {after_fault:?}"
     );
     assert_eq!(overflow_world.digest(), digest_pre_fault);
+}
+
+#[test]
+fn interrupted_saved_runs_checkpoint_the_boundary_and_replay_pending_commands() {
+    use flife_cli::{
+        CancelToken, Injection, ResumeCommands, ScheduledCommand, Stop, resume_with_interrupt,
+        run_saved_interruptibly,
+    };
+
+    let config =
+        ValidatedConfig::from_toml(&high_churn_ecology_toml(512)).expect("valid churn config");
+    let options = RunOptions {
+        ticks: 16,
+        every: 1,
+        metrics_every: 8,
+        trace_ancestry: false,
+        cpu_workers: NonZeroUsize::new(1),
+        controllers: ControllerChoice::Cpu,
+    };
+    let treatment = [ScheduledCommand::Inject(Injection {
+        tick: 11,
+        cell: [1, 2],
+        amount: 17.0,
+    })];
+    let expected = run_with(&config, options, &treatment, None, |_| {}).expect("reference");
+    let run_dir = scratch_dir("interrupted-pending");
+    let persistence = Persistence {
+        checkpoint_every: 0,
+        mode: CheckpointMode::PauseAndStream,
+        ..Persistence::new(run_dir.clone(), &config)
+    };
+
+    // Trigger precisely between ticks, off both checkpoint and metrics cadence.
+    let interrupt_at = |tick: u64, token: CancelToken| {
+        let mut last_metrics_tick = None;
+        move |record: &Record| match record {
+            Record::Metrics(metrics) => {
+                assert_eq!(metrics.sampled.source_tick, metrics.tick);
+                assert_eq!(metrics.sampled.lag, 0);
+                last_metrics_tick = Some(metrics.tick);
+            }
+            Record::Progress { tick: committed, .. } if *committed == tick => token.cancel(),
+            Record::End {
+                tick: committed,
+                stop,
+                persisted,
+                ..
+            } => {
+                assert_eq!(last_metrics_tick, Some(tick));
+                assert_eq!(*committed, tick);
+                assert_eq!(*stop, Stop::Interrupted);
+                assert_eq!(
+                    persisted.as_ref().and_then(|p| p.checkpoint).map(|at| at.tick),
+                    Some(tick),
+                );
+            }
+            _ => {}
+        }
+    };
+    let first = CancelToken::new();
+    let saved = run_saved_interruptibly(
+        &config,
+        options,
+        &treatment,
+        &persistence,
+        first.clone(),
+        interrupt_at(3, first),
+    )
+    .expect("save before the treatment");
+    assert_eq!(saved.stop, Stop::Interrupted);
+    assert_eq!(saved.closed.world.tick().get(), 3);
+    let resume_options = ResumeOptions {
+        until: Until::Tick(16),
+        every: 1,
+        cpu_workers: options.cpu_workers,
+        controllers: options.controllers,
+        checkpoint_every: Some(0),
+        durability: persistence.durability,
+        checkpoint_mode: Some(persistence.mode),
+        retained_bytes: None,
+        metrics_every: options.metrics_every,
+        trace_ancestry: false,
+    };
+    let second = CancelToken::new();
+    let saved = resume_with_interrupt(
+        &run_dir,
+        &resume_options,
+        &ResumeCommands::default(),
+        Some(second.clone()),
+        interrupt_at(7, second),
+    )
+    .expect("interrupt a resumed session");
+    assert_eq!(saved.stop, Stop::Interrupted);
+    assert_eq!(saved.tally.ticks, 4);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(run_dir.join("manifest.json")).expect("saved manifest"))
+            .expect("manifest JSON");
+    assert_eq!(manifest["results"]["status"], "interrupted");
+    assert_eq!(manifest["results"]["tick"], 7);
+
+    let finished = resume(&run_dir, &resume_options, |_| {}).expect("finish the treatment");
+    assert_eq!(finished.stop, Stop::Reached);
+    assert_eq!(finished.tally.ticks, 9);
+    assert_eq!(finished.closed.world.digest(), expected.closed.world.digest());
+}
+
+/// Exercise the signal handler installed by the CLI, with the driver already
+/// advancing the saved session when SIGTERM arrives.
+#[cfg(unix)]
+#[test]
+fn sigterm_to_saved_cli_run_reports_its_last_durable_tick() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let root = scratch_dir("saved-run-sigterm");
+    let config = root.join("config.toml");
+    fs::write(&config, high_churn_ecology_toml(512)).expect("ecology");
+    let run_dir = root.join("world");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flife"))
+        .arg("run")
+        .arg(&config)
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .args([
+            "--ticks", "2048", "--every", "1", "--checkpoint-every", "0",
+            "--cpu-workers", "1", "--controllers", "cpu",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start flife");
+    let records = BufReader::new(child.stdout.take().expect("run records"));
+    let mut signalled = false;
+    let mut end = None;
+    for line in records.lines() {
+        let record: serde_json::Value =
+            serde_json::from_str(&line.expect("record line")).expect("NDJSON");
+        if record["record"] == "progress" && !signalled {
+            let sent = Command::new("kill")
+                .arg("-TERM")
+                .arg(child.id().to_string())
+                .status()
+                .expect("send SIGTERM to test child");
+            assert!(sent.success());
+            signalled = true;
+        }
+        if record["record"] == "end" {
+            end = Some(record);
+        }
+    }
+    assert!(signalled);
+    assert_eq!(child.wait().expect("child exit").code(), Some(1));
+    let end = end.expect("interrupted end record");
+    assert_eq!(end["stop"]["end"], "interrupted");
+    let tick = end["tick"].as_u64().expect("committed tick");
+    assert!((1..2048).contains(&tick));
+    assert_eq!(end["persisted"]["checkpoint"]["tick"], tick);
+
+    let resumed = Command::new(env!("CARGO_BIN_EXE_flife"))
+        .arg("resume")
+        .arg(&run_dir)
+        .arg("--until")
+        .arg(tick.to_string())
+        .args(["--controllers", "cpu"])
+        .output()
+        .expect("restore interrupted boundary");
+    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+    let last = resumed.stdout.as_slice().lines().last().expect("end").expect("end line");
+    let restored: serde_json::Value = serde_json::from_str(&last).expect("restored end record");
+    assert_eq!(restored["record"], "end");
+    assert_eq!(restored["digest"], end["digest"]);
+}
+
+#[test]
+fn wall_time_run_and_resume_save_the_last_measured_boundary() {
+    use std::process::Command;
+
+    let root = scratch_dir("wall-time");
+    let config = root.join("ecology.toml");
+    let model = high_churn_ecology_toml(512).replace(
+        "minimum_parent_energy_before_attempt = 2.2",
+        "minimum_parent_energy_before_attempt = 1000000.0",
+    );
+    fs::write(&config, model).expect("write ecology");
+    let run_dir = root.join("run");
+    let mut from = 0;
+    let mut observations = Vec::new();
+    for fresh in [true, false] {
+        let mut call = Command::new(env!("CARGO_BIN_EXE_flife"));
+        if fresh {
+            call.arg("run").arg(&config).arg("--run-dir").arg(&run_dir);
+        } else {
+            call.arg("resume").arg(&run_dir);
+        }
+        let output = call.args([
+            "--wall-seconds", "1", "--every", "0", "--metrics-every", "1000000",
+            "--checkpoint-every", "0", "--checkpoint-durability", "process-crash",
+            "--controllers", "cpu", "--cpu-workers", "1",
+        ]).output().expect("run wall interval");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let records: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+            .expect("UTF-8").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
+        let get = |kind: &str| records.iter().find(|r| r["record"] == kind).expect("record kind");
+        let start = get("start");
+        let end = get("end");
+        assert_eq!(start["wall_seconds_limit"], 1);
+        assert_eq!(end["stop"]["end"], "wall-elapsed");
+        assert_eq!(end["stop"]["from_tick"], from);
+        assert_eq!(end["stop"]["requested_seconds"], 1);
+        assert!(end["stop"]["elapsed_millis"].as_u64().expect("interval") >= 1000);
+        let tick = end["tick"].as_u64().expect("closing tick");
+        assert!(tick > from);
+        assert_eq!(end["tally"]["ticks"], tick - from);
+        assert_eq!(end["persisted"]["checkpoint"]["tick"], tick);
+        let metrics = records.iter().rfind(|r| r["record"] == "metrics").expect("closing metrics");
+        assert_eq!(metrics["tick"], tick);
+        assert_eq!(metrics["sampled"]["source_tick"], tick);
+        let bytes = fs::read(run_dir.join("manifest.json")).expect("durable manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&bytes).expect("manifest JSON");
+        let hash = flife_core::canonical::Sha256Digest::of(&bytes).to_hex();
+        let receipt = run_dir
+            .join("intervals")
+            .join(format!("{from:020}-{tick:020}-{hash}.json"));
+        assert_eq!(fs::read(&receipt).expect("timed observation"), bytes);
+        observations.push((receipt, bytes));
+        let interval = &end["wall_interval"];
+        assert_eq!(interval["elapsed_millis"], end["stop"]["elapsed_millis"]);
+        assert_eq!(interval["from_tick"], from);
+        let rss = &interval["process_resident"];
+        assert!(rss["samples"].as_u64().expect("samples")
+            + rss["unavailable_samples"].as_u64().expect("missing probes") >= 2);
+        assert_eq!(manifest["results"]["wall_interval"], *interval);
+        assert_eq!(manifest["results"]["digest"], end["digest"]);
+        let until = tick.to_string();
+        let replay = Command::new(env!("CARGO_BIN_EXE_flife"))
+            .arg("resume").arg(&run_dir).args(["--until", &until, "--controllers", "cpu"])
+            .output().expect("restore exact checkpoint");
+        assert!(replay.status.success());
+        let text = String::from_utf8(replay.stdout).expect("replay stdout");
+        let restored: serde_json::Value = serde_json::from_str(text.lines().last().expect("end"))
+            .expect("restored record");
+        assert_eq!(restored["digest"], end["digest"]);
+        let intervals = fs::read_dir(run_dir.join("intervals")).expect("interval history");
+        assert_eq!(intervals.count(), observations.len());
+        for (path, expected) in &observations {
+            assert_eq!(&fs::read(path).expect("preserved observation"), expected);
+        }
+        from = tick;
+    }
 }

@@ -48,6 +48,30 @@ impl Cell {
 /// The only initial composition `field-ecology-v1` defines: no moment.
 pub const ZERO_COMPOSITION: &str = "zero";
 
+/// Energy held by each field carrier, summed in F64 in cell-index order.
+/// Carrier presence is independent of how much energy that carrier holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CarrierEnergy {
+    /// Nutrient energy (`e_0`), present in every field.
+    pub nutrient: f64,
+    /// Trail energy (`e_1`): `None` for a single-carrier field and
+    /// `Some(0.0)` for an enabled but empty trail carrier.
+    pub trail: Option<f64>,
+}
+
+impl CarrierEnergy {
+    /// The ledger's field holdings: nutrient's cell-order sum followed by
+    /// trail's cell-order sum, preserving [`FieldState::energy_total`]'s
+    /// reduction order.
+    #[must_use]
+    pub const fn total(self) -> f64 {
+        match self.trail {
+            Some(trail) => self.nutrient + trail,
+            None => self.nutrient,
+        }
+    }
+}
+
 /// The energy an initial field holds (§4.4: external injection).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InitialEnergy {
@@ -336,10 +360,16 @@ impl FieldState {
     /// so `INV-03` closes identically across both carriers.
     #[must_use]
     pub fn energy_total(&self) -> f64 {
-        let base = crate::transport::sum(self.energy());
-        match self.trail_energy() {
-            Some(trail) => base + crate::transport::sum(trail),
-            None => base,
+        self.carrier_energy().total()
+    }
+
+    /// Each carrier's holdings in F64, summed in cell-index order without
+    /// allocating or changing the field. A disabled trail carrier is `None`.
+    #[must_use]
+    pub fn carrier_energy(&self) -> CarrierEnergy {
+        CarrierEnergy {
+            nutrient: crate::transport::sum(self.energy()),
+            trail: self.trail_energy().map(crate::transport::sum),
         }
     }
 

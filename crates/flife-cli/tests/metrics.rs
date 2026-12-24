@@ -697,6 +697,185 @@ fn the_tracker_holds_the_committed_world_at_every_tick() {
     assert!(preset.extinctions > 1_000, "founder lineages die out");
 }
 
+#[test]
+fn carrier_holdings_survive_zero_tick_samples_and_refounding() {
+    let assert_holdings = |metrics: &Metrics, world: &World| {
+        let nutrient: f64 = world.field().energy().iter().map(|&e| f64::from(e)).sum();
+        let trail: Option<f64> = world
+            .field()
+            .trail_energy()
+            .map(|plane| plane.iter().map(|&e| f64::from(e)).sum());
+        let holdings = metrics.window.holdings;
+        assert_eq!(holdings.field_carriers.nutrient, nutrient);
+        assert_eq!(holdings.field_carriers.trail, trail);
+        assert!((holdings.field - nutrient - trail.unwrap_or(0.0)).abs() < 1e-10);
+        assert_eq!(holdings.organisms, world.ledger().holdings().organisms());
+        assert!(holdings.field > 0.0);
+        assert!(holdings.organisms > 0.0);
+    };
+    for dual in [false, true] {
+        let mut raw = ecology("volatile-in-memory").config().clone();
+        raw.population.initial_count = 8;
+        raw.population.maximum_count = 64;
+        raw.controller.hidden_widths = vec![8];
+        raw.field_initialization.energy_per_cell = 8.0;
+        if dual {
+            raw.model = "field-ecology-v2".into();
+            raw.v2 = Some(flife_core::V2Config {
+                profile: "minimal".into(),
+                enabled_features: vec!["dual-carrier-trails".into()],
+                ..Default::default()
+            });
+        }
+        let config = flife_core::validate(raw).expect("small carrier ecology");
+        let mut world = found(&config).expect("world");
+        let mut tracker = Tracker::new(&world, 1).expect("tracker");
+        let mut publisher = Publisher::new(&world, 3, || {}).expect("publisher");
+        let viewer = publisher.feed().viewer(1).expect("viewer");
+        for _ in 0..2 {
+            let metrics = tracker
+                .sample(&viewer.latest().expect("epoch"))
+                .expect("sample");
+            assert_holdings(&metrics, &world);
+            assert_eq!(
+                metrics.window.holdings.field_carriers.trail,
+                dual.then_some(0.0)
+            );
+            assert_eq!(metrics.window.tally.ticks, 0);
+        }
+
+        let mut commands = vec![Intervention::InjectEnergy {
+            cell: [2, 3],
+            amount: 16.0,
+        }];
+        if dual {
+            commands.push(Intervention::InjectTrailRegion {
+                center: [0.5, 0.5],
+                radius: 1.0,
+                amount: 32.0,
+                direction: [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8],
+            });
+        }
+        let Stepped::Published(report) = world.step_with(&commands).expect("injected tick") else {
+            panic!("small world unexpectedly paused");
+        };
+        tracker.record(&report).expect("committed report");
+        publisher.offer(&world).expect("publish");
+        let epoch = viewer.latest().expect("committed epoch");
+        let metrics = tracker.sample(&epoch).expect("committed sample");
+        assert_holdings(&metrics, &world);
+        assert_eq!(metrics.window.tally.ticks, 1);
+        if dual {
+            assert!(metrics.window.holdings.field_carriers.trail.expect("enabled") > 0.0);
+        }
+
+        for refound in [false, true] {
+            if refound {
+                tracker
+                    .refound(&world)
+                    .expect("refound at the committed state");
+            }
+            for _ in 0..2 {
+                let repeated = tracker.sample(&epoch).expect("zero-tick sample");
+                assert_holdings(&repeated, &world);
+                assert_eq!(repeated.window.holdings, metrics.window.holdings);
+                assert_eq!((repeated.window.from, repeated.window.to), (1, 1));
+                assert_eq!(repeated.window.tally.ticks, 0);
+                assert_eq!(repeated.window.injected, 0.0);
+                assert!(repeated.window.flows.values().all(|&flow| flow == 0.0));
+            }
+        }
+    }
+}
+
+/// Genetic donors can differ from reproductive parents. Metrics must use
+/// the child's actual topology without moving its reproductive lineage.
+#[test]
+fn the_tracker_follows_shuffled_inheritance_and_fresh_offspring() {
+    for model in [
+        "field-ecology-v1-shuffled-inheritance",
+        "field-ecology-v2-shuffled-inheritance",
+        "field-ecology-v1-fresh-offspring",
+    ] {
+        let mut config = ecology_with("volatile-in-memory", "1.0").config().clone();
+        config.model = model.to_owned();
+        config.controller.hidden_widths = vec![8];
+        config.population.initial_energy = 100.0;
+        config.population.maximum_count = 512;
+        config.population.capacity_policy = "refuse-excess-births-v1".into();
+        config.emission.maximum_fractional_rate_per_second = 0.0;
+        config.reproduction.maximum_attempt_rate_per_second = 1.0e6;
+        config.reproduction.cooldown_seconds = 0.125;
+        let config = flife_core::validate(config).expect("a registered control");
+        let mut world = found(&config).expect("founds the control");
+        let mut tracker = Tracker::new(&world, 1).expect("a tracker");
+        let mut shuffled = 0;
+        let mut distinct_parent_topologies = 0;
+        let mut births = 0;
+        let mut tally = Tally::default();
+        for _ in 0..64 {
+            let report = step(&mut world);
+            tally.record(&report);
+            for birth in &report.births {
+                births += 1;
+                if let Some(donor) = birth.inherited_from
+                    && donor != birth.parent
+                {
+                    shuffled += 1;
+                    let donor_topology = world
+                        .population()
+                        .genome(donor)
+                        .expect("the donor")
+                        .topology();
+                    let parent_topology = world
+                        .population()
+                        .genome(birth.parent)
+                        .expect("the parent")
+                        .topology();
+                    if donor_topology != parent_topology {
+                        distinct_parent_topologies += 1;
+                    }
+                }
+                if model.ends_with("fresh-offspring") {
+                    assert_eq!(birth.inherited_from, None);
+                }
+                let child = world.population().get(birth.child).expect("the child");
+                let parent = world.population().get(birth.parent).expect("the parent");
+                assert_eq!(child.lineage, parent.lineage);
+                assert_eq!(child.generation.get(), parent.generation.get() + 1);
+                assert_eq!(
+                    birth.topology,
+                    world
+                        .population()
+                        .genome(birth.child)
+                        .expect("the genome")
+                        .topology()
+                );
+            }
+            tracker
+                .record(&report)
+                .expect("follows actual genetic ancestry");
+            assert_eq!(
+                tracker.organisms().collect::<Vec<_>>(),
+                committed(&world),
+                "{model} at tick {}",
+                report.tick.get()
+            );
+        }
+        assert!(births > 0, "{model} has births");
+        assert_eq!(tally.shuffled_births, shuffled);
+        if model.ends_with("shuffled-inheritance") {
+            assert!(shuffled > 0, "{model} exchanges genomes between lineages");
+            assert!(
+                distinct_parent_topologies > 0,
+                "{model} uses different donor topologies"
+            );
+        } else {
+            assert_eq!(shuffled, 0, "fresh genomes have no genetic donor");
+        }
+    }
+}
+
 /// FL-022: introduced organisms enter the tracker from the report's
 /// introductions, as founders of their own lineages, and leave it when they
 /// die: at every tick the tracker holds exactly the committed world, through
@@ -822,6 +1001,7 @@ fn run_ecology(ticks: u64, metrics_every: u64) -> (flife_cli::Finished, Vec<Reco
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every,
+            trace_ancestry: false,
         },
         &[],
         None,
@@ -924,6 +1104,7 @@ fn a_resumed_run_tracks_from_the_state_its_journal_replayed_to() {
         cpu_workers: None,
         controllers: ControllerChoice::Cpu,
         metrics_every,
+        trace_ancestry: false,
     };
     let collect_run = |run_dir: &Path, ticks, metrics_every| {
         let records = Arc::new(Mutex::new(Vec::new()));
@@ -972,6 +1153,7 @@ fn a_resumed_run_tracks_from_the_state_its_journal_replayed_to() {
             checkpoint_every: Some(7),
             durability: StoreDurability::ProcessCrash,
             metrics_every: 16,
+            trace_ancestry: false,
         },
         move |record| sink.lock().expect("records").push(record.clone()),
     )
@@ -1061,6 +1243,33 @@ fn the_tracker_refuses_reports_that_break_identity() {
                     change.from = change.to;
                 },
             );
+            refused(
+                &tracker,
+                &report,
+                (
+                    "an incorrect newborn topology",
+                    "inheritance record requires",
+                ),
+                &|r: &mut TickReport| {
+                    r.births[at].topology = r.births[at]
+                        .record
+                        .topology
+                        .as_ref()
+                        .expect("a change")
+                        .from;
+                },
+            );
+            refused(
+                &tracker,
+                &report,
+                (
+                    "a mutation without a genetic donor",
+                    "without a genetic donor",
+                ),
+                &|r: &mut TickReport| {
+                    r.births[at].inherited_from = None;
+                },
+            );
             topology_refused = true;
         }
         if topology_refused && !report.births.is_empty() && !report.deaths.is_empty() {
@@ -1087,6 +1296,9 @@ fn the_tracker_refuses_reports_that_break_identity() {
     });
     refused(("an unknown parent", "is not alive"), &|r| {
         r.births[0].parent = stranger;
+    });
+    refused(("an unknown genetic donor", "genetic donor"), &|r| {
+        r.births[0].inherited_from = Some(stranger);
     });
     refused(("the identity of a live organism", issued), &|r| {
         r.births[0].child = elder;

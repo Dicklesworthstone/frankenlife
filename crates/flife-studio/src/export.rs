@@ -18,6 +18,9 @@
 //!   ([`flife_cli::encode_y4m`]), each slot a frame, its samples tagged
 //!   with what they hold and compressed, not converted. It plays where y4m
 //!   does not. The ffmpeg is checked before anything is written.
+//! - [`export_cinema_streamed_mp4`] feeds those same Y4M bytes to ffmpeg
+//!   during replay. It records their SHA-256 and publishes the compressed
+//!   movie alongside the lossless PNG sequence.
 //! - `manifest.json`, written last, so a directory without one holds an
 //!   export that did not finish. It records the timeline's and the
 //!   configuration's hashes, the ticks shown and the tick the session
@@ -31,7 +34,7 @@ use std::io::{BufWriter, Read, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
-use flife_cli::CameraPath;
+use flife_cli::{CameraPath, StreamingMp4};
 use flife_core::model::is_v2_model;
 use flife_core::{CoreError, Sha256Digest, Sha256Stream, V2Feature, ValidatedConfig};
 use flife_render::AffinityProjection;
@@ -40,10 +43,10 @@ use fmn_frame::convert::rgba_to_nv12;
 use fmn_frame::{ChromaSiting, ColorRange, FrameBuffer, FrameLayout, PixelFormat};
 use serde::{Deserialize, Serialize};
 
-use crate::memory::export_scratch_bytes;
+use crate::memory::{export_scratch_bytes, streamed_mp4_reservation_bytes};
 use crate::timeline::{
     ReplayConfig, TIMELINE_SCHEMA, TimelineProjection, TimelineRecord, TimelineStart,
-    read_timeline, replay_with, validate_timeline,
+    read_timeline, replay_with, resolve_source_run, validate_timeline,
 };
 
 /// Standard Cinema 1080p output resolution (`1920 × 1080`, FL-050).
@@ -96,6 +99,17 @@ pub enum ExportMode {
         /// Committed simulation ticks between consecutive exported frames.
         every_ticks: NonZeroU64,
     },
+    /// Sample a closed interval of the recording. The first frame is at
+    /// `start_tick` and video time zero. Replay still verifies the final
+    /// world digest of the complete timeline.
+    SimulationInterval {
+        /// First sampled absolute tick.
+        start_tick: u64,
+        /// Inclusive upper bound (sampled only if it falls on the cadence).
+        end_tick: u64,
+        /// Committed ticks between consecutive exported frames.
+        every_ticks: NonZeroU64,
+    },
 }
 
 /// Cinema export options (FL-050, G10): supports both `LiveCapture` and
@@ -109,6 +123,9 @@ pub struct CinemaOptions {
     /// Threads for the replayed world's field and organism phases; no
     /// result depends on it.
     pub cpu_workers: Option<NonZeroUsize>,
+    /// Relocated saved run to restore instead of the timeline's original
+    /// directory. Requires its recorded checkpoint container SHA-256.
+    pub source_run: Option<PathBuf>,
     /// Also encode the video as H.264 into `capture.mp4`, with the ffmpeg
     /// on the `PATH`, which must list libx264.
     pub mp4: bool,
@@ -131,6 +148,7 @@ impl From<ExportOptions> for CinemaOptions {
         Self {
             frames_per_second: options.frames_per_second,
             cpu_workers: options.cpu_workers,
+            source_run: None,
             mp4: options.mp4,
             mode: ExportMode::LiveCapture,
             resolution: None,
@@ -148,6 +166,7 @@ impl CinemaOptions {
         Self {
             frames_per_second,
             cpu_workers: None,
+            source_run: None,
             mp4: false,
             mode: ExportMode::SimulationTime { every_ticks },
             resolution: Some(CINEMA_1080P),
@@ -163,6 +182,7 @@ impl CinemaOptions {
         Self {
             frames_per_second,
             cpu_workers: None,
+            source_run: None,
             mp4: false,
             mode: ExportMode::SimulationTime { every_ticks },
             resolution: Some(CINEMA_4K),
@@ -178,6 +198,7 @@ impl CinemaOptions {
         Self {
             frames_per_second,
             cpu_workers: None,
+            source_run: None,
             mp4: false,
             mode: ExportMode::SimulationTime { every_ticks },
             resolution: Some(CINEMA_4K_SQUARE),
@@ -297,13 +318,14 @@ pub fn plan_simulation_samples(
         )));
     }
     let step = every_ticks.get();
-    let count = (end_tick - start_tick) / step + 1;
-    if count > u64::from(u32::MAX) {
+    let intervals = (end_tick - start_tick) / step;
+    if intervals >= u64::from(u32::MAX) {
         return Err(conflict(format!(
-            "simulation-time export would emit {count} frames, exceeding {}",
+            "simulation-time export would exceed {} frames",
             u32::MAX
         )));
     }
+    let count = intervals + 1;
     let count_usize = usize::try_from(count).map_err(|_| CoreError::Overflow {
         quantity: "cinema simulation-time sample count",
     })?;
@@ -372,7 +394,7 @@ pub struct ExportedVideo {
     pub file: String,
     /// What wrote it.
     pub encoder: String,
-    /// Its y4m colour space.
+    /// Its colour space (Y4M C420mpeg2 or H.264 yuv420p).
     pub colorspace: String,
     /// The RGB-to-YCbCr matrix.
     pub matrix: String,
@@ -399,11 +421,15 @@ pub struct ExportedVideo {
 pub struct ExportedEncoding {
     /// Its file name.
     pub file: String,
-    /// The video it encodes.
+    /// The source file, or `y4m:stdin` for a direct encode.
     pub source: String,
+    /// SHA-256 of the exact Y4M bytes fed to the direct encoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
     /// The first line of the ffmpeg's `-version`.
     pub ffmpeg: String,
-    /// ffmpeg's arguments after the source ([`flife_cli::Y4M_TO_H264`]).
+    /// For a file encode, ffmpeg's arguments after the source. For a direct
+    /// encode, every ffmpeg argument before the temporary output filename.
     pub settings: String,
     /// Its SHA-256.
     pub sha256: String,
@@ -439,6 +465,11 @@ pub struct ExportManifest {
     /// Studio timeline (`None` for a founding session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<TimelineStart>,
+    /// Canonical saved run directory used for an explicit source override.
+    /// `from` and `timeline_sha256` retain the original recording's provenance;
+    /// its checkpoint SHA-256 was verified before this source was restored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_source_run: Option<String>,
     /// Its seed.
     pub seed: u64,
     /// The ticks of the first and last frames.
@@ -449,6 +480,10 @@ pub struct ExportManifest {
     /// `simulation-time` mode; `None` in `live-capture` mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_every_ticks: Option<u64>,
+    /// Requested inclusive absolute tick range when exporting a clip. The
+    /// last displayed tick in `ticks` can precede this upper bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_tick_range: Option<[u64; 2]>,
     /// Keyframe count of the Cinema [`CameraPath`] used, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_keys: Option<usize>,
@@ -474,9 +509,12 @@ pub struct ExportManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_mappings: Vec<String>,
     /// Honest FL-043 / INV-15 peak memory admitted for this export (world +
-    /// observers + PNG/NV12/y4m encoder scratch).
+    /// observers, PNG/NV12/y4m scratch and any concurrent encoder reservation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_peak_bytes: Option<u64>,
+    /// Portion reserved for concurrent ffmpeg during a direct MP4 replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrent_encoder_reservation_bytes: Option<u64>,
     /// What wrote the frames.
     pub frame_encoder: String,
     /// Wall seconds from the first frame to the last.
@@ -495,10 +533,10 @@ pub struct ExportManifest {
 }
 
 /// One frame the export plans to emit.
-struct Planned {
-    frame: u64,
-    tick: u64,
-    wall_seconds: f64,
+pub(crate) struct Planned {
+    pub(crate) frame: u64,
+    pub(crate) tick: u64,
+    pub(crate) wall_seconds: f64,
     drawable: [u32; 2],
 }
 
@@ -533,13 +571,39 @@ pub fn export(
 /// - [`CoreError::BudgetExhausted`] before creating `out` when the export's
 ///   world, observers, and encoder scratch exceed `[execution]
 ///   maximum_total_bytes` (`INV-15`).
-/// - [`CoreError::MissingCapability`] before creating `out` without a Metal
-///   device or without a runnable ffmpeg listing libx264 (when `mp4` is set).
+/// - [`CoreError::MissingCapability`] before creating `out` for live capture
+///   without Metal, or without a runnable ffmpeg listing libx264 when `mp4`
+///   is requested. Simulation-time samples use the CPU renderer without Metal.
 pub fn export_cinema(
     config: &ValidatedConfig,
     text: &str,
     options: &CinemaOptions,
     out: &Path,
+) -> Result<ExportManifest, CoreError> {
+    write_cinema(config, text, options, out, false)
+}
+
+/// Export the same verified replay frames and constant-clock H.264 movie
+/// while sending the Y4M samples directly to ffmpeg. The PNG sequence and
+/// manifest remain usable by the offline viewer. No raw movie file is needed.
+///
+/// # Errors
+/// As [`export_cinema`] for an MP4 export, including encoder preflight.
+pub fn export_cinema_streamed_mp4(
+    config: &ValidatedConfig,
+    text: &str,
+    options: &CinemaOptions,
+    out: &Path,
+) -> Result<ExportManifest, CoreError> {
+    write_cinema(config, text, options, out, true)
+}
+
+fn write_cinema(
+    config: &ValidatedConfig,
+    text: &str,
+    options: &CinemaOptions,
+    out: &Path,
+    stream_mp4: bool,
 ) -> Result<ExportManifest, CoreError> {
     if out.exists() {
         return Err(storage(
@@ -551,7 +615,28 @@ pub fn export_cinema(
     let target_resolution = options.resolved_target()?;
     let records = read_timeline(text)?;
     let validated = validate_timeline(config, &records)?;
+    let source_run = resolve_source_run(validated.from.as_ref(), options.source_run.as_deref())?;
     let seconds_per_tick = config.report().timestep.seconds_per_tick();
+
+    let sample_tick_range = match options.mode {
+        ExportMode::SimulationInterval {
+            start_tick,
+            end_tick,
+            ..
+        } => {
+            if start_tick < validated.opened
+                || end_tick > validated.end_tick
+                || start_tick > end_tick
+            {
+                return Err(conflict(format!(
+                    "tick range {start_tick}..={end_tick} must lie in the recording {}..={}",
+                    validated.opened, validated.end_tick
+                )));
+            }
+            Some([start_tick, end_tick])
+        }
+        _ => None,
+    };
 
     let (planned, counts, mode_name, sample_every_ticks) = match options.mode {
         ExportMode::LiveCapture => {
@@ -569,10 +654,12 @@ pub fn export_cinema(
             let counts = slot_counts(&walls, options.frames_per_second)?;
             (planned, counts, "live-capture", None)
         }
-        ExportMode::SimulationTime { every_ticks } => {
+        ExportMode::SimulationTime { every_ticks }
+        | ExportMode::SimulationInterval { every_ticks, .. } => {
+            let [start, end] = sample_tick_range.unwrap_or([validated.opened, validated.end_tick]);
             let samples = plan_simulation_samples(
-                validated.opened,
-                validated.end_tick,
+                start,
+                end,
                 every_ticks,
                 seconds_per_tick,
                 options.frames_per_second,
@@ -631,7 +718,7 @@ pub fn export_cinema(
             }),
     };
     // Check external H.264 encoder before creating `out` or running replay.
-    let ffmpeg = if options.mp4 {
+    let ffmpeg = if options.mp4 || stream_mp4 {
         if let Some(why) = &withheld {
             return Err(conflict(format!(
                 "an MP4 encodes the export's y4m video, which this export withholds: {why}"
@@ -652,23 +739,32 @@ pub fn export_cinema(
             .unwrap_or_else(|| export_scratch_bytes(validated.size, with_video)),
     };
 
-    let video_path = out.join(VIDEO_FILE);
+    // Streamed video passed the constant-geometry and encoder checks above.
+    let concurrent_encoder_reservation_bytes = planned.first().filter(|_| stream_mp4).map(|first| {
+        streamed_mp4_reservation_bytes(first.drawable, counts.iter().sum())
+    });
+    let video_path = out.join(if stream_mp4 { ENCODED_FILE } else { VIDEO_FILE });
     let mut encoder = PngEncoder::new();
     let mut frames = Vec::with_capacity(planned.len());
     let mut color_mappings: Vec<String> = Vec::new();
     let mut field_mappings: Vec<String> = Vec::new();
 
+    let cpu_raster_threads =
+        if sample_every_ticks.is_some() && !fmn_render::metal::MetalRenderer::is_available() {
+            // Keep the independent frame raster within the requested worker count.
+            Some(options.cpu_workers.unwrap_or(NonZeroUsize::MIN))
+        } else {
+            None
+        };
     let replay_cfg = ReplayConfig {
+        cpu_raster_threads,
         cpu_workers: options.cpu_workers,
+        source_run: source_run.as_deref(),
         target_resolution,
-        extra_render_bytes,
+        extra_render_bytes: extra_render_bytes
+            .saturating_add(concurrent_encoder_reservation_bytes.unwrap_or(0)),
         camera: options.camera.as_ref(),
-        sample_every_ticks: match options.mode {
-            ExportMode::LiveCapture => None,
-            ExportMode::SimulationTime { every_ticks } => {
-                Some((every_ticks, options.frames_per_second))
-            }
-        },
+        simulation_frames: sample_every_ticks.map(|_| planned.as_slice()),
     };
     let (replayed, admitted, video) = replay_with(
         config,
@@ -682,6 +778,7 @@ pub fn export_cinema(
                     &video_path,
                     first.drawable,
                     options.frames_per_second,
+                    stream_mp4,
                 )?))
             } else {
                 Ok(None)
@@ -760,22 +857,12 @@ pub fn export_cinema(
             planned.len()
         )));
     }
-    let video = video
-        .map(|video| video.finish(options.frames_per_second, &counts))
-        .transpose()?;
-    let encoded = match (ffmpeg, &video) {
-        (Some(ffmpeg), Some(_)) => {
-            let path = out.join(ENCODED_FILE);
-            flife_cli::encode_y4m(&video_path, &path)?;
-            Some(ExportedEncoding {
-                file: ENCODED_FILE.to_owned(),
-                source: VIDEO_FILE.to_owned(),
-                ffmpeg,
-                settings: flife_cli::Y4M_TO_H264.join(" "),
-                sha256: file_sha256(&path)?,
-            })
+    let (video, encoded) = match video {
+        Some(video) => {
+            let (video, encoded) = video.finish(options.frames_per_second, &counts, ffmpeg)?;
+            (Some(video), encoded)
         }
-        _ => None,
+        None => (None, None),
     };
 
     let first = planned.first();
@@ -807,22 +894,34 @@ pub fn export_cinema(
         v2_features,
         v2_visual_mappings,
         from: validated.from,
+        replay_source_run: source_run.map(|directory| directory.display().to_string()),
         seed: validated.seed,
         ticks,
         end_tick: replayed.tick.get(),
         sample_every_ticks,
+        sample_tick_range,
         camera_keys: options.camera.as_ref().map(|path| path.keys.len()),
         seconds_per_tick,
         digest: replayed.digest,
         commands: replayed.commands,
-        renderer: "fmn-render Metal render_three_d_rgba8".to_owned(),
-        tone_mapping: "linear Rgba16F, clamped and sRGB-encoded to RGBA8 on the device \
-                       (fmn-render srgb8_from_f16)"
-            .to_owned(),
+        renderer: if cpu_raster_threads.is_some() {
+            "fmn-render CPU ThreeDJob::render"
+        } else {
+            "fmn-render Metal render_three_d_rgba8"
+        }
+        .to_owned(),
+        tone_mapping: if cpu_raster_threads.is_some() {
+            "linear Rgba16F to sRGB RGBA8 (fmn-frame rgba16f_to_rgba8)"
+        } else {
+            "linear Rgba16F, clamped and sRGB-encoded to RGBA8 on the device \
+             (fmn-render srgb8_from_f16)"
+        }
+        .to_owned(),
         projection: AffinityProjection::fixed().into(),
         color_mappings,
         field_mappings,
         admitted_peak_bytes: Some(admitted.peak_bytes),
+        concurrent_encoder_reservation_bytes,
         frame_encoder: "fmn-codec png, fast".to_owned(),
         wall_seconds,
         ticks_per_wall_second: (wall_seconds > 0.0).then(|| shown / wall_seconds),
@@ -889,10 +988,15 @@ pub fn slot_counts(walls: &[f64], fps: NonZeroU32) -> Result<Vec<u64>, CoreError
     }
 }
 
+enum VideoTarget {
+    Raw(BufWriter<File>),
+    Stream(StreamingMp4),
+}
+
 /// The video being written.
 struct Video {
     path: PathBuf,
-    out: BufWriter<File>,
+    out: VideoTarget,
     hash: Sha256Stream,
     size: [u32; 2],
     nv12: FrameBuffer,
@@ -900,15 +1004,19 @@ struct Video {
 }
 
 impl Video {
-    fn create(path: &Path, size: [u32; 2], fps: NonZeroU32) -> Result<Self, CoreError> {
+    fn create(path: &Path, size: [u32; 2], fps: NonZeroU32, streamed: bool) -> Result<Self, CoreError> {
         // Before the file, so a size the stream refuses leaves none.
         let header = y4m_header(size[0], size[1], (fps.get(), 1), Y4mColorspace::C420Mpeg2)
             .map_err(|error| CoreError::LayoutMismatch {
                 buffer: "export video header",
                 detail: error.to_string(),
             })?;
-        let file =
-            File::create_new(path).map_err(|error| storage("create the video", path, &error))?;
+        let out = if streamed {
+            VideoTarget::Stream(StreamingMp4::new(path)?)
+        } else {
+            let file = File::create_new(path).map_err(|error| storage("create the video", path, &error))?;
+            VideoTarget::Raw(BufWriter::new(file))
+        };
         let layout = FrameLayout::tight(PixelFormat::Nv12, size[0], size[1]).map_err(|error| {
             CoreError::LayoutMismatch {
                 buffer: "export video frame",
@@ -917,7 +1025,7 @@ impl Video {
         })?;
         let mut video = Self {
             path: path.to_owned(),
-            out: BufWriter::new(file),
+            out,
             hash: Sha256Stream::new(),
             size,
             nv12: FrameBuffer::new(layout),
@@ -929,9 +1037,11 @@ impl Video {
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.hash.update(bytes);
-        self.out
-            .write_all(bytes)
-            .map_err(|error| storage("write the video", &self.path, &error))
+        match &mut self.out {
+            VideoTarget::Raw(file) => file.write_all(bytes),
+            VideoTarget::Stream(encoder) => encoder.write_all(bytes),
+        }
+        .map_err(|error| storage("write the video", &self.path, &error))
     }
 
     /// Fill the next `slots` slots with `rgba`.
@@ -964,18 +1074,50 @@ impl Video {
         Ok(())
     }
 
-    fn finish(self, fps: NonZeroU32, counts: &[u64]) -> Result<ExportedVideo, CoreError> {
-        let path = self.path;
-        let file = self
-            .out
-            .into_inner()
-            .map_err(|error| storage("write the video", &path, error.error()))?;
-        file.sync_all()
-            .map_err(|error| storage("write the video", &path, &error))?;
-        Ok(ExportedVideo {
-            file: VIDEO_FILE.to_owned(),
-            encoder: "fmn-codec y4m".to_owned(),
-            colorspace: "C420mpeg2".to_owned(),
+    fn finish(
+        self,
+        fps: NonZeroU32,
+        counts: &[u64],
+        ffmpeg: Option<String>,
+    ) -> Result<(ExportedVideo, Option<ExportedEncoding>), CoreError> {
+        let raw_digest = self.hash.finish().to_hex();
+        let streamed = matches!(&self.out, VideoTarget::Stream(_));
+        match self.out {
+            VideoTarget::Raw(out) => {
+                let file = out.into_inner().map_err(|error| storage("write the video", &self.path, error.error()))?;
+                file.sync_all().map_err(|error| storage("write the video", &self.path, &error))?;
+            }
+            VideoTarget::Stream(encoder) => encoder.finish()?,
+        }
+        let encoded = if let Some(version) = ffmpeg {
+            let path = self.path.with_file_name(ENCODED_FILE);
+            if !streamed {
+                flife_cli::encode_y4m(&self.path, &path)?;
+            }
+            Some(ExportedEncoding {
+                file: ENCODED_FILE.to_owned(),
+                source: if streamed { "y4m:stdin" } else { VIDEO_FILE }.to_owned(),
+                source_sha256: streamed.then(|| raw_digest.clone()),
+                ffmpeg: version,
+                settings: if streamed {
+                    StreamingMp4::arguments().collect::<Vec<_>>().join(" ")
+                } else {
+                    flife_cli::Y4M_TO_H264.join(" ")
+                },
+                sha256: file_sha256(&path)?,
+            })
+        } else {
+            None
+        };
+        let (file, encoder, colorspace, sha256) = match (streamed, &encoded) {
+            (true, Some(mp4)) => (ENCODED_FILE, "ffmpeg libx264", "yuv420p", mp4.sha256.clone()),
+            (true, None) => return Err(conflict("missing streamed MP4 encoder information".into())),
+            (false, _) => (VIDEO_FILE, "fmn-codec y4m", "C420mpeg2", raw_digest),
+        };
+        let video = ExportedVideo {
+            file: file.to_owned(),
+            encoder: encoder.to_owned(),
+            colorspace: colorspace.to_owned(),
             matrix: "bt709".to_owned(),
             range: "limited".to_owned(),
             chroma_siting: "left".to_owned(),
@@ -984,8 +1126,9 @@ impl Video {
             slots: counts.iter().sum(),
             repeated: counts.iter().map(|&count| count.saturating_sub(1)).sum(),
             dropped: counts.iter().filter(|&&count| count == 0).count() as u64,
-            sha256: self.hash.finish().to_hex(),
-        })
+            sha256,
+        };
+        Ok((video, encoded))
     }
 }
 

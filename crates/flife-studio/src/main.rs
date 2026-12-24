@@ -69,9 +69,14 @@
 //! timeline's header names where the session started: DIR's absolute path,
 //! the checkpoint restored and the tick opened at. The checkpoint is pinned
 //! so retention keeps it, and `--export` (with DIR's `config.toml` as the
-//! configuration) restores it and replays from there.
+//! configuration) restores it and replays from there. New resumed timelines
+//! also record the checkpoint's SHA-256. After moving the run, pass its new
+//! location as `--export-source-run DIR`; replay verifies the recorded
+//! checkpoint before creating the export.
 
 #![forbid(unsafe_code)]
+
+mod live_study;
 
 use std::io::{BufWriter, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -92,11 +97,11 @@ use flife_engine::{Followed, OrganismSnapshot, ReproductionOutcome};
 use flife_render::{AffinityProjection, Metrics};
 use flife_runtime::Outcome;
 use flife_studio::{
-    Brush, BrushPreview, CinemaOptions, ClockMeter, ClockReading, ColorMapping, End,
-    ExportManifest, ExportMode, FieldMapping, FrameTimeSummary, FrameTimes, Inspected, Intent,
-    Look, Measuring, MoveLatencyBound, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
+    Brush, BrushPreview, CameraInput, CameraTimes, CinemaOptions, ClockMeter, ClockReading,
+    ColorMapping, End, ExportManifest, ExportMode, FieldMapping, FrameTimeSummary, FrameTimes,
+    Inspected, Intent, Look, Measuring, OverlayState, Particles, Resumed, STUDIO_SCHEMA, Status,
     Stroke, Studio, StudioOptions, Style, Surface, Telemetry, TimelineRecord, legends,
-    overlay_text, parse_cinema_resolution, write_timeline_record,
+    overlay_text, parse_cinema_resolution, source_lines, write_timeline_record,
 };
 use fmn_render::metal::{InputEvent, LogicalPoint, Modifiers, ScrollUnit};
 use serde::Serialize;
@@ -180,6 +185,13 @@ struct Cli {
     /// posts input (FL-024's frame study).
     #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     offscreen: Option<f64>,
+    /// Measure actual scientific work and presentations in a native window
+    /// for SECONDS after warmup, emit a live-interval record and close.
+    #[arg(long, value_name = "SECONDS", conflicts_with_all = ["offscreen", "export", "list_features"])]
+    live_seconds: Option<NonZeroU64>,
+    /// Run the native window this many seconds before measuring it.
+    #[arg(long, value_name = "SECONDS", requires = "live_seconds")]
+    live_warmup_seconds: Option<u64>,
     /// Device pixels a point offscreen, as a screen's backing scale.
     #[arg(long, default_value = "2", requires = "offscreen")]
     scale: NonZeroU32,
@@ -223,6 +235,10 @@ struct Cli {
     /// before anything is written.
     #[arg(long, requires = "export")]
     export_mp4: bool,
+    /// Encode capture.mp4 during replay and keep the lossless PNG frames.
+    /// Pipes the raw video to ffmpeg without creating capture.y4m.
+    #[arg(long, requires = "export", conflicts_with = "export_mp4")]
+    export_stream_mp4: bool,
     /// Override the exported Cinema frame resolution (`1080p`, `4k`
     /// (`3840x2160`), `4k-square` (`2160x2160`), or `WIDTHxHEIGHT`, FL-050).
     /// Admitted up front against `[execution] maximum_total_bytes` (FL-043,
@@ -231,12 +247,21 @@ struct Cli {
     export_size: Option<[u32; 2]>,
     /// Export in exact simulation-time mode (FL-050, plan §13.8): sample one
     /// frame every N committed ticks (0 dropped, 0 repeated video slots).
+    /// Uses the FrankenManim CPU renderer on hosts without Metal.
     #[arg(long, value_name = "TICKS", requires = "export")]
     export_every_ticks: Option<NonZeroU64>,
+    /// Sample only this inclusive absolute tick range. Frame zero shows START.
+    /// END is sampled when it falls on the requested cadence.
+    #[arg(long, value_name = "START..=END", requires = "export_every_ticks", value_parser = parse_export_tick_range)]
+    export_tick_range: Option<[u64; 2]>,
     /// JSON camera keyframe path (`flife render --camera` format) evaluated
     /// smoothly across integer ticks during Cinema export (FL-050, G10).
     #[arg(long, value_name = "FILE", requires = "export")]
     export_camera: Option<PathBuf>,
+    /// Read a resumed timeline's checkpoint from this relocated run. Its
+    /// contents must match the checkpoint SHA-256 recorded in the timeline.
+    #[arg(long, value_name = "DIR", requires = "export")]
+    export_source_run: Option<PathBuf>,
     /// Keep the session in run directory DIR (FL-024), which must be
     /// absent or empty: `flife resume`, `branch` and `inspect` take it.
     #[arg(long, value_name = "DIR", conflicts_with = "export")]
@@ -378,6 +403,22 @@ fn storage(operation: &'static str, path: &Path, error: &std::io::Error) -> Core
     }
 }
 
+fn parse_export_tick_range(text: &str) -> Result<[u64; 2], String> {
+    let (start, end) = text
+        .split_once("..=")
+        .ok_or_else(|| format!("expected START..=END, got `{text}`"))?;
+    let start = start
+        .parse::<u64>()
+        .map_err(|_| format!("invalid starting tick `{start}`"))?;
+    let end = end
+        .parse::<u64>()
+        .map_err(|_| format!("invalid ending tick `{end}`"))?;
+    if start > end {
+        return Err(format!("starting tick {start} exceeds ending tick {end}"));
+    }
+    Ok([start, end])
+}
+
 /// `--export`: replay `timeline` and export it to `out`.
 fn export_timeline(config: &ValidatedConfig, cli: &Cli, timeline: &Path, out: &Path) -> ExitCode {
     let text = match std::fs::read_to_string(timeline) {
@@ -413,13 +454,26 @@ fn export_timeline(config: &ValidatedConfig, cli: &Cli, timeline: &Path, out: &P
         mode: cli
             .export_every_ticks
             .map_or(ExportMode::LiveCapture, |every_ticks| {
-                ExportMode::SimulationTime { every_ticks }
+                match cli.export_tick_range {
+                    Some([start_tick, end_tick]) => ExportMode::SimulationInterval {
+                        start_tick,
+                        end_tick,
+                        every_ticks,
+                    },
+                    None => ExportMode::SimulationTime { every_ticks },
+                }
             }),
         resolution: cli.export_size,
         pixels_per_point: None,
         camera,
+        source_run: cli.export_source_run.clone(),
     };
-    match flife_studio::export_cinema(config, &text, &options, out) {
+    let result = if cli.export_stream_mp4 {
+        flife_studio::export_cinema_streamed_mp4(config, &text, &options, out)
+    } else {
+        flife_studio::export_cinema(config, &text, &options, out)
+    };
+    match result {
         Ok(manifest) => {
             print(&export_record(&manifest, out));
             ExitCode::SUCCESS
@@ -434,6 +488,7 @@ fn export_record<'a>(manifest: &'a ExportManifest, out: &Path) -> Record<'a> {
         mode: &manifest.mode,
         out: out.display().to_string(),
         timeline_sha256: &manifest.timeline_sha256,
+        replay_source_run: manifest.replay_source_run.as_deref(),
         frames: manifest.frames.len(),
         ticks: manifest.ticks,
         end_tick: manifest.end_tick,
@@ -469,39 +524,6 @@ impl Xorshift {
         #[expect(clippy::cast_precision_loss, reason = "53 bits fit an f64 exactly")]
         let unit = (self.0 >> 11) as f64 / (1_u64 << 53) as f64;
         unit
-    }
-}
-
-/// A frame as its call prepared it, for the accounts of its draw: in a
-/// pipelined Studio (FL-034), the next call's.
-#[derive(Debug, Clone, Copy)]
-struct Prepared {
-    /// Before its call polled its input.
-    polled: Instant,
-    /// Whether a camera move changed its view.
-    moved: bool,
-    /// With `--offscreen-zooms`, the arrival of the move its call drained.
-    drained: Option<Instant>,
-}
-
-impl Prepared {
-    /// Account for its draw, which ended its work at `ended`: the camera
-    /// moves' latency bound, and the latency of the move it drained.
-    fn account(
-        self,
-        bound: &mut MoveLatencyBound,
-        bounds: &mut FrameTimes,
-        latency: &mut FrameTimes,
-        ended: Instant,
-        drawn: bool,
-    ) {
-        if let Some(took) = bound.frame(self.polled, ended, self.moved, drawn) {
-            bounds.record(took);
-        }
-        if let Some(at) = self.drained {
-            // Its call drained the move, and it drew it.
-            latency.record(ended.saturating_duration_since(at));
-        }
     }
 }
 
@@ -552,6 +574,23 @@ impl ProjectionRecord {
             matrix: projection.matrix,
             divisor: projection.divisor,
             affinity_limit: config.config().chemistry.affinity_norm_limit,
+        }
+    }
+}
+
+/// Exact holdings of each field carrier, independently of the aggregate's
+/// summation order. An unavailable trail carrier is null, an empty one zero.
+#[derive(Serialize)]
+struct FieldCarriersRecord {
+    nutrient: f64,
+    trail: Option<f64>,
+}
+
+impl From<flife_field::CarrierEnergy> for FieldCarriersRecord {
+    fn from(energy: flife_field::CarrierEnergy) -> Self {
+        Self {
+            nutrient: energy.nutrient,
+            trail: energy.trail,
         }
     }
 }
@@ -653,6 +692,17 @@ enum Record<'a> {
         why: Option<&'static str>,
         detail: Option<String>,
     },
+    SourceInspected {
+        schema: &'static str,
+        source: u32,
+        seen_tick: u64,
+        tick: Option<u64>,
+        /// Predicted next injection midpoint under committed settings.
+        center: Option<[f64; 2]>,
+        power: Option<f64>,
+        direction: Option<[f64; 32]>,
+        sigma: Option<f64>,
+    },
     Inspected {
         schema: &'static str,
         organism: u64,
@@ -691,6 +741,7 @@ enum Record<'a> {
         lineages: u64,
         cells: u64,
         field_energy: f64,
+        field_carriers: FieldCarriersRecord,
     },
     /// A follow's answer (plan §2.2): the session's world follows the line
     /// of descent from `origin`, selected on the epoch of `seen_tick`, from
@@ -727,12 +778,17 @@ enum Record<'a> {
         behind_ticks: Option<u64>,
         evaluations: Option<u64>,
         evaluations_per_second: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        controller_work: Option<flife_studio::ControllerWork>,
     },
     /// Plan §14.1's persistent telemetry, from the shown epoch.
     Telemetry {
         schema: &'static str,
         shown_tick: u64,
         live: u64,
+        organism_energy: f64,
+        field_energy: f64,
+        field_carriers: FieldCarriersRecord,
         parameters: u64,
         genome_logical_bytes: u64,
         genome_allocated_bytes: u64,
@@ -765,6 +821,9 @@ enum Record<'a> {
         center: [f64; 2],
         zoom: f64,
         input_dropped: u64,
+        /// Cumulative poll-drain to successful draw for manual camera changes.
+        camera_response: Option<FrameTimeSummary>,
+        camera_latency_bound: Option<FrameTimeSummary>,
         upload_bytes: u64,
         peak_upload_bytes: u64,
         readback_bytes: u64,
@@ -808,6 +867,8 @@ enum Record<'a> {
         camera_moves: Option<u64>,
         camera_moves_unmoved: Option<u64>,
         camera_latency: Option<FrameTimeSummary>,
+        /// Earliest observed camera input to the draw that made it visible.
+        camera_response: Option<FrameTimeSummary>,
         /// In a window or offscreen, each drawn camera move's latency bound:
         /// from the poll before the one that drained it to the end of the
         /// frame that drew it (`MoveLatencyBound`); absent before a move is
@@ -833,6 +894,9 @@ enum Record<'a> {
         mode: &'a str,
         out: String,
         timeline_sha256: &'a str,
+        /// The verified source location selected by `--export-source-run`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replay_source_run: Option<&'a str>,
         frames: usize,
         /// The ticks of the first and last frames.
         ticks: [u64; 2],
@@ -860,10 +924,24 @@ enum Record<'a> {
 /// A stroke's payload, its absent fields null (FL-022).
 #[derive(Serialize, Default)]
 struct Payload {
+    /// The chosen stable donor for a clone introduction; absent for the
+    /// existing brushes so their records keep their shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    donor: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    power: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displacement: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carrier: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fraction: Option<f64>,
     cell: Option<[u32; 2]>,
     amount: Option<f64>,
-    /// The material's composition per unit energy.
-    direction: Option<[f64; 32]>,
+    /// Local composition per unit energy: 32 material or eight trail components.
+    direction: Option<Vec<f64>>,
     center: Option<[f64; 2]>,
     radius: Option<f64>,
     /// Where a removal sends the removed organisms' energy: `recycle`,
@@ -877,6 +955,24 @@ struct Payload {
 impl Payload {
     fn of(stroke: Stroke) -> Self {
         match stroke {
+            Stroke::SourceEdit {
+                source,
+                power,
+                direction,
+            } => Self {
+                source: Some(source),
+                power: Some(power),
+                direction: Some(direction.to_vec()),
+                ..Self::default()
+            },
+            Stroke::SourceShift {
+                source,
+                displacement,
+            } => Self {
+                source: Some(source),
+                displacement: Some(displacement),
+                ..Self::default()
+            },
             Stroke::Energy { cell, amount } => Self {
                 cell: Some(cell),
                 amount: Some(amount),
@@ -909,7 +1005,7 @@ impl Payload {
             } => Self {
                 cell: Some(cell),
                 amount: Some(amount),
-                direction: Some(direction),
+                direction: Some(direction.to_vec()),
                 ..Self::default()
             },
             Stroke::MaterialRegion {
@@ -921,7 +1017,31 @@ impl Payload {
                 center: Some(center),
                 radius: Some(radius),
                 amount: Some(amount),
-                direction: Some(direction),
+                direction: Some(direction.to_vec()),
+                ..Self::default()
+            },
+            Stroke::TrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => Self {
+                center: Some(center),
+                radius: Some(radius),
+                amount: Some(amount),
+                direction: Some(direction.to_vec()),
+                ..Self::default()
+            },
+            Stroke::DepleteField {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => Self {
+                center: Some(center),
+                radius: Some(radius),
+                fraction: Some(fraction),
+                carrier: Some(carrier.name()),
                 ..Self::default()
             },
             Stroke::Introduction {
@@ -929,6 +1049,18 @@ impl Payload {
                 count,
                 energy,
             } => Self {
+                cell: Some(cell),
+                count: Some(count),
+                endowment: Some(energy),
+                ..Self::default()
+            },
+            Stroke::Cloning {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Self {
+                donor: Some(donor.get()),
                 cell: Some(cell),
                 count: Some(count),
                 endowment: Some(energy),
@@ -1486,12 +1618,12 @@ fn main() -> ExitCode {
     let mut summary = Instant::now();
     let mut clocks = ClockMeter::new(config.report().timestep);
     if model.presentation.show_clock_telemetry {
-        let _ = clocks.read(
+        let _ = clocks.read_epoch(
             summary,
             studio.committed().map_or(Tick::ZERO, |epoch| epoch.tick),
             studio.tally().drawn(),
             None,
-            evaluated(&studio),
+            studio.display_pair().1.metrics(),
         );
     }
     let mut selected = None;
@@ -1526,16 +1658,14 @@ fn main() -> ExitCode {
             return code;
         }
     };
-    let (mut times, mut latency, mut bounds, mut prepares, mut devices) = match FrameTimes::new()
-        .and_then(|a| {
-            Ok((
-                a,
-                FrameTimes::new()?,
-                FrameTimes::new()?,
-                FrameTimes::new()?,
-                FrameTimes::new()?,
-            ))
-        }) {
+    let (mut times, mut camera, mut prepares, mut devices) = match FrameTimes::new().and_then(|a| {
+        Ok((
+            a,
+            CameraTimes::new()?,
+            FrameTimes::new()?,
+            FrameTimes::new()?,
+        ))
+    }) {
         Ok(all) => all,
         Err(error) => {
             let code = fail(error.kind(), error.to_string(), 1);
@@ -1543,9 +1673,7 @@ fn main() -> ExitCode {
             return code;
         }
     };
-    // Every drawn camera move's latency bound, a window's included, whose
-    // input carries no event time (FL-024's G6).
-    let mut bound = MoveLatencyBound::new();
+    let mut camera_line = String::new();
     // `--offscreen-zooms`: the arrival of the move posted for the next
     // frame, the moves posted and those that did not move the view.
     let mut arrived: Option<Instant> = None;
@@ -1555,7 +1683,29 @@ fn main() -> ExitCode {
     // prepared it (FL-034): the frame in flight's poll, whether it moved
     // the view, and the arrival of the move it drained wait for its draw.
     let pipelined = studio.pipelined();
-    let mut flight: Option<Prepared> = None;
+    let mut flight: Option<CameraInput> = None;
+    let mut live = match cli
+        .live_seconds
+        .map(|seconds| {
+            live_study::LiveStudy::start(
+                &studio,
+                Duration::from_secs(cli.live_warmup_seconds.unwrap_or(0)),
+                Duration::from_secs(seconds.get()),
+            )
+        })
+        .transpose()
+    {
+        Ok(live) => live,
+        Err(error) => {
+            let code = fail(error.kind(), error.to_string(), 2);
+            let _ = studio.close();
+            return code;
+        }
+    };
+    let deadline = live
+        .as_ref()
+        .map(live_study::LiveStudy::deadline)
+        .or(deadline);
     while !studio.should_close() && deadline.is_none_or(|deadline| Instant::now() < deadline) {
         let started = Instant::now();
         let frame = match studio.frame() {
@@ -1566,7 +1716,6 @@ fn main() -> ExitCode {
                 return code;
             }
         };
-        let ended = Instant::now();
         if let Some(prepare) = frame.prepare {
             prepares.record(prepare);
         }
@@ -1578,10 +1727,10 @@ fn main() -> ExitCode {
         if drained.is_some() && !frame.moved {
             unmoved += 1;
         }
-        let prepared = Prepared {
+        let prepared = CameraInput {
             polled: started,
-            moved: frame.moved,
-            drained,
+            observed: frame.moved.then_some(frame.input_drained_at),
+            posted: drained,
         };
         // The frame this call drew: its own, or the one in flight.
         let completed = if pipelined {
@@ -1590,7 +1739,10 @@ fn main() -> ExitCode {
             Some(prepared)
         };
         if let Some(completed) = completed {
-            completed.account(&mut bound, &mut bounds, &mut latency, ended, frame.drawn);
+            camera.account(completed, frame.drawn_at);
+        }
+        if let Some(live) = &mut live {
+            live.frame(prepared, completed, frame.drawn_at);
         }
         let mut reported = false;
         // A step moves the world, and a command finishing may change what
@@ -1647,6 +1799,7 @@ fn main() -> ExitCode {
         }
         if moved_on {
             studio.measure_again();
+            studio.source_again();
         }
         if frame.restyled {
             let style = studio.view().style();
@@ -1686,6 +1839,16 @@ fn main() -> ExitCode {
             telemetry_metrics = Some(*studio.display_pair().1.metrics());
             let tally = studio.tally();
             let viewport = studio.view().viewport();
+            let response = camera.response();
+            let latency_bound = camera.bound();
+            if model.presentation.show_clock_telemetry
+                && let Some(response) = response
+            {
+                camera_line = format!(
+                    "\nCamera input drain to draw p95 {:.1} ms ({} draws)",
+                    response.p95_ms, response.frames
+                );
+            }
             print(&Record::Frame {
                 schema: STUDIO_SCHEMA,
                 frames: tally.frames,
@@ -1698,17 +1861,19 @@ fn main() -> ExitCode {
                 center: viewport.center(),
                 zoom: viewport.zoom(),
                 input_dropped: studio.input_dropped(),
+                camera_response: response,
+                camera_latency_bound: latency_bound,
                 upload_bytes: tally.upload_bytes,
                 peak_upload_bytes: tally.peak_upload_bytes,
                 readback_bytes: tally.readback_bytes,
             });
             if model.presentation.show_clock_telemetry
-                && let Some(reading) = clocks.read(
+                && let Some(reading) = clocks.read_epoch(
                     summary,
                     studio.committed().map_or(Tick::ZERO, |epoch| epoch.tick),
                     tally.drawn(),
                     frame.shown.map(|shown| shown.tick),
-                    evaluated(&studio),
+                    studio.display_pair().1.metrics(),
                 )
             {
                 print(&clock_record(&reading));
@@ -1729,6 +1894,7 @@ fn main() -> ExitCode {
                     studio.inspect_selected();
                 }
                 studio.measure_again();
+                studio.source_again();
             }
         }
         if overlay_tick.is_none() {
@@ -1748,7 +1914,7 @@ fn main() -> ExitCode {
             let _ = studio.close();
             return code;
         };
-        let text = overlay_text(&OverlayState {
+        let mut text = overlay_text(&OverlayState {
             paused,
             shown: overlay_tick,
             clock: last_clock.as_ref(),
@@ -1766,7 +1932,7 @@ fn main() -> ExitCode {
             selected,
             inspected: inspected
                 .as_ref()
-                .filter(|(organism, _)| selected == Some(*organism))
+                .filter(|(organism, _)| armed != Some(Brush::Source) && selected == Some(*organism))
                 .map(|(_, snapshot)| snapshot.as_deref().map_or(Inspected::Gone, Inspected::Read)),
             telemetry: telemetry_metrics.as_ref().map(|metrics| Telemetry {
                 metrics,
@@ -1778,6 +1944,11 @@ fn main() -> ExitCode {
                 checkpoint: checkpoint.map(|(_, tick)| tick),
             }),
         });
+        text.push_str(&camera_line);
+        if let Some(editor) = studio.source_editor() {
+            text.push('\n');
+            text.push_str(&source_lines(editor, studio.source_drag_displacement()));
+        }
         let swatches: Vec<[u8; 3]> = legend
             .swatches
             .iter()
@@ -1803,7 +1974,7 @@ fn main() -> ExitCode {
             break;
         }
         slot = next_slot(slot, period, Instant::now());
-        let next = slot;
+        let next = deadline.map_or(slot, |end| end.min(slot));
         if cli.offscreen_zooms && studio.tally().frames.is_multiple_of(3) {
             // Uniformly over this frame's interval; a moment already past
             // is posted now, as the queue would have held it.
@@ -1835,11 +2006,13 @@ fn main() -> ExitCode {
             std::thread::sleep(rest);
         }
     }
+    if let Some(live) = live {
+        print(&live.finish(config.report().timestep, studio.should_close()));
+    }
     // The frame still in flight (FL-034) is drawn before the Studio closes;
     // a closed window's is not.
     match studio.drain() {
         Ok(Some(drew)) => {
-            let ended = Instant::now();
             if let Some(prepare) = drew.prepare {
                 prepares.record(prepare);
             }
@@ -1847,7 +2020,7 @@ fn main() -> ExitCode {
                 devices.record(device);
             }
             if let Some(completed) = flight.take() {
-                completed.account(&mut bound, &mut bounds, &mut latency, ended, drew.drawn);
+                camera.account(completed, drew.drawn_at);
             }
         }
         Ok(None) => {}
@@ -1907,8 +2080,9 @@ fn main() -> ExitCode {
                 frame_device: devices.summary(),
                 camera_moves: cli.offscreen_zooms.then_some(moves),
                 camera_moves_unmoved: cli.offscreen_zooms.then_some(unmoved),
-                camera_latency: latency.summary(),
-                camera_latency_bound: bounds.summary(),
+                camera_latency: camera.latency(),
+                camera_response: camera.response(),
+                camera_latency_bound: camera.bound(),
                 checkpoint_tick: checkpoint.map(|(_, tick)| tick.get()),
             });
             ExitCode::SUCCESS
@@ -2033,6 +2207,20 @@ fn status_record(status: &Status) -> Record<'static> {
                 }
             }
         }
+        Status::SourceInspected {
+            source,
+            seen,
+            snapshot,
+        } => Record::SourceInspected {
+            schema: STUDIO_SCHEMA,
+            source: *source,
+            seen_tick: seen.get(),
+            tick: snapshot.as_ref().map(|snapshot| snapshot.tick.get()),
+            center: snapshot.as_ref().map(|snapshot| snapshot.center),
+            power: snapshot.as_ref().map(|snapshot| snapshot.power),
+            direction: snapshot.as_ref().map(|snapshot| snapshot.direction),
+            sigma: snapshot.as_ref().map(|snapshot| snapshot.sigma),
+        },
         Status::Inspected {
             organism,
             seen,
@@ -2089,6 +2277,7 @@ fn status_record(status: &Status) -> Record<'static> {
             lineages: measurement.lineages,
             cells: measurement.cells,
             field_energy: measurement.field_energy,
+            field_carriers: measurement.carrier_energy.into(),
         },
         Status::Following { seen, line } => Record::Following {
             schema: STUDIO_SCHEMA,
@@ -2126,17 +2315,8 @@ fn clock_record(reading: &ClockReading) -> Record<'static> {
         behind_ticks: reading.behind,
         evaluations: reading.evaluations,
         evaluations_per_second: reading.evaluations_per_second,
+        controller_work: reading.controller_work,
     }
-}
-
-/// The shown epoch's controller evaluations, if its tally has them.
-fn evaluated(studio: &Studio) -> Option<u64> {
-    studio
-        .display_pair()
-        .1
-        .metrics()
-        .tally
-        .map(|tally| tally.evaluations)
 }
 
 fn telemetry_record(
@@ -2150,6 +2330,9 @@ fn telemetry_record(
         schema: STUDIO_SCHEMA,
         shown_tick: metrics.tick.get(),
         live: metrics.live,
+        organism_energy: metrics.organism_energy,
+        field_energy: metrics.field_energy,
+        field_carriers: metrics.carrier_energy.into(),
         parameters: metrics.parameters,
         genome_logical_bytes: metrics.genome_logical_bytes,
         genome_allocated_bytes: metrics.genome_allocated_bytes,
@@ -2169,9 +2352,8 @@ fn telemetry_record(
         faulted: metrics.faulted,
         capacity_pauses,
         full_evaluations_per_second: clock
-            .and_then(|clock| clock.evaluations_per_second)
-            .filter(|_| metrics.live > 0)
-            .map(|rate| rate / metrics.live as f64),
+            .and_then(|clock| clock.controller_work)
+            .and_then(|work| work.full_evaluations_per_second),
     }
 }
 
@@ -2471,6 +2653,24 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn bounded_native_window_arguments() {
+        let parse = |args: &[&str]| {
+            super::Cli::try_parse_from(["flife-studio", "preset.toml"].iter().chain(args).copied())
+        };
+        let cli = parse(&["--live-seconds", "600", "--live-warmup-seconds", "30"])
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(cli.live_seconds.map(std::num::NonZeroU64::get), Some(600));
+        assert_eq!(cli.live_warmup_seconds, Some(30));
+        for args in [
+            &["--live-seconds", "0"][..],
+            &["--live-warmup-seconds", "10"],
+            &["--offscreen", "4", "--live-seconds", "5"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn offscreen_arguments_are_parsed_and_refused() {
         let parse = |args: &[&str]| {
             super::Cli::try_parse_from(["flife-studio", "preset.toml"].iter().chain(args).copied())
@@ -2515,6 +2715,20 @@ mod tests {
             (cli.export.as_deref(), cli.out.as_deref(), cli.export_fps),
             (Some("t".as_ref()), Some("d".as_ref()), None)
         );
+        assert!(cli.export_source_run.is_none());
+        let cli = parse(&[
+            "--export",
+            "t",
+            "--out",
+            "d",
+            "--export-source-run",
+            "moved-run",
+        ])
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            cli.export_source_run.as_deref(),
+            Some(std::path::Path::new("moved-run"))
+        );
         let cli = parse(&["--export", "t", "--out", "d", "--export-fps", "60"])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(cli.export_fps.map(std::num::NonZeroU32::get), Some(60));
@@ -2522,11 +2736,26 @@ mod tests {
         let cli = parse(&["--export", "t", "--out", "d", "--export-mp4"])
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(cli.export_mp4);
+        assert!(
+            parse(&["--export", "t", "--out", "d", "--export-stream-mp4"])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .export_stream_mp4
+        );
         for args in [
+            &["--export-stream-mp4"][..],
+            &[
+                "--export",
+                "t",
+                "--out",
+                "d",
+                "--export-mp4",
+                "--export-stream-mp4",
+            ],
             // An export needs its directory, and the directory its export.
             &["--export", "t"][..],
             &["--out", "d"],
             &["--export-fps", "30"],
+            &["--export-source-run", "moved-run"],
             &["--export-mp4"],
             &["--offscreen", "1", "--export-mp4"],
             &["--export", "t", "--out", "d", "--export-fps", "0"],
@@ -2608,6 +2837,18 @@ mod tests {
             })),
             expected
         );
+        let trail_direction = [0.6, 0.0, 0.0, -0.0, 0.0, 0.0, 0.0, -0.8];
+        expected["brush"] = json!("trail");
+        expected["direction"] = json!(trail_direction);
+        assert_eq!(
+            line(&submitted(Stroke::TrailRegion {
+                center: [1.5, 2.5],
+                radius: 3.0,
+                amount: 64.0,
+                direction: trail_direction,
+            })),
+            expected
+        );
         expected["brush"] = json!("energy");
         expected["direction"] = Value::Null;
         assert_eq!(
@@ -2676,6 +2917,7 @@ mod tests {
             behind: Some(1),
             evaluations: Some(4_096),
             evaluations_per_second: Some(3_276.8),
+            controller_work: None,
         };
         let record = serde_json::to_value(super::clock_record(&reading)).unwrap_or(Value::Null);
         assert_eq!(
@@ -2694,6 +2936,41 @@ mod tests {
                 "behind_ticks": 1,
                 "evaluations": 4096,
                 "evaluations_per_second": 3276.8
+            })
+        );
+    }
+
+    #[test]
+    fn submitted_clone_records_keep_the_full_donor_and_external_endowment() {
+        let record = line(&Status::Submitted {
+            command: CommandId::new(7),
+            stroke: Stroke::Cloning {
+                donor: flife_core::ids::OrganismId::new(u64::MAX),
+                cell: [9, 1],
+                count: 3,
+                energy: 2.25,
+            },
+            seen: Tick::new(4),
+            effective: Tick::new(5),
+        });
+        assert_eq!(
+            record,
+            json!({
+                "record": "submitted",
+                "schema": "frankenlife.studio.v1",
+                "command": 7,
+                "brush": "cloning",
+                "donor": u64::MAX,
+                "cell": [9, 1],
+                "amount": null,
+                "direction": null,
+                "center": null,
+                "radius": null,
+                "disposition": null,
+                "count": 3,
+                "endowment": 2.25,
+                "seen_tick": 4,
+                "effective_tick": 5
             })
         );
     }
@@ -2743,35 +3020,61 @@ mod tests {
     /// measurement's own.
     #[test]
     fn measured_records_carry_the_disk_and_what_it_holds() {
-        let measurement = flife_engine::RegionMeasurement {
-            tick: Tick::new(5_120),
-            center: [12.3, 45.6],
-            radius: 4.56,
-            organisms: 17,
-            organism_energy: 41.23,
-            lineages: 3,
-            cells: 1_064,
-            field_energy: 812.46,
-        };
-        assert_eq!(
-            line(&Status::Measured {
-                seen: Tick::new(5_118),
-                measurement,
-            }),
-            json!({
-                "record": "measured",
-                "schema": "frankenlife.studio.v1",
-                "seen_tick": 5_118,
-                "tick": 5_120,
-                "center": [12.3, 45.6],
-                "radius": 4.56,
-                "organisms": 17,
-                "organism_energy": 41.23,
-                "lineages": 3,
-                "cells": 1_064,
-                "field_energy": 812.46
-            })
-        );
+        for (carrier_energy, carriers) in [
+            (
+                flife_field::CarrierEnergy {
+                    nutrient: 812.46,
+                    trail: None,
+                },
+                json!({ "nutrient": 812.46, "trail": null }),
+            ),
+            (
+                flife_field::CarrierEnergy {
+                    nutrient: 812.46,
+                    trail: Some(0.0),
+                },
+                json!({ "nutrient": 812.46, "trail": 0.0 }),
+            ),
+            (
+                flife_field::CarrierEnergy {
+                    nutrient: 700.21,
+                    trail: Some(112.25),
+                },
+                json!({ "nutrient": 700.21, "trail": 112.25 }),
+            ),
+        ] {
+            let measurement = flife_engine::RegionMeasurement {
+                tick: Tick::new(5_120),
+                center: [12.3, 45.6],
+                radius: 4.56,
+                organisms: 17,
+                organism_energy: 41.23,
+                lineages: 3,
+                cells: 1_064,
+                field_energy: 812.46,
+                carrier_energy,
+            };
+            assert_eq!(
+                line(&Status::Measured {
+                    seen: Tick::new(5_118),
+                    measurement,
+                }),
+                json!({
+                    "record": "measured",
+                    "schema": "frankenlife.studio.v1",
+                    "seen_tick": 5_118,
+                    "tick": 5_120,
+                    "center": [12.3, 45.6],
+                    "radius": 4.56,
+                    "organisms": 17,
+                    "organism_energy": 41.23,
+                    "lineages": 3,
+                    "cells": 1_064,
+                    "field_energy": 812.46,
+                    "field_carriers": carriers
+                })
+            );
+        }
     }
 
     /// Plan §13.4: the `open` record carries the affinity projection's
@@ -2815,6 +3118,42 @@ mod tests {
                     "matrix": matrix,
                     "divisor": 32.0_f64.sqrt(),
                     "affinity_limit": limit
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn field_depletion_submission_records_include_the_explicit_carrier_and_fraction() {
+        for (carrier, name, brush) in [
+            (
+                flife_engine::FieldCarrier::Nutrient,
+                "nutrient",
+                "deplete-nutrient",
+            ),
+            (flife_engine::FieldCarrier::Trail, "trail", "deplete-trail"),
+        ] {
+            let record = line(&Status::Submitted {
+                command: CommandId::new(7),
+                stroke: Stroke::DepleteField {
+                    center: [1.5, 2.5],
+                    radius: 3.0,
+                    fraction: 0.5,
+                    carrier,
+                },
+                seen: Tick::new(40),
+                effective: Tick::new(41),
+            });
+            assert_eq!(
+                record,
+                json!({
+                    "record": "submitted", "schema": "frankenlife.studio.v1",
+                    "command": 7, "brush": brush,
+                    "carrier": name, "fraction": 0.5,
+                    "cell": null, "amount": null, "direction": null,
+                    "center": [1.5, 2.5], "radius": 3.0, "disposition": null,
+                    "count": null, "endowment": null,
+                    "seen_tick": 40, "effective_tick": 41,
                 })
             );
         }
@@ -3256,6 +3595,10 @@ mod tests {
             live: 10,
             organism_energy: 20.0,
             field_energy: 30.0,
+            carrier_energy: flife_field::CarrierEnergy {
+                nutrient: 24.5,
+                trail: Some(5.5),
+            },
             max_generation: 2,
             events: 0,
             parameters: 1024,
@@ -3284,6 +3627,9 @@ mod tests {
                 introductions: 1,
                 deaths: 2,
                 evaluations: 100,
+                parameter_evaluations: 0,
+                input_organism_ticks: 0,
+                input_parameter_ticks: 0,
                 rejected_births: 3,
                 refused_births: 7,
                 uptake: 1.5,
@@ -3315,6 +3661,29 @@ mod tests {
         .expect("serializes telemetry");
         assert_eq!(telemetry["rejected_births"], 3);
         assert_eq!(telemetry["refused_births"], 7);
+        assert_eq!(telemetry["organism_energy"], 20.0);
+        assert_eq!(telemetry["field_energy"], 30.0);
+        assert_eq!(
+            telemetry["field_carriers"],
+            json!({ "nutrient": 24.5, "trail": 5.5 })
+        );
+        for (trail, expected) in [(None, Value::Null), (Some(0.0), json!(0.0))] {
+            let metrics = flife_render::Metrics {
+                carrier_energy: flife_field::CarrierEnergy {
+                    nutrient: 30.0,
+                    trail,
+                },
+                ..telemetry_metrics
+            };
+            let telemetry =
+                serde_json::to_value(super::telemetry_record(&metrics, None, &memory, 0))
+                    .expect("serializes telemetry");
+            assert_eq!(telemetry["field_energy"], 30.0);
+            assert_eq!(
+                telemetry["field_carriers"],
+                json!({ "nutrient": 30.0, "trail": expected })
+            );
+        }
 
         let recurrent_toml = include_str!("../../../presets/reference-small-world.toml")
             .replace(
@@ -3586,6 +3955,8 @@ mod tests {
             "1080p",
             "--export-every-ticks",
             "4",
+            "--export-tick-range",
+            "17..=29",
             "--export-camera",
             "cam.json",
         ])
@@ -3598,6 +3969,7 @@ mod tests {
                 .map(std::num::NonZeroU64::get),
             Some(4)
         );
+        assert_eq!(cinema_1080.0.export_tick_range, Some([17, 29]));
         assert!(cinema_1080.0.export_camera.is_some());
         let cinema_4k = parse_raw(&[
             "v2.toml",
@@ -3656,6 +4028,26 @@ mod tests {
                 "d",
                 "--export-every-ticks",
                 "0",
+            ][..],
+            &[
+                "v2.toml",
+                "--export",
+                "t",
+                "--out",
+                "d",
+                "--export-tick-range",
+                "4..=8",
+            ][..],
+            &[
+                "v2.toml",
+                "--export",
+                "t",
+                "--out",
+                "d",
+                "--export-every-ticks",
+                "2",
+                "--export-tick-range",
+                "8..=4",
             ][..],
             &["v2.toml", "--export-size", "1080p"][..],
         ] {
@@ -4058,5 +4450,65 @@ mod tests {
                 conflicting[0]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod source_record_tests {
+    use super::*;
+    use flife_core::ids::CommandId;
+    use flife_engine::SourceSnapshot;
+
+    #[test]
+    fn source_records_keep_identity_units_and_exact_command_payloads() {
+        let mut direction = [0.0; 32];
+        direction[5] = -0.25;
+        let edit = Status::Submitted {
+            command: CommandId::new(7),
+            stroke: Stroke::SourceEdit {
+                source: 3,
+                power: 40.0,
+                direction,
+            },
+            seen: Tick::new(12),
+            effective: Tick::new(13),
+        };
+        let edit = serde_json::to_value(status_record(&edit)).expect("record");
+        assert_eq!(edit["brush"], "source");
+        assert_eq!(edit["source"], 3);
+        assert_eq!(edit["power"], 40.0);
+        assert_eq!(edit["direction"], serde_json::json!(direction.to_vec()));
+        assert!(edit.get("displacement").is_none());
+        assert_eq!(edit["effective_tick"], 13);
+        let shift = Status::Submitted {
+            command: CommandId::new(8),
+            stroke: Stroke::SourceShift {
+                source: 3,
+                displacement: [1.25, -2.5],
+            },
+            seen: Tick::new(12),
+            effective: Tick::new(13),
+        };
+        let shift = serde_json::to_value(status_record(&shift)).expect("record");
+        assert_eq!(shift["displacement"], serde_json::json!([1.25, -2.5]));
+        assert!(shift.get("power").is_none());
+        let inspected = Status::SourceInspected {
+            source: 3,
+            seen: Tick::new(11),
+            snapshot: Some(Box::new(SourceSnapshot {
+                source: 3,
+                tick: Tick::new(12),
+                center: [4.0, 8.0],
+                power: 80.0,
+                direction,
+                sigma: 2.0,
+            })),
+        };
+        let inspected = serde_json::to_value(status_record(&inspected)).expect("record");
+        assert_eq!(inspected["record"], "source-inspected");
+        assert_eq!(inspected["seen_tick"], 11);
+        assert_eq!(inspected["tick"], 12);
+        assert_eq!(inspected["power"], 80.0);
+        assert_eq!(inspected["center"], serde_json::json!([4.0, 8.0]));
     }
 }

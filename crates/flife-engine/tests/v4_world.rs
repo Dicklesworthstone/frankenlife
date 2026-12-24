@@ -2,6 +2,11 @@
 //! Newton's 3rd law, gap-junction conduction, contact predation + armor
 //! shielding, and Checkpoint v6 tests for `field-ecology-v4`.
 
+#![allow(
+    clippy::expect_used,
+    reason = "test helpers: a failure in one is a test failure"
+)]
+
 use flife_core::clock::Tick;
 use flife_core::ids::{LineageId, OrganismId};
 use flife_core::model::{
@@ -178,7 +183,9 @@ fn newtons_third_law_momentum_conservation_across_adhesion_contraction_shear_and
         contact_count: 0.0,
         genome: g2,
     };
-    world.replace_state(Tick::new(0), 3, vec![o1, o2]).expect("replace");
+    world
+        .replace_state(Tick::new(0), 3, vec![o1, o2])
+        .expect("replace");
 
     let d_before = (world.organisms()[1].position[0] - world.organisms()[0].position[0]).abs();
     world.step().expect("step");
@@ -244,9 +251,14 @@ fn gap_junctions_conduct_atp_and_armor_shields_against_contact_predation() {
     receiver.position = [16.7, 16.0];
     receiver.energy = 1.0;
     receiver.prev_energy = 1.0;
-    w_gap.replace_state(Tick::new(0), 3, vec![donor.clone(), receiver.clone()]).expect("r");
+    w_gap
+        .replace_state(Tick::new(0), 3, vec![donor.clone(), receiver.clone()])
+        .expect("r");
     let m_gap = w_gap.step().expect("step gap");
-    assert!(m_gap.gap_energy_flow > 0.1, "expected ATP transfer via gap junction");
+    assert!(
+        m_gap.gap_energy_flow > 0.1,
+        "expected ATP transfer via gap junction"
+    );
     assert!(
         w_gap.organisms()[1].energy > 1.1,
         "starved bonded neighbor must gain ATP via gap junction, got {}",
@@ -282,9 +294,14 @@ fn gap_junctions_conduct_atp_and_armor_shields_against_contact_predation() {
         prey.armor = prey_armor;
         prey.expressed_chem = prey_chem;
         prey.genome.base_chem = prey_chem;
-        w.replace_state(Tick::new(0), 3, vec![pred, prey]).expect("rep");
+        w.replace_state(Tick::new(0), 3, vec![pred, prey])
+            .expect("rep");
         let m = w.step().expect("step");
-        assert!(m.ledger_residual < 1e-5, "predation ledger residual {}", m.ledger_residual);
+        assert!(
+            m.ledger_residual < 1e-5,
+            "predation ledger residual {}",
+            m.ledger_residual
+        );
         (m.predation_energy_flow, w.organisms()[0].energy - 4.0)
     };
 

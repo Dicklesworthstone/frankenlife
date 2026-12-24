@@ -370,7 +370,10 @@ fn a_branch_renders_to_the_world_its_resume_reaches_and_is_left_as_it_was() {
         assert_eq!(from["skipped"], json!([]));
         assert_eq!(from["journal"], Value::Null, "a volatile run");
         assert_eq!(from["tick"], FORK);
-        assert!(from.get("requested_at").is_none(), "the latest record stays compatible");
+        assert!(
+            from.get("requested_at").is_none(),
+            "the latest record stays compatible"
+        );
         assert!(from.get("history_checkpoint").is_none());
         assert_eq!(frame_ticks(&out), [112, 144, 176, 208, 240]);
         let end = one(&out, "end");
@@ -438,9 +441,11 @@ fn a_branch_renders_to_the_world_its_resume_reaches_and_is_left_as_it_was() {
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(err.len(), 1, "{err:?}");
     assert_eq!(err[0]["kind"], "state-conflict", "{err:?}");
-    assert!(!refused_frames.exists(), "refusal creates no output directory");
+    assert!(
+        !refused_frames.exists(),
+        "refusal creates no output directory"
+    );
     assert_eq!(held(&treated), before);
-
 }
 
 /// A restored world draws the pixels the uninterrupted one does: the frame
@@ -496,7 +501,6 @@ fn a_restored_world_draws_the_frame_its_uninterrupted_render_draws() {
     );
 }
 
-
 /// An earlier interval starts at the exact committed tick, with the same
 /// pixels and camera as the uninterrupted render at each absolute tick.
 #[test]
@@ -529,6 +533,7 @@ fn an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks()
     let mut args = render_args(&run_dir, &earlier, 16, 8);
     args.extend(
         [
+            "--recording",
             "--at",
             "24",
             "--camera",
@@ -577,12 +582,52 @@ fn an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks()
         .iter()
         .filter(|record| record["record"] == "frame")
         .collect();
+    let manifest_path = earlier.join("manifest.json");
+    let bytes = fs::read(&manifest_path).expect("finished recording");
+    let recording: Value = serde_json::from_slice(&bytes).expect("portable manifest");
+    assert_eq!(recording["schema"], "frankenlife.render-recording.v1");
+    assert_eq!(recording["mode"], "simulation-time");
+    assert_eq!(recording["run"], *start);
+    assert_eq!(recording["end_tick"], 40);
+    assert_eq!(recording["digest"], reference_digest);
+    assert_eq!(recording["frames"].as_array().expect("frames").len(), 3);
+    for (i, frame) in historical_frames.iter().enumerate() {
+        let row = &recording["frames"][i];
+        assert_eq!(row["tick"], frame["tick"]);
+        assert_eq!(row["camera_center"], frame["view"]["center"]);
+        assert_eq!(row["camera_zoom"], frame["view"]["zoom"]);
+        assert_eq!(row["wall_seconds"].as_f64(), Some(i as f64 / 30.0));
+        assert_eq!(
+            row["sim_seconds"].as_f64(),
+            Some((24 + 8 * i) as f64 / 128.0)
+        );
+        assert_eq!(row["file"], format!("recording-{i:06}.png"));
+        let png = fs::read(earlier.join(row["file"].as_str().expect("filename"))).expect("PNG");
+        assert_eq!(row["sha256"], Sha256Digest::of(&png).to_hex());
+    }
+    // A second export cannot invalidate a published recording.
+    let (status, _, _) = flife(&strs(&args));
+    assert_eq!(status, Some(1));
+    let mut regular = render_args(&run_dir, &earlier, 0, 1);
+    regular.extend(["--look".to_owned(), "glow".to_owned()]);
+    let (status, _, err) = flife(&strs(&regular));
+    assert_eq!(status, Some(0), "{err:?}");
+    let first = &recording["frames"][0];
+    let png = fs::read(earlier.join("recording-000000.png")).expect("preserved PNG");
+    assert_eq!(first["sha256"], Sha256Digest::of(&png).to_hex());
+    assert_eq!(fs::read(manifest_path).expect("original manifest"), bytes);
+    assert!(!founded.join("manifest.json").exists());
     let reference_frames: Vec<_> = uninterrupted
         .iter()
-        .filter(|record| record["record"] == "frame" && record["tick"].as_u64().is_some_and(|tick| tick >= 24))
+        .filter(|record| {
+            record["record"] == "frame" && record["tick"].as_u64().is_some_and(|tick| tick >= 24)
+        })
         .collect();
     for (historical, reference) in historical_frames.iter().zip(reference_frames) {
-        assert_eq!(historical["view"], reference["view"], "absolute camera tick");
+        assert_eq!(
+            historical["view"], reference["view"],
+            "absolute camera tick"
+        );
         let read = |frame: &Value| {
             fs::read(frame["path"].as_str().expect("a frame path")).expect("the PNG")
         };
@@ -592,7 +637,11 @@ fn an_earlier_interval_draws_the_same_frames_at_the_same_absolute_camera_ticks()
             historical["tick"]
         );
     }
-    assert_eq!(held(&run_dir), before, "historical export does not alter the run");
+    assert_eq!(
+        held(&run_dir),
+        before,
+        "historical export does not alter the run"
+    );
 }
 
 /// Restoring an earlier checkpoint must retain later command history and
@@ -615,6 +664,10 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
             "7",
             "--checkpoint-durability",
             "process-crash",
+            "--inject",
+            "3:5,6:2.0",
+            "--inject",
+            "23:1,1:4.0",
             "--inject-region",
             "24:1,31:3:20",
             "--inject-material-region",
@@ -627,23 +680,27 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
         let before = held(&run_dir);
         let mut records = Vec::new();
         let mut released = None;
-        render_run_at(
-            &run_dir,
-            24,
-            &options(fresh(&format!("historical-commands-frames-{durability}")), 16, 8),
-            |record| {
-                if released.is_none() && matches!(record, RenderRecord::Frame { .. }) {
-                    released = Some(
-                        common::open_store(run_dir.join("store"), Durability::ProcessCrash)
-                            .map(drop)
-                            .map_err(|error| error.to_string()),
-                    );
-                }
-                records.push(record.clone());
-            },
-        )
+        let output = fresh(&format!("historical-commands-frames-{durability}"));
+        let export = RenderOptions {
+            recording: true,
+            ..options(output.clone(), 16, 8)
+        };
+        render_run_at(&run_dir, 24, &export, |record| {
+            if released.is_none() && matches!(record, RenderRecord::Frame { .. }) {
+                released = Some(
+                    common::open_store(run_dir.join("store"), Durability::ProcessCrash)
+                        .map(drop)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            records.push(record.clone());
+        })
         .expect("renders the earlier interval");
-        assert_eq!(released, Some(Ok(())), "the store is released before frames");
+        assert_eq!(
+            released,
+            Some(Ok(())),
+            "the store is released before frames"
+        );
         let Some(RenderRecord::Start {
             run: Some(from), ..
         }) = records.first()
@@ -660,7 +717,7 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
         } else {
             assert!(from.history_checkpoint.is_none());
             let marks = from.journal.expect("a write-ahead journal");
-            assert_eq!((marks.admitted, marks.outcomes), (3, 3));
+            assert_eq!((marks.admitted, marks.outcomes), (5, 5));
         }
         let records: Vec<_> = records
             .iter()
@@ -668,6 +725,56 @@ fn historical_intervals_replay_recorded_region_and_source_edits_in_both_durabili
             .collect();
         assert_eq!(frame_ticks(&records), [24, 32, 40]);
         assert_eq!(one(&records, "end")["digest"], reference);
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(output.join("manifest.json")).expect("completed recording"),
+        )
+        .expect("recording manifest");
+        let applied = manifest["applied"].as_array().expect("publication history");
+        assert_eq!(
+            applied
+                .iter()
+                .map(|row| (
+                    row["tick"].as_u64(),
+                    row["published"].as_u64(),
+                    row["intervention"]["kind"].as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (Some(23), Some(24), Some("inject-energy")),
+                (Some(24), Some(25), Some("inject-energy-region")),
+                (Some(28), Some(29), Some("inject-material-region")),
+                (Some(32), Some(33), Some("edit-source")),
+            ],
+        );
+        // The command carries the requested amount. The outcome records the
+        // change the F32 field actually retained, including rounding.
+        assert_eq!(applied[0]["intervention"]["amount"], 4.0);
+        let saved = flife_cli::commands(&run_dir, &flife_cli::CommandsOptions::default())
+            .expect("authoritative saved command history");
+        for row in applied {
+            let command = saved
+                .commands
+                .iter()
+                .find(|command| row["command"].as_str() == Some(command.id.to_string().as_str()))
+                .expect("original command");
+            assert_eq!(row["session"], command.session.to_string());
+            assert_eq!(row["content_sha256"], command.content_sha256);
+            let flife_cli::CommandState::Applied {
+                applied,
+                cursor,
+                epoch,
+                ..
+            } = &command.status
+            else {
+                panic!("a published command must have an applied outcome");
+            };
+            assert_eq!(
+                row["energy"].as_f64().map(f64::to_bits),
+                Some(applied.to_bits())
+            );
+            assert_eq!(row["cursor"], cursor.to_string());
+            assert_eq!(row["epoch"], epoch.to_string());
+        }
         assert_eq!(held(&run_dir), before, "{durability}: nothing is written");
     }
 }
@@ -684,6 +791,7 @@ fn options(out: PathBuf, ticks: u64, every: u64) -> RenderOptions {
         controllers: ControllerChoice::Cpu,
         render_threads: NonZeroUsize::MIN,
         video: None,
+        recording: false,
         fps: 30,
         style: Style::default(),
         camera: None,

@@ -10,6 +10,8 @@ use flife_core::{CoreError, ValidatedConfig};
 use flife_engine::{Arrangement, NumericalProfile, Stepped, World};
 use flife_field::{FieldState, RawSample, SensorBackend, SensorPyramid, SensorQuery};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
 
@@ -77,7 +79,14 @@ fn the_preset_with_its_sensors_on_metal_is_the_reference_world_at_every_tick() {
     let owner = device.owner().clone();
     let mut reference = found();
     let mut metal = found();
-    metal.set_sensor_backend(Some(Box::new(device)));
+    let observed_depth = Arc::new(AtomicU32::new(0));
+    metal.set_sensor_backend(Some(Box::new(Altered {
+        inner: device,
+        ticks: 0,
+        at: u64::MAX,
+        fail: false,
+        depth: observed_depth.clone(),
+    })));
     let (difference, births) = race(&mut reference, &mut metal, 400);
     let report = metal.sensor_report().clone();
     println!("births {births}: {report:?}");
@@ -89,8 +98,7 @@ fn the_preset_with_its_sensors_on_metal_is_the_reference_world_at_every_tick() {
     // FL-028: the field, the coarse levels, one parameter buffer per coarse
     // level, the sample parameters, queries and samples, with no lease,
     // command or retiring buffer left over.
-    let config = ValidatedConfig::from_toml(PRESET).expect("the preset validates");
-    let levels = config.report().pyramid_levels as usize;
+    let levels = observed_depth.load(Ordering::Relaxed) as usize;
     let usage = owner.usage();
     assert_eq!(
         (
@@ -132,9 +140,14 @@ struct Altered {
     ticks: u64,
     at: u64,
     fail: bool,
+    depth: Arc<AtomicU32>,
 }
 
 impl SensorBackend for Altered {
+    fn accepts_scale_bounded_pyramid(&self) -> bool {
+        self.inner.accepts_scale_bounded_pyramid()
+    }
+
     fn describe(&self) -> String {
         self.inner.describe()
     }
@@ -147,6 +160,7 @@ impl SensorBackend for Altered {
         samples: &mut Vec<RawSample>,
     ) -> Result<(), CoreError> {
         self.inner.sample(pyramid, field, queries, samples)?;
+        self.depth.fetch_max(pyramid.levels(), Ordering::Relaxed);
         self.ticks += 1;
         if self.ticks == self.at {
             if self.fail {
@@ -178,6 +192,7 @@ fn flipped_sample_bits_change_the_world() {
         ticks: 0,
         at: 7,
         fail: false,
+        depth: Arc::default(),
     })));
     let (difference, _) = race(&mut reference, &mut metal, 10);
     assert_eq!(difference, Some(7));
@@ -193,6 +208,7 @@ fn a_failing_sensor_backend_hands_its_tick_to_the_reference_and_is_dropped() {
         ticks: 0,
         at: 5,
         fail: true,
+        depth: Arc::default(),
     })));
     let (difference, _) = race(&mut reference, &mut metal, 12);
     assert_eq!(difference, None, "the fallback must be the reference");

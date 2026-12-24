@@ -28,21 +28,21 @@
 //! window composited it.
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::path::Path;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 
 use flife_cli::CameraPath;
 use flife_core::ids::OrganismId;
 use flife_core::memory::MemoryAdmission;
 use flife_core::{CoreError, Tick, V2Feature, ValidatedConfig};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, Stepped, World};
+use flife_engine::{Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, Stepped, TRAIL_CHANNELS, World};
 use flife_manim::{
     ColorMapping, FieldMapping, HudFont, Look, Particles, Region, RegionEffect, RegionShape, Style,
-    hex_rgb,
+    WorldView, hex_rgb,
 };
 use flife_render::{AffinityProjection, Lease, Publication, Publisher, Viewer};
 use flife_runtime::{CommandStatus, Outcome, SessionClosed};
-use fmn_frame::FrameBuffer;
+use fmn_frame::{FrameBuffer, FrameLayout, PixelFormat};
 use fmn_render::metal::MetalRenderer;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -217,6 +217,28 @@ pub enum TimelineIntervention {
         /// The composition, [`MATERIAL_CHANNELS`] components.
         direction: Vec<Exact>,
     },
+    /// [`Intervention::InjectTrailRegion`].
+    InjectTrailRegion {
+        /// The disk's centre in world units.
+        center: [Exact; 2],
+        /// The disk's radius in world units.
+        radius: Exact,
+        /// Total energy distributed over the region.
+        amount: Exact,
+        /// The composition, [`TRAIL_CHANNELS`] local components.
+        direction: Vec<Exact>,
+    },
+    /// [`Intervention::RemoveFieldRegion`].
+    RemoveFieldRegion {
+        /// The disk's centre in world units.
+        center: [Exact; 2],
+        /// The disk's radius in world units.
+        radius: Exact,
+        /// The fraction removed from the chosen carrier in every affected cell.
+        fraction: Exact,
+        /// `nutrient` or `trail`; never inferred from a display mapping.
+        carrier: String,
+    },
     /// [`Intervention::EditSource`].
     EditSource {
         /// The stable zero-based source index.
@@ -225,6 +247,13 @@ pub enum TimelineIntervention {
         power: Exact,
         /// The replacement composition, [`MATERIAL_CHANNELS`] components.
         direction: Vec<Exact>,
+    },
+    /// [`Intervention::ShiftSource`].
+    ShiftSource {
+        /// The stable zero-based source index.
+        source: u32,
+        /// Signed displacement in world units, x then y.
+        displacement: [Exact; 2],
     },
     /// [`Intervention::RemoveOrganisms`].
     RemoveOrganisms {
@@ -237,6 +266,17 @@ pub enum TimelineIntervention {
     },
     /// [`Intervention::IntroduceOrganisms`].
     IntroduceOrganisms {
+        /// The cell.
+        cell: [u32; 2],
+        /// How many.
+        count: u32,
+        /// Each one's endowment.
+        energy: Exact,
+    },
+    /// [`Intervention::IntroduceClones`].
+    IntroduceClones {
+        /// The donor's stable organism identity, never a storage slot.
+        donor: u64,
         /// The cell.
         cell: [u32; 2],
         /// How many.
@@ -282,6 +322,28 @@ impl From<&Intervention> for TimelineIntervention {
                 amount: Exact(amount),
                 direction: direction.iter().copied().map(Exact).collect(),
             },
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                ref direction,
+            } => Self::InjectTrailRegion {
+                center: center.map(Exact),
+                radius: Exact(radius),
+                amount: Exact(amount),
+                direction: direction.iter().copied().map(Exact).collect(),
+            },
+            Intervention::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => Self::RemoveFieldRegion {
+                center: center.map(Exact),
+                radius: Exact(radius),
+                fraction: Exact(fraction),
+                carrier: carrier.name().into(),
+            },
             Intervention::EditSource {
                 source,
                 power,
@@ -290,6 +352,13 @@ impl From<&Intervention> for TimelineIntervention {
                 source,
                 power: Exact(power),
                 direction: direction.iter().copied().map(Exact).collect(),
+            },
+            Intervention::ShiftSource {
+                source,
+                displacement,
+            } => Self::ShiftSource {
+                source,
+                displacement: displacement.map(Exact),
             },
             Intervention::RemoveOrganisms {
                 center,
@@ -310,6 +379,17 @@ impl From<&Intervention> for TimelineIntervention {
                 count,
                 energy,
             } => Self::IntroduceOrganisms {
+                cell,
+                count,
+                energy: Exact(energy),
+            },
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Self::IntroduceClones {
+                donor: donor.get(),
                 cell,
                 count,
                 energy: Exact(energy),
@@ -383,6 +463,39 @@ impl TimelineIntervention {
                     direction,
                 }
             }
+            Self::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => {
+                let components: Vec<f64> = direction.iter().map(|component| component.0).collect();
+                let direction: [f64; TRAIL_CHANNELS] =
+                    components.try_into().map_err(|components: Vec<f64>| {
+                        invalid(format!(
+                            "a trail composition of {} components, not {TRAIL_CHANNELS}",
+                            components.len()
+                        ))
+                    })?;
+                Intervention::InjectTrailRegion {
+                    center: center.map(|coordinate| coordinate.0),
+                    radius: radius.0,
+                    amount: amount.0,
+                    direction,
+                }
+            }
+            Self::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => Intervention::RemoveFieldRegion {
+                center: center.map(|coordinate| coordinate.0),
+                radius: radius.0,
+                fraction: fraction.0,
+                carrier: FieldCarrier::from_name(carrier)
+                    .ok_or_else(|| invalid(format!("`{carrier}` is not a field carrier")))?,
+            },
             Self::EditSource {
                 source,
                 power,
@@ -402,6 +515,13 @@ impl TimelineIntervention {
                     direction,
                 }
             }
+            Self::ShiftSource {
+                source,
+                displacement,
+            } => Intervention::ShiftSource {
+                source: *source,
+                displacement: displacement.map(|coordinate| coordinate.0),
+            },
             Self::RemoveOrganisms {
                 center,
                 radius,
@@ -421,6 +541,17 @@ impl TimelineIntervention {
                 count,
                 energy,
             } => Intervention::IntroduceOrganisms {
+                cell: *cell,
+                count: *count,
+                energy: energy.0,
+            },
+            Self::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Intervention::IntroduceClones {
+                donor: OrganismId::new(*donor),
                 cell: *cell,
                 count: *count,
                 energy: energy.0,
@@ -469,6 +600,10 @@ pub struct TimelineCheckpoint {
     /// The holder of the pin that keeps it from retention, in hexadecimal:
     /// the store's `pins/` names it.
     pub pin: String,
+    /// Verified checkpoint container SHA-256. Older recordings omit it and
+    /// can replay only from the original run directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// A brush's region, or a measured one, as a record spells it (FL-022,
@@ -967,6 +1102,16 @@ pub fn validate_timeline(
         ));
     };
     let opened = from.as_ref().map_or(0, |start| start.tick);
+    if let Some(sha256) = from
+        .as_ref()
+        .and_then(|start| start.checkpoint.as_ref())
+        .and_then(|checkpoint| checkpoint.sha256.as_ref())
+        && (sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(conflict(
+            "the recorded checkpoint SHA-256 must contain exactly 64 hexadecimal digits".into(),
+        ));
+    }
     if opened > *end_tick {
         return Err(conflict(format!(
             "session opened at tick {opened}, after its closing tick {end_tick}"
@@ -1170,10 +1315,47 @@ pub fn validate_timeline(
 /// [`replay`]).
 pub(crate) struct ReplayConfig<'a> {
     pub cpu_workers: Option<NonZeroUsize>,
+    pub source_run: Option<&'a Path>,
     pub target_resolution: Option<([u32; 2], f64)>,
     pub extra_render_bytes: u64,
     pub camera: Option<&'a CameraPath>,
-    pub sample_every_ticks: Option<(NonZeroU64, std::num::NonZeroU32)>,
+    pub cpu_raster_threads: Option<NonZeroUsize>,
+    pub simulation_frames: Option<&'a [crate::export::Planned]>,
+}
+
+/// Resolve an explicit source relocation without altering the recorded
+/// provenance. A sequence and tick alone cannot identify a moved checkpoint.
+pub(crate) fn resolve_source_run(
+    from: Option<&TimelineStart>,
+    source_run: Option<&Path>,
+) -> Result<Option<PathBuf>, CoreError> {
+    let Some(source_run) = source_run else {
+        return Ok(None);
+    };
+    let checkpoint = from
+        .and_then(|start| start.checkpoint.as_ref())
+        .ok_or_else(|| {
+            conflict(
+                "a replay source override requires a timeline recorded from a saved checkpoint; \
+                 omit --export-source-run for a founding timeline"
+                    .into(),
+            )
+        })?;
+    if checkpoint.sha256.is_none() {
+        return Err(conflict(
+            "the recording has no checkpoint SHA-256, so its source cannot be relocated; \
+             replay at the original run directory or record a new resumed Studio timeline \
+             before moving the run"
+                .into(),
+        ));
+    }
+    std::fs::canonicalize(source_run)
+        .map(Some)
+        .map_err(|error| CoreError::StorageFailed {
+            operation: "resolve the replay source run directory",
+            path: source_run.display().to_string(),
+            reason: error.to_string(),
+        })
 }
 
 /// What a replay reached.
@@ -1224,10 +1406,12 @@ pub fn replay(
 ) -> Result<Replayed, CoreError> {
     let cfg = ReplayConfig {
         cpu_workers,
+        source_run: None,
         target_resolution: None,
         extra_render_bytes: 0,
         camera: None,
-        sample_every_ticks: None,
+        cpu_raster_threads: None,
+        simulation_frames: None,
     };
     let (replayed, _admitted, ()) =
         replay_with(config, records, &cfg, |_| Ok(()), |(), frame| drawn(frame))?;
@@ -1246,6 +1430,7 @@ pub(crate) fn replay_with<S>(
     mut drawn: impl FnMut(&mut S, ReplayFrame<'_>) -> Result<(), CoreError>,
 ) -> Result<(Replayed, MemoryAdmission, S), CoreError> {
     let validated = validate_timeline(config, records)?;
+    let source_run = resolve_source_run(validated.from.as_ref(), options.source_run)?;
     let Some(TimelineRecord::End {
         tick: end,
         digest,
@@ -1269,7 +1454,7 @@ pub(crate) fn replay_with<S>(
             quantity: "presentation background",
             detail: format!("`{}` is not #rrggbb", model.presentation.background),
         })?;
-    if !MetalRenderer::is_available() {
+    if options.cpu_raster_threads.is_none() && !MetalRenderer::is_available() {
         return Err(CoreError::MissingCapability {
             capability: "a Metal device to replay a studio timeline".into(),
         });
@@ -1282,16 +1467,23 @@ pub(crate) fn replay_with<S>(
         .and_then(|start| Some((start, start.checkpoint.as_ref()?)))
     {
         Some((start, checkpoint)) => {
-            let world = flife_cli::restore_checkpoint(
-                Path::new(&start.run_dir),
-                config,
-                checkpoint.sequence,
-            )?;
+            let run_dir = source_run
+                .as_deref()
+                .unwrap_or_else(|| Path::new(&start.run_dir));
+            let world = match checkpoint.sha256.as_deref() {
+                Some(sha256) => flife_cli::restore_checkpoint_verified(
+                    run_dir,
+                    config,
+                    checkpoint.sequence,
+                    sha256,
+                )?,
+                None => flife_cli::restore_checkpoint(run_dir, config, checkpoint.sequence)?,
+            };
             if world.tick().get() != checkpoint.tick {
                 return Err(conflict(format!(
                     "checkpoint {} of {} holds tick {}, where the Studio restored tick {}",
                     checkpoint.sequence,
-                    start.run_dir,
+                    run_dir.display(),
                     world.tick().get(),
                     checkpoint.tick
                 )));
@@ -1315,13 +1507,13 @@ pub(crate) fn replay_with<S>(
         validated.initial_style,
         background,
     )?;
-    let peak_observers = peak_observer_bytes_for(
-        &world,
+    let peak_observers = replay_observer_bytes(
         &standalone,
         &view,
         validated.size,
         records,
         options.target_resolution,
+        options.cpu_raster_threads,
     )?;
     let admitted = world.admit_memory(
         false,
@@ -1329,11 +1521,15 @@ pub(crate) fn replay_with<S>(
         peak_observers.saturating_add(options.extra_render_bytes),
     )?;
     drop(standalone);
-    let mut renderer = MetalRenderer::new().map_err(|error| CoreError::MissingCapability {
-        capability: format!("a Metal renderer to replay a studio timeline: {error}"),
-    })?;
-    // Notify caller only after validation, restore, admission, and Metal
-    // initialization all succeeded.
+    let mut renderer = match options.cpu_raster_threads {
+        Some(threads) => ReplayRenderer::Cpu(threads),
+        None => ReplayRenderer::Metal(Box::new(MetalRenderer::new().map_err(|error| {
+            CoreError::MissingCapability {
+                capability: format!("a Metal renderer to replay a studio timeline: {error}"),
+            }
+        })?)),
+    };
+    // Output starts only after validation, restore, admission and renderer setup.
     let mut sink = on_admitted(&admitted)?;
 
     // A prior, a current and one being written, and one to spare.
@@ -1354,18 +1550,9 @@ pub(crate) fn replay_with<S>(
     let font = HudFont::bundled()?;
 
     let mut frames = 0_u64;
-    if let Some((every_ticks, fps)) = options.sample_every_ticks {
-        // Simulation-time export (plan §13.8, FL-050): sample exact integer
-        // ticks `opened + k * every_ticks <= end`, applying recorded
-        // presentation changes (style, camera, overlay, selection, region) in
-        // committed-tick order up to each sample tick.
-        let samples = crate::export::plan_simulation_samples(
-            opened,
-            *end,
-            every_ticks,
-            config.report().timestep.seconds_per_tick(),
-            fps,
-        )?;
+    if let Some(samples) = options.simulation_frames {
+        // Replay consumes the export's planned absolute ticks. Include all
+        // earlier presentation events so a clip opens with the recorded view.
         // Group recorded presentation events by the committed tick active when
         // they occurred.
         let mut events_by_tick: Vec<(u64, &TimelineRecord)> = Vec::new();
@@ -1465,17 +1652,14 @@ pub(crate) fn replay_with<S>(
             if let Some(selected) = pending_select.take() {
                 view.select(selected)?;
             }
-            let job = view.job()?;
-            let (pixels, _) = renderer
-                .render_three_d_rgba8(&job)
-                .map_err(|error| conflict(format!("render frame {}: {error}", sample.frame)))?;
+            let pixels = renderer.draw(&view, sample.frame)?;
             let vp = view.viewport();
             drawn(
                 &mut sink,
                 ReplayFrame {
                     frame: sample.frame,
                     tick: Tick::new(sample.tick),
-                    wall_seconds: sample.video_seconds,
+                    wall_seconds: sample.wall_seconds,
                     pixels: &pixels,
                     style: view.style(),
                     camera_center: vp.center(),
@@ -1639,10 +1823,7 @@ pub(crate) fn replay_with<S>(
                         }
                         epochs.retain(|t, _| last_use.get(t).is_some_and(|&last| last > index));
                     }
-                    let job = view.job()?;
-                    let (pixels, _) = renderer
-                        .render_three_d_rgba8(&job)
-                        .map_err(|error| conflict(format!("render frame {frame}: {error}")))?;
+                    let pixels = renderer.draw(&view, *frame)?;
                     let vp = view.viewport();
                     drawn(
                         &mut sink,
@@ -1687,6 +1868,37 @@ pub(crate) fn replay_with<S>(
         admitted,
         sink,
     ))
+}
+
+/// Recorded live frames must use the Studio's Metal rasterizer. A simulation
+/// sample may use FrankenManim's offline CPU route on a host without Metal.
+enum ReplayRenderer {
+    Metal(Box<MetalRenderer>),
+    Cpu(NonZeroUsize),
+}
+
+impl ReplayRenderer {
+    fn draw(&mut self, view: &WorldView, index: u64) -> Result<FrameBuffer, CoreError> {
+        let job = view.job()?;
+        match self {
+            Self::Metal(renderer) => renderer
+                .render_three_d_rgba8(&job)
+                .map(|(pixels, _)| pixels)
+                .map_err(|error| conflict(format!("render frame {index}: {error}"))),
+            Self::Cpu(threads) => {
+                let linear = job
+                    .render(threads.get())
+                    .map_err(|error| conflict(format!("render frame {index}: {error}")))?;
+                let [width, height] = view.viewport().drawable();
+                let layout = FrameLayout::tight(PixelFormat::Rgba8, width, height)
+                    .map_err(|error| conflict(format!("size frame {index}: {error}")))?;
+                let mut pixels = FrameBuffer::new(layout);
+                fmn_frame::convert::rgba16f_to_rgba8(&linear, &mut pixels)
+                    .map_err(|error| conflict(format!("convert frame {index}: {error}")))?;
+                Ok(pixels)
+            }
+        }
+    }
 }
 
 /// Whether `record` depends on the view's current `(drawable,
@@ -1741,31 +1953,54 @@ pub fn peak_observer_bytes_for(
     records: &[TimelineRecord],
     target_resolution: Option<([u32; 2], f64)>,
 ) -> Result<u64, CoreError> {
+    replay_observer_bytes(
+        restored,
+        view,
+        initial_size,
+        records,
+        target_resolution,
+        None,
+    )
+}
+
+fn replay_observer_bytes(
+    restored: &flife_render::Epoch,
+    view: &WorldView,
+    initial_size: [u32; 2],
+    records: &[TimelineRecord],
+    target_resolution: Option<([u32; 2], f64)>,
+    cpu_raster_threads: Option<NonZeroUsize>,
+) -> Result<u64, CoreError> {
     let feed_bytes = restored
         .reserved_bytes()
         .saturating_mul(REPLAY_SLOTS as u64);
+    let observer_bytes = |size, scale| {
+        if let Some(threads) = cpu_raster_threads {
+            let viewport = view
+                .viewport()
+                .resized(size)?
+                .with_pixels_per_point(scale)?;
+            Ok(flife_core::memory::total([
+                feed_bytes,
+                view.reserved_bytes_for(&viewport),
+                view.frame_bytes(),
+                view.offline_bytes_for(size, threads.get()),
+            ]))
+        } else {
+            crate::memory::observer_bytes_for_resize(feed_bytes, view, size, scale)
+        }
+    };
     let mut cur_drawable = initial_size;
     let mut cur_scale = 1.0_f64;
     let mut geometry_dirty = false;
-    let mut peak =
-        crate::memory::observer_bytes_for_resize(feed_bytes, view, cur_drawable, cur_scale)?;
+    let mut peak = observer_bytes(cur_drawable, cur_scale)?;
     if let Some((target_drawable, target_scale)) = target_resolution {
-        let target_bytes = crate::memory::observer_bytes_for_resize(
-            feed_bytes,
-            view,
-            target_drawable,
-            target_scale,
-        )?;
+        let target_bytes = observer_bytes(target_drawable, target_scale)?;
         return Ok(peak.max(target_bytes));
     }
     for record in records {
         if geometry_dirty && flushes_geometry(record) {
-            let required = crate::memory::observer_bytes_for_resize(
-                feed_bytes,
-                view,
-                cur_drawable,
-                cur_scale,
-            )?;
+            let required = observer_bytes(cur_drawable, cur_scale)?;
             peak = peak.max(required);
             geometry_dirty = false;
         }
@@ -1784,8 +2019,7 @@ pub fn peak_observer_bytes_for(
         }
     }
     if geometry_dirty {
-        let final_bytes =
-            crate::memory::observer_bytes_for_resize(feed_bytes, view, cur_drawable, cur_scale)?;
+        let final_bytes = observer_bytes(cur_drawable, cur_scale)?;
         peak = peak.max(final_bytes);
     }
     Ok(peak)

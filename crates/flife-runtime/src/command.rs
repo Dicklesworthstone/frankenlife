@@ -9,9 +9,9 @@
 
 use flife_core::canonical::Sha256Digest;
 use flife_core::checkpoint::ByteReader;
-use flife_core::ids::{CommandId, ResourceEpoch, SessionId};
+use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+use flife_engine::{Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
 
 /// The canonical command record's schema.
 pub const COMMAND_SCHEMA: &str = "frankenlife.command.v1";
@@ -66,11 +66,17 @@ impl Command {
     /// components in channel order; `inject-energy-region`, the centre,
     /// radius and total amount; `inject-material-region`, the same region
     /// and amount followed by its 32 direction components;
+    /// `inject-trail-region`, the same region and amount followed by its
+    /// eight local Carrier-1 direction components;
+    /// `remove-field-region`, a NUL-terminated carrier name (`nutrient` or
+    /// `trail`), the centre, radius and removal fraction;
     /// `edit-source`, the zero-based source index, power and 32 direction
-    /// components;
+    /// components; `shift-source`, the zero-based source index and the
+    /// two signed world-coordinate displacements;
     /// `remove-organisms`, the centre, the radius and the
     /// NUL-terminated disposition name; or
-    /// `introduce-organisms`, the cell, the count and the energy.
+    /// `introduce-organisms`, the cell, the count and the energy; or
+    /// `introduce-clones`, the stable donor identity, cell, count and energy.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(128);
@@ -141,6 +147,33 @@ impl Command {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
                 }
             }
+            Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => {
+                bytes.extend_from_slice(b"inject-trail-region\0");
+                for value in [center[0], center[1], radius, amount] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+                for component in direction {
+                    bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => {
+                bytes.extend_from_slice(b"remove-field-region\0");
+                bytes.extend_from_slice(carrier.name().as_bytes());
+                bytes.push(0);
+                for value in [center[0], center[1], radius, fraction] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+            }
             Intervention::EditSource {
                 source,
                 power,
@@ -152,6 +185,16 @@ impl Command {
                 bytes.extend_from_slice(&power.to_bits().to_le_bytes());
                 for component in direction {
                     bytes.extend_from_slice(&component.to_bits().to_le_bytes());
+                }
+            }
+            Intervention::ShiftSource {
+                source,
+                displacement,
+            } => {
+                bytes.extend_from_slice(b"shift-source\0");
+                bytes.extend_from_slice(&source.to_le_bytes());
+                for coordinate in displacement {
+                    bytes.extend_from_slice(&coordinate.to_bits().to_le_bytes());
                 }
             }
             Intervention::RemoveOrganisms {
@@ -174,6 +217,20 @@ impl Command {
             } => {
                 bytes.extend_from_slice(b"introduce-organisms");
                 bytes.push(0);
+                bytes.extend_from_slice(&cell[0].to_le_bytes());
+                bytes.extend_from_slice(&cell[1].to_le_bytes());
+                bytes.extend_from_slice(&count.to_le_bytes());
+                bytes.extend_from_slice(&energy.to_bits().to_le_bytes());
+            }
+            Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            } => {
+                bytes.extend_from_slice(b"introduce-clones");
+                bytes.push(0);
+                bytes.extend_from_slice(&donor.get().to_le_bytes());
                 bytes.extend_from_slice(&cell[0].to_le_bytes());
                 bytes.extend_from_slice(&cell[1].to_le_bytes());
                 bytes.extend_from_slice(&count.to_le_bytes());
@@ -249,6 +306,34 @@ impl Command {
                     direction,
                 }
             }
+            b"inject-trail-region" => {
+                let center = [input.f64()?, input.f64()?];
+                let radius = input.f64()?;
+                let amount = input.f64()?;
+                let mut direction = [0.0; TRAIL_CHANNELS];
+                for component in &mut direction {
+                    *component = input.f64()?;
+                }
+                Intervention::InjectTrailRegion {
+                    center,
+                    radius,
+                    amount,
+                    direction,
+                }
+            }
+            b"remove-field-region" => {
+                let name = tag(&mut input)?;
+                let carrier = std::str::from_utf8(&name)
+                    .ok()
+                    .and_then(FieldCarrier::from_name)
+                    .ok_or_else(|| refuse("unknown field carrier"))?;
+                Intervention::RemoveFieldRegion {
+                    carrier,
+                    center: [input.f64()?, input.f64()?],
+                    radius: input.f64()?,
+                    fraction: input.f64()?,
+                }
+            }
             b"edit-source" => {
                 let source = input.u32()?;
                 let power = input.f64()?;
@@ -262,6 +347,10 @@ impl Command {
                     direction,
                 }
             }
+            b"shift-source" => Intervention::ShiftSource {
+                source: input.u32()?,
+                displacement: [input.f64()?, input.f64()?],
+            },
             b"remove-organisms" => {
                 let center = [input.f64()?, input.f64()?];
                 let radius = input.f64()?;
@@ -277,6 +366,12 @@ impl Command {
                 }
             }
             b"introduce-organisms" => Intervention::IntroduceOrganisms {
+                cell: [input.u32()?, input.u32()?],
+                count: input.u32()?,
+                energy: input.f64()?,
+            },
+            b"introduce-clones" => Intervention::IntroduceClones {
+                donor: OrganismId::new(input.u64()?),
                 cell: [input.u32()?, input.u32()?],
                 count: input.u32()?,
                 energy: input.f64()?,

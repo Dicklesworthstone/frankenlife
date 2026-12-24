@@ -76,8 +76,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flife_core::checkpoint::{
-    CheckpointManifest, CheckpointReader, ChunkFamily, MANIFEST_MAX_BYTES, MODEL_MAX_BYTES,
-    ManifestEntry,
+    CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink, MANIFEST_MAX_BYTES,
+    MODEL_MAX_BYTES, ManifestEntry,
 };
 use flife_core::{CoreError, Sha256Digest, Sha256Stream};
 
@@ -745,9 +745,13 @@ impl<'a> PipelinedBatch<'a> {
     }
 }
 
+/// Files supplying checkpoint chunks omitted from a held payload, keyed by family.
+pub type ChunkFiles = BTreeMap<ChunkFamily, io::Take<File>>;
+
 enum LoadTask<'a> {
     Streamed {
         path: PathBuf,
+        family: ChunkFamily,
         length: u64,
         output: Option<io::Take<File>>,
     },
@@ -813,13 +817,54 @@ impl ChunkStore {
     /// [`CoreError::SchemaMismatch`] for another store format;
     /// [`CoreError::StorageFailed`] if the host refuses an operation.
     pub fn open(root: impl AsRef<Path>, durability: Durability) -> Result<Self, CoreError> {
-        let root = root.as_ref().to_path_buf();
-        create_directory(&root)?;
+        Self::open_at(root.as_ref(), durability, false)
+    }
+
+    /// Open an existing store for inspection or import without initializing
+    /// missing components or sweeping a donor's unfinished temporary files.
+    /// Takes the same writer lock as a normal open to stabilize the read.
+    ///
+    /// # Errors
+    /// As [`Self::open`], or [`CoreError::IncompatibleCheckpoint`] if any
+    /// required store directory or file is missing or is a symbolic link.
+    pub fn open_existing(
+        root: impl AsRef<Path>,
+        durability: Durability,
+    ) -> Result<Self, CoreError> {
+        Self::open_at(root.as_ref(), durability, true)
+    }
+
+    fn open_at(root: &Path, durability: Durability, existing: bool) -> Result<Self, CoreError> {
+        let root = root.to_path_buf();
+        if existing {
+            for path in std::iter::once(root.clone())
+                .chain([CHECKPOINTS, CHUNKS, PINS, TEMPORARY].map(|directory| root.join(directory)))
+            {
+                if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                    return Err(refuse(format!(
+                        "missing or invalid store directory {}",
+                        path.display()
+                    )));
+                }
+            }
+            for name in [MARKER, LOCK] {
+                let path = root.join(name);
+                if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                    return Err(refuse(format!(
+                        "missing or invalid store file {}",
+                        path.display()
+                    )));
+                }
+            }
+        } else {
+            create_directory(&root)?;
+        }
         let lock_path = root.join(LOCK);
         let lock = OpenOptions::new()
-            .create(true)
+            .create(!existing)
             .truncate(false)
-            .write(true)
+            .read(existing)
+            .write(!existing)
             .open(&lock_path)
             .map_err(|error| storage("open store lock", &lock_path, &error))?;
         let lock = match lock.try_lock() {
@@ -846,7 +891,7 @@ impl ChunkStore {
                     });
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if !existing && error.kind() == io::ErrorKind::NotFound => {
                 let mut foreign = false;
                 for entry in
                     fs::read_dir(&root).map_err(|error| storage("list store", &root, &error))?
@@ -882,24 +927,27 @@ impl ChunkStore {
             }
             Err(error) => return Err(storage("read store marker", &marker, &error)),
         }
-        for directory in [CHUNKS, CHECKPOINTS, PINS, TEMPORARY] {
-            create_directory(&root.join(directory))?;
-        }
-        if durability.flushes() {
-            flush_directory(&root)?;
-        }
-
-        let temporary = root.join(TEMPORARY);
         let mut swept = 0;
-        for entry in fs::read_dir(&temporary)
-            .map_err(|error| storage("list temporaries", &temporary, &error))?
-        {
-            let entry = entry.map_err(|error| storage("list temporaries", &temporary, &error))?;
-            let path = entry.path();
-            if path.is_file() {
-                fs::remove_file(&path)
-                    .map_err(|error| storage("remove temporary file", &path, &error))?;
-                swept += 1;
+        if !existing {
+            for directory in [CHUNKS, CHECKPOINTS, PINS, TEMPORARY] {
+                create_directory(&root.join(directory))?;
+            }
+            if durability.flushes() {
+                flush_directory(&root)?;
+            }
+
+            let temporary = root.join(TEMPORARY);
+            for entry in fs::read_dir(&temporary)
+                .map_err(|error| storage("list temporaries", &temporary, &error))?
+            {
+                let entry =
+                    entry.map_err(|error| storage("list temporaries", &temporary, &error))?;
+                let path = entry.path();
+                if path.is_file() {
+                    fs::remove_file(&path)
+                        .map_err(|error| storage("remove temporary file", &path, &error))?;
+                    swept += 1;
+                }
             }
         }
 
@@ -941,6 +989,19 @@ impl ChunkStore {
     #[must_use]
     pub const fn next_sequence(&self) -> u64 {
         self.next
+    }
+
+    /// Keep a missing manifest's cataloged sequence from being reused.
+    /// This only advances the allocator while this store's writer lock is held.
+    ///
+    /// # Errors
+    /// [`CoreError::Overflow`] when the catalog has exhausted the sequence space.
+    pub fn advance_past(&mut self, sequence: u64) -> Result<(), CoreError> {
+        let next = sequence.checked_add(1).ok_or(CoreError::Overflow {
+            quantity: "checkpoint sequence",
+        })?;
+        self.next = self.next.max(next);
+        Ok(())
     }
 
     /// Every manifest's sequence number, ascending, valid or not.
@@ -1130,6 +1191,72 @@ impl ChunkStore {
             sequence,
             observe,
         ))
+    }
+
+    /// Copy a donor checkpoint under its original sequence into a new store.
+    /// The destination owns the chunk bytes. A donor and a destination can
+    /// therefore be moved, modified, or pruned independently after import.
+    ///
+    /// # Errors
+    /// Refuses a used destination, a missing or corrupt donor checkpoint, or
+    /// an I/O failure. The manifest is published only after the copied bytes
+    /// match every length and digest in the donor's sealed manifest.
+    pub fn copy_checkpoint_from(
+        &mut self,
+        donor: &Self,
+        sequence: u64,
+    ) -> Result<Publication, CoreError> {
+        if self.next != 1 || sequence == 0 {
+            return Err(CoreError::StateConflict {
+                operation: "copy retained checkpoint",
+                detail: "a new destination store and positive checkpoint sequence are required"
+                    .into(),
+            });
+        }
+        let sealed = donor.sealed_prefix(sequence)?;
+        let manifest = CheckpointManifest::parse(&sealed)?;
+        let next = sequence.checked_add(1).ok_or(CoreError::Overflow {
+            quantity: "checkpoint sequence",
+        })?;
+        let mut stream = Stream::new(
+            self.root.clone(),
+            self.durability,
+            sequence,
+            Box::new(|_| Flow::Continue),
+        );
+        let mut page = vec![0; LANE_BUFFER_BYTES];
+        for (index, entry) in manifest.entries().iter().enumerate() {
+            let path = donor.chunk_path(&entry.digest);
+            let mut input =
+                File::open(&path).map_err(|e| storage("open donor chunk", &path, &e))?;
+            stream.begin(index, entry.family)?;
+            let mut hash = Sha256Stream::new();
+            let mut remaining = entry.length;
+            while remaining != 0 {
+                let take = remaining.min(page.len() as u64) as usize;
+                input
+                    .read_exact(&mut page[..take])
+                    .map_err(|e| storage("read donor chunk", &path, &e))?;
+                hash.update(&page[..take]);
+                stream.page(&page[..take])?;
+                remaining -= take as u64;
+            }
+            let actual = hash.finish();
+            if actual != entry.digest {
+                return Err(refuse(format!(
+                    "checkpoint {sequence} has a corrupt {} chunk",
+                    entry.family.name()
+                )));
+            }
+            stream.end(entry.length, actual)?;
+        }
+        let publication = self.commit(stream, &sealed);
+        // An error flushing the directory can occur after publication. Keep
+        // that sequence reserved, but allow retry of any unpublished copy.
+        if publication.is_ok() || self.manifest_path(sequence).exists() {
+            self.next = next;
+        }
+        publication
     }
 
     /// Publish the checkpoint `stream` stored, whose header, manifest and
@@ -1447,7 +1574,62 @@ impl ChunkStore {
     /// chunk's length is checked before anything is allocated for it);
     /// [`CoreError::StorageFailed`] if the host refuses a read.
     pub fn load(&self, sequence: u64) -> Result<Vec<u8>, CoreError> {
-        self.assemble(sequence, None).map(|(bytes, _)| bytes)
+        self.load_streams(sequence, &[]).map(|(bytes, _)| bytes)
+    }
+
+    /// Read the schema version and first `N` bytes of one chunk. Verify its
+    /// entire digest before returning the prefix. This lets readers select a
+    /// checkpoint by metadata without loading its field or genome bank.
+    ///
+    /// # Errors
+    /// As [`Self::load`] for the manifest and the requested chunk, or
+    /// [`CoreError::IncompatibleCheckpoint`] if the chunk is absent or too short.
+    pub fn chunk_prefix<const N: usize>(
+        &self,
+        sequence: u64,
+        family: ChunkFamily,
+    ) -> Result<(u16, [u8; N]), CoreError> {
+        let sealed = self.sealed_prefix(sequence)?;
+        let manifest = CheckpointManifest::parse(&sealed)?;
+        let entry = manifest
+            .entries()
+            .iter()
+            .find(|entry| entry.family == family)
+            .ok_or_else(|| {
+                refuse(format!(
+                    "checkpoint {sequence} has no {} chunk",
+                    family.name()
+                ))
+            })?;
+        let mut head = [0; N];
+        let path = self.chunk_path(&entry.digest);
+        let mut file = File::open(&path).map_err(|error| storage("read chunk", &path, &error))?;
+        if entry.length < N as u64 || read_full(&mut file, &path, &mut head)? != N {
+            return Err(refuse(format!(
+                "chunk {} is shorter than {N} bytes",
+                family.name()
+            )));
+        }
+        let mut hash = Sha256Stream::new();
+        hash.update(&head);
+        let mut remaining = entry.length - N as u64;
+        let mut buffer = [0; 8192];
+        while remaining > 0 {
+            let count = remaining.min(buffer.len() as u64) as usize;
+            if read_full(&mut file, &path, &mut buffer[..count])? != count {
+                return Err(refuse(format!("chunk {} ended early", family.name())));
+            }
+            hash.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        if hash.finish() != entry.digest {
+            return Err(refuse(format!(
+                "chunk {} ({}) hash mismatch",
+                family.name(),
+                entry.digest
+            )));
+        }
+        Ok((entry.version, head))
     }
 
     /// Checkpoint `sequence` as [`ChunkStore::load`] reassembles it, but
@@ -1467,22 +1649,27 @@ impl ChunkStore {
         sequence: u64,
         streamed: ChunkFamily,
     ) -> Result<(Vec<u8>, Option<io::Take<File>>), CoreError> {
-        self.assemble(sequence, Some(streamed))
+        let (bytes, mut streams) = self.load_streams(sequence, &[streamed])?;
+        Ok((bytes, streams.remove(&streamed)))
     }
 
-    /// [`ChunkStore::load`] without `streamed`'s chunk, which is opened
-    /// instead.
-    fn assemble(
+    /// Load and verify the held payload and open the selected chunk files as
+    /// bounded readers. Their bytes are verified as the checkpoint decoder
+    /// consumes them. Optional families absent from the manifest have no reader.
+    ///
+    /// # Errors
+    /// As [`Self::load_streaming`].
+    pub fn load_streams(
         &self,
         sequence: u64,
-        streamed: Option<ChunkFamily>,
-    ) -> Result<(Vec<u8>, Option<io::Take<File>>), CoreError> {
+        streamed: &[ChunkFamily],
+    ) -> Result<(Vec<u8>, ChunkFiles), CoreError> {
         let prefix = self.sealed_prefix(sequence)?;
         let manifest = CheckpointManifest::parse(&prefix)?;
         let left = manifest
             .entries()
             .iter()
-            .filter(|entry| Some(entry.family) == streamed)
+            .filter(|entry| streamed.contains(&entry.family))
             .try_fold(0_u64, |sum, entry| sum.checked_add(entry.length))
             .ok_or_else(|| refuse(format!("checkpoint {sequence} is too large for this host")))?;
         let held_payload = manifest
@@ -1506,20 +1693,21 @@ impl ChunkStore {
         let held_count = manifest
             .entries()
             .iter()
-            .filter(|entry| Some(entry.family) != streamed)
+            .filter(|entry| !streamed.contains(&entry.family))
             .count();
         let workers = store_workers();
         if workers >= 2 && held_count >= 2 && held_payload >= PARALLEL_LOAD_MIN_BYTES {
             bytes.resize(total, 0);
-            let mut source = None;
+            let mut sources = BTreeMap::new();
             {
                 let mut rest = bytes.get_mut(prefix.len()..).unwrap_or_default();
                 let mut tasks = Vec::with_capacity(manifest.entries().len());
                 for entry in manifest.entries() {
                     let path = self.chunk_path(&entry.digest);
-                    if Some(entry.family) == streamed {
+                    if streamed.contains(&entry.family) {
                         tasks.push(LoadTask::Streamed {
                             path,
+                            family: entry.family,
                             length: entry.length,
                             output: None,
                         });
@@ -1548,6 +1736,7 @@ impl ChunkStore {
                             path,
                             length,
                             output,
+                            ..
                         } => {
                             let path = path.as_path();
                             let file = File::open(path)
@@ -1579,21 +1768,24 @@ impl ChunkStore {
                 )?;
                 for task in tasks {
                     if let LoadTask::Streamed {
-                        output: Some(file), ..
+                        family,
+                        output: Some(file),
+                        ..
                     } = task
                     {
-                        source = Some(file);
+                        sources.insert(family, file);
                     }
                 }
             }
-            return Ok((bytes, source));
+            return Ok((bytes, sources));
         }
 
-        let mut source = None;
+        let mut sources = BTreeMap::new();
         for entry in manifest.entries() {
             let chunk = self.chunk_path(&entry.digest);
-            if Some(entry.family) == streamed {
-                source = Some(
+            if streamed.contains(&entry.family) {
+                sources.insert(
+                    entry.family,
                     File::open(&chunk)
                         .map_err(|error| storage("open chunk", &chunk, &error))?
                         .take(entry.length),
@@ -1615,7 +1807,7 @@ impl ChunkStore {
                 )));
             }
         }
-        Ok((bytes, source))
+        Ok((bytes, sources))
     }
 
     /// Verify checkpoint `sequence` as [`ChunkStore::load`] does, without
@@ -1744,7 +1936,11 @@ impl ChunkStore {
 
     /// The newest checkpoint for which `attempt` succeeds, with the reason
     /// each newer one was passed over.
-    fn newest<T>(
+    ///
+    /// # Errors
+    /// Returns a storage error if the checkpoint directory cannot be listed.
+    /// Each error from `attempt` is recorded against that candidate.
+    pub fn newest<T>(
         &self,
         mut attempt: impl FnMut(u64) -> Result<T, CoreError>,
     ) -> Result<Recovered<T>, CoreError> {
@@ -2376,6 +2572,29 @@ mod tests {
         let g_end = g_start + usize::try_from(genome_entry.length).expect("fits");
         assert_eq!(streamed_bytes, &whole[g_start..g_end]);
         assert_eq!(held.len() + streamed_bytes.len(), whole.len());
+
+        let families = [ChunkFamily::Field, ChunkFamily::Genomes];
+        let (packed, mut sources) = store
+            .load_streams(pub1.sequence, &families)
+            .expect("loads both streams");
+        let mut expected_held = whole[..manifest.sealed_length()].to_vec();
+        for entry in manifest.entries() {
+            let start = manifest.sealed_length() + usize::try_from(entry.offset).expect("fits");
+            let bytes = &whole[start..start + usize::try_from(entry.length).expect("fits")];
+            if families.contains(&entry.family) {
+                let mut actual = Vec::new();
+                sources
+                    .remove(&entry.family)
+                    .expect("chunk handle")
+                    .read_to_end(&mut actual)
+                    .expect("reads chunk");
+                assert_eq!(actual, bytes);
+            } else {
+                expected_held.extend_from_slice(bytes);
+            }
+        }
+        assert!(sources.is_empty());
+        assert_eq!(packed, expected_held);
 
         // Flip 1 bit in the tail of the multi-block `Genomes` chunk and check
         // rejection in `verify`, `load`, and `retain_intact`.

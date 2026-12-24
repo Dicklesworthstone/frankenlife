@@ -113,17 +113,121 @@ with its identity would be and founding its own lineage, all or none under the p
 the parent's verified chunk files instead of copying them and writes only its command closure. Its journal
 starts with the history it inherited. A control branch resumes to exactly the parent's uninterrupted world,
 while its intervention sibling matches it until its brush applies and differs after.
+`--clone TICK:DONOR:X,Y:COUNT:ENERGY` introduces exact copies of a chosen organism's immutable genome.
+It is available on `run`, `branch`, `resume`, and `step`. DONOR is a stable organism identity resolved
+at the requested boundary; each copy gets independently charged genome storage, a new founder lineage,
+fresh controller state, and the declared external energy endowment. If the donor is already absent or
+the complete batch cannot fit, the command introduces nothing and reports zero applied energy. The
+donor may die during the target tick because its committed boundary genome is the template. The command
+journal, checkpoints, command listings, and recorded timelines preserve the donor identity and exact payload.
+In the Studio, select an organism, press **K**, and click a destination cell to schedule clones at the
+next open boundary. The preview shows the donor, destination, clone count and external energy.
+Use **-** and **=** to halve or double the cloning count from 1 to 64 (initially 8); it is independent
+of the seeded-introduction brush. Each click retains the donor and count chosen then. Without a
+selection the preview asks for a donor and no command is submitted. Press K again to return to selection;
+dragging still pans, and a paused world applies the command when stepped or resumed.
 FL-040 adds metrics to `flife run` and `flife resume`: `--metrics-every M` folds every published tick's report
 into a tracker that checks every identity as it goes, and prints a record every M ticks. The complete figures are
 births, deaths, lifespans, mutation acceptance, energy flows, uptake contention, the architecture distribution and
 lineage diversity. Motility, clustering and resource concentration are sampled from the render epoch, and the
 start record declares which figures are which.
-FL-041 runs experiments: `flife experiment SPEC --out DIR` runs a control and its conditions (six named ablations,
+FL-041 runs experiments: `flife experiment SPEC --out DIR` runs a control and its conditions (eight named ablations,
 overrides, a parameter sweep) over discovery and held-out seeds. It catalogs every run in FrankenSQLite whether it
 reached its tick, died out, paused or was refused, keeps each run's records and Appendix B.1 manifest, and reports
 each condition against the control as an effect over k of n paired seeds with an exact sign-flip p-value. A
 selection rule sees only the discovery runs. The report is the same bytes at any worker count, and after a kill and
-a continuation.
+a continuation. Run records stream through a fixed 64 KiB buffer with incremental SHA-256, so the
+recording buffer does not grow with simulation duration. A complete file is synced and published before
+its catalog row; serialization or storage errors stop the job without cataloging a false result.
+For endpoint comparisons, a specification can declare `extra_measures = ["nutrient_energy", "trail_energy"]`
+at its top level. Those complete final-world observations also support discovery selection and `flife analyze`,
+including experiments with `metrics_every = 0`. The existing default measure list and experiment identities
+remain unchanged when the option is omitted.
+
+Experiment conditions can also start from a discovered colony. Add a
+`[conditions.transplant]` table to each transplanted condition; its package path is relative
+to the experiment specification. For example, these conditions compare a whole colony with
+the same organisms in the host's unchanged field:
+
+```toml
+[[conditions]]
+name = "whole-colony"
+[conditions.transplant]
+package = "../discovery/package"
+at = [16.0, 16.0]
+contents = "whole"
+
+[[conditions]]
+name = "organisms-only"
+[conditions.transplant]
+package = "../discovery/package"
+at = [16.0, 16.0]
+contents = "organisms"
+```
+
+Set the specification's `control = "whole-colony"`, and provide the usual base configuration,
+ticks, discovery seeds and held-out seeds. Use `contents = "field"` for an environment-only
+condition, or omit the transplant table for a fresh-host control. Configuration overrides,
+ablations and scheduled interventions still apply to each condition.
+Each host uses its assigned seed while the evolved donor package stays fixed. Package contents,
+crop geometry, placement and component selection enter the experiment identity; moving a package
+does not change that identity. Every job authenticates its donor again, and a changed or incompatible
+package is recorded as a failed run rather than silently substituting fresh founders. The ordinary
+paired reports, trajectory comparisons, shard imports and discovery/held-out selection apply.
+Choose concurrency with `--parallel`. The aggregate `--memory-budget-bytes` option is currently
+refused for pending transplanted jobs because a host reservation cannot bound donor restoration;
+the ordinary per-world and transplant admission still applies.
+
+Add `--retain-worlds` to keep each completed experiment population as an ordinary saved run for
+`inspect`, `resume`, `branch`, `render` and `discover`. The command emits an `experiment-world` record with its
+relative run directory and exact final checkpoint. That checkpoint is pinned so continuing the population does
+not replace the experiment's original result. Retention is opt-in and requires
+`persistence.preserve_pinned_discoveries = true`; default reports and records-only storage are unchanged.
+Interrupted jobs restart from founding in a new attempt directory, preserving partial attempts. Import a
+completed set of shards with the same specification to keep their records and independently writable
+worlds. The destination restores each pinned experiment ending and its command history, even if the
+shard has since advanced. For example, for a first-attempt run whose reported ending was tick 512, run
+
+```sh
+flife experiment experiments/perturbation-recovery/spec.toml --out collected --import shard-a --import shard-b --report-only
+flife branch collected/runs/world-000001-000001 follow-up --at 512
+```
+
+Use the run directory and tick from the chosen `experiment-world` record for other endings.
+Retained transplanted runs include a founding checkpoint after their scheduled commands are
+admitted, even with final-only checkpointing. They resume from their own colony state without
+the original donor package; loss of every usable checkpoint is an explicit refusal.
+
+`frozen-decisions` tests responses to changing inputs: each organism keeps the raw action outputs from its
+first evaluation for its lifetime. Controllers still evaluate and pay their normal costs; recurrent state keeps
+evolving, and every newborn gets its own first evaluation. Use `ablation = "frozen-decisions"` on a condition
+with a `field-ecology-v1` or `field-ecology-v2` base. This differs from `fixed-controller`, which keeps inherited
+weights fixed while decisions continue to respond. Contact, inhibition and sorting models retain their
+mechanics when selecting the existing `chemistry-only` or `fresh-offspring` controls. Unsupported combinations
+are refused explicitly, including fixed inheritance on models that draw fresh founder genomes for offspring.
+`shuffled-inheritance` tests genomic inheritance while preserving each tick's newborn genome distribution:
+normal births and mutations run first, then the admitted newborns exchange complete genomes in a deterministic
+single-cycle permutation. Each cohort keeps exactly the same genomes, topology counts and birth costs. Genetic
+donors are recorded separately from reproductive parents; lineage and non-genetic newborn state stay with the
+reproductive parent. A tick with one newborn leaves its genome unchanged. The `shuffled_births` tally and result
+measure count actual cross-parent assignments (omitted zeros mean zero), so an inactive control stays visible.
+Use `ablation = "shuffled-inheritance"` with a `field-ecology-v1` or `field-ecology-v2` base.
+Conditions can also declare ordered `[[conditions.interventions]]` tables to schedule injuries, field energy or
+material, source chemistry changes, founder introductions, and chosen-genome clones. Each table names `kind`,
+`tick` and its payload. Protocols run through the same session commands as the CLI, are validated before any
+job starts, and are part of experiment identity and pooled-analysis compatibility. Manifests retain both the
+declared schedule and actual command outcomes, including applied-zero introductions.
+[`experiments/perturbation-recovery/spec.toml`](experiments/perturbation-recovery/spec.toml) is a complete
+four-arm injury-and-rescue design; its [guide](experiments/perturbation-recovery/README.md) explains the controls
+and how to run it. It contains no claimed experimental results.
+`flife trajectories DIR` reads those experiments' recorded metrics to compare recovery over time:
+population, field and organism energy, live lineages and lineage entropy at the committed ticks actually
+observed. It streams paired differences with missing and undefined seeds explicitly listed, keeps earlier
+observations from runs that later stopped, and verifies record hashes and schemas before output.
+Select `--measure mean_speed,organism_morisita,field_gini` to follow motility, clustering and resource
+concentration through the same interventions; each diagnostic declares its sampled basis.
+Select `--measure nutrient_energy,trail_energy` for complete carrier holdings through depletion and recovery.
+An unavailable trail carrier is undefined; an enabled empty carrier is a measured zero.
 FL-042 saves discoveries: `flife discover DIR BUNDLE --at T --region X,Y,R --description TEXT` (or `--lineage L`)
 writes a bundle with the run/checkpoint reference, the selection measured in the committed world, a thumbnail framed
 on the region, the presentation settings and the description. It also writes the full-world export `world/`, a
@@ -136,6 +240,17 @@ configuration (moved by whole cells; the host's founders under it displaced; the
 founders, kin kept as kin) and makes the grafted world a new run's founding checkpoint, which `flife resume`
 continues. Its memory is admitted as a run's is, with the package's world and the graft's working copy charged
 beside the host's. Grafting into a running world is not built.
+
+Use `--contents organisms` to transfer only the colony's organisms while preserving the host field,
+or `--contents field` to transfer only its local field while preserving every host organism and genome.
+The default, `--contents whole`, transfers both. These controls let an experiment distinguish the
+contribution of evolved organisms from the contribution of their surrounding chemical environment.
+Only selected components are displaced or added, and the record reports their actual energy endowment.
+The chosen contents are bound to the transplant's session identity and retained in provenance after resume.
+Field-only transfers require compatible field layouts and cell sizes but do not consume organism or genome
+quota; organism-only transfers require compatible genomes and controllers and use the host's cell size
+for placement. Both modes retain the ordinary package verification and memory admission.
+
 `flife capabilities` reports what this machine and build can run by running it. Each controller route (`cpu`,
 `torch`, `metal`) steps the reference preset and is compared with the world every qualified host reaches. A route
 that deferred all its work to the reference is reported idle, not verified. The report also gives the memory
@@ -152,6 +267,12 @@ later than that checkpoint and recorded cancellations retain their original timi
 journal; volatile runs use the newest restorable checkpoint's book. An ordinary founded run can reconstruct from
 tick 0 if earlier checkpoints were retained away, but a branch or transplant requires a suitable saved state.
 An evolved world can therefore be watched from an earlier interval without changing where its next resume starts.
+To share a playable recording, add `--recording` and use a new output directory. For example,
+`flife render --run-dir DIR --at 120 --ticks 128 --every 4 --out clip --recording` writes the sampled PNGs
+and a manifest with their SHA-256 digests, absolute ticks, camera settings and checkpoint provenance.
+The manifest also lists commands whose results were published during the clip, including between sampled frames.
+Each entry records the original intervention, command ID, energy moved, application tick and publication tick.
+Open the offline package’s `recording.html` and select `clip` to play or inspect the frames.
 FL-020 gives the Studio a camera (zoom about the pointer, pan across the seams, reset) and selection by stable
 identity. FL-021 reads a selected organism back from the session as a bounded snapshot at its committed boundary,
 printed as an `inspected` record and drawn under the overlay's lines (its energy, age, motion, controller and held
@@ -742,14 +863,101 @@ chosen boundary. For example, `--edit-source 100:0:0:0=0` disables source 0; a l
 Unspecified chemistry channels are zero. Source paths and support remain fixed, edits survive checkpoints and
 branches, and explicit power overrides that source's oasis schedule. Both changes are ordinary recorded commands.
 
+Use `--shift-source TICK:SOURCE:DX,DY` to move a source's current and future trajectory by signed world units.
+For example, `flife branch runs/colony runs/moved-food --at 400 --shift-source '400:0:32,-16'` starts a
+resource-location experiment from the exact saved population. The source wraps around the world and keeps its
+seeded speed, motion phase, power, chemistry and oasis schedule. Its first shifted deposit occurs during the
+step from tick 400 to 401; existing field material stays where it was. Shifts compose in command order and
+survive checkpoint, branch and journal replay. The flag works on `run`, `branch`, `resume` and `step`;
+experiment protocols accept `kind = "shift-source"`, `tick`, `source` and `displacement = [dx, dy]`.
+
+V2 worlds with the trail carrier enabled also accept
+`--inject-trail-region 'TICK:X,Y:RADIUS:AMOUNT:K=V,...'` on `run`, `branch`, `resume` and `step`.
+For example, `--inject-trail-region '400:64,64:8:10:0=1'` adds a total of ten units of external energy
+with channel-zero composition to an eight-world-unit-radius periodic disk. Channels run from 0 through 7,
+and the composition's norm cannot exceed one; `0=0` requests energy without a directional moment.
+This changes the trail carrier while leaving nutrient material alone. The exact command survives checkpoint,
+journal, branch and timeline replay. Experiment schedules use `kind = "inject-trail-region"` with
+`tick`, `center`, `radius`, `amount` and an eight-element `direction` array.
+
+To deplete existing material, use
+`--remove-field-region 'TICK:CARRIER:X,Y:RADIUS:FRACTION'`, where `CARRIER` is
+`nutrient` or `trail`. This enables local resource-depletion and signal-erasure experiments
+while preserving the organisms in the region. For example:
+
+```bash
+flife branch runs/colony runs/trail-erased --at 400 \
+  --remove-field-region '400:trail:64,64:8:1'
+flife compare runs/colony runs/trail-erased --at 400 --until 512 --every 16
+```
+
+A fraction of `1` clears that carrier's energy and signed moments in the periodic disk;
+`0.5` removes half, subject to F32 rounding, and `0` leaves every field bit unchanged.
+Fractions must be finite and between zero and one. The command uses cell centres and the same
+containing-cell fallback as injection brushes. It runs after transport and source deposits, before
+organisms sense and consume the field. Field injections and removals at that phase follow their
+sealed command order. Future sources, emissions and transport can replenish the cleared region.
+The actual energy removed is recorded as `command-removal`; the other carrier is unchanged.
+Nutrient depletion works in both model families, while trail erasure requires `dual-carrier-trails`.
+
+The flag works on `run`, `branch`, `resume` and `step`; retries retain their command identity.
+Experiment schedules use the same operation:
+
+```toml
+[[conditions.interventions]]
+kind = "remove-field-region"
+tick = 128
+carrier = "nutrient"
+center = [16.0, 16.0]
+radius = 6.0
+fraction = 0.5
+```
+
+Command outcomes report the energy actually removed. Pair treated runs with their controls using
+`flife trajectories` to inspect subsequent population, energy and spatial recovery.
+
+In the Studio, **Shift+M** arms the trail brush when the world has the trail carrier enabled.
+Select an organism, then click for a disk of radius 12 screen points or drag its radius. The brush uses
+the normalized eight trail-channel components of the inspected organism's affinity as its composition
+template; this is separate from the direction that its controller chooses to emit. The preview names
+Carrier 1, the total external energy, radius and all eight signed composition values. `-` and `=` adjust
+its own amount from 1 to 4,096 energy units, initially 64. A missing or zero trail-channel affinity
+produces an explanation and no injection. Unsupported worlds report that the trail brush is unavailable.
+Plain M retains the nutrient-material brush, and T retains camera tracking. Trail interaction is independent
+of the optional `v2-visual-mappings` feature; with those mappings enabled, C can display `trail-carrier`.
+
+**Shift+E** arms nutrient-field depletion. **Shift+R** arms trail-field depletion when its carrier is
+enabled. Click for a 12-point-radius disk or drag to draw the radius; these tools require no selected
+organism. `[` and `]` choose 25%, 50%, 75% or 100% removal, initially 100%, with a separate remembered
+setting for each carrier. The preview shows the carrier, fraction and world-space radius, and the disk
+uses the removal outline. Each release submits one recorded field-removal command with those settings.
+Changing tools or losing pointer capture cancels an unfinished gesture.
+
+S opens the source editor. `[` and `]` select an existing source; its cyan ring marks the sampled
+one-sigma radius of the next deposit, with the observation tick and power shown in the overlay.
+`-` and `=` change a local power draft, bounded to eight halvings/doublings of the inspected power;
+one further downstep turns the source off. A source already off can be turned on again.
+Select an organism before opening the editor, then `/` copies its inspected affinity into the chemistry
+draft. A click over the world applies the displayed power and chemistry at the next open tick boundary.
+This sets an absolute power, including for a time-varying oasis. A drag instead shifts the selected source's
+entire path by the previewed world displacement, retaining its power, chemistry, speed and motion phase.
+Changing sources or tools discards an unfinished drag. Draft keys alone never change the world.
+The editor refreshes one bounded source snapshot after a step and once a second while running;
+refreshing the observation preserves the explicit draft. S again closes it. Both applied operations use
+the normal command journal, checkpoints and Cinema timeline replay.
+
 G arms the measuring tool instead (plan §14.3's temporary measurement region; G again, or a brush key, puts it
 away). A click places the disk a removal click there would take, and a drag draws one, outlined in cyan. Nothing
 changes: the session reports what the disk holds at its committed tick, exactly the organisms a removal of it
-would take, their energy and their lineages, and the field's energy in the cells under it. The overlay says so
-(`radius 4.56 world units at tick 5,120: 17 organisms of 41.2 energy, 3 lineages`, `field 812.5 energy in 1,064
-cells`), a `measured` record carries it with the disk's centre, and both are read again once a second while the
-world runs and after each step. Paused, measure a colony before erasing it with the same disk: the removal
-applies at the tick measured, and its `finished` record moves exactly the energy measured.
+would take, their energy and their lineages, and the nutrient and trail energy in the cells under it. The
+two-line overlay reads, for example, `r 4.56 world units  tick 5,120  3 lineages  1,064 cells` and
+`energy: 17 organisms = 41.2  nutrient 700.2  trail 112.2`. Here `r` is the radius; `trail off` means the
+carrier is unavailable, while `trail 0.0` means enabled and empty. The `measured` record retains the
+aggregate `field_energy` and adds `field_carriers: { nutrient, trail }`, with an unavailable trail recorded
+as `null`. Both readings refresh once a second while the world runs and after each step. Paused, measure
+a colony before erasing it with the same disk: the removal applies at the tick measured, and its `finished`
+record moves exactly the organism energy measured. Studio `telemetry` records also carry whole-world
+`organism_energy`, `field_energy` and `field_carriers` at their stated `shown_tick`.
 
 T tracks the selected organism: the camera keeps it at the centre while the world runs. A click also follows its
 line of descent (plan §2.2), and while tracking, when the organism dies, the selection and the camera move on to
@@ -789,6 +997,21 @@ where it would resume, or from an exact earlier tick with `--at TICK`. `--ticks 
 starting state; camera keyframes remain on the run's absolute tick clock. Historical start records identify
 the requested tick, the state checkpoint, and, for volatile runs, the checkpoint supplying the newer command
 history. Gate G10 remains open until central verification closes FL-050.
+
+New timelines recorded while resuming a saved run include the restored checkpoint's SHA-256.
+After moving or copying the run, rerender from its new location with `--export-source-run`:
+
+```sh
+flife-studio archived-run/config.toml --export recorded.ndjson --out rerendered \
+  --export-source-run archived-run --export-every-ticks 4 --export-size 1080p
+```
+
+Replay checks the checkpoint contents before creating the export directory. The original timeline
+and its recorded source remain intact, and the export separately identifies the source it used.
+Copy the complete run, including its checkpoint store; a configuration file alone does not contain
+the saved population. Older timelines without a checkpoint hash still replay at their recorded
+location, but cannot use the source override. Timelines that began from fresh founders do not need
+a saved source and refuse that option.
 
 `--run DIR` keeps the Studio's session in a new run directory (FL-024), as `flife run --run-dir` keeps a run: the
 configuration, the command journal (every brush applied is a journaled command under `write-ahead-before-apply`)
@@ -879,17 +1102,361 @@ flife validate <config>     # range-check a config (with optional founding V2 to
 flife capabilities          # what this machine and build can run, each route run against the reference, with explicit refusals (exists)
 flife run <config>          # a headless run; accepts founding --disable/--enable/--v1-compat (exists)
 flife step <run-dir>        # advance a run N ticks (default 1) past its newest durable tick, its journal replayed first (exists; refuses V2 toggles, INV-14)
-flife inspect               # a run directory's committed world at one checkpoint, every organism and cell (exists)
+flife inspect               # a saved run's exact tick, replayed when needed; every organism and cell (exists)
+flife commands <run-dir>    # inspect accepted interventions, payloads, pending work and terminal outcomes (exists)
 flife run --run-dir | resume  # durable, verified world state and exact resumption (exists; resume refuses V2 toggles, INV-14)
 flife branch                # control and intervention branches from one checkpoint (exists)
+flife compare <control> <treatment> # aligned branch trajectories and treatment-minus-control differences (exists)
 flife experiment            # seed ensembles, sweeps and ablations against a control, every run cataloged (exists)
 flife discover              # a pinned discovery bundle: reference, selection, thumbnail, full-world export, local package (exists)
 flife transplant            # a local package grafted into a founded host, as a run that resumes (exists)
 flife analyze <dir> <dir>…  # experiments' cataloged effects pooled by condition, refused unless comparable (exists)
 flife v8 run | search       # field-ecology-v8 worlds: counts, pictures, films and checkpoints; random draws of its constants (exists)
 flife render                # simulation-time frames and video through FrankenManim (including 4K60 and V2 overlays); render --run-dir continues from checkpoint (exists)
+flife trajectories <dir>   # paired metric curves from one experiment's verified recorded observations (exists)
 flife-studio <preset>       # the interactive microscope + headless 1080p/4K Cinema --export (exists, macOS)
 ```
+
+Saved runs accept new interventions through `resume` and `step`, using the same energy, material, removal,
+introduction, region and source-edit flags as `run`. Each target is an absolute committed boundary; a brush
+targeting tick 256 applies during the step from 256 to 257. New IDs follow the recovered command history.
+Use `--command-id-start` to choose IDs that can be retried with identical payloads after a lost response;
+the emitted `command-accepted` records report each ID, effective boundary, retry flag and current status.
+
+```bash
+flife run presets/reference-small-world.toml --ticks 256 --run-dir runs/colony --checkpoint-every 64
+flife resume runs/colony --until 384 --inject-region '256:64,64:8:10' --command-id-start 100
+flife step runs/colony --ticks 16 --edit-source '384:0:0:0=0'
+flife inspect runs/colony --at 300 --field
+```
+
+For a wall-clock endurance run, `flife run presets/screenshot-world.toml --run-dir runs/soak --wall-seconds 28800`
+drives the saved world for eight hours. `flife resume runs/soak --wall-seconds 3600` observes another hour
+starting from the recovered boundary. The clock starts after command admission and the opening checkpoint.
+Subsequent checkpoints and metrics count toward the interval. An in-flight tick finishes before the owner
+saves the final checkpoint. The end record and saved manifest identify the opening tick, requested seconds
+and elapsed milliseconds. Each interval also records process resident-memory samples, the longest gap
+across samples and the observed trend. A capacity pause, fault or operator interrupt saves its partial
+interval with its own outcome. The run directory keeps a full manifest for each distinct observation in
+`intervals/<opening-tick>-<closing-tick>-<sha256>.json`. The hash covers the file's exact bytes.
+These observations survive later resumes, including a zero-tick resume that replaces the latest
+`manifest.json`.
+
+Use `commands` to reconcile an uncertain response or inspect future interventions. Cancel pending work with
+`--cancel-command ID` on `resume` or `step`; a zero-tick step saves the cancellation without advancing the world.
+Cancellations and additions are checked together, and cancelling a queued command can free capacity for its
+replacement. Repeating a requested cancellation returns its original outcome without applying or recording it again.
+
+```bash
+flife step runs/colony --ticks 0 --inject '500:20,20:4' --command-id-start 200
+flife commands runs/colony --pending
+flife step runs/colony --ticks 0 --cancel-command 200
+flife commands runs/colony --id 200
+```
+
+`inspect --at` reconstructs the requested tick using checkpoints and recorded commands, including cancellations.
+Its header reports the actual inspected `tick` separately from the source `checkpoint`; reconstruction from a
+founded run's initial state reports `checkpoint: null`. Inspection does not change the saved run. Without
+`--at`, it reads the newest valid checkpoint.
+
+For a large world, `flife inspect runs/colony --summary` prints the whole-world header.
+Add `--field`, `--weights ID`, `--ancestry ID` or `--diagnostics` to request those records.
+Use `--organism ID` instead of `--summary` to load detailed organism rows for selected live IDs.
+Repeat the option for several IDs. Each appears once, in ascending order. The population count,
+energy totals and digest always describe the entire world at the inspected tick.
+The header's `field_carriers` object separates `nutrient` and `trail` energy while `field_energy` retains
+the aggregate. Trail is `null` when the world has no trail carrier and `0.0` when that carrier is enabled
+but empty. Run metrics expose the same split at `window.holdings.field_carriers`, including samples
+taken before any new tick after founding or recovery.
+
+Keep descendant counts and retained ancestor paths across checkpoints with `--trace-ancestry`. Studio traces
+automatically; headless runs opt in before their memory admission. Once saved, the index continues through
+`resume`, `step`, and branches even when the flag is omitted. It never changes the world's scientific digest.
+
+```bash
+flife run presets/reference-small-world.toml --ticks 256 --run-dir runs/traced --trace-ancestry
+flife resume runs/traced --until 512
+flife inspect runs/traced --ancestry 42
+flife inspect runs/traced --at 500 --ancestry 42 --ancestry 43
+# Begin tracing an existing untraced world without advancing it:
+flife step runs/colony --ticks 0 --trace-ancestry
+```
+
+Use live organism IDs from `inspect` in place of 42 and 43. Each `ancestry` record reports the inspected tick,
+the original trace start (`since`), children and descendants born and still living, up to eight retained
+ancestors, and the count beyond that path. A dead ancestor is retained where surviving lines meet; single-line
+dead ancestors may be pruned. Enabling tracing later cannot recover earlier births or already-lost ancestry.
+An older checkpoint without a trace, including reconstruction from founding when no traced checkpoint remains,
+reports ancestry as unavailable. Missing organisms are refused before output. At most 256 selected ancestry
+queries are admitted at once; inspection never begins a trace or changes the saved run.
+
+Compare a saved run with its intervention descendant, or compare sibling or cousin branches, at matching
+committed ticks, including their recorded interventions and cancellations.
+The comparison can privately continue both branches beyond their last saved state; it changes no saved
+checkpoint, command outcome or manifest. Counts and energy flows are reported for both sides, with exact signed
+count differences and treatment-minus-control energy differences. The JSON also identifies the shared fork,
+reconstruction checkpoints and start/end scientific digests.
+Each side's `energy.field_carriers` and the paired `energy_difference.field_carriers` separate nutrient
+and trail changes, so replacing removed trail energy with food cannot hide both changes in a total.
+
+```bash
+# Continue the saved-run example above, whose latest checkpoint is at tick 400.
+flife branch runs/colony runs/treatment --at 400 --name treatment --inject-region '400:64,64:8:10'
+flife compare runs/colony runs/treatment --at 400 --until 512 --every 16
+# Track the colony inside the intervention disk alongside the whole-world totals.
+flife compare runs/colony runs/treatment --at 400 --until 512 --every 16 --region 64,64,8
+```
+
+With `--region X,Y,R`, `region.samples` reports both sides and their signed differences at the same ticks
+as the whole-world series. Each sample counts live organisms, distinct live founder lineages and field cells
+inside the disk, and measures organism, field, nutrient and optional trail energy. The disk wraps across
+world edges. Organisms are selected by position and field cells by their centres, using the Studio measurement
+tool's rules. This lets you distinguish a local response to an intervention from an ecosystem-wide change.
+To inspect those measurements during recorded playback, save the comparison as JSON, open both
+simulation-time exports in `recording.html`, and load it under **Paired measurements**. The comparison and
+recordings must end at the same tick and scientific digests. At each sampled tick, the player shows the
+whole-world measurements and a separate table for the periodic disk, including its centre, radius,
+counts and carrier energy. It preserves control/treatment roles even when the export folders are opened
+in reverse order. Ticks absent from the comparison have no displayed measurements.
+To measure one saved world at the same boundary, use
+`flife inspect runs/treatment --at 512 --summary --region 64,64,8`. The single header includes
+both global holdings and the selected disk's counts and energy. Omit `--at` for the latest checkpoint.
+
+Both runs must have identical or compatible branch parameters and verified checkpoint ancestry. A parent must retain the exact
+checkpoint its descendant names; siblings and cousins carry their common fork in their recorded lineage.
+Start at or after both selected sessions' own forks. The final tick is always sampled;
+increase `--every` for trajectories that would exceed 4,096 samples. A paired trajectory describes this
+branch experiment; seed-ensemble effect estimates remain the job of `experiment` and `analyze`.
+
+To test an evolved population under changed ecological parameters, copy its saved `config.toml`, edit the desired
+rates, and supply the complete file to `branch --config`:
+
+```bash
+# In no-emission.toml, set [emission] maximum_fractional_rate_per_second = 0.0.
+flife branch runs/colony runs/no-emission --at 400 --name no-emission --config no-emission.toml
+flife compare runs/colony runs/no-emission --at 400 --until 512 --every 16
+flife resume runs/no-emission --until 1024
+```
+
+The branch keeps the exact genomes, identities, held controller decisions, recurrent state, field and energy
+ledger at the fork. Allowed changes cover emission rate and transfer efficiency; architecture mutation enablement
+and probability; weight mutation, replacement, chemistry and sensing mutation rates; and basal, sensing, neural,
+motion and birth energy costs. This supports controls such as no emission, fixed topology and no controller
+complexity cost on an existing population. All other configuration fields must match, including the seed, model,
+controller ABI, timestep, cadence, V2 features and capacity limits. The child stores its own configuration and
+revision; inherited commands retain their original payloads and still apply at their recorded boundaries.
+Comparisons report each side's configuration hash and the changed keys, and replay each side under its own rules.
+
+Experiment worlds can run concurrently with `--parallel N`. When `--cpu-workers` is omitted and
+`N > 1`, they share one automatic CPU budget: one worker per available core, up to 16. Each stage
+admits at most that many concurrent worlds, also limited by the requested parallelism and its pending
+jobs, then divides the worker budget across the admitted worlds. The operational `experiment-workers`
+record reports the requested and admitted parallelism, pending jobs, and per-world worker allowance.
+These scheduling choices do not enter job identities or the scientific `report.json`.
+
+An explicitly sequential `--parallel 1` keeps each condition's configured worker count when
+`--cpu-workers` is omitted. An explicit `--cpu-workers COUNT` or `--cpu-workers auto` instead assigns
+that allowance separately to every concurrent world; choose the parallelism accordingly. Continuing a
+fully cataloged stage starts no workers.
+
+Add `--memory-budget-bytes BYTES` to limit the concurrent worlds' combined memory allowances.
+Each admitted slot reserves the largest `[execution] maximum_total_bytes` among the stage's
+pending conditions, after shard filtering and skipping completed jobs. For example, an 8 GiB
+allowance (`--memory-budget-bytes 8589934592`) admits at most four worlds whose individual
+allowances are 2 GiB. A world that cannot fit is refused before any job in that stage starts;
+rerun with a larger budget to continue the same experiment. The `experiment-workers` record
+also reports the aggregate budget, the per-world reservation and the admitted total.
+
+This conservative reservation covers each world's full configured allowance, including room for
+growth, and does not change its configuration. It bounds declared world reservations rather than
+total process resident memory; leave room for the supervisor, catalogs and allocator overhead.
+Omitting the option preserves the existing per-world memory admission. Reporting or continuing a
+fully cataloged experiment does not require a new world reservation.
+
+For recovery curves across an experiment's seeds, use its existing recorded observations:
+
+```bash
+flife experiment experiments/perturbation-recovery/spec.toml --out runs/repair --controllers cpu --parallel 8
+flife trajectories runs/repair > repair-trajectories.ndjson
+flife trajectories runs/repair --measure population,mean_speed,organism_morisita,field_gini > recovery-diagnostics.ndjson
+flife trajectories runs/repair --measure nutrient_energy,trail_energy > carrier-recovery.ndjson
+flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > regional-recovery.ndjson
+flife trajectories runs/repair --measure cumulative_births,cumulative_deaths,cumulative_uptake_granted,cumulative_refused_births > recovery-processes.ndjson
+flife trajectories runs/repair --per-seed --measure population,cumulative_births,cumulative_deaths > seed-recovery.ndjson
+```
+
+Open [the local experiment viewer](web/public/trajectories.html), also shipped as `trajectories.html`
+in the offline package, and choose the resulting NDJSON file. Select a treatment, discovery or held-out
+split, and measurement to inspect recorded control/treatment means or paired differences over time.
+Each selected tick shows its exact aggregates and paired, missing and undefined seeds; the run table
+retains failed and paused endings. Difference bars show the observed range across usable seed pairs,
+not a confidence interval. The file stays in the browser, and no values are filled between observations.
+
+The trajectory command reads the experiment catalog and run records without rerunning worlds or changing the
+experiment directory. Its `frankenlife.trajectories.v1` NDJSON stream contains:
+
+| Record | Contents |
+|---|---|
+| `start` | Experiment provenance, design, discovery and held-out seeds, measure declarations and, when recorded, the measurement disk |
+| `run` | Every cataloged run's ending status and tick, records hash, metrics count, and first/last observed tick |
+| `point` | One condition versus its control, split, committed tick and measure, with paired means and differences |
+| `end` | The numbers of comparisons and points emitted |
+
+The five default measures are `population`, `field_energy`, `organism_energy`, `live_lineages` and
+`lineage_entropy`. Repeatable, comma-delimited `--measure` selects the measures to emit, in the requested
+order; repeated names appear once. Every measure's `definitions` entry gives its basis and units, and
+each point repeats that basis. `nutrient_energy` and `trail_energy` add complete per-carrier holdings
+in ecological energy units. An unavailable trail is an undefined observation, and its seed appears in
+`undefined_seeds`; an enabled empty trail contributes a valid zero. Carrier measures use committed
+holdings independently of render samples. Older archives that recorded only aggregate energy still
+support their existing selections; requesting an unrecorded breakdown is refused before output.
+
+To compare the processes behind recovery, select `cumulative_births`, `cumulative_deaths`,
+`cumulative_attempted_births`, `cumulative_refused_births`, `cumulative_emission_paid`,
+`cumulative_uptake_granted`, `cumulative_injected`, `cumulative_removed` or `cumulative_dissipated`.
+These sum each run's recorded contiguous windows from tick zero through the observed tick. They show
+turnover, viable reproduction attempts, capacity pressure and energy transfers as accumulated totals,
+not instantaneous values or rates. Exact-tick pairs can therefore compare different window boundaries
+without subtracting totals for unequal intervals. Missing observations are still unpaired; historical
+observations before a run failed remain usable. The default measures and old archives remain supported;
+selecting an unrecorded cumulative field refuses the export before output.
+
+Experiments recorded with `regional_metrics = true` also support `region_live`,
+`region_lineages_alive`, `region_cells`, `region_organism_energy`, `region_field_energy`,
+`region_nutrient_energy`, `region_trail_energy` and `region_total_energy`. These are complete raw-world
+observations inside the declared periodic disk, using the same geometry as regional interventions.
+The stream's `start.measurement_region` identifies that disk. Counts and energy are paired at exact
+recorded ticks, with the same missing-seed and unavailable-carrier handling as whole-world measures.
+The reader checks the disk and sampling declaration against the design and every run manifest,
+validates regional coverage and energy, and checks the final sample against its recorded endpoint.
+Endpoint-only archives remain usable for whole-world trajectories; selecting regional histories that
+were never recorded is refused before output. The perturbation-recovery example enables this recording.
+
+The following sampled diagnostics are also available:
+
+| Measure | Recorded observation |
+|---|---|
+| `mean_speed`, `moving_fraction` | Mean speed and moving fraction from F32 render-epoch velocities |
+| `occupied_fraction`, `organism_morisita`, `organism_morans_i` | Occupancy and clustering of F32 positions on the recorded periodic bin grid |
+| `field_gini`, `field_morans_i`, `field_top_decile_share` | Inequality, spatial correlation and concentration of field densities averaged into render texels |
+
+These spatial and motion diagnostics are sampled observations. They are kept distinct from complete
+population and energy accounting. A selected diagnostic must come from the exact metric tick with zero
+lag, and source epoch identities must increase; missing selected fields or inconsistent source metadata
+are refused before output. A recorded undefined value remains undefined, including an extinct world's
+mean speed. The `run` records identify the first and last verified source epochs when these diagnostics
+are selected. Speed uses world length per simulation-second; the other sampled measures are dimensionless.
+Signed correlations and finite Gini roundoff are preserved as recorded.
+
+Each point carries `n`, `control_mean`, `condition_mean`, `delta_mean`,
+`delta_min` and `delta_max`; differences are condition minus control. `paired_seeds`,
+`unpaired_seeds` and `undefined_seeds` expose coverage against the full declared seed split.
+When no usable pair exists, `n` is zero and all aggregates are `null`.
+
+Add `--per-seed` to retain the individual observations behind those aggregates. The start record then
+declares `per_seed: true`, and every point includes `seed_values` in the declared seed order. Each row
+contains the exact `seed`, `control_observed` and `condition_observed` flags, nullable `control` and
+`condition` values, and a nullable `delta` (condition minus control). A false observation flag means
+that run has no recorded sample at this tick; a true flag with a null value means the recorded measure
+is undefined. The other side's measured value remains available in either case. Zero is a value,
+and `delta` is present only when both sides have defined values. The aggregate cohort and statistics
+are unchanged. Without `--per-seed`, the added fields are omitted and the existing output is unchanged.
+
+Individual histories help distinguish recovery within a seed from a change in which seeds contribute
+to the mean. For example, a pooled cumulative-birth mean can fall when a high-birth run stops contributing,
+even though every surviving run's own total continues to rise. These details are read from the same
+verified metric records and require no simulation replay; larger exports can be limited to the measures
+needed for the comparison.
+
+Ticks are the union of the actual recorded metric ticks; a seed contributes a pair only where both runs
+were observed at that same committed tick. No interpolation or carried-forward values fill gaps. Earlier
+samples from a run that later failed, went extinct or stopped remain available, while its `run` record
+retains that ending. Discovery and held-out splits stay separate. These are descriptive trajectories of
+the complete condition, including its declared interventions; the command reports no significance test
+or p-value.
+
+The same command reads experiments made with `--retain-worlds`. Their checkpoint records are validated
+but do not become observations; their additional saved-world artifact does not prevent analysis. A catalog
+and its exact run records suffice for a separate analysis archive without copying the larger world stores.
+
+Before the first record, the reader verifies finalized records, SHA-256 hashes and schemas. It refuses
+metrics-disabled experiments or experiments with no observations. A comparison admits at most 256 actual
+control/treatment record files (128 fully present pairs), and each NDJSON record is bounded to 8 MiB.
+The reader keeps current observations and catalog metadata, so memory does not grow with trajectory length.
+Malformed or oversized inputs and stdout write failures return an error; consumers should require the final
+`end` record and a successful exit before treating a stream as complete.
+
+To use final carrier holdings in an experiment's report and discovery selection, add these declarations
+to the specification (place `extra_measures` before any TOML table):
+
+```toml
+extra_measures = ["nutrient_energy", "trail_energy"]
+
+[select]
+measure = "trail_energy"
+rule = "max"
+```
+
+The selection rule uses only complete discovery runs; the chosen condition and control then run on the
+held-out seeds. Omit `[select]` to compare every condition. The endpoint values come directly from the
+final committed world, so periodic metrics can be disabled. Their result payload is
+`measures.field_carriers`, with explicit `trail: null` for an unavailable carrier. That unavailable
+observation is excluded from the carrier's usable pairs and listed in `undefined_seeds`; a measured zero
+remains a valid observation. Old results without this optional payload remain valid under their original
+declarations. `flife analyze` pools experiments with the same ordered measure declarations and refuses
+an opted-in completed result that never recorded its declared endpoints.
+
+To ask whether an intervention repairs a particular area, declare a measurement disk and regional
+endpoint measures. Place both top-level declarations before any TOML table:
+
+```toml
+extra_measures = ["region_live", "region_nutrient_energy", "region_trail_energy",
+                  "region_total_energy"]
+measurement_region = { center = [0.0, 8.0], radius = 4.0 }
+
+[select]
+measure = "region_total_energy"
+rule = "max"
+```
+
+The disk uses periodic distance, so this example includes both sides of the x seam. Its centre must lie
+inside every condition's world, and its positive finite radius may be at most half the shorter world
+side. At least one regional extra is required when a disk is declared. Available extras are
+`region_live`, `region_lineages_alive`, `region_cells`, `region_organism_energy`, `region_field_energy`,
+`region_nutrient_energy`, `region_trail_energy`, and `region_total_energy`. The field measurement includes
+whole cells whose centres lie inside the disk; organism counts and energy use the same membership rule
+as a regional removal.
+
+Every completed opted-in result records the complete endpoint in `measures.region`, including live organisms,
+live lineages, cell count and energy holdings. These observations work with metrics disabled and leave
+the simulated world unchanged. An unavailable trail carrier is explicit `null` and excluded from usable
+pairs; an enabled empty carrier is a measured zero. Regional selection still uses discovery seeds only.
+The exact disk is recorded in the report and run manifest and contributes to the experiment and job
+identities. Shard import refuses a different disk, and `flife analyze` only pools matching regional
+declarations. Specifications without regional measures retain their existing result format and identity.
+
+The observer's lineage scratch is admitted under each world's memory budget before its controller
+backend is installed, including when periodic metrics are disabled. The
+[perturbation-recovery example](experiments/perturbation-recovery/README.md) measures local organisms,
+lineages and energy in the injured disk; changing that disk requires a fresh experiment output directory.
+To retain recovery observations in the same disk, explicitly enable regional sampling in the
+experiment specification, before any TOML table:
+
+```toml
+metrics_every = 64
+regional_metrics = true
+```
+
+This records complete regional counts and energy at every metrics boundary and at the final partial
+window. The run's `start.metrics.measurement_region` names the disk; each `metrics.region` describes
+that record's exact committed tick. These values come from the raw world, independently of the
+render-epoch spatial diagnostics. The observer reuses one bounded lineage buffer and does no regional
+scan on intervening ticks. Endpoint and periodic observation share the admitted scratch allowance.
+
+Regional sampling requires both a measurement disk and a nonzero metrics interval. It is part of the
+experiment identity and run provenance, so enabling it requires a fresh output directory. Omitted or
+false `regional_metrics` preserves existing endpoint-only identities, reports and record shapes;
+metrics-disabled experiments still support regional endpoints.
 
 For offline packaging and fresh-install capability verification (plan §20.5, FL-051), `scripts/package-offline.sh`
 stages a self-contained offline bundle (CLI, macOS `FrankenLife Studio.app` bundle, validated presets, license and
@@ -1015,3 +1582,4 @@ concurrency with region-owned tasks and a deterministic Lab runtime make those p
 ## License
 
 MIT with the OpenAI/Anthropic rider. See [LICENSE](LICENSE).
+

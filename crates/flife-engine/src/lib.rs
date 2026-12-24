@@ -85,13 +85,14 @@ pub use emission::{
     EmissionV2Rules, ExcitableMode, INITIAL_SECRETORY_READINESS, NEXT_TICK_VISIBILITY, OffsetMode,
     POST_MOTION, PumpDirection, SurplusFloorRule,
 };
-pub use flife_field::ConeContractionSummary;
+pub use flife_field::{CarrierEnergy, ConeContractionSummary};
 pub use inspect::{
     Activations, ControllerWeights, ExchangeCell, LocalChemistry, OrganismSnapshot, RECENT_STEPS,
-    ReproductionOutcome, Sensed, Transactions,
+    ReproductionOutcome, Sensed, SourceSnapshot, Transactions,
 };
 pub use intervention::{
-    AppliedIntervention, Intervention, MATERIAL_CHANNELS, MAXIMUM_INTRODUCTION,
+    AppliedIntervention, FieldCarrier, Intervention, MATERIAL_CHANNELS, MAXIMUM_INTRODUCTION,
+    TRAIL_CHANNELS,
 };
 pub use lifecycle::{
     BudgetStage, DISSIPATE_AND_RECORD, Death, DeathCause, DeathSettlement, Disposition, Fate,
@@ -116,11 +117,11 @@ pub use reproduction::{
 pub use world::{
     Advance, BirthEvent, BuddingRules, CPU_REFERENCE, CadherinRules, Candidate, CarrierSpec,
     ControllerReport, CorpseDirection, CrowdingMode, CrowdingRules, DifferentiationRules,
-    FieldReport, Footprint, Graft, IntroductionEvent, LysisRules, ModelVariant, NotchDeltaMode,
-    NotchDeltaRules, NumericalFault, NumericalProfile, PAUSE_BEFORE_COMMIT, PolarityRules,
-    QUALIFIED_REFERENCE, STOP_AND_PRESERVE, SenescenceRules, SensorReport, SettleReport,
-    StateInheritanceMode, Stepped, TickReport, TrophallaxisRules, UNIFORM_POSITIONS, UptakeReport,
-    V2Rules, VelocityAlignmentRules, WORLD_CHECKPOINT_CHUNKS, WORLD_CHUNK_VERSION,
+    FieldReport, Footprint, Graft, GraftContents, IntroductionEvent, LysisRules, ModelVariant,
+    NotchDeltaMode, NotchDeltaRules, NumericalFault, NumericalProfile, PAUSE_BEFORE_COMMIT,
+    PolarityRules, QUALIFIED_REFERENCE, STOP_AND_PRESERVE, SenescenceRules, SensorReport,
+    SettleReport, StateInheritanceMode, Stepped, TickReport, TrophallaxisRules, UNIFORM_POSITIONS,
+    UptakeReport, V2Rules, VelocityAlignmentRules, WORLD_CHECKPOINT_CHUNKS, WORLD_CHUNK_VERSION,
     WORLD_DIGEST_SCHEMA, WORLD_RECURRENT_HELD_VERSION, WORLD_V2_CHUNK_VERSION, WasteRules, World,
     ZERO_VELOCITY, founder_polarity, founder_position,
 };

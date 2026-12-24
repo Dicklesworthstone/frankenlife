@@ -3,6 +3,11 @@
 //! geometries, all 4 model/ablation variants, deterministic replay, and bit-exact
 //! checkpoint v4 save/resume.
 
+#![allow(
+    clippy::expect_used,
+    reason = "test helpers: a failure in one is a test failure"
+)]
+
 use flife_core::ledger::Flow;
 use flife_core::model::{
     FIELD_ECOLOGY_V3, FIELD_ECOLOGY_V3_CHEMISTRY_ONLY, FIELD_ECOLOGY_V3_FIXED_CONTROLLER,
@@ -94,7 +99,10 @@ fn v3_07_world_lives_breeds_secretes_morphogens_stirs_fluid_and_conserves_energy
                 assert!(
                     !world
                         .field()
-                        .is_solid(flife_field::v3_env::cell_of_position(world.field(), org.position)),
+                        .is_solid(flife_field::v3_env::cell_of_position(
+                            world.field(),
+                            org.position
+                        )),
                     "organism {} entered solid cell in {layout}",
                     org.id.get()
                 );
@@ -126,7 +134,11 @@ fn v3_07_determinism_and_checkpoint_v4_bit_exact_resume() {
         w1.step().expect("w1 step");
         w2.step().expect("w2 step");
     }
-    assert_eq!(w1.state_digest(), w2.state_digest(), "identical seeds must match bit-for-bit");
+    assert_eq!(
+        w1.state_digest(),
+        w2.state_digest(),
+        "identical seeds must match bit-for-bit"
+    );
 
     // Serialize checkpoint v4 at tick 25, verify tamper detection, and resume bit-for-bit to tick 50!
     let mut ckpt = w1.encode_checkpoint_v4();
@@ -165,7 +177,7 @@ fn v3_07_all_control_variants_run_cleanly_and_isolate_mechanisms() {
         for _ in 0..30 {
             world.step().expect("variant step");
         }
-        assert!(world.organisms().len() > 0);
+        assert!(!world.organisms().is_empty());
         digests.push(world.state_digest());
     }
     // Full v3 MUST diverge from chemistry-only control (proving neural outputs act on the world!)

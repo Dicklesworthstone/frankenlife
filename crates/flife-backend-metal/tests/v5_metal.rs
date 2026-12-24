@@ -1,12 +1,21 @@
 //! Gate G4 CPU-vs-Apple-Metal parity & bond-symmetry proof for `field-ecology-v5`.
 
+#![allow(
+    clippy::expect_used,
+    reason = "test helpers: a failure in one is a test failure"
+)]
+
 use flife_backend_metal::v5::{V5MetalBond, V5MetalOrganism, V5MetalWorld};
 use flife_core::{RunConfig, validate};
 use flife_engine::v5_world::{V5_NO_BOND, V5World};
 
 fn make_v5_parity_toml(layout: &str, gravity: f64) -> String {
     let env_en = layout != "open";
-    let res_mode = if layout == "benthic" { "sunlight" } else { "pockets" };
+    let res_mode = if layout == "benthic" {
+        "sunlight"
+    } else {
+        "pockets"
+    };
     format!(
         r##"
 schema = "frankenlife.config.v1"
@@ -403,18 +412,36 @@ fn run_parity_case(layout: &str, gravity: f64, ticks: u64) {
     let cpu_tot = cpu_last.field_energy + cpu_last.organism_energy;
     let gpu_tot = gpu_sum.field_energy + gpu_sum.organism_energy;
     let tot_rel = (cpu_tot - gpu_tot).abs() / cpu_tot.max(1.0);
-    let fe_rel = (cpu_last.field_energy - gpu_sum.field_energy).abs() / cpu_last.field_energy.max(1.0);
-    let pop_rel = (cpu_last.live as f64 - f64::from(gpu_sum.population)).abs() / (cpu_last.live.max(1) as f64);
+    let fe_rel =
+        (cpu_last.field_energy - gpu_sum.field_energy).abs() / cpu_last.field_energy.max(1.0);
+    let pop_rel = (cpu_last.live as f64 - f64::from(gpu_sum.population)).abs()
+        / (cpu_last.live.max(1) as f64);
 
     eprintln!(
         "V5 G4 parity ({layout}, g={gravity}): cpu_pop={} gpu_pop={} (rel={pop_rel:.3e}) | cpu_tot={cpu_tot:.2} gpu_tot={gpu_tot:.2} (rel={tot_rel:.3e}) | fe_rel={fe_rel:.3e} | gpu_bonds={:.2} gpu_bodies={} gpu_com_spd={:.2}",
-        cpu_last.live, gpu_sum.population, gpu_sum.mean_bonds, gpu_sum.multicellular_bodies, gpu_sum.cohesive_com_speed
+        cpu_last.live,
+        gpu_sum.population,
+        gpu_sum.mean_bonds,
+        gpu_sum.multicellular_bodies,
+        gpu_sum.cohesive_com_speed
     );
 
-    assert!(tot_rel < 5e-3, "total energy parity mismatch ({layout}): {tot_rel}");
-    assert!(fe_rel < 5e-3, "field energy parity mismatch ({layout}): {fe_rel}");
-    assert!(pop_rel < 0.08, "population parity mismatch ({layout}): {pop_rel}");
-    assert!(gpu_sum.multicellular_bodies > 0, "expected bonded bodies on GPU ({layout})");
+    assert!(
+        tot_rel < 5e-3,
+        "total energy parity mismatch ({layout}): {tot_rel}"
+    );
+    assert!(
+        fe_rel < 5e-3,
+        "field energy parity mismatch ({layout}): {fe_rel}"
+    );
+    assert!(
+        pop_rel < 0.08,
+        "population parity mismatch ({layout}): {pop_rel}"
+    );
+    assert!(
+        gpu_sum.multicellular_bodies > 0,
+        "expected bonded bodies on GPU ({layout})"
+    );
 }
 
 #[test]

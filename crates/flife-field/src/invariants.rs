@@ -15,7 +15,7 @@ use crate::grid::{
     CARRIER1_MOMENT_CHANNELS,
 };
 use crate::layout::BUFFER;
-use crate::state::FieldState;
+use crate::state::{CarrierEnergy, FieldState};
 
 /// The cone residual a committed cell may carry:
 /// `residual ≤ absolute + relative × e_c`. It is part of a declared
@@ -76,8 +76,10 @@ impl ConeTolerance {
 /// What a passing invariant check measured.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldSummary {
-    /// `Σ_c e_c`, summed in F64 in cell-index order.
+    /// The sum of each carrier's cell-order F64 total.
     pub energy_total: f64,
+    /// Nutrient and optional trail holdings from the same energy reduction.
+    pub carrier_energy: CarrierEnergy,
     /// The largest cone residual.
     pub max_cone_residual: f64,
     /// The first cell with that residual, when it is positive.
@@ -196,6 +198,7 @@ impl FieldState {
             return Ok((
                 FieldSummary {
                     energy_total: 0.0,
+                    carrier_energy: CarrierEnergy::default(),
                     max_cone_residual: 0.0,
                     max_cone_residual_cell: None,
                     empty_cells: 0,
@@ -229,6 +232,7 @@ impl FieldState {
         let check = &check;
         let mut summary = FieldSummary {
             energy_total: 0.0,
+            carrier_energy: CarrierEnergy::default(),
             max_cone_residual: 0.0,
             max_cone_residual_cell: None,
             empty_cells: 0,
@@ -240,20 +244,21 @@ impl FieldState {
             summary.max_cone_residual_cell = range.max_cone_residual_cell;
             summary.empty_cells = range.empty_cells;
             any_exceeds_trigger = range.any_exceeds_trigger;
-            summary.energy_total = self.energy_total();
+            summary.carrier_energy = self.carrier_energy();
+            summary.energy_total = summary.carrier_energy.total();
         } else {
-            // Overlap the exact left-to-right `self.energy_total()` fold as
+            // Overlap the exact left-to-right carrier energy folds as
             // Task 0 concurrently with the parallel `check_range` tasks across
             // the remaining workers (0-ULP bit-identical, zero extra barrier).
             enum CheckTask {
-                EnergyTotal(f64),
+                Energy(CarrierEnergy),
                 Range {
                     index: usize,
                     result: Option<Result<RangeSummary, CoreError>>,
                 },
             }
             let mut tasks: Vec<CheckTask> = Vec::with_capacity(1 + ranges);
-            tasks.push(CheckTask::EnergyTotal(0.0));
+            tasks.push(CheckTask::Energy(CarrierEnergy::default()));
             for index in 0..ranges {
                 tasks.push(CheckTask::Range {
                     index,
@@ -265,13 +270,16 @@ impl FieldState {
                 "check field invariants",
                 &mut tasks,
                 |_, task| match task {
-                    CheckTask::EnergyTotal(total) => *total = self.energy_total(),
+                    CheckTask::Energy(energy) => *energy = self.carrier_energy(),
                     CheckTask::Range { index, result } => *result = Some(check(*index)),
                 },
             )?;
             for task in tasks {
                 match task {
-                    CheckTask::EnergyTotal(total) => summary.energy_total = total,
+                    CheckTask::Energy(energy) => {
+                        summary.carrier_energy = energy;
+                        summary.energy_total = energy.total();
+                    }
                     CheckTask::Range { result, .. } => {
                         let range = result.ok_or_else(|| CoreError::StateConflict {
                             operation: "check field invariants",
@@ -483,6 +491,7 @@ impl FieldState {
         let planes = self.plane_slices();
         let mut summary = FieldSummary {
             energy_total: 0.0,
+            carrier_energy: CarrierEnergy::default(),
             max_cone_residual: 0.0,
             max_cone_residual_cell: None,
             empty_cells: 0,
@@ -528,6 +537,7 @@ impl FieldState {
                 summary.empty_cells += 1;
             }
         }
+        summary.carrier_energy.nutrient = total_c0;
         if let Some((e1, _)) = c1 {
             let mut total_c1 = 0.0_f64;
             for (index, &cell_energy) in e1.iter().enumerate() {
@@ -539,10 +549,9 @@ impl FieldState {
                 }
                 total_c1 += e;
             }
-            summary.energy_total = total_c0 + total_c1;
-        } else {
-            summary.energy_total = total_c0;
+            summary.carrier_energy.trail = Some(total_c1);
         }
+        summary.energy_total = summary.carrier_energy.total();
         Ok(Some(summary))
     }
 }

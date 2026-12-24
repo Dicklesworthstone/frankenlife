@@ -231,7 +231,7 @@ fn an_offscreen_studio_keeps_a_run_the_command_line_inspects() {
 
     // The command line restores the world the Studio closed on.
     let inspection = flife_cli::inspect(&run, InspectOptions::default()).expect("inspects");
-    assert_eq!(inspection.inspected.checkpoint.tick, closed_at);
+    assert_eq!(inspection.inspected.tick, closed_at);
     assert_eq!(
         inspection.inspected.digest,
         end["digest"].as_str().expect("a digest")

@@ -58,9 +58,7 @@ use flife_core::memory::{bytes_for, capacity_bytes, total};
 use flife_core::{CoreError, TimeStep};
 
 use crate::bins::Bins;
-use crate::exchange::{
-    ExchangeKernel, ExchangeScratch, ExchangeStencil, check_request, saturating_request,
-};
+use crate::exchange::{ExchangeKernel, ExchangeScratch, ExchangeStencil, saturating_request};
 use crate::footprint::BufferLimits;
 use crate::grid::FieldGrid;
 use crate::state::FieldState;
@@ -2773,7 +2771,6 @@ pub(crate) fn resolve_cell(
     let (shares, rank): (&mut [Share], &mut [usize]) = if len <= STACK_CELL_PACKETS {
         (&mut stack_shares[..len], &mut stack_rank[..len])
     } else {
-        shares_buf.clear();
         shares_buf.resize(
             len,
             Share {
@@ -2781,7 +2778,6 @@ pub(crate) fn resolve_cell(
                 remainder: 0.0,
             },
         );
-        rank_buf.clear();
         rank_buf.resize(len, 0);
         (&mut shares_buf[..len], &mut rank_buf[..len])
     };
@@ -2800,7 +2796,7 @@ pub(crate) fn resolve_cell(
     }
     if floors != target {
         if floors < target {
-            let mut deficit = target - floors;
+            let deficit = target - floors;
             if deficit == 1 {
                 let mut best = 0_usize;
                 let mut best_rem = shares[0].remainder;
@@ -2812,25 +2808,7 @@ pub(crate) fn resolve_cell(
                 }
                 shares[best].quanta += 1;
             } else {
-                for (i, slot) in rank.iter_mut().enumerate() {
-                    *slot = i;
-                }
-                // Largest remainder first; ties to the lower identity.
-                rank.sort_unstable_by(|&a, &b| {
-                    shares[b]
-                        .remainder
-                        .total_cmp(&shares[a].remainder)
-                        .then(a.cmp(&b))
-                });
-                while deficit > 0 {
-                    for &index in rank.iter() {
-                        if deficit == 0 {
-                            break;
-                        }
-                        shares[index].quanta += 1;
-                        deficit -= 1;
-                    }
-                }
+                award_largest_remainders(shares, rank, deficit);
             }
         } else {
             let mut surplus = floors - target;
@@ -2877,6 +2855,45 @@ pub(crate) fn resolve_cell(
         packet.granted = share.quanta as f64 * quantum;
     }
     Ok(debit_of(cell, energy, demanded, &at))
+}
+
+/// Award whole quanta to a nonempty cell in largest-remainder order.
+fn award_largest_remainders(shares: &mut [Share], rank: &mut [usize], mut deficit: u64) {
+    // A complete round gives every packet one quantum, regardless of order.
+    let count = shares.len() as u64;
+    if deficit >= count {
+        let rounds = deficit / count;
+        for share in shares.iter_mut() {
+            share.quanta += rounds;
+        }
+        deficit %= count;
+    }
+    if deficit == 0 {
+        return;
+    }
+    let extra = deficit as usize;
+    // With identical remainders, packets are already in tie-break order.
+    let first = shares[0].remainder.to_bits();
+    if shares.iter().all(|s| s.remainder.to_bits() == first) {
+        for share in &mut shares[..extra] {
+            share.quanta += 1;
+        }
+        return;
+    }
+    for (i, slot) in rank.iter_mut().enumerate() {
+        *slot = i;
+    }
+    // Only membership in the winning group matters. The index tie-break
+    // follows organism identity and makes the set unique at the cutoff.
+    let (winners, _, _) = rank.select_nth_unstable_by(extra, |&a, &b| {
+        shares[b]
+            .remainder
+            .total_cmp(&shares[a].remainder)
+            .then(a.cmp(&b))
+    });
+    for &index in winners.iter() {
+        shares[index].quanta += 1;
+    }
 }
 
 /// A nonnegative F32 energy as `(Q, n)` with `energy = n Q` exactly: `Q` is
@@ -3733,6 +3750,16 @@ fn backend_conflict(detail: String) -> CoreError {
     }
 }
 
+/// Device code only receives immutable world inputs and disposable readback
+/// buffers. Convert an unwind into the same refusal as a failed dispatch.
+fn uptake_call(
+    stage: &'static str,
+    dispatch: impl FnOnce() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(dispatch))
+        .map_err(|_| backend_conflict(format!("device panicked during {stage}")))?
+}
+
 /// [`demands`] with each density and request computed on `backend`, the
 /// footprints and checks on the host: the same demands, bit for bit.
 ///
@@ -3765,7 +3792,13 @@ pub fn demands_on(
         requests,
         ..
     } = work;
-    backend.request(field, rule, stencils, densities, requests)?;
+    // Identically sized batches are common across consecutive ticks. An
+    // omitted readback must fail the length check even on a steady population.
+    densities.clear();
+    requests.clear();
+    uptake_call("uptake requests", || {
+        backend.request(field, rule, stencils, densities, requests)
+    })?;
     if densities.len() != demands.len() || requests.len() != demands.len() {
         return Err(backend_conflict(format!(
             "{} densities and {} requests for {} organisms",
@@ -3779,14 +3812,10 @@ pub fn demands_on(
         .zip(densities.iter())
         .zip(requests.iter())
     {
-        check_request(
-            rule.capacity_per_second,
-            rule.half_saturation_density,
-            density,
-        )?;
-        if !request.is_finite() || request < 0.0 {
+        let expected = rule.request(density)?;
+        if !request.is_finite() || request.to_bits() != expected.to_bits() {
             return Err(backend_conflict(format!(
-                "organism {} request {request} is not finite and nonnegative",
+                "organism {} returned request {request} for density {density}, expected {expected}",
                 demand.organism.get()
             )));
         }
@@ -3849,7 +3878,11 @@ fn resolve_on(
     }
     requested.clear();
     requested.extend(grants.packets.iter().map(|packet| packet.requested));
-    backend.resolve(cells, requested, demanded, quanta)?;
+    demanded.clear();
+    quanta.clear();
+    uptake_call("cell grants", || {
+        backend.resolve(cells, requested, demanded, quanta)
+    })?;
     if demanded.len() != cells.len() || quanta.len() != requested.len() {
         return Err(backend_conflict(format!(
             "{} demands and {} quanta for {} cells and {} packets",
@@ -3881,7 +3914,20 @@ fn resolve_on(
                 "cell {cell}'s packets are out of range"
             )));
         };
-        let granted: u64 = shares.iter().map(|&share| u64::from(share)).sum();
+        // A plausible but incorrect device total can agree with its own
+        // quanta. Check it against the staged requests in canonical order.
+        let mut expected_demand = CompensatedSum::ZERO;
+        let mut granted = 0_u64;
+        for (packet, &share) in group.iter().zip(shares) {
+            expected_demand.add(packet.requested);
+            granted += u64::from(share);
+        }
+        let expected_demand = expected_demand.value();
+        if demand.to_bits() != expected_demand.to_bits() {
+            return Err(backend_conflict(format!(
+                "cell {cell} reported demand {demand}, expected {expected_demand}"
+            )));
+        }
         if granted != at.target {
             return Err(backend_conflict(format!(
                 "cell {cell} granted {granted} quanta, not its {}",
@@ -3975,7 +4021,7 @@ mod resolve_cell_tests {
             7.5,
             100.0,
         ];
-        // Exercise every branch: len 0, 1, 2, 3..=8, 9, 16, 32, 35, exact ties,
+        // Exercise every branch: singleton, small stack cells, large hotspots, exact ties,
         // zero-quanta packets, contended + uncontended, deficit 0/1/2/many,
         // and tiny-scale surplus edges.
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -3986,7 +4032,7 @@ mod resolve_cell_tests {
             state
         };
 
-        for &len in &[0_usize, 1, 2, 3, 4, 5, 7, 8, 9, 16, 32, 35] {
+        for &len in &[0_usize, 1, 2, 3, 4, 5, 7, 8, 9, 16, 32, 35, 127, 1024, 4097] {
             for &energy in energies {
                 let patterns: Vec<Vec<f64>> = vec![
                     // Equal requests (triggers exact remainder ties).
@@ -4021,6 +4067,9 @@ mod resolve_cell_tests {
                             if i % 2 == 0 { base * 0.7 } else { base * 1.3 }
                         })
                         .collect(),
+                    // Interleaved duplicate shares split a rank group at the
+                    // winning cutoff. The lower identities must win the tie.
+                    (0..len).map(|i| (i % 5 + 1) as f64 * 0.375).collect(),
                     // Negative-zero / exact-zero requests (verifies `+0.0` sign).
                     vec![-0.0_f64; len],
                 ];

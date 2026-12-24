@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cinema recording · FrankenLife</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #eff9f4; background: #090f0d; }
+    * { box-sizing: border-box; }
+    body { max-width: 60rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    h1, h2 { margin: 0; line-height: 1.15; } h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
+    p, dt, label { color: #bacdc2; } h2 { overflow-wrap: anywhere; }
+    a { color: #76e39b; }
+    input, button, select { font: inherit; max-width: 100%; }
+    button, input::file-selector-button { padding: .45rem .9rem; border: 1px solid #496051; border-radius: .5rem; color: inherit; background: #183224; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; } input[type=range] { width: 100%; accent-color: #76e39b; }
+    .frame { background: #040705; margin: 1rem 0; min-height: 7rem; display: grid; place-items: center; }
+    #panels.paired { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    @media (max-width: 42rem) { #panels.paired { grid-template-columns: 1fr; } }
+    figure { margin: 0; min-width: 0; } figcaption { font-weight: bold; overflow-wrap: anywhere; }
+    .picture { max-width: 100%; min-width: 0; overflow: hidden; }
+    .picture img { display: block; max-width: 100%; max-height: 65vh; transform-origin: top left; user-select: none; }
+    .picture.zoomed { cursor: grab; touch-action: none; }
+    .picture.zoomed:active { cursor: grabbing; }
+    .picture:focus-visible { outline: 2px solid #76e39b; }
+    .controls { align-items: center; }
+    .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+    output { display: block; margin: .8rem 0; } dt { font-size: .85rem; } dd { margin: 0; overflow-wrap: anywhere; }
+    dl { display: flex; flex-wrap: wrap; gap: .6rem 2rem; font-variant-numeric: tabular-nums; }
+    #metrics { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: .4rem .6rem; border-bottom: 1px solid #314239; text-align: right; }
+    th:first-child { text-align: left; }
+    #measurement-chart { overflow-x: auto; }
+    #measurement-chart svg { display: block; width: 100%; min-width: 42rem; }
+    #measurement-chart text { fill: #bacdc2; font-size: 13px; }
+    #measurement-chart .axis { stroke: #718b7c; }
+    #measurement-chart .hit { fill: transparent; }
+    #measurement-chart .control-point { fill: #76e39b; }
+    #measurement-chart .treatment-point { fill: #f4b866; }
+    #measurement-chart .sample { cursor: pointer; outline: none; }
+    #measurement-chart .sample.current .control-point,
+    #measurement-chart .sample.current .treatment-point { stroke: #eff9f4; stroke-width: 2; }
+    #measurement-chart .sample:focus .hit { stroke: #eff9f4; stroke-width: 2; }
+    .control-key { color: #76e39b; } .treatment-key { color: #f4b866; }
+    #measurement-values { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    @media (forced-colors: active) {
+      #measurement-chart text { fill: CanvasText; }
+      #measurement-chart .axis { stroke: CanvasText; }
+      #measurement-chart .control-point, #measurement-chart .treatment-point { fill: CanvasText; }
+      #measurement-chart .sample.current .control-point,
+      #measurement-chart .sample.current .treatment-point, #measurement-chart .sample:focus .hit { stroke: Highlight; }
+    }
+    section { border-top: 1px solid #314239; margin-top: 1rem; padding-top: 1.25rem; }
+  </style>
+  <script defer src="./recording.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="Local data viewers"><a href="./trajectories.html">Explore experiment recovery across seeds</a></nav>
+    <h1>Cinema recording</h1>
+    <p>Choose the folder from a Studio Cinema export or <code>flife render --recording</code> containing
+      <code>manifest.json</code> and its PNG frames.
+      Your browser reads the recording locally and checks each displayed image against its recorded SHA-256.</p>
+    <button hidden type="button" id="open-folder">Open export folder</button>
+    <label>Export folder <input id="folder" type="file" webkitdirectory multiple></label>
+    <noscript><p>Enable JavaScript to open a recording.</p></noscript>
+    <output id="status" role="status"></output>
+    <section hidden id="recording">
+      <h2 id="name"></h2>
+      <p id="summary"></p>
+      <details id="comparison-picker">
+        <summary>Compare recordings</summary>
+        <p>Choose another simulation-time export with the same tick duration. Playback shows ticks recorded in both folders.</p>
+        <button hidden type="button" id="open-comparison">Open second export folder</button>
+        <label>Second export folder <input id="comparison-folder" type="file" webkitdirectory multiple></label>
+        <button hidden type="button" id="remove-comparison">Remove comparison</button>
+        <output id="comparison-status" role="status"></output>
+      </details>
+      <div id="panels">
+        <figure>
+          <figcaption hidden id="primary-name"></figcaption>
+          <div class="frame"><div id="picture" class="picture" tabindex="0" role="region" aria-label="First recorded frame" aria-describedby="pan-hint"></div></div>
+          <dl id="readout"></dl>
+        </figure>
+        <figure hidden id="comparison-panel">
+          <figcaption id="comparison-name"></figcaption>
+          <div class="frame"><div id="comparison-picture" class="picture" tabindex="0" role="region" aria-label="Second recorded frame" aria-describedby="pan-hint"></div></div>
+          <dl id="comparison-readout"></dl>
+        </figure>
+      </div>
+      <div class="controls" role="group" aria-label="Frame magnification">
+        <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <span id="magnification" aria-live="polite">1×</span>
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="fit">Fit frame</button>
+      </div>
+      <p id="pan-hint">Zoom in to inspect a frame. Drag the image or focus it and use the arrow keys to pan.</p>
+      <label>Recorded frame <input id="seek" type="range" min="0" value="0" step="1"></label>
+      <div class="controls">
+        <button type="button" id="previous">Previous frame</button>
+        <button type="button" id="play">Play</button>
+        <button type="button" id="next">Next frame</button>
+      </div>
+      <form id="tick-form" class="controls">
+        <label>Simulation tick <input id="tick" type="number" step="1" required></label>
+        <button type="submit">Go to tick</button>
+      </form>
+      <output id="tick-message" role="status"></output>
+      <details hidden id="timeline-panel">
+        <summary>Jump to an intervention</summary>
+        <p>Headless recordings include their applied commands. For a Studio export, choose its timeline below;
+          each timeline is checked against its own recording’s SHA-256.</p>
+        <div id="timeline-picker">
+          <label><span id="timeline-label">First recording’s Studio timeline</span> <input type="file" id="timeline-file"></label>
+          <output id="timeline-status" role="status"></output>
+        </div>
+        <div hidden id="comparison-timeline-picker">
+          <label><span id="comparison-timeline-label">Second recording’s Studio timeline</span> <input type="file" id="comparison-timeline-file"></label>
+          <output id="comparison-timeline-status" role="status"></output>
+        </div>
+        <output id="intervention-status" role="status"></output>
+        <div hidden id="event-controls">
+          <label>Applied intervention <select id="intervention"></select></label>
+          <button type="button" id="show-intervention">Show frame</button>
+        </div>
+      </details>
+      <details hidden id="metrics-panel">
+        <summary>Paired measurements</summary>
+        <p>Load the JSON from <code>flife compare</code> ending at the recordings’ final tick. Measurements are shown at ticks sampled by the report.
+          Add <code>--region X,Y,RADIUS</code> to compare a periodic disk’s organisms and energy alongside the whole-world totals.</p>
+        <label>Branch comparison report <input type="file" id="metrics-file" accept=".json,application/json"></label>
+        <output id="metrics-status" role="status"></output>
+        <div hidden id="measurement-history">
+          <h3>Measurements over time</h3>
+          <div class="controls">
+            <label>Scope <select id="measurement-scope"><option value="world">Whole world</option><option value="region">Selected region</option></select></label>
+            <label>Measurement <select id="measurement-kind"></select></label>
+          </div>
+          <p><span class="control-key">● Control</span> · <span class="treatment-key">■ Treatment</span></p>
+          <p id="measurement-note"></p>
+          <p id="measurement-availability"></p>
+          <div id="measurement-chart" tabindex="0" role="region" aria-label="Measurement history chart"></div>
+          <p id="measurement-position"></p>
+          <div class="controls">
+            <label>Measured tick <select id="measurement-sample"></select></label>
+            <button type="button" id="show-measurement">Show recorded frame</button>
+          </div>
+          <output id="measurement-values" role="status"></output>
+        </div>
+        <div id="metrics"></div>
+      </details>
+      <details><summary>Recording provenance</summary><dl id="provenance"></dl><dl id="comparison-provenance"></dl></details>
+    </section>
+  </main>
+</body>
+</html>

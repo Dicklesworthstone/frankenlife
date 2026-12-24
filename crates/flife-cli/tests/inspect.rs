@@ -1,5 +1,5 @@
 //! `flife inspect` (plan §14.6; FL-048's raw state): a run directory's
-//! committed world at one checkpoint, organism by organism and cell by
+//! committed world at an exact tick, organism by organism and cell by
 //! cell, and on demand an organism's whole controller (plan §14.2). The
 //! oracle is a world founded and stepped directly in this process, never
 //! the checkpoint the command restores.
@@ -10,12 +10,14 @@
     reason = "test helpers: a failure in one is a test failure"
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flife_core::ValidatedConfig;
+use flife_core::ids::OrganismId;
 use flife_engine::{Stepped, World};
 use serde_json::Value;
 
@@ -113,7 +115,16 @@ fn flife(args: &[&str]) -> (Option<i32>, Vec<Value>, Vec<Value>) {
     let lines = |bytes: &[u8]| -> Vec<Value> {
         String::from_utf8_lossy(bytes)
             .lines()
-            .map(|line| serde_json::from_str(line).expect("each line is one JSON record"))
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|error| {
+                    panic!(
+                        "each line must be one JSON record: {error}; status: {}; stdout: {}; stderr: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                })
+            })
             .collect()
     };
     (
@@ -136,13 +147,348 @@ fn direct(tick: u64) -> World {
     world
 }
 
+/// The full birth history, independent of the engine's pruned ancestry
+/// index and its checkpoint codec. The bool distinguishes births after
+/// tracing began from the live population tracing started with.
+type BirthHistory = BTreeMap<OrganismId, (Option<OrganismId>, bool)>;
+
+fn begin_trace(world: &mut World) -> BirthHistory {
+    world.trace_ancestry().expect("tracing starts");
+    let population = world.population();
+    population
+        .iter()
+        .map(|organism| {
+            (
+                organism.id,
+                (
+                    organism
+                        .parent
+                        .filter(|&parent| population.contains(parent)),
+                    false,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn advance_trace(world: &mut World, history: &mut BirthHistory, tick: u64) {
+    while world.tick().get() < tick {
+        let Stepped::Published(report) = world.step().expect("the world steps") else {
+            panic!("the small world must not pause");
+        };
+        for birth in &report.births {
+            assert!(
+                history
+                    .insert(birth.child, (Some(birth.parent), true))
+                    .is_none()
+            );
+        }
+        for introduction in &report.introductions {
+            assert!(
+                history
+                    .insert(introduction.organism, (None, true))
+                    .is_none()
+            );
+        }
+    }
+}
+
+/// Query all live identities in reverse order and verify both the stored
+/// ancestor path against a separately stepped world and every count by
+/// walking unpruned parent chains. Nothing reconstructs expected values
+/// from the checkpoint being inspected.
+fn assert_ancestry(run_dir: &Path, at: Option<u64>, world: &World, history: &BirthHistory) {
+    let mut ids: Vec<_> = world.population().ids().collect();
+    ids.reverse();
+    assert!(!ids.is_empty());
+    assert!(ids.len() <= 256, "the test's complete query fits the limit");
+    let mut args = vec!["inspect".to_owned(), text(run_dir).to_owned()];
+    if let Some(tick) = at {
+        args.extend(["--at".to_owned(), tick.to_string()]);
+    }
+    for id in &ids {
+        args.extend(["--ancestry".to_owned(), id.get().to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (status, records, err) = flife(&args);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(records[0]["tick"], world.tick().get());
+    assert_eq!(records[0]["digest"], world.digest().to_hex());
+    let since = world.ancestry_held().expect("traces ancestry").since.get();
+    assert_eq!(records[0]["ancestry_since"], since);
+    let ancestry: Vec<_> = records
+        .iter()
+        .filter(|record| record["record"] == "ancestry")
+        .collect();
+    assert_eq!(ancestry.len(), ids.len());
+    for (record, id) in ancestry.iter().zip(ids) {
+        let expected = world.descendants(id).expect("a traced live identity");
+        assert_eq!(record["id"], id.get());
+        assert_eq!(record["tick"], world.tick().get());
+        assert_eq!(record["since"], since);
+        let mut children_born = 0_u64;
+        let mut children_living = 0_u64;
+        let mut born = 0_u64;
+        let mut living = 0_u64;
+        for (&child, &(parent, counted)) in history {
+            let alive = world.population().contains(child);
+            if parent == Some(id) {
+                children_born += u64::from(counted);
+                children_living += u64::from(alive);
+            }
+            let mut ancestor = parent;
+            while let Some(next) = ancestor {
+                if next == id {
+                    born += u64::from(counted);
+                    living += u64::from(alive);
+                    break;
+                }
+                ancestor = history[&next].0;
+            }
+        }
+        assert_eq!(record["children_born"], children_born);
+        assert_eq!(record["children_living"], children_living);
+        assert_eq!(record["born"], born);
+        assert_eq!(record["living"], living);
+        assert_eq!(record["beyond"], expected.beyond);
+        let path = record["path"].as_array().expect("an ancestor path");
+        assert_eq!(path.len(), expected.path.len());
+        for (record, ancestor) in path.iter().zip(&expected.path) {
+            assert_eq!(record["organism"], ancestor.organism.get());
+            assert_eq!(record["generation"], ancestor.generation.get());
+            assert_eq!(record["birth_tick"], ancestor.birth_tick.get());
+            assert_eq!(record["alive"], ancestor.alive);
+            assert_eq!(record["born"], ancestor.born);
+            assert_eq!(record["living"], ancestor.living);
+        }
+    }
+}
+
+#[test]
+fn ancestry_survives_resume_branch_and_historical_inspection() {
+    let config = config_file();
+    let run_dir = fresh("ancestry-continuation");
+    let (status, records, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "64",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--trace-ancestry",
+        "--run-dir",
+        text(&run_dir),
+        "--checkpoint-every",
+        "16",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let end = records
+        .iter()
+        .find(|record| record["record"] == "end")
+        .expect("end");
+    assert!(end["tally"]["births"].as_u64().expect("birth count") > 0);
+
+    let mut world = direct(0);
+    let mut history = begin_trace(&mut world);
+    advance_trace(&mut world, &mut history, 63);
+    // This tick is reconstructed from the retained tick-48 checkpoint.
+    assert_ancestry(&run_dir, Some(63), &world, &history);
+    advance_trace(&mut world, &mut history, 64);
+    assert_ancestry(&run_dir, None, &world, &history);
+
+    // Omitting the flag on resume must retain the earlier observation history.
+    let (status, _, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "96",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    advance_trace(&mut world, &mut history, 96);
+    assert_ancestry(&run_dir, None, &world, &history);
+
+    // Supplying the flag again is idempotent; it cannot reset since or counts.
+    let (status, _, err) = flife(&[
+        "step",
+        text(&run_dir),
+        "--ticks",
+        "24",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--trace-ancestry",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    advance_trace(&mut world, &mut history, 120);
+    assert_ancestry(&run_dir, None, &world, &history);
+
+    let child = fresh("ancestry-branch");
+    let (status, _, err) = flife(&[
+        "branch",
+        text(&run_dir),
+        text(&child),
+        "--at",
+        "120",
+        "--name",
+        "ancestry-control",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_ancestry(&child, None, &world, &history);
+    let (status, _, err) = flife(&[
+        "step",
+        text(&child),
+        "--ticks",
+        "8",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    // Branch continuation and inspection cannot mutate its parent's history.
+    assert_ancestry(&run_dir, None, &world, &history);
+    advance_trace(&mut world, &mut history, 128);
+    assert_ancestry(&child, None, &world, &history);
+    assert_eq!(
+        world.digest(),
+        direct(128).digest(),
+        "observation is state-neutral"
+    );
+}
+
+#[test]
+fn ancestry_opt_in_is_saved_without_advancing_and_unavailable_history_is_explicit() {
+    let config = config_file();
+    let run_dir = fresh("ancestry-late-start");
+    let (status, _, err) = flife(&[
+        "run",
+        text(&config),
+        "--ticks",
+        "64",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--run-dir",
+        text(&run_dir),
+        "--checkpoint-every",
+        "16",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    let mut world = direct(64);
+    let id = world
+        .population()
+        .ids()
+        .next()
+        .expect("live organisms")
+        .get()
+        .to_string();
+    let manifest = fs::read(run_dir.join("manifest.json")).expect("manifest");
+    let (status, out, err) = flife(&["inspect", text(&run_dir), "--ancestry", &id]);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty(), "refusals never print partial inspection");
+    assert_eq!(err[0]["kind"], "missing-capability");
+    assert_eq!(
+        fs::read(run_dir.join("manifest.json")).expect("manifest"),
+        manifest
+    );
+
+    let (status, records, err) = flife(&[
+        "step",
+        text(&run_dir),
+        "--ticks",
+        "0",
+        "--trace-ancestry",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert!(
+        records
+            .iter()
+            .any(|record| record["record"] == "checkpoint")
+    );
+    let mut history = begin_trace(&mut world);
+    assert_ancestry(&run_dir, None, &world, &history);
+    assert_eq!(world.ancestry_held().expect("traces").since.get(), 64);
+
+    let (status, _, err) = flife(&[
+        "resume",
+        text(&run_dir),
+        "--until",
+        "96",
+        "--every",
+        "0",
+        "--controllers",
+        "cpu",
+        "--checkpoint-durability",
+        "process-crash",
+    ]);
+    assert_eq!(status, Some(0), "{err:?}");
+    advance_trace(&mut world, &mut history, 96);
+    assert_ancestry(&run_dir, None, &world, &history);
+    let (status, out, err) = flife(&[
+        "inspect",
+        text(&run_dir),
+        "--ancestry",
+        &(1_u64 << 40).to_string(),
+    ]);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty());
+    assert_eq!(err[0]["kind"], "state-conflict");
+
+    // Founding reconstruction can recover scientific state but cannot invent
+    // an observation history that no retained checkpoint recorded.
+    let (status, out, err) = flife(&["inspect", text(&run_dir), "--at", "1", "--ancestry", "0"]);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty());
+    assert_eq!(err[0]["kind"], "missing-capability");
+}
+
+#[test]
+fn ancestry_query_limit_is_checked_before_opening_a_run_directory() {
+    let absent = fresh("ancestry-too-many-queries");
+    let mut args = vec!["inspect".to_owned(), text(&absent).to_owned()];
+    for id in 0..257 {
+        args.extend(["--ancestry".to_owned(), id.to_string()]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (status, out, err) = flife(&args);
+    assert_eq!(status, Some(2));
+    assert!(out.is_empty());
+    assert_eq!(err[0]["kind"], "state-conflict", "{err:?}");
+    assert!(!absent.exists());
+}
+
 /// A run to tick 30 checkpointed every 7 ticks keeps 14, 21, 28 and 30 (the
 /// configuration retains four). Inspecting it reports the newest, or the
 /// one asked for, exactly as a world stepped directly to that tick holds
 /// it: every organism's identities, ancestry, position, velocity, energy,
 /// topology, parameter count and affinity bit for bit, in identity order,
-/// and with `--field` every cell's energy. A retired or never-taken tick
-/// is refused.
+/// and with `--field` every cell's energy. A tick between checkpoints is
+/// replayed, and a retired checkpoint can be reconstructed from founding.
+/// The source checkpoint's provenance stays distinct from the inspected tick.
 #[test]
 fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
     let config = config_file();
@@ -172,10 +518,22 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
     let header = &newest[0];
     assert_eq!(header["record"], "inspect");
     assert_eq!(header["schema"], flife_cli::INSPECT_SCHEMA);
+    assert_eq!(header["tick"], 30);
     assert_eq!(header["checkpoint"]["tick"], 30);
     assert_eq!(header["digest"], end["digest"], "the run's last world");
 
-    for tick in [28_u64, 21] {
+    let (status, summary, err) = flife(&["inspect", text(&run_dir), "--summary"]);
+    assert_eq!(status, Some(0), "{err:?}");
+    assert_eq!(summary, newest[..1]);
+
+    for (tick, checkpoint_tick) in [
+        (28_u64, Some(28)),
+        (21, Some(21)),
+        (29, Some(28)),
+        (7, None),
+        (0, None),
+        (31, Some(30)),
+    ] {
         let (status, records, err) = flife(&[
             "inspect",
             text(&run_dir),
@@ -186,7 +544,20 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
         assert_eq!(status, Some(0), "{err:?}");
         let world = direct(tick);
         let header = &records[0];
-        assert_eq!(header["checkpoint"]["tick"], tick);
+        assert_eq!(header["tick"], tick);
+        match checkpoint_tick {
+            Some(source_tick) => {
+                assert_eq!(header["checkpoint"]["tick"], source_tick);
+                assert_eq!(
+                    header["checkpoint"]["sha256"].as_str().expect("hash").len(),
+                    64
+                );
+            }
+            None => assert!(
+                header["checkpoint"].is_null(),
+                "founding has no stored checkpoint"
+            ),
+        }
         assert_eq!(header["digest"], world.digest().to_hex());
         assert_eq!(header["model"], world.config().config().model);
         let grid = world.field().grid();
@@ -275,6 +646,46 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
         );
         let field = records.last().expect("records");
         assert_eq!(field["record"], "field");
+        if tick == 29 {
+            // Select out of order and repeat an ID after checkpoint replay.
+            // All global data must still match the unrestricted inspection.
+            let first = organisms.first().expect("first organism");
+            let last = organisms.last().expect("last organism");
+            let a = first["id"].as_u64().expect("id").to_string();
+            let b = last["id"].as_u64().expect("id").to_string();
+            assert_ne!(a, b);
+            let (status, selected, err) = flife(&[
+                "inspect",
+                text(&run_dir),
+                "--at",
+                "29",
+                "--field",
+                "--organism",
+                &b,
+                "--organism",
+                &a,
+                "--organism",
+                &b,
+            ]);
+            assert_eq!(status, Some(0), "{err:?}");
+            assert_eq!(
+                selected.iter().collect::<Vec<_>>(),
+                [header, *first, *last, field]
+            );
+            let (status, out, err) = flife(&[
+                "inspect",
+                text(&run_dir),
+                "--at",
+                "29",
+                "--organism",
+                &a,
+                "--organism",
+                "18446744073709551615",
+            ]);
+            assert_eq!(status, Some(2));
+            assert!(out.is_empty());
+            assert_eq!(err[0]["kind"], "state-conflict");
+        }
         let cells: Vec<u32> = field["energy"]
             .as_array()
             .expect("a list")
@@ -298,11 +709,178 @@ fn inspection_reports_the_committed_world_as_a_direct_world_holds_it() {
             world.field().energy_total().to_bits()
         );
     }
+}
 
-    for tick in ["7", "29"] {
-        let (status, out, err) = flife(&["inspect", text(&run_dir), "--at", tick]);
-        assert_eq!(status, Some(2), "{out:?}");
-        assert_eq!(err[0]["kind"], "state-conflict", "{err:?}");
+/// Carrier holdings survive saved checkpoints and historical replay, with
+/// absence distinct from an enabled empty trail and from an injected trail.
+#[test]
+fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
+    for dual in [false, true] {
+        let label = if dual { "dual" } else { "single" };
+        let mut raw = flife_core::RunConfig::from_toml(&ecology_text()).expect("ecology");
+        raw.world.width = 16.0;
+        raw.world.height = 16.0;
+        raw.world.grid_width = 16;
+        raw.world.grid_height = 16;
+        raw.population.initial_count = 8;
+        raw.population.maximum_count = 16;
+        raw.population.initial_energy = 10.0;
+        raw.field_initialization.energy_per_cell = 0.5;
+        raw.sources.count = 0;
+        raw.sources.sigma_world_units = 1.5;
+        raw.reproduction.maximum_attempt_rate_per_second = 0.0;
+        raw.emission.maximum_fractional_rate_per_second = 0.0;
+        raw.execution.cpu_workers = 1;
+        if dual {
+            raw.model = "field-ecology-v2".into();
+            raw.v2 = Some(flife_core::V2Config {
+                profile: "minimal".into(),
+                enabled_features: vec!["dual-carrier-trails".into()],
+                ..Default::default()
+            });
+        }
+        let config = flife_core::validate(raw).expect("small carrier world");
+        let path = scratch().join(format!("carrier-inspect-{label}.toml"));
+        fs::write(&path, config.canonical_toml()).expect("configuration");
+        let run_dir = fresh(&format!("carrier-inspect-{label}"));
+        let mut args = vec![
+            "run",
+            text(&path),
+            "--ticks",
+            "4",
+            "--every",
+            "0",
+            "--controllers",
+            "cpu",
+            "--run-dir",
+            text(&run_dir),
+            "--checkpoint-every",
+            "2",
+            "--checkpoint-durability",
+            "process-crash",
+        ];
+        if dual {
+            args.extend(["--inject-trail-region", "1:0.5,0.5:1:2:0=0"]);
+        }
+        let (status, records, err) = flife(&args);
+        assert_eq!(status, Some(0), "{label}: {err:?}");
+        assert!(records.iter().any(|record| {
+            record["record"] == "checkpoint" && record["tick"] == 2
+        }));
+
+        let mut world = flife_cli::found(&config).expect("independent world");
+        for tick in [0_u64, 2, 3] {
+            while world.tick().get() < tick {
+                let injection = [flife_engine::Intervention::InjectTrailRegion {
+                    center: [0.5, 0.5],
+                    radius: 1.0,
+                    amount: 2.0,
+                    direction: [0.0; 8],
+                }];
+                let commands = if dual && world.tick().get() == 1 {
+                    injection.as_slice()
+                } else {
+                    &[]
+                };
+                assert!(matches!(
+                    world.step_with(commands).expect("independent tick"),
+                    Stepped::Published(_)
+                ));
+            }
+            let at = tick.to_string();
+            let (status, inspected, err) =
+                flife(&["inspect", text(&run_dir), "--at", &at]);
+            assert_eq!(status, Some(0), "{label} at {tick}: {err:?}");
+            let header = &inspected[0];
+            assert_eq!(header["tick"], tick);
+            assert_eq!(header["digest"], world.digest().to_hex());
+            if tick >= 2 {
+                assert_eq!(header["checkpoint"]["tick"], 2);
+            }
+            // Sum the raw planes independently of the reporting API.
+            let nutrient: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
+            let trail = world
+                .field()
+                .trail_energy()
+                .map(|plane| plane.iter().map(|&v| f64::from(v)).sum::<f64>());
+            let carriers = &header["field_carriers"];
+            assert_eq!(
+                carriers["nutrient"].as_f64().expect("nutrient").to_bits(),
+                nutrient.to_bits()
+            );
+            let reported_trail = carriers.get("trail").expect("explicit trail availability");
+            match trail {
+                Some(value) => {
+                    assert_eq!(
+                        reported_trail.as_f64().expect("trail").to_bits(),
+                        value.to_bits()
+                    );
+                    if tick == 0 {
+                        assert_eq!(value, 0.0);
+                    } else {
+                        assert!(value > 0.0, "the real injection remains observable");
+                    }
+                }
+                None => assert!(reported_trail.is_null()),
+            }
+            let total = trail.map_or(nutrient, |value| nutrient + value);
+            assert_eq!(
+                header["field_energy"].as_f64().expect("total").to_bits(),
+                total.to_bits()
+            );
+            let (status, summary, err) =
+                flife(&["inspect", text(&run_dir), "--at", &at, "--summary"]);
+            assert_eq!(status, Some(0), "{err:?}");
+            assert_eq!(
+                summary,
+                inspected[..1],
+                "summary preserves the complete header"
+            );
+            assert!(summary[0].get("region").is_none());
+            // The brush touches cells across both periodic seams. The saved
+            // world must expose its local response even in summary mode.
+            let (status, local, err) = flife(&[
+                "inspect",
+                text(&run_dir),
+                "--at",
+                &at,
+                "--summary",
+                "--region",
+                "0.5,0.5,1",
+            ]);
+            assert_eq!(status, Some(0), "{label} at {tick}: {err:?}");
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0]["digest"], header["digest"]);
+            let disk = &local[0]["region"];
+            let expected = world.measure_region([0.5, 0.5], 1.0).expect("disk");
+            assert_eq!(disk["center"], serde_json::json!([0.5, 0.5]));
+            assert_eq!(disk["radius"], 1.0);
+            assert_eq!(disk["cells"], 5);
+            assert_eq!(disk["organisms"], expected.organisms);
+            assert_eq!(disk["lineages"], expected.lineages);
+            assert_eq!(disk["organism_energy"], expected.organism_energy);
+            assert_eq!(disk["field_energy"], expected.field_energy);
+            assert_eq!(
+                disk["field_carriers"]["nutrient"], expected.carrier_energy.nutrient
+            );
+            assert_eq!(
+                disk["field_carriers"]["trail"].as_f64(),
+                expected.carrier_energy.trail
+            );
+            assert_eq!(
+                disk["total_energy"],
+                expected.field_energy + expected.organism_energy
+            );
+        }
+        let latest = flife(&["inspect", text(&run_dir), "--summary", "--region", "0.5,0.5,1"]);
+        assert_eq!(latest.0, Some(0), "{:?}", latest.2);
+        assert_eq!(latest.1.len(), 1);
+        assert_eq!(latest.1[0]["tick"], 4);
+        assert_eq!(latest.1[0]["region"]["cells"], 5);
+        let (status, out, _) =
+            flife(&["inspect", text(&run_dir), "--summary", "--region", "0.5,0.5,-1"]);
+        assert_eq!(status, Some(2));
+        assert!(out.is_empty());
     }
 }
 
@@ -324,7 +902,7 @@ fn a_directory_without_a_run_is_refused_untouched() {
 /// the first, each fan-in the last fan-out, 36 outputs from the last), whose
 /// rows of weights then biases, read back as `f32`, are its genome's
 /// parameters in a world stepped directly to that tick, bit for bit. An
-/// organism the checkpoint's world does not hold is refused.
+/// organism the inspected world's exact tick does not hold is refused.
 #[test]
 fn a_weight_dump_prints_an_organisms_whole_controller() {
     let config = config_file();
@@ -344,7 +922,7 @@ fn a_weight_dump_prints_an_organisms_whole_controller() {
         "process-crash",
     ]);
     assert_eq!(status, Some(0), "{err:?}");
-    let world = direct(28);
+    let world = direct(29);
     let population = world.population();
     let ids: Vec<_> = population.ids().collect();
     let named = [*ids.last().expect("organisms"), ids[0]];
@@ -352,7 +930,7 @@ fn a_weight_dump_prints_an_organisms_whole_controller() {
         "inspect",
         text(&run_dir),
         "--at",
-        "28",
+        "29",
         "--weights",
         &named[0].get().to_string(),
         "--weights",
@@ -411,7 +989,7 @@ fn a_weight_dump_prints_an_organisms_whole_controller() {
         "inspect",
         text(&run_dir),
         "--at",
-        "28",
+        "29",
         "--weights",
         &(1_u64 << 40).to_string(),
     ]);

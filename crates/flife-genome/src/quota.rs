@@ -10,6 +10,7 @@
 //! allocation failure is a separate error, never an abort.
 
 use flife_core::binary16::F16;
+use flife_core::ids::GenomeId;
 use flife_core::{CoreError, ValidatedConfig};
 use flife_neural::{DenseTopology, WeightDtype, Weights};
 
@@ -178,6 +179,15 @@ pub struct GenomeQuota {
     allocated: u64,
     live: u64,
     dtype: WeightDtype,
+    /// Candidate-only logical credit. The old allocations stay charged
+    /// until their genomes are actually retired at publication.
+    retiring_logical: u64,
+    /// Physical charge that must remain held for the same genomes. This
+    /// validates staging/release only and never increases admission space.
+    retiring_allocated: u64,
+    /// Sorted identities and their unconsumed logical credits. A zero
+    /// marks a consumed entry without shifting the remaining identities.
+    retirements: Vec<(GenomeId, u64)>,
 }
 
 impl GenomeQuota {
@@ -202,13 +212,17 @@ impl GenomeQuota {
             allocated: 0,
             live: 0,
             dtype: WeightDtype::F32,
+            retiring_logical: 0,
+            retiring_allocated: 0,
+            retirements: Vec::new(),
         })
     }
 
     /// The same quotas for genomes of `dtype`.
     #[must_use]
-    pub const fn with_dtype(self, dtype: WeightDtype) -> Self {
-        Self { dtype, ..self }
+    pub const fn with_dtype(mut self, dtype: WeightDtype) -> Self {
+        self.dtype = dtype;
+        self
     }
 
     /// The quotas of a validated configuration, for its canonical weight
@@ -233,7 +247,8 @@ impl GenomeQuota {
         self.dtype
     }
 
-    /// Logical bytes charged to live genomes.
+    /// Logical bytes charged to live genomes and staged buffers, including
+    /// genomes whose retirement is staged but has not been published.
     #[must_use]
     pub const fn logical_bytes(&self) -> u64 {
         self.logical
@@ -251,15 +266,141 @@ impl GenomeQuota {
         self.live
     }
 
+    /// Copy charges and candidate retirement metadata without an infallible
+    /// allocation. A committed quota has no retirement metadata to copy.
+    ///
+    /// # Errors
+    /// [`CoreError::AllocationFailed`] if the retirement list cannot be copied.
+    pub fn try_clone(&self) -> Result<Self, CoreError> {
+        let mut retirements = Vec::new();
+        retirements
+            .try_reserve_exact(self.retirements.len())
+            .map_err(|_| CoreError::AllocationFailed {
+                buffer: "genome retirements",
+                bytes: u64::try_from(
+                    self.retirements
+                        .len()
+                        .saturating_mul(size_of::<(GenomeId, u64)>()),
+                )
+                .unwrap_or(u64::MAX),
+            })?;
+        retirements.extend_from_slice(&self.retirements);
+        Ok(Self {
+            maximum_logical: self.maximum_logical,
+            maximum_allocated: self.maximum_allocated,
+            logical: self.logical,
+            allocated: self.allocated,
+            live: self.live,
+            dtype: self.dtype,
+            retiring_logical: self.retiring_logical,
+            retiring_allocated: self.retiring_allocated,
+            retirements,
+        })
+    }
+
+    /// Credit the logical space of genomes that will die in this candidate.
+    /// Their physical buffers and live charges remain held until [`Self::retire`]
+    /// consumes them. Retiring a newly staged birth during rollback does not
+    /// consume another genome's credit.
+    ///
+    /// Use this on a candidate's copy of the committed quota, with genomes
+    /// charged to that quota. Every staged retirement must be completed before
+    /// publishing the quota. Additional known deaths may be staged later.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a repeated identity, a wrong dtype or
+    /// retirements exceeding the held charges; [`CoreError::Overflow`] for
+    /// unrepresentable totals; [`CoreError::AllocationFailed`] if the identity
+    /// list cannot be allocated. A refusal leaves every charge unchanged.
+    pub fn stage_retirements(&mut self, genomes: &[&Genome]) -> Result<(), CoreError> {
+        if genomes.is_empty() {
+            return Ok(());
+        }
+        let conflict = |detail| CoreError::StateConflict {
+            operation: "stage genome retirements",
+            detail,
+        };
+        let allocation_bytes = u64::try_from(
+            self.retirements
+                .len()
+                .saturating_add(genomes.len())
+                .saturating_mul(size_of::<(GenomeId, u64)>()),
+        )
+        .unwrap_or(u64::MAX);
+        let allocation = || CoreError::AllocationFailed {
+            buffer: "genome retirements",
+            bytes: allocation_bytes,
+        };
+        let mut added = Vec::new();
+        added
+            .try_reserve_exact(genomes.len())
+            .map_err(|_| allocation())?;
+        let mut logical = self.retiring_logical;
+        let mut allocated = self.retiring_allocated;
+        for genome in genomes {
+            if genome.parameters().dtype() != self.dtype
+                || self
+                    .retirements
+                    .binary_search_by_key(&genome.id(), |&(id, _)| id)
+                    .is_ok()
+            {
+                return Err(conflict(format!(
+                    "{} has the wrong dtype or already has a staged retirement",
+                    genome.id()
+                )));
+            }
+            logical = logical
+                .checked_add(genome.logical_bytes())
+                .ok_or(CoreError::Overflow {
+                    quantity: "retiring logical genome bytes",
+                })?;
+            allocated =
+                allocated
+                    .checked_add(genome.allocated_bytes())
+                    .ok_or(CoreError::Overflow {
+                        quantity: "retiring allocated genome bytes",
+                    })?;
+            added.push((genome.id(), genome.logical_bytes()));
+        }
+        added.sort_unstable_by_key(|&(id, _)| id);
+        if added.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(conflict("a genome is listed more than once".to_owned()));
+        }
+        let retiring_count = self
+            .retirements
+            .iter()
+            .filter(|(_, bytes)| *bytes != 0)
+            .count()
+            .saturating_add(added.len());
+        if logical > self.logical
+            || allocated > self.allocated
+            || u64::try_from(retiring_count).unwrap_or(u64::MAX) > self.live
+        {
+            return Err(conflict(
+                "the staged retirements exceed the charged genomes".to_owned(),
+            ));
+        }
+        self.retirements
+            .try_reserve_exact(added.len())
+            .map_err(|_| allocation())?;
+        self.retirements.extend(added);
+        self.retirements.sort_unstable_by_key(|&(id, _)| id);
+        self.retiring_logical = logical;
+        self.retiring_allocated = allocated;
+        Ok(())
+    }
+
     /// How many more genomes of `topology` the logical quota admits.
     ///
     /// # Errors
     /// As [`logical_bytes`].
     pub fn capacity_for(&self, topology: &DenseTopology) -> Result<u64, CoreError> {
         let each = logical_bytes_in(topology, self.dtype)?;
-        Ok((self.maximum_logical - self.logical)
-            .checked_div(each)
-            .unwrap_or(u64::MAX))
+        Ok(
+            (self.maximum_logical - (self.logical - self.retiring_logical))
+                .checked_div(each)
+                .unwrap_or(u64::MAX),
+        )
     }
 
     /// Check whether a genome of catalog member `id` fits the catalog cap and
@@ -382,7 +523,7 @@ impl GenomeQuota {
         self.check(
             LOGICAL_GENOME_BYTES,
             logical,
-            self.logical,
+            self.logical - self.retiring_logical,
             self.maximum_logical,
         )?;
         self.check(
@@ -399,7 +540,7 @@ impl GenomeQuota {
     /// # Errors
     /// [`CoreError::StateConflict`] for a charge this quota does not hold.
     pub fn abandon(&mut self, buffer: ParameterBuffer) -> Result<(), CoreError> {
-        self.release(buffer.logical, buffer.allocated)
+        self.release(buffer.logical, buffer.allocated, 0)
     }
 
     /// Return a retired genome's charge. Readers holding its shared
@@ -409,7 +550,25 @@ impl GenomeQuota {
     /// # Errors
     /// [`CoreError::StateConflict`] for a charge this quota does not hold.
     pub fn retire(&mut self, genome: Genome) -> Result<(), CoreError> {
-        self.release(genome.logical_bytes(), genome.allocated_bytes())
+        let planned = self
+            .retirements
+            .binary_search_by_key(&genome.id(), |&(id, _)| id)
+            .ok();
+        let credit = planned.map_or(0, |index| self.retirements[index].1);
+        if planned.is_some() && (credit == 0 || credit != genome.logical_bytes()) {
+            return Err(CoreError::StateConflict {
+                operation: "retire genome",
+                detail: format!("{} does not match its staged retirement", genome.id()),
+            });
+        }
+        self.release(genome.logical_bytes(), genome.allocated_bytes(), credit)?;
+        if let Some(index) = planned {
+            self.retirements[index].1 = 0;
+            if self.retiring_logical == 0 {
+                self.retirements = Vec::new();
+            }
+        }
+        Ok(())
     }
 
     fn check(
@@ -430,16 +589,27 @@ impl GenomeQuota {
         Ok(())
     }
 
-    fn release(&mut self, logical: u64, allocated: u64) -> Result<(), CoreError> {
+    fn release(&mut self, logical: u64, allocated: u64, credit: u64) -> Result<(), CoreError> {
         match (
             self.logical.checked_sub(logical),
             self.allocated.checked_sub(allocated),
             self.live.checked_sub(1),
+            self.retiring_logical.checked_sub(credit),
+            self.retiring_allocated
+                .checked_sub(if credit == 0 { 0 } else { allocated }),
         ) {
-            (Some(new_logical), Some(new_allocated), Some(live)) => {
+            (
+                Some(new_logical),
+                Some(new_allocated),
+                Some(live),
+                Some(retiring),
+                Some(retiring_allocated),
+            ) if new_logical >= retiring && new_allocated >= retiring_allocated => {
                 self.logical = new_logical;
                 self.allocated = new_allocated;
                 self.live = live;
+                self.retiring_logical = retiring;
+                self.retiring_allocated = retiring_allocated;
                 Ok(())
             }
             _ => Err(CoreError::StateConflict {

@@ -2281,7 +2281,11 @@ mod stage123_tests {
             log.record_stage123_flows(
                 u_d,
                 u_c,
-                if step % 3 == 0 { 0.01 * scale } else { 0.0 },
+                if step.is_multiple_of(3) {
+                    0.01 * scale
+                } else {
+                    0.0
+                },
                 0.02 * scale,
                 0.005 * scale,
                 0.007 * scale,
@@ -2289,7 +2293,7 @@ mod stage123_tests {
             )
             .expect("stage123");
             direct.transfer(Transfer::Uptake, u_d, u_c).expect("u");
-            if step % 3 == 0 {
+            if step.is_multiple_of(3) {
                 direct.record(Flow::Toxicity, 0.01 * scale).expect("tox");
             }
             direct.record(Flow::Maintenance, 0.02 * scale).expect("m");
@@ -2299,7 +2303,7 @@ mod stage123_tests {
                 .expect("c");
             direct.record(Flow::MotionCost, 0.011 * scale).expect("mot");
 
-            if step % 5 == 0 {
+            if step.is_multiple_of(5) {
                 let b_d = 0.04 * scale;
                 let b_c = 0.015 * scale;
                 log.transfer(Transfer::MetabolicByproduct, b_d, b_c)
@@ -2308,14 +2312,14 @@ mod stage123_tests {
                     .transfer(Transfer::MetabolicByproduct, b_d, b_c)
                     .expect("byprod");
             }
-            if step % 7 == 0 {
+            if step.is_multiple_of(7) {
                 let ineff = 0.003 * scale;
                 log.record(Flow::UptakeInefficiency, ineff).expect("ineff");
                 direct
                     .record(Flow::UptakeInefficiency, ineff)
                     .expect("ineff");
             }
-            if step % 11 == 0 {
+            if step.is_multiple_of(11) {
                 log.transfer(Transfer::Emission, 0.02 * scale, 0.018 * scale)
                     .expect("em");
                 direct

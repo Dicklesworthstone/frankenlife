@@ -3,7 +3,9 @@
 //! invalid combinations, and byte-identical preservation of `v1` and `v2`.
 
 use flife_core::clock::Tick;
-use flife_core::ledger::{Flow, FlowClass, Holdings, Ledger, LedgerLog, ResidualBudget, TickLedger};
+use flife_core::ledger::{
+    Flow, FlowClass, Holdings, Ledger, LedgerLog, ResidualBudget, TickLedger,
+};
 use flife_core::model::{
     FIELD_ECOLOGY_V1, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V3, FIELD_ECOLOGY_V3_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V3_FIXED_CONTROLLER, FIELD_ECOLOGY_V3_FRESH_OFFSPRING, V3_ACTION_WIDTH,
@@ -21,6 +23,10 @@ fn starter_v2_toml() -> &'static str {
     include_str!("../../../presets/living-ecosystem-v2.toml")
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn make_v3_config(model: &str) -> RunConfig {
     let mut cfg = RunConfig::from_toml(starter_v1_toml()).expect("parse starter v1");
     cfg.model = model.to_owned();
@@ -239,10 +245,22 @@ fn signaling_flow_closes_energy_ledger_and_replays_in_parallel() {
 #[test]
 fn all_five_flagship_v3_presets_validate_and_round_trip() {
     for (name, toml) in [
-        ("biosphere-v3", include_str!("../../../presets/biosphere-v3.toml")),
-        ("chambers-v3", include_str!("../../../presets/chambers-v3.toml")),
-        ("fluid-membranes-v3", include_str!("../../../presets/fluid-membranes-v3.toml")),
-        ("giant-3m-v3", include_str!("../../../presets/giant-3m-v3.toml")),
+        (
+            "biosphere-v3",
+            include_str!("../../../presets/biosphere-v3.toml"),
+        ),
+        (
+            "chambers-v3",
+            include_str!("../../../presets/chambers-v3.toml"),
+        ),
+        (
+            "fluid-membranes-v3",
+            include_str!("../../../presets/fluid-membranes-v3.toml"),
+        ),
+        (
+            "giant-3m-v3",
+            include_str!("../../../presets/giant-3m-v3.toml"),
+        ),
         (
             "multicellular-colonies-v3",
             include_str!("../../../presets/multicellular-colonies-v3.toml"),
@@ -250,7 +268,10 @@ fn all_five_flagship_v3_presets_validate_and_round_trip() {
     ] {
         let validated = ValidatedConfig::from_toml(toml)
             .unwrap_or_else(|e| panic!("preset {name} failed validation: {e}"));
-        assert!(validated.inv08_pure_field(), "{name} must be INV-08 pure-field");
+        assert!(
+            validated.inv08_pure_field(),
+            "{name} must be INV-08 pure-field"
+        );
         let reparsed = ValidatedConfig::from_toml(&validated.canonical_toml())
             .unwrap_or_else(|e| panic!("preset {name} canonical round-trip failed: {e}"));
         assert_eq!(validated.config_hash(), reparsed.config_hash());

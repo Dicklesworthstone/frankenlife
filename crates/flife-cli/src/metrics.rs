@@ -50,8 +50,10 @@ use flife_core::memory::total;
 use flife_core::numerics;
 use flife_engine::{TickReport, World};
 use flife_render::{Epoch, FIELD_TEXELS_MAX};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::compare::RegionObservation;
+use crate::discovery::Disk;
 use crate::observe::Tally;
 
 /// The version of the metrics records and their declaration.
@@ -65,7 +67,7 @@ pub const TOP_LINEAGES: usize = 8;
 
 /// What a run's metrics records hold and how each part is computed,
 /// declared in its start record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Declaration {
     /// [`METRICS_SCHEMA`].
     pub schema: &'static str,
@@ -80,6 +82,10 @@ pub struct Declaration {
     pub bins: usize,
     /// Lineages listed per record.
     pub top_lineages: usize,
+    /// Optional periodic disk measured directly from the committed world at
+    /// each record's tick, independently of render-epoch sampling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
 }
 
 impl Declaration {
@@ -98,6 +104,7 @@ impl Declaration {
                       blocks), once per record; `lag` is the record's tick minus the epoch's",
             bins: BINS,
             top_lineages: TOP_LINEAGES,
+            measurement_region: None,
         }
     }
 }
@@ -117,6 +124,10 @@ pub struct Metrics {
     pub lineages: LineageMetrics,
     /// Statistics of the render epoch at `tick`.
     pub sampled: Sampled,
+    /// Complete holdings in the declared periodic disk at exactly `tick`.
+    /// Absent unless regional sampling was explicitly requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionObservation<u64>>,
     /// Wall-clock seconds the sample took. Not scientific state.
     pub sample_seconds: f64,
 }
@@ -161,8 +172,39 @@ pub struct Window {
 pub struct Holdings {
     /// In the field.
     pub field: f64,
+    /// Complete holdings of each field carrier at the same committed tick.
+    pub field_carriers: CarrierHoldings,
     /// In live organisms.
     pub organisms: f64,
+}
+
+/// Field energy separated by scientific carrier, never by display mapping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarrierHoldings {
+    /// Carrier 0: nutrient energy.
+    pub nutrient: f64,
+    /// Carrier 1: trail energy. `None` means the carrier is unavailable;
+    /// an enabled but empty carrier has `Some(0.0)`.
+    #[serde(deserialize_with = "recorded_trail")]
+    pub trail: Option<f64>,
+}
+
+// A recorded payload must state availability explicitly. Serde otherwise
+// treats a missing Option field as None, conflating missing data with absence.
+fn recorded_trail<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<f64>::deserialize(deserializer)
+}
+
+impl From<flife_field::CarrierEnergy> for CarrierHoldings {
+    fn from(energy: flife_field::CarrierEnergy) -> Self {
+        Self {
+            nutrient: energy.nutrient,
+            trail: energy.trail,
+        }
+    }
 }
 
 /// Uptake over a window.
@@ -473,7 +515,11 @@ impl Tracker {
             self.live.insert(organism.id, member);
             self.admit(member);
         }
-        self.open_window();
+        self.open_window(Holdings {
+            field: world.ledger().holdings().field(),
+            field_carriers: world.field().carrier_energy().into(),
+            organisms: world.ledger().holdings().organisms(),
+        });
         Ok(())
     }
 
@@ -508,15 +554,17 @@ impl Tracker {
     }
 
     /// Fold one published tick's report: its births (each child takes its
-    /// parent's lineage, the next generation, and the parent's topology or
-    /// the one its mutation changed to), then its deaths.
+    /// reproductive parent's lineage and the next generation, and the
+    /// topology of its own genome), then its deaths. Genetic ancestry can
+    /// differ under the shuffled-inheritance and fresh-offspring controls.
     ///
     /// # Errors
     /// [`CoreError::StateConflict`], leaving the tracker unusable, when the
     /// report does not advance from the tracker's tick; a child's parent is
     /// not alive, its identity is not above every one issued before, or its
-    /// topology change starts elsewhere than its parent's; a death is not
-    /// of a live organism or disagrees with its genome, lineage or
+    /// inherited genome names an unknown donor or its topology disagrees
+    /// with that donor and the mutation record; a death is not of a live
+    /// organism or disagrees with its genome, lineage or
     /// generation; or the live count differs from the report's.
     pub fn record(&mut self, report: &TickReport) -> Result<(), CoreError> {
         let started = Instant::now();
@@ -541,18 +589,7 @@ impl Tracker {
                     birth.child, self.next
                 )));
             }
-            let topology = match &birth.record.topology {
-                Some(change) if change.from.index() != parent.topology => {
-                    return Err(conflict(format!(
-                        "{}'s topology change starts at {}, its parent's is {}",
-                        birth.child,
-                        change.from.index(),
-                        parent.topology
-                    )));
-                }
-                Some(change) => change.to.index(),
-                None => parent.topology,
-            };
+            let topology = self.birth_topology(birth)?;
             let member = Member {
                 genome: birth.genome,
                 lineage: parent.lineage,
@@ -634,6 +671,47 @@ impl Tracker {
         Ok(())
     }
 
+    /// Validate genetic topology separately from reproductive ancestry.
+    fn birth_topology(&self, birth: &flife_engine::BirthEvent) -> Result<usize, CoreError> {
+        let topology = birth.topology.index();
+        match birth.inherited_from {
+            Some(donor) => {
+                let inherited = self.live.get(&donor).ok_or_else(|| {
+                    conflict(format!(
+                        "{}'s genetic donor {donor} is not alive",
+                        birth.child
+                    ))
+                })?;
+                let expected = match &birth.record.topology {
+                    Some(change) if change.from.index() != inherited.topology => {
+                        return Err(conflict(format!(
+                            "{}'s topology change starts at {}, its genetic donor's is {}",
+                            birth.child,
+                            change.from.index(),
+                            inherited.topology
+                        )));
+                    }
+                    Some(change) => change.to.index(),
+                    None => inherited.topology,
+                };
+                if topology != expected {
+                    return Err(conflict(format!(
+                        "{}'s genome has topology {topology}, its inheritance record requires {expected}",
+                        birth.child
+                    )));
+                }
+            }
+            None if birth.record.topology.is_some() => {
+                return Err(conflict(format!(
+                    "{} has a topology mutation without a genetic donor",
+                    birth.child
+                )));
+            }
+            None => {}
+        }
+        Ok(topology)
+    }
+
     /// The record at the tracker's tick, its sampled part from `epoch`,
     /// then a new window.
     ///
@@ -672,6 +750,7 @@ impl Tracker {
             .zip(self.transfers)
             .map(|(transfer, total)| (transfer.name(), total))
             .collect();
+        let holdings = window.holdings;
         let metrics = Metrics {
             schema: crate::run::RUN_SCHEMA,
             tick: self.tick,
@@ -679,16 +758,18 @@ impl Tracker {
             population: self.population(),
             lineages: self.lineage_metrics(),
             sampled,
+            region: None,
             sample_seconds: started.elapsed().as_secs_f64(),
         };
-        self.open_window();
+        self.open_window(holdings);
         Ok(metrics)
     }
 
-    fn open_window(&mut self) {
+    fn open_window(&mut self, holdings: Holdings) {
         self.window = Window {
             from: self.tick,
             to: self.tick,
+            holdings,
             ..Window::default()
         };
         self.flows = [0.0; Flow::ALL.len()];
@@ -729,6 +810,7 @@ impl Tracker {
         window.dissipated += closure.dissipated();
         window.holdings = Holdings {
             field: closure.closing().field(),
+            field_carriers: report.field.carrier_energy.into(),
             organisms: closure.closing().organisms(),
         };
         let uptake = &report.uptake;

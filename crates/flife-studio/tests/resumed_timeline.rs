@@ -287,6 +287,7 @@ fn transplanted(config: &ValidatedConfig, dir: &Path) {
         dir,
         &TransplantOptions {
             at: [10.0, 22.0],
+            contents: flife_cli::GraftContents::Whole,
             name: None,
             durability: StoreDurability::ProcessCrash,
         },
@@ -433,6 +434,12 @@ fn resumed_replays(durability: &str, from: Start) {
     let store_now = store(&dir);
     let pins = store_now.pins().expect("pins");
     let sequences = store_now.sequences().expect("lists");
+    let source_sha256 = (!damaged).then(|| {
+        store_now
+            .verify(restored)
+            .expect("verified replay checkpoint")
+            .to_hex()
+    });
     drop(store_now);
     if damaged {
         assert_eq!(
@@ -456,6 +463,7 @@ fn resumed_replays(durability: &str, from: Start) {
                     sequence: restored,
                     tick: restored_tick,
                     pin: pin.clone(),
+                    sha256: source_sha256,
                 }),
                 tick: opened,
             }

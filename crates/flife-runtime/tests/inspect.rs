@@ -13,11 +13,11 @@ use std::future::Future;
 use std::task::Poll;
 
 use asupersync::runtime::yield_now;
-use common::{Client, cx, ecology, found, lab, publish, reference};
+use common::{Client, at, command, cx, ecology, found, lab, publish, reference};
 use flife_core::ids::OrganismId;
 use flife_core::{CoreError, Tick};
-use flife_engine::{ControllerWeights, OrganismSnapshot, World};
-use flife_runtime::{Boundary, RunEnd};
+use flife_engine::{ControllerWeights, Intervention, OrganismSnapshot, SourceSnapshot, World};
+use flife_runtime::{Admission, Boundary, RunEnd};
 
 /// An identity no world here holds.
 const UNKNOWN: OrganismId = OrganismId::new(1 << 40);
@@ -481,5 +481,176 @@ fn a_running_or_closing_session_dumps_weights_between_ticks() {
             .iter()
             .any(|tick| Tick::new(0) < *tick && *tick < Tick::new(UNTIL)),
         "answered only at {ticks:?}"
+    );
+}
+
+/// A pending edit and path translation remain invisible until their
+/// scheduled tick commits. Repeated source reads leave the boundary and
+/// eventual scientific result unchanged.
+#[test]
+fn a_paused_session_inspects_only_committed_source_edits() {
+    let config = ecology(&[]);
+    let mut direction = [0.0; 32];
+    direction[3] = -0.5;
+    let commands = [
+        Intervention::EditSource {
+            source: 0,
+            power: 19.0,
+            direction,
+        },
+        Intervention::ShiftSource {
+            source: 0,
+            displacement: [7.0, -40.0],
+        },
+    ];
+    let mut direct = found(&config);
+    let mut expected = Vec::new();
+    for tick in 0..=3 {
+        expected.push(direct.source_snapshot(0).expect("inspect").expect("source"));
+        if tick < 3 {
+            publish(&mut direct, if tick == 2 { &commands } else { &[] });
+        }
+    }
+    for seed in 0..4 {
+        let expected = expected.clone();
+        let (_, closed) = lab(seed, &config, |handle| {
+            vec![Box::pin(async move {
+                let cx = cx();
+                for (index, intervention) in commands.into_iter().enumerate() {
+                    let id = u64::try_from(index).expect("two commands") + 1;
+                    assert!(matches!(
+                        handle
+                            .submit(&cx, command(id, at(2), intervention))
+                            .await
+                            .expect("admit"),
+                        Admission::Accepted { retry: false, .. }
+                    ));
+                }
+                for snapshot in expected {
+                    let before = handle.inspect(&cx).await.expect("boundary").boundary;
+                    assert_eq!(
+                        handle.inspect_source(&cx, 0).await.expect("inspect"),
+                        Some(snapshot)
+                    );
+                    assert_eq!(handle.inspect_source(&cx, 4).await.expect("inspect"), None);
+                    assert_eq!(
+                        handle.inspect_source(&cx, u32::MAX).await.expect("inspect"),
+                        None
+                    );
+                    assert_eq!(
+                        handle.inspect(&cx).await.expect("boundary").boundary,
+                        before
+                    );
+                    if snapshot.tick < Tick::new(3) {
+                        handle.step(&cx).await.expect("step");
+                    }
+                }
+                handle.close(&cx).await.expect("close");
+            })]
+        });
+        assert_eq!(closed.boundary.tick, Tick::new(3));
+        assert_eq!(closed.world.digest(), direct.digest(), "seed {seed}");
+        assert_eq!(closed.book.admitted(), 2);
+        assert_eq!(closed.book.outcome_cursor(), 2);
+    }
+}
+
+/// Running and already-queued closing requests see complete boundaries,
+/// including path segments reached while the owner was advancing.
+#[test]
+fn running_and_closing_source_inspections_match_the_direct_world() {
+    const UNTIL: u64 = 12;
+    const LATER: u64 = 24;
+    let config = ecology(&[("sources", "path_direction_interval_seconds", "0.0625")]);
+    let mut answered: Vec<SourceSnapshot> = Vec::new();
+    for seed in 0..4 {
+        let (mut results, closed) = lab(seed, &config, |handle| {
+            vec![Box::pin(async move {
+                let cx = cx();
+                let run = handle
+                    .start(&cx, Some(Tick::new(UNTIL)))
+                    .await
+                    .expect("start");
+                let mut snapshots = Vec::new();
+                loop {
+                    snapshots.push(
+                        handle
+                            .inspect_source(&cx, 2)
+                            .await
+                            .expect("inspect")
+                            .expect("source"),
+                    );
+                    if !handle.inspect(&cx).await.expect("boundary").running {
+                        break;
+                    }
+                }
+                assert!(matches!(
+                    run.ended(&cx).await.expect("end"),
+                    RunEnd::Reached(_)
+                ));
+                handle
+                    .start(&cx, Some(Tick::new(LATER)))
+                    .await
+                    .expect("start");
+                for _ in 0..(2 * seed) {
+                    yield_now().await;
+                }
+                // Both requests enter the control lane before the owner
+                // resumes, exercising its closing drain as well as reads.
+                let closer = handle.clone();
+                let mut inspection = std::pin::pin!(handle.inspect_source(&cx, 2));
+                let mut close = std::pin::pin!(closer.close(&cx));
+                let (mut inspected, mut boundary) = (None, None);
+                std::future::poll_fn(|context| {
+                    if inspected.is_none()
+                        && let Poll::Ready(answer) = inspection.as_mut().poll(context)
+                    {
+                        inspected = Some(answer);
+                    }
+                    if boundary.is_none()
+                        && let Poll::Ready(answer) = close.as_mut().poll(context)
+                    {
+                        boundary = Some(answer);
+                    }
+                    if inspected.is_some() && boundary.is_some() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+                let boundary = boundary.expect("answered").expect("closed");
+                let last = inspected
+                    .expect("answered")
+                    .expect("inspect")
+                    .expect("source");
+                assert_eq!(last.tick, boundary.tick);
+                snapshots.push(last);
+                assert!(handle.inspect_source(&cx, 2).await.is_err());
+                snapshots
+            }) as Client<Vec<SourceSnapshot>>]
+        });
+        let tick = closed.boundary.tick;
+        assert!(Tick::new(UNTIL) <= tick && tick <= Tick::new(LATER));
+        let expected = reference(&config, tick.get(), &[]);
+        assert_eq!(closed.world.digest(), expected.digest(), "seed {seed}");
+        answered.extend(results.remove(0));
+    }
+    answered.sort_by_key(|s| s.tick);
+    let mut direct = found(&config);
+    for snapshot in &answered {
+        while direct.tick() < snapshot.tick {
+            publish(&mut direct, &[]);
+        }
+        assert_eq!(
+            direct.source_snapshot(snapshot.source).expect("inspect"),
+            Some(*snapshot)
+        );
+    }
+    assert!(
+        answered
+            .iter()
+            .any(|s| Tick::new(0) < s.tick && s.tick < Tick::new(UNTIL)),
+        "at least one running inspection must answer before its endpoint"
     );
 }

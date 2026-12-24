@@ -12,6 +12,10 @@ use flife_core::{ModelDescriptor, RunConfig, V4Abi, V4Config, V4Feature, validat
 
 const STARTER_V1_TOML: &str = include_str!("../../../presets/reference-small-world.toml");
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn make_v4_config(model: &str) -> RunConfig {
     let mut cfg = RunConfig::from_toml(STARTER_V1_TOML).expect("starter toml");
     cfg.model = model.to_owned();
@@ -82,7 +86,11 @@ fn all_four_v4_models_validate_and_scope_presentation_separately() {
         }
         let validated_b = validate(vis_changed).expect("visual change validates");
         let desc_b = ModelDescriptor::of(&validated_b);
-        assert_eq!(desc_a.digest(), desc_b.digest(), "INV-09 presentation must not alter model identity");
+        assert_eq!(
+            desc_a.digest(),
+            desc_b.digest(),
+            "INV-09 presentation must not alter model identity"
+        );
     }
 }
 
@@ -90,13 +98,23 @@ fn all_four_v4_models_validate_and_scope_presentation_separately() {
 fn v4_rejects_unphysical_conservation_and_alignment_violations() {
     // predation_efficiency + detritus_fraction > 1.0 violates INV-03:
     let mut bad_pred = make_v4_config(FIELD_ECOLOGY_V4);
-    bad_pred.v4.as_mut().expect("v4").trophics.predation_efficiency = 0.80;
+    bad_pred
+        .v4
+        .as_mut()
+        .expect("v4")
+        .trophics
+        .predation_efficiency = 0.80;
     bad_pred.v4.as_mut().expect("v4").trophics.detritus_fraction = 0.30;
     assert!(validate(bad_pred).is_err());
 
     // bite_range_diameters > adhesion.range_diameters breaks single spatial hash:
     let mut bad_range = make_v4_config(FIELD_ECOLOGY_V4);
-    bad_range.v4.as_mut().expect("v4").trophics.bite_range_diameters = 3.0;
+    bad_range
+        .v4
+        .as_mut()
+        .expect("v4")
+        .trophics
+        .bite_range_diameters = 3.0;
     assert!(validate(bad_range).is_err());
 
     // non-4-aligned hidden width violates F16 coalescing contract:

@@ -17,15 +17,12 @@ use std::collections::BTreeMap;
 use flife_core::ValidatedConfig;
 use flife_core::checkpoint::{CheckpointReader, CheckpointWriter};
 use flife_engine::{
-    Arrangement, Graft, HeldOutput, NumericalProfile, Organism, Stepped, WORLD_CHECKPOINT_CHUNKS,
-    World,
+    Arrangement, Graft, GraftContents, HeldOutput, NumericalProfile, Organism, Stepped,
+    WORLD_CHECKPOINT_CHUNKS, World,
 };
 use flife_field::Cell;
 
 const PLAN: &str = include_str!("../../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md");
-
-/// The controllers' evaluation interval in [`ecology`].
-const INTERVAL: u64 = 4;
 
 /// Appendix A's 32 × 32 test ecology with `extra` overrides.
 fn ecology(extra: &[(&str, &str, &str)]) -> ValidatedConfig {
@@ -59,7 +56,7 @@ fn ecology(extra: &[(&str, &str, &str)]) -> ValidatedConfig {
         ),
         ("reproduction", "maximum_attempt_rate_per_second", "4.0"),
         ("reproduction", "cooldown_seconds", "0.25"),
-        // Controllers every [`INTERVAL`] ticks, so a founder's phase depends
+        // Controllers every four ticks, so a founder's phase depends
         // on its identity.
         ("controller", "evaluation_interval_ticks", "4"),
     ];
@@ -159,6 +156,20 @@ fn bits(cell: Cell) -> Vec<u32> {
         .collect()
 }
 
+fn field_cell_bits(world: &World, x: u32, y: u32) -> Vec<u32> {
+    let field = world.field();
+    let mut values = bits(field.cell(x, y).expect("a cell"));
+    if let Some((energy, moments)) = field.trail_cell(x, y) {
+        values.push(energy.to_bits());
+        values.extend(moments.into_iter().map(f32::to_bits));
+    }
+    if let Some((east, south)) = field.vascular_edges() {
+        let index = field.grid().cell_index(x, y).expect("cell index");
+        values.extend([east[index].to_bits(), south[index].to_bits()]);
+    }
+    values
+}
+
 fn round_trip(world: &World) -> World {
     let mut writer = CheckpointWriter::new(&world.config().config().model);
     world.write_checkpoint(&mut writer).expect("checkpoints");
@@ -178,14 +189,44 @@ fn grafts_as_the_oracle_says(
     center: [f64; 2],
     radius: f64,
     offset: [i64; 2],
+    contents: GraftContents,
 ) {
     let source = world_at(source, 75);
     let (package, _) = source.cropped(center, radius).expect("a crop");
-    let before = found(host);
-    let mut world = found(host);
-    let report: Graft = world
-        .graft(&package, center, radius, offset)
-        .expect("grafts");
+    let mut before = found(host);
+    // Give selective grafts an already populated field and nontrivial
+    // identity cursors while retaining the required founding boundary.
+    if contents != GraftContents::Whole {
+        before
+            .graft(&package, center, radius, [0, 0])
+            .expect("seed host");
+        assert!(before.field().energy_total() > 0.0);
+    }
+    let mut world = round_trip(&before);
+    let report: Graft = if contents == GraftContents::Whole {
+        let report = world
+            .graft(&package, center, radius, offset)
+            .expect("grafts");
+        let mut explicit = round_trip(&before);
+        assert_eq!(
+            explicit
+                .graft_with_contents(&package, center, radius, offset, contents)
+                .expect("explicit whole"),
+            report
+        );
+        assert_eq!(
+            world.digest(),
+            explicit.digest(),
+            "whole wrapper is unchanged"
+        );
+        report
+    } else {
+        world
+            .graft_with_contents(&package, center, radius, offset, contents)
+            .expect("selected graft")
+    };
+    let takes_field = contents != GraftContents::Organisms;
+    let takes_organisms = contents != GraftContents::Field;
 
     let (from, to) = (Shape::of(&package), Shape::of(&world));
     assert_eq!(from.cell, to.cell, "one cell size");
@@ -208,7 +249,7 @@ fn grafts_as_the_oracle_says(
                 (f64::from(x) + 0.5) * from.cell[0],
                 (f64::from(y) + 0.5) * from.cell[1],
             ];
-            if inside(center, radius, at, from.sides) {
+            if takes_field && inside(center, radius, at, from.sides) {
                 let placed = place(at);
                 let [hx, hy] = [0, 1].map(|axis| (placed[axis] / to.cell[axis]).floor() as u32);
                 assert!(
@@ -218,19 +259,26 @@ fn grafts_as_the_oracle_says(
             }
         }
     }
-    assert!(!landed.is_empty(), "the disk holds cells");
+    assert_eq!(
+        !landed.is_empty(),
+        takes_field,
+        "only selected field cells land"
+    );
     assert_eq!(report.cells, landed.len() as u64);
     let mut displaced_field = 0.0;
     for y in 0..to.cells[1] {
         for x in 0..to.cells[0] {
-            let grafted = bits(world.field().cell(x, y).expect("a cell"));
+            let grafted = field_cell_bits(&world, x, y);
             let host_cell = before.field().cell(x, y).expect("a cell");
             match landed.get(&(x, y)) {
                 Some(&(px, py)) => {
                     displaced_field += f64::from(host_cell.energy);
-                    assert_eq!(grafted, bits(package.field().cell(px, py).expect("a cell")));
+                    if let Some((energy, _)) = before.field().trail_cell(x, y) {
+                        displaced_field += f64::from(energy);
+                    }
+                    assert_eq!(grafted, field_cell_bits(&package, px, py));
                 }
-                None => assert_eq!(grafted, bits(host_cell)),
+                None => assert_eq!(grafted, field_cell_bits(&before, x, y)),
             }
         }
     }
@@ -240,14 +288,21 @@ fn grafts_as_the_oracle_says(
     let survivors: Vec<Organism> = before
         .population()
         .iter()
-        .filter(|organism| !inside(target, radius, organism.position, to.sides))
+        .filter(|organism| !takes_organisms || !inside(target, radius, organism.position, to.sides))
         .collect();
     let displaced: Vec<Organism> = before
         .population()
         .iter()
-        .filter(|organism| inside(target, radius, organism.position, to.sides))
+        .filter(|organism| takes_organisms && inside(target, radius, organism.position, to.sides))
         .collect();
     assert_eq!(report.displaced_organisms, displaced.len() as u64);
+    assert_eq!(
+        report.displaced_organism_energy.to_bits(),
+        displaced
+            .iter()
+            .fold(0.0, |total, organism| total + organism.energy)
+            .to_bits()
+    );
     let rows: Vec<Organism> = world.population().iter().collect();
     assert_eq!(&rows[..survivors.len()], survivors.as_slice());
     for organism in &survivors {
@@ -260,9 +315,13 @@ fn grafts_as_the_oracle_says(
     // The package's organisms as founders with the host's next identities.
     let founder = before.population().iter().next().expect("a founder");
     let grafted = &rows[survivors.len()..];
-    let packed: Vec<Organism> = package.population().iter().collect();
+    let packed: Vec<Organism> = package
+        .population()
+        .iter()
+        .filter(|_| takes_organisms)
+        .collect();
     assert_eq!(grafted.len(), packed.len());
-    assert!(!packed.is_empty(), "the crop holds organisms");
+    assert!(!package.population().is_empty(), "the crop holds organisms");
     assert_eq!(report.organisms, packed.len() as u64);
     let first = before.population().latest().expect("founders").get() + 1;
     let mut lineages = BTreeMap::new();
@@ -278,7 +337,7 @@ fn grafts_as_the_oracle_says(
         assert_eq!(new.cooldown_deadline, founder.cooldown_deadline);
         assert_eq!(
             u64::from(new.phase),
-            id % INTERVAL,
+            id % u64::from(host.config().controller.evaluation_interval_ticks),
             "a founder's stable phase"
         );
         assert_eq!(new.held, HeldOutput::INVALID);
@@ -305,6 +364,17 @@ fn grafts_as_the_oracle_says(
         assert_eq!(genome.parameters(), original.parameters());
     }
     assert_eq!(report.lineages, lineages.len() as u64);
+    if !takes_organisms {
+        assert_eq!(world.identities(), before.identities());
+        assert_eq!(
+            world.quota().allocated_bytes(),
+            before.quota().allocated_bytes()
+        );
+        assert_eq!(
+            world.quota().logical_bytes(),
+            before.quota().logical_bytes()
+        );
+    }
 
     // Holdings: the host's, less what was displaced, plus the endowment.
     let expected =
@@ -319,8 +389,22 @@ fn grafts_as_the_oracle_says(
         report.after.total().to_bits()
     );
     assert_eq!(
-        report.endowment.total().to_bits(),
-        package.ledger().holdings().total().to_bits()
+        report.endowment.field().to_bits(),
+        if takes_field {
+            package.ledger().holdings().field()
+        } else {
+            0.0
+        }
+        .to_bits()
+    );
+    assert_eq!(
+        report.endowment.organisms().to_bits(),
+        if takes_organisms {
+            package.ledger().holdings().organisms()
+        } else {
+            0.0
+        }
+        .to_bits()
     );
 
     // It is a world: its checkpoint restores and runs on identically.
@@ -342,6 +426,7 @@ fn a_crop_grafts_into_a_host_of_its_size() {
         [16.0, 16.0],
         6.0,
         [8, -4],
+        GraftContents::Whole,
     );
 }
 
@@ -350,7 +435,14 @@ fn a_crop_grafts_into_a_host_of_its_size() {
 /// not a source-width away.
 #[test]
 fn a_crop_across_the_seams_grafts_into_a_wider_host() {
-    grafts_as_the_oracle_says(&ecology(&[]), &wide(), [0.5, 0.5], 5.0, [20, 30]);
+    grafts_as_the_oracle_says(
+        &ecology(&[]),
+        &wide(),
+        [0.5, 0.5],
+        5.0,
+        [20, 30],
+        GraftContents::Whole,
+    );
 }
 
 /// Cells half a unit wide and a unit tall, from a square source into an
@@ -366,7 +458,262 @@ fn a_crop_of_oblong_cells_grafts_into_an_oblong_host() {
         ("world", "grid_height", "48"),
         ("", "seed", "7"),
     ]);
-    grafts_as_the_oracle_says(&source, &host, [31.75, 0.5], 5.0, [7, 30]);
+    grafts_as_the_oracle_says(
+        &source,
+        &host,
+        [31.75, 0.5],
+        5.0,
+        [7, 30],
+        GraftContents::Whole,
+    );
+}
+
+#[test]
+fn selected_components_cross_the_seams_without_changing_the_other_component() {
+    for contents in [GraftContents::Organisms, GraftContents::Field] {
+        grafts_as_the_oracle_says(&ecology(&[]), &wide(), [0.5, 0.5], 5.0, [20, 30], contents);
+    }
+}
+
+#[test]
+fn selected_components_preserve_dual_carriers_and_vascular_edges() {
+    let config = v2_ecology("");
+    let initial = found(&config);
+    assert!(initial.field().trail_energy().is_some());
+    assert!(initial.field().has_vascular());
+    for contents in [GraftContents::Organisms, GraftContents::Field] {
+        grafts_as_the_oracle_says(&config, &config, [0.5, 0.5], 5.0, [20, 24], contents);
+    }
+}
+
+#[test]
+fn field_only_grafts_do_not_consume_genome_or_population_capacity() {
+    let center = [16.0, 16.0];
+    let radius = 6.0;
+    let source = found(&ecology(&[
+        ("population", "initial_count", "192"),
+        ("field_initialization", "energy_per_cell", "2.5"),
+    ]));
+    let package = source.cropped(center, radius).expect("dense crop").0;
+    let limit = found(&ecology(&[])).quota().logical_bytes().to_string();
+    for (overrides, kind, why) in [
+        (
+            vec![("controller", "canonical_weight_dtype", "\"f16\"")],
+            "state-conflict",
+            "parameter type",
+        ),
+        (
+            vec![("chemistry", "motion_response_norm_limit", "0.01")],
+            "numerical-invalid",
+            "motion response",
+        ),
+        (
+            vec![("population", "maximum_count", "48")],
+            "budget-exhausted",
+            "live population",
+        ),
+        (
+            vec![("execution", "maximum_logical_genome_bytes", limit.as_str())],
+            "budget-exhausted",
+            "logical genome bytes",
+        ),
+    ] {
+        let config = ecology(&overrides);
+        let mut world = found(&config);
+        let before = found(&config);
+        assert!(
+            package.population().len() as u64
+                > world
+                    .measure_region(center, radius)
+                    .expect("measure")
+                    .organisms
+        );
+        let error = world
+            .graft_with_contents(&package, center, radius, [0, 0], GraftContents::Organisms)
+            .expect_err("selected organisms are incompatible or exceed capacity");
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.to_string().contains(why), "{error}");
+        assert_eq!(world.digest(), before.digest(), "refusal is atomic");
+
+        let field_bytes = world.graft_bytes_with_contents(&package, GraftContents::Field);
+        assert_eq!(
+            field_bytes,
+            world.field().allocated_bytes() * 2 + world.field().grid().cell_count()
+        );
+        assert_eq!(
+            field_bytes,
+            world.graft_bytes_with_contents(&before, GraftContents::Field),
+            "ignored package genomes require no staging"
+        );
+        assert_eq!(
+            world.graft_bytes(&package),
+            field_bytes + world.graft_bytes_with_contents(&package, GraftContents::Organisms)
+        );
+
+        let report = world
+            .graft_with_contents(&package, center, radius, [0, 0], GraftContents::Field)
+            .expect("field fits regardless of organism limits");
+        assert_eq!(
+            world.population().iter().collect::<Vec<_>>(),
+            before.population().iter().collect::<Vec<_>>()
+        );
+        for organism in before.population().iter() {
+            assert_eq!(
+                world.population().genome(organism.id),
+                before.population().genome(organism.id)
+            );
+        }
+        assert_eq!(world.identities(), before.identities());
+        assert_eq!(
+            world.quota().logical_bytes(),
+            before.quota().logical_bytes()
+        );
+        assert_eq!(
+            world.quota().allocated_bytes(),
+            before.quota().allocated_bytes()
+        );
+        assert_eq!(
+            (
+                report.displaced_organisms,
+                report.organisms,
+                report.lineages
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(report.displaced_organism_energy, 0.0);
+        assert_eq!(report.endowment.organisms(), 0.0);
+        assert_eq!(report.after.organisms(), report.before.organisms());
+        assert_eq!(
+            report.endowment.field(),
+            package.ledger().holdings().field()
+        );
+        assert!(report.after.field() > report.before.field());
+        assert_eq!(round_trip(&world).digest(), world.digest());
+    }
+}
+
+#[test]
+fn field_only_refuses_invalid_field_geometry_and_layout_atomically() {
+    let source = found(&ecology(&[(
+        "field_initialization",
+        "energy_per_cell",
+        "2.5",
+    )]));
+    let package = source.cropped([16.0, 16.0], 6.0).expect("crop").0;
+    let duplicate = source.cropped([16.5, 16.5], 8.0).expect("larger crop").0;
+    let dual = world_at(&v2_ecology(""), 4)
+        .cropped([16.0, 16.0], 6.0)
+        .expect("dual crop")
+        .0;
+    let vascular = world_at(
+        &v2_ecology("[v2]\nprofile = \"minimal\"\n[v2.vascular]\nenabled = true\n"),
+        4,
+    )
+    .cropped([16.0, 16.0], 6.0)
+    .expect("vascular crop")
+    .0;
+    for (config, donor, center, radius, why) in [
+        (
+            ecology(&[("world", "grid_width", "64")]),
+            &package,
+            [16.0, 16.0],
+            6.0,
+            "the package's cells are",
+        ),
+        (
+            ecology(&[]),
+            &source,
+            [16.0, 16.0],
+            6.0,
+            "outside its disk and is not empty",
+        ),
+        (
+            ecology(&[
+                ("world", "width", "16.0"),
+                ("world", "height", "16.0"),
+                ("world", "grid_width", "16"),
+                ("world", "grid_height", "16"),
+            ]),
+            &duplicate,
+            [16.5, 16.5],
+            8.0,
+            "land on the host's cell",
+        ),
+        (
+            ecology(&[]),
+            &dual,
+            [16.0, 16.0],
+            6.0,
+            "the package's field",
+        ),
+        (
+            v2_ecology("[v2]\nprofile = \"minimal\"\n"),
+            &vascular,
+            [16.0, 16.0],
+            6.0,
+            "the package's field",
+        ),
+    ] {
+        let mut host = found(&config);
+        let digest = host.digest();
+        let error = host
+            .graft_with_contents(donor, center, radius, [0, 0], GraftContents::Field)
+            .expect_err("selected field must be compatible");
+        assert_eq!(error.kind(), "state-conflict", "{error}");
+        assert!(error.to_string().contains(why), "{error}");
+        assert_eq!(host.digest(), digest);
+    }
+}
+
+#[test]
+fn organism_only_grafts_preserve_a_different_field_resolution_and_vascular_layout() {
+    let source_config = v2_ecology("[v2]\nprofile = \"minimal\"\n[v2.vascular]\nenabled = true\n");
+    let source = world_at(&source_config, 4);
+    let center = [16.0, 16.0];
+    let radius = 6.0;
+    let package = source.cropped(center, radius).expect("crop").0;
+    let mut host_config = v2_ecology("[v2]\nprofile = \"minimal\"\n").config().clone();
+    host_config.world.grid_width = 64;
+    host_config.field_initialization.energy_per_cell = 1.25;
+    let host_config = flife_core::validate(host_config).expect("valid host");
+    let before = found(&host_config);
+    let mut host = found(&host_config);
+    assert!(!package.population().is_empty());
+    assert_ne!(
+        host.field().grid().cell_width(),
+        package.field().grid().cell_width()
+    );
+    assert_ne!(host.field().has_vascular(), package.field().has_vascular());
+    let report = host
+        .graft_with_contents(&package, center, radius, [4, 3], GraftContents::Organisms)
+        .expect("only organism compatibility matters");
+    assert_eq!(
+        report.center,
+        [18.0, 19.0],
+        "offset uses the host's cell dimensions"
+    );
+    assert_eq!(
+        (
+            report.cells,
+            report.displaced_field,
+            report.endowment.field()
+        ),
+        (0, 0.0, 0.0)
+    );
+    assert_eq!(report.organisms, package.population().len() as u64);
+    assert_eq!(report.after.field(), report.before.field());
+    for y in 0..host.field().grid().cells_y() {
+        for x in 0..host.field().grid().cells_x() {
+            assert_eq!(field_cell_bits(&host, x, y), field_cell_bits(&before, x, y));
+        }
+    }
+    let mut restored = round_trip(&host);
+    assert_eq!(restored.digest(), host.digest());
+    for _ in 0..8 {
+        step(&mut host);
+        step(&mut restored);
+        assert_eq!(restored.digest(), host.digest());
+    }
 }
 
 /// Refused: a host that has run, cells of another size, genomes of another
@@ -617,6 +964,7 @@ enabled_features = ["emt-gate"]
 
     let assert_refused = |host_cfg: &ValidatedConfig, pkg: &World, why: &str| {
         let mut host = found(host_cfg);
+        let before = found(host_cfg);
         let digest = host.digest();
         let holdings = host.ledger().holdings().total().to_bits();
         let rows: Vec<Organism> = host.population().iter().collect();
@@ -628,6 +976,21 @@ enabled_features = ["emt-gate"]
         assert_eq!(host.digest(), digest, "host unchanged on refusal");
         assert_eq!(host.ledger().holdings().total().to_bits(), holdings);
         assert_eq!(host.population().iter().collect::<Vec<_>>(), rows);
+
+        let field = host
+            .graft_with_contents(pkg, [16.0, 16.0], 6.0, [0, 0], GraftContents::Field)
+            .expect("matching field storage needs no shared genetic ABI");
+        assert_eq!(host.population().iter().collect::<Vec<_>>(), rows);
+        assert_eq!(host.identities(), before.identities());
+        for organism in before.population().iter() {
+            assert_eq!(
+                host.population().genome(organism.id),
+                before.population().genome(organism.id)
+            );
+        }
+        assert_eq!(field.endowment.organisms(), 0.0);
+        assert_eq!(field.displaced_organisms, 0);
+        assert_eq!(round_trip(&host).digest(), host.digest());
     };
 
     assert_refused(&pcp_cfg, &base_pkg, "v2 heritable traits");

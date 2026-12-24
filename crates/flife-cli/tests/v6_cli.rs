@@ -10,6 +10,10 @@ use flife_cli::v6_cli::{
 use flife_core::ValidatedConfig;
 use flife_manim::v6_protoplasm::{V6CameraStyle, V6RenderStyle};
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -38,10 +42,7 @@ fn v6_all_presets_validate_cleanly() {
 fn v6_cli_init_inv14_metal_run_score_and_protoplasm_render() {
     let root = repo_root();
     let preset = root.join("presets/protoplasm-v6.toml");
-    let tmp = std::env::temp_dir().join(format!(
-        "flife_v6_cli_test_{}",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("flife_v6_cli_test_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("mkdir tmp");
     let ckpt0 = tmp.join("t0.flv6");
     let ckpt1 = tmp.join("t32.flv6");

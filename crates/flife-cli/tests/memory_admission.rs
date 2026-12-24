@@ -128,6 +128,7 @@ fn options(ticks: u64, controllers: ControllerChoice) -> RunOptions {
         cpu_workers: None,
         controllers,
         metrics_every: 0,
+        trace_ancestry: false,
     }
 }
 
@@ -404,8 +405,8 @@ const RESTORED_ORGANISM_BYTES: u64 = 640;
 /// A transplant's package term (FL-042): its restored world and what its
 /// restore held beside it. The preset's world, 8 ticks on, cropped to a
 /// disk of radius 24 about its centre and written as a package, is read
-/// back. The restore holds the container but its genome chunk, and one
-/// window of that (FL-043): never the container whole. The reading's peak
+/// back. The restore holds the retained chunks and one field or genome
+/// window (FL-043). The reading's peak
 /// is within the term and the restore's allowance. The restored world keeps
 /// its `held_bytes` to within 1%, and the manifest.
 #[test]
@@ -414,13 +415,13 @@ fn a_package_is_read_within_its_term_and_keeps_its_held_bytes() {
     let dir = preset_package();
     let profile = NumericalProfile::reference_f32().expect("profile");
     let container = fs::read(dir.join(PACKAGE_WORLD_FILE)).expect("reads the container");
-    let genomes = CheckpointManifest::parse(&container)
+    let streamed: u64 = CheckpointManifest::parse(&container)
         .expect("a sealed prefix")
         .entries()
         .iter()
-        .find(|entry| entry.family == ChunkFamily::Genomes)
-        .expect("a genome chunk")
-        .length;
+        .filter(|entry| matches!(entry.family, ChunkFamily::Genomes | ChunkFamily::Field))
+        .map(|entry| entry.length)
+        .sum();
     drop(container);
     let base = ALLOC.current_usage();
     ALLOC.reset_peak_usage();
@@ -444,8 +445,8 @@ fn a_package_is_read_within_its_term_and_keeps_its_held_bytes() {
     assert!(!crop.population().is_empty(), "the disk holds organisms");
     assert_eq!(
         restored,
-        package.world.bytes - genomes + CHECKPOINT_PAGE_BYTES as u64,
-        "the restore held the container but its genome chunk, and one window"
+        package.world.bytes - streamed + CHECKPOINT_PAGE_BYTES as u64,
+        "the restore held the retained chunks and one window"
     );
     assert!(
         reading <= term + RESTORE_ALLOWANCE,
@@ -490,6 +491,7 @@ fn a_transplant_holds_no_more_heap_than_its_terms() {
         &run_dir,
         &TransplantOptions {
             at: [40.0, 88.0],
+            contents: flife_cli::GraftContents::Whole,
             name: None,
             durability: StoreDurability::ProcessCrash,
         },
@@ -554,7 +556,7 @@ fn preset_run() -> (PathBuf, u64) {
 /// A branch (FL-039) streams its founding checkpoint (FL-043): from opening
 /// the parent to its record, it holds no more heap than restoring the
 /// parent's checkpoint does (the restored world, and what the restore held
-/// of the checkpoint: all but its streamed genome chunk, and one window)
+/// of the checkpoint: all but its field and genome chunks, and one window)
 /// and one stream's fixed bytes. Encoded whole, the founding checkpoint held
 /// a second container beside the world, and its encoder's genome chunk
 /// buffer grown by doubling: 696.7 MiB against a restore, which then held
@@ -723,6 +725,7 @@ fn resumed(config: &ValidatedConfig, name: &str) -> Resumed {
             checkpoint_mode: None,
             retained_bytes: None,
             metrics_every: 0,
+            trace_ancestry: false,
         },
         move |record: &Record| {
             sink.lock()
@@ -738,7 +741,7 @@ fn resumed(config: &ValidatedConfig, name: &str) -> Resumed {
 }
 
 /// Checkpoint `sequence` in `run_dir`'s store: its length whole, and
-/// without its genome chunk.
+/// without the field and genome chunks.
 fn stored_lengths(run_dir: &Path, sequence: u64) -> (u64, u64) {
     let store = ChunkStore::open(
         run_dir.join(flife_cli::STORE_DIR),
@@ -747,14 +750,14 @@ fn stored_lengths(run_dir: &Path, sequence: u64) -> (u64, u64) {
     .expect("opens the store");
     let container = store.load(sequence).expect("loads the checkpoint").len() as u64;
     let (held, _) = store
-        .load_streaming(sequence, ChunkFamily::Genomes)
-        .expect("loads all but its genome chunk");
+        .load_streams(sequence, &[ChunkFamily::Field, ChunkFamily::Genomes])
+        .expect("loads retained chunks");
     (container, held.len() as u64)
 }
 
-/// A resumed run's restore (FL-043) streams its genome chunk, and is
+/// A resumed run's restore (FL-043) streams its field and genome chunks, and is
 /// admitted, as a phase of its own, for what it held: the checkpoint
-/// without that chunk and one page-sized window (each of the preset's
+/// without those chunks and one page-sized window (each of the preset's
 /// genome records is smaller than a page), not the container. The preset's
 /// run, checkpointed at tick 8 with `pause-and-stream`, is resumed under its
 /// own budget: the start record's `restore` is exactly that, the restore's
@@ -827,9 +830,9 @@ fn a_resume_streams_its_genomes_and_admits_what_it_held() {
     );
 }
 
-/// A restore streams its genome chunk (FL-043): restoring the preset's
+/// A restore streams its field and genome chunks (FL-043): restoring the preset's
 /// checkpoint at tick 8 holds the world it builds, what it held of the
-/// checkpoint (all but that chunk, and one window: the world's
+/// checkpoint (all but those chunks, and one window: the world's
 /// `restored_bytes`) and the restore's temporaries, not the container,
 /// which it held whole before: 438.58 MiB, the world's 274.05 and the
 /// container's 161.30.
@@ -1109,6 +1112,7 @@ fn a_render_holds_no_more_heap_than_a_plain_run_and_its_render_term() {
             controllers: ControllerChoice::Cpu,
             render_threads: NonZeroUsize::new(4).expect("four"),
             video: None,
+            recording: false,
             fps: 30,
             style,
             camera: None,
@@ -1276,6 +1280,7 @@ fn a_renders_term_is_its_observers_and_a_short_budget_encodes_fewer_frames() {
             controllers: ControllerChoice::Cpu,
             render_threads: threads,
             video: None,
+            recording: false,
             fps: 30,
             style: Style::default(),
             camera: None,
@@ -1631,7 +1636,7 @@ fn branch_and_inspect_refuse_over_budget_without_creating_files() {
 
     let inspected = flife_cli::inspect(&tight_branch_dir, flife_cli::InspectOptions::default())
         .expect("inspect fits below branch_peak");
-    assert_eq!(inspected.inspected.checkpoint.tick, 4);
+    assert_eq!(inspected.inspected.tick, 4);
 
     let child_dir = fresh("branch-inspect-admit-child");
     let branch_err = branch(
@@ -1699,6 +1704,64 @@ fn branch_and_inspect_refuse_over_budget_without_creating_files() {
         matches!(inspect_err, CoreError::BudgetExhausted { .. }),
         "expected BudgetExhausted for inspect, got {inspect_err:?}"
     );
+}
+
+/// The optional ancestry observer is charged before the run directory is
+/// created. An insufficient observer budget refuses the invocation; it never
+/// changes scientific population/genome quotas to make the observer fit.
+#[test]
+fn ancestry_is_charged_before_creating_a_run_directory() {
+    let _serial = serial();
+    let config = preset_with(&[("initial_count", 16), ("maximum_count", 128)]);
+    let checkpointing = flife_cli::admit(
+        &config,
+        CheckpointMode::PauseAndStream,
+        config.config().execution.checkpoint_retained_bytes,
+    )
+    .expect("checkpoint admission");
+    let mut world = found(&config).expect("founds");
+    let plain =
+        admit(&world, ControllerChoice::Cpu, Some(&checkpointing), 0).expect("untraced world fits");
+    world.trace_ancestry().expect("trace begins");
+    let traced =
+        admit(&world, ControllerChoice::Cpu, Some(&checkpointing), 0).expect("traced world fits");
+    let bytes = world.ancestry_held().expect("index").bytes;
+    assert!(bytes > 0);
+    assert_eq!(traced.state, plain.state + bytes);
+    assert!(traced.peak_bytes > plain.peak_bytes);
+
+    let tight = preset_with(&[
+        ("initial_count", 16),
+        ("maximum_count", 128),
+        ("maximum_total_bytes", traced.peak_bytes - 1),
+    ]);
+    let refused_dir = fresh("ancestry-admission-refused");
+    let mut persistence = Persistence::new(&refused_dir, &tight);
+    persistence.mode = CheckpointMode::PauseAndStream;
+    persistence.durability = StoreDurability::ProcessCrash;
+    let mut traced_options = options(0, ControllerChoice::Cpu);
+    traced_options.trace_ancestry = true;
+    let error = run_with(&tight, traced_options, &[], Some(&persistence), |_| {})
+        .expect_err("one byte under the observer's peak must refuse");
+    assert!(
+        matches!(error, CoreError::BudgetExhausted { .. }),
+        "{error:?}"
+    );
+    assert!(
+        !refused_dir.exists(),
+        "the refusal creates no run directory"
+    );
+
+    let finished = run_with(
+        &tight,
+        options(0, ControllerChoice::Cpu),
+        &[],
+        Some(&persistence),
+        |_| {},
+    )
+    .expect("the identical configuration fits with the optional observer off");
+    assert!(finished.closed.world.ancestry_held().is_none());
+    assert_eq!(finished.closed.world.population().len(), 16);
 }
 
 /// FL-043: `--metrics-every > 0` charges `Tracker::bound_bytes` in
@@ -1805,6 +1868,7 @@ fn metrics_tracker_is_charged_in_preflight_and_stays_within_its_term() {
             checkpoint_mode: Some(CheckpointMode::PauseAndStream),
             retained_bytes: None,
             metrics_every: 2,
+            trace_ancestry: false,
         },
         |_| {},
     )

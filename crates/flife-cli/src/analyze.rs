@@ -6,8 +6,8 @@
 //! with and every cataloged run's result. Nothing is run or written.
 //!
 //! - Experiments are comparable only when their designs share the base
-//!   configuration, ticks, metrics interval, measures and control. Anything
-//!   else is refused, naming the difference.
+//!   configuration, ticks, metrics interval, measures, measurement region
+//!   and control. Anything else is refused, naming the difference.
 //! - A condition named in several experiments is the same condition only if
 //!   each defines it the same way (its ablation and every key it sets).
 //! - For every condition and split, the paired differences from the control,
@@ -38,10 +38,15 @@ use flife_core::canonical::Sha256Digest;
 use flife_store::{CatalogedRun, ExperimentCatalog};
 use serde::{Deserialize, Serialize};
 
+use crate::discovery::Disk;
 use crate::experiment::{
-    DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, Effect, HELD_OUT, MEASURES,
-    ReportedMeasure, RunResult, Seeds, effects, paired, ran_in, results,
+    DISCOVERY, EXPERIMENT_CATALOG_FILE, EXPERIMENT_SCHEMA, Effect, HELD_OUT, Measure,
+    ReportedMeasure, RunResult, Seeds, check_declared_results, check_measurement_region,
+    check_regional_metrics, declared_measures, effects, paired, ran_in, results,
 };
+
+use crate::persist::ScheduledCommand;
+use crate::transplant::FoundingTransplant;
 
 /// The analysis's schema.
 pub const ANALYSIS_SCHEMA: &str = "frankenlife.analysis.v1";
@@ -58,6 +63,10 @@ struct Design {
     seeds: Seeds,
     conditions: Vec<DesignedCondition>,
     measures: Vec<String>,
+    #[serde(default)]
+    measurement_region: Option<Disk>,
+    #[serde(default)]
+    regional_metrics: bool,
 }
 
 #[expect(
@@ -69,7 +78,7 @@ const fn is_false(value: &bool) -> bool {
 }
 
 /// A condition as an experiment's design resolved it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct DesignedCondition {
     /// Its name.
     pub name: String,
@@ -86,6 +95,14 @@ pub struct DesignedCondition {
     /// Per-condition enabled `field-ecology-v2` feature slugs or aliases.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enable: Vec<String>,
+    /// The intervention protocol in declaration order, including boundary
+    /// ticks. Equal founding parameters alone do not define equal treatments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interventions: Vec<ScheduledCommand>,
+    /// Package, placement and selected components of a transplanted founding
+    /// state. It remains comparable without the original package directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transplant: Option<FoundingTransplant>,
 }
 
 /// One experiment analyzed.
@@ -153,6 +170,9 @@ pub struct Analysis {
     pub conditions: Vec<DesignedCondition>,
     /// Each measure compared, with its basis.
     pub measures: Vec<ReportedMeasure>,
+    /// The shared periodic disk for declared regional endpoint measures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurement_region: Option<Disk>,
     /// Every condition compared with the control, discovery first, in
     /// condition order.
     pub comparisons: Vec<Pooled>,
@@ -169,6 +189,7 @@ fn refused(detail: impl Into<String>) -> CoreError {
 struct Loaded {
     identity: String,
     design: Design,
+    measures: Vec<Measure>,
     results: Vec<(CatalogedRun, RunResult)>,
 }
 
@@ -190,17 +211,42 @@ fn load(directory: &Path) -> Result<Loaded, CoreError> {
             found: design.schema,
         });
     }
+    let measures = declared_measures(&design.measures).map_err(|detail| {
+        refused(format!(
+            "{} has invalid declared measures: {detail}",
+            path.display()
+        ))
+    })?;
+    check_measurement_region(&measures, design.measurement_region).map_err(|detail| {
+        refused(format!(
+            "{} has an invalid measurement region: {detail}",
+            path.display()
+        ))
+    })?;
+    check_regional_metrics(
+        design.regional_metrics,
+        design.measurement_region,
+        design.metrics_every,
+    )
+    .map_err(|detail| {
+        refused(format!(
+            "{} has invalid regional sampling: {detail}",
+            path.display()
+        ))
+    })?;
+    let results = results(&catalog.runs()?)?;
+    check_declared_results(&results, &measures, design.measurement_region)?;
     Ok(Loaded {
         identity: Sha256Digest::of(text.as_bytes()).to_hex(),
         design,
-        results: results(&catalog.runs()?)?,
+        measures,
+        results,
     })
 }
 
 /// Check that `loaded` can be pooled: one base, ticks, metrics interval,
-/// control and this build's measures, and no experiment twice.
+/// control, declared measures and measurement region, and no experiment twice.
 fn check_comparable(loaded: &[Loaded]) -> Result<(), CoreError> {
-    let measures: Vec<&str> = MEASURES.iter().map(|measure| measure.name).collect();
     let Some(first) = loaded.first() else {
         return Err(refused("no experiment to analyze"));
     };
@@ -211,14 +257,28 @@ fn check_comparable(loaded: &[Loaded]) -> Result<(), CoreError> {
         if !identities.insert(experiment.identity.as_str()) {
             return Err(refused(format!("{} is given twice", named())));
         }
-        if design.measures != measures {
+        if design.measures != first.design.measures {
             return Err(refused(format!(
-                "{} compares other measures than this build: {:?}",
+                "{} compares other measures than the first experiment: {:?}",
                 named(),
                 design.measures
             )));
         }
         let shared = &first.design;
+        // A region is part of the declared design. Compare its floating-point
+        // representation as strictly as the catalog identity, including signed
+        // zero, rather than silently pooling different declarations.
+        let region_bits = |region: Option<Disk>| {
+            region.map(|disk| (disk.center.map(f64::to_bits), disk.radius.to_bits()))
+        };
+        if region_bits(design.measurement_region) != region_bits(shared.measurement_region) {
+            return Err(refused(format!(
+                "{} has measurement region {:?}, the first experiment {:?}: not comparable",
+                named(),
+                design.measurement_region,
+                shared.measurement_region
+            )));
+        }
         for (what, this, that) in [
             (
                 "base configuration",
@@ -272,11 +332,22 @@ fn check_splits(loaded: &[Loaded]) -> Result<(), CoreError> {
 /// Every condition the experiments define, each once, in first appearance;
 /// refused if two define one name differently.
 fn conditions(loaded: &[Loaded]) -> Result<Vec<DesignedCondition>, CoreError> {
+    // Floating-point PartialEq equates +0 and -0; recorded command identity
+    // preserves their bits. Compare the canonical field representation too,
+    // including command order, so pooling never changes a treatment.
+    let canonical = |condition: &DesignedCondition| {
+        serde_json::to_string(condition).map_err(|error| {
+            refused(format!(
+                "cannot encode condition `{}`: {error}",
+                condition.name
+            ))
+        })
+    };
     let mut all: Vec<DesignedCondition> = Vec::new();
     for experiment in loaded {
         for condition in &experiment.design.conditions {
             match all.iter().find(|known| known.name == condition.name) {
-                Some(known) if known != condition => {
+                Some(known) if canonical(known)? != canonical(condition)? => {
                     return Err(refused(format!(
                         "condition `{}` is defined differently in experiment `{}` ({}): not the \
                          same condition",
@@ -298,6 +369,7 @@ fn pool(
     control: &str,
     condition: &str,
     split: &str,
+    measures: &[Measure],
 ) -> Result<Option<Pooled>, CoreError> {
     let mut experiments = Vec::new();
     let mut seeds = Vec::new();
@@ -324,7 +396,7 @@ fn pool(
                 )));
             }
         }
-        for (measure, effect) in effects(&pairs) {
+        for (measure, effect) in effects(&pairs, measures) {
             parts.entry(measure).or_default().push(Part {
                 n: effect.n,
                 mean_difference: effect.mean_difference,
@@ -345,7 +417,7 @@ fn pool(
         experiments,
         seeds,
         unpaired_seeds,
-        effects: effects(&pooled),
+        effects: effects(&pooled, measures),
         parts,
     }))
 }
@@ -371,13 +443,15 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
     check_splits(&loaded)?;
     let conditions = conditions(&loaded)?;
     let shared = &loaded[0].design;
+    let measures = &loaded[0].measures;
     let mut comparisons = Vec::new();
     for split in [DISCOVERY, HELD_OUT] {
         for condition in &conditions {
             if condition.name == shared.control {
                 continue;
             }
-            if let Some(pooled) = pool(&loaded, &shared.control, &condition.name, split)? {
+            if let Some(pooled) = pool(&loaded, &shared.control, &condition.name, split, measures)?
+            {
                 comparisons.push(pooled);
             }
         }
@@ -398,13 +472,14 @@ pub fn analyze(directories: &[&Path]) -> Result<Analysis, CoreError> {
             })
             .collect(),
         conditions,
-        measures: MEASURES
+        measures: measures
             .iter()
             .map(|measure| ReportedMeasure {
                 name: measure.name,
                 basis: measure.basis,
             })
             .collect(),
+        measurement_region: shared.measurement_region,
         comparisons,
     })
 }

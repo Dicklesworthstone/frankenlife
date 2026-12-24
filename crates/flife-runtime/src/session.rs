@@ -81,11 +81,11 @@ use flife_core::canonical::Sha256Digest;
 use flife_core::ids::{CommandId, OrganismId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
 use flife_engine::{
-    Advance, CapacityShortfall, ControllerWeights, Followed, Intervention, OrganismSnapshot,
-    RegionMeasurement, TickReport, World,
+    Advance, CapacityShortfall, ControllerWeights, FieldCarrier, Followed, Intervention,
+    OrganismSnapshot, RegionMeasurement, SourceSnapshot, TickReport, World,
 };
 use flife_field::FieldGrid;
-use flife_render::{Feed, Publisher, RenderStats};
+use flife_render::{Feed, Publication, Publisher, RenderStats};
 
 use crate::book::CommandBook;
 use crate::command::{
@@ -330,10 +330,15 @@ enum Control {
         id: CommandId,
         reply: oneshot::Sender<Result<Option<Outcome>, CoreError>>,
     },
+    PublishCurrent(oneshot::Sender<Result<Publication, CoreError>>),
     Inspect(oneshot::Sender<Snapshot>),
     InspectOrganism {
         id: OrganismId,
         reply: oneshot::Sender<Result<Option<OrganismSnapshot>, CoreError>>,
+    },
+    InspectSource {
+        source: u32,
+        reply: oneshot::Sender<Result<Option<SourceSnapshot>, CoreError>>,
     },
     OrganismWeights {
         id: OrganismId,
@@ -398,8 +403,10 @@ impl std::fmt::Debug for Control {
             Self::Cancel { .. } => "Cancel",
             Self::Status { .. } => "Status",
             Self::DurableOutcome { .. } => "DurableOutcome",
+            Self::PublishCurrent(_) => "PublishCurrent",
             Self::Inspect(_) => "Inspect",
             Self::InspectOrganism { .. } => "InspectOrganism",
+            Self::InspectSource { .. } => "InspectSource",
             Self::OrganismWeights { .. } => "OrganismWeights",
             Self::MeasureRegion { .. } => "MeasureRegion",
             Self::Follow { .. } => "Follow",
@@ -503,7 +510,8 @@ impl SessionHandle {
     }
 
     /// Cancel a command. Under `write-ahead-before-apply` a cancellation
-    /// that wins is answered once its record is durable.
+    /// that wins, and every retry observing it, is answered once its record
+    /// is durable.
     ///
     /// # Errors
     /// As [`SessionHandle::submit`].
@@ -668,6 +676,16 @@ impl SessionHandle {
         .await?
     }
 
+    /// Offer the current committed world to the existing render slots, without
+    /// stepping the session. A headless observer can request this after an
+    /// unplanned stop between sampled ticks. Busy slots retain the prior epoch.
+    ///
+    /// # Errors
+    /// Session control errors and [`Publisher::offer`]'s projection errors.
+    pub async fn publish_current(&self, cx: &Cx) -> Result<Publication, CoreError> {
+        self.control(cx, Control::PublishCurrent).await?
+    }
+
     /// The owner's state at its committed boundary.
     ///
     /// # Errors
@@ -696,6 +714,24 @@ impl SessionHandle {
         id: OrganismId,
     ) -> Result<Option<OrganismSnapshot>, CoreError> {
         self.control(cx, |reply| Control::InspectOrganism { id, reply })
+            .await?
+    }
+
+    /// Inspect one source at the owner's committed boundary (plan §14.3),
+    /// or `None` for an identity outside this world's source population.
+    /// [`World::source_snapshot`] samples its next injection midpoint from
+    /// the committed environment, without applying pending commands. A
+    /// running owner answers between ticks and a closing one at its closed
+    /// boundary. This fixed-size read watches nothing and changes no result.
+    ///
+    /// # Errors
+    /// As [`SessionHandle::submit`] and [`World::source_snapshot`].
+    pub async fn inspect_source(
+        &self,
+        cx: &Cx,
+        source: u32,
+    ) -> Result<Option<SourceSnapshot>, CoreError> {
+        self.control(cx, |reply| Control::InspectSource { source, reply })
             .await?
     }
 
@@ -921,11 +957,12 @@ enum Waiter {
         effective: Tick,
         replies: Vec<(AdmissionReply, bool)>,
     },
-    /// A cancellation, answered once durable. Every boundary is held until
-    /// then, so no candidate is built without knowing it.
+    /// A cancellation, answered to every canceller of its identity once
+    /// durable. Every boundary is held until then, so no candidate is built
+    /// without knowing it.
     Cancellation {
-        reply: CancelReply,
-        decision: Cancellation,
+        id: CommandId,
+        replies: Vec<(CancelReply, Cancellation)>,
     },
     /// An outcome nobody waits for.
     Outcome,
@@ -974,8 +1011,10 @@ impl Durable {
                     let _ = reply.send_blocking(Err(error.clone()));
                 }
             }
-            Waiter::Cancellation { reply, .. } => {
-                let _ = reply.send_blocking(Err(error.clone()));
+            Waiter::Cancellation { replies, .. } => {
+                for (reply, _) in replies {
+                    let _ = reply.send_blocking(Err(error.clone()));
+                }
             }
             Waiter::Outcome => {}
         }
@@ -1021,8 +1060,10 @@ impl Durable {
                             }
                         }
                     }
-                    Waiter::Cancellation { reply, decision } => {
-                        let _ = reply.send_blocking(Ok(decision));
+                    Waiter::Cancellation { replies, .. } => {
+                        for (reply, decision) in replies {
+                            let _ = reply.send_blocking(Ok(decision));
+                        }
                     }
                     Waiter::Outcome => {}
                 }
@@ -1045,23 +1086,66 @@ impl Durable {
     fn outcomes(&mut self, book: &CommandBook, from: u64) {
         for cursor in from..book.outcome_cursor() {
             if let Some((id, outcome)) = book.outcome_at(cursor) {
+                let waiter = if matches!(outcome, Outcome::Cancelled { .. }) {
+                    Waiter::Cancellation {
+                        id,
+                        replies: Vec::new(),
+                    }
+                } else {
+                    Waiter::Outcome
+                };
                 self.send(
                     JournalRecord::Ended {
                         id,
                         outcome: outcome.clone(),
                     },
-                    Waiter::Outcome,
+                    waiter,
                 );
             }
         }
     }
 
+    /// Answer an existing decision, sharing a pending cancellation's
+    /// receipt with its first caller. A terminal book entry alone does not
+    /// promise that recovery will preserve the cancellation.
+    fn answer_cancellation(&mut self, id: CommandId, decision: Cancellation, reply: CancelReply) {
+        if let Cancellation::AlreadyTerminal(Outcome::Cancelled { cursor, .. }) = &decision
+            && *cursor >= self.durable.outcomes
+        {
+            if let Some(error) = &self.failed {
+                let _ = reply.send_blocking(Err(error.clone()));
+                return;
+            }
+            let waiting = self.waiting.iter_mut().find_map(|waiter| match waiter {
+                Waiter::Cancellation {
+                    id: waiting_id,
+                    replies,
+                } if *waiting_id == id => Some(replies),
+                _ => None,
+            });
+            match waiting {
+                Some(replies) => replies.push((reply, decision)),
+                None => {
+                    let _ = reply.send_blocking(Err(CoreError::StateConflict {
+                        operation: "cancel command",
+                        detail: format!(
+                            "{id}'s cancellation has no durable receipt or pending record"
+                        ),
+                    }));
+                }
+            }
+        } else {
+            let _ = reply.send_blocking(Ok(decision));
+        }
+    }
+
     /// Answer a cancellation `decision` made with the outcome cursor at
-    /// `from`: once its record is durable if it ended the command, at once
-    /// otherwise.
+    /// `from`: once its record is durable if it ended the command, sharing
+    /// that receipt when an earlier cancellation is still waiting.
     fn cancelled(
         &mut self,
         book: &CommandBook,
+        id: CommandId,
         from: u64,
         decision: Cancellation,
         reply: CancelReply,
@@ -1072,11 +1156,12 @@ impl Durable {
                     id,
                     outcome: outcome.clone(),
                 },
-                Waiter::Cancellation { reply, decision },
+                Waiter::Cancellation {
+                    id,
+                    replies: vec![(reply, decision)],
+                },
             ),
-            _ => {
-                let _ = reply.send_blocking(Ok(decision));
-            }
+            _ => self.answer_cancellation(id, decision, reply),
         }
     }
 
@@ -1161,18 +1246,32 @@ impl Durable {
 }
 
 /// Immutable admission constraints remain available while a candidate
-/// borrows the world. Source edits change power/composition, never source
-/// identities or their count.
+/// borrows the world. Source edits change power, composition or location,
+/// never source identities or their count.
 #[derive(Debug)]
 struct AdmissionRules {
     grid: FieldGrid,
     sources: u32,
+    dual_carrier: bool,
 }
 
 impl AdmissionRules {
     fn check(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(&self.grid)?;
-        if let Intervention::EditSource { source, .. } = intervention
+        if matches!(
+            intervention,
+            Intervention::InjectTrailRegion { .. }
+                | Intervention::RemoveFieldRegion {
+                    carrier: FieldCarrier::Trail,
+                    ..
+                }
+        ) && !self.dual_carrier {
+            return Err(CoreError::MissingCapability {
+                capability: "trail interventions require a dual-carrier-trails field".into(),
+            });
+        }
+        if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =
+            intervention
             && *source >= self.sources
         {
             return Err(CoreError::NumericalInvalid {
@@ -1232,7 +1331,7 @@ fn cancel_into(
             let from = book.outcome_cursor();
             let decision = book.cancel(id, committed);
             let sealed = matches!(decision, Cancellation::Cancelled { sealed: true, .. });
-            journal.cancelled(book, from, decision, reply);
+            journal.cancelled(book, id, from, decision, reply);
             sealed
         }
         None => {
@@ -1499,7 +1598,9 @@ impl JournalReplay {
                     .try_for_each(|(command, _)| world.check_intervention(&command.intervention))
             })
             .map_err(|error| {
-                replay_conflict(format!("a command payload disagrees with the world: {error}"))
+                replay_conflict(format!(
+                    "a command payload disagrees with the world: {error}"
+                ))
             })?;
         let outcomes = book.recover_with_durability(journal, world.tick(), durability)?;
         book.set_durability(durability);
@@ -1552,11 +1653,7 @@ impl JournalReplay {
     ///
     /// # Errors
     /// As [`Self::advance_to`], without a backwards-target error.
-    pub fn finish(
-        &mut self,
-        world: &mut World,
-        book: &mut CommandBook,
-    ) -> Result<(), CoreError> {
+    pub fn finish(&mut self, world: &mut World, book: &mut CommandBook) -> Result<(), CoreError> {
         self.check_owner(world, book)?;
         self.drive(world, book, None)
     }
@@ -1622,9 +1719,9 @@ impl JournalReplay {
                     Outcome::Cancelled { boundary, .. } => *boundary,
                     // Failure records have no boundary. The actual fault
                     // must occur at or before this command's effective tick.
-                    Outcome::Failed { .. } => {
-                        book.accepted(*id).map_or(committed, |accepted| accepted.effective)
-                    }
+                    Outcome::Failed { .. } => book
+                        .accepted(*id)
+                        .map_or(committed, |accepted| accepted.effective),
                 };
                 if committed > due {
                     return Err(replay_conflict(format!(
@@ -1755,6 +1852,7 @@ fn build(
     let admission_rules = AdmissionRules {
         grid: *world.field().grid(),
         sources: world.config().config().sources.count,
+        dual_carrier: world.field().is_dual_carrier(),
     };
     let owner = SessionOwner {
         world,
@@ -2061,12 +2159,19 @@ impl SessionOwner {
                     }
                 }
             }
+            Control::PublishCurrent(reply) => {
+                self.render_wanted = true;
+                let _ = reply.send_blocking(self.render.offer(&self.world));
+            }
             Control::Inspect(reply) => {
                 let _ = reply.send_blocking(self.snapshot());
             }
             Control::InspectOrganism { id, reply } => {
                 self.world.watch(Some(id));
                 let _ = reply.send_blocking(self.world.organism_snapshot(id));
+            }
+            Control::InspectSource { source, reply } => {
+                let _ = reply.send_blocking(self.world.source_snapshot(source));
             }
             Control::OrganismWeights { id, reply } => {
                 let _ = reply.send_blocking(self.world.organism_weights(id));
@@ -2389,7 +2494,16 @@ impl SessionOwner {
     }
 
     /// Own the world until the session closes, then return it.
-    pub async fn run(mut self, cx: &Cx) -> SessionClosed {
+    ///
+    /// The owner loop is allocated once here rather than embedded in every
+    /// caller's future. Its world and nested control/shutdown futures would
+    /// otherwise be moved through the runtime's task registration stack.
+    /// Boxing does not add a task or allocate on each tick.
+    pub fn run(self, cx: &Cx) -> impl Future<Output = SessionClosed> + Send + '_ {
+        Box::pin(self.run_loop(cx))
+    }
+
+    async fn run_loop(mut self, cx: &Cx) -> SessionClosed {
         'session: loop {
             // Every committed boundary: the render offer (a no-op unless a
             // boundary is pending), journal receipts, steps and checkpoints
@@ -2599,17 +2713,30 @@ impl SessionOwner {
                         Some(CommandStatus::Pending | CommandStatus::Sealed) => Err(closed()),
                         None => Ok(Cancellation::Unknown),
                     };
-                    let _ = reply.send_blocking(answer);
+                    match (&mut self.journal, answer) {
+                        (Some(journal), Ok(decision)) => {
+                            journal.answer_cancellation(id, decision, reply);
+                        }
+                        (_, answer) => {
+                            let _ = reply.send_blocking(answer);
+                        }
+                    }
                 }
                 Control::Status { id, reply } => {
                     let _ = reply.send_blocking(self.book.status(id).cloned());
                 }
                 Control::DurableOutcome { id, reply } => durable.push((id, reply)),
+                Control::PublishCurrent(reply) => {
+                    let _ = reply.send_blocking(Err(closed()));
+                }
                 Control::Inspect(reply) => {
                     let _ = reply.send_blocking(snapshot.clone());
                 }
                 Control::InspectOrganism { id, reply } => {
                     let _ = reply.send_blocking(self.world.organism_snapshot(id));
+                }
+                Control::InspectSource { source, reply } => {
+                    let _ = reply.send_blocking(self.world.source_snapshot(source));
                 }
                 Control::OrganismWeights { id, reply } => {
                     let _ = reply.send_blocking(self.world.organism_weights(id));

@@ -25,13 +25,16 @@ inherits every command and outcome, records the fork, and from then on admits on
   `IntroduceOrganisms { cell, count, energy }`, seeded introduction: `count` founder-drawn organisms, each endowed
   with `energy`, entering one cell at the end of the tick. The canonical record's payload opens with its
   NUL-terminated tag (`inject-energy`, `inject-material`, `inject-energy-region`, `inject-material-region`,
-  `edit-source`, `remove-organisms` or `introduce-organisms`); a removal's
+  `edit-source`, `shift-source`, `remove-organisms` or `introduce-organisms`); a removal's
   disposition is its NUL-terminated name; a material record carries the 32 direction components' bits in channel
   order after the amount; an introduction carries the cell, the count (`u32`) and the energy's bits. An energy
   injection's record is byte for byte FL-014's, and every earlier record decodes unchanged.
   Region payloads carry the exact world-space centre, radius and total energy, then the 32 direction components
   for material. `EditSource { source, power, direction }` carries an existing zero-based source ID (`u32`),
   replacement power (`f64` bits) and 32 direction components (`f64` bits); its own applied energy is zero.
+  `ShiftSource { source, displacement }` carries the source ID (`u32`) and two signed world-unit
+  displacements (`f64` bits), with zero applied energy. Canonical records preserve the submitted bits,
+  including signed zero; the engine wraps the cumulative spatial state when it applies the command.
 - Control requests: pause, resume, run until a tick, step, cancel, status, inspect, close and suspend (FL-037);
   checkpoint and durable outcome (FL-036); inspect one organism (FL-021); hold a tick and release it (FL-024).
 - For `open_journaled` (FL-036): a `JournalWriter` started over a `Journal` implementation, and the
@@ -74,6 +77,13 @@ inherits every command and outcome, records the fork, and from then on admits on
   `World::organism_weights(id)`, a `ControllerWeights` whose `tick` is the boundary it was read at, or `None` when
   the committed world does not hold the organism. It copies that one genome's parameters, watches nothing and
   changes no result; a running owner answers between ticks, and a closing one at the closed boundary.
+- Plan §14.3: `SessionHandle::inspect_source(source)`: one fixed-size `SourceSnapshot` from
+  `World::source_snapshot`, or `None` for an unknown zero-based source identity. The snapshot's `tick`
+  names the committed boundary; its centre and power sample the next injection's midpoint using only
+  committed source settings. This bounded control request applies no pending edit, watches nothing and
+  changes no scientific result. Running owners answer between ticks and closing owners at the closed
+  boundary. `tests/inspect.rs` compares paused, running and queued closing reads with a direct world and
+  verifies that queued edits and translations appear only after their scheduled boundary commits.
 - Plan §14.3: `SessionHandle::measure_region(center, radius)` (the Studio's temporary measurement region): the
   committed world's `World::measure_region`, a `RegionMeasurement` whose `tick` is the boundary it was read at,
   or the world's refusal of the disk. It copies no genome, watches nothing and changes no result. A running owner
@@ -107,6 +117,8 @@ inherits every command and outcome, records the fork, and from then on admits on
   refuses the restore.
 - FL-039:
   - `CommandBook::branch(session, tick, checkpoint)` returns the branch's book;
+  - `CommandBook::branch_with_revision(session, tick, checkpoint, revision)` binds new admissions to a
+    parameter branch's effective configuration;
   - `Fork { parent, admitted, tick, checkpoint }`, and `CommandBook::lineage` and `admitted_by`;
   - `admitting_session(lineage, session, order)`, the same rule for a journal;
   - `CommandBook::history`, the `JournalContents` a journal of the book would hold, and `last_command`;
@@ -148,6 +160,11 @@ inherits every command and outcome, records the fork, and from then on admits on
   dropped. The owner is the only task that holds the world.
 
 **Invariants — the owner loop (§12.1, §12.2, §12.4).**
+- `SessionOwner::run` allocates its owner-loop future once and returns a compact awaitable handle. The
+  world and nested control/shutdown state are not embedded in each caller's future or repeatedly moved
+  through task-registration wrappers. This adds no task and no per-tick allocation; the loop still runs
+  on the same Asupersync task and context. Construction of the private future and synchronous tick work
+  still use the caller's stack; this does not claim that all session work is stack-free.
 - Control and scientific submissions arrive on separate bounded channels, so the control lane's capacity is
   reserved: a full scientific queue never blocks pause, resume, step, inspection, cancellation or close.
 - At every committed boundary the owner drains the control lane first, then the scientific lane. Admission never
@@ -223,14 +240,20 @@ inherits every command and outcome, records the fork, and from then on admits on
   parent's would. It appends one `Fork`: the parent session, the next admission order at the fork, the tick and
   the parent checkpoint's SHA-256. The branch is open even if the parent was closed. It starts `Volatile`, and the
   caller sets its durability. The parent book is unchanged.
+- `branch_with_revision` preserves the same history and lineage while changing the child book's revision.
+  Inherited canonical command payloads, expected revisions, content hashes, acceptances, pending boundaries and
+  outcomes are retained exactly: their revision was checked when admitted, and recovery never re-admits them
+  under the child's parameters. New commands must name the child's revision when supplying an expected one.
+  The exact parent checkpoint digest retains the old configuration's provenance. The caller checks the world's
+  parameter compatibility before pairing this book with `World::reconfigure_branch`.
 - Every admission order has exactly one admitting session, `admitted_by(order)`. An order before a fork's
   `admitted` belongs to that fork's parent, taking the oldest such fork; any later order belongs to the book's
   own session. A branch admits only its own session's commands (`WrongSession` otherwise). Identities are still
   one namespace per book, so a branch command that reuses an inherited identity is `ConflictingReuse`.
 - A book that is not a branch writes FL-016's commands chunk, version 1, byte for byte as before. A branch writes
   version 2: the same fields, then its lineage, each fork with its parent, admitted order, tick and checkpoint
-  SHA-256. Only the commands chunk of a branch's checkpoint differs from its parent's checkpoint at the same
-  tick (tested).
+  SHA-256. With unchanged parameters only the commands chunk differs from the parent's checkpoint at the same
+  tick (tested). A parameter branch also writes its new effective configuration; physical state stays unchanged.
 - `restore` of a version 2 chunk requires a lineage of at least one fork. Each fork's session must be distinct
   from the others and from the book's. Each fork's admitted order must be at most the next order, and its tick at
   most the committed tick. Forks must be in order of admissions and ticks. Every record's command must be of the
@@ -249,7 +272,11 @@ inherits every command and outcome, records the fork, and from then on admits on
   holds the current one.
 - A cancellation is answered once its record is durable. One that wins at the cancellation boundary discards the
   candidate first, and the candidate is rebuilt without the command only once the record is durable.
-- Outcomes are journaled as they occur without holding the boundary; one lost in a crash is reproduced by replay.
+  A duplicate cancellation shares the original pending receipt, even though the book already contains a terminal
+  cancellation. All callers receive the append error if persistence remains uncertain; retries append no new
+  outcome. Requests queued behind close follow the same rule for its session-closed cancellation records.
+- Applied and failed outcomes are journaled as they occur without holding the boundary; one lost in a crash is
+  reproduced by replay. Cancellation outcomes hold the boundary until their receipt.
   `durable_outcome` answers only once the outcome's cursor is below the durable outcome watermark.
 - Appends are idempotent by identity, and each record must be the next of its kind (admission order, outcome
   cursor), so the journal never holds a record without every earlier one. The writer retries a failed append
@@ -508,13 +535,22 @@ session; `InjectEnergy`, `InjectMaterial`, `RemoveOrganisms` and `IntroduceOrgan
   the library calls `checkpoint`/`restore` remain the only checkpoint paths here.
 - `block_on_inline` must not run on an Asupersync runtime thread (FrankenSQLite reaches for the thread's runtime
   while it parks, and an open never completes), so journal I/O runs on the writer thread or a plain thread.
-- Area `InjectEnergyRegion` and `InjectMaterialRegion` commands use distinct canonical payload tags and retain
-  their exact centre, radius, total energy and composition through admission, cancellation and checkpoint/journal
-  replay (`tests/region_brush.rs`). Studio's E/M drag gestures emit these same region commands.
+- Area `InjectEnergyRegion`, `InjectMaterialRegion` and `InjectTrailRegion` commands use distinct canonical
+  payload tags and retain their exact centre, radius, total energy and composition through admission, cancellation
+  and checkpoint/journal replay (`tests/region_brush.rs`). Trail injections carry eight local Carrier-1
+  components and require a dual-carrier world; session admission and checkpoint recovery refuse them otherwise
+  before changing the command book or scientific state. Studio's E/M drag gestures emit the Carrier-0 commands.
+  `RemoveFieldRegion` uses `remove-field-region\0`, the exact NUL-terminated carrier name (`nutrient` or `trail`),
+  then centre x/y, radius and removal fraction as little-endian F64 bits. A finite fraction in `[0, 1]` scales
+  the chosen carrier's existing observation field after transport and sources, in sealed field-command order;
+  terminal applied energy is its actual F32 energy loss. Admission refuses unsupported trail removal before
+  reserving an identity, including for a zero fraction. Checkpoint and journal replay retain the carrier and
+  every payload bit, while retries never remove twice (`tests/region_brush.rs`).
   Single-cell `InjectEnergy` (FL-014),
   `InjectMaterial` and `IntroduceOrganisms` (FL-022) and disk `RemoveOrganisms` (FL-022) are the canonical
-  payloads alongside `EditSource`, which durably replaces source power and chemistry (`tests/source_admission.rs`,
-  `tests/source_command_codec.rs`). Session admission validates source identities before journal enqueue, including
+  payloads alongside `EditSource`, which durably replaces source power and chemistry, and `ShiftSource`, which
+  translates a moving source on the torus (`tests/source_admission.rs`, `tests/source_command_codec.rs`,
+  `tests/journal_replay.rs`). Session admission validates source identities before journal enqueue, including
   while a prepared candidate borrows the world. Exact retries and conflicts retain their admission precedence.
   Checkpoint restore and journal replay validate future source commands before changing recovery state. Direct
   `CommandBook` callers also call `World::check_intervention` before admission.

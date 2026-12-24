@@ -32,6 +32,9 @@ fn counted(tally: &mut Tally, report: &TickReport) {
     tally.introductions += u64::try_from(report.introductions.len()).unwrap_or(u64::MAX);
     tally.rejected_births += u64::try_from(report.rejected.len()).unwrap_or(u64::MAX);
     tally.evaluations += u64::try_from(report.evaluated).unwrap_or(u64::MAX);
+    tally.parameter_evaluations += u128::from(report.evaluated_parameters);
+    tally.input_organism_ticks += report.input_population as u128;
+    tally.input_parameter_ticks += u128::from(report.input_parameters);
     tally.uptake += report.closure.credited(flife_core::Transfer::Uptake);
 }
 
@@ -106,10 +109,28 @@ fn every_epoch_carries_its_worlds_telemetry_and_the_tally_through_its_tick() {
             }],
             _ => Vec::new(),
         };
+        let input_population = world.population().len();
+        let input_parameters: usize = world
+            .population()
+            .iter()
+            .map(|row| {
+                world
+                    .population()
+                    .genome(row.id)
+                    .expect("live genome")
+                    .parameters()
+                    .len()
+            })
+            .sum();
         let report = match world.step_with(&interventions).expect("the tick runs") {
             Stepped::Published(report) => *report,
             Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
         };
+        assert_eq!(report.input_population, input_population);
+        assert_eq!(
+            u128::from(report.input_parameters),
+            input_parameters as u128
+        );
         counted(&mut expected, &report);
         granted += report.uptake.granted;
         gained += report.uptake.granted - report.closure.flow(Flow::UptakeInefficiency);
@@ -251,4 +272,54 @@ fn an_epoch_of_a_faulted_world_says_a_fault_stopped_it() {
     let after = Epoch::standalone(&world).expect("an epoch");
     assert!(after.metrics().faulted, "{faulted_at:?}");
     assert_telemetry(&after, &world, None);
+}
+
+#[test]
+#[allow(clippy::expect_used, reason = "real-world measurement regression")]
+fn live_work_counts_unprojected_commits_and_excludes_ticks_outside_the_window() {
+    use std::time::Duration;
+    let mut world = found(&ecology(&[]), Arrangement::FreeList);
+    let mut publisher = Publisher::new(&world, 3, || {}).expect("publisher");
+    let feed = publisher.feed();
+    publisher.count(&step(&mut world));
+    let start = world.tick();
+    let minute = Duration::from_secs(60);
+    assert!(feed.measure_work(Duration::ZERO, Duration::ZERO).is_err());
+    let window = feed
+        .measure_work(Duration::ZERO, minute)
+        .expect("measurement");
+    assert!(feed.measure_work(Duration::ZERO, minute).is_err());
+    let mut evaluations = 0;
+    let mut parameters = 0;
+    let mut live = [usize::MAX, 0];
+    for _ in 0..4 {
+        let report = step(&mut world);
+        live[0] = live[0].min(report.input_population).min(report.live);
+        live[1] = live[1].max(report.input_population).max(report.live);
+        evaluations += report.evaluated as u128;
+        parameters += u128::from(report.evaluated_parameters);
+        publisher.count(&report);
+    }
+    let (elapsed, measured) = window.finish();
+    assert!(elapsed < minute);
+    assert_eq!(feed.latest().expect("founding render").tick, Tick::ZERO);
+    assert_eq!(measured.boundaries, Some([start.get(), world.tick().get()]));
+    assert_eq!(measured.ticks, 4);
+    assert_eq!(measured.live_range, Some(live));
+    assert!(!measured.discontinuous);
+    assert_eq!(measured.evaluations, evaluations);
+    assert_eq!(measured.parameter_evaluations, parameters);
+    let warming = feed.measure_work(minute, minute).expect("warmup");
+    publisher.count(&step(&mut world));
+    let (elapsed, measured) = warming.finish();
+    assert!(elapsed.is_zero());
+    assert_eq!(measured.ticks, 0);
+    assert!(measured.boundaries.is_none());
+    let window = feed
+        .measure_work(Duration::ZERO, minute)
+        .expect("new window");
+    let report = step(&mut world);
+    publisher.count(&report);
+    publisher.count(&report);
+    assert!(window.finish().1.discontinuous);
 }

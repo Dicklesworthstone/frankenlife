@@ -65,17 +65,21 @@ pub enum Stream {
     /// Reproduction attempts and child offsets (§7.4, A.3 item 10): entity
     /// is the parent organism, ordinal the attempt tick.
     Birth,
+    /// Scientific controls: entity is the recipient organism, ordinal the
+    /// input tick. Dedicated lanes separate independent control mechanisms.
+    Controls,
 }
 
 impl Stream {
     /// Every stream, in code order of declaration.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Founders,
         Self::Mutation,
         Self::SourceChemistry,
         Self::SourcePath,
         Self::SourcePlacement,
         Self::Birth,
+        Self::Controls,
     ];
 
     /// The tag whose bytes are the code.
@@ -88,6 +92,7 @@ impl Stream {
             Self::SourcePath => b"srcpaths",
             Self::SourcePlacement => b"srcplace",
             Self::Birth => b"birthing",
+            Self::Controls => b"controls",
         }
     }
 
@@ -99,6 +104,12 @@ impl Stream {
 }
 
 /// What a lane's words are for. Codes are frozen in v1.
+///
+/// [`Self::Step`] and [`Self::InheritanceShuffle`] share code 11, and
+/// [`Self::Channel`] and [`Self::DecisionShuffle`] share code 12: they were
+/// frozen apart, and moving either would change recorded worlds. No world
+/// draws from both, since `field-ecology-v8` has no shuffled control. A new
+/// kind takes a code no other kind has, 14 or above.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LaneKind {
     /// A topology-change decision and its target.
@@ -131,6 +142,14 @@ pub enum LaneKind {
     /// Four consecutive values of a packed genome, named by the group's
     /// index (`field-ecology-v8`).
     GeneGroup,
+    /// A swap in the admitted-newborn genome permutation (FL-041): the
+    /// birth stream, entity the recipient child's stable identity, ordinal
+    /// the input tick, with candidate, index and draw all zero.
+    InheritanceShuffle,
+    /// A swap of due controller action vectors (FL-041): the controls stream,
+    /// entity the recipient's stable identity, ordinal the input tick, with
+    /// candidate, index and draw all zero.
+    DecisionShuffle,
 }
 
 impl LaneKind {
@@ -151,6 +170,8 @@ impl LaneKind {
             Self::Step => 11,
             Self::Channel => 12,
             Self::GeneGroup => 13,
+            Self::InheritanceShuffle => 11,
+            Self::DecisionShuffle => 12,
         }
     }
 }

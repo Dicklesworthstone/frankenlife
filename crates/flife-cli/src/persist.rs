@@ -46,8 +46,10 @@
 //! and retained on the session's own task, at its committed boundary, so
 //! it is safe while the session runs.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -57,19 +59,22 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use asupersync::Cx;
 
 use flife_backend_metal::ControllerChoice;
-use flife_core::canonical::Sha256Digest;
-use flife_core::checkpoint::{
-    ByteReader, CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _,
-};
-use flife_core::ids::{CommandId, SessionId};
+use flife_core::canonical::{Sha256Digest, Sha256Stream};
+use flife_core::checkpoint::{CheckpointManifest, CheckpointReader, ChunkFamily, ChunkSink as _};
+use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{CoreError, Tick, ValidatedConfig};
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile, World};
+use flife_engine::{
+    Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS,
+    World,
+};
 use flife_runtime::{
-    Boundary, Command, CommandBook, Durability, Fork, Journal, JournalReplay, JournalWriter, Restored,
-    SESSION_CHECKPOINT_CHUNKS, SessionConfig, SessionHandle, SessionOwner, Target, checkpoint_into,
-    open_journaled, open_restored, restore_from,
+    Admission, Boundary, CancelReason, Cancellation, Command, CommandBook, Durability, Fork,
+    Journal, JournalReplay, JournalWriter, Restored, SESSION_CHECKPOINT_CHUNKS, SessionConfig,
+    SessionHandle, SessionOwner, Target, checkpoint_into, open_journaled, open_restored,
+    restore_from,
 };
 use flife_store::{ChunkStore, CommandJournal, IndexedCheckpoint, Publication, Stream};
+use serde::{Deserialize, Serialize};
 
 use crate::checkpointing::{
     CheckpointAdmission, CheckpointMode, Message, Producer, Queue, WRITER_STOPPED, admit,
@@ -130,7 +135,8 @@ impl Persistence {
 /// A command scheduled from the command line: `amount` energy into field
 /// cell `cell` at committed tick `tick` (FL-014's `InjectEnergy`). Written
 /// `TICK:X,Y:AMOUNT`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Injection {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -169,7 +175,8 @@ impl FromStr for Injection {
 /// the direction's nonzero channels, each channel index `K` below
 /// [`MATERIAL_CHANNELS`] named at most once, every other channel zero.
 /// Admission checks the norm.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Material {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -219,7 +226,8 @@ impl FromStr for Material {
 /// among cell centres in the periodic disk, not an amount per cell. A disk
 /// containing no cell centre uses its centre's containing cell. Written
 /// `TICK:X,Y:RADIUS:AMOUNT`, with centre and radius in world units.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegionInjection {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -263,7 +271,8 @@ impl FromStr for RegionInjection {
 /// [`RegionInjection`], carrying an admissible signed chemical direction.
 /// Written `TICK:X,Y:RADIUS:AMOUNT:K=V,…`; admission checks the geometry,
 /// energy and direction norm before any tick is prepared.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegionMaterial {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -299,6 +308,129 @@ impl FromStr for RegionMaterial {
     }
 }
 
+/// A total-energy disk brush for the eight-component V2 trail carrier.
+/// Written `TICK:X,Y:RADIUS:AMOUNT:K=V,…`; `0=0` adds neutral trail energy.
+/// Admission checks geometry, energy, direction and the world's carrier layout.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionTrail {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Total energy to add across the disk.
+    pub amount: f64,
+    /// Local trail components per unit energy.
+    pub direction: [f64; TRAIL_CHANNELS],
+}
+
+impl FromStr for RegionTrail {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:X,Y:RADIUS:AMOUNT:K=V,… \
+                 (trail channels K below {TRAIL_CHANNELS}, each at most once)"
+            )
+        };
+        let (region, channels) = text.rsplit_once(':').ok_or_else(bad)?;
+        let region: RegionInjection = region.parse().map_err(|_| bad())?;
+        Ok(Self {
+            tick: region.tick,
+            center: region.center,
+            radius: region.radius,
+            amount: region.amount,
+            direction: parse_direction(channels).ok_or_else(bad)?,
+        })
+    }
+}
+
+/// Remove a fraction of one carrier's energy and moments inside a periodic disk.
+/// Written `TICK:CARRIER:X,Y:RADIUS:FRACTION`, with `nutrient` or `trail` as the
+/// carrier. Zero leaves the field unchanged; one erases that carrier in the disk.
+/// Actual removed energy is recorded as external removal, without removing organisms.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionFieldRemoval {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The independent field carrier to deplete.
+    #[serde(with = "field_carrier")]
+    pub carrier: FieldCarrier,
+    /// The disk's centre in world units.
+    pub center: [f64; 2],
+    /// The disk's radius in world units.
+    pub radius: f64,
+    /// Finite fraction of each selected cell's carrier to remove, in `0..=1`.
+    pub fraction: f64,
+}
+
+mod field_carrier {
+    use flife_engine::FieldCarrier;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde field serializers require a borrowed value"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        carrier: &FieldCarrier,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(carrier.name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<FieldCarrier, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        FieldCarrier::from_name(&name)
+            .ok_or_else(|| serde::de::Error::unknown_variant(&name, &["nutrient", "trail"]))
+    }
+}
+
+impl FromStr for RegionFieldRemoval {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || {
+            format!(
+                "`{text}` is not TICK:CARRIER:X,Y:RADIUS:FRACTION \
+                 (CARRIER nutrient or trail; finite FRACTION in 0..=1)"
+            )
+        };
+        let mut parts = text.split(':');
+        let (Some(tick), Some(carrier), Some(center), Some(radius), Some(fraction), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return Err(bad());
+        };
+        let (x, y) = center.split_once(',').ok_or_else(bad)?;
+        let fraction: f64 = fraction.trim().parse().map_err(|_| bad())?;
+        if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
+            return Err(bad());
+        }
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            carrier: FieldCarrier::from_name(carrier.trim()).ok_or_else(bad)?,
+            center: [
+                x.trim().parse().map_err(|_| bad())?,
+                y.trim().parse().map_err(|_| bad())?,
+            ],
+            radius: radius.trim().parse().map_err(|_| bad())?,
+            fraction,
+        })
+    }
+}
+
 /// A source edit scheduled at a committed boundary, written
 /// `TICK:SOURCE:POWER:K=V,…`. `SOURCE` is the stable zero-based source index;
 /// `power` replaces its energy per second and `direction` replaces all
@@ -306,7 +438,8 @@ impl FromStr for RegionMaterial {
 /// channel must be written; `0=0` explicitly requests a zero composition.
 /// The edit moves no energy itself. Subsequent source deposition uses the
 /// replacement through the ordinary `source-power` ledger flow.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceEdit {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -347,11 +480,49 @@ impl FromStr for SourceEdit {
     }
 }
 
+/// A persistent source-path translation, written `TICK:SOURCE:DX,DY`.
+/// Displacements are signed world units and compose on the torus in
+/// command order. The first affected deposition is the midpoint of the
+/// step starting at `tick`; motion, chemistry and power stay unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceShift {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// The stable zero-based source index.
+    pub source: u32,
+    /// Signed world-unit displacement, x then y.
+    pub displacement: [f64; 2],
+}
+
+impl FromStr for SourceShift {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("`{text}` is not TICK:SOURCE:DX,DY (zero-based source)");
+        let mut parts = text.split(':');
+        let (Some(tick), Some(source), Some(displacement), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad());
+        };
+        let (x, y) = displacement.split_once(',').ok_or_else(bad)?;
+        Ok(Self {
+            tick: tick.trim().parse().map_err(|_| bad())?,
+            source: source.trim().parse().map_err(|_| bad())?,
+            displacement: [
+                x.trim().parse().map_err(|_| bad())?,
+                y.trim().parse().map_err(|_| bad())?,
+            ],
+        })
+    }
+}
+
 /// Parse each explicitly named channel once. Semantic limits are checked
 /// against the world at command admission, just as for numeric CLI fields.
-fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
-    let mut direction = [0.0; MATERIAL_CHANNELS];
-    let mut named = [false; MATERIAL_CHANNELS];
+fn parse_direction<const N: usize>(channels: &str) -> Option<[f64; N]> {
+    let mut direction = [0.0; N];
+    let mut named = [false; N];
     for entry in channels.split(',') {
         let (channel, value) = entry.split_once('=')?;
         let channel: usize = channel.trim().parse().ok()?;
@@ -370,7 +541,8 @@ fn parse_direction(channels: &str) -> Option<[f64; MATERIAL_CHANNELS]> {
 /// energy treated by `disposition` (FL-022's `RemoveOrganisms`). Written
 /// `TICK:X,Y:RADIUS:DISPOSITION`, the disposition `remove`, `dissipate` or
 /// `recycle`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Removal {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -379,7 +551,31 @@ pub struct Removal {
     /// The disk's radius in world units.
     pub radius: f64,
     /// What becomes of each removed organism's energy.
+    #[serde(with = "disposition_name")]
     pub disposition: Disposition,
+}
+
+/// Keep the command wire format in the CLI layer; the engine owns the
+/// disposition's names and validation without depending on serde.
+mod disposition_name {
+    use flife_engine::Disposition;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &Disposition,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(value.name())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Disposition, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Disposition::from_name(&name).ok_or_else(|| {
+            serde::de::Error::unknown_variant(&name, &["remove", "dissipate", "recycle"])
+        })
+    }
 }
 
 impl FromStr for Removal {
@@ -416,7 +612,8 @@ impl FromStr for Removal {
 /// organisms, each endowed with `energy`, placed in field cell `cell` at the
 /// end of committed tick `tick` (FL-022's `IntroduceOrganisms`). Written
 /// `TICK:X,Y:COUNT:ENERGY`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Introduction {
     /// The committed tick whose boundary it applies at.
     pub tick: u64,
@@ -456,25 +653,90 @@ impl FromStr for Introduction {
     }
 }
 
-/// A command scheduled from the command line. Three variants carry a
-/// material's 32 components, so no variant is much larger than the next and
-/// the command stays `Copy`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Copies of a chosen organism's genome introduced as new external founders.
+/// Written `TICK:DONOR:X,Y:COUNT:ENERGY`. The donor is resolved in the
+/// committed population at `tick`; if absent, the introduction applies zero.
+/// Each clone receives fresh mutable state and its own identity and lineage.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloneIntroduction {
+    /// The committed tick whose boundary it applies at.
+    pub tick: u64,
+    /// Stable identity of the organism whose immutable genome is copied.
+    pub donor: u64,
+    /// The destination field cell, `[x, y]`.
+    pub cell: [u32; 2],
+    /// How many independent copies to introduce, all or none.
+    pub count: u32,
+    /// Declared external energy endowed to each clone.
+    pub energy: f64,
+}
+
+impl FromStr for CloneIntroduction {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("`{text}` is not TICK:DONOR:X,Y:COUNT:ENERGY");
+        let mut parts = text.splitn(3, ':');
+        let (Some(tick), Some(donor), Some(introduction)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad());
+        };
+        let introduction: Introduction = format!("{tick}:{introduction}")
+            .parse()
+            .map_err(|_| bad())?;
+        Ok(Self {
+            tick: introduction.tick,
+            donor: donor.trim().parse().map_err(|_| bad())?,
+            cell: introduction.cell,
+            count: introduction.count,
+            energy: introduction.energy,
+        })
+    }
+}
+
+/// A command scheduled from the command line or an experiment condition.
+/// Its TOML/JSON representation is a flat table with `kind`, `tick` and
+/// the intervention's fields. Material directions contain all 32 channels.
+/// Three variants carry those components, so no variant is much larger than
+/// the next and the command stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum ScheduledCommand {
     /// Energy into a field cell.
+    #[serde(rename = "inject-energy")]
     Inject(Injection),
     /// Energy with a composition into a field cell.
+    #[serde(rename = "inject-material")]
     Material(Material),
     /// Total energy across a disk in world coordinates.
+    #[serde(rename = "inject-energy-region")]
     InjectRegion(RegionInjection),
     /// Total energy with a composition across a disk.
+    #[serde(rename = "inject-material-region")]
     MaterialRegion(RegionMaterial),
+    /// Total energy and eight local components in the trail carrier.
+    #[serde(rename = "inject-trail-region")]
+    TrailRegion(RegionTrail),
+    /// Remove a fraction of one carrier without removing organisms.
+    #[serde(rename = "remove-field-region")]
+    RemoveFieldRegion(RegionFieldRemoval),
     /// Replace one source's power and composition at a tick boundary.
+    #[serde(rename = "edit-source")]
     EditSource(SourceEdit),
+    /// Translate one source's moving path, preserving its other settings.
+    #[serde(rename = "shift-source")]
+    ShiftSource(SourceShift),
     /// Organisms out of a disk.
+    #[serde(rename = "remove-organisms")]
     Remove(Removal),
     /// New organisms into a field cell.
+    #[serde(rename = "introduce-organisms")]
     Introduce(Introduction),
+    /// Independent copies of a chosen donor's genome, with external endowments.
+    #[serde(rename = "introduce-clones")]
+    IntroduceClones(CloneIntroduction),
 }
 
 impl ScheduledCommand {
@@ -486,9 +748,13 @@ impl ScheduledCommand {
             Self::Material(material) => material.tick,
             Self::InjectRegion(region) => region.tick,
             Self::MaterialRegion(region) => region.tick,
+            Self::TrailRegion(region) => region.tick,
+            Self::RemoveFieldRegion(region) => region.tick,
             Self::EditSource(edit) => edit.tick,
+            Self::ShiftSource(shift) => shift.tick,
             Self::Remove(removal) => removal.tick,
             Self::Introduce(introduction) => introduction.tick,
+            Self::IntroduceClones(introduction) => introduction.tick,
         }
     }
 
@@ -531,6 +797,30 @@ impl ScheduledCommand {
                 amount,
                 direction,
             },
+            Self::TrailRegion(RegionTrail {
+                center,
+                radius,
+                amount,
+                direction,
+                ..
+            }) => Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            },
+            Self::RemoveFieldRegion(RegionFieldRemoval {
+                carrier,
+                center,
+                radius,
+                fraction,
+                ..
+            }) => Intervention::RemoveFieldRegion {
+                carrier,
+                center,
+                radius,
+                fraction,
+            },
             Self::EditSource(SourceEdit {
                 source,
                 power,
@@ -540,6 +830,14 @@ impl ScheduledCommand {
                 source,
                 power,
                 direction,
+            },
+            Self::ShiftSource(SourceShift {
+                source,
+                displacement,
+                ..
+            }) => Intervention::ShiftSource {
+                source,
+                displacement,
             },
             Self::Remove(Removal {
                 center,
@@ -557,6 +855,18 @@ impl ScheduledCommand {
                 energy,
                 ..
             }) => Intervention::IntroduceOrganisms {
+                cell,
+                count,
+                energy,
+            },
+            Self::IntroduceClones(CloneIntroduction {
+                donor,
+                cell,
+                count,
+                energy,
+                ..
+            }) => Intervention::IntroduceClones {
+                donor: OrganismId::new(donor),
                 cell,
                 count,
                 energy,
@@ -650,9 +960,27 @@ impl From<RegionMaterial> for ScheduledCommand {
     }
 }
 
+impl From<RegionTrail> for ScheduledCommand {
+    fn from(region: RegionTrail) -> Self {
+        Self::TrailRegion(region)
+    }
+}
+
+impl From<RegionFieldRemoval> for ScheduledCommand {
+    fn from(region: RegionFieldRemoval) -> Self {
+        Self::RemoveFieldRegion(region)
+    }
+}
+
 impl From<SourceEdit> for ScheduledCommand {
     fn from(edit: SourceEdit) -> Self {
         Self::EditSource(edit)
+    }
+}
+
+impl From<SourceShift> for ScheduledCommand {
+    fn from(shift: SourceShift) -> Self {
+        Self::ShiftSource(shift)
     }
 }
 
@@ -665,6 +993,12 @@ impl From<Removal> for ScheduledCommand {
 impl From<Introduction> for ScheduledCommand {
     fn from(introduction: Introduction) -> Self {
         Self::Introduce(introduction)
+    }
+}
+
+impl From<CloneIntroduction> for ScheduledCommand {
+    fn from(introduction: CloneIntroduction) -> Self {
+        Self::IntroduceClones(introduction)
     }
 }
 
@@ -778,17 +1112,31 @@ pub(crate) fn write_manifest(
     manifest: &serde_json::Value,
     durability: StoreDurability,
 ) -> Result<(), CoreError> {
-    let mut text =
-        serde_json::to_string_pretty(manifest).map_err(|error| CoreError::StateConflict {
+    write_manifest_files(run_dir, manifest, durability, None)
+}
+
+/// A timed invocation keeps its full manifest even after another command
+/// publishes a new latest manifest for the same run.
+fn write_manifest_files(
+    run_dir: &Path,
+    manifest: &serde_json::Value,
+    durability: StoreDurability,
+    interval_ticks: Option<(u64, u64)>,
+) -> Result<(), CoreError> {
+    let mut bytes =
+        serde_json::to_vec_pretty(manifest).map_err(|error| CoreError::StateConflict {
             operation: "encode run manifest",
             detail: error.to_string(),
         })?;
-    text.push('\n');
+    bytes.push(b'\n');
+    if let Some((from, to)) = interval_ticks {
+        archive_interval(run_dir, &bytes, from, to, durability)?;
+    }
     let temporary = run_dir.join(format!("{MANIFEST_FILE}.partial"));
     let path = run_dir.join(MANIFEST_FILE);
     let mut file = File::create(&temporary)
         .map_err(|error| storage("write run manifest", &temporary, &error))?;
-    file.write_all(text.as_bytes())
+    file.write_all(&bytes)
         .map_err(|error| storage("write run manifest", &temporary, &error))?;
     if durability == StoreDurability::PowerLoss {
         file.sync_all()
@@ -801,6 +1149,63 @@ pub(crate) fn write_manifest(
         File::open(run_dir)
             .and_then(|directory| directory.sync_all())
             .map_err(|error| storage("flush run directory", run_dir, &error))?;
+    }
+    Ok(())
+}
+
+/// Publish a content-addressed observation using a separate inode from the
+/// replaceable latest manifest. Preserve a conflicting existing file.
+fn archive_interval(
+    run_dir: &Path,
+    bytes: &[u8],
+    from: u64,
+    to: u64,
+    durability: StoreDurability,
+) -> Result<(), CoreError> {
+    let directory = run_dir.join("intervals");
+    fs::create_dir_all(&directory)
+        .map_err(|error| storage("create interval directory", &directory, &error))?;
+    let digest = Sha256Digest::of(bytes).to_hex();
+    let path = directory.join(format!("{from:020}-{to:020}-{digest}.json"));
+    let mut staged = tempfile::NamedTempFile::new_in(&directory)
+        .map_err(|error| storage("stage wall interval", &directory, &error))?;
+    staged
+        .write_all(bytes)
+        .map_err(|error| storage("write wall interval", staged.path(), &error))?;
+    if durability == StoreDurability::PowerLoss {
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|error| storage("flush wall interval", staged.path(), &error))?;
+    }
+    match staged.persist_noclobber(&path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            let existing = File::open(&path)
+                .map_err(|error| storage("open existing wall interval", &path, &error))?;
+            let mut saved = Vec::with_capacity(bytes.len());
+            (&existing)
+                .take((bytes.len() as u64).saturating_add(1))
+                .read_to_end(&mut saved)
+                .map_err(|error| storage("read existing wall interval", &path, &error))?;
+            if saved != bytes {
+                return Err(CoreError::StateConflict {
+                    operation: "publish wall interval",
+                    detail: format!("existing observation differs at {}", path.display()),
+                });
+            }
+            if durability == StoreDurability::PowerLoss {
+                existing
+                    .sync_all()
+                    .map_err(|error| storage("flush existing wall interval", &path, &error))?;
+            }
+        }
+        Err(error) => return Err(storage("publish wall interval", &path, &error.error)),
+    }
+    if durability == StoreDurability::PowerLoss {
+        File::open(&directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| storage("flush interval directory", &directory, &error))?;
     }
     Ok(())
 }
@@ -847,11 +1252,24 @@ pub(crate) fn build_manifest(
 fn transplant_parent(run_dir: &Path) -> Option<serde_json::Value> {
     let text = fs::read_to_string(run_dir.join(crate::transplant::TRANSPLANT_FILE)).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // Older packages always transferred both components. New selective
+    // transplants must retain that choice when resume rewrites the manifest.
+    let contents = match value.get("graft").and_then(|graft| graft.get("contents")) {
+        None => "whole",
+        Some(value) => value
+            .as_str()
+            .filter(|name| matches!(*name, "whole" | "organisms" | "field"))?,
+    };
     value.get("package").map(|package| {
-        serde_json::json!({
+        let mut parent = serde_json::json!({
             "kind": "package",
             "package": package,
-        })
+            "contents": contents,
+        });
+        if let Some(definition) = value.get("definition") {
+            parent["transplant"] = definition.clone();
+        }
+        parent
     })
 }
 
@@ -918,10 +1336,12 @@ pub(crate) fn write_run_manifest(
     closed: &flife_runtime::SessionClosed,
     stop: &crate::run::Stop,
     tally: &crate::observe::Tally,
-    survey: &crate::observe::Survey,
+    digest: &str,
     controllers: &ControllerSummary,
     checkpoint: Option<(CheckpointAt, Option<Sha256Digest>)>,
     wall_seconds: f64,
+    wall_interval: Option<&crate::run::WallInterval>,
+    closing_observation_error: Option<&CoreError>,
 ) -> Result<(), CoreError> {
     let config = closed.world.config();
     let created = SystemTime::now()
@@ -931,6 +1351,8 @@ pub(crate) fn write_run_manifest(
     let parent = session_parent(target.run_dir, closed);
     let (status, detail) = match stop {
         crate::run::Stop::Reached => ("reached", None),
+        crate::run::Stop::WallElapsed { .. } => ("wall-elapsed", None),
+        crate::run::Stop::Interrupted => ("interrupted", None),
         crate::run::Stop::CapacityPaused { detail } => ("capacity-paused", Some(detail.clone())),
         crate::run::Stop::Failed { kind, detail, .. } => {
             ("failed", Some(format!("{kind}: {detail}")))
@@ -962,9 +1384,9 @@ pub(crate) fn write_run_manifest(
     let mut results = serde_json::json!({
         "status": status,
         "tick": closed.boundary.tick.get(),
-        "digest": closed.world.digest().to_hex(),
-        "extinct": survey.live == 0,
-        "live": survey.live,
+        "digest": digest,
+        "extinct": closed.world.population().is_empty(),
+        "live": closed.world.population().len(),
         "ticks_published": tally.ticks,
         "births": tally.births,
         "deaths": tally.deaths,
@@ -972,6 +1394,15 @@ pub(crate) fn write_run_manifest(
         "wall_seconds": wall_seconds,
         "ticks_per_second": ticks_per_second,
     });
+    if let Some(interval) = wall_interval {
+        results["wall_interval"] = serde_json::json!(interval);
+    }
+    if let Some(error) = closing_observation_error {
+        results["closing_observation_error"] = serde_json::json!({
+            "kind": error.kind(),
+            "detail": error.to_string(),
+        });
+    }
     if let (Some(detail), serde_json::Value::Object(map)) = (detail, &mut results) {
         map.insert("detail".to_owned(), serde_json::Value::String(detail));
     }
@@ -984,7 +1415,12 @@ pub(crate) fn write_run_manifest(
         results,
         artifacts,
     );
-    write_manifest(target.run_dir, &manifest, target.durability)
+    write_manifest_files(
+        target.run_dir,
+        &manifest,
+        target.durability,
+        wall_interval.map(|interval| (interval.from_tick, closed.boundary.tick.get())),
+    )
 }
 
 /// Build and durably write Appendix B.1 `manifest.json` when a kept Studio
@@ -1038,7 +1474,6 @@ pub fn write_studio_manifest(
         config,
         checkpoint.map(|(at, _)| (at, resolved_hex.as_deref())),
     );
-    let survey = crate::observe::Survey::of(&closed.world);
     let controllers = ControllerSummary::of(&closed.world);
     let (status, detail) = match closed.world.fault() {
         Some(fault) => ("failed", Some(format!("{fault:?}"))),
@@ -1060,8 +1495,8 @@ pub fn write_studio_manifest(
         "status": status,
         "tick": closed.boundary.tick.get(),
         "digest": closed.world.digest().to_hex(),
-        "extinct": survey.live == 0,
-        "live": survey.live,
+        "extinct": closed.world.population().is_empty(),
+        "live": closed.world.population().len(),
         "wall_seconds": wall_seconds,
     });
     if let (Some(detail), serde_json::Value::Object(map)) = (detail, &mut results) {
@@ -1152,58 +1587,22 @@ pub fn open_session(
     }
 }
 
-/// Restore a stored checkpoint, `held` without its genome chunk and
-/// `genomes` that chunk's file ([`ChunkStore::load_streaming`]), if it
-/// holds a world of the configuration `revision` names and the commands of
-/// `session`: what makes a stored checkpoint one this run can resume from.
-/// The genome chunk, nearly all of a world's checkpoint, is decoded from a
-/// window as it is read and verified at its end, never held whole
-/// (FL-043).
-pub(crate) fn restorable(
-    held: &[u8],
-    genomes: Option<io::Take<File>>,
-    profile: NumericalProfile,
-    revision: Sha256Digest,
-    session: SessionId,
-) -> Result<Restored, CoreError> {
-    restorable_before(held, genomes, profile, revision, session, None)
-}
+const STREAMED_WORLD_CHUNKS: [ChunkFamily; 2] = [ChunkFamily::Field, ChunkFamily::Genomes];
 
-/// Reject a future checkpoint before restoring its genome bank. Every
-/// supported environment format starts with the committed tick; parsing
-/// the streamed container has already verified this held chunk.
-fn restorable_before(
+/// Restore the world and command closure, checking the expected run identity.
+/// Field and genome streams are verified before this function returns.
+fn restorable<R: Read>(
     held: &[u8],
-    genomes: Option<io::Take<File>>,
+    streams: BTreeMap<ChunkFamily, R>,
     profile: NumericalProfile,
     revision: Sha256Digest,
     session: SessionId,
-    not_after: Option<u64>,
 ) -> Result<Restored, CoreError> {
-    let reader = CheckpointReader::parse_streamed(
-        held,
-        &SESSION_CHECKPOINT_CHUNKS,
-        ChunkFamily::Genomes,
-        genomes.map(|file| Box::new(file) as Box<dyn io::Read>),
-    )?;
-    if let Some(at) = not_after {
-        let environment = reader.chunk(ChunkFamily::Environment)?;
-        if !matches!(environment.version, 1 | 3 | 4) {
-            return Err(CoreError::IncompatibleCheckpoint {
-                reason: format!(
-                    "historical replay does not support environment version {}",
-                    environment.version
-                ),
-            });
-        }
-        let tick = ByteReader::new(environment.bytes, "environment chunk").u64()?;
-        if tick > at {
-            return Err(CoreError::StateConflict {
-                operation: "restore historical run",
-                detail: format!("checkpoint tick {tick} is after requested tick {at}"),
-            });
-        }
-    }
+    let sources = streams
+        .into_iter()
+        .map(|(family, source)| (family, Box::new(source) as Box<dyn Read + '_>))
+        .collect();
+    let reader = CheckpointReader::parse_with_sources(held, &SESSION_CHECKPOINT_CHUNKS, sources)?;
     let restored = restore_from(&reader, profile)?;
     if restored.world.config().config_hash() != revision {
         return Err(CoreError::StateConflict {
@@ -1223,6 +1622,126 @@ fn restorable_before(
     Ok(restored)
 }
 
+/// All supported environment layouts start with the committed tick. Check
+/// its authenticated bytes before opening the rest of a candidate's world.
+fn checkpoint_tick(store: &ChunkStore, sequence: u64) -> Result<u64, CoreError> {
+    let (version, bytes) = store.chunk_prefix(sequence, ChunkFamily::Environment)?;
+    if !matches!(version, 1 | 3..=5) {
+        return Err(CoreError::IncompatibleCheckpoint {
+            reason: format!("unknown checkpoint environment version {version}"),
+        });
+    }
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// Insert the preceding held bytes once, then hash exactly what the decoder reads.
+struct HashingReader<'a, R> {
+    input: R,
+    prefix: &'a [u8],
+    digest: &'a RefCell<Sha256Stream>,
+}
+
+impl<R: Read> Read for HashingReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.input.read(buffer)?;
+        let mut digest = self.digest.borrow_mut();
+        if !self.prefix.is_empty() {
+            digest.update(std::mem::take(&mut self.prefix));
+        }
+        digest.update(&buffer[..read]);
+        Ok(read)
+    }
+}
+
+/// Reconstruct the exact container SHA while restoring both large chunks,
+/// including the sealed prefix and any held chunks between them.
+pub(crate) fn identified_checkpoint(
+    store: &ChunkStore,
+    sequence: u64,
+    profile: NumericalProfile,
+    revision: Sha256Digest,
+    session: SessionId,
+) -> Result<(Restored, Sha256Digest), CoreError> {
+    let (held, mut files) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
+    let manifest = CheckpointManifest::parse(&held)?;
+    let order: Vec<_> = manifest
+        .entries()
+        .iter()
+        .filter(|entry| files.contains_key(&entry.family))
+        .map(|entry| entry.family)
+        .collect();
+    if order.as_slice() != STREAMED_WORLD_CHUNKS {
+        // The format permits a different manifest order. Restore in scientific
+        // order, then hash in file order under the same store lock.
+        let restored = restorable(&held, files, profile, revision, session)?;
+        return Ok((restored, store.verify(sequence)?));
+    }
+    let digest = RefCell::new(Sha256Stream::new());
+    let mut readers = BTreeMap::new();
+    let mut rest = held.as_slice();
+    let mut preceding = manifest.sealed_length() as u64;
+    for entry in manifest.entries() {
+        if let Some(input) = files.remove(&entry.family) {
+            let (prefix, tail) = usize::try_from(preceding)
+                .ok()
+                .and_then(|n| rest.split_at_checked(n))
+                .ok_or_else(|| CoreError::IncompatibleCheckpoint {
+                    reason: "invalid held checkpoint range".into(),
+                })?;
+            readers.insert(
+                entry.family,
+                HashingReader {
+                    input,
+                    prefix,
+                    digest: &digest,
+                },
+            );
+            rest = tail;
+            preceding = 0;
+        } else {
+            preceding = preceding
+                .checked_add(entry.length)
+                .ok_or(CoreError::Overflow {
+                    quantity: "held checkpoint bytes",
+                })?;
+        }
+    }
+    let restored = restorable(&held, readers, profile, revision, session)?;
+    let mut digest = digest.into_inner();
+    digest.update(rest);
+    Ok((restored, digest.finish()))
+}
+
+/// Select an exact checkpoint for a branch or discovery. Multiple
+/// checkpoints can share a tick (a paused intervention, for instance).
+pub(crate) fn select_checkpoint(
+    store: &ChunkStore,
+    at: Option<u64>,
+    revision: Sha256Digest,
+    session: SessionId,
+) -> Result<flife_store::Recovered<(Restored, Sha256Digest)>, CoreError> {
+    let profile = NumericalProfile::reference_f32()?;
+    store.newest(|sequence| {
+        if let Some(at) = at {
+            let tick = checkpoint_tick(store, sequence)?;
+            if tick != at {
+                return Err(CoreError::StateConflict {
+                    operation: "select checkpoint",
+                    detail: format!("checkpoint tick {tick} differs from requested tick {at}"),
+                });
+            }
+        }
+        identified_checkpoint(store, sequence, profile, revision, session)
+    })
+}
+
+fn after_requested_tick(tick: u64, at: u64) -> CoreError {
+    CoreError::StateConflict {
+        operation: "restore historical run",
+        detail: format!("checkpoint tick {tick} is after requested tick {at}"),
+    }
+}
+
 /// The session the run in `run_dir` records, running configuration
 /// `revision`, and its lineage (empty unless it is a branch).
 ///
@@ -1234,6 +1753,17 @@ pub(crate) fn run_identity(
     run_dir: &Path,
     revision: Sha256Digest,
 ) -> Result<(SessionId, Vec<Fork>), CoreError> {
+    read_run_catalog(run_dir, revision, |session, journal| {
+        Ok((session, journal.lineage()?))
+    })
+}
+
+/// Read from the run's single revision-checked session on its catalog thread.
+pub(crate) fn read_run_catalog<T: Send>(
+    run_dir: &Path,
+    revision: Sha256Digest,
+    read: impl FnOnce(SessionId, &CommandJournal) -> Result<T, CoreError> + Send,
+) -> Result<T, CoreError> {
     let catalog = run_dir.join(CATALOG_FILE);
     on_plain_thread("read the run catalog", || {
         let mut journal = CommandJournal::open(&catalog)?;
@@ -1249,7 +1779,7 @@ pub(crate) fn run_identity(
             });
         };
         journal.open_run(*session, revision)?;
-        Ok((*session, journal.lineage()?))
+        read(*session, &journal)
     })
 }
 
@@ -1320,7 +1850,7 @@ impl Filing {
         let (catalog, session, revision) = (&self.catalog, self.session, self.revision);
         on_plain_thread("index checkpoint", move || {
             let mut journal = CommandJournal::open(catalog)?;
-            journal.open_run(session, revision)?;
+            journal.bind_existing_run(session, revision)?;
             journal.index_checkpoint(indexed)
         })
     }
@@ -1331,21 +1861,6 @@ impl Filing {
         self.index(&committed)?;
         let retired = store.prune_excess_intact(self.keep, Some(committed.publication.sequence))?;
         Ok(Filed { committed, retired })
-    }
-
-    /// Look up the indexed container digest for `sequence` in `catalog.db`, if
-    /// present, without re-reading the checkpoint container from disk.
-    fn indexed_digest(&self, sequence: u64) -> Result<Option<Sha256Digest>, CoreError> {
-        let (catalog, session, revision) = (&self.catalog, self.session, self.revision);
-        on_plain_thread("read checkpoint digest", move || {
-            let mut journal = CommandJournal::open(catalog)?;
-            journal.open_run(session, revision)?;
-            Ok(journal
-                .checkpoints()?
-                .into_iter()
-                .find(|entry| entry.sequence == sequence)
-                .map(|entry| entry.digest))
-        })
     }
 }
 
@@ -1464,11 +1979,10 @@ impl Checkpoints {
     fn recover(&mut self) -> Result<(Option<Restored>, Vec<SkippedCheckpoint>), CoreError> {
         let (profile, revision, session) =
             (self.profile, self.filing.revision, self.filing.session);
-        let recovered = self
-            .store()?
-            .latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
-                restorable(held, genomes, profile, revision, session)
-            })?;
+        let store = self.store()?;
+        let recovered = store.newest(|sequence| {
+            identified_checkpoint(store, sequence, profile, revision, session)
+        })?;
         let skipped = recovered
             .skipped
             .into_iter()
@@ -1479,16 +1993,12 @@ impl Checkpoints {
             })
             .collect();
         let restored = match recovered.latest {
-            Some((sequence, restored)) => {
+            Some((sequence, (restored, digest))) => {
                 self.last = Some(CheckpointAt {
                     sequence,
                     tick: restored.world.tick().get(),
                 });
-                // Avoid re-reading the full checkpoint container here: runs that
-                // take a newer checkpoint overwrite `last_sha256`, and zero-step
-                // resumes resolve the digest lazily from `catalog.db` (or store
-                // verification if unindexed) via `resolve_last_sha256`.
-                self.last_sha256 = None;
+                self.last_sha256 = Some(digest);
                 Some(restored)
             }
             None => None,
@@ -1518,25 +2028,6 @@ impl Checkpoints {
     #[must_use]
     pub const fn last_sha256(&self) -> Option<Sha256Digest> {
         self.last_sha256
-    }
-
-    /// Resolve the verified container SHA-256 of [`Checkpoints::last`]: returns
-    /// the cached digest from this run if one was written, otherwise looks it
-    /// up in `catalog.db`, falling back to chunk-store verification only for
-    /// unindexed checkpoints.
-    pub(crate) fn resolve_last_sha256(&mut self) -> Result<Option<Sha256Digest>, CoreError> {
-        if let Some(digest) = self.last_sha256 {
-            return Ok(Some(digest));
-        }
-        let Some(last) = self.last else {
-            return Ok(None);
-        };
-        let digest = match self.filing.indexed_digest(last.sequence)? {
-            Some(digest) => digest,
-            None => self.store()?.verify(last.sequence)?,
-        };
-        self.last_sha256 = Some(digest);
-        Ok(Some(digest))
     }
 
     /// The tick of [`Checkpoints::last`].
@@ -1865,7 +2356,8 @@ pub struct Recovered {
 /// Recover the run in `run_dir`: its configuration, the session its catalog
 /// records, and the newest checkpoint that loads and restores to both (the
 /// founding world if none does), with its checkpoints opened under
-/// [`Persistence::new`]'s settings as `adjust` leaves them.
+/// [`Persistence::new`]'s settings as `adjust` leaves them. Repairs a missing
+/// index row for the verified checkpoint and reserves all previously indexed sequences.
 ///
 /// # Errors
 /// [`CoreError::StateConflict`] when `run_dir` is not a run directory, its
@@ -1874,6 +2366,41 @@ pub struct Recovered {
 /// any other run of a session other than [`RUN_SESSION`] (a transplant);
 /// the store's and catalog's errors.
 pub fn recover(
+    run_dir: &Path,
+    adjust: impl FnOnce(&mut Persistence),
+) -> Result<Recovered, CoreError> {
+    let mut run = load_saved_run(run_dir, adjust)?;
+    // A process can stop after publishing the sealed manifest and before
+    // indexing it. Reconcile only a fully verified restore, under the store
+    // lock. index_checkpoint is idempotent and refuses a conflicting row.
+    let selected = run
+        .checkpoints
+        .last
+        .zip(run.checkpoints.last_sha256)
+        .map(|(at, digest)| IndexedCheckpoint {
+            sequence: at.sequence,
+            tick: run.world.tick(),
+            epoch: run.world.epoch(),
+            digest,
+        });
+    let catalog = run_dir.join(CATALOG_FILE);
+    let limits = &run.limits;
+    let highest = on_plain_thread("reconcile checkpoint index", || {
+        let mut journal = CommandJournal::open(&catalog)?;
+        journal.bind_existing_run(limits.session, limits.revision)?;
+        if let Some(checkpoint) = selected {
+            journal.index_checkpoint(checkpoint)?;
+        }
+        journal.highest_checkpoint_sequence()
+    })?;
+    if let Some(highest) = highest {
+        run.checkpoints.store()?.advance_past(highest)?;
+    }
+    Ok(run)
+}
+
+/// Open a saved run for observation without reconciling or changing catalog rows.
+pub(crate) fn load_saved_run(
     run_dir: &Path,
     adjust: impl FnOnce(&mut Persistence),
 ) -> Result<Recovered, CoreError> {
@@ -1946,6 +2473,8 @@ pub struct HistoricalRun {
     pub replay: JournalReplay,
     /// The state checkpoint restored; none for a reconstructed founding world.
     pub from: Option<CheckpointAt>,
+    /// The verified container hash of `from`, read while the store is locked.
+    pub from_sha256: Option<Sha256Digest>,
     /// Damaged checkpoints and checkpoints after the requested tick,
     /// newest first, with each sequence recorded once.
     pub skipped: Vec<SkippedCheckpoint>,
@@ -1991,8 +2520,7 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
     let (session, lineage) = run_identity(run_dir, revision)?;
     let limits = SessionConfig::from_config(session, &config)?;
     let profile = NumericalProfile::reference_f32()?;
-    let mut skipped = Vec::new();
-    let (history, journal, history_from) = match limits.durability {
+    let (mut history, journal) = match limits.durability {
         Durability::WriteAhead => {
             let catalog = run_dir.join(CATALOG_FILE);
             let history = on_plain_thread("read historical command journal", || {
@@ -2000,61 +2528,61 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             })?;
             let marks = history.watermarks();
             (
-                history,
+                Some(history),
                 Some(JournalMarks {
                     admitted: marks.admitted,
                     outcomes: marks.outcomes,
                 }),
-                None,
             )
         }
-        Durability::Volatile => {
-            let recovered =
-                store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
-                    restorable(held, genomes, profile, revision, session)
-                })?;
-            skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
-                sequence: entry.sequence,
-                kind: entry.kind,
-                reason: entry.reason,
-            }));
-            let Some((sequence, restored)) = recovered.latest else {
-                return Err(CoreError::StateConflict {
-                    operation: "restore historical run",
-                    detail: format!(
-                        "{} has no restorable checkpoint containing its volatile command history",
-                        run_dir.display()
-                    ),
-                });
-            };
-            let history_from = CheckpointAt {
-                sequence,
-                tick: restored.world.tick().get(),
-            };
-            let history = restored.book.history();
-            // Release the newer world before restoring the older one.
-            drop(restored);
-            (history, None, Some(history_from))
-        }
+        Durability::Volatile => (None, None),
     };
 
-    let recovered = store.latest_valid_streaming(ChunkFamily::Genomes, |_, held, genomes| {
-        restorable_before(held, genomes, profile, revision, session, Some(at))
+    let mut history_from = None;
+    let recovered = store.newest(|sequence| {
+        let tick = checkpoint_tick(&store, sequence)?;
+        if tick > at {
+            if history.is_none() {
+                // A volatile checkpoint can supply later commands even when
+                // it is too new to supply the requested scientific state.
+                let (held, streams) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
+                let restored = restorable(&held, streams, profile, revision, session)?;
+                history = Some(restored.book.history());
+                history_from = Some(CheckpointAt { sequence, tick });
+            }
+            return Err(after_requested_tick(tick, at));
+        }
+        let (restored, digest) =
+            identified_checkpoint(&store, sequence, profile, revision, session)?;
+        if history.is_none() {
+            history = Some(restored.book.history());
+            history_from = Some(CheckpointAt { sequence, tick });
+        }
+        Ok((restored, digest))
     })?;
-    skipped.extend(recovered.skipped.into_iter().map(|entry| SkippedCheckpoint {
-        sequence: entry.sequence,
-        kind: entry.kind,
-        reason: entry.reason,
-    }));
-    skipped.sort_by_key(|entry| std::cmp::Reverse(entry.sequence));
-    skipped.dedup_by_key(|entry| entry.sequence);
-    let (mut world, mut book, from) = match recovered.latest {
-        Some((sequence, restored)) => {
+    let history = history.ok_or_else(|| CoreError::StateConflict {
+        operation: "restore historical run",
+        detail: format!(
+            "{} has no restorable checkpoint containing its volatile command history",
+            run_dir.display()
+        ),
+    })?;
+    let skipped = recovered
+        .skipped
+        .into_iter()
+        .map(|entry| SkippedCheckpoint {
+            sequence: entry.sequence,
+            kind: entry.kind,
+            reason: entry.reason,
+        })
+        .collect();
+    let (mut world, mut book, from, from_sha256) = match recovered.latest {
+        Some((sequence, (restored, digest))) => {
             let from = CheckpointAt {
                 sequence,
                 tick: restored.world.tick().get(),
             };
-            (restored.world, restored.book, Some(from))
+            (restored.world, restored.book, Some(from), Some(digest))
         }
         None if !lineage.is_empty() => {
             return Err(CoreError::StateConflict {
@@ -2082,6 +2610,7 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
             found(&config)?,
             CommandBook::new(limits.session, limits.revision, limits.command_capacity),
             None,
+            None,
         ),
     };
     book.set_durability(limits.durability);
@@ -2096,6 +2625,7 @@ pub fn recover_at(run_dir: &Path, at: u64) -> Result<HistoricalRun, CoreError> {
         book,
         replay,
         from,
+        from_sha256,
         skipped,
         journal,
         history_from,
@@ -2121,21 +2651,61 @@ pub fn restore_checkpoint(
     config: &ValidatedConfig,
     sequence: u64,
 ) -> Result<World, CoreError> {
+    restore_checkpoint_checked(run_dir, config, sequence, None)
+}
+
+/// Restore the exact checkpoint named by a recorded container SHA-256, even
+/// after its run directory has moved. Verify all container bytes before
+/// restoring the world, retaining the same store hold through both operations.
+/// Configuration and session checks remain those of [`restore_checkpoint`].
+///
+/// # Errors
+/// As [`restore_checkpoint`], and [`CoreError::StateConflict`] if the verified
+/// container SHA-256 differs from `expected_sha256`. Hexadecimal is accepted
+/// in either case; malformed or truncated digests cannot match.
+pub fn restore_checkpoint_verified(
+    run_dir: &Path,
+    config: &ValidatedConfig,
+    sequence: u64,
+    expected_sha256: &str,
+) -> Result<World, CoreError> {
+    restore_checkpoint_checked(run_dir, config, sequence, Some(expected_sha256))
+}
+
+fn restore_checkpoint_checked(
+    run_dir: &Path,
+    config: &ValidatedConfig,
+    sequence: u64,
+    expected_sha256: Option<&str>,
+) -> Result<World, CoreError> {
     // A run directory (before the catalog is opened, which would make one),
     // whose catalog refuses a run recorded under another configuration.
     read_config(run_dir)?;
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
     let store = ChunkStore::open(run_dir.join(STORE_DIR), StoreDurability::ProcessCrash)?;
-    let (held, genomes) = store.load_streaming(sequence, ChunkFamily::Genomes)?;
-    drop(store);
+    if let Some(expected) = expected_sha256 {
+        let actual = store.verify(sequence)?.to_hex();
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(CoreError::StateConflict {
+                operation: "restore a verified checkpoint",
+                detail: format!(
+                    "checkpoint {sequence} in {} has container SHA-256 {actual}, \
+                     but the recording requires {expected}",
+                    run_dir.display()
+                ),
+            });
+        }
+    }
+    let (held, streams) = store.load_streams(sequence, &STREAMED_WORLD_CHUNKS)?;
     let restored = restorable(
         &held,
-        genomes,
+        streams,
         NumericalProfile::reference_f32()?,
         revision,
         session,
     )?;
+    drop(store);
     Ok(restored.world)
 }
 
@@ -2166,6 +2736,109 @@ pub struct ResumeOptions {
     /// at the end; zero for none. Its lineage counts start where the
     /// resumed run does.
     pub metrics_every: u64,
+    /// Begin bounded ancestry tracing at the recovered checkpoint when it
+    /// has no saved index. An existing index always continues, including
+    /// journal replay; false never discards saved history.
+    pub trace_ancestry: bool,
+}
+
+/// Interventions added when resuming a saved run, in the same group order as
+/// [`ScheduledCommand::listed_with_sources`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResumeCommands {
+    /// The first command identity. `None` appends after every recovered
+    /// identity, including commands retained only in the journal. Supplying
+    /// the same first identity and payload again retries the original batch;
+    /// it never applies an accepted command twice.
+    pub first_id: Option<u64>,
+    /// Accepted command identities to cancel before admitting additions.
+    /// A repeat of an earlier requested cancellation is an idempotent retry.
+    /// Unknown identities and other terminal outcomes refuse the whole batch.
+    pub cancellations: Vec<u64>,
+    /// Commands to preflight as a batch before the first resumed step. Targets
+    /// name absolute committed boundaries, including the current boundary
+    /// when it is still open.
+    pub commands: Vec<ScheduledCommand>,
+}
+
+/// Validate a complete resumed batch against the replayed session without
+/// admitting any of it. Only the owner subsequently publishes acceptances.
+pub(crate) fn prepare_resume_commands(
+    world: &World,
+    book: &CommandBook,
+    requested: &ResumeCommands,
+) -> Result<Vec<Command>, CoreError> {
+    let mut staged = book.clone();
+    for &id in &requested.cancellations {
+        let cancellation = staged.cancel(CommandId::new(id), world.tick());
+        if !matches!(
+            cancellation,
+            Cancellation::Cancelled { .. }
+                | Cancellation::AlreadyTerminal(flife_runtime::Outcome::Cancelled {
+                    reason: CancelReason::Requested,
+                    ..
+                })
+        ) {
+            return Err(CoreError::StateConflict {
+                operation: "cancel resumed commands",
+                detail: format!(
+                    "command {id} was refused at tick {}: {cancellation:?}; no requested \
+                     cancellation or new command was admitted",
+                    world.tick().get()
+                ),
+            });
+        }
+    }
+    if requested.commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let overflow = || CoreError::Overflow {
+        quantity: "resumed command identities",
+    };
+    let first = match requested.first_id {
+        Some(first) => first,
+        None => match book.last_command() {
+            Some(id) => id.get().checked_add(1).ok_or_else(overflow)?,
+            None => 1,
+        },
+    };
+    let count = u64::try_from(requested.commands.len()).map_err(|_| overflow())?;
+    first.checked_add(count - 1).ok_or_else(overflow)?;
+    let mut commands = Vec::with_capacity(requested.commands.len());
+    for (offset, requested) in requested.commands.iter().enumerate() {
+        let command = Command {
+            session: book.session(),
+            id: CommandId::new(first + offset as u64),
+            target: Target::At {
+                tick: Tick::new(requested.tick()),
+                retarget: false,
+            },
+            expected_revision: None,
+            intervention: requested.intervention(),
+        };
+        if staged.command(command.id).is_none() {
+            staged.admitted().checked_add(1).ok_or_else(overflow)?;
+            world.check_intervention(&command.intervention)?;
+        }
+        let admission = staged.admit(
+            command,
+            world.tick(),
+            world.field().grid(),
+            world.fault().is_some(),
+        );
+        if !matches!(admission, Admission::Accepted { .. }) {
+            return Err(CoreError::StateConflict {
+                operation: "admit resumed commands",
+                detail: format!(
+                    "{} was refused at tick {}: {admission:?}; no new command was admitted",
+                    command.id,
+                    world.tick().get()
+                ),
+            });
+        }
+        commands.push(command);
+    }
+    Ok(commands)
 }
 
 /// Resume the run in `run_dir` to the committed tick `options.until` names, passing
@@ -2190,6 +2863,51 @@ pub fn resume(
     options: &ResumeOptions,
     emit: impl FnMut(&Record) + Send + 'static,
 ) -> Result<Finished, CoreError> {
+    resume_with(run_dir, options, &ResumeCommands::default(), emit)
+}
+
+/// Resume with additional recorded interventions. The complete batch is
+/// checked against the journal-replayed world before any requested cancellation
+/// or new acceptance is written. Cancellations free queue capacity before
+/// additions are admitted. Existing matching identities are idempotent retries, even after
+/// their target boundary has passed. New identities must target an open
+/// current or future boundary.
+///
+/// Every acceptance is reported as [`Record::CommandAccepted`], including its
+/// identity and whether it was a retry. Keep `first_id` when retrying after a
+/// lost response; omitting it always allocates a new batch.
+/// Requested cancellations are reported as [`Record::CommandCancelled`];
+/// repeating one preserves its original boundary and outcome cursor.
+///
+/// # Errors
+/// [`resume`]'s errors; invalid commands, late targets, conflicting identity
+/// reuse, queue exhaustion, command identity overflow, unknown cancellations,
+/// or commands already applied or otherwise ended. A validation
+/// refusal admits none of the requested batch. A storage failure can leave a
+/// durable prefix; retry it with the original `first_id`.
+pub fn resume_with(
+    run_dir: &Path,
+    options: &ResumeOptions,
+    commands: &ResumeCommands,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
+    resume_with_interrupt(run_dir, options, commands, None, emit)
+}
+
+/// [`resume_with`] with an optional interruption request. After recovering
+/// the run and admitting the requested command batch, the owner observes the
+/// token at committed boundaries. It suspends with a durable checkpoint and
+/// retains pending commands for the next resume.
+///
+/// # Errors
+/// [`resume_with`]'s errors, including any failure to save the final checkpoint.
+pub fn resume_with_interrupt(
+    run_dir: &Path,
+    options: &ResumeOptions,
+    commands: &ResumeCommands,
+    interrupt: Option<crate::CancelToken>,
+    emit: impl FnMut(&Record) + Send + 'static,
+) -> Result<Finished, CoreError> {
     let Recovered {
         config,
         limits,
@@ -2210,16 +2928,55 @@ pub fn resume(
             persistence.retained_bytes = retained;
         }
     })?;
+    let observers_uncheckpointed = options.trace_ancestry && world.ancestry_held().is_none();
+    if options.trace_ancestry {
+        world.trace_ancestry()?;
+    }
+    // A recovered checkpoint may predate accepted introductions in the
+    // durable tail. Count those too before admitting the observer. Including
+    // introductions already applied by that tail is conservative: replay
+    // refounds the tracker, while pending ones can add later lineages.
+    let journal_lineages =
+        if options.metrics_every > 0 && limits.durability == Durability::WriteAhead {
+            on_plain_thread("count journaled introduction lineages", || {
+                let history = CommandJournal::open(&run_dir.join(CATALOG_FILE))?
+                    .open_run(limits.session, limits.revision)?;
+                Ok(history
+                    .accepted
+                    .iter()
+                    .filter(|(command, _)| book.command(command.id).is_none())
+                    .map(|(command, _)| match command.intervention {
+                        Intervention::IntroduceOrganisms { count, .. }
+                        | Intervention::IntroduceClones { count, .. } => {
+                            usize::try_from(count).unwrap_or(usize::MAX)
+                        }
+                        _ => 0,
+                    })
+                    .fold(0_usize, usize::saturating_add))
+            })?
+        } else {
+            0
+        };
     let extra_lineages = book
         .schedule()
         .filter_map(|(_, _, id)| book.command(id))
         .map(|command| match command.intervention {
-            Intervention::IntroduceOrganisms { count, .. } => {
+            Intervention::IntroduceOrganisms { count, .. }
+            | Intervention::IntroduceClones { count, .. } => {
                 usize::try_from(count).unwrap_or(usize::MAX)
             }
             _ => 0,
         })
-        .fold(0_usize, usize::saturating_add);
+        .chain(commands.commands.iter().map(|command| match command {
+            ScheduledCommand::Introduce(intro) => {
+                usize::try_from(intro.count).unwrap_or(usize::MAX)
+            }
+            ScheduledCommand::IntroduceClones(intro) => {
+                usize::try_from(intro.count).unwrap_or(usize::MAX)
+            }
+            _ => 0,
+        }))
+        .fold(journal_lineages, usize::saturating_add);
     let observers = if options.metrics_every > 0 {
         crate::metrics::Tracker::bound_bytes(&world, extra_lineages)
     } else {
@@ -2252,14 +3009,18 @@ pub fn resume(
         until: options.until,
         every: options.every,
         commands: Vec::new(),
+        resumed_commands: Some(commands.clone()),
         resumed: Some((from, skipped)),
+        observers_uncheckpointed,
+        founding_checkpoint: false,
         metrics,
-        cancel: None,
+        region: None,
+        stop_request: interrupt.map(crate::run::StopRequest::Save),
     };
     let driven = drive(owner, handle, plan, Some(checkpoints), emit, clock)?;
     let kind = match options.until {
-        Until::Tick(_) => "resume",
-        Until::Past(_) => "step",
+        Until::Tick(_) | Until::WallSeconds(_) => "resume",
+        Until::Current | Until::Past(_) => "step",
     };
     finish(
         driven,
@@ -2276,10 +3037,168 @@ pub fn resume(
 #[cfg(test)]
 mod tests {
     use super::{
-        Injection, Introduction, Material, RegionInjection, RegionMaterial, Removal,
-        ScheduledCommand, SourceEdit,
+        CloneIntroduction, Injection, Introduction, Material, RegionFieldRemoval, RegionInjection,
+        RegionMaterial, RegionTrail, Removal, ScheduledCommand, SourceEdit, SourceShift,
     };
-    use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+    use flife_engine::{
+        Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS,
+    };
+
+    #[test]
+    fn interval_retry_preserves_distinct_evidence_at_the_same_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{MANIFEST_FILE, StoreDurability, write_manifest_files};
+
+        let root = tempfile::tempdir()?;
+        let first = serde_json::json!({ "results": { "elapsed_millis": 19 } });
+        let second = serde_json::json!({ "results": { "elapsed_millis": 20 } });
+        let save = |manifest| {
+            write_manifest_files(
+                root.path(),
+                manifest,
+                StoreDurability::PowerLoss,
+                Some((7, 7)),
+            )
+        };
+        save(&first)?;
+        save(&first)?;
+        let directory = root.path().join("intervals");
+        let first_path = std::fs::read_dir(&directory)?
+            .next()
+            .expect("first interval")?
+            .path();
+        assert_eq!(std::fs::read_dir(&directory)?.count(), 1);
+        save(&second)?;
+        assert_eq!(std::fs::read_dir(&directory)?.count(), 2);
+        let latest = root.path().join(MANIFEST_FILE);
+        let latest_bytes = std::fs::read(&latest)?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&latest_bytes)?,
+            second
+        );
+
+        std::fs::write(&first_path, b"damaged evidence")?;
+        assert!(matches!(
+            save(&first),
+            Err(flife_core::CoreError::StateConflict { .. })
+        ));
+        assert_eq!(std::fs::read(&first_path)?, b"damaged evidence");
+        assert_eq!(std::fs::read(latest)?, latest_bytes);
+        Ok(())
+    }
+
+    /// JSON designs are read back by pooled analysis. The wire representation
+    /// must retain the exact runtime payload, including signed zero, all 32
+    /// material channels and integer identities beyond F64's exact range.
+    #[test]
+    fn scheduled_json_roundtrips_preserve_canonical_command_bits() {
+        let scheduled = [
+            ScheduledCommand::from(
+                "2:1,2:1.0000000000000002"
+                    .parse::<Injection>()
+                    .expect("energy"),
+            ),
+            ScheduledCommand::from(
+                "2:1,2:1.2345678901234567:0=-0.0,7=0.6"
+                    .parse::<Material>()
+                    .expect("material"),
+            ),
+            ScheduledCommand::from(
+                "3:-0.0,1.0000000000000002:0.5:1e-300"
+                    .parse::<RegionInjection>()
+                    .expect("energy region"),
+            ),
+            ScheduledCommand::from(
+                "3:-0.0,1.0000000000000002:0.5:1.25:0=-0.0,7=0.6"
+                    .parse::<RegionMaterial>()
+                    .expect("material region"),
+            ),
+            ScheduledCommand::from(
+                "3:-0.0,1.0000000000000002:0.5:1.25:0=-0.0,7=0.6"
+                    .parse::<RegionTrail>()
+                    .expect("trail region"),
+            ),
+            ScheduledCommand::from(
+                "3:trail:-0.0,1.0000000000000002:0.5:0.30000000000000004"
+                    .parse::<RegionFieldRemoval>()
+                    .expect("trail removal"),
+            ),
+            ScheduledCommand::from(
+                "3:nutrient:1,2:0.5:-0.0"
+                    .parse::<RegionFieldRemoval>()
+                    .expect("nutrient no-op"),
+            ),
+            ScheduledCommand::from(
+                "4:0:1.0000000000000002:0=-0.0,7=0.6"
+                    .parse::<SourceEdit>()
+                    .expect("source"),
+            ),
+            ScheduledCommand::from(
+                "4:-0.0,1.0000000000000002:0.5:recycle"
+                    .parse::<Removal>()
+                    .expect("removal"),
+            ),
+            ScheduledCommand::from(
+                "5:1,2:3:1.2345678901234567"
+                    .parse::<Introduction>()
+                    .expect("founders"),
+            ),
+            ScheduledCommand::from(
+                "5:18446744073709551615:1,2:3:1.0000000000000002"
+                    .parse::<CloneIntroduction>()
+                    .expect("clones"),
+            ),
+        ];
+        for command in scheduled {
+            let text = serde_json::to_string(&command).expect("serialize schedule");
+            let restored: ScheduledCommand = serde_json::from_str(&text).expect("read schedule");
+            assert_eq!(
+                super::commands(&[restored])[0].canonical_bytes(),
+                super::commands(&[command])[0].canonical_bytes(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn clone_introductions_parse_exact_donor_and_existing_introduction_fields() {
+        let cloning: CloneIntroduction = " 40 : 18446744073709551615 : 3 , 7 : 2 : 12.5 "
+            .parse()
+            .expect("clone introduction");
+        assert_eq!(
+            cloning,
+            CloneIntroduction {
+                tick: 40,
+                donor: u64::MAX,
+                cell: [3, 7],
+                count: 2,
+                energy: 12.5,
+            }
+        );
+        let command = ScheduledCommand::from(cloning);
+        assert_eq!(command.tick(), 40);
+        assert_eq!(
+            command.intervention(),
+            Intervention::IntroduceClones {
+                donor: flife_core::ids::OrganismId::new(u64::MAX),
+                cell: [3, 7],
+                count: 2,
+                energy: 12.5,
+            }
+        );
+        for invalid in [
+            "40:3,7:2:12.5",
+            "40:1:3,7:2:12.5:extra",
+            "40:-1:3,7:2:12.5",
+            "40:18446744073709551616:3,7:2:12.5",
+            "-1:1:3,7:2:12.5",
+            "40:1:3,7,8:2:12.5",
+            "40:1:3,7:-1:12.5",
+            "40:1:3,7:2:no",
+        ] {
+            assert!(invalid.parse::<CloneIntroduction>().is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn source_edits_require_an_explicit_replacement_power_and_composition() {
@@ -2325,6 +3244,44 @@ mod tests {
             "1:0:bad:0=0",
         ] {
             assert!(bad.parse::<SourceEdit>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn source_shifts_parse_and_serialize_exact_signed_displacements() {
+        let shift: SourceShift = " 40 : 3 : -12.5 , -0.0 ".parse().expect("source shift");
+        assert_eq!((shift.tick, shift.source), (40, 3));
+        assert_eq!(
+            shift.displacement.map(f64::to_bits),
+            [(-12.5_f64).to_bits(), (-0.0_f64).to_bits()]
+        );
+        let scheduled = ScheduledCommand::from(shift);
+        assert_eq!(scheduled.tick(), 40);
+        assert_eq!(
+            scheduled.intervention(),
+            Intervention::ShiftSource {
+                source: 3,
+                displacement: [-12.5, -0.0],
+            }
+        );
+        let encoded = serde_json::to_value(scheduled).expect("encode");
+        assert_eq!(encoded["kind"], "shift-source");
+        let decoded: ScheduledCommand = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(
+            super::commands(&[decoded])[0].canonical_bytes(),
+            super::commands(&[scheduled])[0].canonical_bytes()
+        );
+        for bad in [
+            "",
+            "1:0:2",
+            "1:0:2,3:extra",
+            "1:0:2,3,4",
+            "1:-1:2,3",
+            "-1:0:2,3",
+            "1:4294967296:2,3",
+            "1:0:no,3",
+        ] {
+            assert!(bad.parse::<SourceShift>().is_err(), "{bad}");
         }
     }
 
@@ -2434,6 +3391,111 @@ mod tests {
             "1:2,3:4:5:0=1:6",
         ] {
             assert!(bad.parse::<RegionMaterial>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn trail_regions_parse_exactly_eight_local_channels() {
+        let region: RegionTrail = "40:3.5,-0.0:2:12.5:0=0.6,7=-0.8"
+            .parse()
+            .expect("trail region");
+        let mut direction = [0.0; TRAIL_CHANNELS];
+        direction[0] = 0.6;
+        direction[7] = -0.8;
+        assert_eq!(region.direction, direction);
+        assert_eq!(region.center[1].to_bits(), (-0.0_f64).to_bits());
+        let scheduled = ScheduledCommand::from(region);
+        assert_eq!(scheduled.tick(), 40);
+        assert_eq!(
+            scheduled.intervention(),
+            Intervention::InjectTrailRegion {
+                center: [3.5, -0.0],
+                radius: 2.0,
+                amount: 12.5,
+                direction,
+            }
+        );
+        let encoded = serde_json::to_value(scheduled).expect("encode");
+        assert_eq!(encoded["kind"], "inject-trail-region");
+        assert_eq!(encoded["direction"].as_array().expect("channels").len(), 8);
+        let neutral: RegionTrail = "0:0,0:1:1:0=0".parse().expect("neutral energy");
+        assert_eq!(neutral.direction, [0.0; TRAIL_CHANNELS]);
+        for bad in [
+            "1:2,3:4:5",
+            "1:2,3:4:5:",
+            "1:2,3:4:5:8=1",
+            "1:2,3:4:5:31=1",
+            "1:2,3:4:5:0=0.5,0=0.5",
+            "1:2,3:4:5:0=1:6",
+        ] {
+            assert!(bad.parse::<RegionTrail>().is_err(), "{bad}");
+        }
+        for count in [7, 9, MATERIAL_CHANNELS] {
+            let mut invalid = encoded.clone();
+            invalid["direction"] = serde_json::json!(vec![0.0; count]);
+            assert!(serde_json::from_value::<ScheduledCommand>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn field_removal_regions_name_the_carrier_and_a_bounded_fraction() {
+        let region: RegionFieldRemoval = " 40 : trail : 3.5 , -0.0 : 2 : 0.25 "
+            .parse()
+            .expect("trail removal");
+        let command = ScheduledCommand::from(region);
+        assert_eq!(command.tick(), 40);
+        assert_eq!(region.center[1].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            command.intervention(),
+            Intervention::RemoveFieldRegion {
+                carrier: FieldCarrier::Trail,
+                center: [3.5, -0.0],
+                radius: 2.0,
+                fraction: 0.25,
+            }
+        );
+        let encoded = serde_json::to_value(command).expect("encoded command");
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "kind": "remove-field-region", "tick": 40, "carrier": "trail",
+                "center": [3.5, -0.0], "radius": 2.0, "fraction": 0.25,
+            })
+        );
+        for fraction in ["0", "-0.0", "1"] {
+            let removal: RegionFieldRemoval = format!("0:nutrient:0,0:1:{fraction}")
+                .parse()
+                .expect("inclusive fraction endpoints");
+            assert_eq!(removal.carrier, FieldCarrier::Nutrient);
+            assert_eq!(
+                removal.fraction.to_bits(),
+                fraction.parse::<f64>().expect("fraction").to_bits()
+            );
+        }
+        for invalid in [
+            "",
+            "1:trail:2,3:4",
+            "1:trail:2,3:4:0.5:extra",
+            "-1:trail:2,3:4:0.5",
+            "1:trail:2,3,4:1:0.5",
+            "1:unknown:2,3:4:0.5",
+            "1:0:2,3:4:0.5",
+            "1:trail:2,3:4:-0.1",
+            "1:trail:2,3:4:1.0000000000000002",
+            "1:trail:2,3:4:NaN",
+            "1:trail:2,3:4:inf",
+            "1:trail:2,3:4:-inf",
+        ] {
+            assert!(invalid.parse::<RegionFieldRemoval>().is_err(), "{invalid}");
+        }
+        for invalid in [
+            serde_json::json!("unknown"),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+        ] {
+            let mut malformed = encoded.clone();
+            malformed["carrier"] = invalid;
+            assert!(serde_json::from_value::<ScheduledCommand>(malformed).is_err());
         }
     }
 

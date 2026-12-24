@@ -24,11 +24,13 @@ use flife_core::ids::{CommandId, ResourceEpoch, SessionId};
 use flife_core::{CoreError, Sha256Digest, Tick, ValidatedConfig};
 use flife_engine::{Arrangement, Intervention, NumericalProfile, Stepped, World};
 use flife_runtime::{
-    Accepted, Command, CommandBook, Durability as CommandDurability, Fork, Journal,
+    Accepted, CancelReason, Command, CommandBook, Durability as CommandDurability, Fork, Journal,
     JournalContents, JournalRecord, Outcome, Target, Watermarks, checkpoint, checkpoint_into,
     restore,
 };
-use flife_store::{BranchOrigin, ChunkStore, CommandJournal, Durability, Flow, Step};
+use flife_store::{
+    BranchOrigin, ChunkStore, CommandJournal, Durability, Flow, IndexedCheckpoint, Step,
+};
 
 const PLAN: &str = include_str!("../../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md");
 const PARENT: SessionId = SessionId::new(7);
@@ -628,6 +630,37 @@ fn a_branch_catalog_records_its_lineage_and_starts_with_its_inherited_history() 
     );
     assert_eq!(journal.runs().expect("lists"), [(BRANCH, revision)]);
 
+    let snapshot_path = catalog("branch-catalog-snapshot");
+    journal
+        .snapshot_to(&snapshot_path)
+        .expect("snapshot branch");
+    let mut snapshot = CommandJournal::open(&snapshot_path).expect("open branch snapshot");
+    assert_eq!(
+        snapshot
+            .open_run(BRANCH, revision)
+            .expect("snapshot history"),
+        contents
+    );
+    assert_eq!(snapshot.lineage().expect("copied lineage"), [fork]);
+    assert_eq!(
+        snapshot.branch_origin().expect("copied origin"),
+        Some(origin.clone())
+    );
+    assert_eq!(snapshot.runs().expect("copied run"), [(BRANCH, revision)]);
+    snapshot
+        .append(&JournalRecord::Ended {
+            id: CommandId::new(3),
+            outcome: applied(9, 2),
+        })
+        .expect("the copied branch finishes its pending command");
+    assert_eq!(
+        journal.watermarks().expect("source branch unchanged"),
+        Watermarks {
+            admitted: 3,
+            outcomes: 2
+        }
+    );
+
     // Refusals, each recording nothing.
     let other = SessionId::new(11);
     let mut wrong = history.clone();
@@ -680,4 +713,233 @@ fn a_branch_catalog_records_its_lineage_and_starts_with_its_inherited_history() 
         );
         assert_eq!(journal.runs().expect("lists"), [], "{why}");
     }
+}
+
+#[test]
+fn ancestor_checkpoint_candidates_match_session_tick_and_digest() {
+    let revision = Sha256Digest::of(b"configuration");
+    let mut journal = CommandJournal::open(&catalog("ancestor-index")).expect("catalog");
+    let saved = IndexedCheckpoint {
+        sequence: 1,
+        tick: Tick::new(4),
+        epoch: ResourceEpoch::new(4),
+        digest: Sha256Digest::of(b"exact fork"),
+    };
+    journal.open_run(BRANCH, revision).expect("other session");
+    journal
+        .index_checkpoint(saved)
+        .expect("other session checkpoint");
+    journal.open_run(PARENT, revision).expect("parent");
+    for checkpoint in [
+        IndexedCheckpoint {
+            sequence: 2,
+            ..saved
+        },
+        IndexedCheckpoint {
+            sequence: 3,
+            tick: Tick::new(5),
+            ..saved
+        },
+        IndexedCheckpoint {
+            sequence: 4,
+            digest: Sha256Digest::of(b"other state"),
+            ..saved
+        },
+        IndexedCheckpoint {
+            sequence: 5,
+            ..saved
+        },
+    ] {
+        journal.index_checkpoint(checkpoint).expect("checkpoint");
+    }
+    assert_eq!(
+        journal
+            .matching_checkpoints(saved.tick, saved.digest)
+            .expect("matches"),
+        [5, 2]
+    );
+}
+
+#[test]
+fn checkpoint_sequence_high_water_is_unsigned_and_session_local() {
+    let path = catalog("sequence-high-water");
+    let revision = Sha256Digest::of(b"revision");
+    let mut journal = CommandJournal::open(&path).expect("catalog");
+    assert!(journal.bind_existing_run(PARENT, revision).is_err());
+    assert!(journal.runs().expect("runs").is_empty());
+    for (session, sequences) in [(PARENT, &[4, 9][..]), (BRANCH, &[1, 1 << 63, u64::MAX][..])] {
+        journal.open_run(session, revision).expect("run");
+        assert_eq!(journal.highest_checkpoint_sequence().expect("empty"), None);
+        for &sequence in sequences {
+            journal
+                .index_checkpoint(IndexedCheckpoint {
+                    sequence,
+                    tick: Tick::new(1),
+                    epoch: ResourceEpoch::new(1),
+                    digest: revision,
+                })
+                .expect("index");
+        }
+    }
+    drop(journal);
+    let mut reopened = CommandJournal::open(&path).expect("reopen");
+    assert!(
+        reopened
+            .bind_existing_run(PARENT, Sha256Digest::of(b"wrong revision"))
+            .is_err()
+    );
+    for (session, expected) in [(PARENT, 9), (BRANCH, u64::MAX)] {
+        reopened.bind_existing_run(session, revision).expect("bind");
+        assert_eq!(
+            reopened.highest_checkpoint_sequence().expect("sequence"),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn journal_snapshots_preserve_pending_history_and_accept_independent_writes() {
+    let revision = Sha256Digest::of(b"snapshot configuration");
+    let source_path = catalog("snapshot-source");
+    let destination = catalog("snapshot-destination");
+    let mut source = CommandJournal::open(&source_path).expect("source");
+    source
+        .open_run(BRANCH, Sha256Digest::of(b"unrelated session"))
+        .expect("another run in the same database");
+    source.open_run(PARENT, revision).expect("bound run");
+    for (order, id, tick) in [(0, 1, 40), (1, 2, 12), (2, 3, 70)] {
+        source
+            .append(&JournalRecord::Accepted {
+                command: brush(PARENT, id, tick),
+                accepted: accepted(order, tick),
+            })
+            .expect("acceptance");
+    }
+    source
+        .append(&JournalRecord::Ended {
+            id: CommandId::new(2),
+            outcome: applied(12, 0),
+        })
+        .expect("later acceptance ends first");
+    source
+        .append(&JournalRecord::Ended {
+            id: CommandId::new(3),
+            outcome: Outcome::Cancelled {
+                boundary: Tick::new(13),
+                reason: CancelReason::Requested,
+                cursor: 1,
+            },
+        })
+        .expect("cancellation");
+    let indexed = [
+        IndexedCheckpoint {
+            sequence: 3,
+            tick: Tick::new(13),
+            epoch: ResourceEpoch::new(13),
+            digest: Sha256Digest::of(b"checkpoint thirteen"),
+        },
+        IndexedCheckpoint {
+            sequence: 7,
+            tick: Tick::new(20),
+            epoch: ResourceEpoch::new(20),
+            digest: Sha256Digest::of(b"checkpoint twenty"),
+        },
+    ];
+    for checkpoint in indexed {
+        source.index_checkpoint(checkpoint).expect("index");
+    }
+    let expected = source.open_run(PARENT, revision).expect("source history");
+    source
+        .snapshot_to(&destination)
+        .expect("snapshot live journal");
+    let mut copy = CommandJournal::open(&destination).expect("independent snapshot");
+    assert_eq!(copy.open_run(PARENT, revision).expect("history"), expected);
+    assert_eq!(copy.runs().expect("copied sessions"), [(PARENT, revision)]);
+    assert_eq!(copy.checkpoints().expect("index"), indexed);
+    assert!(copy.lineage().expect("root lineage").is_empty());
+    assert_eq!(copy.branch_origin().expect("root origin"), None);
+    assert_eq!(copy.modes().expect("durability"), ("wal".to_owned(), 2));
+
+    copy.append(&JournalRecord::Ended {
+        id: CommandId::new(1),
+        outcome: applied(40, 2),
+    })
+    .expect("copied pending command ends independently");
+    assert_eq!(source.open_run(PARENT, revision).expect("source"), expected);
+    source
+        .append(&JournalRecord::Accepted {
+            command: brush(PARENT, 4, 90),
+            accepted: accepted(3, 90),
+        })
+        .expect("source continues independently");
+    assert_eq!(
+        copy.watermarks().expect("copy"),
+        Watermarks {
+            admitted: 3,
+            outcomes: 3
+        }
+    );
+    assert_eq!(
+        source.watermarks().expect("source"),
+        Watermarks {
+            admitted: 4,
+            outcomes: 2
+        }
+    );
+    drop(copy);
+    let mut reopened = CommandJournal::open(&destination).expect("reopen snapshot");
+    let copied = reopened.open_run(PARENT, revision).expect("copied history");
+    assert_eq!(copied.accepted, expected.accepted);
+    assert_eq!(
+        copied.outcomes.last(),
+        Some(&(CommandId::new(1), applied(40, 2)))
+    );
+    assert_eq!(reopened.checkpoints().expect("reopened index"), indexed);
+}
+
+#[test]
+fn journal_snapshots_refuse_unbound_and_existing_destinations() {
+    let source_path = catalog("snapshot-refusals");
+    let parent = source_path.parent().expect("catalog directory");
+    let mut source = CommandJournal::open(&source_path).expect("source");
+    let unused = parent.join("unbound.db");
+    assert!(matches!(
+        source.snapshot_to(&unused),
+        Err(CoreError::StateConflict { .. })
+    ));
+    assert!(!unused.exists());
+    let revision = Sha256Digest::of(b"snapshot configuration");
+    source.open_run(PARENT, revision).expect("bind source");
+    for (name, bytes) in [
+        ("empty.db", &b""[..]),
+        ("occupied.db", &b"keep these bytes"[..]),
+    ] {
+        let destination = parent.join(name);
+        fs::write(&destination, bytes).expect("existing file");
+        assert!(matches!(
+            source.snapshot_to(&destination),
+            Err(CoreError::StateConflict { .. })
+        ));
+        assert_eq!(fs::read(&destination).expect("preserved file"), bytes);
+    }
+    let directory = parent.join("directory");
+    fs::create_dir(&directory).expect("existing directory");
+    let dangling = parent.join("dangling.db");
+    std::os::unix::fs::symlink("missing-target.db", &dangling).expect("dangling link");
+    for destination in [&source_path, &directory, &dangling] {
+        assert!(matches!(
+            source.snapshot_to(destination),
+            Err(CoreError::StateConflict { .. })
+        ));
+    }
+    assert!(
+        fs::symlink_metadata(&dangling)
+            .expect("preserved link")
+            .is_symlink()
+    );
+    assert!(directory.is_dir());
+    assert_eq!(
+        source.runs().expect("source remains intact"),
+        [(PARENT, revision)]
+    );
 }

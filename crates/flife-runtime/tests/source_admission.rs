@@ -27,6 +27,63 @@ const fn edit(source: u32) -> Intervention {
     }
 }
 
+const fn shift(source: u32) -> Intervention {
+    Intervention::ShiftSource {
+        source,
+        displacement: [3.5, -2.0],
+    }
+}
+
+#[test]
+fn source_shifts_reject_bad_identity_and_nonfinite_coordinates_before_acceptance() {
+    let config = ecology(&[]);
+    let expected = reference(&config, 3, &[(0, shift(0))]);
+    for seed in 0..4 {
+        let outside = config.config().sources.count;
+        let (_, closed) = lab(seed, &config, move |handle| {
+            vec![Box::pin(async move {
+                let cx = cx();
+                for intervention in [
+                    shift(outside),
+                    Intervention::ShiftSource {
+                        source: 0,
+                        displacement: [f64::NAN, 0.0],
+                    },
+                    Intervention::ShiftSource {
+                        source: 0,
+                        displacement: [0.0, f64::INFINITY],
+                    },
+                ] {
+                    let invalid = command(1, at(0), intervention);
+                    assert!(matches!(
+                        handle.submit(&cx, invalid).await.expect("answered"),
+                        Admission::Rejected(Rejection::Invalid(_))
+                    ));
+                    assert_eq!(handle.status(&cx, invalid.id).await.expect("status"), None);
+                }
+                let valid = command(1, at(0), shift(0));
+                assert!(matches!(
+                    handle.submit(&cx, valid).await.expect("accepted"),
+                    Admission::Accepted { retry: false, .. }
+                ));
+                assert!(matches!(
+                    handle.submit(&cx, valid).await.expect("retry"),
+                    Admission::Accepted { retry: true, .. }
+                ));
+                let run = handle.start(&cx, Some(Tick::new(3))).await.expect("start");
+                assert!(matches!(
+                    run.ended(&cx).await.expect("run"),
+                    RunEnd::Reached(_)
+                ));
+                handle.close(&cx).await.expect("close");
+            })]
+        });
+        assert_eq!(closed.book.admitted(), 1);
+        assert_eq!(closed.book.outcome_cursor(), 1);
+        assert_eq!(closed.world.digest(), expected.digest(), "Lab seed {seed}");
+    }
+}
+
 #[test]
 fn sessions_refuse_unknown_sources_without_reserving_command_identities() {
     let config = ecology(&[]);
@@ -114,10 +171,15 @@ fn sessions_refuse_unknown_sources_without_reserving_command_identities() {
 #[test]
 fn future_source_edits_are_validated_when_restoring_or_replaying() {
     let config = ecology(&[]);
-    for source in [config.config().sources.count, u32::MAX] {
+    for intervention in [
+        edit(config.config().sources.count),
+        edit(u32::MAX),
+        shift(config.config().sources.count),
+        shift(u32::MAX),
+    ] {
         let mut world = found(&config);
         let digest = world.digest();
-        let invalid = command(1, at(1000), edit(source));
+        let invalid = command(1, at(1000), intervention);
         let mut book = CommandBook::new(SESSION, config.config_hash(), 16);
         // This low-level book API only has a grid. Construct a structurally
         // valid persisted closure whose source does not exist in the world.

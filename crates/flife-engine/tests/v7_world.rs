@@ -314,8 +314,8 @@ fn v7_inv03_conservation_and_ckpt_v9_roundtrip_across_layouts() {
 #[test]
 fn v7_asymmetric_particle_life_drives_non_reciprocal_chaser_runner_motion() {
     let mut k_chaser = [0.0_f32; 16];
-    k_chaser[0 * 4 + 1] = 1.5; // state 0 chases state 1
-    k_chaser[1 * 4 + 0] = -1.5; // state 1 flees state 0
+    k_chaser[1] = 1.5; // row 0, column 1: state 0 chases state 1
+    k_chaser[4] = -1.5; // row 1, column 0: state 1 flees state 0
     let s0 = [1.0_f32, 0.0, 0.0, 0.0];
     let s1 = [0.0_f32, 1.0, 0.0, 0.0];
     assert!(interact_affinity_v7(s0, &k_chaser, s1) > 1.0);
@@ -326,8 +326,14 @@ fn v7_asymmetric_particle_life_drives_non_reciprocal_chaser_runner_motion() {
 fn v7_inv05_simultaneous_sharing_and_directional_predation_conserves_energy() {
     let mut toml = test_v7_toml("open", "uniform-sparse", 6);
     toml = toml.replace("power_per_area = 0.08", "power_per_area = 0.0");
-    toml = toml.replace("energy_decay_per_second = 0.04", "energy_decay_per_second = 0.0");
-    toml = toml.replace("organic_decay_per_second = 0.02", "organic_decay_per_second = 0.0");
+    toml = toml.replace(
+        "energy_decay_per_second = 0.04",
+        "energy_decay_per_second = 0.0",
+    );
+    toml = toml.replace(
+        "organic_decay_per_second = 0.02",
+        "organic_decay_per_second = 0.0",
+    );
     let cfg = RunConfig::from_toml(&toml).expect("parse");
     let val = validate(cfg).expect("validate");
     let mut world = V7World::new(val).expect("world");
@@ -337,12 +343,12 @@ fn v7_inv05_simultaneous_sharing_and_directional_predation_conserves_energy() {
         orgs[0].pos = [32.0, 32.0];
         orgs[0].energy = 2.0;
         orgs[0].genome.gene_id = [1.0, 0.0, 0.0, 0.0];
-        for k in 1..6 {
-            let ang = (k as f64) * 1.25;
-            orgs[k].pos = [32.0 + 0.95 * ang.cos(), 32.0 + 0.95 * ang.sin()];
-            orgs[k].heading = ang + core::f64::consts::PI; // facing directly at victim 0!
-            orgs[k].energy = 10.0;
-            orgs[k].genome.gene_id = if k == 1 {
+        for (k, org) in (1_u32..).zip(&mut orgs[1..6]) {
+            let ang = f64::from(k) * 1.25;
+            org.pos = [32.0 + 0.95 * ang.cos(), 32.0 + 0.95 * ang.sin()];
+            org.heading = ang + core::f64::consts::PI; // facing directly at victim 0!
+            org.energy = 10.0;
+            org.genome.gene_id = if k == 1 {
                 [1.0, 0.0, 0.0, 0.0] // kin donor
             } else {
                 [0.0, -1.0, 0.0, 0.0] // cyclic RPS non-kin predator (omega(gj, gi) = +1.0)
@@ -350,10 +356,17 @@ fn v7_inv05_simultaneous_sharing_and_directional_predation_conserves_energy() {
         }
     }
     let summary = world.step().expect("step");
-    let rel = summary.ledger_residual.abs() / (summary.field_energy + summary.organism_energy).max(1.0);
+    let rel =
+        summary.ledger_residual.abs() / (summary.field_energy + summary.organism_energy).max(1.0);
     assert!(rel < 1e-6, "INV-05/INV-03 violation: rel={rel:.3e}");
-    assert!(summary.predation_flow > 0.0, "expected active directional predation");
-    assert!(summary.share_flow > 0.0, "expected active gap-junction sharing");
+    assert!(
+        summary.predation_flow > 0.0,
+        "expected active directional predation"
+    );
+    assert!(
+        summary.share_flow > 0.0,
+        "expected active gap-junction sharing"
+    );
 }
 
 #[test]
@@ -362,15 +375,24 @@ fn v7_inv03_conserves_energy_when_bin_exceeds_max_scan_singularity() {
     // gap-junction sharing and directional predation must NEVER create energy out of thin air!
     let mut toml = test_v7_toml("open", "uniform-sparse", 120);
     toml = toml.replace("power_per_area = 0.08", "power_per_area = 0.0");
-    toml = toml.replace("energy_decay_per_second = 0.04", "energy_decay_per_second = 0.0");
-    toml = toml.replace("organic_decay_per_second = 0.02", "organic_decay_per_second = 0.0");
+    toml = toml.replace(
+        "energy_decay_per_second = 0.04",
+        "energy_decay_per_second = 0.0",
+    );
+    toml = toml.replace(
+        "organic_decay_per_second = 0.02",
+        "organic_decay_per_second = 0.0",
+    );
     let cfg = RunConfig::from_toml(&toml).expect("parse");
     let val = validate(cfg).expect("validate");
     let mut world = V7World::new(val).expect("world");
     {
         let orgs = world.organisms_mut();
         for (idx, o) in orgs.iter_mut().enumerate() {
-            o.pos = [32.0 + (idx % 5) as f64 * 0.01, 32.0 + (idx / 5) as f64 * 0.005];
+            o.pos = [
+                32.0 + (idx % 5) as f64 * 0.01,
+                32.0 + (idx / 5) as f64 * 0.005,
+            ];
             o.energy = if idx % 3 == 0 { 15.0 } else { 3.0 };
             o.genome.gene_id = if idx % 2 == 0 {
                 [1.0, 0.0, 0.0, 0.0]
@@ -384,7 +406,10 @@ fn v7_inv03_conserves_energy_when_bin_exceeds_max_scan_singularity() {
         let s = world.step().expect("step");
         let total = s.field_energy + s.organism_energy;
         let rel = s.ledger_residual.abs() / total.max(1.0);
-        assert!(rel < 1e-6, "INV-03 violated under >80-cell bin overflow: rel={rel:.3e}");
+        assert!(
+            rel < 1e-6,
+            "INV-03 violated under >80-cell bin overflow: rel={rel:.3e}"
+        );
         assert!(
             total <= e_start + 1e-3,
             "energy grew above closed-system start ({total} > {e_start})"
@@ -418,7 +443,10 @@ fn v7_inv12_capacity_ceiling_is_strictly_enforced_on_cpu() {
             );
             let tot = s.field_energy + s.organism_energy;
             let rel = s.ledger_residual.abs() / tot.max(1.0);
-            assert!(rel < 1e-5, "INV-03 violated at capacity ceiling: rel={rel:.3e}");
+            assert!(
+                rel < 1e-5,
+                "INV-03 violated at capacity ceiling: rel={rel:.3e}"
+            );
         }
         assert!(
             total_refused > 0,
@@ -430,18 +458,25 @@ fn v7_inv12_capacity_ceiling_is_strictly_enforced_on_cpu() {
 #[test]
 fn v7_inv08_pure_field_and_validation_cover_all_rebuilt_parameters() {
     // `style = "auto"` must be accepted by validation.
-    let auto_toml = test_v7_toml("open", "oases", 16).replace("style = \"darkfield\"", "style = \"auto\"");
+    let auto_toml =
+        test_v7_toml("open", "oases", 16).replace("style = \"darkfield\"", "style = \"auto\"");
     let auto_cfg = RunConfig::from_toml(&auto_toml).expect("parse auto");
     validate(auto_cfg).expect("auto style must validate");
 
     // Negative new V7 parameters must be rejected.
     let mut bad = RunConfig::from_toml(&test_v7_toml("open", "oases", 16)).expect("parse");
     bad.v7.as_mut().expect("v7").physics.adhesion_strength = -1.0;
-    assert!(validate(bad).is_err(), "negative adhesion_strength must be rejected");
+    assert!(
+        validate(bad).is_err(),
+        "negative adhesion_strength must be rejected"
+    );
 
     let mut bad_tox = RunConfig::from_toml(&test_v7_toml("open", "oases", 16)).expect("parse");
     bad_tox.v7.as_mut().expect("v7").ecology.halo_toxicity_rate = f64::NAN;
-    assert!(validate(bad_tox).is_err(), "NaN halo_toxicity_rate must be rejected");
+    assert!(
+        validate(bad_tox).is_err(),
+        "NaN halo_toxicity_rate must be rejected"
+    );
 
     // `inv08_pure_field` must be false if ANY pairwise law (including polarity_alignment or adhesion) is active.
     let mut cfg = RunConfig::from_toml(&test_v7_toml("open", "oases", 16)).expect("parse");

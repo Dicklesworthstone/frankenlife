@@ -208,6 +208,7 @@ fn smoke(ticks: u64, every: u64) -> (Finished, Vec<Record>) {
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every: 0,
+            trace_ancestry: false,
         },
         move |record| {
             sink.lock().expect("records").push(record.clone());
@@ -365,6 +366,7 @@ fn the_smoke_run_shows_births_deaths_emissions_and_heritable_variation_in_raw_st
         Tally {
             ticks: 1024,
             births: 507,
+            shuffled_births: 0,
             rejected_births: 0,
             refused_births: 0,
             deaths: 3775,
@@ -385,6 +387,9 @@ fn the_smoke_run_shows_births_deaths_emissions_and_heritable_variation_in_raw_st
             peak_live: 4096,
             least_live: Some(478),
             normalized_residual: Some(7.267_934_839_627_371e-10),
+            // Independently counted against each due genome in multirate_preset.
+            controller_evaluations: tally.controller_evaluations,
+            parameter_evaluations: tally.parameter_evaluations,
         }
     );
     assert_eq!(

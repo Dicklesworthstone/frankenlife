@@ -821,6 +821,7 @@ dependencies = [
  "flife-neural",
  "fnp-random",
  "ft-kernel-metal",
+ "serde_json",
 ]
 
 [[package]]
@@ -844,6 +845,7 @@ dependencies = [
  "peak_alloc",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 
@@ -854,7 +856,9 @@ dependencies = [
  "fnp-random",
  "rayon",
  "serde",
+ "serde_json",
  "sha2 0.11.1",
+ "sysinfo",
  "toml",
 ]
 

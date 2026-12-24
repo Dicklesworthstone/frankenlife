@@ -13,12 +13,37 @@ pub const FIELD_ECOLOGY_V1: &str = "field-ecology-v1";
 /// depend on what it senses or on its controller.
 pub const FIELD_ECOLOGY_V1_CHEMISTRY_ONLY: &str = "field-ecology-v1-chemistry-only";
 
+/// `field-ecology-v1` with each organism's first evaluated raw actions held
+/// for its lifetime (plan §15.3, H2; FL-041). Controllers still evaluate and
+/// pay their normal costs at the configured cadence, and recurrent state
+/// still evolves. Only the action outputs are frozen; every newborn starts
+/// without held actions and obtains its own on its forced first evaluation.
+/// A checkpoint branch entering this control freezes the raw outputs held
+/// at the fork; see [`crate::branch_config_changes`].
+pub const FIELD_ECOLOGY_V1_FROZEN_DECISIONS: &str = "field-ecology-v1-frozen-decisions";
+
+/// `field-ecology-v1` with a deterministic single-cycle permutation of raw
+/// action vectors among each tick's due controllers (plan §15.3, H2; FL-041).
+/// Every controller still evaluates on its own inputs and recurrent state,
+/// and pays its normal cost. Only actions change owners; recurrent state,
+/// gradients and evaluation cadence stay local. Non-due and singleton
+/// cohorts are unchanged, and assigned actions are held until next due.
+pub const FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS: &str = "field-ecology-v1-shuffled-decisions";
+
 /// `field-ecology-v1` with one rule changed, for the inheritance control
 /// (plan §15.3 "freshly randomized offspring", §21.6; FL-041): a newborn's
 /// genome is drawn as a founder's would be at the newborn's own organism
 /// identity (A.3 items 2–3), instead of mutated from its parent's. Births,
 /// their energy and every other rule are unchanged.
 pub const FIELD_ECOLOGY_V1_FRESH_OFFSPRING: &str = "field-ecology-v1-fresh-offspring";
+
+/// `field-ecology-v1` with the normally mutated genomes of each tick's
+/// admitted newborns shuffled among them (plan §15.3, §21.6; FL-041).
+/// Cohorts of two or more use a semantic-random single-cycle permutation,
+/// so no child receives its own reproductive parent's genome proposal.
+/// The exact genome multiset and birth budgets are preserved. Singleton
+/// cohorts are unchanged; non-genetic newborn state stays with its birth.
+pub const FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE: &str = "field-ecology-v1-shuffled-inheritance";
 
 /// `field-ecology-v1` with one rule changed (plan §5.4): the chemical
 /// response's gain `g_u` is 1 instead of the tick's uptake ratio
@@ -231,7 +256,22 @@ pub const V8_GENOME_LENGTH: u32 = V8_CHEMISTRY_GENES
     + V8_RECURRENT_WIDTH * (V8_SENSOR_WIDTH + V8_RECURRENT_WIDTH + 1)
     + V8_ACTION_WIDTH * (V8_RECURRENT_WIDTH + 1);
 
-/// Whether `model` names one of the four `field-ecology-v2*` models.
+/// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_FROZEN_DECISIONS`]'s rule:
+/// the first evaluated actions stay fixed while recurrent state evolves.
+/// Entering this control at a checkpoint freezes the currently held raw actions.
+pub const FIELD_ECOLOGY_V2_FROZEN_DECISIONS: &str = "field-ecology-v2-frozen-decisions";
+
+/// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS`]'s
+/// due-cohort action permutation. Each organism retains its own recurrent
+/// state, including separately declared state-mediated V2 effects.
+pub const FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS: &str = "field-ecology-v2-shuffled-decisions";
+
+/// [`FIELD_ECOLOGY_V2`] with [`FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE`]'s
+/// admitted-newborn genome permutation. Epigenetic state and initial
+/// polarity orientation still come from the reproductive parent.
+pub const FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE: &str = "field-ecology-v2-shuffled-inheritance";
+
+/// Whether `model` names a registered `field-ecology-v2*` model.
 #[must_use]
 pub fn is_v2_model(model: &str) -> bool {
     matches!(
@@ -240,6 +280,9 @@ pub fn is_v2_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V2_CHEMISTRY_ONLY
             | FIELD_ECOLOGY_V2_FRESH_OFFSPRING
             | FIELD_ECOLOGY_V2_FIXED_CONTROLLER
+            | FIELD_ECOLOGY_V2_FROZEN_DECISIONS
+            | FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS
+            | FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE
     )
 }
 

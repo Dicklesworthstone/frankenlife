@@ -8,10 +8,14 @@ use std::path::PathBuf;
 
 use flife_backend_metal::v7::{V7ColorMode, V7RenderStyle};
 use flife_cli::v7_cli::{
-    V7InitOverrides, V7RunOptions, batch_render_v7_video, init_v7_checkpoint,
-    render_v7_ckpt_png, run_v7_tournament, run_v7_world, score_v7_checkpoint,
+    V7InitOverrides, V7RunOptions, batch_render_v7_video, init_v7_checkpoint, render_v7_ckpt_png,
+    run_v7_tournament, run_v7_world, score_v7_checkpoint,
 };
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -24,10 +28,7 @@ fn repo_root() -> PathBuf {
 #[test]
 fn v7_cli_end_to_end_presets_run_score_tournament_and_gpu_render() {
     let root = repo_root();
-    let dir = std::env::temp_dir().join(format!(
-        "flife_v7_cli_test_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("flife_v7_cli_test_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
 
     // 1. Validate all 3 flagship V7 presets load cleanly via init_v7_checkpoint (scaled down for fast test)

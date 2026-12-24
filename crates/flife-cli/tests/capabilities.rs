@@ -107,6 +107,7 @@ fn the_preset_reaches_its_pinned_world_on_every_route_this_host_opens() {
             cpu_workers: None,
             controllers: ControllerChoice::Cpu,
             metrics_every: 0,
+            trace_ancestry: false,
         },
         |_| {},
     )

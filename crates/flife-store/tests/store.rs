@@ -544,6 +544,38 @@ fn flip(path: &Path, at: usize) {
     fs::write(path, bytes).expect("writes");
 }
 
+#[test]
+fn a_retained_copy_retries_in_place_and_never_replaces_a_published_ending() {
+    let snapshots = checkpoints(&ecology(), &[1, 2]);
+    let first = &snapshots[0].0;
+    let second = &snapshots[1].0;
+    let mut donor = open_store(fresh("copy-donor"), Durability::ProcessCrash).expect("donor");
+    donor.publish(first).expect("first");
+    donor.publish(second).expect("second");
+    let path = donor.chunk_path(&chunk_digest(second, ChunkFamily::Particles));
+    flip(&path, 0);
+    let mut target = open_store(fresh("copy-target"), Durability::ProcessCrash).expect("target");
+    assert!(target.copy_checkpoint_from(&donor, 2).is_err());
+    assert!(
+        target
+            .sequences()
+            .expect("no partial publications")
+            .is_empty()
+    );
+    flip(&path, 0);
+    assert_eq!(
+        target
+            .copy_checkpoint_from(&donor, 2)
+            .expect("retry")
+            .sequence,
+        2
+    );
+    assert_eq!(target.sequences().expect("original numbering"), [2]);
+    assert!(target.copy_checkpoint_from(&donor, 1).is_err());
+    flip(&path, 0);
+    assert_eq!(target.load(2).expect("independent chunks"), *second);
+}
+
 /// §16.7, B.2: a damaged or missing chunk or manifest makes its
 /// checkpoint invalid, never a different world; recovery names why and
 /// falls back; republishing repairs a damaged shared chunk.
@@ -654,6 +686,32 @@ fn damage_falls_back_to_the_last_valid_checkpoint_and_publishing_repairs_it() {
     assert_eq!(
         restored(1, &store.load(1).expect("repaired")).expect("restores"),
         a_world
+    );
+}
+
+#[test]
+fn reading_a_tick_checks_the_whole_environment_without_loading_unrelated_payloads() {
+    let [(bytes, _)] = <[_; 1]>::try_from(checkpoints(&ecology(), &[8]))
+        .unwrap_or_else(|_| panic!("one checkpoint"));
+    let root = fresh("environment-prefix");
+    let mut store = open_store(&root, Durability::ProcessCrash).expect("creates");
+    let sequence = store.publish(&bytes).expect("publishes").sequence;
+    let field = store.chunk_path(&chunk_digest(&bytes, ChunkFamily::Field));
+    flip(&field, 0);
+    assert!(store.load(sequence).is_err(), "candidate cannot restore");
+    assert_eq!(
+        store
+            .chunk_prefix(sequence, ChunkFamily::Environment)
+            .expect("verified tick"),
+        (1, 8_u64.to_le_bytes()),
+    );
+    let environment = store.chunk_path(&chunk_digest(&bytes, ChunkFamily::Environment));
+    flip(&environment, 12);
+    assert!(
+        store
+            .chunk_prefix::<8>(sequence, ChunkFamily::Environment)
+            .is_err(),
+        "damage beyond the tick still invalidates its metadata"
     );
 }
 

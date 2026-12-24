@@ -7,14 +7,22 @@
 //! | energy | E | `InjectEnergy` of [`BRUSH_ENERGY`] declared energy into the field cell under the click |
 //! | removal | X | `RemoveOrganisms` in a disk [`BRUSH_RADIUS_POINTS`] in radius on screen about the click, `recycle`d as deaths are; a drag draws the disk instead ([`drawn`]) |
 //! | material | M | `InjectMaterial` of [`BRUSH_ENERGY`] into the cell under the click, its composition the selected organism's affinity direction ([`material_for`]) |
+//! | trail | Shift+M | `InjectTrailRegion` of [`BRUSH_ENERGY`] over a [`BRUSH_RADIUS_POINTS`] disk, using the selected affinity's eight trail components ([`trail_for`]) |
+//! | nutrient depletion | Shift+E | `RemoveFieldRegion` removes a chosen fraction of nutrient field energy and moments in a disk |
+//! | trail depletion | Shift+R | `RemoveFieldRegion` removes a chosen fraction of trail field energy and moments in a disk |
 //! | introduction | I | `IntroduceOrganisms`: [`BRUSH_INTRODUCTION`] founder-drawn organisms in the cell under the click, each with a founder's endowment |
+//! | cloning | K | `IntroduceClones`: exact copies of the selected organism's genome in the cell under the click, with fresh founder state and external endowments |
+//! | source | S | `EditSource` applies the selected source's draft power and composition; a drag translates its path with `ShiftSource` |
 //!
 //! Those are the defaults. [`BrushSettings`] holds each brush's amount or
 //! count as a power of two of its default and the removal's disposition
 //! (`recycle`, `dissipate` or `remove`), which the Studio's `-`, `=` and
 //! `/` keys change; a stroke carries what they were at its click or release.
-//! Energy and material drags draw the same disk as removal ([`drawn_brush`]);
+//! Energy, material and trail drags draw the same disk as removal ([`drawn_brush`]);
 //! their amount is the total energy spread over that disk, not per cell.
+//! Depletion brushes use the same disks and remove 25%, 50%, 75% or 100%
+//! of the chosen carrier at the command boundary; `[` and `]` select the
+//! fraction. They do not remove organisms or turn off sources.
 //!
 //! The payload is world-space: a cell index on the field grid, or a world
 //! centre and a radius in world units, with the material's composition and
@@ -30,7 +38,8 @@
 //! outlines on the world: the cell or the disc, coloured by
 //! whether the stroke adds energy or removes it.
 
-use flife_engine::{Disposition, Intervention, MATERIAL_CHANNELS};
+use flife_core::ids::OrganismId;
+use flife_engine::{Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, TRAIL_CHANNELS};
 use flife_field::sources::unit_direction;
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 
@@ -56,8 +65,21 @@ pub enum Brush {
     /// Adds declared energy of the selected organism's affinity direction
     /// to the field cell under a click.
     Material,
+    /// Adds declared trail energy over a periodic disk, with composition
+    /// templated from the selected affinity's last eight components.
+    Trail,
+    /// Removes nutrient field energy and moments within a periodic disk.
+    DepleteNutrient,
+    /// Removes trail field energy and moments within a periodic disk.
+    DepleteTrail,
     /// Introduces founder-drawn organisms in the field cell under a click.
     Introduction,
+    /// Introduces exact copies of the selected organism's genome in the
+    /// field cell under a click, with fresh state and external energy.
+    Cloning,
+    /// Edits one source's power/composition or translates its moving path.
+    /// The host keeps a bounded snapshot and a draft for the selected source.
+    Source,
 }
 
 impl Brush {
@@ -68,7 +90,12 @@ impl Brush {
             Self::Energy => "energy",
             Self::Removal => "removal",
             Self::Material => "material",
+            Self::Trail => "trail",
+            Self::DepleteNutrient => "deplete-nutrient",
+            Self::DepleteTrail => "deplete-trail",
             Self::Introduction => "introduction",
+            Self::Cloning => "cloning",
+            Self::Source => "source",
         }
     }
 }
@@ -124,6 +151,28 @@ pub enum Stroke {
         /// The composition per unit energy, `‖direction‖₂ ≤ 1`.
         direction: [f64; MATERIAL_CHANNELS],
     },
+    /// Declared total Carrier-1 energy and trail composition over a disk.
+    TrailRegion {
+        /// A world position in `[0, L_x) × [0, L_y)`.
+        center: [f64; 2],
+        /// In world units.
+        radius: f64,
+        /// The total external energy added across the disk's trail cells.
+        amount: f64,
+        /// The eight Carrier-1 components per unit energy, `‖direction‖₂ ≤ 1`.
+        direction: [f64; TRAIL_CHANNELS],
+    },
+    /// Removes a fraction of one carrier's field energy and moments in a disk.
+    DepleteField {
+        /// A world position in `[0, L_x) × [0, L_y)`.
+        center: [f64; 2],
+        /// In world units.
+        radius: f64,
+        /// The fraction removed from each affected cell, in `[0, 1]`.
+        fraction: f64,
+        /// The field reservoir being depleted; organisms are not removed.
+        carrier: FieldCarrier,
+    },
     /// Founder-drawn organisms into one field cell.
     Introduction {
         /// The cell's `[x, y]` index on the field grid.
@@ -132,6 +181,37 @@ pub enum Stroke {
         count: u32,
         /// Each one's endowment.
         energy: f64,
+    },
+    /// Exact copies of a chosen organism's genome into one field cell.
+    Cloning {
+        /// The stable identity selected when the click was made. The
+        /// session resolves it at the command's boundary, never by slot.
+        donor: OrganismId,
+        /// The cell's `[x, y]` index on the field grid.
+        cell: [u32; 2],
+        /// How many.
+        count: u32,
+        /// Each clone's declared external endowment.
+        energy: f64,
+    },
+    /// Override one source's power and chemical direction from the exact
+    /// draft shown when the operator applied it. This changes subsequent
+    /// injection, without an instantaneous energy transfer.
+    SourceEdit {
+        /// The zero-based source identity.
+        source: u32,
+        /// Total energy per simulation second.
+        power: f64,
+        /// Composition per unit injected energy, `‖direction‖₂ ≤ 1`.
+        direction: [f64; MATERIAL_CHANNELS],
+    },
+    /// Translate a source's entire path by a world-space displacement.
+    /// This is independent of how far the source moved since inspection.
+    SourceShift {
+        /// The zero-based source identity.
+        source: u32,
+        /// World-length displacement, wrapped by the engine.
+        displacement: [f64; 2],
     },
 }
 
@@ -142,8 +222,15 @@ impl Stroke {
         match self {
             Self::Energy { cell, .. }
             | Self::Material { cell, .. }
-            | Self::Introduction { cell, .. } => Some(cell),
-            Self::EnergyRegion { .. } | Self::MaterialRegion { .. } | Self::Removal { .. } => None,
+            | Self::Introduction { cell, .. }
+            | Self::Cloning { cell, .. } => Some(cell),
+            Self::EnergyRegion { .. }
+            | Self::MaterialRegion { .. }
+            | Self::TrailRegion { .. }
+            | Self::DepleteField { .. }
+            | Self::Removal { .. }
+            | Self::SourceEdit { .. }
+            | Self::SourceShift { .. } => None,
         }
     }
 
@@ -154,7 +241,14 @@ impl Stroke {
             Self::Energy { .. } | Self::EnergyRegion { .. } => Brush::Energy,
             Self::Removal { .. } => Brush::Removal,
             Self::Material { .. } | Self::MaterialRegion { .. } => Brush::Material,
+            Self::TrailRegion { .. } => Brush::Trail,
+            Self::DepleteField { carrier, .. } => match carrier {
+                FieldCarrier::Nutrient => Brush::DepleteNutrient,
+                FieldCarrier::Trail => Brush::DepleteTrail,
+            },
             Self::Introduction { .. } => Brush::Introduction,
+            Self::Cloning { .. } => Brush::Cloning,
+            Self::SourceEdit { .. } | Self::SourceShift { .. } => Brush::Source,
         }
     }
 
@@ -175,8 +269,9 @@ impl Stroke {
     /// The canonical payload: [`Intervention::InjectEnergy`] or
     /// [`Intervention::InjectEnergyRegion`],
     /// [`Intervention::RemoveOrganisms`] with its disposition,
-    /// [`Intervention::InjectMaterial`] or [`Intervention::InjectMaterialRegion`], or
-    /// [`Intervention::IntroduceOrganisms`].
+    /// [`Intervention::InjectMaterial`], [`Intervention::InjectMaterialRegion`],
+    /// [`Intervention::InjectTrailRegion`], [`Intervention::RemoveFieldRegion`], or
+    /// [`Intervention::IntroduceOrganisms`] or [`Intervention::IntroduceClones`].
     #[must_use]
     pub const fn intervention(self) -> Intervention {
         match self {
@@ -219,6 +314,28 @@ impl Stroke {
                 amount,
                 direction,
             },
+            Self::TrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            } => Intervention::InjectTrailRegion {
+                center,
+                radius,
+                amount,
+                direction,
+            },
+            Self::DepleteField {
+                center,
+                radius,
+                fraction,
+                carrier,
+            } => Intervention::RemoveFieldRegion {
+                center,
+                radius,
+                fraction,
+                carrier,
+            },
             Self::Introduction {
                 cell,
                 count,
@@ -227,6 +344,33 @@ impl Stroke {
                 cell,
                 count,
                 energy,
+            },
+            Self::Cloning {
+                donor,
+                cell,
+                count,
+                energy,
+            } => Intervention::IntroduceClones {
+                donor,
+                cell,
+                count,
+                energy,
+            },
+            Self::SourceEdit {
+                source,
+                power,
+                direction,
+            } => Intervention::EditSource {
+                source,
+                power,
+                direction,
+            },
+            Self::SourceShift {
+                source,
+                displacement,
+            } => Intervention::ShiftSource {
+                source,
+                displacement,
             },
         }
     }
@@ -238,25 +382,29 @@ impl Stroke {
 pub struct Supplies {
     /// The material brush's composition per unit energy: the selected
     /// organism's [`material_for`], or `None` while no organism is
-    /// selected or its affinity is not yet known.
+    /// selected or its affinity is not yet known. The trail brush uses
+    /// [`trail_for`] to normalize only this template's last eight components.
     pub material: Option<[f64; MATERIAL_CHANNELS]>,
+    /// The selected organism's stable identity. Cloning needs no genome
+    /// readback; the session resolves the donor at the command's boundary.
+    pub donor: Option<OrganismId>,
     /// Each introduced organism's endowment: `population.initial_energy`.
     pub founder_energy: f64,
     /// The brushes' amounts and the removal's disposition.
     pub settings: BrushSettings,
 }
 
-/// The steps of a power of two an energy or material brush's amount takes
+/// The steps of a power of two an energy, material or trail brush's amount takes
 /// about [`BRUSH_ENERGY`]: from 1 to 4,096 units.
 pub const ENERGY_STEPS: [i8; 2] = [-6, 6];
 
-/// The steps of a power of two the introduction brush's count takes about
+/// The steps of a power of two the introduction and cloning counts take about
 /// [`BRUSH_INTRODUCTION`]: from 1 to 64 organisms.
 pub const INTRODUCTION_STEPS: [i8; 2] = [-3, 3];
 
 /// How much each brush puts in or takes out (plan §14.3's intervention
-/// tools; FL-022's amount, count and disposition): the energy and material
-/// brushes' amounts and the introduction brush's count, each a power of two
+/// tools; FL-022's amount, count and disposition): the energy, material and trail
+/// brushes' amounts and each introduction brush's own count, each a power of two
 /// of its default, and where the removal brush sends the energy of the
 /// organisms it removes. The default is [`BRUSH_ENERGY`],
 /// [`BRUSH_INTRODUCTION`] and [`Disposition::Recycle`], a death's.
@@ -264,7 +412,11 @@ pub const INTRODUCTION_STEPS: [i8; 2] = [-3, 3];
 pub struct BrushSettings {
     energy: i8,
     material: i8,
+    trail: i8,
+    nutrient_depletion: u8,
+    trail_depletion: u8,
     introduction: i8,
+    cloning: i8,
     disposition: Disposition,
 }
 
@@ -280,20 +432,66 @@ impl BrushSettings {
     pub const DEFAULT: Self = Self {
         energy: 0,
         material: 0,
+        trail: 0,
+        nutrient_depletion: 4,
+        trail_depletion: 4,
         introduction: 0,
+        cloning: 0,
         disposition: Disposition::Recycle,
     };
 
     /// The energy a click of `brush` adds: [`BRUSH_ENERGY`] times two to
-    /// its step for the energy and material brushes; `None` for the others.
+    /// its step for the energy, material and trail brushes; `None` for the others.
     #[must_use]
     pub fn amount(self, brush: Brush) -> Option<f64> {
         let step = match brush {
             Brush::Energy => self.energy,
             Brush::Material => self.material,
-            Brush::Removal | Brush::Introduction => return None,
+            Brush::Trail => self.trail,
+            Brush::Removal
+            | Brush::DepleteNutrient
+            | Brush::DepleteTrail
+            | Brush::Introduction
+            | Brush::Cloning
+            | Brush::Source => return None,
         };
         Some(BRUSH_ENERGY * 2.0_f64.powi(i32::from(step)))
+    }
+
+    /// The fraction of field energy removed by a depletion brush: one to four
+    /// quarters, independently for each carrier. `None` for other brushes.
+    #[must_use]
+    pub fn fraction(self, brush: Brush) -> Option<f64> {
+        let quarters = match brush {
+            Brush::DepleteNutrient => self.nutrient_depletion,
+            Brush::DepleteTrail => self.trail_depletion,
+            _ => return None,
+        };
+        Some(f64::from(quarters) * 0.25)
+    }
+
+    /// Move one quarter through a depletion brush's `[25%, 100%]` range.
+    /// Other brush settings are unchanged, including at the end of the range.
+    #[must_use]
+    pub fn adjusted_depletion(self, brush: Brush, up: bool) -> Self {
+        let adjust = |value: u8| {
+            if up {
+                value.saturating_add(1).min(4)
+            } else {
+                value.saturating_sub(1).max(1)
+            }
+        };
+        match brush {
+            Brush::DepleteNutrient => Self {
+                nutrient_depletion: adjust(self.nutrient_depletion),
+                ..self
+            },
+            Brush::DepleteTrail => Self {
+                trail_depletion: adjust(self.trail_depletion),
+                ..self
+            },
+            _ => self,
+        }
     }
 
     /// The organisms a click of the introduction brush introduces:
@@ -304,6 +502,17 @@ impl BrushSettings {
             BRUSH_INTRODUCTION << self.introduction.unsigned_abs()
         } else {
             BRUSH_INTRODUCTION >> self.introduction.unsigned_abs()
+        }
+    }
+
+    /// The clones a click introduces, independently of the founder-drawn
+    /// introduction's count, within the same 1–64 range.
+    #[must_use]
+    pub const fn clone_count(self) -> u32 {
+        if self.cloning >= 0 {
+            BRUSH_INTRODUCTION << self.cloning.unsigned_abs()
+        } else {
+            BRUSH_INTRODUCTION >> self.cloning.unsigned_abs()
         }
     }
 
@@ -334,11 +543,19 @@ impl BrushSettings {
                 material: step(self.material, ENERGY_STEPS),
                 ..self
             },
+            Brush::Trail => Self {
+                trail: step(self.trail, ENERGY_STEPS),
+                ..self
+            },
             Brush::Introduction => Self {
                 introduction: step(self.introduction, INTRODUCTION_STEPS),
                 ..self
             },
-            Brush::Removal => self,
+            Brush::Cloning => Self {
+                cloning: step(self.cloning, INTRODUCTION_STEPS),
+                ..self
+            },
+            Brush::Removal | Brush::DepleteNutrient | Brush::DepleteTrail | Brush::Source => self,
         }
     }
 
@@ -369,15 +586,34 @@ pub fn material_for(affinity: &[f64; MATERIAL_CHANNELS]) -> Option<[f64; MATERIA
     unit_direction(affinity).ok()
 }
 
+/// A Carrier-1 template from the selected affinity's channels `24..32`,
+/// normalized independently of its metabolic channels. These are the eight
+/// trail coordinates in the dual-carrier chemical layout, not the organism's
+/// current controller-driven emission. The caller supplies the inspected
+/// affinity template already cached for the material brush.
+///
+/// A zero or nonfinite tail has no direction and returns `None`. Normalize
+/// in the existing 32-component source routine with zero padding, so the same
+/// exact cone guard applies without adding another numerical convention.
+#[must_use]
+pub fn trail_for(material: &[f64; MATERIAL_CHANNELS]) -> Option<[f64; TRAIL_CHANNELS]> {
+    let mut padded = [0.0; MATERIAL_CHANNELS];
+    padded[..TRAIL_CHANNELS]
+        .copy_from_slice(&material[MATERIAL_CHANNELS - TRAIL_CHANNELS..]);
+    let unit = unit_direction(&padded).ok()?;
+    Some(std::array::from_fn(|channel| unit[channel]))
+}
+
 /// The stroke a click of `brush` at the logical window point `at` makes,
 /// through `viewport`, with a content area of `logical` points over a
 /// field of `cells` cells per axis, drawing on `supplies`. `None` in the
 /// letterbox margin, while the content area is empty, for a field with no
-/// cells, and for the material brush without a material.
+/// cells, for the material or trail brush without its composition, and for cloning
+/// without a selected donor.
 ///
-/// - Energy, material and introduction: the cell whose square holds the
+/// - Energy, material and either introduction: the cell whose square holds the
 ///   world point under the click, `⌊x / (L / cells)⌋` on each axis.
-/// - Removal: centred on that world point, [`BRUSH_RADIUS_POINTS`] on
+/// - Removal, trail and field depletion: centred on that world point, [`BRUSH_RADIUS_POINTS`] on
 ///   screen at the drawable's density and the view's zoom, in world units,
 ///   and at most half the shorter world side.
 #[must_use]
@@ -413,13 +649,52 @@ pub fn stroke(
             amount: settings.amount(Brush::Material)?,
             direction: supplies.material?,
         }),
+        Brush::Trail => {
+            let Stroke::Removal { center, radius, .. } =
+                removal(viewport, logical, world, BRUSH_RADIUS_POINTS)?
+            else {
+                return None;
+            };
+            Some(Stroke::TrailRegion {
+                center,
+                radius,
+                amount: settings.amount(Brush::Trail)?,
+                direction: trail_for(&supplies.material?)?,
+            })
+        }
+        Brush::DepleteNutrient | Brush::DepleteTrail => {
+            let Stroke::Removal { center, radius, .. } =
+                removal(viewport, logical, world, BRUSH_RADIUS_POINTS)?
+            else {
+                return None;
+            };
+            Some(Stroke::DepleteField {
+                center,
+                radius,
+                fraction: settings.fraction(brush)?,
+                carrier: if brush == Brush::DepleteNutrient {
+                    FieldCarrier::Nutrient
+                } else {
+                    FieldCarrier::Trail
+                },
+            })
+        }
         Brush::Introduction => Some(Stroke::Introduction {
             cell: cell()?,
             count: settings.count(),
             energy: supplies.founder_energy,
         }),
+        Brush::Cloning => Some(Stroke::Cloning {
+            donor: supplies.donor?,
+            cell: cell()?,
+            count: settings.clone_count(),
+            energy: supplies.founder_energy,
+        }),
         Brush::Removal => removal(viewport, logical, world, BRUSH_RADIUS_POINTS)
             .map(|made| made.disposed(settings.disposition())),
+        // Source edits need the selected source's current draft, which
+        // the host owns; ordinary brush supplies never invent one.
+        Brush::Source => None,
     }
 }
 
@@ -466,12 +741,12 @@ pub fn drawn(
     )
 }
 
-/// A disk drawn by the energy, material or removal brush, with exactly
-/// [`drawn`]'s geometry. Energy and material add the supplied amount once
+/// A disk drawn by an energy, material, trail, depletion or removal brush, with exactly
+/// [`drawn`]'s geometry. Energy, material and trail add the supplied amount once
 /// across the disk's cell centres, with the containing cell as fallback
 /// for a disk too small to reach any centre. The material's direction and
 /// the amount are captured in the stroke; no material means no stroke.
-/// The introduction brush does not draw a disk.
+/// The introduction and cloning brushes do not draw a disk.
 #[must_use]
 pub fn drawn_brush(
     brush: Brush,
@@ -496,12 +771,28 @@ pub fn drawn_brush(
             amount: supplies.settings.amount(brush)?,
             direction: supplies.material?,
         }),
+        Brush::Trail => Some(Stroke::TrailRegion {
+            center,
+            radius,
+            amount: supplies.settings.amount(brush)?,
+            direction: trail_for(&supplies.material?)?,
+        }),
+        Brush::DepleteNutrient | Brush::DepleteTrail => Some(Stroke::DepleteField {
+            center,
+            radius,
+            fraction: supplies.settings.fraction(brush)?,
+            carrier: if brush == Brush::DepleteNutrient {
+                FieldCarrier::Nutrient
+            } else {
+                FieldCarrier::Trail
+            },
+        }),
         Brush::Removal => Some(Stroke::Removal {
             center,
             radius,
             disposition: supplies.settings.disposition(),
         }),
-        Brush::Introduction => None,
+        Brush::Introduction | Brush::Cloning | Brush::Source => None,
     }
 }
 
@@ -543,8 +834,19 @@ pub enum Preview {
     /// The material brush over the world with no material: no organism is
     /// selected, or its affinity has not been read yet.
     NoMaterial,
+    /// The current world has no trail carrier. Set by the presentation
+    /// controller before a trail tool can be armed; no stroke is submitted.
+    TrailUnavailable,
+    /// A trail-depletion request in a world without the trail carrier.
+    TrailDepletionUnavailable,
+    /// No selected affinity with a nonzero, finite eight-component trail tail.
+    NoTrailMaterial,
+    /// Cloning over the world with no selected donor. No command is made.
+    NoDonor,
     /// A valid material disk is being drawn, but no material is selected.
     DrawnNoMaterial,
+    /// A valid trail disk is being drawn without an available trail direction.
+    DrawnNoTrailMaterial,
     /// A brush's disk being drawn by a drag: what a release with
     /// the pointer where it is applies.
     Drawn {
@@ -582,6 +884,18 @@ pub fn preview(
             && viewport.logical_to_world(at, logical).is_some() =>
         {
             Preview::NoMaterial
+        }
+        None if brush == Brush::Cloning
+            && supplies.donor.is_none()
+            && viewport.logical_to_world(at, logical).is_some() =>
+        {
+            Preview::NoDonor
+        }
+        None if brush == Brush::Trail
+            && supplies.material.as_ref().and_then(trail_for).is_none()
+            && viewport.logical_to_world(at, logical).is_some() =>
+        {
+            Preview::NoTrailMaterial
         }
         None => Preview::OffWorld,
     }
@@ -633,6 +947,12 @@ pub fn drawing_brush(
         {
             Preview::DrawnNoMaterial
         }
+        None if brush == Brush::Trail
+            && supplies.material.as_ref().and_then(trail_for).is_none()
+            && drawn(viewport, logical, center, edge).is_some() =>
+        {
+            Preview::DrawnNoTrailMaterial
+        }
         None => Preview::Drawn { stroke: None },
     }
 }
@@ -657,7 +977,9 @@ pub fn preview_region(preview: &Preview) -> Option<Region> {
         (
             Stroke::Removal { center, radius, .. }
             | Stroke::EnergyRegion { center, radius, .. }
-            | Stroke::MaterialRegion { center, radius, .. },
+            | Stroke::MaterialRegion { center, radius, .. }
+            | Stroke::TrailRegion { center, radius, .. }
+            | Stroke::DepleteField { center, radius, .. },
             None,
         ) => RegionShape::Disc {
             center: *center,
@@ -667,7 +989,7 @@ pub fn preview_region(preview: &Preview) -> Option<Region> {
     };
     Some(Region {
         shape,
-        effect: if matches!(stroke, Stroke::Removal { .. }) {
+        effect: if matches!(stroke, Stroke::Removal { .. } | Stroke::DepleteField { .. }) {
             RegionEffect::Removes
         } else {
             RegionEffect::Adds

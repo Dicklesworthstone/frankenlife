@@ -6,7 +6,7 @@
 //! `World::admit_memory` makes for every host: the command line's runs and
 //! renders and the Studio.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The heap the runtime, the session, its records, the store's database and
 /// the device driver hold apart from the world, its backend, its observers
@@ -15,7 +15,7 @@ pub const RESERVE_BYTES: u64 = 64 << 20;
 
 /// The peak-memory preflight's decision (plan §19.4), reported in a run's
 /// start record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryAdmission {
     /// `[execution] maximum_total_bytes`.
     pub budget_bytes: u64,

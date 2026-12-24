@@ -35,7 +35,7 @@ experiment knows what already ran and a report can list every run.
 - `Step` and `Flow`, and the constants `STORE_FORMAT` and `MANIFEST_FILE_MAX_BYTES`.
 - In `flife-core`: `checkpoint::CheckpointManifest` and `ManifestEntry`, which verify a container's sealed prefix
   without its payload (`CheckpointReader::parse` now builds on them), and the `storage-failed` error class.
-- `CommandJournal` (FL-036) with `open`, `path`, `session`, `modes`, `watermarks`, `index_checkpoint`,
+- `CommandJournal` (FL-036) with `open`, `path`, `session`, `modes`, `watermarks`, `index_checkpoint`, `snapshot_to`,
   `checkpoints` and `runs`, implementing `flife_runtime::Journal` (`open_run`, `append`); `IndexedCheckpoint`; and
   `CATALOG_FORMAT`.
 - FL-038: `ChunkStore::stream`, `stream_observed`, `commit`, `verify` and `retain_intact`; `Stream` (a
@@ -126,7 +126,9 @@ experiment knows what already ran and a report can list every run.
   its declared length (`None` when the manifest names no such chunk), for `CheckpointReader::parse_streamed`,
   which verifies it as it is read. `latest_valid_streaming(family, accept)` is `latest_valid` over it. Both skip
   in the same order and for the same reasons; a streamed chunk damaged in the store is refused by the reader's
-  stream, so its checkpoint is skipped as `latest_valid` would skip it. The command line restores this way.
+  stream, so its checkpoint is skipped as `latest_valid` would skip it.
+- `load_streams(sequence, families)` returns the retained bytes and independent length-limited files keyed by
+  family. Saved runs select the field and genome families and verify both as the world decodes.
 - `retain(n)` counts the newest `n` checkpoints that load and are accepted. It removes every manifest older than
   the oldest of them, then every chunk file that no remaining parseable manifest names. Invalid manifests newer
   than the oldest kept one stay, for inspection. With fewer than `n` valid checkpoints nothing is removed, and
@@ -156,10 +158,20 @@ experiment knows what already ran and a report can list every run.
 - `checkpoints` indexes chunk-store publications by `(session, sequence)`; re-indexing the same row is a no-op and
   a different row for the same sequence is refused. The index never makes a checkpoint resumable: recovery asks the
   chunk store (`latest_valid`), whose manifests stay the authority (§16.6).
+- A process killed after a commit reached the write-ahead log, but before the shared index advertised it, leaves a
+  log the next commit is refused over (`BusyRecovery`, after FrankenSQLite's own busy wait). That transaction is run
+  once more, because the recovery happens when a transaction begins; a second refusal is `storage-failed`. The
+  experiment catalog's transactions follow the same rule.
 - The connection is `!Send`, so the journal is opened on the thread that uses it (the session's writer thread),
   and its async calls are driven by `flife_runtime::block_on_inline`, never on an Asupersync runtime thread.
   `CommandJournal::drop` cleanly checkpoints the FrankenSQLite WAL (`close_in_place` with fallback) so closing a
   run does not leave orphaned WAL state behind.
+- `CommandJournal::snapshot_to` rebuilds only the bound session in an independent new catalog through the logical
+  journal API, preserving pending acceptances, ordered outcomes, branch lineage/origin and checkpoint index. It
+  refuses every existing destination, including an empty file or symlink, and explicitly closes the rebuilt database
+  before success. The caller holds the source store's writer lock and stages the destination; copying checkpoint
+  files and publishing the whole run directory remain the caller's responsibility. A failed write can leave a
+  partial destination, which must not be published.
 - FL-039, branches:
   - `lineage` holds each branch session's forks, keyed by `(session, depth)`, root first. A fork row holds the
     parent session, the admissions it had made, the tick and the parent checkpoint's SHA-256.
@@ -271,7 +283,7 @@ and `field-ecology-v2` worlds (`v2_model_checkpoint_and_stream_round_trip` and
     caught on their first run. One (`commit` not refusing a chunk still open) survived until the open-chunk
     refusal case was added.
 
-- `tests/journal.rs` (FL-036 and later, 16 tests; about 3 s), against FL-013's 48-founder ecology with Appendix A's
+- `tests/journal.rs` (FL-036 and later, 23 tests), against FL-013's 48-founder ecology with Appendix A's
   `write-ahead-before-apply` durability, sessions on Asupersync's native runtime with the journal's writer thread
   (including `held_step_wakes_when_control_consumes_final_journal_receipt` and
   `dropping_command_journal_checkpoints_wal_cleanly`).
@@ -350,8 +362,15 @@ and `field-ecology-v2` worlds (`v2_model_checkpoint_and_stream_round_trip` and
       outcome;
     - it refuses a parent-session acceptance after the fork, and recording the branch twice;
     - reopened, it reads back the history in order, the lineage, the origin and one run;
+    - a logical snapshot keeps that history, lineage and origin, and completing a copied pending command leaves
+      the source unchanged;
     - no fork, an inherited acceptance of the branch's session, and an outcome out of turn are each refused, with
       nothing recorded.
+  - `journal_snapshots_preserve_pending_history_and_accept_independent_writes`: a still-open source journal with
+    pending, applied and cancelled commands and checkpoint index rows is copied and reopened independently. Only
+    the bound session is copied; later source and destination writes leave each other's history unchanged.
+  - `journal_snapshots_refuse_unbound_and_existing_destinations`: no bound session creates no destination; an
+    empty file, occupied file, directory, dangling symlink and the source catalog itself are refused unchanged.
 
 `tests/experiment_catalog.rs` (3 tests, FL-041, including `dropping_experiment_catalog_checkpoints_wal_cleanly`):
 - `the_catalog_keeps_each_run_once_in_run_order_across_reopening`: four rows (reached, error, capacity-paused,
@@ -402,7 +421,8 @@ file-backed engine), one writer thread per session, one session per database at 
   correctly but do not decode (a writer bug, never damage) would be kept. `latest_valid` still restores.
 - No RaptorQ or other error correction: damage is detected and recovery falls back, but damaged bytes are not
   reconstructed (§16.7).
-- FL-041: the experiment catalog is written by one process at a time; two processes continuing one experiment
-  directory are not prevented (no lock) or tested. `CommandJournal::open` writes only its format marker and verifies
+- FL-041: `flife-cli` holds an exclusive experiment-directory writer lease across catalog and artifact changes;
+  direct callers of the lower-level `ExperimentCatalog::open` still supply their own writer coordination.
+  `CommandJournal::open` writes only its format marker and verifies
   `CATALOG_FORMAT` before creating run-catalog tables, so pointing it at an experiment catalog refuses with
   `SchemaMismatch` without creating empty journal tables.

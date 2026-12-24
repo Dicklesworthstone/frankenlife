@@ -18,11 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use flife_cli::{
-    BranchOptions, CancelToken, CheckpointMode, ColorMapping, ControllerChoice, DiscoverOptions,
-    Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome, EnsembleStage, Experiment,
-    FieldMapping, Injection, InspectOptions, Introduction, Look, Material, Particles, Persistence,
-    RegionInjection, RegionMaterial, Removal, ResumeOptions, RunOptions, ScheduledCommand,
-    Selection, ShardSpec, SourceEdit, Stop, StoreDurability, Style, TransplantOptions, Until,
+    BranchOptions, CancelToken, CheckpointMode, CloneIntroduction, ColorMapping, CompareOptions,
+    ControllerChoice, DiscoverOptions, Discovery, ERROR_SCHEMA, EnsembleOptions, EnsembleOutcome,
+    EnsembleStage, Experiment, FieldMapping, Injection, InspectOptions, Introduction, Look,
+    Material, Particles, Persistence, RegionFieldRemoval, RegionInjection, RegionMaterial,
+    RegionTrail, Removal, ResumeCommands, ResumeOptions, RunOptions, ScheduledCommand, Selection,
+    ShardSpec, SourceEdit, SourceShift, Stop, StoreDurability, Style, TransplantOptions, Until,
     Validation,
 };
 
@@ -34,7 +35,7 @@ struct DiscoverRecord<'a> {
     #[serde(flatten)]
     discovery: &'a Discovery,
 }
-use flife_core::{FeatureOverride, ValidatedConfig};
+use flife_core::{CoreError, FeatureOverride, ValidatedConfig};
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
@@ -97,7 +98,7 @@ impl RefusedFeatureFlags {
     }
 }
 
-/// Area brushes and source edits available both when founding and when branching.
+/// Additional interventions available when founding, branching or resuming.
 #[derive(Debug, clap::Args)]
 struct RegionBrushFlags {
     /// Share AMOUNT total energy across cell centres in a periodic disk;
@@ -119,6 +120,125 @@ struct RegionBrushFlags {
     /// norm at most one. Repeatable; numbered after region brush commands.
     #[arg(long = "edit-source", value_name = "TICK:SOURCE:POWER:K=V,...")]
     source_edits: Vec<SourceEdit>,
+    /// Introduce COUNT exact copies of DONOR's genome into field cell X,Y,
+    /// each endowed with ENERGY. DONOR is resolved at committed TICK; an
+    /// absent donor or insufficient capacity introduces none. Each clone
+    /// has a fresh identity, lineage and controller state. Repeatable;
+    /// numbered after source-edit commands.
+    #[arg(long = "clone", value_name = "TICK:DONOR:X,Y:COUNT:ENERGY")]
+    clones: Vec<CloneIntroduction>,
+    /// Translate zero-based SOURCE's trajectory by DX,DY world units at
+    /// TICK, wrapping around the world. Keeps its motion phase, power and
+    /// chemistry. Repeatable; numbered after clone commands.
+    #[arg(long = "shift-source", value_name = "TICK:SOURCE:DX,DY")]
+    source_shifts: Vec<SourceShift>,
+    /// Share AMOUNT external energy and an eight-component trail signal
+    /// across a periodic disk. Requires a world with the trail carrier;
+    /// K is 0..7 and direction norm is at most one (0=0 gives energy only).
+    /// Repeatable; numbered after every existing command group.
+    #[arg(
+        long = "inject-trail-region",
+        value_name = "TICK:X,Y:RADIUS:AMOUNT:K=V,..."
+    )]
+    trail_regions: Vec<RegionTrail>,
+    /// Remove FRACTION (0..=1) of the nutrient or trail carrier from a
+    /// periodic disk, scaling energy and composition together. Zero is a
+    /// no-op; one erases the carrier. Keeps organisms and the other carrier.
+    /// Repeatable; numbered after every existing command group.
+    #[arg(
+        long = "remove-field-region",
+        value_name = "TICK:CARRIER:X,Y:RADIUS:FRACTION"
+    )]
+    field_removals: Vec<RegionFieldRemoval>,
+}
+
+impl RegionBrushFlags {
+    fn commands(
+        &self,
+        injections: &[Injection],
+        materials: &[Material],
+        removals: &[Removal],
+        introductions: &[Introduction],
+    ) -> Vec<ScheduledCommand> {
+        let mut commands = ScheduledCommand::listed_with_sources(
+            injections,
+            materials,
+            removals,
+            introductions,
+            &self.region_injections,
+            &self.region_materials,
+            &self.source_edits,
+        );
+        commands.extend(self.clones.iter().copied().map(ScheduledCommand::from));
+        commands.extend(
+            self.source_shifts
+                .iter()
+                .copied()
+                .map(ScheduledCommand::from),
+        );
+        commands.extend(
+            self.trail_regions
+                .iter()
+                .copied()
+                .map(ScheduledCommand::from),
+        );
+        commands.extend(
+            self.field_removals
+                .iter()
+                .copied()
+                .map(ScheduledCommand::from),
+        );
+        commands
+    }
+}
+
+/// Additional interventions for an existing run. Reuses the founding and
+/// branching parsers and their established command-group order.
+#[derive(Debug, clap::Args)]
+struct ResumeCommandFlags {
+    /// First command identity; by default append after every recovered ID.
+    /// Reuse this value with identical flags to retry a previous invocation
+    /// without applying its accepted commands twice.
+    #[arg(long = "command-id-start", value_name = "ID")]
+    first_id: Option<u64>,
+    /// Cancel an accepted command before it applies; repeatable. Cancellations
+    /// run before additions and persist even with --ticks 0. Repeating an
+    /// already requested cancellation is safe; applied or unknown IDs fail.
+    #[arg(long = "cancel-command", value_name = "ID")]
+    cancellations: Vec<u64>,
+    /// Inject energy at an absolute committed boundary. The current boundary
+    /// is allowed when still open. Repeatable; numbered first.
+    #[arg(long = "inject", value_name = "TICK:X,Y:AMOUNT")]
+    injections: Vec<Injection>,
+    /// Inject energy with signed composition at an absolute boundary;
+    /// repeatable, numbered after --inject.
+    #[arg(long = "inject-material", value_name = "TICK:X,Y:AMOUNT:K=V,...")]
+    materials: Vec<Material>,
+    /// Remove organisms in a periodic disk at an absolute boundary;
+    /// DISPOSITION is remove, dissipate or recycle. Numbered after material.
+    #[arg(long = "remove", value_name = "TICK:X,Y:RADIUS:DISPOSITION")]
+    removals: Vec<Removal>,
+    /// Introduce endowed founder organisms at an absolute boundary;
+    /// repeatable, numbered after --remove.
+    #[arg(long = "introduce", value_name = "TICK:X,Y:COUNT:ENERGY")]
+    introductions: Vec<Introduction>,
+    #[command(flatten)]
+    regions: RegionBrushFlags,
+}
+
+impl ResumeCommandFlags {
+    fn commands(&self) -> ResumeCommands {
+        ResumeCommands {
+            first_id: self.first_id,
+            cancellations: self.cancellations.clone(),
+            commands: self.regions.commands(
+                &self.injections,
+                &self.materials,
+                &self.removals,
+                &self.introductions,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -153,13 +273,18 @@ enum Command {
         features: FeatureFlags,
     },
     /// Run a configuration headlessly through the session owner, printing
-    /// NDJSON records.
+    /// NDJSON records. With --run-dir, SIGINT or SIGTERM saves the committed
+    /// world and pending commands before exiting with status 1.
     Run {
         /// The configuration or preset, as TOML.
         config: PathBuf,
-        /// Ticks to publish.
-        #[arg(long, default_value_t = 1024)]
+        /// Ticks to publish when no wall-time interval is selected.
+        #[arg(long, default_value_t = 1024, conflicts_with = "wall_seconds")]
         ticks: u64,
+        /// Run for this many elapsed seconds after setup. Finish the current
+        /// tick and save the closing checkpoint when using --run-dir.
+        #[arg(long, value_name = "SECONDS")]
+        wall_seconds: Option<NonZeroU64>,
         /// Print a progress record every this many ticks; 0 for none.
         #[arg(long, default_value_t = 128)]
         every: u64,
@@ -169,6 +294,11 @@ enum Command {
         /// configuration's `[persistence] metrics_interval_ticks` is not read.
         #[arg(long, default_value_t = 0)]
         metrics_every: u64,
+        /// Preserve bounded descendant counts and ancestry paths from
+        /// founding through checkpoints and resume. Does not change the
+        /// scientific state; its memory is admitted before running.
+        #[arg(long)]
+        trace_ancestry: bool,
         /// Threads for the organism phases, replacing `[execution]
         /// cpu_workers`; `auto` for one per available core, up to 16. No
         /// result depends on it.
@@ -223,13 +353,21 @@ enum Command {
         features: FeatureFlags,
     },
     /// Continue the run in a run directory from its newest checkpoint that
-    /// restores, replaying its command journal, to a committed tick.
+    /// restores, replaying its command journal, to a committed tick. SIGINT
+    /// or SIGTERM saves the current committed boundary for another resume.
     Resume {
         /// The run directory `flife run --run-dir` made.
         run_dir: PathBuf,
         /// The committed tick to reach.
-        #[arg(long)]
-        until: u64,
+        #[arg(
+            long,
+            required_unless_present = "wall_seconds",
+            conflicts_with = "wall_seconds"
+        )]
+        until: Option<u64>,
+        /// Run for this many elapsed seconds after restoring and admitting commands.
+        #[arg(long, value_name = "SECONDS")]
+        wall_seconds: Option<NonZeroU64>,
         /// Print a progress record at every multiple of this tick; 0 for
         /// none.
         #[arg(long, default_value_t = 128)]
@@ -240,6 +378,10 @@ enum Command {
         /// configuration's `[persistence] metrics_interval_ticks` is not read.
         #[arg(long, default_value_t = 0)]
         metrics_every: u64,
+        /// Begin ancestry tracing if the saved world has no index.
+        /// Saved ancestry continues even when this flag is omitted.
+        #[arg(long)]
+        trace_ancestry: bool,
         /// Threads for the organism phases: a count or `auto`. No result
         /// depends on it.
         #[arg(long, value_parser = parse_workers)]
@@ -252,6 +394,8 @@ enum Command {
         #[command(flatten)]
         checkpoints: CheckpointFlags,
         #[command(flatten)]
+        commands: ResumeCommandFlags,
+        #[command(flatten)]
         refused_features: RefusedFeatureFlags,
     },
     /// Advance the run in a run directory TICKS committed ticks past its
@@ -263,9 +407,10 @@ enum Command {
     Step {
         /// The run directory `flife run --run-dir` made.
         run_dir: PathBuf,
-        /// Committed ticks to advance; at least 1.
-        #[arg(long, default_value = "1")]
-        ticks: NonZeroU64,
+        /// Committed ticks to advance; 0 saves command changes at the
+        /// recovered boundary without advancing beyond journal replay.
+        #[arg(long, default_value_t = 1)]
+        ticks: u64,
         /// Print a progress record at every multiple of this tick; 0 for
         /// none.
         #[arg(long, default_value_t = 1)]
@@ -275,6 +420,10 @@ enum Command {
         /// every multiple of this tick and at the end; 0 for none. `[persistence] metrics_interval_ticks` is not read.
         #[arg(long, default_value_t = 0)]
         metrics_every: u64,
+        /// Begin ancestry tracing if the saved world has no index.
+        /// Saved ancestry continues even when this flag is omitted.
+        #[arg(long)]
+        trace_ancestry: bool,
         /// Threads for the organism phases: a count or `auto`. No result
         /// depends on it.
         #[arg(long, value_parser = parse_workers)]
@@ -286,11 +435,13 @@ enum Command {
         #[command(flatten)]
         checkpoints: CheckpointFlags,
         #[command(flatten)]
+        commands: ResumeCommandFlags,
+        #[command(flatten)]
         refused_features: RefusedFeatureFlags,
     },
     /// Branch a run directory at one of its checkpoints into a new run
     /// directory: a control branch, or with `--inject`, `--inject-material`,
-    /// `--remove` or `--introduce` an intervention branch. Continue it with `flife resume`.
+    /// `--remove`, `--introduce` or `--clone` an intervention branch. Continue it with `flife resume`.
     Branch {
         /// The run directory to branch.
         parent: PathBuf,
@@ -304,6 +455,11 @@ enum Command {
         /// name if omitted.
         #[arg(long)]
         name: Option<String>,
+        /// Complete child configuration with compatible changes to emission,
+        /// mutation, energy costs or a registered control of the same model
+        /// family. Seed, controller ABI, cadence, features and quotas stay fixed.
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// The branch's own command: energy into a field cell at a
         /// committed tick at or after the checkpoint's, written
         /// `TICK:X,Y:AMOUNT`; repeatable.
@@ -337,6 +493,30 @@ enum Command {
         #[arg(long, default_value = "power-loss", value_parser = parse_durability)]
         checkpoint_durability: StoreDurability,
     },
+    /// Compare related runs at aligned committed ticks without changing either
+    /// saved run: siblings, cousins sharing a recorded fork, or an ancestor
+    /// retaining its descendant's exact fork checkpoint. Differences are
+    /// treatment minus control.
+    Compare {
+        /// The control run directory.
+        control: PathBuf,
+        /// The treatment run directory, with verified common checkpoint ancestry.
+        treatment: PathBuf,
+        /// First committed tick to compare, at or after both sessions' forks.
+        #[arg(long)]
+        at: u64,
+        /// Final committed tick, included even between sampling intervals.
+        /// Omit to compare only --at.
+        #[arg(long)]
+        until: Option<u64>,
+        /// Sample every this many ticks relative to --at.
+        #[arg(long, default_value = "1")]
+        every: NonZeroU64,
+        /// Also compare organisms, founder lineages and field carriers inside
+        /// the same periodic disk at every sampled tick (world units).
+        #[arg(long, value_name = "X,Y,RADIUS")]
+        region: Option<flife_cli::Disk>,
+    },
     /// Run an experiment specification's conditions over its discovery
     /// and held-out seeds into an experiment directory, cataloging every
     /// run, and write its report. Continues the experiment the directory
@@ -348,8 +528,11 @@ enum Command {
         /// experiment.
         #[arg(long)]
         out: PathBuf,
-        /// Threads for each run's organism phases: a count or `auto`. No
-        /// result depends on it.
+        /// Threads per world's organism phases: a count or `auto`. If omitted,
+        /// --parallel 1 keeps each condition's configured count; larger
+        /// parallelism shares one automatic host budget (at most 16 workers).
+        /// Explicit values, including `auto`, apply separately to each world.
+        /// No scientific result depends on this choice.
         #[arg(long, value_parser = parse_workers)]
         cpu_workers: Option<NonZeroUsize>,
         /// Where due controllers are evaluated: `metal`, `cpu`, `torch` or
@@ -357,10 +540,18 @@ enum Command {
         /// No result depends on it.
         #[arg(long, default_value = "auto")]
         controllers: ControllerChoice,
-        /// Concurrent independent worlds supervised under Asupersync (FL-057,
-        /// plan §20.4). Default `1`. No scientific result depends on it.
+        /// Maximum concurrent independent worlds supervised under Asupersync
+        /// (FL-057, plan §20.4). Without --cpu-workers, the automatic CPU budget
+        /// also limits this count. An experiment-workers record reports the
+        /// admitted concurrency. Default `1`; scientific results are unchanged.
         #[arg(long, default_value = "1")]
         parallel: NonZeroUsize,
+        /// Shared byte allowance for concurrent worlds. Each slot reserves
+        /// the largest pending condition's execution.maximum_total_bytes;
+        /// concurrency is reduced to fit, or refused if one world cannot fit.
+        /// Bounds declared world reservations, not total process resident memory.
+        #[arg(long, value_name = "BYTES")]
+        memory_budget_bytes: Option<NonZeroU64>,
         /// Run only deterministic shard `K/N` (`1 <= K <= N`) of the planned
         /// jobs so independent machines execute disjoint slices (FL-057).
         #[arg(long)]
@@ -378,6 +569,14 @@ enum Command {
         /// runs without executing missing jobs (refuses if any run is missing).
         #[arg(long)]
         report_only: bool,
+        /// Keep each completed world's final checkpoint in a normal run
+        /// directory for inspect, resume, branch, render and discover. Paths
+        /// are printed as experiment-world records. Incomplete jobs restart
+        /// from founding on retry; existing attempts are never overwritten.
+        /// Requires persistence.preserve_pinned_discoveries=true in every
+        /// condition so later continuation keeps the experiment checkpoint.
+        #[arg(long)]
+        retain_worlds: bool,
         #[command(flatten)]
         features: FeatureFlags,
     },
@@ -394,26 +593,74 @@ enum Command {
         #[arg(required = true, num_args = 2..)]
         experiments: Vec<PathBuf>,
     },
-    /// Print committed state as JSON/NDJSON from either a V1/V2 run directory
-    /// checkpoint (header, every live organism in identity order, plus optional
-    /// `--field`, `--weights`, and `--diagnostics`) or a sealed single-file
-    /// V3–V7 cellular checkpoint (`.flv7`/`.flv6`/`.flv5`/`.v6`/`.v4`, with
-    /// optional `--weights <ID>`).
+    /// Stream paired metric trajectories from one experiment directory,
+    /// read-only, as versioned NDJSON. Verifies recorded artifacts first;
+    /// aligns actual committed ticks without interpolation or rerunning worlds.
+    Trajectories {
+        /// The experiment directory that `flife experiment` created.
+        directory: PathBuf,
+        /// Select measures in output order; repeat or separate names with commas.
+        /// Defaults to population, field_energy, organism_energy, live_lineages,
+        /// and lineage_entropy. Complete carrier choices are nutrient_energy
+        /// and trail_energy (undefined when unavailable). Sampled choices include mean_speed,
+        /// moving_fraction, occupied_fraction, organism_morisita,
+        /// organism_morans_i, field_gini, field_morans_i, and
+        /// field_top_decile_share. Experiments recorded with regional_metrics
+        /// also support region_live, region_lineages_alive, region_cells,
+        /// region_organism_energy, region_field_energy, region_nutrient_energy,
+        /// region_trail_energy, and region_total_energy in their declared disk.
+        /// Cumulative choices sum recorded windows from tick zero: cumulative_births,
+        /// cumulative_deaths, cumulative_attempted_births, cumulative_refused_births,
+        /// cumulative_emission_paid, cumulative_uptake_granted, cumulative_injected,
+        /// cumulative_removed, and cumulative_dissipated. These are totals, not rates.
+        #[arg(long = "measure", value_name = "NAME", value_delimiter = ',')]
+        measures: Vec<String>,
+        /// Include exact control/treatment values and differences for every
+        /// declared seed, alongside the summary. Missing observations remain
+        /// distinct from recorded undefined measures; one-sided values are kept.
+        #[arg(long)]
+        per_seed: bool,
+    },
+    /// Print committed state as NDJSON, from a V1/V2 run directory or a sealed
+    /// single-file V3–V7 checkpoint (`.flv7`/`.flv6`/`.flv5`/`.v6`/`.v4`).
+    /// A run directory prints an exact historical tick: a header, every live
+    /// organism in identity order, with `--field` the field's energy plane,
+    /// with `--weights` an organism's whole controller, and with
+    /// `--diagnostics` read-only V2 tissue geometry and `so2-motor`
+    /// neural-agency diagnostics. A V3–V7 file prints its summary, with
+    /// optional `--weights <ID>`.
     Inspect {
         /// The V1/V2 run directory or sealed single-file V3–V7 checkpoint.
         run_dir: PathBuf,
-        /// The committed tick of the checkpoint; the newest that restores
-        /// if omitted.
+        /// An exact committed tick, replayed from retained checkpoints and
+        /// command history; the newest checkpoint that restores if omitted.
         #[arg(long)]
         at: Option<u64>,
+        /// Print rows only for these live organism IDs, once per ID in
+        /// ascending order. The header always describes the whole world.
+        #[arg(long = "organism", value_name = "ID", conflicts_with = "summary")]
+        organisms: Vec<u64>,
+        /// Omit organism rows. May be combined with --field, --weights,
+        /// --ancestry or --diagnostics.
+        #[arg(long)]
+        summary: bool,
         /// Also print the field's energy plane, row-major.
         #[arg(long)]
         field: bool,
+        /// Measure counts and energy in a periodic disk at the inspected
+        /// tick. With --summary only the header and requested details print.
+        #[arg(long, value_name = "X,Y,RADIUS")]
+        region: Option<flife_cli::Disk>,
         /// Also print this organism's whole controller: each layer's
         /// weights and biases as stored. Repeatable; printed in the order
         /// given.
         #[arg(long = "weights", value_name = "ORGANISM")]
         weights: Vec<u64>,
+        /// Report retained descendants and ancestor paths for this live
+        /// organism. Repeatable, up to 256 requests; requires saved ancestry
+        /// from Studio or --trace-ancestry. Reports when tracing began.
+        #[arg(long = "ancestry", value_name = "ORGANISM")]
+        ancestry: Vec<u64>,
         /// Also print read-only `V2-10` / `V2-17` periodic tissue geometry
         /// and `so2-motor` neural-agency diagnostics from the restored world.
         #[arg(long)]
@@ -422,6 +669,18 @@ enum Command {
         /// diagnostics (defaults to `[contact] diameter` when configured).
         #[arg(long, value_name = "WORLD_UNITS", requires = "diagnostics")]
         diameter: Option<f64>,
+    },
+    /// List accepted commands, original payloads and terminal outcomes from
+    /// a run's recovered checkpoint and journal, without advancing the run.
+    Commands {
+        /// The run directory.
+        run_dir: PathBuf,
+        /// Select an accepted identity; repeatable. Unknown identities fail.
+        #[arg(long = "id", value_name = "ID")]
+        ids: Vec<u64>,
+        /// Show only unfinished commands, including sealed commands.
+        #[arg(long)]
+        pending: bool,
     },
     /// Save a discovery (plan §14.5) of a run directory's checkpoint into a
     /// new bundle directory: `discovery.json` (source reference,
@@ -505,6 +764,11 @@ enum Command {
         /// units; snapped to the nearest whole-cell move.
         #[arg(long, value_name = "X,Y", value_parser = parse_position)]
         at: [f64; 2],
+        /// Transfer the whole colony (whole), only its organisms (organisms),
+        /// or only its surrounding field (field). The other host component
+        /// is preserved, allowing controlled tests of environmental dependence.
+        #[arg(long, default_value = "whole", value_name = "COMPONENTS", value_parser = parse_graft_contents)]
+        contents: flife_cli::GraftContents,
         /// The transplant's name, part of its identity; the new directory's
         /// name if omitted.
         #[arg(long)]
@@ -531,7 +795,12 @@ enum Command {
         run_dir: Option<PathBuf>,
         /// Start at this exact committed tick of the run, reconstructing
         /// it from an earlier checkpoint and its recorded commands.
-        #[arg(long, value_name = "TICK", requires = "run_dir", conflicts_with = "config")]
+        #[arg(
+            long,
+            value_name = "TICK",
+            requires = "run_dir",
+            conflicts_with = "config"
+        )]
         at: Option<u64>,
         /// Ticks to run after the first frame.
         #[arg(long, default_value_t = 1280)]
@@ -563,7 +832,11 @@ enum Command {
         /// Encode the frames into this MP4 with ffmpeg.
         #[arg(long)]
         video: Option<PathBuf>,
-        /// The video's frames per second.
+        /// Publish a hash-verified recording for the offline browser viewer.
+        /// --out must name a new directory.
+        #[arg(long)]
+        recording: bool,
+        /// Playback frames per second for the video or recording.
         #[arg(long, default_value_t = 30)]
         fps: u32,
         /// What the organisms' colour means: `lineage`, `energy`,
@@ -864,10 +1137,7 @@ enum V3Action {
         frames_json: Option<PathBuf>,
     },
     /// Verify cross-backend parity between two Checkpoint v4 files.
-    Parity {
-        ckpt_a: PathBuf,
-        ckpt_b: PathBuf,
-    },
+    Parity { ckpt_a: PathBuf, ckpt_b: PathBuf },
     /// Supervise the native CUDA `field-ecology-v3` worker (`cuda/flife_cuda_v3`).
     CudaRun {
         #[arg(long, default_value = "cuda/flife_cuda_v3")]
@@ -1017,10 +1287,7 @@ enum V4Action {
         frames_json: Option<PathBuf>,
     },
     /// Verify Gate G4 cross-backend parity between two Checkpoint v6 files.
-    Parity {
-        ckpt_a: PathBuf,
-        ckpt_b: PathBuf,
-    },
+    Parity { ckpt_a: PathBuf, ckpt_b: PathBuf },
     /// Supervise the native CUDA `field-ecology-v4` worker (`cuda/flife_cuda_v4`).
     CudaRun {
         #[arg(long, default_value = "cuda/flife_cuda_v4")]
@@ -1185,9 +1452,7 @@ enum V5Action {
         frames_json: Option<PathBuf>,
     },
     /// Print detailed morphology, COM-speed, organ-differentiation, and top-body stats for a Checkpoint v7.
-    Stats {
-        ckpt: PathBuf,
-    },
+    Stats { ckpt: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1267,9 +1532,7 @@ enum V6Action {
         ab: Vec<String>,
     },
     /// Compute the deterministic 5-Axis Emergence & Darwinian Scorecard for a Checkpoint v8.
-    Score {
-        ckpt: PathBuf,
-    },
+    Score { ckpt: PathBuf },
     /// Render one `.v6epoch` or Checkpoint v8 (`FLV6FILE`) to a Power-Diagram protoplasmic or diagnostic PNG.
     RenderEpoch {
         input: PathBuf,
@@ -1401,9 +1664,7 @@ enum V7Action {
         ab: Vec<String>,
     },
     /// Compute the un-gameable deterministic 4-Axis Emergence & Hollow-Lumen Scorecard for a Checkpoint v10.
-    Score {
-        ckpt: PathBuf,
-    },
+    Score { ckpt: PathBuf },
     /// Run a head-to-head neutral-arena Darwinian tournament pitting an early checkpoint against a late checkpoint.
     Tournament {
         early_ckpt: PathBuf,
@@ -1622,6 +1883,7 @@ fn main() -> ExitCode {
             controllers,
             render_threads,
             video,
+            recording,
             fps,
             color,
             look,
@@ -1644,6 +1906,7 @@ fn main() -> ExitCode {
                 (cpu_workers, controllers),
                 render_threads,
                 (video, camera),
+                recording,
                 fps,
                 (
                     color,
@@ -1670,8 +1933,10 @@ fn main() -> ExitCode {
         Command::Run {
             config,
             ticks,
+            wall_seconds,
             every,
             metrics_every,
+            trace_ancestry,
             cpu_workers,
             controllers,
             run_dir,
@@ -1704,59 +1969,93 @@ fn main() -> ExitCode {
                     ..defaults
                 }
             });
-            exit(flife_cli::run_with(
-                &config,
-                RunOptions {
-                    ticks,
-                    every,
-                    cpu_workers,
-                    controllers,
-                    metrics_every,
-                },
-                &ScheduledCommand::listed_with_sources(
-                    &injections,
-                    &materials,
-                    &removals,
-                    &introductions,
-                    &regions.region_injections,
-                    &regions.region_materials,
-                    &regions.source_edits,
+            let options = RunOptions {
+                ticks,
+                every,
+                cpu_workers,
+                controllers,
+                metrics_every,
+                trace_ancestry,
+            };
+            let scheduled = regions.commands(&injections, &materials, &removals, &introductions);
+            exit(match (wall_seconds, persistence) {
+                (Some(seconds), Some(persistence)) => run_with_signal_cancel(|token| {
+                    flife_cli::run_for_wall_seconds(
+                        &config,
+                        options,
+                        &scheduled,
+                        Some(&persistence),
+                        seconds,
+                        Some(token),
+                        print,
+                    )
+                }),
+                (Some(seconds), None) => flife_cli::run_for_wall_seconds(
+                    &config, options, &scheduled, None, seconds, None, print,
                 ),
-                persistence.as_ref(),
-                print,
-            ))
+                (None, Some(persistence)) => run_with_signal_cancel(|token| {
+                    flife_cli::run_saved_interruptibly(
+                        &config,
+                        options,
+                        &scheduled,
+                        &persistence,
+                        token,
+                        print,
+                    )
+                }),
+                (None, None) => flife_cli::run_with(&config, options, &scheduled, None, print),
+            })
         }
         Command::Branch {
             parent,
             run_dir,
             at,
             name,
+            config,
             injections,
             materials,
             removals,
             introductions,
             regions,
             checkpoint_durability,
-        } => match flife_cli::branch(
-            &parent,
-            &run_dir,
-            &BranchOptions {
-                at,
-                name,
-                commands: ScheduledCommand::listed_with_sources(
-                    &injections,
-                    &materials,
-                    &removals,
-                    &introductions,
-                    &regions.region_injections,
-                    &regions.region_materials,
-                    &regions.source_edits,
-                ),
-                durability: checkpoint_durability,
-            },
+        } => {
+            let config = match config.as_ref().map(|path| load(path, &[])).transpose() {
+                Ok(config) => config,
+                Err(code) => return code,
+            };
+            match flife_cli::branch_with_config(
+                &parent,
+                &run_dir,
+                &BranchOptions {
+                    at,
+                    name,
+                    commands: regions.commands(&injections, &materials, &removals, &introductions),
+                    durability: checkpoint_durability,
+                },
+                config.as_ref(),
+            ) {
+                Ok(record) => {
+                    print(&record);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
+        Command::Compare {
+            control,
+            treatment,
+            at,
+            until,
+            every,
+            region,
+        } => match flife_cli::compare_with_region(
+            &control,
+            &treatment,
+            &CompareOptions { at, until, every },
+            region,
         ) {
-            Ok(record) => {
-                print(&record);
+            Ok(comparison) => {
+                print(&comparison);
                 ExitCode::SUCCESS
             }
             Err(error) => fail(error.kind(), error.to_string()),
@@ -1836,6 +2135,7 @@ fn main() -> ExitCode {
             run_dir,
             config,
             at,
+            contents,
             name,
             checkpoint_durability,
             features: _,
@@ -1853,6 +2153,7 @@ fn main() -> ExitCode {
                 &run_dir,
                 &TransplantOptions {
                     at,
+                    contents,
                     name,
                     durability: checkpoint_durability,
                 },
@@ -1864,22 +2165,46 @@ fn main() -> ExitCode {
                 Err(error) => fail(error.kind(), error.to_string()),
             }
         }
+        Command::Commands {
+            run_dir,
+            ids,
+            pending,
+        } => match flife_cli::commands(&run_dir, &flife_cli::CommandsOptions { ids, pending }) {
+            Ok(listing) => {
+                print(&listing);
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error.kind(), error.to_string()),
+        },
         Command::Inspect {
             run_dir,
             at,
+            organisms,
+            summary,
             field,
+            region,
             weights,
+            ancestry,
             diagnostics,
             diameter,
         } => {
             let options = InspectOptions {
                 at,
+                organisms: (summary || !organisms.is_empty()).then_some(organisms),
                 field,
                 weights,
+                ancestry,
                 diagnostics,
                 diameter,
             };
             match flife_cli::inspect_cellular_checkpoint(&run_dir, &options) {
+                Ok(Some(_)) if region.is_some() => {
+                    return fail(
+                        "state-conflict",
+                        "--region applies to V1/V2 run directories, not to single-file V3–V7 checkpoints"
+                            .to_owned(),
+                    );
+                }
                 Ok(Some(cellular)) => {
                     print(&cellular);
                     return ExitCode::SUCCESS;
@@ -1887,7 +2212,7 @@ fn main() -> ExitCode {
                 Ok(None) => {}
                 Err(error) => return fail(error.kind(), error.to_string()),
             }
-            match flife_cli::inspect(&run_dir, options) {
+            match flife_cli::inspect::inspect_with_region(&run_dir, options, region) {
                 Ok(inspection) => {
                     print(&inspection.inspected);
                     for organism in &inspection.organisms {
@@ -1898,6 +2223,9 @@ fn main() -> ExitCode {
                     }
                     for controller in &inspection.weights {
                         print(controller);
+                    }
+                    for ancestry in &inspection.ancestry {
+                        print(ancestry);
                     }
                     if let Some(diagnostics) = &inspection.diagnostics {
                         print(diagnostics);
@@ -1913,10 +2241,12 @@ fn main() -> ExitCode {
             cpu_workers,
             controllers,
             parallel,
+            memory_budget_bytes,
             shard,
             stage,
             imports,
             report_only,
+            retain_worlds,
             features: _,
         } => {
             let experiment = match Experiment::load_with_overrides(&spec, &overrides) {
@@ -1931,10 +2261,12 @@ fn main() -> ExitCode {
                         cpu_workers,
                         controllers,
                         parallel,
+                        memory_budget_bytes,
                         shard,
                         stage,
                         imports,
                         report_only,
+                        retain_worlds,
                         cancel: Some(cancel),
                     },
                     print,
@@ -1959,63 +2291,105 @@ fn main() -> ExitCode {
                 Err(error) => fail(error.kind(), error.to_string()),
             }
         }
+        Command::Trajectories {
+            directory,
+            measures,
+            per_seed,
+        } => {
+            let mut output = std::io::stdout().lock();
+            let result = flife_cli::trajectories::trajectories_with_options(
+                &directory,
+                &flife_cli::trajectories::TrajectoryOptions { measures, per_seed },
+                |record| write_trajectory_record(&mut output, record),
+            )
+            .and_then(|()| output.flush().map_err(trajectory_output_error));
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(error.kind(), error.to_string()),
+            }
+        }
         Command::Resume {
             run_dir,
             until,
+            wall_seconds,
             every,
             metrics_every,
+            trace_ancestry,
             cpu_workers,
             controllers,
             checkpoints,
+            commands,
             refused_features,
         } => {
             if refused_features.any() {
                 return refuse_resuming_toggles("flife resume");
             }
-            exit(flife_cli::resume(
-                &run_dir,
-                &ResumeOptions {
-                    until: Until::Tick(until),
-                    every,
-                    cpu_workers,
-                    controllers,
-                    checkpoint_every: checkpoints.checkpoint_every,
-                    durability: checkpoints.checkpoint_durability,
-                    checkpoint_mode: checkpoints.checkpoint_mode,
-                    retained_bytes: checkpoints.checkpoint_retained_bytes,
-                    metrics_every,
-                },
-                print,
-            ))
+            let horizon = match (until, wall_seconds) {
+                (Some(tick), None) => Until::Tick(tick),
+                (None, Some(seconds)) => Until::WallSeconds(seconds),
+                _ => {
+                    return fail(
+                        "invalid_config",
+                        "choose --until or --wall-seconds".to_owned(),
+                    );
+                }
+            };
+            exit(run_with_signal_cancel(|token| {
+                flife_cli::resume_with_interrupt(
+                    &run_dir,
+                    &ResumeOptions {
+                        until: horizon,
+                        every,
+                        cpu_workers,
+                        controllers,
+                        checkpoint_every: checkpoints.checkpoint_every,
+                        durability: checkpoints.checkpoint_durability,
+                        checkpoint_mode: checkpoints.checkpoint_mode,
+                        retained_bytes: checkpoints.checkpoint_retained_bytes,
+                        metrics_every,
+                        trace_ancestry,
+                    },
+                    &commands.commands(),
+                    Some(token),
+                    print,
+                )
+            }))
         }
         Command::Step {
             run_dir,
             ticks,
             every,
             metrics_every,
+            trace_ancestry,
             cpu_workers,
             controllers,
             checkpoints,
+            commands,
             refused_features,
         } => {
             if refused_features.any() {
                 return refuse_resuming_toggles("flife step");
             }
-            exit(flife_cli::resume(
-                &run_dir,
-                &ResumeOptions {
-                    until: Until::Past(ticks),
-                    every,
-                    cpu_workers,
-                    controllers,
-                    checkpoint_every: checkpoints.checkpoint_every,
-                    durability: checkpoints.checkpoint_durability,
-                    checkpoint_mode: checkpoints.checkpoint_mode,
-                    retained_bytes: checkpoints.checkpoint_retained_bytes,
-                    metrics_every,
-                },
-                print,
-            ))
+            exit(run_with_signal_cancel(|token| {
+                flife_cli::resume_with_interrupt(
+                    &run_dir,
+                    &ResumeOptions {
+                        until: NonZeroU64::new(ticks).map_or(Until::Current, Until::Past),
+                        every,
+                        cpu_workers,
+                        controllers,
+                        checkpoint_every: checkpoints.checkpoint_every,
+                        durability: checkpoints.checkpoint_durability,
+                        checkpoint_mode: checkpoints.checkpoint_mode,
+                        retained_bytes: checkpoints.checkpoint_retained_bytes,
+                        metrics_every,
+                        trace_ancestry,
+                    },
+                    &commands.commands(),
+                    Some(token),
+                    print,
+                )
+            }))
         }
     }
 }
@@ -2023,9 +2397,8 @@ fn main() -> ExitCode {
 fn run_v3_action(action: V3Action) -> ExitCode {
     use flife_cli::v3_cli::{
         V3InitOverrides, batch_render_v3_epochs_with_camera, compare_v3_checkpoints,
-        init_v3_checkpoint,
-        load_v3_epoch_or_ckpt, parse_center_xy, parse_v3_style, run_v3_cpu, run_v3_cuda_worker,
-        run_v3_metal, write_epoch_png,
+        init_v3_checkpoint, load_v3_epoch_or_ckpt, parse_center_xy, parse_v3_style, run_v3_cpu,
+        run_v3_cuda_worker, run_v3_metal, write_epoch_png,
     };
     use flife_manim::cellular::V3CameraStyle;
 
@@ -2344,8 +2717,8 @@ fn run_v4_action(action: V4Action) -> ExitCode {
     use flife_cli::v3_cli::parse_center_xy;
     use flife_cli::v4_cli::{
         V4InitOverrides, batch_render_v4_epochs_with_camera, compare_v4_checkpoints,
-        init_v4_checkpoint, load_v4_epoch_or_ckpt_with_color, parse_v4_style, run_v4_cpu, run_v4_cuda_worker,
-        run_v4_metal, write_v4_epoch_png,
+        init_v4_checkpoint, load_v4_epoch_or_ckpt_with_color, parse_v4_style, run_v4_cpu,
+        run_v4_cuda_worker, run_v4_metal, write_v4_epoch_png,
     };
     use flife_manim::cellular::V3CameraStyle;
 
@@ -3229,14 +3602,20 @@ fn parse_center_f32(raw: Option<String>) -> Result<Option<[f32; 2]>, flife_core:
                 detail: format!("expected X,Y, got `{s}`"),
             });
         };
-        let x: f32 = x_str.trim().parse().map_err(|_| flife_core::CoreError::StateConflict {
-            operation: "parse v7 center x",
-            detail: format!("invalid float `{x_str}`"),
-        })?;
-        let y: f32 = y_str.trim().parse().map_err(|_| flife_core::CoreError::StateConflict {
-            operation: "parse v7 center y",
-            detail: format!("invalid float `{y_str}`"),
-        })?;
+        let x: f32 = x_str
+            .trim()
+            .parse()
+            .map_err(|_| flife_core::CoreError::StateConflict {
+                operation: "parse v7 center x",
+                detail: format!("invalid float `{x_str}`"),
+            })?;
+        let y: f32 = y_str
+            .trim()
+            .parse()
+            .map_err(|_| flife_core::CoreError::StateConflict {
+                operation: "parse v7 center y",
+                detail: format!("invalid float `{y_str}`"),
+            })?;
         Ok([x, y])
     })
     .transpose()
@@ -3491,15 +3870,17 @@ fn run_v7_action(action: V7Action) -> ExitCode {
                 Err(e) => return fail(e.kind(), e.to_string()),
             };
             let loaded_path = match camera
-                .map(|p| -> Result<flife_cli::camera::CameraPath, flife_core::CoreError> {
-                    let raw = std::fs::read_to_string(&p).map_err(|e| {
-                        flife_core::CoreError::StateConflict {
-                            operation: "v7 camera read",
-                            detail: format!("{}: {e}", p.display()),
-                        }
-                    })?;
-                    flife_cli::camera::CameraPath::from_json(&raw)
-                })
+                .map(
+                    |p| -> Result<flife_cli::camera::CameraPath, flife_core::CoreError> {
+                        let raw = std::fs::read_to_string(&p).map_err(|e| {
+                            flife_core::CoreError::StateConflict {
+                                operation: "v7 camera read",
+                                detail: format!("{}: {e}", p.display()),
+                            }
+                        })?;
+                        flife_cli::camera::CameraPath::from_json(&raw)
+                    },
+                )
                 .transpose()
             {
                 Ok(cp) => cp,
@@ -3555,7 +3936,9 @@ fn run_v7_action(action: V7Action) -> ExitCode {
 /// an error record) for one refused.
 fn exit(finished: Result<flife_cli::Finished, flife_core::CoreError>) -> ExitCode {
     match finished {
-        Ok(finished) if finished.stop == Stop::Reached => ExitCode::SUCCESS,
+        Ok(finished) if matches!(finished.stop, Stop::Reached | Stop::WallElapsed { .. }) => {
+            ExitCode::SUCCESS
+        }
         Ok(_) => ExitCode::from(1),
         Err(error) => fail(error.kind(), error.to_string()),
     }
@@ -3570,6 +3953,16 @@ fn parse_mode(text: &str) -> Result<CheckpointMode, String> {
     .into_iter()
     .find(|mode| mode.name() == text)
     .ok_or_else(|| format!("`{text}` is not `pause-and-stream` or `bounded-background`"))
+}
+
+/// Which colony components to transfer into a founding host.
+fn parse_graft_contents(text: &str) -> Result<flife_cli::GraftContents, String> {
+    match text {
+        "whole" => Ok(flife_cli::GraftContents::Whole),
+        "organisms" => Ok(flife_cli::GraftContents::Organisms),
+        "field" => Ok(flife_cli::GraftContents::Field),
+        _ => Err("expected whole, organisms or field".into()),
+    }
 }
 
 /// A world position, `X,Y`.
@@ -3617,6 +4010,7 @@ fn render(
     (cpu_workers, controllers): (NonZeroUsize, ControllerChoice),
     render_threads: NonZeroUsize,
     (video, camera): (Option<PathBuf>, Option<PathBuf>),
+    recording: bool,
     fps: u32,
     (color, style): (Option<ColorMapping>, Style),
 ) -> ExitCode {
@@ -3663,6 +4057,7 @@ fn render(
         controllers,
         render_threads,
         video,
+        recording,
         fps,
         style,
         camera,
@@ -3947,6 +4342,22 @@ fn load(path: &PathBuf, overrides: &[FeatureOverride]) -> Result<ValidatedConfig
         .map_err(|error| fail(error.kind(), error.to_string()))
 }
 
+/// A streamed record succeeds only after its JSON and newline were written.
+fn write_trajectory_record(
+    output: &mut impl Write,
+    record: &impl Serialize,
+) -> Result<(), CoreError> {
+    serde_json::to_writer(&mut *output, record).map_err(trajectory_output_error)?;
+    output.write_all(b"\n").map_err(trajectory_output_error)
+}
+
+fn trajectory_output_error(error: impl std::fmt::Display) -> CoreError {
+    CoreError::StateConflict {
+        operation: "write trajectory output",
+        detail: error.to_string(),
+    }
+}
+
 fn print(record: &impl Serialize) {
     match serde_json::to_string(record) {
         Ok(line) => {
@@ -3986,26 +4397,219 @@ mod tests {
     }
 
     #[test]
+    fn experiment_world_retention_is_explicitly_opt_in() {
+        for (flag, expected) in [(None, false), (Some("--retain-worlds"), true)] {
+            let mut argv = vec!["flife", "experiment", "design.toml", "--out", "results"];
+            if let Some(flag) = flag {
+                argv.push(flag);
+            }
+            let parsed = Cli::try_parse_from(argv).expect("experiment command");
+            assert!(matches!(
+                parsed.command,
+                Some(Command::Experiment { retain_worlds, .. }) if retain_worlds == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn trajectories_accepts_exactly_one_experiment_directory() {
+        let parsed = Cli::try_parse_from(["flife", "trajectories", "saved-ensemble"])
+            .expect("trajectory command");
+        assert!(matches!(
+            parsed.command,
+            Some(Command::Trajectories { directory, measures, per_seed })
+                if directory == std::path::Path::new("saved-ensemble") && measures.is_empty() && !per_seed
+        ));
+        assert!(Cli::try_parse_from(["flife", "trajectories"]).is_err());
+        assert!(Cli::try_parse_from(["flife", "trajectories", "first", "second"]).is_err());
+        let selected = Cli::try_parse_from([
+            "flife",
+            "trajectories",
+            "saved-ensemble",
+            "--measure",
+            "field_energy,mean_speed",
+            "--measure",
+            "field_gini",
+            "--per-seed",
+        ])
+        .expect("repeatable and comma-delimited measures");
+        let Some(Command::Trajectories {
+            measures, per_seed, ..
+        }) = selected.command
+        else {
+            panic!("trajectory command");
+        };
+        assert_eq!(measures, ["field_energy", "mean_speed", "field_gini"]);
+        assert!(per_seed);
+    }
+
+    #[test]
+    fn trajectory_output_reports_json_and_newline_write_failures() {
+        let record = serde_json::json!({"record": "point"});
+        let expected = b"{\"record\":\"point\"}\n";
+        let mut complete = Vec::new();
+        write_trajectory_record(&mut complete, &record).expect("a complete record");
+        assert_eq!(complete.as_slice(), &expected[..]);
+        // A fixed slice cannot grow: zero bytes refuses the JSON, while
+        // exactly the JSON's length refuses its mandatory trailing newline.
+        for capacity in [0, expected.len() - 1] {
+            let mut storage = vec![0_u8; capacity];
+            let mut limited = std::io::Cursor::new(storage.as_mut_slice());
+            assert!(matches!(
+                write_trajectory_record(&mut limited, &record),
+                Err(CoreError::StateConflict {
+                    operation: "write trajectory output",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn clone_and_shift_flags_preserve_existing_command_order_on_run_branch_resume_and_step() {
+        for mut argv in [
+            vec!["flife", "run", "config.toml"],
+            vec!["flife", "branch", "parent", "child"],
+            vec!["flife", "resume", "run", "--until", "20"],
+            vec!["flife", "step", "run"],
+        ] {
+            argv.extend([
+                "--remove-field-region",
+                "11:trail:1,2:0.5:0.25",
+                "--inject-trail-region",
+                "10:1,2:0.5:2:7=-1",
+                "--shift-source",
+                "9:0:-4,8",
+                "--clone",
+                "4:1:2,3:4:1.5",
+                "--inject",
+                "2:0,0:1",
+                "--edit-source",
+                "3:0:0:0=0",
+                "--clone",
+                "8:9:1,1:2:3",
+            ]);
+            let parsed = Cli::try_parse_from(argv).expect("clone flags");
+            let commands = match parsed.command {
+                Some(Command::Run {
+                    injections,
+                    materials,
+                    removals,
+                    introductions,
+                    regions,
+                    ..
+                })
+                | Some(Command::Branch {
+                    injections,
+                    materials,
+                    removals,
+                    introductions,
+                    regions,
+                    ..
+                }) => regions.commands(&injections, &materials, &removals, &introductions),
+                Some(Command::Resume { commands, .. }) | Some(Command::Step { commands, .. }) => {
+                    commands.commands().commands
+                }
+                _ => panic!("run, branch, resume or step"),
+            };
+            assert_eq!(commands.len(), 7);
+            assert!(matches!(commands[0], ScheduledCommand::Inject(_)));
+            assert!(matches!(commands[1], ScheduledCommand::EditSource(_)));
+            assert!(matches!(
+                commands[2],
+                ScheduledCommand::IntroduceClones(CloneIntroduction {
+                    donor: 1,
+                    count: 4,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                commands[3],
+                ScheduledCommand::IntroduceClones(CloneIntroduction {
+                    donor: 9,
+                    tick: 8,
+                    ..
+                })
+            ));
+            assert_eq!(
+                commands[4],
+                ScheduledCommand::ShiftSource(SourceShift {
+                    tick: 9,
+                    source: 0,
+                    displacement: [-4.0, 8.0],
+                })
+            );
+            assert!(matches!(
+                commands[5],
+                ScheduledCommand::TrailRegion(RegionTrail { tick: 10, .. })
+            ));
+            assert_eq!(
+                commands[6],
+                ScheduledCommand::RemoveFieldRegion(RegionFieldRemoval {
+                    tick: 11,
+                    carrier: flife_engine::FieldCarrier::Trail,
+                    center: [1.0, 2.0],
+                    radius: 0.5,
+                    fraction: 0.25,
+                })
+            );
+        }
+    }
+
+    #[test]
     fn historical_render_requires_a_run_directory_and_keeps_latest_as_default() {
         for at in ["0", "24"] {
             let parsed = Cli::try_parse_from([
-                "flife", "render", "--run-dir", "run", "--at", at, "--out", "frames",
+                "flife",
+                "render",
+                "--run-dir",
+                "run",
+                "--at",
+                at,
+                "--out",
+                "frames",
+                "--recording",
             ])
             .expect("a historical run render");
-            let Some(Command::Render { at: parsed_at, .. }) = parsed.command else {
+            let Some(Command::Render {
+                at: parsed_at,
+                recording,
+                ..
+            }) = parsed.command
+            else {
                 panic!("the render command");
             };
             assert_eq!(parsed_at, at.parse().ok());
+            assert!(recording);
         }
-        let parsed = Cli::try_parse_from([
-            "flife", "render", "--run-dir", "run", "--out", "frames",
-        ])
-        .expect("a latest run render");
-        assert!(matches!(parsed.command, Some(Command::Render { at: None, .. })));
+        let parsed =
+            Cli::try_parse_from(["flife", "render", "--run-dir", "run", "--out", "frames"])
+                .expect("a latest run render");
+        assert!(matches!(
+            parsed.command,
+            Some(Command::Render { at: None, .. })
+        ));
         for argv in [
             &["flife", "render", "--at", "24", "--out", "frames"][..],
-            &["flife", "render", "config.toml", "--at", "24", "--out", "frames"][..],
-            &["flife", "render", "--run-dir", "run", "--at", "-1", "--out", "frames"][..],
+            &[
+                "flife",
+                "render",
+                "config.toml",
+                "--at",
+                "24",
+                "--out",
+                "frames",
+            ][..],
+            &[
+                "flife",
+                "render",
+                "--run-dir",
+                "run",
+                "--at",
+                "-1",
+                "--out",
+                "frames",
+            ][..],
         ] {
             assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
         }
@@ -4343,11 +4947,26 @@ mod tests {
     fn cellular_subcommand_for_model_routes_v3_through_v8_and_allows_v1_v2() {
         assert_eq!(cellular_subcommand_for_model("field-ecology-v1"), None);
         assert_eq!(cellular_subcommand_for_model("field-ecology-v2"), None);
-        assert_eq!(cellular_subcommand_for_model("field-ecology-v3"), Some("v3"));
-        assert_eq!(cellular_subcommand_for_model("field-ecology-v4"), Some("v4"));
-        assert_eq!(cellular_subcommand_for_model("field-ecology-v5"), Some("v5"));
-        assert_eq!(cellular_subcommand_for_model("field-ecology-v6"), Some("v6"));
-        assert_eq!(cellular_subcommand_for_model("field-ecology-v7"), Some("v7"));
+        assert_eq!(
+            cellular_subcommand_for_model("field-ecology-v3"),
+            Some("v3")
+        );
+        assert_eq!(
+            cellular_subcommand_for_model("field-ecology-v4"),
+            Some("v4")
+        );
+        assert_eq!(
+            cellular_subcommand_for_model("field-ecology-v5"),
+            Some("v5")
+        );
+        assert_eq!(
+            cellular_subcommand_for_model("field-ecology-v6"),
+            Some("v6")
+        );
+        assert_eq!(
+            cellular_subcommand_for_model("field-ecology-v7"),
+            Some("v7")
+        );
         assert_eq!(
             cellular_subcommand_for_model("field-ecology-v8-no-push"),
             Some("v8")

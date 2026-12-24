@@ -40,6 +40,10 @@ fn default_scales() -> V3SensorScales {
 
 /// Rotate an `N x N` field state 90 degrees CCW around the center `(N/2, N/2)`
 /// (rotating vector velocity `(u_x, u_y) -> (-u_y, u_x)` as well).
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn rotate_field_90_ccw(src: &V3FieldState) -> V3FieldState {
     let grid = src.grid();
     let n = grid.cells_x() as usize;
@@ -73,7 +77,8 @@ fn rotate_field_90_ccw(src: &V3FieldState) -> V3FieldState {
 fn v3_05_sensors_and_motor_force_are_exact_so2_rotation_equivariant() {
     let n = 32;
     let grid = FieldGrid::new(n, n, f64::from(n), f64::from(n)).expect("grid");
-    let mut field = V3FieldState::zeroed(grid, &BufferLimits::new(64 * 1024 * 1024)).expect("field");
+    let mut field =
+        V3FieldState::zeroed(grid, &BufferLimits::new(64 * 1024 * 1024)).expect("field");
     // Seed an asymmetric nutrient gradient, morphogen bump, and fluid flow.
     let mut dir = [0.0; 8];
     dir[0] = 0.8;
@@ -126,8 +131,11 @@ fn v3_05_sensors_and_motor_force_are_exact_so2_rotation_equivariant() {
     raw[1] = -0.3; // lateral thrust
     raw[3] = 0.7; // nutrient chemotaxis
     raw[4] = -0.9; // morphogen 0 chemotaxis
-    let dec = decode_v3_actions(&raw, &default_v3_decoding_for_step(TimeStep::new(1, 20).expect("dt")))
-        .expect("decode");
+    let dec = decode_v3_actions(
+        &raw,
+        &default_v3_decoding_for_step(TimeStep::new(1, 20).expect("dt")),
+    )
+    .expect("decode");
     let v3 = V3Config::default();
     let a0 = active_motor_acceleration_v3(org0.heading, &obs0, &dec, &v3, 20.0);
     let a90 = active_motor_acceleration_v3(org90.heading, &obs90, &dec, &v3, 20.0);
@@ -142,7 +150,8 @@ fn v3_05_single_hidden_neuron_locks_organism_onto_1cell_morphogen_iso_contour_ri
     // Construct a radially symmetric Gaussian morphogen hill s_0(r) centered at (32, 32).
     let n = 64;
     let grid = FieldGrid::new(n, n, f64::from(n), f64::from(n)).expect("grid");
-    let mut field = V3FieldState::zeroed(grid, &BufferLimits::new(64 * 1024 * 1024)).expect("field");
+    let mut field =
+        V3FieldState::zeroed(grid, &BufferLimits::new(64 * 1024 * 1024)).expect("field");
     let cx = 32.0_f64;
     let cy = 32.0_f64;
     for y in 0..n as usize {
@@ -226,7 +235,10 @@ fn v3_06_skip_recurrent_f16_matches_f32_oracle_and_skip_path_is_exact() {
 
     let out_f32 = evaluate_skip_recurrent_f32(shape, &params_f32, &inputs).expect("f32");
     let out_f16 = evaluate_skip_recurrent_f16(shape, &params_f16, &inputs).expect("f16");
-    assert_eq!(out_f32, out_f16, "exact dyadic F16 weights must match F32 bit-for-bit");
+    assert_eq!(
+        out_f32, out_f16,
+        "exact dyadic F16 weights must match F32 bit-for-bit"
+    );
 
     // Verify direct skip connection drives motor output[0..12] even when W0 = W1 = 0!
     let mut skip_only = vec![0.0_f32; shape.total_params];

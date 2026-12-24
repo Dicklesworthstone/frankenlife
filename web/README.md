@@ -90,6 +90,89 @@ bun run upload-media # put each film's MP4 from media-r2/ into the R2 bucket fra
 bun run deploy       # build, upload-media, `wrangler deploy`, then check the live films' bytes (needs `wrangler login`)
 ```
 
+## Local recording comparisons
+
+`public/recording.html` and `public/recording.js` also run directly from the offline package. Open two
+simulation-time recording folders to align playback at their shared sampled ticks. **Paired measurements**
+accepts a JSON report from `flife compare` whose final tick, configuration hashes and scientific digests
+match the recordings. Folder order does not change which values are control or treatment.
+
+Reports made with `--region X,Y,RADIUS` add a separate periodic-disk table beside the whole-world
+measurements: organism, lineage and field-cell counts; organism, field and total energy; and nutrient
+and trail carrier energy when recorded. The disk's centre and radius are shown in world units.
+Measurements appear only at exact report ticks. Incomplete or misaligned regional samples and invalid
+signed differences are refused. Older reports without regional or carrier measurements remain usable;
+an unavailable trail is never displayed as measured zero.
+
+**Measurements over time** plots the report's actual observations as control circles and treatment squares.
+Choose a measurement and either the whole world or the selected region to follow a perturbation's recovery
+across the interval. The chart does not estimate intermediate values. The outlined points identify the
+displayed tick when that tick was measured; the exact selected values and treatment-minus-control difference
+remain available below the chart. A measured tick without a frame shared by both recordings is still shown,
+but cannot seek to a different tick in its place. Choose a point, use the chart's left/right arrows and
+Home/End followed by Enter, or use **Measured tick** and **Show recorded frame**.
+
+**Jump to an intervention** includes both recordings' applied commands. Headless recordings carry these
+commands in their manifests; Studio recordings each accept their own SHA-256-verified timeline. Labels
+identify first/second recordings and become control/treatment after a matching report is loaded. Command
+numbers are local to each recording, so identical numbers in sibling branches remain separate events.
+An intervention opens the first shared frame at or after its publication tick within the displayed interval.
+Replacing or removing a comparison discards its timeline and measurements while retaining the first
+recording's verified commands.
+
+`node --test web/scripts/recording.test.mjs` from the repository root exercises the local recording path,
+including chart coordinates, exact shared-frame selection, carrier availability and session-local commands.
+The same command also runs real-browser file-input, keyboard, chart and independent-timeline regressions
+when Playwright and Chromium are already installed. Otherwise those browser cases explicitly skip.
+`FLIFE_CHROMIUM_EXECUTABLE` can select an existing Chromium executable, and Node's `NODE_PATH` can locate an
+existing Playwright installation; neither is a production dependency of the local viewer.
+
+## Local experiment recovery
+
+`public/trajectories.html` and `public/trajectories.js` open native `frankenlife.trajectories.v1` NDJSON
+directly in the browser, including from the offline package. Generate a stream with:
+
+```sh
+flife trajectories runs/repair --measure region_live,region_lineages_alive,region_total_energy > recovery.ndjson
+flife trajectories runs/repair --measure cumulative_births,cumulative_deaths,cumulative_emission_paid,cumulative_uptake_granted > recovery-processes.ndjson
+flife trajectories runs/repair --per-seed --measure population,cumulative_births,cumulative_deaths > seed-recovery.ndjson
+```
+
+Regional selections require an experiment recorded with `regional_metrics = true`; omit `--measure` for
+the original whole-world measures. Open `trajectories.html`, choose the file, then select a condition,
+seed split and measurement. Discovery and held-out evidence stay separate. The page shows recorded
+control/treatment means and paired treatment-minus-control differences at the actual observed ticks.
+Each tick uses its own usable paired cohort; coverage can change as runs end or observations become
+unavailable. Difference ranges are the minimum and maximum across usable pairs, not confidence intervals.
+
+With `--per-seed`, the Seed selector also opens an individual control/treatment history. Each side is
+plotted independently: a treatment observation remains visible when its control has no sample, and
+vice versa. The selected tick distinguishes no observation from an observed but undefined measure,
+and shows a difference only when both values exist. This makes outlying responses and changes in the
+aggregate cohort inspectable without averaging them away. Old exports remain usable in aggregate mode;
+the page explains how to export individual values instead of inferring them from the means.
+
+Cumulative measures show totals recorded from tick zero through each observed tick: births, deaths,
+viable and capacity-refused birth attempts, paid emission, uptake grants, external injection/removal
+and dissipation. Their displayed basis distinguishes them from current holdings or rates. Each seed's
+native exporter accumulates its own contiguous windows before pairing, including when the two runs
+have different observation windows.
+
+The selected observation exposes exact values, units, measurement basis and its paired, unpaired and
+undefined seed lists. Unavailable values remain undefined and real zero remains zero. Run endings stay
+visible alongside earlier observations, including failures and capacity pauses. Regional streams identify
+their periodic measurement disk. Seed identities retain their exact unsigned 64-bit values.
+
+The reader requires a complete stream and checks its declared counts and the fields used by the viewer
+before replacing the current experiment. Files are read locally with explicit size and observation
+limits; there is no upload or server dependency. The page does not interpolate missing observations.
+Detailed imports additionally check the declared seed order, observation flags, per-seed differences,
+aggregate consistency, exact run sample counts and endpoint coverage. Observation presence must agree
+across measures at the same tick. At most 100,000 individual seed rows are retained, alongside the
+existing 32 MiB file and 50,000 measurement-point limits; export fewer measures for larger experiments.
+
+Run `node --test web/scripts/trajectories.test.mjs` for the stream, grouping, coverage and chart regressions.
+
 ## The films
 
 The videos, posters and social cards stay out of git, like every FrankenLife recording (AGENTS.md). Each

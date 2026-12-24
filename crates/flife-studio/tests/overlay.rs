@@ -16,8 +16,9 @@ use flife_core::{LedgerReport, Tick, ValidatedConfig};
 use flife_engine::{
     Ancestor, Arrangement, Descendants, Disposition, ExchangeCell, LocalChemistry,
     MATERIAL_CHANNELS, NumericalProfile, OrganismSnapshot, RECENT_STEPS, RegionMeasurement,
-    ReproductionOutcome, Split, Stepped, Unviable, World,
+    ReproductionOutcome, Split, Stepped, TRAIL_CHANNELS, Unviable, World,
 };
+use flife_field::CarrierEnergy;
 use flife_manim::{
     COMPONENT_PALETTE, FieldComponent, FieldMapping, HUD_MAX_SWATCHES, HUD_MAX_TRIANGLES,
     HUD_MAX_VERTICES, HUD_SWATCH, HUD_TEXT_POINTS, HudFont, Legend, affinity_rgb8,
@@ -32,6 +33,17 @@ use flife_studio::{
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
 
+const WORK: flife_studio::ControllerWork = flife_studio::ControllerWork {
+    from_tick: 896,
+    to_tick: 1_024,
+    parameter_evaluations: 589_824_000,
+    parameter_evaluations_per_second: 589_824_000.0,
+    mean_input_population: Some(4_608.0),
+    mean_input_parameters: Some(4_608_000.0),
+    full_evaluations_per_second: Some(128.0),
+    parameter_sweeps_per_second: Some(128.0),
+};
+
 const READING: ClockReading = ClockReading {
     wall_seconds: 1.0,
     ticks: 128,
@@ -45,6 +57,7 @@ const READING: ClockReading = ClockReading {
     // 4,608 organisms evaluated on each of 128 ticks.
     evaluations: Some(589_824),
     evaluations_per_second: Some(589_824.0),
+    controller_work: Some(WORK),
 };
 
 const MIB: u64 = 1 << 20;
@@ -98,6 +111,10 @@ const fn metrics() -> Metrics {
         live: 4_608,
         organism_energy: 0.0,
         field_energy: 0.0,
+        carrier_energy: CarrierEnergy {
+            nutrient: 0.0,
+            trail: None,
+        },
         max_generation: 7,
         events: 0,
         parameters: 9_124_000,
@@ -112,6 +129,9 @@ const fn metrics() -> Metrics {
             introductions: 0,
             deaths: 18_255,
             evaluations: 0,
+            parameter_evaluations: 0,
+            input_organism_ticks: 0,
+            input_parameter_ticks: 0,
             rejected_births: 2,
             refused_births: 0,
             uptake: 456.74,
@@ -161,6 +181,14 @@ fn every_setting(brush: Brush) -> Vec<BrushSettings> {
         }
         return settings;
     }
+    if matches!(brush, Brush::DepleteNutrient | Brush::DepleteTrail) {
+        let mut settings = vec![BrushSettings::default()];
+        for _ in 1..4 {
+            let next = settings[settings.len() - 1].adjusted_depletion(brush, false);
+            settings.push(next);
+        }
+        return settings;
+    }
     let mut lowest = BrushSettings::default();
     while lowest.scaled(brush, false) != lowest {
         lowest = lowest.scaled(brush, false);
@@ -191,9 +219,36 @@ fn widest_preview(brush: Brush, settings: BrushSettings) -> BrushPreview {
             amount: settings.amount(brush).expect("an amount"),
             direction: [0.0; MATERIAL_CHANNELS],
         },
+        Brush::Trail => Stroke::TrailRegion {
+            center: [0.0; 2],
+            radius: 1.0e-7,
+            amount: settings.amount(brush).expect("trail amount"),
+            direction: [-0.25; TRAIL_CHANNELS],
+        },
+        Brush::DepleteNutrient | Brush::DepleteTrail => Stroke::DepleteField {
+            center: [0.0; 2],
+            radius: 1.0e-7,
+            fraction: settings.fraction(brush).expect("depletion fraction"),
+            carrier: if brush == Brush::DepleteNutrient {
+                flife_engine::FieldCarrier::Nutrient
+            } else {
+                flife_engine::FieldCarrier::Trail
+            },
+        },
         Brush::Introduction => Stroke::Introduction {
             cell,
             count: settings.count(),
+            energy: 99_999.994,
+        },
+        Brush::Source => Stroke::SourceEdit {
+            source: u32::MAX,
+            power: 99_999.994,
+            direction: [0.0; MATERIAL_CHANNELS],
+        },
+        Brush::Cloning => Stroke::Cloning {
+            donor: OrganismId::new(u64::MAX),
+            cell,
+            count: settings.clone_count(),
             energy: 99_999.994,
         },
         Brush::Removal => Stroke::Removal {
@@ -559,7 +614,7 @@ fn the_telemetry_says_what_plan_14_1_lists() {
     let same = |_: &mut Telemetry<'_>| {};
 
     // The cadence, and no rate without a clock that counted evaluations or
-    // without a live population.
+    // work window. A closing extinction still reports work on earlier ticks.
     let every_four = |shown: &mut Telemetry<'_>| shown.evaluation_interval_ticks = 4;
     assert_eq!(
         line(&base, &memory, &every_four, Some(&READING), 1),
@@ -572,6 +627,7 @@ fn the_telemetry_says_what_plan_14_1_lists() {
     let uncounted = ClockReading {
         evaluations: None,
         evaluations_per_second: None,
+        controller_work: None,
         ..READING
     };
     assert_eq!(
@@ -585,7 +641,7 @@ fn the_telemetry_says_what_plan_14_1_lists() {
     );
     assert_eq!(
         line(&empty, &memory, &same, Some(&READING), 1),
-        "controllers every tick"
+        "controllers every tick · 128.0 full evaluations/s"
     );
 
     // Bytes in binary units to three figures, and no headroom below zero.
@@ -1246,6 +1302,9 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
             introductions: 999_999_999_999,
             deaths: 999_999_999_999,
             evaluations: 0,
+            parameter_evaluations: 0,
+            input_organism_ticks: 0,
+            input_parameter_ticks: 0,
             rejected_births: 0,
             refused_births: 0,
             uptake: 99_999.94,
@@ -1255,6 +1314,10 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     let memory = admission(GIB - 1, 2 * GIB - 1, GIB);
     let reading = ClockReading {
         evaluations_per_second: Some(99_999.94 * 999_999_999_999.0),
+        controller_work: Some(flife_studio::ControllerWork {
+            full_evaluations_per_second: Some(99_999.94),
+            ..WORK
+        }),
         ..reading
     };
     let keys = legends(&config()).expect("the keys");
@@ -1286,6 +1349,10 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         lineages: 999_999_999_999,
         cells: 999_999_999_999,
         field_energy: 99_999.94,
+        carrier_energy: CarrierEnergy {
+            nutrient: 99_999.94,
+            trail: None,
+        },
     };
     let placed = Measuring {
         preview: MeasurePreview::Placed(disk),
@@ -1293,9 +1360,24 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     };
     assert_eq!(
         measuring_lines(&placed),
-        "radius 0.000000100 world units at tick 999,999,999,999: 999,999,999,999 organisms of \
-         99999.9 energy, 999,999,999,999 lineages\nfield 99999.9 energy in 999,999,999,999 cells"
+        "r 0.000000100 world units  tick 999,999,999,999  999,999,999,999 lineages  \
+         999,999,999,999 cells\nenergy: 999,999,999,999 organisms = 99999.9  nutrient 99999.9  trail off"
     );
+    let empty_trail = RegionMeasurement {
+        carrier_energy: CarrierEnergy {
+            nutrient: 99_999.94,
+            trail: Some(0.0),
+        },
+        ..held
+    };
+    let both_carriers = RegionMeasurement {
+        field_energy: 199_999.88,
+        carrier_energy: CarrierEnergy {
+            nutrient: 99_999.94,
+            trail: Some(99_999.94),
+        },
+        ..held
+    };
     let clicked = Measuring {
         preview: MeasurePreview::Click(Some(disk)),
         measurement: None,
@@ -1315,13 +1397,20 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
         Brush::Energy,
         Brush::Removal,
         Brush::Material,
+        Brush::Trail,
+        Brush::DepleteNutrient,
+        Brush::DepleteTrail,
         Brush::Introduction,
+        Brush::Cloning,
     ]
     .into_iter()
     .flat_map(|brush| {
         every_setting(brush)
             .into_iter()
-            .map(move |settings| (Some(brush), Some(widest_preview(brush, settings)), None, 25))
+            .map(move |settings| {
+                let lines = if brush == Brush::Trail { 27 } else { 25 };
+                (Some(brush), Some(widest_preview(brush, settings)), None, lines)
+            })
     })
     .chain(Disposition::ALL.map(|disposition| {
         (
@@ -1334,11 +1423,30 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     .chain([
         (None, None, Some(clicked), 25),
         (None, None, Some(placed), 26),
+        (
+            None,
+            None,
+            Some(Measuring {
+                measurement: Some(&empty_trail),
+                ..placed
+            }),
+            26,
+        ),
+        (
+            None,
+            None,
+            Some(Measuring {
+                measurement: Some(&both_carriers),
+                ..placed
+            }),
+            26,
+        ),
     ])
     .collect();
-    // 13 amounts of each energy brush, 7 counts, 3 dispositions clicked and
-    // 3 drawn, and the measuring tool's 2.
-    assert_eq!(tools.len(), 13 + 3 + 13 + 7 + 3 + 2);
+    // 13 amounts of each energy brush, 7 counts of each introduction,
+    // 3 dispositions clicked and 3 drawn, and the measuring tool's 4:
+    // a click plus a placed disk with absent, empty, and populated trails.
+    assert_eq!(tools.len(), 13 + 3 + 13 + 13 + 4 + 4 + 7 + 7 + 3 + 4);
     let mut most = (0, 0);
     for ((mapping, legend), (brush, preview, measuring, lines)) in keys
         .iter()
@@ -1642,10 +1750,30 @@ fn a_measurement_says_what_its_disk_holds() {
         lineages: 3,
         cells: 1_064,
         field_energy: 812.46,
+        carrier_energy: CarrierEnergy {
+            nutrient: 700.21,
+            trail: Some(112.25),
+        },
     };
-    let full = "radius 4.56 world units at tick 5,120: 17 organisms of 41.2 energy, 3 \
-                lineages\nfield 812.5 energy in 1,064 cells";
+    let full = "r 4.56 world units  tick 5,120  3 lineages  1,064 cells\n\
+                energy: 17 organisms = 41.2  nutrient 700.2  trail 112.2";
     assert_eq!(lines(MeasurePreview::Placed(disk), Some(&held)), full);
+    for (trail, text) in [(None, "off"), (Some(0.0), "0.0")] {
+        let measured = RegionMeasurement {
+            carrier_energy: CarrierEnergy {
+                nutrient: 812.46,
+                trail,
+            },
+            ..held
+        };
+        assert_eq!(
+            lines(MeasurePreview::Placed(disk), Some(&measured)),
+            format!(
+                "r 4.56 world units  tick 5,120  3 lineages  1,064 cells\n\
+                 energy: 17 organisms = 41.2  nutrient 812.5  trail {text}"
+            )
+        );
+    }
     // The measurement of another disk, as a disk placed again has until its
     // own answers, is not shown: neither another centre nor another radius.
     for other in [
@@ -2145,4 +2273,97 @@ fn v2_inspector_panel_surfaces_v2_actions_and_state_within_hud_cap() {
             }
         }
     }
+}
+
+/// The donor is an exact stable identity; the preview declares the clone
+/// count, each external endowment and their total beside the outlined cell.
+#[test]
+fn a_clone_preview_names_the_donor_and_declared_energy() {
+    let preview = |preview| BrushPreview {
+        preview,
+        recycle_fraction: 0.5,
+    };
+    assert_eq!(
+        preview_line(&preview(Preview::Stroke {
+            stroke: Stroke::Cloning {
+                donor: OrganismId::new(u64::MAX),
+                cell: [10, 13],
+                count: 16,
+                energy: 2.25,
+            },
+            region: Some([[5.0, 5.5], [26.0, 28.0]]),
+        })),
+        "clone #18446744073709551615: 16 x 2.25 = +36.0 energy; cell [10, 13]"
+    );
+    assert_eq!(
+        preview_line(&preview(Preview::NoDonor)),
+        "a click does nothing: select an organism to clone its genome"
+    );
+}
+
+#[test]
+fn trail_previews_identify_carrier_total_energy_and_the_captured_affinity_template() {
+    let mut direction = [0.0; TRAIL_CHANNELS];
+    direction[0] = 0.6;
+    direction[1] = -0.0;
+    direction[7] = -0.8;
+    let stroke = Stroke::TrailRegion {
+        center: [3.0, 4.0],
+        radius: 2.0,
+        amount: 8.0,
+        direction,
+    };
+    let preview = |preview| BrushPreview { preview, recycle_fraction: 0.5 };
+    let suffix = "Carrier 1, selected affinity tail: 0=+0.600, 1=-0.000, 2=+0.000, 3=+0.000\n\
+                  trail channels: 4=+0.000, 5=+0.000, 6=+0.000, 7=-0.800";
+    for (shown, gesture, about) in [
+        (Preview::Stroke { stroke, region: None }, "a click", "the pointer"),
+        (Preview::Drawn { stroke: Some(stroke) }, "a release", "the press"),
+    ] {
+        assert_eq!(
+            preview_line(&preview(shown)),
+            format!("{gesture} adds 8.0 total trail energy within 2.00 world units of {about}\n{suffix}")
+        );
+    }
+    for (shown, text) in [
+        (Preview::TrailUnavailable, "trail brush unavailable: this world has no trail carrier"),
+        (Preview::NoTrailMaterial, "a click does nothing: select an organism with a nonzero affinity in trail channels"),
+        (Preview::DrawnNoTrailMaterial, "a release does nothing: select an organism with a nonzero affinity in trail channels"),
+    ] {
+        assert_eq!(preview_line(&preview(shown)), text);
+    }
+    let legend = ColorMapping::Lineage.legend(&[]);
+    let text = overlay_text(&OverlayState {
+        preview: Some(preview(Preview::TrailUnavailable)),
+        ..state(&legend)
+    });
+    assert!(text.ends_with("trail brush unavailable: this world has no trail carrier"));
+}
+
+#[test]
+fn field_depletion_previews_name_the_carrier_and_fraction_without_organism_removal() {
+    for (carrier, name) in [
+        (flife_engine::FieldCarrier::Nutrient, "nutrient"),
+        (flife_engine::FieldCarrier::Trail, "trail"),
+    ] {
+        let stroke = Stroke::DepleteField {
+            center: [3.0, 4.0], radius: 2.0, fraction: 0.5, carrier,
+        };
+        for (preview, gesture, about) in [
+            (Preview::Stroke { stroke, region: None }, "a click", "the pointer"),
+            (Preview::Drawn { stroke: Some(stroke) }, "a release", "the press"),
+        ] {
+            assert_eq!(
+                preview_line(&BrushPreview { preview, recycle_fraction: 0.5 }),
+                format!("{gesture} removes 50% of {name} field energy and moments within 2.00 world units of {about}; organisms stay")
+            );
+        }
+    }
+    assert_eq!(
+        preview_line(&BrushPreview {
+            preview: Preview::TrailDepletionUnavailable,
+            recycle_fraction: 0.5,
+        }),
+        "trail depletion unavailable: this world has no trail carrier"
+    );
 }

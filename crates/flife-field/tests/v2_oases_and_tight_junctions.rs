@@ -216,6 +216,38 @@ fn oasis_envelope_constant_total_power_and_zero_skip() {
 }
 
 #[test]
+fn one_oasis_power_matches_the_bulk_operator_at_every_phase() {
+    let step = TimeStep::new(1, 32).expect("step");
+    for floor in [0.0, 0.125, 1.0] {
+        let schedule = OasisSchedule::new(0.5, floor, 1.0, 2.0).expect("schedule");
+        let mut powers = Vec::new();
+        for count in [1, 2, 3, 4, 17] {
+            for tick in 0..32 {
+                let tick = Tick::new(tick);
+                schedule
+                    .powers_at(tick, step, count, 16.0, &mut powers)
+                    .expect("bulk powers");
+                for (source, &expected) in powers.iter().enumerate() {
+                    assert_eq!(
+                        schedule
+                            .power_at(tick, step, count, 16.0, source)
+                            .expect("one power")
+                            .to_bits(),
+                        expected.to_bits(),
+                        "floor {floor}, count {count}, tick {tick:?}, source {source}"
+                    );
+                }
+            }
+        }
+        assert!(schedule.power_at(Tick::new(0), step, 0, 16.0, 0).is_err());
+        assert!(schedule.power_at(Tick::new(0), step, 4, 16.0, 4).is_err());
+        for power in [-1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert!(schedule.power_at(Tick::new(0), step, 4, power, 0).is_err());
+        }
+    }
+}
+
+#[test]
 fn oasis_m2_zero_min_frac_rejected_by_validate_and_defensive_guard() {
     let bad = v2_toml(
         "[v2]\nprofile = \"supercolony\"\n[v2.oases]\nenabled = true\nminimum_power_fraction = 0.0",

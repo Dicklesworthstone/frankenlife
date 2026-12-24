@@ -152,3 +152,47 @@ fn source_edit_identity_includes_every_replacement_bit() {
         );
     }
 }
+
+#[test]
+fn source_shift_records_preserve_signed_displacement_bits_and_reject_bad_lengths() {
+    let shift = command(Intervention::ShiftSource {
+        source: 3,
+        displacement: [123.25, -0.0],
+    });
+    let mut expected = prefix();
+    expected.extend_from_slice(b"shift-source\0");
+    expected.extend_from_slice(&3_u32.to_le_bytes());
+    expected.extend_from_slice(&123.25_f64.to_le_bytes());
+    expected.extend_from_slice(&(-0.0_f64).to_le_bytes());
+    assert_eq!(shift.canonical_bytes(), expected);
+    assert_eq!(
+        Command::from_canonical_bytes(&expected)
+            .expect("source translation")
+            .canonical_bytes(),
+        expected
+    );
+    for intervention in [
+        Intervention::ShiftSource {
+            source: 2,
+            displacement: [123.25, -0.0],
+        },
+        Intervention::ShiftSource {
+            source: 3,
+            displacement: [123.25, 0.0],
+        },
+        Intervention::ShiftSource {
+            source: 3,
+            displacement: [f64::from_bits(123.25_f64.to_bits() + 1), -0.0],
+        },
+    ] {
+        assert_ne!(command(intervention).content_hash(), shift.content_hash());
+    }
+    let mut extended = expected.clone();
+    extended.push(0);
+    for damaged in [expected[..expected.len() - 1].to_vec(), extended] {
+        assert!(matches!(
+            Command::from_canonical_bytes(&damaged),
+            Err(CoreError::IncompatibleCheckpoint { .. })
+        ));
+    }
+}

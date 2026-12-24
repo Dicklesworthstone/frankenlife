@@ -11,6 +11,10 @@ use flife_cli::v3_cli::{
 use flife_core::CoreError;
 use flife_manim::cellular::{V3CameraStyle, V3RenderStyle};
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -43,10 +47,7 @@ fn v3_11_all_five_flagship_presets_load_and_validate() {
 fn v3_11_init_run_render_parity_and_honest_cuda_refusal() {
     let root = workspace_root();
     let preset = root.join("presets/chambers-v3.toml");
-    let tmp = std::env::temp_dir().join(format!(
-        "flife_v3_cli_test_{}",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("flife_v3_cli_test_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
 
     let init_ckpt = tmp.join("init.v4");
@@ -116,7 +117,10 @@ fn v3_11_init_run_render_parity_and_honest_cuda_refusal() {
         |_| {},
     )
     .expect("run_v3_cpu B");
-    assert_eq!(dig_a, dig_b, "INV-09: rendering must not alter scientific digest");
+    assert_eq!(
+        dig_a, dig_b,
+        "INV-09: rendering must not alter scientific digest"
+    );
 
     // INV-14: resuming a Checkpoint v4 with founding overrides must be explicitly refused!
     let bad_resume = run_v3_cpu(
@@ -418,7 +422,9 @@ fn v3_1_batch_render_with_camera_sorts_numerically_across_digit_widths_and_write
         "midpoint log-zoom smoothstep should be sqrt(3), got {}",
         records[1].zoom
     );
-    assert!((records[1].center[0] - 6.0).abs() < 1e-6 && (records[1].center[1] - 10.0).abs() < 1e-6);
+    assert!(
+        (records[1].center[0] - 6.0).abs() < 1e-6 && (records[1].center[1] - 10.0).abs() < 1e-6
+    );
     assert!((records[2].zoom - 3.0).abs() < 1e-6);
     assert!(out_dir.join("frame_000002.png").exists());
     let json_text = std::fs::read_to_string(&frames_json).expect("read frames_json");
@@ -435,5 +441,8 @@ fn v3_1_batch_render_with_camera_sorts_numerically_across_digit_widths_and_write
     )
     .expect_err("unknown --ab key must error");
     let msg = bad_err.to_string();
-    assert!(msg.contains("world-scale") && msg.contains("symp-waste"), "stale --ab help list: {msg}");
+    assert!(
+        msg.contains("world-scale") && msg.contains("symp-waste"),
+        "stale --ab help list: {msg}"
+    );
 }

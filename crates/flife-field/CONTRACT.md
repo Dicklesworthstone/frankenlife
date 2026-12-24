@@ -60,10 +60,15 @@
   (`0 B` when disabled). Plane 0 holds Carrier-0 energy; planes `1..33` (or `1..25`) hold Carrier-0 moment channels,
   and when `P = 34`, plane 25 holds Carrier-1 trail energy and planes `26..34` hold Carrier-1 trail moments. Every
   plane is a cell amount in `ecological-energy`; divide by `cell_area` for a density. `energy_total` gives the
-  field's total holdings (`e_0` or `e_0 + e_1`) for the ledger.
+  field's total holdings (`e_0` or `e_0 + e_1`) for the ledger. `carrier_energy()` returns
+  `CarrierEnergy { nutrient, trail }`, with each energy plane folded in F64 in cell-index order;
+  `trail: None` means the carrier is absent, while `Some(0.0)` means enabled but empty. Its `total()`
+  preserves the ledger's original nutrient-then-trail reduction order. The read does not allocate or mutate.
 - `FieldLayout`, `FieldView`, `relayout`, and `FieldPair` (current/next; `commit` swaps without reallocating;
   `next` reads the candidate buffer, which FL-013's `Candidate::field` exposes before publication).
-- `FieldFootprint`, `InitialEnergy` and `FieldSummary`.
+- `FieldFootprint`, `InitialEnergy` and `FieldSummary`. A summary carries both `energy_total` and
+  `carrier_energy` from the same reduction, including the parallel check and backend `summarize_scan` paths;
+  observing the breakdown adds no second energy-plane scan to the invariant check.
 - `DeclaredLayout::canonical_text` and its SHA-256.
 - `TransportPlan`: requested and per-substep `r_x`, `r_y`, the substep count, the center coefficient and
   `exp(−λΔt)`.
@@ -188,6 +193,10 @@
   `offsets` (each bucket's first position in `order`, then the item count), `range` and `bucket` (one bucket),
   `occupied` (nonempty buckets, ascending), `largest` (the hotspot) and `allocated`. `Grants::bins` and
   `Deposits::bins` expose the last reduction's bins, and their `allocated` gives every scratch buffer's capacity.
+- `FieldWork::for_plans` sizes transport lanes for both configured carriers at founding and worker-count
+  changes. A single-substep world writes directly to the candidate field. A subcycled world alternates
+  each lane between its candidate plane and one reserved F32 intermediate plane, preserving a round
+  to F32 after every stencil. `FieldWork::new` reserves that plane for callers with changing plans.
 - FL-043: `allocated_bytes` on `TransportScratch`, `SourceSupport`, `FieldWork`, `Bins`, `Deposits` and `Grants`,
   each buffer at its capacity. `SourceKernel::candidate_bound(grid)`, the most candidate columns and rows one
   support takes (per axis `⌈2r/h⌉ + 5`, at most the axis); `SourceSupport::for_kernel(kernel, grid)`, a support
@@ -200,6 +209,10 @@
     `power == 0.0` cleanly in `deposit`, `deposit_energy`, `deposit_energy_fused`, and `advance_field_v2_on`
     (with fused rounding residual attributed to the last active source so dormant oases report `applied == 0.0`).
     `SourceKernel::cutoff_sigma` and `SourceKernel::with_sigma` support heterogeneous per-source widths `σ_j`.
+    `OasisSchedule::power_at` reads one source's next midpoint power without an output vector. It shares
+    the envelope arithmetic with `powers_at` and sums in the same order, preserving the bulk operator's
+    bits, zero-power guard and errors. An out-of-range identity is refused. The V2 oasis tests compare
+    both APIs across bloom phases, minimum-power floors and source counts.
   - `BarrierMode` (`harmonic-v1` / `min-v1`), `TightJunctions`, `FluxEdges`, `count_cell_occupancy`,
     `transport_flux`, `transport_flux_on`, and `transport_flux_range_on(..., plane_range, energy_plane, scratches)`
     (`transport.rs`): passive symmetric face-conductance diffusion with mandatory `.min(r_x)`/`.min(r_y)` upper

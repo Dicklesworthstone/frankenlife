@@ -80,6 +80,14 @@ fn recorded(mode: Durability) -> Recorded {
                 direction: direction(-0.25),
             },
         ),
+        command(
+            10,
+            at(3),
+            Intervention::ShiftSource {
+                source: 0,
+                displacement: [3.5, -2.0],
+            },
+        ),
     ] {
         admit(&world, &mut book, command);
     }
@@ -133,7 +141,10 @@ fn historical_frames_keep_future_cancellations_and_apply_at_exact_boundaries() {
     let mut replay = JournalReplay::new(&world, &mut book, &recorded.history).expect("cursor");
     assert_eq!(world.tick(), Tick::new(0));
     assert_eq!(book.outcome_cursor(), 0);
-    assert_eq!(book.status(CommandId::new(3)), Some(&CommandStatus::Pending));
+    assert_eq!(
+        book.status(CommandId::new(3)),
+        Some(&CommandStatus::Pending)
+    );
     for target in [0, 2, 2, 3, 5, 6, 9, 10, 12, 14, 16] {
         replay
             .advance_to(&mut world, &mut book, Tick::new(target))
@@ -141,7 +152,10 @@ fn historical_frames_keep_future_cancellations_and_apply_at_exact_boundaries() {
         assert_eq!(world.tick(), Tick::new(target));
         assert_eq!(world.digest(), recorded.digests[target as usize]);
         if target == 2 {
-            assert_eq!(book.status(CommandId::new(2)), Some(&CommandStatus::Pending));
+            assert_eq!(
+                book.status(CommandId::new(2)),
+                Some(&CommandStatus::Pending)
+            );
             assert!(matches!(
                 book.status(CommandId::new(3)),
                 Some(CommandStatus::Terminal(Outcome::Cancelled { boundary, .. }))
@@ -152,7 +166,10 @@ fn historical_frames_keep_future_cancellations_and_apply_at_exact_boundaries() {
                 Some(CommandStatus::Terminal(Outcome::Cancelled { boundary, .. }))
                     if *boundary == Tick::new(2)
             ));
-            assert_eq!(book.status(CommandId::new(7)), Some(&CommandStatus::Pending));
+            assert_eq!(
+                book.status(CommandId::new(7)),
+                Some(&CommandStatus::Pending)
+            );
         }
         if target == 3 {
             for id in [2, 9] {
@@ -174,7 +191,10 @@ fn historical_frames_keep_future_cancellations_and_apply_at_exact_boundaries() {
             assert_eq!(book.history(), recorded.history);
         }
         if target == 14 {
-            assert_eq!(book.status(CommandId::new(5)), Some(&CommandStatus::Pending));
+            assert_eq!(
+                book.status(CommandId::new(5)),
+                Some(&CommandStatus::Pending)
+            );
         }
     }
     assert_eq!(book.history(), recorded.continued);
@@ -219,7 +239,11 @@ fn finishing_keeps_full_tail_recovery_semantics_without_running_pending_work() {
     let mut expected = found(&recorded.config);
     let mut expected_book = CommandBook::new(SESSION, recorded.config.config_hash(), 32);
     replay_journal(&mut expected, &mut expected_book, &recorded.history).expect("full recovery");
-    assert_eq!(expected.tick(), Tick::new(10), "the last outcome publishes tick 10");
+    assert_eq!(
+        expected.tick(),
+        Tick::new(10),
+        "the last outcome publishes tick 10"
+    );
     assert_eq!(expected.digest(), recorded.digests[10]);
     assert_eq!(expected_book.durability(), Durability::WriteAhead);
 
@@ -230,12 +254,19 @@ fn finishing_keeps_full_tail_recovery_semantics_without_running_pending_work() {
     replay
         .advance_to(&mut world, &mut book, Tick::new(2))
         .expect("early frame");
-    replay.finish(&mut world, &mut book).expect("remaining tail");
+    replay
+        .finish(&mut world, &mut book)
+        .expect("remaining tail");
     assert_eq!(world.digest(), expected.digest());
     assert_eq!(book.history(), expected_book.history());
-    replay.finish(&mut world, &mut book).expect("idempotent finish");
+    replay
+        .finish(&mut world, &mut book)
+        .expect("idempotent finish");
     assert_eq!(world.tick(), Tick::new(10));
-    assert_eq!(book.status(CommandId::new(5)), Some(&CommandStatus::Pending));
+    assert_eq!(
+        book.status(CommandId::new(5)),
+        Some(&CommandStatus::Pending)
+    );
 }
 
 #[test]
@@ -245,7 +276,9 @@ fn a_lost_suffix_of_a_published_tick_is_reconstructed_after_the_retained_prefix(
     // The later admission was not present at the crash. The source edit
     // and material brush were committed together, but only the edit's
     // outcome reached the journal.
-    prefix.accepted.retain(|(command, _)| command.id != CommandId::new(6));
+    prefix
+        .accepted
+        .retain(|(command, _)| command.id != CommandId::new(6));
     let cut = prefix
         .outcomes
         .iter()
@@ -361,12 +394,22 @@ fn a_future_failure_does_not_poison_an_earlier_requested_frame() {
     let mut failed_book = CommandBook::new(SESSION, config.config_hash(), 8);
     failed_book.set_durability(Durability::WriteAhead);
     for id in [1, 2] {
-        admit(&failed, &mut failed_book, command(id, at(50 + id * 10), inject([2, 2], 1.0)));
+        admit(
+            &failed,
+            &mut failed_book,
+            command(id, at(50 + id * 10), inject([2, 2], 1.0)),
+        );
     }
     loop {
-        assert!(failed.tick() < Tick::new(60), "the real fault precedes the commands");
+        assert!(
+            failed.tick() < Tick::new(60),
+            "the real fault precedes the commands"
+        );
         let sealed = failed_book.seal(failed.tick()).expect("seal");
-        let interventions: Vec<_> = sealed.iter().map(|&(_, intervention)| intervention).collect();
+        let interventions: Vec<_> = sealed
+            .iter()
+            .map(|&(_, intervention)| intervention)
+            .collect();
         match failed.step_with(&interventions) {
             Ok(Stepped::Published(report)) => {
                 failed_book.published(&report, &sealed).expect("published");
@@ -393,7 +436,10 @@ fn a_future_failure_does_not_poison_an_earlier_requested_frame() {
         .advance_to(&mut world, &mut book, failed.tick())
         .expect("the last committed frame remains available");
     assert_eq!(world.digest(), failed.digest());
-    assert!(world.fault().is_none(), "no lookahead past the requested frame");
+    assert!(
+        world.fault().is_none(),
+        "no lookahead past the requested frame"
+    );
     assert_eq!(book.outcome_cursor(), 0);
     let target = failed.tick().next().expect("next");
     assert!(matches!(
@@ -423,7 +469,10 @@ fn a_capacity_pause_keeps_the_last_reconstructible_frame_unchanged() {
     let config = ecology(&[("population", "maximum_count", "48")]);
     let mut reference = found(&config);
     let pause = loop {
-        assert!(reference.tick() < Tick::new(512), "the fixture reaches capacity");
+        assert!(
+            reference.tick() < Tick::new(512),
+            "the fixture reaches capacity"
+        );
         match reference.step().expect("advance") {
             Stepped::Published(_) => {}
             Stepped::Paused(_) => break reference.tick(),
@@ -433,7 +482,9 @@ fn a_capacity_pause_keeps_the_last_reconstructible_frame_unchanged() {
     let mut book = CommandBook::new(SESSION, config.config_hash(), 8);
     let history = book.history();
     let mut replay = JournalReplay::new(&world, &mut book, &history).expect("cursor");
-    replay.advance_to(&mut world, &mut book, pause).expect("last frame");
+    replay
+        .advance_to(&mut world, &mut book, pause)
+        .expect("last frame");
     assert_eq!(world.digest(), reference.digest());
     assert!(matches!(
         replay.advance_to(&mut world, &mut book, pause.next().expect("next")),

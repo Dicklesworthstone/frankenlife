@@ -194,7 +194,7 @@ impl SourceKernel {
     ) -> Result<(), CoreError> {
         self.candidates_into(grid, center, support)?;
         let SourceSupport {
-            cell_indices,
+            runs,
             cell_weights,
             max_cell,
             weight_sum,
@@ -202,7 +202,6 @@ impl SourceKernel {
             rows,
             ..
         } = support;
-        cell_indices.clear();
         cell_weights.clear();
         *max_cell = 0;
         *weight_sum = 0.0;
@@ -245,14 +244,6 @@ impl SourceKernel {
             // maximum `(col, row)` once proves every `(col, row)` cell index
             // fits in `usize` without per-cell `Option` checks or stack reloads.
             let fast_index = grid.cell_index(max_col_u32, max_row_u32).is_some();
-            // Stage 16 four-cell `exp_neg_4` groups (64 cells = 512 B indices +
-            // 512 B weights in L1D) before flushing to `cell_indices` /
-            // `cell_weights`, cutting `Vec` capacity checks and metadata
-            // reloads 16× while keeping exact cell order and `w_sum` bits.
-            const OUT_BATCH: usize = 64;
-            let mut out_idx = [0_usize; OUT_BATCH];
-            let mut out_weights = [0.0_f64; OUT_BATCH];
-            let mut out_len = 0_usize;
             let mut batch_idx = [0_usize; 4];
             let mut batch_dist_sq = [0.0_f64; 4];
             let mut batch_len = 0_usize;
@@ -302,15 +293,15 @@ impl SourceKernel {
                             }
                             fallback
                         };
-                        let slot = (out_len >> 2) & ((OUT_BATCH / 4) - 1);
-                        out_idx.as_chunks_mut::<4>().0[slot] = batch_idx;
-                        out_weights.as_chunks_mut::<4>().0[slot] = weights;
-                        out_len += 4;
-                        if out_len == OUT_BATCH {
-                            cell_indices.extend_from_slice(&out_idx);
-                            cell_weights.extend_from_slice(&out_weights);
-                            out_len = 0;
+                        let offset = cell_weights.len();
+                        if batch_idx[3] - batch_idx[0] == 3 {
+                            append_run(runs, batch_idx[0], offset, 4);
+                        } else {
+                            for (lane, index) in batch_idx.into_iter().enumerate() {
+                                append_run(runs, index, offset + lane, 1);
+                            }
                         }
+                        cell_weights.extend_from_slice(&weights);
                         w_sum += weights[0];
                         w_sum += weights[1];
                         w_sum += weights[2];
@@ -318,10 +309,6 @@ impl SourceKernel {
                         batch_len = 0;
                     }
                 }
-            }
-            if out_len > 0 {
-                cell_indices.extend_from_slice(&out_idx[..out_len]);
-                cell_weights.extend_from_slice(&out_weights[..out_len]);
             }
             for lane in 0..batch_len {
                 let distance_squared = batch_dist_sq[lane];
@@ -331,16 +318,16 @@ impl SourceKernel {
                         detail: format!("|d|² = {distance_squared:?} has no weight"),
                     }
                 })?;
-                cell_indices.push(batch_idx[lane]);
+                append_run(runs, batch_idx[lane], cell_weights.len(), 1);
                 cell_weights.push(weight);
                 w_sum += weight;
             }
             *weight_sum = w_sum;
-            // `rows` and `columns` are strictly ascending, so `cell_indices`
-            // is strictly ascending and its last element is the maximum cell.
-            *max_cell = cell_indices.last().copied().unwrap_or(0);
+            if let Some(last) = runs.last() {
+                *max_cell = last.cell_start + (last.len - 1);
+            }
         }
-        if cell_indices.is_empty() || *weight_sum <= 0.0 || !weight_sum.is_finite() {
+        if cell_weights.is_empty() || *weight_sum <= 0.0 || !weight_sum.is_finite() {
             return Err(CoreError::NumericalInvalid {
                 quantity: "source support",
                 detail: format!(
@@ -349,7 +336,6 @@ impl SourceKernel {
                 ),
             });
         }
-        rebuild_runs(cell_indices, &mut support.runs);
         Ok(())
     }
 
@@ -388,7 +374,6 @@ impl SourceKernel {
         center: [f64; 2],
         support: &mut SourceSupport,
     ) -> Result<(), CoreError> {
-        support.cell_indices.clear();
         support.cell_weights.clear();
         support.runs.clear();
         support.max_cell = 0;
@@ -436,7 +421,6 @@ impl SourceKernel {
         mut weigh: impl FnMut(u32, u32) -> Result<Option<f64>, CoreError>,
     ) -> Result<(), CoreError> {
         let SourceSupport {
-            cell_indices,
             cell_weights,
             runs,
             max_cell,
@@ -446,7 +430,6 @@ impl SourceKernel {
             prepared,
             ..
         } = support;
-        cell_indices.clear();
         cell_weights.clear();
         runs.clear();
         *max_cell = 0;
@@ -458,7 +441,7 @@ impl SourceKernel {
                     continue;
                 };
                 let index = grid.cell_index(column, row).ok_or_else(overflow)?;
-                cell_indices.push(index);
+                append_run(runs, index, cell_weights.len(), 1);
                 cell_weights.push(weight);
                 if index > *max_cell {
                     *max_cell = index;
@@ -466,7 +449,7 @@ impl SourceKernel {
                 *weight_sum += weight;
             }
         }
-        if cell_indices.is_empty() || *weight_sum <= 0.0 || !weight_sum.is_finite() {
+        if cell_weights.is_empty() || *weight_sum <= 0.0 || !weight_sum.is_finite() {
             return Err(CoreError::NumericalInvalid {
                 quantity: "source support",
                 detail: format!(
@@ -475,7 +458,6 @@ impl SourceKernel {
                 ),
             });
         }
-        rebuild_runs(cell_indices, runs);
         Ok(())
     }
 
@@ -578,7 +560,7 @@ fn axis_candidates(
 }
 
 /// Contiguous cell-index span inside a [`SourceSupport`], letting energy and
-/// moment deposition stream linear plane slices without reading `cell_indices`.
+/// moment deposition stream linear plane slices in cell order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CellRun {
     cell_start: usize,
@@ -586,42 +568,40 @@ struct CellRun {
     len: usize,
 }
 
-fn rebuild_runs(cell_indices: &[usize], runs: &mut Vec<CellRun>) {
-    runs.clear();
-    let n = cell_indices.len();
-    let mut i = 0;
-    while i < n {
-        let cell_start = cell_indices[i];
-        let offset = i;
-        let mut prev = cell_start;
-        i += 1;
-        while i < n && cell_indices[i] == prev + 1 {
-            prev = cell_indices[i];
-            i += 1;
-        }
+/// Append consecutive cells from a row-major traversal, merging across
+/// both four-wide weight batches and row boundaries.
+#[inline]
+fn append_run(runs: &mut Vec<CellRun>, cell_start: usize, offset: usize, len: usize) {
+    if let Some(last) = runs.last_mut()
+        && cell_start - last.cell_start == last.len
+    {
+        last.len += len;
+    } else {
         runs.push(CellRun {
             cell_start,
             offset,
-            len: i - offset,
+            len,
         });
     }
 }
 
-/// A source's support: cell indices and raw weights, in cell-index order.
-/// Stored as parallel SoA arrays plus compact contiguous [`CellRun`] spans so
-/// 32-plane moment deposition streams linear plane slices without dragging
-/// `cell_indices` or raw weights through cache.
-/// It is reused across ticks, so steady state does not allocate.
+fn run_indices(runs: &[CellRun]) -> impl Iterator<Item = usize> + '_ {
+    runs.iter()
+        .flat_map(|run| (0..run.len).map(move |i| run.cell_start + i))
+}
+
+/// Each source stores ordered contiguous cell spans and one raw weight per
+/// cell. Runs address the parallel weight and amount arrays by offset. The
+/// same storage is reused as the source moves.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SourceSupport {
-    cell_indices: Vec<usize>,
     cell_weights: Vec<f64>,
     runs: Vec<CellRun>,
     max_cell: usize,
     weight_sum: f64,
     columns: Vec<u32>,
     rows: Vec<u32>,
-    /// Each cell's deposited energy this tick, in `cell_indices` order.
+    /// Each cell's deposited energy this tick, in cell-index order.
     amounts: Vec<f64>,
     /// Cached `(declared, normalized_total)` when [`Self::prepare_amounts`]
     /// precomputed `amounts` in parallel right after [`SourceKernel::support_into`].
@@ -659,10 +639,6 @@ impl SourceSupport {
             .try_reserve_exact(rows)
             .map_err(|_| refused(bytes_for::<u32>(rows)))?;
         support
-            .cell_indices
-            .try_reserve_exact(cells)
-            .map_err(|_| refused(bytes_for::<usize>(cells)))?;
-        support
             .cell_weights
             .try_reserve_exact(cells)
             .map_err(|_| refused(bytes_for::<f64>(cells)))?;
@@ -681,7 +657,6 @@ impl SourceSupport {
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {
         total([
-            capacity_bytes(&self.cell_indices),
             capacity_bytes(&self.cell_weights),
             capacity_bytes(&self.runs),
             capacity_bytes(&self.columns),
@@ -693,13 +668,13 @@ impl SourceSupport {
     /// Cells in the support.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.cell_indices.len()
+        self.cell_weights.len()
     }
 
     /// Whether the support holds no cell.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cell_indices.is_empty()
+        self.cell_weights.is_empty()
     }
 
     /// `Σ k_c` in cell-index order.
@@ -733,7 +708,6 @@ impl SourceSupport {
     /// Clear support cells and amounts when a source has zero power this tick
     /// (`V2-02` inactive oasis), retaining allocated capacity.
     pub(crate) fn clear_for_zero_power(&mut self) {
-        self.cell_indices.clear();
         self.cell_weights.clear();
         self.runs.clear();
         self.max_cell = 0;
@@ -771,7 +745,7 @@ impl SourceSupport {
     /// Whether any support cell lies at or beyond `cells`.
     #[inline]
     pub(crate) fn has_cell_out_of_bounds(&self, cells: usize) -> bool {
-        !self.cell_indices.is_empty() && self.max_cell >= cells
+        !self.cell_weights.is_empty() && self.max_cell >= cells
     }
 
     /// Whether `self` is already prepared by [`Self::prepare_amounts`] for
@@ -791,17 +765,16 @@ impl SourceSupport {
         matches!(
             self.prepared,
             Some((prep_decl, _)) if prep_decl.to_bits() == declared.to_bits()
-        ) && self.amounts.len() == self.cell_indices.len()
+        ) && self.amounts.len() == self.cell_weights.len()
             && !self.runs.is_empty()
             && self.max_cell < cells
     }
 
     /// `(cell index, k_c / Σ k)` in cell-index order.
     pub fn normalized(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
-        self.cell_indices
-            .iter()
+        run_indices(&self.runs)
             .zip(&self.cell_weights)
-            .map(|(&index, &weight)| (index, weight / self.weight_sum))
+            .map(|(index, &weight)| (index, weight / self.weight_sum))
     }
 }
 
@@ -1054,21 +1027,9 @@ impl OasisSchedule {
         let dt = f64::from(step.numerator()) / f64::from(step.denominator());
         let mid_time = (tick.get() as f64 + 0.5) * dt;
         let m_f64 = count as f64;
-        let min_frac = self.minimum_power_fraction;
-        let span = 1.0 - min_frac;
         let mut sum_w = 0.0;
         for (j, slot) in out.iter_mut().enumerate() {
-            let u_j = (mid_time / self.bloom_period_seconds) + (j as f64 / m_f64);
-            let phase = normalize_turns(u_j).ok_or_else(|| CoreError::NumericalInvalid {
-                quantity: "oasis phase",
-                detail: format!("u_{j} = {u_j:?} is not finite"),
-            })?;
-            let (sin_val, _) = sin_cos_turns(phase).ok_or_else(|| CoreError::NumericalInvalid {
-                quantity: "oasis phase",
-                detail: format!("normalized phase {phase:?} left [0, 1)"),
-            })?;
-            let pos = sin_val.max(0.0);
-            let w_j = min_frac + span * (pos * pos);
+            let w_j = self.envelope_weight(mid_time, m_f64, j)?;
             *slot = w_j;
             sum_w += w_j;
         }
@@ -1091,6 +1052,74 @@ impl OasisSchedule {
             out.fill(0.0);
         }
         Ok(())
+    }
+
+    /// One source's entry of [`Self::powers_at`], without allocating an
+    /// all-source output buffer. Normalization still sums every envelope in
+    /// the same source order, so the answer is bit-identical to the bulk
+    /// operator. `source` is a zero-based index in `0..count`.
+    ///
+    /// # Errors
+    /// As [`Self::powers_at`], and [`CoreError::NumericalInvalid`] for an
+    /// index outside `0..count`.
+    pub fn power_at(
+        &self,
+        tick: Tick,
+        step: TimeStep,
+        count: usize,
+        base_power: f64,
+        source: usize,
+    ) -> Result<f64, CoreError> {
+        if source >= count {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "source identity",
+                detail: format!("source {source} is outside 0..{count}"),
+            });
+        }
+        if !base_power.is_finite() || base_power < 0.0 {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "sources.power_per_source",
+                detail: format!("{base_power:?} is not finite and nonnegative"),
+            });
+        }
+        let dt = f64::from(step.numerator()) / f64::from(step.denominator());
+        let mid_time = (tick.get() as f64 + 0.5) * dt;
+        let m_f64 = count as f64;
+        let mut sum_w = 0.0;
+        let mut selected = 0.0;
+        for j in 0..count {
+            let weight = self.envelope_weight(mid_time, m_f64, j)?;
+            sum_w += weight;
+            if j == source {
+                selected = weight;
+            }
+        }
+        let total_power = m_f64 * base_power;
+        if !total_power.is_finite() {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "sources.power_per_source",
+                detail: format!("total oasis power {total_power:?} overflows F64"),
+            });
+        }
+        Ok(if selected == 0.0 || sum_w <= 0.0 || !sum_w.is_finite() {
+            0.0
+        } else {
+            total_power * (selected / sum_w)
+        })
+    }
+
+    fn envelope_weight(&self, mid_time: f64, count: f64, source: usize) -> Result<f64, CoreError> {
+        let u_j = (mid_time / self.bloom_period_seconds) + (source as f64 / count);
+        let phase = normalize_turns(u_j).ok_or_else(|| CoreError::NumericalInvalid {
+            quantity: "oasis phase",
+            detail: format!("u_{source} = {u_j:?} is not finite"),
+        })?;
+        let (sin_val, _) = sin_cos_turns(phase).ok_or_else(|| CoreError::NumericalInvalid {
+            quantity: "oasis phase",
+            detail: format!("normalized phase {phase:?} left [0, 1)"),
+        })?;
+        let pos = sin_val.max(0.0);
+        Ok(self.minimum_power_fraction + (1.0 - self.minimum_power_fraction) * (pos * pos))
     }
 
     /// Update each source's power in `sources` to its modulated `P_j(t)` at
@@ -1256,7 +1285,7 @@ pub(crate) fn deposit_energy_prepared_slice(
         return Err(outside());
     };
     if prep_decl.to_bits() != declared.to_bits()
-        || support.amounts.len() != support.cell_indices.len()
+        || support.amounts.len() != support.len()
         || support.runs.is_empty()
         || support.max_cell >= energy.len()
     {
@@ -1310,7 +1339,7 @@ pub fn deposit_energy(
     let energy = state.energy_mut();
     if let Some((prep_decl, prep_norm)) = support.prepared
         && prep_decl.to_bits() == declared.to_bits()
-        && support.amounts.len() == support.cell_indices.len()
+        && support.amounts.len() == support.len()
     {
         let mut applied = 0.0;
         if !support.runs.is_empty() && support.max_cell < energy.len() {
@@ -1325,7 +1354,7 @@ pub fn deposit_energy(
                 }
             }
         } else {
-            for (&index, &amount) in support.cell_indices.iter().zip(&support.amounts) {
+            for (index, &amount) in run_indices(&support.runs).zip(&support.amounts) {
                 let slot = energy.get_mut(index).ok_or_else(outside)?;
                 let before = f64::from(*slot);
                 let after = (before + amount) as f32;
@@ -1345,11 +1374,8 @@ pub fn deposit_energy(
     let mut applied = 0.0;
     let weight_sum = support.weight_sum;
     support.prepared = None;
-    if !support.runs.is_empty()
-        && support.max_cell < energy.len()
-        && support.cell_weights.len() >= support.cell_indices.len()
-    {
-        let len = support.cell_indices.len();
+    if !support.runs.is_empty() && support.max_cell < energy.len() {
+        let len = support.len();
         if support.amounts.len() >= len {
             support.amounts.truncate(len);
         } else {
@@ -1371,7 +1397,7 @@ pub fn deposit_energy(
         }
     } else {
         support.amounts.clear();
-        for (&index, &weight) in support.cell_indices.iter().zip(&support.cell_weights) {
+        for (index, &weight) in run_indices(&support.runs).zip(&support.cell_weights) {
             let amount = declared * (weight / weight_sum);
             normalized_total += amount;
             let energy = energy.get_mut(index).ok_or_else(outside)?;
@@ -1447,7 +1473,7 @@ pub fn deposit_energy_fused(
         }
         let declared = source.power * f64::from(step.numerator()) / f64::from(step.denominator());
         let mut normalized_total = 0.0;
-        for (&index, &weight) in support.cell_indices.iter().zip(&support.cell_weights) {
+        for (index, &weight) in run_indices(&support.runs).zip(&support.cell_weights) {
             let amount = declared * (weight / support.weight_sum);
             normalized_total += amount;
             let slot = deltas.get_mut(index).ok_or_else(outside)?;
@@ -1522,7 +1548,7 @@ pub(crate) fn deposit_moments_fused(
         if c == 0.0 {
             continue;
         }
-        for (&index, &amount) in support.cell_indices.iter().zip(&support.amounts) {
+        for (index, &amount) in run_indices(&support.runs).zip(&support.amounts) {
             let slot = deltas.get_mut(index).ok_or_else(outside)?;
             *slot += amount * c;
         }
@@ -1546,42 +1572,17 @@ pub(crate) fn deposit_moment(
     if component == 0.0 {
         return Ok(());
     }
-    let len = support.cell_indices.len().min(support.amounts.len());
-    if len == 0 {
-        return Ok(());
-    }
-    if support.max_cell < plane.len() {
-        if !support.runs.is_empty() && support.amounts.len() >= support.cell_indices.len() {
-            let amounts = &support.amounts;
-            for &run in &support.runs {
-                let p_run = &mut plane[run.cell_start..run.cell_start + run.len];
-                let a_run = &amounts[run.offset..run.offset + run.len];
-                for (slot, &amount) in p_run.iter_mut().zip(a_run) {
-                    *slot = (f64::from(*slot) + amount * component) as f32;
-                }
+    if support.max_cell < plane.len() && support.amounts.len() >= support.len() {
+        for &run in &support.runs {
+            let p_run = &mut plane[run.cell_start..run.cell_start + run.len];
+            let a_run = &support.amounts[run.offset..run.offset + run.len];
+            for (slot, &amount) in p_run.iter_mut().zip(a_run) {
+                *slot = (f64::from(*slot) + amount * component) as f32;
             }
-            return Ok(());
-        }
-        let indices = &support.cell_indices[..len];
-        let amounts = &support.amounts[..len];
-        let (idx_chunks, idx_rem) = indices.as_chunks::<4>();
-        let (amt_chunks, amt_rem) = amounts.as_chunks::<4>();
-        for (&[i0, i1, i2, i3], &[a0, a1, a2, a3]) in idx_chunks.iter().zip(amt_chunks) {
-            let d0 = a0 * component;
-            let d1 = a1 * component;
-            let d2 = a2 * component;
-            let d3 = a3 * component;
-            plane[i0] = (f64::from(plane[i0]) + d0) as f32;
-            plane[i1] = (f64::from(plane[i1]) + d1) as f32;
-            plane[i2] = (f64::from(plane[i2]) + d2) as f32;
-            plane[i3] = (f64::from(plane[i3]) + d3) as f32;
-        }
-        for (&index, &amount) in idx_rem.iter().zip(amt_rem) {
-            plane[index] = (f64::from(plane[index]) + amount * component) as f32;
         }
         return Ok(());
     }
-    for (&index, &amount) in support.cell_indices.iter().zip(&support.amounts) {
+    for (index, &amount) in run_indices(&support.runs).zip(&support.amounts) {
         let moment = plane.get_mut(index).ok_or_else(outside)?;
         *moment = (f64::from(*moment) + amount * component) as f32;
     }
@@ -1621,7 +1622,7 @@ pub(crate) fn deposit_moment_band_group(
             let support = &supports[idx];
             let runs = &support.runs;
             if runs.is_empty()
-                || support.amounts.len() < support.cell_indices.len()
+                || support.amounts.len() < support.len()
                 || support.max_cell < band_start
                 || runs[0].cell_start >= band_end
             {
@@ -1822,7 +1823,7 @@ pub(crate) fn transport_and_deposit_moment_band_group(
         let support = &supports[idx];
         let runs = &support.runs;
         if runs.is_empty()
-            || support.amounts.len() < support.cell_indices.len()
+            || support.amounts.len() < support.len()
             || support.max_cell < band_start
             || runs[0].cell_start >= band_end
         {

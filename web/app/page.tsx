@@ -375,6 +375,12 @@ export default function Home() {
             </Reveal>
             <Reveal className="mt-5">
               <FilmRecords />
+              <a href="/recording.html" className="mt-5 inline-block text-green-300 underline underline-offset-4">
+                Open a local Cinema recording
+              </a>
+              <a href="/trajectories.html" className="mt-5 block text-green-300 underline underline-offset-4">
+                Explore experiment recovery across seeds
+              </a>
             </Reveal>
           </Section>
         </ChapterBlock>

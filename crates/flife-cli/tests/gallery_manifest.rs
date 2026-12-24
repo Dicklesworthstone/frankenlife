@@ -273,6 +273,7 @@ fn paired_aesthetic_and_raw_gallery_renders_preserve_exact_world_digest() {
             controllers: ControllerChoice::Cpu,
             render_threads: workers,
             video: None,
+            recording: false,
             fps: 30,
             style,
             camera,

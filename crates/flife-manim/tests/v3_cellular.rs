@@ -3,14 +3,17 @@
 //! round-trip, and raw scientific diagnostic views (Gate G5).
 
 use flife_core::model::{
-    FIELD_ECOLOGY_V3, V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH,
-    V3_RECURRENT_WIDTH,
+    FIELD_ECOLOGY_V3, V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, V3_RECURRENT_WIDTH,
 };
 use flife_core::{RunConfig, V3Config, validate};
 use flife_engine::v3_world::V3World;
 use flife_manim::cellular::{V3CameraStyle, V3RenderStyle, render_v3_rgba8, synthetic_v3_epoch};
 use flife_render::v3_projection::{V3RenderCell, V3RenderEpoch};
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn sample_v3_world() -> V3World {
     let starter = include_str!("../../../presets/reference-small-world.toml");
     let mut cfg = RunConfig::from_toml(starter).expect("parse starter");
@@ -75,7 +78,7 @@ fn v3_08_inv09_rendering_at_all_zooms_and_styles_never_changes_world_state() {
                 },
             );
             assert_eq!(rgba.len(), 128 * 128 * 4);
-            assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
+            assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         }
     }
 
@@ -145,11 +148,21 @@ fn v3_08_voronoi_bisector_clips_close_neighbors_into_matchboard_seam_and_keeps_i
     let seam_mid = pixel(16.0, 16.0);
     let iso_center = pixel(16.0, 18.2);
 
-    assert!(left_center[1] > 140, "left cell center must be bright green: {left_center:?}");
-    assert!(right_center[0] > 140, "right cell center must be bright magenta: {right_center:?}");
-    assert!(iso_center[2] > 140, "isolated cell center must be bright cyan: {iso_center:?}");
+    assert!(
+        left_center[1] > 140,
+        "left cell center must be bright green: {left_center:?}"
+    );
+    assert!(
+        right_center[0] > 140,
+        "right cell center must be bright magenta: {right_center:?}"
+    );
+    assert!(
+        iso_center[2] > 140,
+        "isolated cell center must be bright cyan: {iso_center:?}"
+    );
     let seam_lum = u32::from(seam_mid[0]) + u32::from(seam_mid[1]) + u32::from(seam_mid[2]);
-    let left_lum = u32::from(left_center[0]) + u32::from(left_center[1]) + u32::from(left_center[2]);
+    let left_lum =
+        u32::from(left_center[0]) + u32::from(left_center[1]) + u32::from(left_center[2]);
     assert!(
         seam_lum * 3 < left_lum,
         "Voronoi bisector seam between touching cells must be dark: seam={seam_mid:?} vs center={left_center:?}"

@@ -64,6 +64,26 @@ brush cannot write an `m` that breaks `||m||₂ ≤ e`. And it adds `Interventio
 introduction (§12.3, §14.3): `count` new organisms, each endowed with declared energy, placed in one cell at the end
 of the tick, each drawn exactly as a founder with its identity would be.
 
+`Intervention::RemoveFieldRegion` depletes existing nutrient or trail material independently of organisms.
+It scales the chosen carrier's energy and signed moments in a periodic disk by `1 - fraction`, after
+transport and source deposition and in sealed order with the field injections. This supports nutrient
+withdrawal and trail erasure while keeping the other carrier untouched. `AppliedIntervention::applied`
+and `Flow::CommandRemoval` report actual energy removed from that observation field, not a requested
+fraction of the earlier committed field.
+
+Chosen-genome introduction (`Intervention::IntroduceClones { donor, cell, count, energy }`, FL-022)
+uses the same end-of-tick transaction, but each new genome copies the donor's topology, stored F32/F16
+parameter bits and complete heritable traits into a separate, fully quota-charged allocation. The donor is
+resolved in the committed input population: it can be removed or die during the tick, while a new organism
+entering that tick cannot itself serve as a donor yet. An absent donor or an insufficient population/genome
+quota introduces nothing and applies zero energy; neither consumes identities, and neither stops the run.
+Clones are externally introduced founders with their own lineages, generation zero, no reproductive parent,
+fresh recurrent state/held actions, and the normal introduction position, polarity and cooldown initialization.
+The command preserves the donor identity for provenance, and its endowments enter `command-injection`.
+`tests/introduction.rs` compares against donor bits for both dtypes, checks all-or-none quotas, donor removal,
+cancellation and checkpoint/worker replay, and preserves V2 cadherin/polarity traits while resetting acquired
+epigenetic state.
+
 Source editing (§14.3, H5): `Intervention::EditSource { source, power, direction }` replaces an existing
 zero-based source's total ecological-energy/s and admissible chemical direction at the command boundary.
 Zero power disables its supply. The source retains its seeded path and Gaussian support. The explicit power
@@ -76,13 +96,40 @@ preparation without stopping the run. The preflight reserves at most one committ
 per source. `tests/source_edit.rs` covers power and composition, cancellation and invalid input, ordering,
 oasis semantics, checkpoint continuation across workers, crops, and malformed reconstruction data.
 
+Source relocation (§14.3, §15.3): `Intervention::ShiftSource { source, displacement }` adds a finite signed
+world-unit displacement to a source's current and future seeded path on the torus. Its first affected sample
+is the normal midpoint of the step beginning at the command's boundary. The seeded path, speed, direction
+phase, chemistry, power schedule and Gaussian support stay unchanged; existing field material is not moved.
+Each displacement wraps before composition, in sealed command order. The shift itself transfers no energy;
+the usual source-power ledger accounts for every later deposit. Sparse, source-ordered nonzero offsets are
+candidate-staged, memory-budgeted, included in the scientific digest even when a source is disabled, and
+preserved by checkpoints and crops. Whole-period and exact inverse shifts omit zero offsets and retain the
+unedited state encoding. `World::paths` exposes the seeded paths and `World::source_translation` their
+separate cumulative offsets. `tests/source_edit.rs` covers translated field stencils across torus boundaries,
+moving-segment transitions, V2 oasis schedules, cancellation, composition, worker replay and malformed offsets.
+
+Source inspection (§14.3): `World::source_snapshot(source)` returns one fixed-size `SourceSnapshot`, or
+`None` for an unknown zero-based identity. Its `tick` is the committed boundary; `center` and `power`
+describe the next injection's midpoint if no further command applies, including committed path translations
+and the oasis schedule unless an explicit absolute-power override is present. It also carries the effective
+chemical `direction` and Gaussian `sigma`. Reading it applies no queued command, advances no path, watches
+no organism and changes neither digest nor checkpoint bytes. It allocates no source output vector; oasis
+normalization sums envelopes in source order. `tests/source_edit.rs` reconstructs the next field step from
+the metadata across path boundaries, shifts and oasis phases, and checks cancellation and checkpoint purity.
+
 FL-016 (`flife-gh0`) writes and restores the whole world as ten checkpoint chunks (plan §16.1, §16.3, INV-14,
 Appendix B.2, C.13).
 
-FL-041 (`flife-rln`) adds two ablation models (plan §15.3, §21.6), each `field-ecology-v1` with one rule changed
-and its own registered model name, so an ablated run never shares a model identity with the baseline:
-`field-ecology-v1-chemistry-only` (decisions decode from an all-zero output) and `field-ecology-v1-fresh-offspring`
-(a newborn's genome is the one a founder would have at its identity).
+FL-041 (`flife-rln`) supplies ablation models (plan §15.3, §21.6), each with one rule changed and its own
+registered model name, so an ablated run never shares a model identity with the baseline:
+`field-ecology-v1-chemistry-only` (decisions decode from an all-zero output), `field-ecology-v1-fresh-offspring`
+(a newborn's genome is the one a founder would have at its identity), `field-ecology-v1-frozen-decisions`
+(each organism holds the raw actions from its own first evaluation for life), and
+`field-ecology-v1-shuffled-inheritance` (normally mutated genomes are permuted among admitted newborns).
+The corresponding
+`field-ecology-v2-*` models preserve the selected v2 feature configuration. The existing v2 `fixed-controller`
+control holds controller weights across inheritance; it is distinct from `frozen-decisions`, which permits
+ordinary genetic mutation and holds only the selected raw actions within each lifetime.
 
 `field-ecology-v1-ungated-motion` is a motion variant under the same rule (plan §5.4): the chemical response's gain
 `g_u` is exactly 1 instead of the tick's uptake ratio, so an organism that absorbed nothing still follows the field.
@@ -114,8 +161,8 @@ each runs and owns the field.
 - FL-013: a whole validated configuration; the `Arrangement`; a `NumericalProfile` (the ledger's
   `ResidualBudget` and the field's `ConeTolerance`). `NumericalProfile::reference_f32` is §21.4's initial F32 gate:
   `1e-5` per tick and cumulatively, and `1e-5` of a cell's energy for the cone, each above the smallest normal F32.
-- FL-041: the configuration's `model`, read by `ModelVariant::of`: `field-ecology-v1`, or one of the two
-  ablation models.
+- FL-041: the configuration's registered `model`, read by `ModelVariant::of`, including v1/v2 baselines and
+  their supported ablation models.
 
 **Outputs.**
 - `Chemistry::efficiency`: `η(z) = η_max tanh(k a·z − b)`.
@@ -173,9 +220,11 @@ each runs and owns the field.
   and `step` advances and publishes.
 - `Candidate`: `report`, `field` (the next field), `base` (the committed tick and epoch), `cancel` and `publish`.
 - `TickReport`: the input and published ticks, the epoch, the event range (deaths, then births, each in identity
-  order), live count, evaluations, emitters, viable attempts, `BirthEvent`s (child, parent, genome, mutation
-  record), rejected births, deaths, the uptake summary, phase 2's `FieldStepReport`, the next field's
-  `FieldSummary`, the tick's `TickClosure` and the run's `LedgerReport`. `NumericalFault` holds the input tick and
+  order), live count, evaluations, emitters, viable attempts, `BirthEvent`s (child, reproductive parent,
+  `inherited_from` genomic donor or `None` for fresh-offspring, genome, actual topology, mutation record),
+  rejected births, deaths, the uptake summary, phase 2's `FieldStepReport`, the next field's
+  `FieldSummary` (including nutrient and optional trail holdings in `carrier_energy`, from the existing
+  invariant reduction), the tick's `TickClosure` and the run's `LedgerReport`. `NumericalFault` holds the input tick and
   error of the advance that stopped the run.
 - `founder_position`: words 0 and 1 of `(founders, organism, 0, lane (0, position, 0), 0)` as half-open uniforms
   scaled to the world.
@@ -188,12 +237,15 @@ each runs and owns the field.
 - FL-022: `Intervention::InjectMaterial { cell, amount, direction }` and `MATERIAL_CHANNELS` (32, one component
   per moment channel). `flife_field::sources::squared_norm` is now public, the one norm rule for a source's and a
   material's direction.
+- `Intervention::RemoveFieldRegion { center, radius, fraction, carrier }`, with `FieldCarrier::Nutrient`
+  and `FieldCarrier::Trail`; `name`/`from_name` use the exact `nutrient` and `trail` protocol tags.
 - FL-022: `Intervention::IntroduceOrganisms { cell, count, energy }` and `MAXIMUM_INTRODUCTION` (4096, the reference
   preset's founder count); `AppliedIntervention::introduced`, the organisms an introduction introduced (zero for
   anything else); `TickReport::introductions`, an `IntroductionEvent { organism, genome, topology }` per introduced
   organism in identity order, after the births (the event range counts them last).
   `Intervention::declared_energy` is no longer `const` (it multiplies the count).
-- FL-041: `ModelVariant` (`Baseline`, `ChemistryOnly`, `FreshOffspring`) and `ModelVariant::of(model)`;
+- FL-041: `ModelVariant` and `ModelVariant::of(model)`, including `ShuffledInheritance` and
+  `V2ShuffledInheritance`, selected by `shuffles_inheritance()`;
   `reproduction::Offspring` (`Inherited`, or `Fresh { catalog, limits, initial_scale }`), the new `offspring`
   field of `BirthContext`.
 - FL-043: `Footprint { state, field, scratch, staging }` with `total()`; `World::allocated()` (what the world holds
@@ -218,11 +270,17 @@ each runs and owns the field.
   term of its own (`MemoryAdmission::package`, in `fixed_bytes`; `admit_memory` passes 0). It is for what a host
   holds beside its world for a transplant's package. `World::held_bytes()` is a world's allocation now
   (`allocated().total()`) with its genomes' parameters (the quota's allocated bytes); a world that never steps
-  holds no more. `World::graft_bytes(package)` is the most a graft makes before it releases the host's parts:
-  - a field pair of the host's grid;
+  holds no more. `World::graft_bytes(package)` is the most a whole graft makes before it releases the host's parts:
+  - a field pair of the host's grid and one landing byte per host cell;
   - a population at the host's bound;
   - the host's and the package's genome parameters, rebuilt;
-  - the entrants' list for both populations, at twice its length.
+  - exact reserved entrant capacity for both populations and one source/new lineage pair per package organism.
+  `graft_bytes_with_contents(package, contents)` charges only the selected replacement components: field-only
+  grafts allocate no population, genome quota, identity copy or entrant list, and organism-only grafts allocate
+  no field pair or landing map. The package itself is still held and admitted separately.
+- A field restore checks the encoded grid, item count and payload length before allocating its field buffers.
+  Each plane and vascular edge array is decoded into its destination in page-sized blocks. The reader finishes
+  the field stream and verifies its digest before opening the genome stream.
 - FL-043, a streamed restore: `World::read_checkpoint` decodes the genome chunk a record at a time through
   `CheckpointReader::stream`. Before each genome the window is filled to the most its fixed part can take (its
   identity, topology, parent, traits and sensing), then to its parameters' bytes once their count is read; the
@@ -230,9 +288,8 @@ each runs and owns the field.
   over a whole container decodes exactly as before. Over a streamed chunk, the restore holds the rest of the
   checkpoint and one window, not the chunk.
 - FL-043, the restore's phase: `World::restored_bytes()` is what `World::read_checkpoint` held beside the world
-  it built: the bytes its reader held (`CheckpointReader::held_bytes()`, the whole container or all but a streamed
-  genome chunk) and the genome stream's window (`ChunkStream::held_bytes()`, 0 for a held chunk); 0 for a world
-  founded, cropped or otherwise built. It is not scientific state and enters no digest or checkpoint. Every admission of a
+  it built. It adds the retained bytes (`CheckpointReader::held_bytes()`) to the maximum of the field and
+  genome window allocations (`ChunkStream::held_bytes()`). A founded or cropped world reports zero. It is not scientific state and enters no digest or checkpoint. Every admission of a
   restored world carries it as `MemoryAdmission::restore`, and admits the restore as a phase of its own,
   `MemoryAdmission::restoring_bytes()`: the genome quota, state, field, scratch, `restore` and the reserve. Over the
   budget: `BudgetExhausted` ("peak memory while restoring (maximum_total_bytes)"). `peak_bytes` is the larger of
@@ -302,10 +359,14 @@ each runs and owns the field.
     bit (summed in identity order, as the removal sums it);
   - their distinct founder `lineages`;
   - the field `cells` whose centres lie in the disk by the same minimum-image test, the circle included, and their
-    `field_energy` summed in cell-index order.
+    `field_energy` summed in cell-index order, adding nutrient then trail at each cell;
+  - `carrier_energy`, the nutrient and optional trail amounts over those same cells, each summed separately
+    in cell-index order. Disabled trail is `None`, enabled but empty trail is `Some(0.0)`. The original
+    interleaved `field_energy` reduction is retained, so it may round differently from the sum of the two
+    carrier totals. `CarrierEnergy` is reexported from `flife_field`.
 
   A disk a removal would refuse is refused (`NumericalInvalid`, `measurement centre` or `measurement radius`), and
-  half the shorter world side is admitted. It reads each organism's row and the committed energy plane once, copies
+  half the shorter world side is admitted. It reads each organism's row and the selected committed energy cells once, copies
   no genome and changes nothing. Its cell test is `measure::cell_in_disk`, which the crop and the graft share.
 - `World::cropped(center, radius)` (FL-042, plan §14.5's local package, `world/crop.rs`): the committed world with
   everything outside the disk emptied, and the disk's `RegionMeasurement`. It keeps the configuration, tick,
@@ -324,6 +385,13 @@ each runs and owns the field.
   `center` into this world, moved by `offset` whole cells, and return a `Graft` (where the disk went; host cells
   replaced and their energy; host organisms displaced and their energy; organisms grafted and their new lineages;
   the holdings before, the package's endowment, and after).
+- `World::graft_with_contents(package, center, radius, offset, GraftContents::{Whole, Organisms, Field})`
+  isolates the transplanted population from its local field (plan §14.5, §15.3). `Whole` is the existing
+  `graft` operation. `Organisms` replaces only the population in the disk and leaves all host field planes
+  and vascular edges intact. `Field` replaces only mapped field cells and leaves host organism rows, genomes,
+  quotas, identity allocators and the installed controller backend intact. `GraftContents::name()` is
+  `whole`, `organisms` or `field`; `Whole` is the default. `Graft` reports only selected displacement and
+  endowment, with zero counts or energy for excluded components. The ledger reopens at the actual new holdings.
 - `World::watch(Some(id) | None)` names the one organism whose observation and transactions each step records, from
   the next step on. Watching another organism drops the records of the one before; watching the same one again
   keeps them. `World::watched()` names it, and `World::watched_transactions()` gives its records, oldest first,
@@ -336,7 +404,11 @@ each runs and owns the field.
   (3) entries for each organism `population.maximum_count` allows, so call it before `admit_memory`; tracing again
   keeps what the index holds. `World::ancestry_held()` gives an `AncestryHeld`: `since`, the `members` (live
   organisms and dead ancestors where lines meet), how many are `dead`, the `entries` held (members and leavers
-  not yet cleared out), the `room` and the index's `bytes`. A restored world traces nothing until told to.
+  not yet cleared out), the `room` and the index's `bytes`. `World::descendants(id)` reads the bounded
+  descendant summary without constructing a full organism snapshot. A traced world's checkpoint carries an
+  optional, versioned `Ancestry` chunk: its trace start, retained members, links and historical counts. Restore
+  validates it against the live population and reconstructs its derived counts within the admitted room.
+  Old and untraced checkpoints remain valid and carry no index. Selection and camera-follow state are not saved.
 - `World::follow(organism)` (plan §2.2, "Follow descendants of a selected organism") begins a line of descent
   from a live organism at the committed tick, or with `None` follows nothing; `World::followed()` gives the
   `Followed` line: its `origin`, the `organism` that has it, the tick `since` which it has had it, its
@@ -445,9 +517,17 @@ each runs and owns the field.
   and the attribution rounds down, so the recorded flows never exceed the payment.
 
 **Invariants — the ordered tick (FL-013).**
-- Phases run in §8.1 order, once each per tick. Phase 1 admits no commands yet. Phase 2 transports the committed
-  field into the spare buffer and applies each source at its mid-tick center, `(n + ½)Δt` on the segment that
-  contains tick `n`. That buffer is the tick's one observation field: every organism senses it, demands from it
+- Phases run in §8.1 order, once each per tick. Phase 1 copies committed organism rows into reusable scratch and
+  opens the ledger at its already measured closing holdings. Founding, checkpoint restoration, crop and graft
+  establish the same exact agreement between the ledger and the committed field and population. Those states are
+  read-only between ticks, so opening does not repeat their energy reductions. Phase 10 still measures and checks
+  the entire candidate before publication. `tests/world.rs` independently recounts holdings at every publication;
+  `opening_holdings_survive_interventions_cancellation_and_restore` covers empty and populated founding,
+  interventions, cancelled candidates, identical retries and checkpoint continuation. The `check_inv03` helper in
+  `tests/v2_vascular_and_dual_carrier.rs` also compares the ledger with exact energy totals across both carriers.
+- Phase 2 transports the committed field into the spare buffer and applies each source at its mid-tick center,
+  `(n + ½)Δt` on the segment that contains tick `n`. That buffer is the tick's one observation field: every organism
+  senses it, demands from it
   and reads its packets' compositions from it before anything debits it. The ledger records `source-power` as
   the declared `Σ P Δt` and `decay` as transport's removal.
 - Every organism is observed every tick. Its controller is evaluated when `(n + 1) mod K` equals its phase or when
@@ -457,8 +537,11 @@ each runs and owns the field.
 - Per organism, in identity order: chemistry, maintenance, motion, emission, then the reproduction proposal at
   attempt tick `n`, with exhaustion rechecked after each. Organisms without a viable attempt then run the split
   (unchanged) and tiny-reservoir stages. The live-population quota counts them, if alive, plus every parent with a
-  viable attempt. The births are staged as one transaction, the parents keep exactly their split shares and take
-  the new deadline, and the parents' last two stages follow. A paused birth stage pauses the whole tick.
+  viable attempt. Logical genome admission likewise credits phase-1 removals and known natural deaths before
+  staging births, while their physical allocations remain charged until publication. The births are staged as
+  one transaction, the parents keep exactly their split shares and take the new deadline, and the parents' last
+  two stages follow. Any newly certain parent deaths also free logical space for introductions. A paused birth
+  stage pauses the whole tick; physical exhaustion remains an error under both capacity policies.
 - Fates follow in identity order. A survivor commits its position, velocity, energy, held output, deadline and
   `(E_next − E_previous)/Δt`. A death is collected exhausted at its resulting position at tick `n + 1`, and its
   residual (zero) is settled under the death policy. Newborns join at `n + 1` and are first advanced from it.
@@ -503,6 +586,17 @@ each runs and owns the field.
   `command-injection`: never more than declared, and within one `f32` ulp of the cell.
 - The interventions are checked before anything is prepared. A refused one changes nothing and does not stop the
   run. A non-finite cell after an admitted injection is a numerical fault like any other.
+- `RemoveFieldRegion` accepts finite fractions in `[0, 1]`. It uses the region injection's periodic cell-centre
+  disk and containing-cell fallback. Every selected energy and moment is multiplied by the same F64 retained
+  fraction and rounded once to F32; no energy correction is hidden in the ledger. Zero leaves every bit intact,
+  including signed-zero moments; one writes exact positive zero to all selected carrier planes. Very small
+  fractions can round to no stored change. Nutrient removal works in both field layouts; trail removal requires
+  a dual-carrier world even at fraction zero and is refused before preparation otherwise. The command itself
+  removes no organism, so `removed` and `introduced` are zero. Its effect on subsequent sensing and uptake is
+  ordinary model evolution. Injection followed by removal differs intentionally from removal followed by
+  injection, and both flows remain visible. `intervention` tests pin independent raw-cell values, wrapped and
+  subcell geometry, full/zero limits, carrier isolation and actual energy accounting; `tests/region_brush.rs`
+  exercises cancellation, worker neutrality, checkpoint continuation and unsupported-carrier refusal.
 - FL-022: a `RemoveOrganisms` applies at the boundary itself, before transport. It takes out every organism whose
   committed position lies within `radius` of `center` by the minimum-image distance, the circle included. The
   removed sense nothing, ask for nothing, pay nothing and leave no offspring in tick `n`. Each dies once, at its
@@ -513,7 +607,7 @@ each runs and owns the field.
 - An organism in two removals' disks at one boundary dies by the first in sealed order. A disk that holds no
   organism removes nothing, still applies, and leaves the tick exactly as it would be without it. The tick's
   deaths list phase 1's removals first, in sealed and then identity order. Its `interventions` list every
-  intervention in its sealed position, though removals apply before injections.
+  intervention in its sealed position, though organism removals apply before field commands.
 - A centre outside `[0, L_x) × [0, L_y)`, or a radius that is not finite, not strictly positive or above half the
   shorter world side, is refused before anything changes. Half the world is admitted.
 - FL-022: an `InjectMaterial` applies where and when an injection does, in sealed order with them. Its energy is
@@ -551,7 +645,8 @@ each runs and owns the field.
   - lifecycle (on configuration): the next organism, lineage and genome identities, the event count and the
     quota's logical, allocated and live counts;
   - field (on configuration): the shape and every plane's F32 values;
-  - genomes (on topology): every live genome in identity order, with its topology, parent, traits and
+  - genomes (on topology): every live genome in organism identity order, with its own identity, topology,
+    genomic parent, traits and
     parameters;
   - particles (on genomes): identity, genome, parent, lineage, generation, position, velocity and energy;
   - held (on particles): each organism's held outputs with the tick they were evaluated at, its phase, cooldown
@@ -560,6 +655,10 @@ each runs and owns the field.
   An environment with explicit source edits uses chunk version 4: the existing v1/v3 environment prefix,
   followed by the count and source ID, power and 32 direction components of each edit in ascending source
   order. Restoration checks identities, order, count, finite nonnegative powers and admissible directions.
+  A nonzero spatial translation uses environment version 5: the same prefix and power-edit count (possibly
+  zero), followed by a nonempty count of `(source u32, wrapped x f64, wrapped y f64)` in source order.
+  Duplicate or unknown identities, nonfinite/unwrapped offsets, negative zeros and zero-vector entries are
+  refused. Versions 1, 3 and 4 continue to load unchanged.
   Worlds without source edits retain their original environment versions, checkpoint bytes and digests.
 - No generator state is saved because there is none: every random word is addressed by seed, stream and
   counter (FL-010), so the seed and the tick determine every later draw. `SeededPath::resume` rebuilds a seeded
@@ -581,6 +680,40 @@ each runs and owns the field.
   reference path until its owner calls `set_controller_backend`, `set_field_backend` or `set_sensor_backend`, and
   no result depends on any of them.
 
+**Invariants — checkpoint branches (§14.4, §15.3, §16.3).**
+- `World::reconfigure_branch(config)` applies only the core's admitted rate or scientific-control changes;
+  the caller must create a new session and command-book revision. It builds all derived rules before replacing
+  the effective configuration and rules. A refused change leaves both untouched. A stopped world is refused.
+- Model identities may change symmetrically within the core's five explicit groups: V1 baseline controls,
+  contact controls, contact-inhibition controls, contact-sorting controls, and V2 controls. No transition changes
+  the mechanism family, contact settings, V2 features, controller ABI, cadence, topology, dtype, random seed,
+  source declarations or quotas. Ungated-motion may only keep its identity. The new full model name and
+  configuration hash identify the branch's future rules.
+- No genome is copied or reinitialized. Fields, organisms, held raw decisions, recurrent and V2 state, source
+  paths/edits, identity sequences, quotas, ledger, ancestry, tick, epoch and event cursor remain unchanged at
+  the fork. The physical-state digest therefore stays equal, while the new configuration hash identifies the
+  rules that apply from the next tick. Existing checkpoint codecs carry that new effective configuration;
+  scientific state chunks stay identical and retain immutable sharing.
+- Entering frozen-decisions holds each organism's **current held raw outputs at the fork**, not its original
+  first-lifetime outputs, which need not still exist. Chemistry-only stores its own neural raw outputs while
+  decoding zero actions, so chemistry-only to frozen-decisions holds those neural outputs. Invalid held outputs,
+  including newborns, obtain their normal forced first evaluation. No branch performs a hidden evaluation,
+  output normalization or recurrent-state reset. Leaving frozen or shuffled decisions preserves held raw outputs
+  until the next normal due evaluation; the destination model decodes them under its own declared rule.
+- A model change invalidates only the watched organism's cached evaluation-trace metadata: intentionally frozen
+  or shuffled outputs must not be validated as its own prior neural outputs under the destination model.
+  Its watched identity, latest observation and recent transaction history stay available; a fresh activation
+  trace is absent until its next due evaluation. This observer change affects no scientific state or checkpoint.
+- `tests/branch_parameters.rs` checks evolved dense-F32, recurrent-F16 and V2 excitable-recurrent worlds,
+  byte-identical state chunks at the fork, changed emission/controller costs on subsequent ticks, exact resume,
+  and unchanged configuration/state/continuation after a refused controller-cadence change.
+  `evolved_action_controls_share_the_exact_fork_and_keep_own_recurrent_computation` covers chemistry-only,
+  frozen and shuffled controls on recurrent F16 worlds, including V2 motor actions, candidate cancellation and
+  checkpoint continuation. `entering_and_leaving_controls_preserves_raw_actions_and_read_only_watch_history`
+  checks chemistry-only to frozen entry and frozen/shuffled to baseline inspector behavior.
+  `evolved_inheritance_controls_apply_to_new_births_and_preserve_newborn_cadence` checks fresh-offspring,
+  shuffled-inheritance and V2 fixed-controller branches, their future offspring and forced newborn evaluations.
+
 **Invariants — ablation models (FL-041; §15.3, §21.6).**
 - `field-ecology-v1-chemistry-only`: every due controller is evaluated and its cost charged exactly as in the
   baseline (same evaluations, same `controller-cost`, `sensor-cost`, `motion-cost` and `maintenance` bits on the
@@ -599,6 +732,64 @@ each runs and owns the field.
   settle backend never settles it: `motion_constants` refuses it (`MissingCapability`) before any dispatch, because
   the port's motion applies the uptake ratio and the host takes its velocities without recomputing them. The tick
   runs on the reference and the backend is dropped.
+- `field-ecology-v1-frozen-decisions` and `field-ecology-v2-frozen-decisions`: the complete raw action slice
+  from each organism's first controller evaluation is retained bit for bit for the rest of its lifetime.
+  Every due evaluation still runs and validates its actual result, updates the held evaluation tick, pays the
+  normal controller/sensor costs, and evolves recurrent state from the current inputs. Invalid backend output
+  still triggers reference recovery before any frozen actions are selected. This preserves the multirate
+  schedule and backend work as controls for H2; it does not claim that a frozen population has constant physical
+  motion, emission amounts or reproduction outcomes, which still depend on the current field, energy, physics
+  and semantic random draws. V2 recurrent state may still affect epigenetic traits under its selected features.
+  A newborn may inherit epigenetic state but never inherits a parent's held actions: its invalid output forces
+  its own first evaluation, even off phase. Ordinary genome mutation remains enabled. Existing held-output
+  checkpoint chunks already close over both the first action bits and the latest recurrent state; no new RNG
+  namespace, allocation or checkpoint version is needed. A watched snapshot traces the latest actual evaluation
+  while `decoded` reports the frozen selected actions. V2 correlation diagnostics continue measuring those
+  selected actions across the population; different founders can have different frozen actions.
+- `field-ecology-v1-shuffled-decisions` and `field-ecology-v2-shuffled-decisions`: every due controller
+  evaluates its own genome on its own inputs and recurrent state, with normal validation, reference recovery,
+  cadence and costs. After all evaluations, the due cohort in ascending stable organism identity receives a
+  Sattolo single-cycle permutation of its raw action vectors. Zero/singleton cohorts and non-due organisms are
+  unchanged; with two or more due organisms no recipient keeps its own vector's donor identity. Identical
+  action values can still coincide. Descending index `i` swaps with `choose(word, i)` in `0..i`, using
+  `(controls, recipient organism, input tick, lane (0, decision-shuffle, 0), 0)`: the `Stream::Controls`
+  tag is `controls` and `LaneKind::DecisionShuffle` has frozen code 12. This samples single cycles, not all
+  possible derangements, and changes no existing draw address.
+  Only raw action vectors move. Each recipient retains its own new recurrent state, evaluation tick, evaluated
+  flag and local gradients, then decodes its assigned actions normally. The exact due-cohort action multiset
+  and evaluation charges are preserved, while subsequent emission, motion and reproduction may differ.
+  Held actions stay with the recipient until its next due evaluation; newborns still force their first
+  evaluation. Genomes, their inheritance and separately declared state-mediated V2 effects are unchanged.
+  The permutation is a candidate-only barrier before settlement. Off-CPU early settlement overlap is disabled
+  for this control, while controller batching and recovery remain enabled. Spatial decision arrays are mapped
+  back to stable row order for cohort construction and random addresses. The index buffer is cleared and reused
+  for phase 8 birth intents, without a second per-population buffer.
+  Existing checkpoints retain the applied action vectors, each organism's own state and the model identity,
+  so cancellation and replay need no new persistent field or checkpoint version. Watched activations describe
+  the organism's own computation; decoded actions describe the assigned donor vector. Action mismatch with the
+  own-controller trace is expected, but recurrent-state mismatch remains an inspection error.
+- `field-ecology-v1-shuffled-inheritance` and `field-ecology-v2-shuffled-inheritance`: normal attempts,
+  mutation, admission and rejection finish first. The accepted births, in ascending child identity, then
+  receive a Sattolo single-cycle permutation of their sealed genomes, mutation records and genomic donor
+  identities. With two or more accepted births every genome moves to another reproductive parent's child;
+  zero/singleton cohorts are unchanged. This samples single cycles, not all possible derangements. The
+  permutation's word is `(birth, recipient child, input tick, lane (0, inheritance-shuffle, 0), 0)`, with the
+  new frozen `LaneKind::InheritanceShuffle` code 11. Descending index `i` swaps with `choose(word, i)` in
+  `0..i`; no old RNG lane, draw convention or scientific baseline changes.
+  The entire genome moves, including topology, weight dtype and parameter bits, chemical affinity, motion
+  response, sensing scale, and v2 polarity/cadherin traits. Its original unique genome ID and `Genome::parent()`
+  stay intact; the receiving newborn's genome reference is updated to match. The precise genome/topology
+  multiset, mutation work, logical and allocated genome charges, birth energy splits and admission decisions
+  are preserved. Permutation uses in-place swaps with constant additional scratch and no parameter copies.
+  Reproductive parent, lineage, generation, energy, position/offset, velocity, stable phase and cooldown stay
+  with the physical birth. Its inherited recurrent/epigenetic state and initial polarity orientation also stay
+  there: this is a genomic-inheritance control, not a control that erases non-genetic state inheritance. Every
+  newborn still has invalid action outputs and evaluates for itself on the next step, even off phase.
+  `BirthEvent::inherited_from` names the actual genomic donor and `topology` names the actual child topology;
+  lineage metrics and ancestry still follow `parent`. Existing genome and particle checkpoint fields already
+  retain the distinct genome IDs, genomic parents and reproductive ancestry; no checkpoint version or extra
+  persistent state is introduced. Later population trajectories and budgets can diverge because genomes are
+  placed in different births. The no-op singleton case must remain visible when interpreting an experiment.
 - The founding is the same under every model: the model name changes no founder.
 
 **Invariants — the footprint (FL-043; §7.5, §19.4).**
@@ -641,8 +832,11 @@ each runs and owns the field.
 - `staging` is what a step holds only while it runs, charged per organism of capacity: a birth request and its
   place in the resolution order and in a pause's proposal; a place in both the births and the rejected births; one
   boxed genome and at most `MAXIMUM_CANDIDATES` candidate rejections; two entrants (one while an introduction's
-  are staged); one birth or introduction event, one death in the report and one controller job: 3,448 bytes on
-  this build. Each of those lists is reserved for its count before it is filled, so none grows past it.
+  are staged); one birth or introduction event, one death in the report and one controller job. Candidate
+  retirement references, including geometric spare capacity, and two identity/credit lists during growth or
+  an introduction trial add 48 bytes per organism on 64-bit hosts. The bound uses the represented types' sizes
+  and reserves each list before filling it. Shuffled-decision cohort indices reuse the phase 8 birth-intent
+  buffer, which is cleared between the two uses.
 - `footprint()` does not change as the world steps. No result depends on any of this.
 
 **Invariants — inspection (FL-021; §14.2, §21.2 INV-09).**
@@ -676,7 +870,7 @@ each runs and owns the field.
   backend's samples. The record becomes visible when the step publishes, so a cancelled or paused candidate
   records nothing. A step costs one binary search of its identity-ordered rows and one sample more; the
   activations are evaluated at inspection, once, from the recorded inputs and the organism's own genome.
-- The ancestry index is not scientific state either. No digest, checkpoint or report holds it, and no step reads
+- The ancestry index is not scientific state either. No digest or tick report holds it, and no scientific step reads
   it. Publishing a tick first checks that the index can take its report (`admits`: each birth's parent a live
   member, newcomers' identities above every one it holds and ascending, each death a live member or one of the
   tick's births), then commits the tick, then folds the report into the index, which cannot fail and allocates
@@ -698,14 +892,19 @@ each runs and owns the field.
 - A crop is the disk and nothing else: rows, genomes and cell planes bit for bit, every other cell zero, and its
   ledger's initial and current holdings exactly its field's and organisms' energy. Its world checkpoint restores to
   the same digest and runs on identically.
-- A graft applies only to a founding world (tick 0, epoch 0, no event, no fault, no trace), with the package's
-  cell size (bit for bit), topology catalog and parameter type. The package must be a crop of its disk: an
-  organism outside it, or a cell outside it that is not all zero, is refused.
+- A graft applies only to a founding world (tick 0, epoch 0, no event, no fault, no trace). Both source and
+  destination disks must be valid. Selected field requires the package's cell size (bit for bit), field plane
+  count and vascular storage layout. Selected organisms require its topology catalog, parameter type,
+  controller ABI and heritable trait schema. Only selected matter is checked for crop containment: a selected
+  organism outside the disk, or selected field energy or moments outside it that are not all zero, is refused.
+  Field-only grafts can therefore transfer an environment between genetically incompatible populations,
+  and organism-only grafts can use another field resolution or vascular layout when the controller ABI agrees.
 - Cells map to cells: each package cell in the disk goes to the host cell under `target + d`, where `target` is
   the disk's centre moved by `offset` cells and wrapped on the host's torus and `d` is the cell centre's
   minimum-image displacement from the package's centre on the package's torus; it replaces every plane. A host
   may differ in size from the source; two package cells landing on one host cell (a host narrower than the disk)
-  are refused.
+  are refused. Organism-only offsets also use host cell dimensions; their physical displacements do not need
+  matching source cells.
 - The host's organisms in the host's disk are displaced; the others keep their rows and genomes, in order. The
   package's organisms follow in identity order with the host's next organism and genome identities, as founders:
   no parent, generation 0, born at tick 0, held output invalid, energy change rate 0, the stable phase of the new
@@ -713,11 +912,12 @@ each runs and owns the field.
   their position's displacement from the disk's centre. Each source lineage becomes one new lineage named by its
   first member's new identity. Every genome, survivors' and newcomers', is rebuilt in a fresh quota and sealed
   again under the host's trait and parameter limits.
-- The ledger reopens at the grafted world's holdings: the host's, less the displaced cells' and organisms' energy,
-  plus the package's endowment (to rounding).
+- The ledger reopens at the grafted world's holdings: the host's, less the selected cells' and organisms' energy
+  that were displaced, plus the selected package endowment (to rounding). The unselected host component is
+  neither displaced nor counted as incoming energy.
 - All or none: the field, population, quota and identity allocators are built aside and assigned only once every
   check and allocation has passed. A refused graft leaves the host's digest, ledger and population as they were.
-  After the assignment an installed controller backend is told to `forget` its resident parameters, since the
+  After an organism replacement an installed controller backend is told to `forget` its resident parameters, since the
   fresh quota's slots and generations start again (the backends in this workspace also key them by genome
   identity, so this restores the backend contract's premise rather than fixing an observed fault).
 - Because it is all or none, a graft holds about a second host world while it runs. `graft_bytes` bounds that
@@ -752,7 +952,7 @@ It is the reference that `flife-backend-metal`'s `v8` must equal bit for bit.
 
 **Refusal cases.**
 - FL-042: `cropped` of a stopped world (`StateConflict`, "crop world"); `graft` into a world that is not
-  founding, of another cell size, topology catalog or parameter type, of a package holding matter outside its
+  founding, of incompatible selected cell storage or genetic schema, of a package holding selected matter outside its
   disk, or landing two cells on one (`StateConflict`, "graft package"); a disk either world's measurement refuses,
   or a package organism whose traits or parameters the host's limits refuse (`NumericalInvalid`); a host whose
   population or genome quota cannot take the organisms (`BudgetExhausted`).
@@ -894,6 +1094,12 @@ streams. The small ecology pins its world digest, checked on Linux x86_64.
   - Controller cadence at `K = 4` against an independent due-tick oracle, with every newborn forced on its first
     advance and its phase unchanged.
   - Population and genome-quota shortfalls pause the tick with every committed byte unchanged.
+  - `tests/capacity_turnover.rs`: same-boundary replacement births and introductions at a full logical quota
+    match roomy-quota reports and digests, for F32/F16 and both birth-capacity policies. Natural exhaustion is
+    covered on four-organism serial and 1,024-organism parallel fate paths; tiny-reservoir deaths after accepted
+    parent splits also fund later introductions. Cancellation/retry, partial-birth
+    rollback, unchanged physical exhaustion, actual logical shortfalls, invalid retirement plans and complete
+    one-time consumption of retirement metadata are checked directly.
   - A numerical fault stops the run, preserves the committed state and refuses every later advance.
   - Founders follow A.3 item 1 (identities, quadrant coverage, a pinned founder position, the cooldown deadline).
   - `tests/founding.rs` (FL-034): 1,100 founders (nine runs, the last short) founded on 2, 5, 9 and 64 workers
@@ -1005,9 +1211,9 @@ FL-022.
 Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-cli`'s) are listed in
 `flife-cli`'s contract under FL-022.
 
-`tests/ablation.rs` (3 tests, FL-041), on the 32 × 32 Appendix A ecology:
-- `the_model_key_names_each_variant_and_refuses_others`: each name maps to its variant and validates; another name
-  (`field-ecology-v2`, `field-ecology-v1-shuffled`) is refused.
+`tests/ablation.rs` (FL-041), on the 32 × 32 Appendix A ecology:
+- `the_model_key_names_each_variant_and_refuses_others`: each registered v1/v2 name maps to its variant and
+  validates; unknown names (`field-ecology-v99`, `field-ecology-v1-shuffled`) are refused.
 - `a_chemistry_only_world_pays_the_same_evaluations_and_decides_from_zero`: the same founders as the baseline; on
   the first tick the same evaluations and the same cost flows bit for bit; over 240 ticks no organism emits (the
   baseline does) and every birth's child share is 1/2 within 1e-12, where the baseline's vary.
@@ -1015,6 +1221,28 @@ Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-c
   parameter bits and traits, `flife_genome::founder` at its identity, with an empty mutation record; under
   `field-ecology-v1` none does. Under 1/4 of the parameters a fresh child shares with its parent are identical,
   against over 9/10 when inherited.
+
+- `frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations`: v1 and v2's widened motor ABI,
+  at evaluation intervals 1 and 4, retain first action bits while baseline actions change; scheduled evaluations
+  and controller/sensor/maintenance costs match the baseline, and watched snapshots remain inspectable.
+- `frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay`: v1 recurrent and v2
+  epigenetic worlds preserve lifetime actions while recurrent state evolves, offspring genomes mutate and
+  newborns evaluate independently off phase. A 192-tick run agrees across arrangements, one/four workers,
+  candidate cancellation and an off-phase checkpoint restored at tick 63.
+
+- `shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets`: complete sealed genomes
+  and mutation records equal the baseline cohort's multiset, while assignment follows the dedicated RNG lane.
+  Covers zero/singleton/eight-birth cohorts and two births admitted under capacity refusal, both v1 and v2 with
+  epigenetic, polarity and cadherin features. The entire ledger, field, resident charges, parent rows and
+  non-genetic newborn state remain equal to the baseline at this first birth step.
+- `shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_checkpoints`: recurrent F16
+  v1 and epigenetic F32 v2, mixed-topology donors, distinct reproductive/genomic provenance, invalid newborn
+  action outputs and forced off-phase evaluation. A 65-tick continuation agrees across arrangements, one/four
+  workers, a cancelled birth candidate, and a checkpoint restored with a newly shuffled cohort.
+- `shuffled_inheritance_does_not_change_capacity_pause_or_retry`: staging two births before a quota shortfall
+  rolls back all genomes and identities; repeated pauses match the baseline without retained allocations.
+
+These establish the controls' mechanics and reproducibility, not ecological evidence for the hypotheses.
 
 `tests/footprint.rs` (2 tests, FL-043), on the preset at 512 founders:
 - `a_founded_world_holds_its_footprint_and_stepping_never_grows_it`: at founding the allocated fields and scratch
@@ -1038,7 +1266,12 @@ Twenty planted mutants for the introduction (with `flife-runtime`'s and `flife-c
 
 `tests/controller_backend.rs`'s `installing_a_backend_reserves_exactly_its_batched_bytes`: installing a backend
 adds exactly `batched_bytes()` to the scratch and nothing to the state or fields, 60 ticks grow nothing, and
-removing it returns the scratch to its bytes before.
+removing it returns the scratch to its bytes before. Its
+`frozen_decisions_batch_paths_match_reference_and_do_not_hide_invalid_outputs` compares legacy and flat-F32
+batches with the scalar oracle, including deferred evaluations and v2 motor/recurrent outputs; a nonfinite
+second batch must be reported and recovered even though its actions would be discarded.
+`frozen_decisions_spatial_overlap_and_recovery_match_reference` covers the large-world spatial pipeline and
+recovery after the observation field has been debited.
 
 `tests/inspect.rs` (5 tests, FL-021), on the 32 x 32 Appendix A world with FL-013's small ecology, which breeds.
 The oracle reads the same world through `Population::get`, `Population::genome`, the configuration's topology
@@ -1087,8 +1320,8 @@ of the disk; the organisms' energy one short; the next field measured instead of
 energy summed in reverse order; a running owner answering for half the radius; and a closing owner dropping the
 measurement.
 
-`tests/crop.rs` (3 tests, FL-042) and `tests/graft.rs` (4 tests, FL-042), on the measurement tests' 32 × 32 ecology
-(controllers every 4 ticks in `graft.rs`). The oracles are the files' own: a `rem_euclid` minimum image on each
+`tests/crop.rs` (3 tests, FL-042) and `tests/graft.rs`, on the measurement tests' 32 × 32 ecology
+(v1 controllers every 4 ticks in `graft.rs`). The oracles are the files' own: a `rem_euclid` minimum image on each
 torus (in `graft.rs` each axis with its own side and cell size, read from the grid), positions and cells placed on
 the host's torus the same way, and the source's and host's populations, genomes and fields read directly before
 the operation:
@@ -1118,6 +1351,16 @@ the operation:
   its founders: each refused with its own kind and for its own reason (a fragment of the message is checked: the
   last is the "live population" budget, the one before it "motion response"), the host's digest, holdings and rows
   unchanged.
+- Selective graft cases reuse the independent toroidal placement oracle for `Organisms` and `Field`, including
+  a wider host, both source seams, both v2 carriers and vascular edges. The hosts already contain grafted matter,
+  so preservation compares nonzero field state and advanced identity sequences. They check exact unselected
+  rows, genomes, quota and field bits, selected displacement/endowment, checkpoint restoration and 30 subsequent
+  ticks. Explicit `Whole` is compared with the existing wrapper's report and digest.
+- Separate selected-component cases check field-only success under incompatible dtypes, trait limits and
+  controller ABIs, full population capacity and exact founding genome quota; organism-only failure under those
+  genetic limits is atomic. Field-only rejects incompatible cell sizes, carriers or vascular storage, nonzero
+  field outside the declared crop and duplicate landings. Organism-only can retain a host of different field
+  resolution and vascular layout. Temporary-byte assertions include the landing map and exclude ignored genomes.
 
 Planted bugs, 18, run with `tests/measure.rs`: 17 caught: the crop copying every cell or keeping every organism,
 dropping genome parents, opening its ledger at the source field's energy or resetting the epoch; the rim cells left
@@ -1269,11 +1512,11 @@ velocity, first-order splitting at the configured fixed timestep.
 **Known gaps.**
 - FL-042: a crop is a disk; a graft moves it by whole cells only (no rotation, no sub-cell move) and only into a
   founding world, so a mid-run transplant with ledger flows is not built. Grafted organisms are founders; their
-  ancestry, ages and cooldowns are not carried. `graft`'s `budget-exhausted` genome-quota path is not tested (the
-  population's is), nor its measurement's `numerical-invalid` (the crop's is). The backend `forget` after a graft
+  ancestry, ages and cooldowns are not carried. Its measurement's `numerical-invalid` has no dedicated graft
+  regression (the crop's does). The backend `forget` after a graft
   has no test. A crop's memory is charged as `flife discover`'s package term through `crop_bytes`, and a graft's
-  through `held_bytes` and `graft_bytes`, in `admit_memory_beside`. Only `crop_bytes` has an engine test, and only
-  of its accounting: `flife-cli`'s memory, discovery and transplant tests check them against a counting allocator
+  through `held_bytes` and `graft_bytes_with_contents`, in `admit_memory_beside`. Engine tests check crop and
+  selective-graft accounting; `flife-cli`'s memory, discovery and transplant tests check the full paths against a counting allocator
   and an exact budget.
   The graft's second host world could be avoided by moving the survivors' genomes rather than rebuilding them; it
   is not.
@@ -1284,19 +1527,23 @@ velocity, first-order splitting at the configured fixed timestep.
   after the watch is set, or in a world not stepped since, has none of them: they exist only inside a step. The
   transactions are the watched organism's alone, from when it was watched; an organism's earlier history is not
   kept. Its local chemistry is the committed field's, not the next step's settlement. Its descendants exist only
-  while the world traces its ancestry, and count from when tracing began: a checkpoint holds no ancestry, so a
-  resumed or branched world traced again starts from its live population, and an organism whose parent died
-  before then starts a line of its own. Only the Studio traces; `flife run` and `flife inspect` do not. The path
+  while the world traces its ancestry, and count from when tracing began. Checkpoints now preserve that bounded
+  trace through resume and branches. Starting a trace from an older or untraced checkpoint still starts from its
+  live population; an organism whose parent died before then starts a line of its own. The path
   leaves out dead ancestors through which a single living line passes, and names no ancestor's identity once it
   is dropped. A weight dump is on demand (`World::organism_weights`), through `flife inspect --weights`, a
   session's `SessionHandle::organism_weights` and the Studio's W key.
 - Phase 1 applies what `flife-runtime` seals: single-cell `InjectEnergy` (FL-014) and `InjectMaterial` (FL-022),
 - Region energy/material brushes select periodic disk cell centres once in row-major order and share a total
   energy budget; an empty subcell disk falls back to its containing cell. They apply in phase 2 and leave
-  Carrier 1 untouched. `tests/region_brush.rs` checks candidate cancellation, checkpoint replay and worker
-  neutrality; `intervention` unit tests independently pin the seam, refinement and conservative arithmetic.
-- Introducing a chosen genome rather than founder draws remains unbuilt. Exhibition-mode stable-ID
-  birth rejection is registered as
+  Carrier 1 untouched. `InjectTrailRegion` targets Carrier 1 with the same conservative allocator and eight
+  local chemical components, leaving every Carrier-0 plane untouched. Its actual added energy is external
+  `command-injection`; a zero direction adds trail energy without a chemical signature. A single-carrier
+  world refuses it before preparing anything. `tests/region_brush.rs` checks candidate cancellation,
+  checkpoint replay, worker neutrality and unsupported-carrier refusal; `intervention` unit tests independently
+  pin signed packets, carrier isolation, seam wrapping, refinement and conservative arithmetic.
+- Chosen genomes can be introduced from a donor present at the command's committed boundary. Importing a
+  standalone archived genotype is not yet supported. Exhibition-mode stable-ID birth rejection is registered as
   `refuse-excess-births-v1` (`CapacityPolicy::RefuseExcessBirths`).
 - `stop-and-preserve` keeps the committed state and the fault's description, which names the quantity and,
   where the operator knows it, the organism. It does not yet retain the faulted candidate's buffers for
@@ -1335,6 +1582,10 @@ velocity, first-order splitting at the configured fixed timestep.
   preset at 512 founders for 300 ticks through a CPU batch backend that defers one job in seven, and the digests
   match the reference at every tick. Two planted negatives: one flipped output bit must change that tick's digest,
   and a planted device failure must leave the world unchanged and be reported.
+  Retired arena slots are released from the backend only after the complete tick is published. If that cache
+  cleanup panics, the backend is dropped and the failure recorded, while the owner still receives the committed
+  report. The release-panic regression checks cancellation, exact reference state and continued reference ticks
+  with one and four CPU workers.
   FL-034: the batch's jobs take each due organism's genome and arena slot from one ascending walk of the identity
   index (`Population::ascending`), not two searches per organism. In a sample of the 100k Desktop base on Metal
   controllers (16 workers) those searches were about 11% of the main thread. A/B declared before running
@@ -1442,6 +1693,8 @@ velocity, first-order splitting at the configured fixed timestep.
   contract's cone-tolerance gap).
 - Sensor gradients come from FL-007.
 - A Metal implementation is FL-032; its parity with this reference is a separate numerical profile.
-- FL-041: §21.6's shuffled-inheritance and shuffled- or frozen-controller variants are not models here.
-  `chemistry-only` fixes every decision at the zero output rather than at a random or frozen one, and keeps the
-  controller's cost, so it isolates the decisions, not the cost of having a controller.
+- FL-041: `shuffled-decisions` permutes due raw action vectors after each controller's own evaluation;
+  controller parameters and recurrent physiology stay local. `frozen-decisions` holds first action outputs,
+  while `shuffled-inheritance` permutes genomes only within each tick's admitted newborn cohort.
+  These controls do not erase epigenetic state inheritance or change singleton genomic inheritance.
+  `chemistry-only` retains normal controller evaluation cost while decoding zero actions.

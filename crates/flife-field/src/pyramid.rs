@@ -378,7 +378,7 @@ impl SensorPyramid {
         self.planes
     }
 
-    /// The number of coarse levels `L`; levels run from 0 to `L`.
+    /// The available coarse levels `L`; a scale-bounded build exposes only 0 through `L`.
     #[must_use]
     pub const fn levels(&self) -> u32 {
         self.levels
@@ -476,6 +476,46 @@ impl SensorPyramid {
         field: &'a FieldState,
         workers: usize,
     ) -> Result<PyramidView<'a>, CoreError> {
+        let levels = u32::try_from(self.coarse.len()).map_err(|_| overflow())?;
+        self.build_through_on(field, workers, levels)
+    }
+
+    /// Build only the levels a population with sensing scales up to
+    /// `maximum_scale` can read. Zero requests only the base field. Keep the
+    /// full reservation so a later birth or a full [`Self::build_on`] can
+    /// reach any configured level without reallocating the pyramid.
+    ///
+    /// # Errors
+    /// [`CoreError::NumericalInvalid`] for a negative or nonfinite bound;
+    /// otherwise as [`Self::build_on`].
+    pub fn build_for_scale_on<'a>(
+        &'a mut self,
+        field: &'a FieldState,
+        workers: usize,
+        maximum_scale: f64,
+    ) -> Result<PyramidView<'a>, CoreError> {
+        if !maximum_scale.is_finite() || maximum_scale < 0.0 {
+            return Err(CoreError::NumericalInvalid {
+                quantity: "maximum sensing scale",
+                detail: format!("{maximum_scale} is not finite and nonnegative"),
+            });
+        }
+        let configured = u32::try_from(self.coarse.len()).map_err(|_| overflow())?;
+        // Use the same ratio as blend(). At an exact power of two its weight
+        // is zero; between powers of two the upper level must also be built.
+        let ratio = maximum_scale / self.finest_scale();
+        let levels = (0..configured)
+            .find(|&level| ratio <= f64::from(1_u32 << level))
+            .unwrap_or(configured);
+        self.build_through_on(field, workers, levels)
+    }
+
+    fn build_through_on<'a>(
+        &'a mut self,
+        field: &'a FieldState,
+        workers: usize,
+        levels: u32,
+    ) -> Result<PyramidView<'a>, CoreError> {
         if field.grid() != &self.grid {
             return Err(CoreError::LayoutMismatch {
                 buffer: "sensor pyramid",
@@ -502,13 +542,14 @@ impl SensorPyramid {
         let cells_y = usize::try_from(self.grid.cells_y()).map_err(|_| overflow())?;
         let base_cells = cells_x.checked_mul(cells_y).ok_or_else(overflow)?;
         let field_slice = field.as_slice();
-        if self.levels > 0 && field_slice.len() < planes.saturating_mul(base_cells) {
+        if levels > 0 && field_slice.len() < planes.saturating_mul(base_cells) {
             return Err(CoreError::LayoutMismatch {
                 buffer: "sensor pyramid",
                 detail: "the field does not hold every plane".to_owned(),
             });
         }
-        let used = if self.levels == 0 || base_cells < 16_384 {
+        self.levels = levels;
+        let used = if levels == 0 || base_cells < 16_384 {
             1
         } else {
             workers.clamp(1, planes)
@@ -542,9 +583,9 @@ impl SensorPyramid {
             // all levels `1..=L` of each plane run dynamically via work
             // stealing while staying hot in L2 cache.
             let mut per_plane: Vec<Vec<&mut [f64]>> = (0..planes)
-                .map(|_| Vec::with_capacity(self.coarse.len()))
+                .map(|_| Vec::with_capacity(levels as usize))
                 .collect();
-            for (level_idx, level_buf) in self.coarse.iter_mut().enumerate() {
+            for (level_idx, level_buf) in self.coarse[..levels as usize].iter_mut().enumerate() {
                 let level = level_idx + 1;
                 let coarse_cells = (cells_x >> level) * (cells_y >> level);
                 let mut rest = level_buf.as_mut_slice();
@@ -699,6 +740,13 @@ pub struct SensorQuery {
 
 /// Phase 3's raw sampling on another device (plan §10.7; FL-031).
 pub trait SensorBackend: std::fmt::Debug + Send {
+    /// Whether sampling accepts just the prefix of levels needed by this batch's
+    /// scales. The finest field is always available. Other backends receive every
+    /// configured level.
+    fn accepts_scale_bounded_pyramid(&self) -> bool {
+        false
+    }
+
     /// The backend and its device, for run records.
     fn describe(&self) -> String;
 
@@ -795,6 +843,22 @@ pub struct DualRawSample {
     pub dx: [f64; MAX_PLANES],
     /// `∂/∂y` of each plane, per world-length.
     pub dy: [f64; MAX_PLANES],
+}
+
+impl RawSample {
+    /// Whether every density and both derivatives on every plane are finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        finite_components(&self.values, &self.dx, &self.dy)
+    }
+}
+
+impl DualRawSample {
+    /// Whether every density and both derivatives on both carriers are finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        finite_components(&self.values, &self.dx, &self.dy)
+    }
 }
 
 impl PyramidView<'_> {
@@ -3429,14 +3493,18 @@ fn bilinear_raw_4_same_f(
     (value, dx_num, dy_num)
 }
 
-fn finite_dual(sample: DualRawSample) -> Result<DualRawSample, CoreError> {
+// Keep the plane loop branch-free so it can be vectorized.
+#[inline]
+fn finite_components<const N: usize>(values: &[f64; N], dx: &[f64; N], dy: &[f64; N]) -> bool {
     let mut all = true;
-    for plane in 0..MAX_PLANES {
-        all &= sample.values[plane].is_finite()
-            & sample.dx[plane].is_finite()
-            & sample.dy[plane].is_finite();
+    for plane in 0..N {
+        all &= values[plane].is_finite() & dx[plane].is_finite() & dy[plane].is_finite();
     }
-    if all {
+    all
+}
+
+fn finite_dual(sample: DualRawSample) -> Result<DualRawSample, CoreError> {
+    if sample.is_finite() {
         Ok(sample)
     } else {
         Err(CoreError::NumericalInvalid {
@@ -3447,13 +3515,7 @@ fn finite_dual(sample: DualRawSample) -> Result<DualRawSample, CoreError> {
 }
 
 fn finite(sample: RawSample) -> Result<RawSample, CoreError> {
-    let mut all = true;
-    for plane in 0..PLANES {
-        all &= sample.values[plane].is_finite()
-            & sample.dx[plane].is_finite()
-            & sample.dy[plane].is_finite();
-    }
-    if all {
+    if sample.is_finite() {
         Ok(sample)
     } else {
         Err(CoreError::NumericalInvalid {

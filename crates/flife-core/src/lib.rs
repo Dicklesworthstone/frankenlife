@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 pub mod binary16;
+pub mod branching;
 pub mod canonical;
 pub mod checkpoint;
 pub mod clock;
@@ -45,6 +46,8 @@ pub mod model;
 pub mod numerics;
 pub mod pool;
 pub mod registry;
+#[cfg(feature = "resident-memory")]
+pub mod resident;
 pub mod rng;
 pub mod schema;
 pub mod units;
@@ -57,6 +60,7 @@ pub mod v7;
 pub mod v8;
 pub mod validate;
 
+pub use branching::{BRANCH_PARAMETER_KEYS, branch_config_changes};
 pub use canonical::{Sha256Digest, Sha256Stream};
 pub use clock::{Tick, TickSpan, TimeStep};
 pub use config::RunConfig;

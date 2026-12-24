@@ -258,6 +258,33 @@ enabled = true
         v2_diagnostics::of_inspection(&inspection, None).expect("of_inspection without diameter");
     assert_eq!(combined_insp_no_d.geometry, None);
     assert_eq!(combined_insp_no_d.motor_agency, motor_insp);
+
+    let selected = flife_cli::inspect(
+        Path::new(&inspection.inspected.run_dir),
+        InspectOptions {
+            organisms: Some(vec![inspection.organisms[0].id]),
+            diagnostics: true,
+            ..InspectOptions::default()
+        },
+    )
+    .expect("selected inspection with whole-world diagnostics");
+    assert_eq!(selected.organisms.len(), 1);
+    assert_eq!(
+        selected
+            .diagnostics
+            .as_ref()
+            .expect("diagnostics")
+            .diagnostics,
+        combined_world
+    );
+    assert!(matches!(
+        v2_diagnostics::geometry_of_inspection(&selected, 0.5),
+        Err(CoreError::StateConflict { .. })
+    ));
+    assert!(matches!(
+        v2_diagnostics::motor_agency_of_inspection(&selected),
+        Err(CoreError::StateConflict { .. })
+    ));
 }
 
 #[test]

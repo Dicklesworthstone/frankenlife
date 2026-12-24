@@ -81,11 +81,14 @@ use flife_core::model::{
     FIELD_ECOLOGY_V1_CONTACT_INHIBITION_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_CONTACT_SORTING,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_CHEMISTRY_ONLY,
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V1_FRESH_OFFSPRING,
-    FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2, FIELD_ECOLOGY_V2_CHEMISTRY_ONLY,
-    FIELD_ECOLOGY_V2_FIXED_CONTROLLER, FIELD_ECOLOGY_V2_FRESH_OFFSPRING,
+    FIELD_ECOLOGY_V1_FROZEN_DECISIONS, FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS,
+    FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE, FIELD_ECOLOGY_V1_UNGATED_MOTION, FIELD_ECOLOGY_V2,
+    FIELD_ECOLOGY_V2_CHEMISTRY_ONLY, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
+    FIELD_ECOLOGY_V2_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FROZEN_DECISIONS,
+    FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS, FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE,
 };
 use flife_core::numerics::sin_cos_turns;
-use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
+use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, choose, half_open_unit};
 use flife_core::{
     ConfigIssue, CoreError, EnergyBudget, EnergyLedger, Flow, Holdings, LedgerReport,
     ResidualBudget, Sha256Digest, TickClosure, TickLedger, Transfer, ValidatedConfig,
@@ -126,7 +129,7 @@ use flife_neural::{
     observe_gradients_only_into, update_recurrent_state, widen_slice,
 };
 
-use crate::ancestry::{Ancestry, AncestryHeld, Followed};
+use crate::ancestry::{Ancestry, AncestryHeld, Descendants, Followed};
 use crate::chemistry::{
     Affinity, Chemistry, Org4Input, UptakeSettlement, blend_lysis_directions, composition,
     corpse_affinity_direction, effective_affinity, symplectic_waste_direction,
@@ -142,9 +145,9 @@ use crate::emission::{
 };
 use crate::inspect::{
     Activations, ControllerWeights, ExchangeCell, LocalChemistry, OrganismSnapshot, RECENT_STEPS,
-    ReproductionOutcome, Sensed, Transactions,
+    ReproductionOutcome, Sensed, SourceSnapshot, Transactions,
 };
-use crate::intervention::{self, AppliedIntervention, Intervention};
+use crate::intervention::{self, AppliedIntervention, FieldCarrier, Intervention};
 use crate::lifecycle::{BudgetStage, Death, Fate, Recycling, TinyEnergyPolicy, Vitality};
 use crate::measure::{RegionMeasurement, measure};
 use crate::motion::{Motion, MotionResponse, MotionSettlement, RESPONSE_TERMS, uptake_ratio};
@@ -169,7 +172,7 @@ pub use checkpoint::{
     WORLD_CHECKPOINT_CHUNKS, WORLD_CHUNK_VERSION, WORLD_RECURRENT_HELD_VERSION,
     WORLD_V2_CHUNK_VERSION,
 };
-pub use graft::Graft;
+pub use graft::{Graft, GraftContents};
 use settle::{Settle, settle_with};
 pub use v2::{
     BuddingRules, CadherinRules, CarrierSpec, CorpseDirection, CrowdingMode, CrowdingRules,
@@ -258,17 +261,25 @@ pub struct NumericalFault {
 pub struct BirthEvent {
     /// The child.
     pub child: OrganismId,
-    /// Its parent.
+    /// Its reproductive parent, which supplied its energy, placement,
+    /// lineage and generation.
     pub parent: OrganismId,
+    /// The organism whose genome was mutated to make this child's genome.
+    /// May differ from `parent` under shuffled inheritance; `None` for
+    /// fresh-offspring. The sealed genome also retains its parent genome ID.
+    pub inherited_from: Option<OrganismId>,
     /// The child's genome.
     pub genome: GenomeId,
+    /// The child's actual controller topology, after mutation and any
+    /// admitted-newborn genome permutation.
+    pub topology: TopologyId,
     /// How the genome was made.
     pub record: MutationRecord,
 }
 
-/// One organism a published tick introduced (FL-022's seeded
+/// One organism a published tick introduced (FL-022's seeded or chosen-genome
 /// introduction): a founder of its own lineage, generation zero, born at the
-/// tick.
+/// tick. A clone's donor is recorded in the applied intervention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntroductionEvent {
     /// The organism, also its lineage.
@@ -292,10 +303,17 @@ pub struct TickReport {
     /// The event cursor's range for this tick: deaths in identity order,
     /// then births in identity order, then introductions in identity order.
     pub events: Range<u64>,
+    /// Live population at the committed input boundary, before removals, deaths,
+    /// births and introductions change the bank.
+    pub input_population: usize,
+    /// Logical parameters in the input population, independent of canonical dtype.
+    pub input_parameters: u64,
     /// Live organisms after the tick.
     pub live: usize,
     /// Controller evaluations, regular and forced.
     pub evaluated: usize,
+    /// Canonical parameters in these evaluations, counting each due controller once.
+    pub evaluated_parameters: u64,
     /// Organisms that emitted.
     pub emitted: usize,
     /// Viable birth attempts.
@@ -369,12 +387,19 @@ struct SourceOverride {
     direction: [f64; CHANNELS],
 }
 
+/// A nonzero periodic offset from a source's unmodified seeded path.
+/// Entries are ordered by source identity; both coordinates are wrapped.
+#[derive(Debug, Clone, Copy)]
+struct SourceTranslation {
+    source: SourceId,
+    offset: [f64; 2],
+}
+
 #[derive(Debug)]
 struct Staged {
     tick: Tick,
     epoch: ResourceEpoch,
     events: u64,
-    closing: Holdings,
     checked: CheckedTick,
     births: Vec<Entrant>,
     ledger: EnergyLedger,
@@ -382,6 +407,7 @@ struct Staged {
     identities: Identities,
     paths: Vec<SeededPath>,
     source_overrides: Option<Vec<SourceOverride>>,
+    source_translations: Option<Vec<SourceTranslation>>,
     /// The watched organism's observation in this step, if it observed.
     sensed: Option<Sensed>,
     /// Its pre-evaluation recurrent internal state on this step, if any.
@@ -439,25 +465,6 @@ impl Candidate<'_> {
         if let Some(ancestry) = &world.ancestry {
             ancestry.admits(&staged.report)?;
         }
-        let can_cache_rows = staged.births.len() <= 4_096 && {
-            let mut prev_id = world.scratch.survivors.last().map(|o| o.id);
-            let mut ok = true;
-            for entrant in &staged.births {
-                if prev_id.is_some_and(|p| entrant.organism.id <= p) {
-                    ok = false;
-                    break;
-                }
-                prev_id = Some(entrant.organism.id);
-            }
-            ok
-        };
-        let mut tail_orgs = if can_cache_rows && !staged.births.is_empty() {
-            let mut v = Vec::with_capacity(staged.births.len());
-            v.extend(staged.births.iter().map(|e| e.organism));
-            v
-        } else {
-            Vec::new()
-        };
         let mut released_slots = Vec::new();
         let released = world
             .controllers
@@ -472,11 +479,6 @@ impl Candidate<'_> {
             released,
             world.scratch.lanes.len(),
         )?;
-        if !released_slots.is_empty()
-            && let Some(backend) = world.controllers.backend.as_mut()
-        {
-            backend.release_slots(&released_slots);
-        }
         world.field.commit();
         world.ledger = staged.ledger;
         world.quota = staged.quota;
@@ -485,27 +487,12 @@ impl Candidate<'_> {
         if let Some(overrides) = staged.source_overrides {
             world.source_overrides = overrides;
         }
+        if let Some(translations) = staged.source_translations {
+            world.source_translations = translations;
+        }
         world.tick = staged.tick;
         world.epoch = staged.epoch;
         world.events = staged.events;
-        world.rows_cache = if can_cache_rows
-            && (tail_orgs.is_empty()
-                || world.scratch.survivors.try_reserve(tail_orgs.len()).is_ok())
-        {
-            world.scratch.survivors.append(&mut tail_orgs);
-            if world.scratch.survivors.len() == world.population.len() {
-                std::mem::swap(&mut world.scratch.rows, &mut world.scratch.survivors);
-                Some(RowsCache {
-                    epoch: staged.epoch,
-                    field_energy: staged.closing.field(),
-                    organisms_energy: staged.closing.organisms(),
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
         if let Some(sensed) = staged.sensed {
             if sensed.evaluated {
                 world.watch.evaluated = Some(sensed.clone());
@@ -526,6 +513,22 @@ impl Candidate<'_> {
         if let Some(ancestry) = &mut world.ancestry {
             ancestry.fold(&staged.report);
         }
+        // Cache reclamation follows the complete scientific commit. A
+        // backend unwind must never pair the new population with the old
+        // field, ledger or tick, or prevent the owner receiving its report.
+        if !released_slots.is_empty()
+            && let Some(backend) = world.controllers.backend.as_mut()
+        {
+            let mut unusable = false;
+            if let Err(failure) = controller_call(&mut unusable, "release controller slots", || {
+                backend.release_slots(&released_slots);
+                Ok(())
+            }) {
+                world.controllers.report.failure = Some(failure.to_string());
+                world.controllers.backend = None;
+            }
+        }
+        world.scratch.survivors_published = true;
         Ok(staged.report)
     }
 }
@@ -582,9 +585,19 @@ pub enum ModelVariant {
     /// charged as in the baseline, and their actions decoded from an
     /// all-zero raw output.
     ChemistryOnly,
+    /// `field-ecology-v1-frozen-decisions`: keep each organism's first raw
+    /// actions while evaluating, charging, and updating recurrent state at
+    /// the normal cadence.
+    FrozenDecisions,
+    /// `field-ecology-v1-shuffled-decisions`: permute raw actions among
+    /// the tick's due evaluations while keeping state and costs local.
+    ShuffledDecisions,
     /// `field-ecology-v1-fresh-offspring`: a newborn's genome is a
     /// founder's genome drawn at its own identity.
     FreshOffspring,
+    /// `field-ecology-v1-shuffled-inheritance`: normally mutated genomes
+    /// are permuted among the tick's admitted newborns.
+    ShuffledInheritance,
     /// `field-ecology-v1-ungated-motion`: §5.4's response gain `g_u` is 1,
     /// not the tick's uptake ratio.
     UngatedMotion,
@@ -628,6 +641,15 @@ pub enum ModelVariant {
     /// `field-ecology-v2-fixed-controller`: v2 with controller weights and
     /// topology frozen across inheritance while traits still mutate.
     V2FixedController,
+    /// `field-ecology-v2-frozen-decisions`: v2 with each organism's first
+    /// raw actions held for life; recurrent state still evolves normally.
+    V2FrozenDecisions,
+    /// `field-ecology-v2-shuffled-decisions`: the due cohort's actions are
+    /// permuted, with each organism's own recurrent state retained.
+    V2ShuffledDecisions,
+    /// `field-ecology-v2-shuffled-inheritance`: v2 with the admitted
+    /// newborns' normally mutated genomes permuted among them.
+    V2ShuffledInheritance,
 }
 
 impl ModelVariant {
@@ -639,7 +661,10 @@ impl ModelVariant {
         match model {
             FIELD_ECOLOGY_V1 => Ok(Self::Baseline),
             FIELD_ECOLOGY_V1_CHEMISTRY_ONLY => Ok(Self::ChemistryOnly),
+            FIELD_ECOLOGY_V1_FROZEN_DECISIONS => Ok(Self::FrozenDecisions),
+            FIELD_ECOLOGY_V1_SHUFFLED_DECISIONS => Ok(Self::ShuffledDecisions),
             FIELD_ECOLOGY_V1_FRESH_OFFSPRING => Ok(Self::FreshOffspring),
+            FIELD_ECOLOGY_V1_SHUFFLED_INHERITANCE => Ok(Self::ShuffledInheritance),
             FIELD_ECOLOGY_V1_UNGATED_MOTION => Ok(Self::UngatedMotion),
             FIELD_ECOLOGY_V1_CONTACT => Ok(Self::Contact),
             FIELD_ECOLOGY_V1_CONTACT_CHEMISTRY_ONLY => Ok(Self::ContactChemistryOnly),
@@ -656,6 +681,9 @@ impl ModelVariant {
             FIELD_ECOLOGY_V2_CHEMISTRY_ONLY => Ok(Self::V2ChemistryOnly),
             FIELD_ECOLOGY_V2_FRESH_OFFSPRING => Ok(Self::V2FreshOffspring),
             FIELD_ECOLOGY_V2_FIXED_CONTROLLER => Ok(Self::V2FixedController),
+            FIELD_ECOLOGY_V2_FROZEN_DECISIONS => Ok(Self::V2FrozenDecisions),
+            FIELD_ECOLOGY_V2_SHUFFLED_DECISIONS => Ok(Self::V2ShuffledDecisions),
+            FIELD_ECOLOGY_V2_SHUFFLED_INHERITANCE => Ok(Self::V2ShuffledInheritance),
             other => Err(CoreError::UnknownAlgorithm {
                 role: "model",
                 name: other.to_owned(),
@@ -670,7 +698,13 @@ impl ModelVariant {
     pub const fn is_v2(self) -> bool {
         matches!(
             self,
-            Self::V2 | Self::V2ChemistryOnly | Self::V2FreshOffspring | Self::V2FixedController
+            Self::V2
+                | Self::V2ChemistryOnly
+                | Self::V2FreshOffspring
+                | Self::V2FixedController
+                | Self::V2FrozenDecisions
+                | Self::V2ShuffledDecisions
+                | Self::V2ShuffledInheritance
         )
     }
 
@@ -679,6 +713,22 @@ impl ModelVariant {
     #[must_use]
     pub const fn fixed_controller(self) -> bool {
         matches!(self, Self::V2FixedController)
+    }
+
+    /// Whether each organism holds its first evaluated actions for its
+    /// lifetime while normal evaluations, costs, and recurrent state updates
+    /// continue. This freezes decisions, not inherited controller weights.
+    #[must_use]
+    pub const fn freezes_decisions(self) -> bool {
+        matches!(self, Self::FrozenDecisions | Self::V2FrozenDecisions)
+    }
+
+    /// Whether each tick's due cohort receives a single-cycle permutation
+    /// of its computed action vectors. Recurrent state and evaluation costs
+    /// stay with the organism that computed them.
+    #[must_use]
+    pub const fn shuffles_decisions(self) -> bool {
+        matches!(self, Self::ShuffledDecisions | Self::V2ShuffledDecisions)
     }
 
     /// Whether actions decode from an all-zero raw output (the
@@ -705,6 +755,16 @@ impl ModelVariant {
                 | Self::InhibitionFreshOffspring
                 | Self::SortingFreshOffspring
                 | Self::V2FreshOffspring
+        )
+    }
+
+    /// Whether normally mutated genomes are shuffled among the tick's
+    /// admitted newborns without changing their reproductive budgets.
+    #[must_use]
+    pub const fn shuffles_inheritance(self) -> bool {
+        matches!(
+            self,
+            Self::ShuffledInheritance | Self::V2ShuffledInheritance
         )
     }
 
@@ -939,9 +999,8 @@ struct SpatialSettle<'a> {
     uptake: &'a mut Vec<PrecomputedUptake>,
 }
 
-/// Reusable per-tick buffers (§9.4). Their contents never outlive the
-/// candidate that wrote them, except the survivors and deaths, which a
-/// candidate's publication reads.
+/// Reusable per-tick buffers (§9.4). Publication reads the survivors and
+/// deaths. The next candidate can also reuse the validated survivor rows.
 #[derive(Debug)]
 struct Scratch {
     /// Transport scratch per worker and a support per source.
@@ -1003,6 +1062,9 @@ struct Scratch {
     byproducts: Option<Deposits>,
     recycling: Deposits,
     survivors: Vec<Organism>,
+    /// The last successful publication wrote the current population's survivor
+    /// prefix here. Newborns and introductions follow it in identity order.
+    survivors_published: bool,
     /// Compact `f64` survivor energies filled by Phase 8 `BuildTile` so the
     /// canonical compensated organism energy sum scans `8 B/org` in L2 instead
     /// of `424 B/org` across `survivors`.
@@ -1222,8 +1284,10 @@ impl Footprint {
 /// birth's record or a rejected birth's (a list grown by pushing to at most
 /// that many holds no more); one newborn entrant, and one more while an
 /// introduction's are staged; one birth or introduction event, one death in
-/// the report and one controller job. A list's minimum capacity of a few
-/// elements is a constant the reserve covers.
+/// the report and one controller job. Retirement staging holds references
+/// with geometric spare capacity and two identity/credit lists while growing
+/// or trialling an introduction. A list's minimum capacity of a few elements
+/// is a constant the reserve covers.
 const STAGING_PER_ORGANISM: u64 = {
     bytes_for::<BirthRequest<'static>>(1)
         + bytes_for::<usize>(1)
@@ -1237,6 +1301,8 @@ const STAGING_PER_ORGANISM: u64 = {
         + bytes_for::<IntroductionEvent>(1)
         + bytes_for::<Death>(1)
         + bytes_for::<ControllerJob<'static>>(1)
+        + 2 * bytes_for::<&'static Genome>(1)
+        + 2 * bytes_for::<(GenomeId, u64)>(1)
 };
 
 /// What the world's field backend did, for run records (FL-031). Not
@@ -1506,17 +1572,6 @@ impl Working {
     }
 }
 
-/// Non-scientific cross-tick cache verifying that `World::scratch.rows` already
-/// holds the exact identity-ordered `Organism` snapshot committed at `epoch`
-/// along with its exact opening field and organism energy totals, avoiding a
-/// redundant `173 MB` `Population::read_into` sweep on consecutive ticks.
-#[derive(Debug, Clone, Copy)]
-struct RowsCache {
-    epoch: ResourceEpoch,
-    field_energy: f64,
-    organisms_energy: f64,
-}
-
 /// A committed world and the operators that advance it.
 #[derive(Debug)]
 pub struct World {
@@ -1531,6 +1586,8 @@ pub struct World {
     /// Explicit source edits in increasing identity order. Worlds without
     /// edits retain their original digest and checkpoint bytes.
     source_overrides: Vec<SourceOverride>,
+    /// Sparse spatial interventions, independent of power/chemistry edits.
+    source_translations: Vec<SourceTranslation>,
     /// Per-source heterogeneous Gaussian kernels (`V2-02`, `oases`); empty
     /// (0 bytes) on `v1` or when `oases` is disabled.
     source_kernels: Vec<SourceKernel>,
@@ -1546,7 +1603,6 @@ pub struct World {
     uptake: Uptake,
     settle: Settle,
     watch: Watch,
-    rows_cache: Option<RowsCache>,
     /// The live population's ancestry while the world traces it (FL-021):
     /// not scientific state, like the watch.
     ancestry: Option<Ancestry>,
@@ -1663,6 +1719,7 @@ impl World {
             population,
             sources,
             source_overrides: Vec::new(),
+            source_translations: Vec::new(),
             source_kernels,
             paths,
             identities,
@@ -1676,7 +1733,6 @@ impl World {
             uptake: Uptake::default(),
             settle: Settle::default(),
             watch: Watch::default(),
-            rows_cache: None,
             ancestry: None,
             restored: 0,
         };
@@ -1692,10 +1748,67 @@ impl World {
         self.tick
     }
 
-    /// The validated configuration the world was founded from.
+    /// The validated effective configuration of this world.
     #[must_use]
     pub const fn config(&self) -> &ValidatedConfig {
         &self.config
+    }
+
+    /// Apply admitted parameter or scientific-control changes to a checkpoint before
+    /// founding a new branch session. Returns the changed keys in lexical
+    /// order; see [`flife_core::branch_config_changes`] for the explicit
+    /// compatible model families and [`flife_core::BRANCH_PARAMETER_KEYS`]
+    /// for the rate keys.
+    ///
+    /// Builds every derived rule before publication. No physical state,
+    /// genome, identity, held action, recurrent state, source path, ledger,
+    /// epoch or event cursor changes. The scientific state digest therefore
+    /// stays equal at the fork; the effective configuration hash records
+    /// the changed rules, which apply from the next tick. The caller must
+    /// bind a new session and command-book revision to this configuration.
+    /// Entering frozen-decisions holds the current held raw outputs,
+    /// including the neural outputs a chemistry-only world decoded as
+    /// zero actions. Invalid outputs get their normal first evaluation.
+    /// Leaving frozen or shuffled decisions retains held raw outputs until
+    /// the next normal due evaluation. A model change clears only the
+    /// observer's cached evaluation trace, whose old-model interpretation
+    /// may no longer hold; watching and transaction history continue.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a stopped world or a change outside
+    /// the admitted parameter set. Rule-construction errors leave both the
+    /// current configuration and rules untouched.
+    pub fn reconfigure_branch(
+        &mut self,
+        config: &ValidatedConfig,
+    ) -> Result<Vec<String>, CoreError> {
+        if self.fault.is_some() {
+            return Err(CoreError::StateConflict {
+                operation: "reconfigure branch",
+                detail: "a stopped world cannot found a resumable branch".into(),
+            });
+        }
+        let changed = flife_core::branch_config_changes(&self.config, config)?;
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        let rules = Rules::from_config(config, self.rules.profile)?;
+        let model_changed = self.config.config().model != config.config().model;
+        let config = config.clone();
+        self.rules = rules;
+        self.config = config;
+        if model_changed {
+            // An old frozen/permuted action vector is valid inherited
+            // state, but is not necessarily the recipient's own output.
+            // Do not validate that old trace under the new model. The
+            // next due evaluation records its own complete trace again.
+            self.watch.evaluated = None;
+            self.watch.evaluated_state = None;
+            self.watch.evaluated_trail = None;
+            self.watch.evaluated_crowding = None;
+            self.watch.evaluated_notch_delta = None;
+        }
+        Ok(changed)
     }
 
     /// The numerical profile the world is checked against.
@@ -1936,16 +2049,16 @@ impl World {
                     "fused sensed valid flags",
                 )?;
                 if fused_chem {
-                    let cell_words = rows
-                        .checked_mul(FUSED_CHEMISTRY_CELL_WORDS)
-                        .ok_or(CoreError::Overflow {
+                    let cell_words = rows.checked_mul(FUSED_CHEMISTRY_CELL_WORDS).ok_or(
+                        CoreError::Overflow {
                             quantity: "fused chemistry cells",
-                        })?;
-                    let dot_words = rows
-                        .checked_mul(FUSED_CHEMISTRY_DOT_WORDS)
-                        .ok_or(CoreError::Overflow {
-                            quantity: "fused chemistry dots",
-                        })?;
+                        },
+                    )?;
+                    let dot_words =
+                        rows.checked_mul(FUSED_CHEMISTRY_DOT_WORDS)
+                            .ok_or(CoreError::Overflow {
+                                quantity: "fused chemistry dots",
+                            })?;
                     fit(
                         &mut controllers.fused.chem_cells,
                         cell_words,
@@ -2452,12 +2565,15 @@ impl World {
                 self.state_bytes(self.population.bound_bytes(self.rules.catalog.len())),
                 bytes_for::<SourceOverride>(self.sources.len())
                     .saturating_sub(capacity_bytes(&self.source_overrides)),
+                bytes_for::<SourceTranslation>(self.sources.len())
+                    .saturating_sub(capacity_bytes(&self.source_translations)),
             ]),
             field: self.field_bytes(),
             scratch: self.scratch_bytes(),
             staging: total([
                 (organisms as u64).saturating_mul(STAGING_PER_ORGANISM),
                 bytes_for::<SourceOverride>(self.sources.len()),
+                bytes_for::<SourceTranslation>(self.sources.len()),
             ]),
         }
     }
@@ -2509,6 +2625,7 @@ impl World {
             population,
             capacity_bytes(&self.sources),
             capacity_bytes(&self.source_overrides),
+            capacity_bytes(&self.source_translations),
             capacity_bytes(&self.source_kernels),
             capacity_bytes(&self.paths),
             // Reserved whole when tracing begins (FL-021).
@@ -2610,10 +2727,110 @@ impl World {
         )
     }
 
-    /// The source paths at the committed tick's segments.
+    /// The seeded source paths at the committed tick's segments, before
+    /// any persistent [`World::source_translation`].
     #[must_use]
     pub fn paths(&self) -> &[SeededPath] {
         &self.paths
+    }
+
+    /// A source's cumulative path translation, wrapped into the world.
+    /// An existing source with no displacement returns `[0, 0]`; an
+    /// identity outside this world's source population returns `None`.
+    #[must_use]
+    pub fn source_translation(&self, source: SourceId) -> Option<[f64; 2]> {
+        if usize::try_from(source.get()).ok()? >= self.sources.len() {
+            return None;
+        }
+        Some(
+            match self
+                .source_translations
+                .binary_search_by_key(&source, |entry| entry.source)
+            {
+                Ok(index) => self.source_translations[index].offset,
+                Err(_) => [0.0; 2],
+            },
+        )
+    }
+
+    /// One source's next injection from this committed boundary (plan
+    /// §14.3), or `None` for an identity outside the configured source
+    /// population. Centre and power are sampled at the next interval's
+    /// midpoint, with committed overrides and translations; queued commands
+    /// are not applied. The snapshot is fixed-size and changes nothing.
+    /// Oasis power normalization visits the source envelopes in identity
+    /// order without allocating or copying any source, field or genome bank.
+    ///
+    /// # Errors
+    /// [`CoreError::Overflow`] if the next path segment cannot be sampled;
+    /// [`CoreError::NumericalInvalid`] for an invalid sampled centre or
+    /// oasis phase, and [`CoreError::StateConflict`] for a missing path.
+    pub fn source_snapshot(&self, source: u32) -> Result<Option<SourceSnapshot>, CoreError> {
+        let index = usize::try_from(source).unwrap_or(usize::MAX);
+        let Some(seeded) = self.sources.get(index) else {
+            return Ok(None);
+        };
+        let path = self
+            .paths
+            .get(index)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "inspect source",
+                detail: format!("missing source path {source}"),
+            })?;
+        let path = path_at(*path, self.tick, &self.rules)?;
+        let segment = path.segment();
+        let start = path
+            .ordinal()
+            .checked_mul(segment.ticks())
+            .ok_or(CoreError::Overflow {
+                quantity: "source path tick",
+            })?;
+        let u = segment.mid_tick(self.tick.get() - start)?;
+        let mut center = segment.position(&self.rules.grid, u)?;
+        if let Ok(index) = self
+            .source_translations
+            .binary_search_by_key(&seeded.id(), |entry| entry.source)
+        {
+            center = translate_source_position(
+                &self.rules.grid,
+                center,
+                self.source_translations[index].offset,
+            )?;
+        }
+        let (power, direction) = match self
+            .source_overrides
+            .binary_search_by_key(&seeded.id(), |entry| entry.source)
+        {
+            Ok(index) => {
+                let edited = &self.source_overrides[index];
+                (edited.power, edited.direction)
+            }
+            Err(_) => {
+                let power = match self.rules.v2.oases() {
+                    Some(oases) => oases.power_at(
+                        self.tick,
+                        self.rules.step,
+                        self.sources.len(),
+                        self.rules.base_source_power,
+                        index,
+                    )?,
+                    None => seeded.power(),
+                };
+                (power, *seeded.direction())
+            }
+        };
+        Ok(Some(SourceSnapshot {
+            source,
+            tick: self.tick,
+            power,
+            direction,
+            center,
+            sigma: self
+                .source_kernels
+                .get(index)
+                .unwrap_or(&self.rules.kernel)
+                .sigma(),
+        }))
     }
 
     /// Per-source heterogeneous kernels (`V2-02` `oases`), empty when disabled.
@@ -2673,9 +2890,11 @@ impl World {
     /// [`World::organism_snapshot`] carries [`Descendants`]: see
     /// [`crate::ancestry`]. A world traced from its founding counts every
     /// birth; one traced later starts from its live population. Tracing a
-    /// world that already traces its ancestry keeps what it has. It changes
-    /// no result of a run: no digest, checkpoint or report holds the index,
-    /// and a step reads nothing from it. Its room, reserved now, is part of
+    /// world that already traces its ancestry, including one restored from
+    /// an ancestry-bearing checkpoint, keeps what it has. It changes
+    /// no result of a run: no digest or report holds the index, and a step
+    /// reads nothing from it. Checkpoints preserve it as optional observer
+    /// state. Its room, reserved now, is part of
     /// [`World::footprint`]'s state, so call it before
     /// [`World::admit_memory`].
     ///
@@ -2698,6 +2917,15 @@ impl World {
         self.ancestry.as_ref().map(Ancestry::held)
     }
 
+    /// Bounded ancestry for one live identity, without reading its genome
+    /// or evaluating its controller. Returns `None` when tracing is off or
+    /// the identity is no longer alive; [`World::ancestry_held`] distinguishes
+    /// those cases. At most [`crate::ANCESTRY_PATH`] ancestors are copied.
+    #[must_use]
+    pub fn descendants(&self, organism: OrganismId) -> Option<Descendants> {
+        self.ancestry.as_ref()?.descendants(organism)
+    }
+
     /// Follow live `organism`'s line of descent from this committed tick
     /// on, or none (plan §2.2, "Follow descendants of a selected
     /// organism"): when the organism that has the line dies, the line
@@ -2705,8 +2933,8 @@ impl World {
     /// all folded, fewest generations below it and then the eldest; with
     /// none alive the line ends (see [`crate::ancestry`]). Following an
     /// organism begins a line from it, even the one that has the line now.
-    /// It needs the ancestry index ([`World::trace_ancestry`]). Like the
-    /// index, the line is not scientific state: no digest, checkpoint or
+    /// It needs the ancestry index ([`World::trace_ancestry`]). The followed
+    /// selection is presentation state: no digest, checkpoint or
     /// report holds it, and a step reads nothing from it.
     ///
     /// # Errors
@@ -2888,7 +3116,15 @@ impl World {
                 } else {
                     true
                 };
-                if !outputs_match || !state_matches {
+                // These controls still compute the organism's own evaluation
+                // and recurrent state, but apply frozen or permuted actions.
+                // The trace describes that computation; `decoded` below
+                // describes the selected actions.
+                if (!outputs_match
+                    && !self.rules.variant.freezes_decisions()
+                    && !self.rules.variant.shuffles_decisions())
+                    || !state_matches
+                {
                     return Err(CoreError::StateConflict {
                         operation: "inspect organism",
                         detail: format!(
@@ -3016,7 +3252,8 @@ impl World {
     /// committed world (plan §14.3's temporary measurement region): the
     /// organisms a removal of that disk at this boundary would take, their
     /// energy and lineages, and the field cells whose centres lie in it and
-    /// their energy. See [`crate::measure`]. It changes nothing.
+    /// their energy, including separate nutrient and optional trail holdings.
+    /// See [`crate::measure`]. It changes nothing.
     ///
     /// # Errors
     /// [`CoreError::NumericalInvalid`] for a centre or radius a removal
@@ -3028,6 +3265,22 @@ impl World {
         center: [f64; 2],
         radius: f64,
     ) -> Result<RegionMeasurement, CoreError> {
+        self.measure_region_with_scratch(center, radius, &mut Vec::new())
+    }
+
+    /// Measure a disk using caller-owned storage for distinct lineages.
+    /// With room for the live population, each observation traverses the
+    /// organism rows once without allocating. The buffer may be reused
+    /// between disks, ticks and worlds.
+    ///
+    /// # Errors
+    /// The same geometry and allocation errors as [`Self::measure_region`].
+    pub fn measure_region_with_scratch(
+        &self,
+        center: [f64; 2],
+        radius: f64,
+        lineages: &mut Vec<LineageId>,
+    ) -> Result<RegionMeasurement, CoreError> {
         measure(
             self.tick,
             &self.rules.grid,
@@ -3035,6 +3288,7 @@ impl World {
             self.field.current(),
             center,
             radius,
+            lineages,
         )
     }
 
@@ -3120,6 +3374,19 @@ impl World {
                 }
             }
         }
+        if !self.source_translations.is_empty() {
+            buf.extend_from_slice(b"frankenlife.source-translations.v1\0");
+            buf.extend_from_slice(&(self.source_translations.len() as u64).to_le_bytes());
+            for source in &self.source_translations {
+                buf.extend_from_slice(&source.source.get().to_le_bytes());
+                for coordinate in source.offset {
+                    buf.extend_from_slice(&coordinate.to_bits().to_le_bytes());
+                }
+                if buf.len() >= 4096 {
+                    flush(&mut stream, &mut buf);
+                }
+            }
+        }
         for value in [holdings.field(), holdings.organisms()] {
             buf.extend_from_slice(&value.to_bits().to_le_bytes());
         }
@@ -3145,10 +3412,25 @@ impl World {
     ///
     /// # Errors
     /// [`Intervention::check`]'s errors, or [`CoreError::NumericalInvalid`]
-    /// when an edit names a source outside `0..sources.count`.
+    /// when an edit names a source outside `0..sources.count`, or
+    /// [`CoreError::MissingCapability`] for a trail intervention without Carrier 1.
     pub fn check_intervention(&self, intervention: &Intervention) -> Result<(), CoreError> {
         intervention.check(self.field.current().grid())?;
-        if let Intervention::EditSource { source, .. } = intervention
+        if matches!(
+            intervention,
+            Intervention::InjectTrailRegion { .. }
+                | Intervention::RemoveFieldRegion {
+                    carrier: FieldCarrier::Trail,
+                    ..
+                }
+        ) && !self.field.current().is_dual_carrier()
+        {
+            return Err(CoreError::MissingCapability {
+                capability: "trail interventions require a dual-carrier-trails field".into(),
+            });
+        }
+        if let Intervention::EditSource { source, .. } | Intervention::ShiftSource { source, .. } =
+            intervention
             && usize::try_from(*source).unwrap_or(usize::MAX) >= self.sources.len()
         {
             return Err(CoreError::NumericalInvalid {
@@ -3237,6 +3519,7 @@ impl World {
             population,
             sources,
             source_overrides,
+            source_translations,
             source_kernels,
             paths,
             identities,
@@ -3249,7 +3532,6 @@ impl World {
             uptake: uptake_state,
             settle: settle_state,
             watch,
-            rows_cache,
             ..
         } = self;
         let Scratch {
@@ -3276,6 +3558,7 @@ impl World {
             byproducts,
             recycling,
             survivors,
+            survivors_published,
             survivor_energies,
             deaths,
             contact,
@@ -3297,17 +3580,24 @@ impl World {
 
         // Phase 1 sealed `interventions` at this boundary. The removals take
         // their organisms out here, before anything senses or acts; the
-        // injections apply below, with phase 2's external sources.
-        let cached_rows = rows_cache.take();
-        let (opening_field, opening_organisms) = match cached_rows {
-            Some(cache) if cache.epoch == *epoch && rows.len() == population.len() => {
-                (cache.field_energy, cache.organisms_energy)
-            }
-            _ => population.copy_rows_with_totals_on(rows, lanes.len(), || {
-                field.current().energy_total()
-            })?,
-        };
-        let opening = Holdings::new(opening_field, opening_organisms)?;
+        // field injections and removals apply below, after phase 2's external sources.
+        // These are the preceding publication's measured closing holdings.
+        // The committed field and population are immutable between ticks;
+        // founding, restore, crop and graft establish the same ledger/state
+        // agreement. Reuse that validated measurement instead of repeating
+        // two ordered reductions before every tick. Phase 10 still measures
+        // the complete candidate before publication.
+        let opening = ledger.holdings();
+        // A published survivor row already contains the next tick's opening
+        // state. Take the buffer once, before removal commands can filter it or
+        // Phase 8 can overwrite it. A cancel, pause or fault leaves the next
+        // attempt on the canonical population gather.
+        if std::mem::take(survivors_published) {
+            std::mem::swap(rows, survivors);
+            rows.extend(population.rows_from(rows.len()));
+        } else {
+            population.copy_rows_into_on(rows, lanes.len())?;
+        }
         let mut tick_ledger = ledger.open(from, opening)?;
         let mut applied = Vec::new();
         let mut removals = Vec::new();
@@ -3404,6 +3694,17 @@ impl World {
         let effective_overrides = next_source_overrides
             .as_deref()
             .unwrap_or(source_overrides.as_slice());
+        let next_source_translations = stage_source_shifts(
+            source_translations,
+            sources.len(),
+            &rules.grid,
+            interventions,
+            from,
+            &mut applied,
+        )?;
+        let effective_translations = next_source_translations
+            .as_deref()
+            .unwrap_or(source_translations.as_slice());
         let mut next_paths = paths.clone();
         sampled.clear();
         for (path, source) in next_paths.iter_mut().zip(sources.iter()) {
@@ -3417,6 +3718,20 @@ impl World {
                 })?;
             let u = segment.mid_tick(from.get() - start)?;
             sampled.push(source.moved_to(segment.position(&rules.grid, u)?)?);
+        }
+        for translation in effective_translations {
+            let index = usize::try_from(translation.source.get()).unwrap_or(usize::MAX);
+            let source = sampled
+                .get_mut(index)
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "sample shifted source",
+                    detail: format!("missing source {}", translation.source.get()),
+                })?;
+            *source = source.moved_to(translate_source_position(
+                &rules.grid,
+                source.center(),
+                translation.offset,
+            )?)?;
         }
         if let Some(oases) = rules.v2.oases() {
             oases.apply_powers(from, step, rules.base_source_power, sampled, oasis_powers)?;
@@ -3485,6 +3800,7 @@ impl World {
             && rules.contact.is_none()
             && rules.recurrent_state_width == 0
             && !rules.variant.decides_from_zero()
+            && !rules.variant.shuffles_decisions()
             && matches!(rules.exchange, ExchangeKernel::GridCicV1)
             && grid_supports_fused_sensed(&rules.grid, pyramid.levels())
             && controllers
@@ -3494,7 +3810,20 @@ impl World {
         let pyramid_workers = field_work.workers();
         let mut pyramid_built = false;
         if !may_skip_cpu_pyramid {
-            let _ = pyramid.build_on(&*next, pyramid_workers)?;
+            if sensors
+                .backend
+                .as_ref()
+                .is_none_or(|device| device.accepts_scale_bounded_pyramid())
+            {
+                let scale = if rows.is_empty() {
+                    0.0
+                } else {
+                    population.maximum_admitted_sensing_scale()
+                };
+                let _ = pyramid.build_for_scale_on(&*next, pyramid_workers, scale)?;
+            } else {
+                let _ = pyramid.build_on(&*next, pyramid_workers)?;
+            }
             pyramid_built = true;
         }
         let (sampled, sensor_failure) = if has_sensor_backend {
@@ -3510,34 +3839,38 @@ impl World {
             && rules.v2.sensors().observation_width() == SENSOR_WIDTH
             && rules.recurrent_state_width == 0
             && !rules.variant.decides_from_zero();
-        let mut overlap =
-            (uptake_state.backend.is_none() && lanes.len() >= 2).then(|| OverlapPhase56 {
-                demands,
-                grants,
-                by_demand,
-                compositions,
-                packet_compositions,
-                spatial_uptake,
-                working,
-                settle_tiles,
-                crowding_counts,
-                from,
-                watch_organism: watch.organism,
-                run_fused_chem: settle_state.backend.is_none(),
-                can_apply_grants,
-                uptake_result: None,
-                fused_chem_done: false,
-                working_result: None,
-                working_spatial: false,
-                pre_settled_tiles: 0,
-                grants_applied: false,
-                fused_flat_held: false,
-                fused_accel_prefix: None,
-                fully_settled_tiles: 0,
-                settled_intents: Vec::new(),
-                settled_fates: None,
-            });
-        let evaluated = decide_with(
+        // The shuffled control applies a cohort-wide action barrier before
+        // any settlement; backend evaluation itself remains batched.
+        let mut overlap = (uptake_state.backend.is_none()
+            && lanes.len() >= 2
+            && !rules.variant.shuffles_decisions())
+        .then(|| OverlapPhase56 {
+            demands,
+            grants,
+            by_demand,
+            compositions,
+            packet_compositions,
+            spatial_uptake,
+            working,
+            settle_tiles,
+            crowding_counts,
+            from,
+            watch_organism: watch.organism,
+            run_fused_chem: settle_state.backend.is_none(),
+            can_apply_grants,
+            uptake_result: None,
+            fused_chem_done: false,
+            working_result: None,
+            working_spatial: false,
+            pre_settled_tiles: 0,
+            grants_applied: false,
+            fused_flat_held: false,
+            fused_accel_prefix: None,
+            fully_settled_tiles: 0,
+            settled_intents: Vec::new(),
+            settled_fates: None,
+        });
+        let work = decide_with(
             rules,
             population,
             pyramid,
@@ -3663,6 +3996,17 @@ impl World {
                     rows.len()
                 ),
             });
+        }
+        if rules.variant.shuffles_decisions() {
+            let mut cohort = Vec::new();
+            shuffle_decisions(
+                rules,
+                rows,
+                row_to_spatial,
+                [from, to],
+                decisions,
+                &mut cohort,
+            )?;
         }
         let decision_count = decisions.len();
         let pre_settled_tiles = if precomputed_working_spatial == spatial_decisions
@@ -3871,6 +4215,22 @@ impl World {
         // `SplitTile` collects `emitted` and settled fates in one parallel
         // pass over `working`, eliminating redundant serial scans of `working`
         // and a second parallel fate scan.
+        // Admission uses the genomes that survive this candidate. Keep the
+        // doomed genomes physically charged until publication, but stage
+        // their logical credits alongside the already-known population fates.
+        let retiring_genome = |id| {
+            population
+                .genome(id)
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "stage genome retirement",
+                    detail: format!("{id} has no committed genome"),
+                })
+        };
+        let mut retiring = Vec::new();
+        reserve_for(&mut retiring, removals.len(), "retiring genome references")?;
+        for death in &removals {
+            retiring.push(retiring_genome(death.id)?);
+        }
         struct PrecomputedFates {
             tile_len: usize,
             tile_specs: Vec<(usize, usize, usize)>,
@@ -3913,6 +4273,10 @@ impl World {
                         late_dies = true;
                     }
                 }
+            }
+            reserve_for(&mut retiring, die_list.len(), "retiring genome references")?;
+            for &(idx, _) in &die_list {
+                retiring.push(retiring_genome(working[idx].committed.id)?);
             }
             precomputed_fates = Some(PrecomputedFates {
                 tile_len,
@@ -4029,6 +4393,10 @@ impl World {
                     }
                 }
             }
+            reserve_for(&mut retiring, die_list.len(), "retiring genome references")?;
+            for &(idx, _) in &die_list {
+                retiring.push(retiring_genome(working[idx].committed.id)?);
+            }
             precomputed_fates = Some(PrecomputedFates {
                 tile_len,
                 tile_specs,
@@ -4051,6 +4419,10 @@ impl World {
                         record.tiny = cleared;
                     }
                     live += u64::from(organism.vitality.is_alive());
+                }
+                if !organism.vitality.is_alive() {
+                    reserve_for(&mut retiring, 1, "retiring genome references")?;
+                    retiring.push(retiring_genome(organism.committed.id)?);
                 }
             }
         }
@@ -4116,8 +4488,10 @@ impl World {
             matches!(context.offspring, Offspring::Inherited),
         );
         let mut next_identities = identities.clone();
-        let mut next_quota = quota.clone();
-        let births = match resolve_births_with_wave_preparer(
+        let mut next_quota = quota.try_clone()?;
+        next_quota.stage_retirements(&retiring)?;
+        retiring.clear();
+        let mut births = match resolve_births_with_wave_preparer(
             &context,
             &mut wave_mutator,
             &requests,
@@ -4129,6 +4503,9 @@ impl World {
             BirthResolution::Staged(births) => births,
             BirthResolution::Paused(shortfall) => return Ok(Prepared::Paused(shortfall)),
         };
+        if rules.variant.shuffles_inheritance() {
+            births.shuffle_inheritance(&rules.rng, from)?;
+        }
         let kept = births.settle(&mut tick_ledger, |id| {
             find(working, id).map(|organism| organism.budget)
         })?;
@@ -4159,6 +4536,10 @@ impl World {
             {
                 record.tiny = cleared;
             }
+            if !organism.vitality.is_alive() {
+                reserve_for(&mut retiring, 1, "retiring genome references")?;
+                retiring.push(retiring_genome(organism.committed.id)?);
+            }
             if let Some(ref mut fates) = precomputed_fates {
                 match organism.vitality.fate()? {
                     Fate::Survives => {
@@ -4172,6 +4553,11 @@ impl World {
                 }
             }
         }
+        // A parent exhausted by its accepted split was conservatively held
+        // during birth admission. Its now-certain death also frees logical
+        // space for introductions later in this phase.
+        next_quota.stage_retirements(&retiring)?;
+        drop(retiring);
         if late_dies && let Some(ref mut fates) = precomputed_fates {
             fates.die_list.sort_unstable_by_key(|&(idx, _)| idx);
         }
@@ -4414,14 +4800,14 @@ impl World {
                                             let energy = organism.budget.remaining();
                                             let committed = &organism.committed;
                                             let s_idx = organism.decision_index as usize;
-                                            let raw_arr = flat_rows.get(s_idx).ok_or_else(|| {
-                                                CoreError::StateConflict {
+                                            let raw_arr = flat_rows.get(s_idx).ok_or_else(
+                                                || CoreError::StateConflict {
                                                     operation: "phase 8 build survivors",
                                                     detail: format!(
                                                         "flat output index {s_idx} out of bounds"
                                                     ),
-                                                }
-                                            })?;
+                                                },
+                                            )?;
                                             let out = &mut out_slice[out_idx];
                                             out.id = committed.id;
                                             out.genome = committed.genome;
@@ -4455,14 +4841,14 @@ impl World {
                                             let energy = organism.budget.remaining();
                                             let committed = &organism.committed;
                                             let s_idx = organism.decision_index as usize;
-                                            let raw_arr = flat_rows.get(s_idx).ok_or_else(|| {
-                                                CoreError::StateConflict {
+                                            let raw_arr = flat_rows.get(s_idx).ok_or_else(
+                                                || CoreError::StateConflict {
                                                     operation: "phase 8 build survivors",
                                                     detail: format!(
                                                         "flat output index {s_idx} out of bounds"
                                                     ),
-                                                }
-                                            })?;
+                                                },
+                                            )?;
                                             out.id = committed.id;
                                             out.genome = committed.genome;
                                             out.parent = committed.parent;
@@ -4905,7 +5291,8 @@ impl World {
         let intro_requested = interventions
             .iter()
             .filter_map(|item| match *item {
-                Intervention::IntroduceOrganisms { count, .. } => usize::try_from(count).ok(),
+                Intervention::IntroduceOrganisms { count, .. }
+                | Intervention::IntroduceClones { count, .. } => usize::try_from(count).ok(),
                 _ => None,
             })
             .fold(0_usize, usize::saturating_add);
@@ -4917,12 +5304,16 @@ impl World {
         let mut born_events = Vec::with_capacity(born.len());
         for birth in born {
             let parent = birth.parent;
+            let inherited_from = birth.inherited_from;
+            let topology = birth.genome.topology();
             let (entrant, record) = Entrant::born(birth);
             organisms.add(entrant.organism.energy);
             born_events.push(BirthEvent {
                 child: entrant.organism.id,
                 parent,
+                inherited_from,
                 genome: entrant.organism.genome,
+                topology,
                 record,
             });
             entrants.push(entrant);
@@ -4944,6 +5335,7 @@ impl World {
                 maximum_population: rules.maximum_population,
                 pcp_polarity: rules.v2.polarity().is_some(),
             },
+            population,
             survivors.len(),
             &mut next_identities,
             &mut next_quota,
@@ -5151,8 +5543,11 @@ impl World {
             tick: to,
             epoch: next_epoch,
             events: *events..end,
+            input_population: population.len(),
+            input_parameters: quota.logical_bytes() / quota.dtype().bytes(),
             live: survivors.len() + entrants.len(),
-            evaluated,
+            evaluated: work.organisms,
+            evaluated_parameters: work.parameters,
             emitted,
             attempted,
             births: born_events,
@@ -5172,7 +5567,6 @@ impl World {
             tick: to,
             epoch: next_epoch,
             events: end,
-            closing,
             checked,
             births: entrants,
             ledger: next_ledger,
@@ -5180,6 +5574,7 @@ impl World {
             identities: next_identities,
             paths: next_paths,
             source_overrides: next_source_overrides,
+            source_translations: next_source_translations,
             sensed,
             sensed_state,
             sensed_trail,
@@ -5231,6 +5626,90 @@ fn stage_source_edits(
         match next.binary_search_by_key(&source, |entry| entry.source.get()) {
             Ok(index) => next[index] = entry,
             Err(index) => next.insert(index, entry),
+        }
+        applied.push(AppliedIntervention {
+            tick,
+            position,
+            intervention: *intervention,
+            applied: 0.0,
+            removed: 0,
+            introduced: 0,
+        });
+    }
+    Ok(Some(next))
+}
+
+/// Translate two wrapped coordinates, preserving ordinary add-then-wrap
+/// arithmetic. The alternate sum only handles extreme finite world sides
+/// whose two wrapped coordinates would overflow before wrapping.
+fn translate_source_position(
+    grid: &FieldGrid,
+    position: [f64; 2],
+    offset: [f64; 2],
+) -> Result<[f64; 2], CoreError> {
+    let mut translated = [0.0; 2];
+    for (axis, length) in [grid.world_width(), grid.world_height()]
+        .into_iter()
+        .enumerate()
+    {
+        let sum = position[axis] + offset[axis];
+        translated[axis] = if sum.is_finite() {
+            sum
+        } else {
+            (position[axis] - length) + offset[axis]
+        };
+    }
+    grid.wrap_position(translated)
+}
+
+/// Only spatial commands allocate a candidate offset table. Empty offsets
+/// are omitted, so a whole-period shift leaves the scientific state alone.
+fn stage_source_shifts(
+    current: &[SourceTranslation],
+    source_count: usize,
+    grid: &FieldGrid,
+    interventions: &[Intervention],
+    tick: Tick,
+    applied: &mut Vec<AppliedIntervention>,
+) -> Result<Option<Vec<SourceTranslation>>, CoreError> {
+    if !interventions
+        .iter()
+        .any(|entry| matches!(entry, Intervention::ShiftSource { .. }))
+    {
+        return Ok(None);
+    }
+    let mut next = Vec::new();
+    next.try_reserve_exact(source_count)
+        .map_err(|_| CoreError::AllocationFailed {
+            buffer: "source translations",
+            bytes: bytes_for::<SourceTranslation>(source_count),
+        })?;
+    next.extend_from_slice(current);
+    for (position, intervention) in interventions.iter().enumerate() {
+        let Intervention::ShiftSource {
+            source,
+            displacement,
+        } = *intervention
+        else {
+            continue;
+        };
+        let at = next.binary_search_by_key(&source, |entry| entry.source.get());
+        let previous = match at {
+            Ok(index) => next[index].offset,
+            Err(_) => [0.0; 2],
+        };
+        let offset = translate_source_position(grid, previous, grid.wrap_position(displacement)?)?;
+        let entry = SourceTranslation {
+            source: SourceId::new(source),
+            offset,
+        };
+        match (at, offset == [0.0; 2]) {
+            (Ok(index), true) => {
+                next.remove(index);
+            }
+            (Ok(index), false) => next[index] = entry,
+            (Err(index), false) => next.insert(index, entry),
+            (Err(_), true) => {}
         }
         applied.push(AppliedIntervention {
             tick,
@@ -5384,7 +5863,12 @@ impl Scratch {
         // Every per-organism list is reserved for the largest population too
         // (FL-043), so the footprint taken now bounds every later tick.
         let rows = capacity_of(rules)?;
-        let mut field = FieldWork::new(&rules.grid, &limits, workers(workers_configured)?)?;
+        let mut field = FieldWork::for_plans(
+            &rules.plan,
+            rules.v2.trail_plan(),
+            &limits,
+            workers(workers_configured)?,
+        )?;
         if source_kernels.is_empty() {
             field.reserve_supports(sources, &rules.kernel)?;
         } else {
@@ -5505,6 +5989,7 @@ impl Scratch {
                 &limits,
             )?,
             survivors: reserved(rows, "survivors")?,
+            survivors_published: false,
             survivor_energies: reserved(rows, "survivor energies")?,
             deaths: reserved(rows, "deaths")?,
             contact: match &rules.contact {
@@ -6262,22 +6747,10 @@ fn sample_on(
     queries: &mut Vec<SensorQuery>,
     samples: &mut Vec<RawSample>,
 ) -> Result<(), CoreError> {
-    queries.clear();
-    reserve_for(queries, rows.len(), "sensor queries")?;
-    for organism in rows {
-        queries.push(SensorQuery {
-            position: organism.position,
-            scale: genome_of(population, organism.id)?.traits().sensing_scale(),
-        });
-    }
+    sensor_queries(population, rows, queries)?;
+    samples.clear();
     device.sample(view.pyramid(), field, queries, samples)?;
-    if samples.len() != rows.len() {
-        return Err(CoreError::StateConflict {
-            operation: "sensor samples",
-            detail: format!("{} samples for {} organisms", samples.len(), rows.len()),
-        });
-    }
-    Ok(())
+    check_sensor_batch(samples, rows.len(), |s| s.is_finite() && s.values[0] >= 0.0)
 }
 
 /// Every row's query, then the device's 34-plane dual-carrier samples, one per row.
@@ -6290,6 +6763,21 @@ fn sample_dual_on(
     queries: &mut Vec<SensorQuery>,
     samples: &mut Vec<DualRawSample>,
 ) -> Result<(), CoreError> {
+    sensor_queries(population, rows, queries)?;
+    samples.clear();
+    device.sample_dual(view.pyramid(), field, queries, samples)?;
+    check_sensor_batch(samples, rows.len(), |s| {
+        s.is_finite()
+            && s.values[0] >= 0.0
+            && s.values[flife_field::CARRIER1_ENERGY_PLANE as usize] >= 0.0
+    })
+}
+
+fn sensor_queries(
+    population: &Population,
+    rows: &[Organism],
+    queries: &mut Vec<SensorQuery>,
+) -> Result<(), CoreError> {
     queries.clear();
     reserve_for(queries, rows.len(), "sensor queries")?;
     for organism in rows {
@@ -6298,11 +6786,24 @@ fn sample_dual_on(
             scale: genome_of(population, organism.id)?.traits().sensing_scale(),
         });
     }
-    device.sample_dual(view.pyramid(), field, queries, samples)?;
-    if samples.len() != rows.len() {
+    Ok(())
+}
+
+fn check_sensor_batch<T>(
+    samples: &[T],
+    expected: usize,
+    valid: impl Fn(&T) -> bool,
+) -> Result<(), CoreError> {
+    if samples.len() != expected {
         return Err(CoreError::StateConflict {
-            operation: "dual-carrier sensor samples",
-            detail: format!("{} samples for {} organisms", samples.len(), rows.len()),
+            operation: "sensor samples",
+            detail: format!("{} samples for {expected} organisms", samples.len()),
+        });
+    }
+    if let Some(row) = samples.iter().position(|sample| !valid(sample)) {
+        return Err(CoreError::NumericalInvalid {
+            quantity: "sensor sample",
+            detail: format!("nonfinite component or negative energy density in backend row {row}"),
         });
     }
     Ok(())
@@ -7472,6 +7973,120 @@ fn finish(
     finish_from_gradients(rules, organism, held, evaluated, observation.gradients)
 }
 
+/// Apply the frozen-decisions control only after the computed outputs and
+/// recurrent state have been validated. Invalid backend output must still
+/// trigger reference recovery, even when its action prefix will be ignored.
+/// The new evaluation tick and recurrent state are kept; only valid prior
+/// actions survive, so a newborn's first evaluation always supplies its own.
+fn retain_frozen_actions(
+    rules: &Rules,
+    organism: &Organism,
+    to: Tick,
+    held: &mut HeldOutput,
+) -> Result<(), CoreError> {
+    if rules.variant.freezes_decisions()
+        && let Some(outputs) = organism.held.outputs()
+    {
+        if rules.recurrent_state_width == 0 {
+            held.write_evaluated_slice(to, outputs)?;
+        } else {
+            let state = held.recurrent_state_array();
+            held.write_evaluated_recurrent_slice(
+                to,
+                outputs,
+                &state[..rules.recurrent_state_width],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Shuffle only newly evaluated actions in stable organism-identity order.
+/// The decision array may be spatially ordered; every address and cohort
+/// position still comes from `rows`. All controller results have already
+/// passed validation and reference recovery before this barrier.
+fn shuffle_decisions(
+    rules: &Rules,
+    rows: &[Organism],
+    row_to_spatial: &[u32],
+    [from, to]: [Tick; 2],
+    decisions: &mut [Decision],
+    cohort: &mut Vec<usize>,
+) -> Result<(), CoreError> {
+    cohort.clear();
+    reserve_for(cohort, rows.len(), "shuffled decision cohort")?;
+    let decision_index = |row: usize| row_to_spatial.get(row).map_or(row, |&index| index as usize);
+    for (row, organism) in rows.iter().enumerate() {
+        let decision =
+            decisions
+                .get(decision_index(row))
+                .ok_or_else(|| CoreError::StateConflict {
+                    operation: "shuffle decisions",
+                    detail: format!("{} has no decision", organism.id),
+                })?;
+        if decision.evaluated {
+            if decision.held.evaluated_at() != Some(to) {
+                return Err(CoreError::StateConflict {
+                    operation: "shuffle decisions",
+                    detail: format!("{} was not evaluated at this boundary", organism.id),
+                });
+            }
+            cohort.push(row);
+        }
+    }
+    if cohort.len() < 2 {
+        cohort.clear();
+        return Ok(());
+    }
+    let lane = Lane::new(0, LaneKind::DecisionShuffle, 0)?;
+    for i in (1..cohort.len()).rev() {
+        let row = cohort[i];
+        let word = rules.rng.word0(Address {
+            stream: Stream::Controls,
+            entity: rows[row].id.get(),
+            ordinal: from.get(),
+            lane,
+            draw: 0,
+        });
+        let j = choose(word, i).ok_or_else(|| CoreError::StateConflict {
+            operation: "shuffle decisions",
+            detail: "a nonempty donor prefix could not be selected".to_owned(),
+        })?;
+        let left = decision_index(row);
+        let right = decision_index(cohort[j]);
+        let left_held = decisions[left].held;
+        let right_held = decisions[right].held;
+        replace_held_actions(&mut decisions[left].held, &right_held, to)?;
+        replace_held_actions(&mut decisions[right].held, &left_held, to)?;
+    }
+    for &row in cohort.iter() {
+        let decision = &mut decisions[decision_index(row)];
+        decode_held_into(rules, &rows[row], &decision.held, &mut decision.actions)?;
+    }
+    cohort.clear();
+    Ok(())
+}
+
+/// Replace an action prefix without transferring the donor's recurrent
+/// state. The caller supplies the common evaluation boundary of the cohort.
+fn replace_held_actions(
+    held: &mut HeldOutput,
+    donor: &HeldOutput,
+    to: Tick,
+) -> Result<(), CoreError> {
+    let outputs = donor.outputs().ok_or_else(|| CoreError::StateConflict {
+        operation: "shuffle decisions",
+        detail: "a due donor holds no evaluated actions".to_owned(),
+    })?;
+    let state_width = held.recurrent_state().len();
+    if state_width == 0 {
+        held.write_evaluated_slice(to, outputs)
+    } else {
+        let state = held.recurrent_state_array();
+        held.write_evaluated_recurrent_slice(to, outputs, &state[..state_width])
+    }
+}
+
 /// Populate optional v2 non-recurrent sensor slots (`dual-carrier-trails`,
 /// `hippo-crowding` `c_den`, `notch-delta` `h̄_0`) into `expanded` beyond the
 /// 104 baseline sensor entries.
@@ -7540,7 +8155,7 @@ fn evaluate_reference_held(
         );
         &expanded_obs[..obs_width]
     };
-    if state_width > 0 {
+    let mut held = if state_width > 0 {
         let prev_state = organism.held.recurrent_state_array();
         let mut next_state = [0.0_f32; MAXIMUM_RECURRENT_STATE_WIDTH];
         let raw = eval.evaluate_recurrent_slice(
@@ -7555,11 +8170,13 @@ fn evaluate_reference_held(
             organism.last_neighbor_h0,
             &mut next_state[..state_width],
         );
-        HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])
+        HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])?
     } else {
         let raw = eval.evaluate_raw(sensor_slice, controller)?;
-        HeldOutput::evaluated_slice(to, raw.as_slice())
-    }
+        HeldOutput::evaluated_slice(to, raw.as_slice())?
+    };
+    retain_frozen_actions(rules, organism, to, &mut held)?;
+    Ok(held)
 }
 
 /// Evaluate one deferred flat-F32 controller job on the scalar reference,
@@ -7578,7 +8195,9 @@ fn evaluate_reference_held_from_f32(
     let state_width = rules.recurrent_state_width;
     if state_width == 0 {
         let raw = eval.evaluate_raw_f32_inputs(&inputs_f32[..obs_width], controller)?;
-        return HeldOutput::evaluated_slice(to, raw.as_slice());
+        let mut held = HeldOutput::evaluated_slice(to, raw.as_slice())?;
+        retain_frozen_actions(rules, organism, to, &mut held)?;
+        return Ok(held);
     }
     let mut wide_obs = [0.0_f64; MAX_SENSOR_WIDTH];
     for (dst, &src) in wide_obs[..obs_width].iter_mut().zip(inputs_f32) {
@@ -7598,7 +8217,10 @@ fn evaluate_reference_held_from_f32(
         organism.last_neighbor_h0,
         &mut next_state[..state_width],
     );
-    HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])
+    let mut held =
+        HeldOutput::evaluated_recurrent_slice(to, raw.as_slice(), &next_state[..state_width])?;
+    retain_frozen_actions(rules, organism, to, &mut held)?;
+    Ok(held)
 }
 
 /// Write one backend's raw F32 slice directly into `out`, avoiding a 280-byte
@@ -7643,10 +8265,11 @@ fn held_from_raw_slice_into(
             organism.last_neighbor_h0,
             &mut next_state[..state_width],
         );
-        out.write_evaluated_recurrent_slice(to, action_slice, &next_state[..state_width])
+        out.write_evaluated_recurrent_slice(to, action_slice, &next_state[..state_width])?;
     } else {
-        out.write_evaluated_slice(to, action_slice)
+        out.write_evaluated_slice(to, action_slice)?;
     }
+    retain_frozen_actions(rules, organism, to, out)
 }
 
 /// Build `HeldOutput` from one backend's raw F32 slice, applying the canonical
@@ -9329,10 +9952,9 @@ fn gather_and_pre_settle_gpu_dots_accel_tile(
         for k in 0..4 {
             let committed_org = &org4[k];
             let mut budget = EnergyBudget::new(committed_org.energy)?;
-            let uptake =
-                rules
-                    .chemistry
-                    .settle_from_dots_4(dots4[k], g4[k], c4[k], &mut budget)?;
+            let uptake = rules
+                .chemistry
+                .settle_from_dots_4(dots4[k], g4[k], c4[k], &mut budget)?;
             settle_stage123_one(
                 rules,
                 base_basal,
@@ -9667,16 +10289,17 @@ fn settle_stage45_and_split_chunk(
 
     for (offset, slot) in sub_chunk.iter_mut().enumerate() {
         let s_idx = slot.decision_index as usize;
-        let raw_arr = flat_rows.get(s_idx).ok_or_else(|| CoreError::StateConflict {
-            operation: "settle stages 1-5 fused",
-            detail: format!("flat output index {s_idx} out of bounds"),
-        })?;
+        let raw_arr = flat_rows
+            .get(s_idx)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "settle stages 1-5 fused",
+                detail: format!("flat output index {s_idx} out of bounds"),
+            })?;
         HeldOutput::check_v1_outputs_finite(raw_arr)?;
         let row_idx = chunk_start + offset;
         if slot.vitality.is_alive() {
             if safe_repro_bounds
-                && (from < slot.cooldown_deadline
-                    || slot.budget.remaining() < min_attempt_energy)
+                && (from < slot.cooldown_deadline || slot.budget.remaining() < min_attempt_energy)
             {
                 if decode_v1_emission_only_f32_finite_into(
                     raw_arr,
@@ -11290,6 +11913,28 @@ fn reserve_for<T>(
         })
 }
 
+/// Scientific work completed, independent of which backend served it.
+#[derive(Clone, Copy, Default)]
+struct EvaluationWork {
+    organisms: usize,
+    parameters: u64,
+}
+
+impl EvaluationWork {
+    fn record(&mut self, evaluated: bool, genome: &Genome) {
+        if evaluated {
+            self.organisms += 1;
+            self.parameters += genome.parameters().len() as u64;
+        }
+    }
+
+    fn merge(mut self, other: Self) -> Self {
+        self.organisms += other.organisms;
+        self.parameters += other.parameters;
+        self
+    }
+}
+
 /// Phases 3 and 4 for every row on the reference, each lane's decisions
 /// following its run (see [`in_runs`]). An organism's decision reads only
 /// committed state, so the split cannot change any result.
@@ -11308,13 +11953,13 @@ fn decide_all(
     decisions: &mut Vec<Decision>,
     trail_gradients: &mut Vec<[f64; 2]>,
     lanes: &mut [DecisionLane],
-) -> Result<usize, CoreError> {
+) -> Result<EvaluationWork, CoreError> {
     let dual_carrier = rules.v2.dual_carrier().is_some();
     let capture_trail = rules.v2.needs_trail_gradient();
     if rows.is_empty() {
         decisions.clear();
         trail_gradients.clear();
-        return Ok(0);
+        return Ok(EvaluationWork::default());
     }
     reserve_for(
         decisions,
@@ -11349,7 +11994,7 @@ fn decide_all(
         run: &'a [Organism],
         dec_out: &'a mut [Decision],
         trail_out: &'a mut [[f64; 2]],
-        evaluated: usize,
+        evaluated: EvaluationWork,
     }
     let mut rem_trail = trail_gradients.as_mut_slice();
     let mut tiles: Vec<DecideTile<'_>> = Vec::with_capacity(tile_count);
@@ -11370,7 +12015,7 @@ fn decide_all(
             run,
             dec_out,
             trail_out,
-            evaluated: 0,
+            evaluated: EvaluationWork::default(),
         });
     }
     flife_core::pool::try_parallel_tasks_with_lanes(
@@ -11383,7 +12028,7 @@ fn decide_all(
             let run = tile.run;
             let dec_out = &mut *tile.dec_out;
             let trail_out = &mut *tile.trail_out;
-            let mut local_eval = 0_usize;
+            let mut local_eval = EvaluationWork::default();
             let DecisionLane { controller, .. } = lane;
             let mut live = run.first().map(|first| population.ascending_from(first.id));
             if dual_carrier {
@@ -11415,7 +12060,7 @@ fn decide_all(
                         if let Some(t) = trail_out.get_mut(index) {
                             *t = trail_grad;
                         }
-                        local_eval += usize::from(slot.evaluated);
+                        local_eval.record(slot.evaluated, genome);
                     }
                     tile.evaluated = local_eval;
                     return Ok(());
@@ -11461,7 +12106,7 @@ fn decide_all(
                             ticks,
                             controller,
                         )?;
-                        local_eval += usize::from(dec.evaluated);
+                        local_eval.record(dec.evaluated, genome);
                         dec_chunk[i] = dec;
                         if let Some(t) = trail_out.get_mut(local_base + i) {
                             *t = trail_grad;
@@ -11497,7 +12142,7 @@ fn decide_all(
                         &mut f16_tile,
                         slot,
                     )?;
-                    local_eval += usize::from(slot.evaluated);
+                    local_eval.record(slot.evaluated, genome);
                 }
                 tile.evaluated = local_eval;
                 return Ok(());
@@ -11544,7 +12189,7 @@ fn decide_all(
                         &mut f16_tile,
                         &mut dec_chunk[i],
                     )?;
-                    local_eval += usize::from(dec_chunk[i].evaluated);
+                    local_eval.record(dec_chunk[i].evaluated, genome);
                     Ok(())
                 })?;
             }
@@ -11552,7 +12197,83 @@ fn decide_all(
             Ok(())
         },
     )?;
-    Ok(tiles.iter().map(|t| t.evaluated).sum())
+    Ok(tiles
+        .iter()
+        .map(|t| t.evaluated)
+        .fold(EvaluationWork::default(), EvaluationWork::merge))
+}
+
+/// The backend owns only its device state and batch scratch. On unwind the
+/// caller discards both the backend and its outputs before using the reference.
+fn controller_call<T>(
+    unusable: &mut bool,
+    operation: &'static str,
+    f: impl FnOnce() -> Result<T, CoreError>,
+) -> Result<T, CoreError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| {
+        *unusable = true;
+        CoreError::StateConflict {
+            operation,
+            detail: "controller backend panicked".to_owned(),
+        }
+    })?
+}
+
+/// Keep the device failure separate from a failure of the concurrent CPU
+/// phases. Only the former may be retried against the captured observations.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrowed flat controller ABI and independent overlap work"
+)]
+fn overlapped_controller_batch(
+    unusable: &mut bool,
+    device: &mut dyn ControllerBackend,
+    jobs: &[FlatControllerJob<'_>],
+    input_width: usize,
+    inputs: &[f32],
+    finite: &[u8],
+    outputs: &mut FlatOutputs,
+    workers: usize,
+    on_cpu: impl FnOnce(usize),
+) -> Result<Result<(), CoreError>, CoreError> {
+    let staged = match controller_call(unusable, "stage flat controllers", || {
+        device.stage_flat_f32(jobs, input_width, inputs, finite, outputs)
+    }) {
+        Ok(staged) => staged,
+        Err(error) => return Ok(Err(error)),
+    };
+    let (collect, ()) = flife_core::pool::overlap_off_cpu(
+        workers,
+        "overlap controllers and uptake",
+        || {
+            controller_call(unusable, "execute flat controllers", || {
+                if !staged {
+                    device.evaluate_flat_f32(jobs, input_width, inputs, finite, outputs)?;
+                    return Ok(false);
+                }
+                if !device.overlaps_staged_finish()
+                    && device.submit_staged_flat_f32(jobs, input_width, inputs)?
+                {
+                    return Ok(true);
+                }
+                device.finish_staged_flat_f32(jobs, input_width, inputs, outputs)?;
+                Ok(false)
+            })
+        },
+        on_cpu,
+    )
+    .inspect_err(|_| {
+        // Submission may have completed before the CPU phase failed. The
+        // backend cannot serve a retry with that batch still pending.
+        *unusable = true;
+    })?;
+    Ok(match collect {
+        Ok(true) => controller_call(unusable, "collect staged controllers", || {
+            device.collect_staged_flat_f32(jobs, input_width, outputs)
+        }),
+        Ok(false) => Ok(()),
+        Err(error) => Err(error),
+    })
 }
 
 /// How the batched path ended.
@@ -11563,6 +12284,7 @@ enum Batched {
     Done {
         batched: u64,
         deferred: u64,
+        parameters: u64,
         device_nanoseconds: u64,
     },
     /// The backend failed after overlapped `apply_grants_on` had already
@@ -11570,10 +12292,10 @@ enum Batched {
     /// bit-identically on the CPU reference from Pass 1's `flat_inputs_f32`.
     Recovered {
         failure: CoreError,
-        evaluated: usize,
+        work: EvaluationWork,
     },
-    /// A reference-reproduced error in canonical ascending identity order
-    /// after overlapped `apply_grants_on` had already debited `observed`.
+    /// Reference replay failed after debit, or a concurrent CPU phase failed
+    /// with an unknown partial state. Discard the candidate in either case.
     Fatal(CoreError),
     /// The backend failed.
     Device(CoreError),
@@ -11778,7 +12500,7 @@ fn decide_all_spatial(
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
     lanes: &mut [DecisionLane],
-) -> Result<Option<usize>, CoreError> {
+) -> Result<Option<EvaluationWork>, CoreError> {
     const SAMPLE_BATCH: usize = 512;
 
     let worker_budget = lanes.len().max(1);
@@ -11831,7 +12553,7 @@ fn decide_all_spatial(
         row_indices: &'a [u32],
         dec_out: &'a mut [Decision],
         trail_out: &'a mut [[f64; 2]],
-        evaluated: usize,
+        evaluated: EvaluationWork,
     }
     let mut tiles: Vec<SpatialRefTile<'_>> = Vec::with_capacity(SPATIAL_TILES);
     let mut rem_dec = decisions.as_mut_slice();
@@ -11857,7 +12579,7 @@ fn decide_all_spatial(
                 row_indices: &spatial_rows[base + off..base + off + sub_len],
                 dec_out: my_dec,
                 trail_out: my_trail,
-                evaluated: 0,
+                evaluated: EvaluationWork::default(),
             });
             off += sub_len;
         }
@@ -11872,7 +12594,7 @@ fn decide_all_spatial(
         |_, tile, lane| {
             let DecisionLane { controller, .. } = lane;
             let mut f16_tile = new_f16_tile_scratch();
-            let mut local_eval = 0_usize;
+            let mut local_eval = EvaluationWork::default();
             let mut queries = [SensorQuery {
                 position: [0.0, 0.0],
                 scale: 1.0,
@@ -11922,7 +12644,7 @@ fn decide_all_spatial(
                             ticks,
                             controller,
                         )?;
-                        local_eval += usize::from(dec.evaluated);
+                        local_eval.record(dec.evaluated, genome);
                         dec_chunk[i] = dec;
                         if let Some(t) = tile.trail_out.get_mut(local_base + i) {
                             *t = trail_grad;
@@ -11946,7 +12668,7 @@ fn decide_all_spatial(
                             &mut f16_tile,
                             &mut dec_chunk[i],
                         )?;
-                        local_eval += usize::from(dec_chunk[i].evaluated);
+                        local_eval.record(dec_chunk[i].evaluated, genome);
                         Ok(())
                     })?;
                 }
@@ -11955,7 +12677,12 @@ fn decide_all_spatial(
             Ok(())
         },
     )?;
-    Ok(Some(tiles.iter().map(|t| t.evaluated).sum()))
+    Ok(Some(
+        tiles
+            .iter()
+            .map(|t| t.evaluated)
+            .fold(EvaluationWork::default(), EvaluationWork::merge),
+    ))
 }
 
 /// Phases 3 and 4 for every row, with the due evaluations batched on the
@@ -11985,7 +12712,7 @@ fn decide_with(
     lanes: &mut [DecisionLane],
     controllers: &mut Controllers,
     overlap: Option<&mut OverlapPhase56<'_>>,
-) -> Result<usize, CoreError> {
+) -> Result<EvaluationWork, CoreError> {
     let Controllers {
         backend,
         report,
@@ -12030,6 +12757,7 @@ fn decide_with(
             lanes,
         );
     };
+    let mut unusable = false;
     let decided = if device.supports_flat_f32() {
         decide_batched_flat_f32(
             rules,
@@ -12048,6 +12776,7 @@ fn decide_with(
             row_to_spatial,
             spatial_tile_offsets,
             lanes,
+            &mut unusable,
             device,
             flat_inputs_f32,
             flat_inputs_finite,
@@ -12071,30 +12800,46 @@ fn decide_with(
             decisions,
             trail_gradients,
             lanes,
+            &mut unusable,
             device,
             outputs,
         )
     };
-    report.resident_peak_bytes = report.resident_peak_bytes.max(device.resident_bytes());
+    if unusable {
+        // A panicked or still-pending backend must not receive another call.
+        *backend = None;
+        if let Ok(Batched::Fatal(error)) = &decided {
+            report.failure = Some(error.to_string());
+        }
+    } else {
+        report.resident_peak_bytes = report.resident_peak_bytes.max(device.resident_bytes());
+    }
     match decided {
         Ok(Batched::Done {
             batched,
             deferred,
+            parameters,
             device_nanoseconds,
         }) => {
             report.batched = report.batched.saturating_add(batched);
             report.deferred = report.deferred.saturating_add(deferred);
             report.device_nanoseconds =
                 report.device_nanoseconds.saturating_add(device_nanoseconds);
-            usize::try_from(batched.saturating_add(deferred)).map_err(|_| CoreError::Overflow {
-                quantity: "evaluated organisms",
+            let organisms = usize::try_from(batched.saturating_add(deferred)).map_err(|_| {
+                CoreError::Overflow {
+                    quantity: "evaluated organisms",
+                }
+            })?;
+            Ok(EvaluationWork {
+                organisms,
+                parameters,
             })
         }
-        Ok(Batched::Recovered { failure, evaluated }) => {
+        Ok(Batched::Recovered { failure, work }) => {
             report.failure = Some(failure.to_string());
             *backend = None;
             report.reference_ticks = report.reference_ticks.saturating_add(1);
-            Ok(evaluated)
+            Ok(work)
         }
         Ok(Batched::Fatal(error)) => {
             report.reference_ticks = report.reference_ticks.saturating_add(1);
@@ -12121,13 +12866,13 @@ fn decide_with(
                 lanes,
             )
         }
-        Err(_) => {
+        Err(error) => {
             report.reference_ticks = report.reference_ticks.saturating_add(1);
             row_to_spatial.clear();
             *spatial_tile_offsets = [0; SPATIAL_TILES + 1];
             ensure_pyramid(pyramid, pyramid_built, &*observed, pyramid_workers)?;
             let view = pyramid.view(&*observed)?;
-            decide_all(
+            let evaluated = decide_all(
                 rules,
                 population,
                 &view,
@@ -12138,7 +12883,12 @@ fn decide_with(
                 decisions,
                 trail_gradients,
                 lanes,
-            )
+            )?;
+            // A valid reference tick proves that the failed batched result
+            // was a backend fault, not a numerical fault in the world.
+            report.failure = Some(error.to_string());
+            *backend = None;
+            Ok(evaluated)
         }
     }
 }
@@ -12166,7 +12916,7 @@ fn pass1_flat_f32<'p>(
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut Vec<FlatControllerJob<'p>>,
-) -> Result<(), CoreError> {
+) -> Result<u64, CoreError> {
     const FLAT_SAMPLE_BATCH: usize = 512;
     const NOT_DUE: u32 = u32::MAX;
 
@@ -12214,14 +12964,16 @@ fn pass1_flat_f32<'p>(
         *finite_slot = u8::from(all_f32_finite(dst));
     };
 
-    let build_job = |organism: &Organism,
-                     genome: &'p Genome,
-                     slot: Option<ArenaSlot>|
+    let mut parameters = 0_u64;
+    let mut build_job = |organism: &Organism,
+                         genome: &'p Genome,
+                         slot: Option<ArenaSlot>|
      -> Result<FlatControllerJob<'p>, CoreError> {
         let arena_slot = slot.ok_or_else(|| CoreError::StateConflict {
             operation: "controller batch",
             detail: format!("{} holds no arena slot", organism.id),
         })?;
+        parameters += genome.parameters().len() as u64;
         Ok(FlatControllerJob {
             genome: organism.genome,
             slot: arena_slot,
@@ -12299,7 +13051,7 @@ fn pass1_flat_f32<'p>(
                     decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
                 }
             }
-            return Ok(());
+            return Ok(parameters);
         }
         let mut queries = [SensorQuery {
             position: [0.0, 0.0],
@@ -12420,7 +13172,7 @@ fn pass1_flat_f32<'p>(
             }
             local_due += chunk_due;
         }
-        return Ok(());
+        return Ok(parameters);
     }
 
     if let Some(Sampled::Single(samples)) = sampled {
@@ -12478,7 +13230,7 @@ fn pass1_flat_f32<'p>(
                 decode_held_into(rules, organism, &organism.held, &mut dec.actions)?;
             }
         }
-        return Ok(());
+        return Ok(parameters);
     }
 
     let mut queries = [SensorQuery {
@@ -12584,7 +13336,7 @@ fn pass1_flat_f32<'p>(
         }
         local_due += chunk_due;
     }
-    Ok(())
+    Ok(parameters)
 }
 
 /// Branchless IEEE-754 finiteness check over an F32 slice (`v.is_finite()`
@@ -12607,6 +13359,41 @@ fn all_f32_finite(values: &[f32]) -> bool {
         any_bad |= u32::from((v.to_bits() & EXP_MASK) == EXP_MASK);
     }
     any_bad == 0
+}
+
+/// Refuse a flat V1 batch that holds a nonfinite value in any row, naming the
+/// fault of the lowest organism identity.
+///
+/// The fused paths leave raw outputs undecoded until settlement, where a bad
+/// row can only stop the tick. Checking the batch before it is accepted keeps
+/// a backend fault recoverable on the reference, as every decoded path does.
+fn check_flat_v1_batch_finite(
+    row_to_spatial: &[u32],
+    values: &[f32],
+    workers: usize,
+) -> Result<(), CoreError> {
+    const ROWS_PER_TASK: usize = 4_096;
+    let mut tasks: Vec<&[f32]> = values.chunks(ROWS_PER_TASK * ACTION_WIDTH).collect();
+    let checked = flife_core::pool::try_parallel_tasks(
+        workers,
+        "check flat controller outputs",
+        &mut tasks,
+        |_, chunk| {
+            for row in chunk.as_chunks::<ACTION_WIDTH>().0 {
+                HeldOutput::check_v1_outputs_finite(row)?;
+            }
+            Ok(())
+        },
+    );
+    if checked.is_err() {
+        let rows = values.as_chunks::<ACTION_WIDTH>().0;
+        for &index in row_to_spatial {
+            if let Some(row) = rows.get(index as usize) {
+                HeldOutput::check_v1_outputs_finite(row)?;
+            }
+        }
+    }
+    checked
 }
 
 /// Spatial-tile counterpart to [`pass1_flat_f32`]: processes organisms belonging
@@ -12633,7 +13420,7 @@ fn pass1_flat_f32_spatial<'p>(
     in_f32: &mut [f32],
     in_finite: &mut [u8],
     jobs_out: &mut [FlatControllerJob<'p>],
-) -> Result<(), CoreError> {
+) -> Result<u64, CoreError> {
     const FLAT_SAMPLE_BATCH: usize = 512;
     const NOT_DUE: u32 = u32::MAX;
 
@@ -12680,14 +13467,16 @@ fn pass1_flat_f32_spatial<'p>(
         *finite_slot = u8::from(all_f32_finite(dst));
     };
 
-    let build_job = |organism: &Organism,
-                     genome: &'p Genome,
-                     slot: Option<ArenaSlot>|
+    let mut parameters = 0_u64;
+    let mut build_job = |organism: &Organism,
+                         genome: &'p Genome,
+                         slot: Option<ArenaSlot>|
      -> Result<FlatControllerJob<'p>, CoreError> {
         let arena_slot = slot.ok_or_else(|| CoreError::StateConflict {
             operation: "controller batch",
             detail: format!("{} holds no arena slot", organism.id),
         })?;
+        parameters += genome.parameters().len() as u64;
         Ok(FlatControllerJob {
             genome: organism.genome,
             slot: arena_slot,
@@ -12866,7 +13655,7 @@ fn pass1_flat_f32_spatial<'p>(
         }
         local_due += chunk_due;
     }
-    Ok(())
+    Ok(parameters)
 }
 
 const PASS1_FUSED_BATCH: usize = 512;
@@ -12926,7 +13715,7 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
     jobs_out: &mut [FlatControllerJob<'p>],
     meta_out: &mut [[f64; 4]],
     buf: &mut Pass1FusedBuf<'p>,
-) -> Result<(), CoreError> {
+) -> Result<u64, CoreError> {
     let step_seconds = rules.step.seconds_per_tick();
     let step_is_unit_pow2 =
         rules.step.numerator() == 1 && rules.step.denominator().is_power_of_two();
@@ -12935,6 +13724,7 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
     // Reuse one ~60 KiB sampler scratch across all 512-query chunks in this
     // spatial tile (leaf stack frame only, never nested across Rayon splits).
     let mut sample_scratch = flife_field::SampleBatchScratch::new();
+    let mut parameters = 0_u64;
 
     for (chunk_idx, idx_chunk) in row_indices.chunks(PASS1_FUSED_BATCH).enumerate() {
         let count = idx_chunk.len();
@@ -12972,6 +13762,7 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
                 operation: "controller batch",
                 detail: format!("{} holds no arena slot", organism.id),
             })?;
+            parameters += genome.parameters().len() as u64;
             let controller = genome.controller(&rules.catalog, &rules.limits)?;
             let traits = genome.traits();
             let sensing_scale = traits.sensing_scale();
@@ -13060,7 +13851,7 @@ fn pass1_flat_f32_spatial_fused_accel<'p>(
             Ok(())
         })?;
     }
-    Ok(())
+    Ok(parameters)
 }
 
 struct SpatialSubSpec {
@@ -13364,7 +14155,12 @@ fn pack_fused_chem_cells_spatial(
                         reason = "p.cell < total_cells < u32::MAX verified above"
                     )]
                     {
-                        *c_dst = [p0.cell as u32, p1.cell as u32, p2.cell as u32, p3.cell as u32];
+                        *c_dst = [
+                            p0.cell as u32,
+                            p1.cell as u32,
+                            p2.cell as u32,
+                            p3.cell as u32,
+                        ];
                     }
                     *g_dst = [p0.granted, p1.granted, p2.granted, p3.granted];
                 } else if bucket.len() < 4 {
@@ -13576,6 +14372,26 @@ fn try_decide_fused_sensed_v1(
             ov.compositions,
         )?;
     }
+
+    let topology_parameters: Vec<u64> = rules
+        .catalog
+        .ids()
+        .map(|id| {
+            rules
+                .catalog
+                .topology(id)
+                .map_or(0, |topology| topology.parameter_count() as u64)
+        })
+        .collect();
+    let parameters = fused.keys[..n].iter().try_fold(0_u64, |sum, key| {
+        topology_parameters
+            .get(key.slot.topology() as usize)
+            .map(|count| sum + count)
+            .ok_or_else(|| CoreError::StateConflict {
+                operation: "count evaluated parameters",
+                detail: format!("{} has no catalogued topology", key.genome),
+            })
+    })?;
 
     let (chem_comps, meta_tail) = ov.compositions.split_at_mut(comp_prefix);
     let meta_all = &mut meta_tail.as_flattened_mut().as_chunks_mut::<4>().0[..n];
@@ -13819,6 +14635,22 @@ fn try_decide_fused_sensed_v1(
     let dt = rules.step.seconds_per_tick();
     let count_u64 = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
 
+    // With no deferred row, the paths below may leave the raw outputs undecoded
+    // until settlement. `observed` is still untouched here, so a bad batch can
+    // be dropped and the tick rerun on the reference.
+    if ctrl_deferred == 0
+        && rules.decoding.can_decode_v1_finite_f32_for_dt(dt)
+        && let Err(error) = check_flat_v1_batch_finite(
+            row_to_spatial,
+            flat_outputs.values.as_slice(),
+            worker_budget,
+        )
+    {
+        flat_outputs.clear();
+        ov.reset_for_fallback();
+        return Ok(Some(Batched::Device(error)));
+    }
+
     // Steady-state GPU chemistry dots overlapped with Phase 9 `apply_grants_on`
     // (Overlap #3): zero CPU genome/field chemistry reads and zero `spatial_uptake`
     // staging. `observed` is mutated ONLY here after zero sensor/controller
@@ -13904,6 +14736,7 @@ fn try_decide_fused_sensed_v1(
                             return Ok(Some(Batched::Done {
                                 batched: count_u64(n),
                                 deferred: 0,
+                                parameters,
                                 device_nanoseconds,
                             }));
                         }
@@ -13956,6 +14789,7 @@ fn try_decide_fused_sensed_v1(
                         return Ok(Some(Batched::Done {
                             batched: count_u64(n),
                             deferred: 0,
+                            parameters,
                             device_nanoseconds,
                         }));
                     }
@@ -14119,6 +14953,7 @@ fn try_decide_fused_sensed_v1(
         return Ok(Some(Batched::Done {
             batched: count_u64(n),
             deferred: 0,
+            parameters,
             device_nanoseconds,
         }));
     }
@@ -14232,6 +15067,7 @@ fn try_decide_fused_sensed_v1(
     Ok(Some(Batched::Done {
         batched: count_u64(n.saturating_sub(ctrl_deferred)),
         deferred: count_u64(ctrl_deferred),
+        parameters,
         device_nanoseconds,
     }))
 }
@@ -14266,6 +15102,7 @@ fn decide_batched_flat_f32(
     row_to_spatial: &mut Vec<u32>,
     spatial_tile_offsets: &mut [usize; SPATIAL_TILES + 1],
     lanes: &mut [DecisionLane],
+    unusable: &mut bool,
     device: &mut dyn ControllerBackend,
     flat_inputs_f32: &mut Vec<f32>,
     flat_inputs_finite: &mut Vec<u8>,
@@ -14287,6 +15124,7 @@ fn decide_batched_flat_f32(
         flat_outputs.clear();
         return Ok(Batched::Done {
             batched: 0,
+            parameters: 0,
             deferred: 0,
             device_nanoseconds: 0,
         });
@@ -14363,8 +15201,7 @@ fn decide_batched_flat_f32(
     let (spatial_partition, pre_packed_sub_specs): (
         Option<SpatialPartition>,
         Option<Vec<SpatialSubSpec>>,
-    ) = if let (Some((comp_prefix, meta_slots)), Some(ov)) =
-        (preupload_cfg, overlap.as_deref_mut())
+    ) = if let (Some((comp_prefix, meta_slots)), Some(ov)) = (preupload_cfg, overlap.as_deref_mut())
     {
         let fused_field = FusedSensorField {
             grid_width: rules.grid.cells_x(),
@@ -14615,7 +15452,7 @@ fn decide_batched_flat_f32(
 
         let fused_v1_accel = fused_accel_cfg.is_some();
 
-        {
+        let parameters: u64 = {
             ensure_pyramid(pyramid, pyramid_built, &*observed, pyramid_workers)?;
             let view = pyramid.view(&*observed)?;
             if let (Some((comp_prefix, meta_slots)), Some(ov)) =
@@ -14631,6 +15468,7 @@ fn decide_batched_flat_f32(
                     in_fin: &'a mut [u8],
                     jobs: &'a mut [FlatControllerJob<'p>],
                     meta: &'a mut [[f64; 4]],
+                    parameters: u64,
                 }
                 let mut tiles: Vec<Pass1FusedAccelTile<'_, '_>> =
                     Vec::with_capacity(sub_specs.len());
@@ -14653,6 +15491,7 @@ fn decide_batched_flat_f32(
                         in_fin: my_fin,
                         jobs: my_jobs,
                         meta: my_meta,
+                        parameters: 0,
                     });
                 }
                 flife_core::pool::try_parallel_tasks_with_init(
@@ -14661,7 +15500,7 @@ fn decide_batched_flat_f32(
                     &mut tiles,
                     Pass1FusedBuf::new,
                     |_, tile, buf| {
-                        pass1_flat_f32_spatial_fused_accel(
+                        tile.parameters = pass1_flat_f32_spatial_fused_accel(
                             rules,
                             population,
                             ordered_slots,
@@ -14674,10 +15513,12 @@ fn decide_batched_flat_f32(
                             tile.jobs,
                             tile.meta,
                             buf,
-                        )
+                        )?;
+                        Ok(())
                     },
                 )?;
                 ov.fused_accel_prefix = Some(comp_prefix);
+                tiles.iter().map(|tile| tile.parameters).sum()
             } else {
                 struct Pass1SpatialTile<'a, 'p> {
                     row_indices: &'a [u32],
@@ -14686,6 +15527,7 @@ fn decide_batched_flat_f32(
                     in_f32: &'a mut [f32],
                     in_fin: &'a mut [u8],
                     jobs: &'a mut [FlatControllerJob<'p>],
+                    parameters: u64,
                 }
                 let mut tiles: Vec<Pass1SpatialTile<'_, '_>> = Vec::with_capacity(sub_specs.len());
                 let mut rem_dec = decisions.as_mut_slice();
@@ -14716,6 +15558,7 @@ fn decide_batched_flat_f32(
                         in_f32: my_f32,
                         in_fin: my_fin,
                         jobs: my_jobs,
+                        parameters: 0,
                     });
                 }
                 flife_core::pool::try_parallel_tasks(
@@ -14723,7 +15566,7 @@ fn decide_batched_flat_f32(
                     "decide spatial",
                     &mut tiles,
                     |_, tile| {
-                        pass1_flat_f32_spatial(
+                        tile.parameters = pass1_flat_f32_spatial(
                             rules,
                             population,
                             ordered_slots,
@@ -14737,11 +15580,13 @@ fn decide_batched_flat_f32(
                             tile.in_f32,
                             tile.in_fin,
                             tile.jobs,
-                        )
+                        )?;
+                        Ok(())
                     },
                 )?;
+                tiles.iter().map(|tile| tile.parameters).sum()
             }
-        }
+        };
 
         let mut device_nanoseconds = 0_u64;
         let mut grants_applied = false;
@@ -14753,108 +15598,46 @@ fn decide_batched_flat_f32(
                 && worker_budget >= 2
                 && let Some(ov) = overlap.as_deref_mut()
             {
-                let flat_jobs_ref: &[FlatControllerJob<'_>] = &flat_jobs;
-                let flat_in_f32_ref: &[f32] = flat_inputs_f32;
-                let flat_in_fin_ref: &[u8] = flat_inputs_finite;
-                match device.stage_flat_f32(
-                    flat_jobs_ref,
-                    input_width,
-                    flat_in_f32_ref,
-                    flat_in_fin_ref,
-                    flat_outputs,
-                ) {
-                    Ok(staged) => {
-                        let decisions_ref: &[Decision] = decisions.as_slice();
-                        let (eval_res, ()) = match flife_core::pool::overlap_off_cpu(
-                            worker_budget,
-                            "overlap controllers and phase 5-6",
-                            || {
-                                if staged {
-                                    if device.overlaps_staged_finish() {
-                                        device
-                                            .finish_staged_flat_f32(
-                                                flat_jobs_ref,
-                                                input_width,
-                                                flat_in_f32_ref,
-                                                flat_outputs,
-                                            )
-                                            .map(|()| false)
-                                    } else {
-                                        match device.submit_staged_flat_f32(
-                                            flat_jobs_ref,
-                                            input_width,
-                                            flat_in_f32_ref,
-                                        ) {
-                                            Ok(true) => Ok(true),
-                                            Ok(false) => device
-                                                .finish_staged_flat_f32(
-                                                    flat_jobs_ref,
-                                                    input_width,
-                                                    flat_in_f32_ref,
-                                                    flat_outputs,
-                                                )
-                                                .map(|()| false),
-                                            Err(error) => Err(error),
-                                        }
-                                    }
-                                } else {
-                                    device
-                                        .evaluate_flat_f32(
-                                            flat_jobs_ref,
-                                            input_width,
-                                            flat_in_f32_ref,
-                                            flat_in_fin_ref,
-                                            flat_outputs,
-                                        )
-                                        .map(|()| false)
-                                }
-                            },
-                            |cpu_workers| {
-                                run_overlapped_phase56(
-                                    rules,
-                                    population,
-                                    observed,
-                                    rows,
-                                    decisions_ref,
-                                    spatial_rows,
-                                    row_to_spatial,
-                                    spatial_tile_offsets,
-                                    lanes,
-                                    cpu_workers,
-                                    ov,
-                                );
-                            },
-                        ) {
-                            Ok(pair) => pair,
-                            Err(error) => {
-                                if ov.grants_applied {
-                                    return Ok(Batched::Fatal(error));
-                                }
-                                ov.reset_for_fallback();
-                                return Err(error);
-                            }
-                        };
-                        grants_applied = ov.grants_applied;
-                        match eval_res {
-                            Ok(true) => device.collect_staged_flat_f32(
-                                flat_jobs_ref,
-                                input_width,
-                                flat_outputs,
-                            ),
-                            Ok(false) => Ok(()),
-                            Err(error) => Err(error),
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
-            } else {
-                device.evaluate_flat_f32(
+                let overlap_result = overlapped_controller_batch(
+                    unusable,
+                    device,
                     &flat_jobs,
                     input_width,
                     flat_inputs_f32,
                     flat_inputs_finite,
                     flat_outputs,
-                )
+                    worker_budget,
+                    |cpu_workers| {
+                        run_overlapped_phase56(
+                            rules,
+                            population,
+                            observed,
+                            rows,
+                            decisions.as_slice(),
+                            spatial_rows,
+                            row_to_spatial,
+                            spatial_tile_offsets,
+                            lanes,
+                            cpu_workers,
+                            ov,
+                        );
+                    },
+                );
+                grants_applied = ov.grants_applied;
+                match overlap_result {
+                    Ok(result) => result,
+                    Err(error) => return Ok(Batched::Fatal(error)),
+                }
+            } else {
+                controller_call(unusable, "evaluate flat controllers", || {
+                    device.evaluate_flat_f32(
+                        &flat_jobs,
+                        input_width,
+                        flat_inputs_f32,
+                        flat_inputs_finite,
+                        flat_outputs,
+                    )
+                })
             };
             if let Err(error) = eval_result {
                 flat_outputs.clear();
@@ -14933,7 +15716,16 @@ fn decide_batched_flat_f32(
                 && flat_outputs.valid.len() == rows.len()
                 && flat_outputs.values.len() == rows.len().saturating_mul(ACTION_WIDTH)
                 && flat_outputs.valid.iter().all(|&v| v != 0);
-            if can_fuse_v1_pass2 {
+            // A nonfinite batch falls through to the decoding pass below, which
+            // finds the same fault and replays the saved inputs on the reference.
+            if can_fuse_v1_pass2
+                && check_flat_v1_batch_finite(
+                    row_to_spatial,
+                    flat_outputs.values.as_slice(),
+                    worker_budget,
+                )
+                .is_ok()
+            {
                 if let Some(ov) = overlap.as_deref_mut() {
                     ov.fused_flat_held = true;
                 }
@@ -14941,6 +15733,7 @@ fn decide_batched_flat_f32(
                 return Ok(Batched::Done {
                     batched: count(flat_jobs.len()),
                     deferred: 0,
+                    parameters,
                     device_nanoseconds,
                 });
             }
@@ -15035,10 +15828,10 @@ fn decide_batched_flat_f32(
                     }
                     return Err(err);
                 }
-                // `observed` was already debited during the overlap window, so
-                // reproduce the exact lowest-identity error directly from
-                // Pass 1's `flat_jobs` + `flat_inputs_f32` without re-reading
-                // `observed`.
+                // `observed` was already debited during the overlap window.
+                // Replay every due job in identity order from Pass 1's saved
+                // inputs, ignoring the entire failed backend batch. A true
+                // reference fault still stops at its lowest organism identity.
                 let mut spatial_to_job = vec![u32::MAX; rows.len()];
                 for spec in &sub_specs {
                     let mut job_idx = spec.due_offset;
@@ -15065,55 +15858,43 @@ fn decide_batched_flat_f32(
                     }
                     let job_idx = spatial_to_job[spatial_idx] as usize;
                     let step_res = (|| -> Result<(), CoreError> {
-                        match flat_out_ref.row(job_idx) {
-                            Some(raw_slice) => {
-                                held_from_raw_slice_into(
-                                    rules,
-                                    organism,
-                                    to,
-                                    raw_slice,
-                                    &mut dec.held,
-                                )?;
+                        let job = flat_jobs_slice.get(job_idx).ok_or_else(|| {
+                            CoreError::StateConflict {
+                                operation: "batch controllers",
+                                detail: format!("missing reference job {job_idx}"),
                             }
-                            None => {
-                                let job = flat_jobs_slice.get(job_idx).ok_or_else(|| {
-                                    CoreError::StateConflict {
-                                        operation: "batch controllers",
-                                        detail: format!("missing deferred job {job_idx}"),
-                                    }
-                                })?;
-                                let start_in = job_idx * input_width;
-                                let in_row = flat_in_slice
-                                    .get(start_in..start_in + input_width)
-                                    .ok_or_else(|| CoreError::StateConflict {
-                                        operation: "batch controllers",
-                                        detail: format!(
-                                            "missing flat inputs for deferred job {job_idx}"
-                                        ),
-                                    })?;
-                                dec.held = evaluate_reference_held_from_f32(
-                                    rules,
-                                    job.controller,
-                                    organism,
-                                    in_row,
-                                    to,
-                                    scratch,
-                                )?;
-                            }
-                        }
+                        })?;
+                        let start_in = job_idx * input_width;
+                        let in_row = flat_in_slice
+                            .get(start_in..start_in + input_width)
+                            .ok_or_else(|| CoreError::StateConflict {
+                                operation: "batch controllers",
+                                detail: format!("missing flat inputs for reference job {job_idx}"),
+                            })?;
+                        dec.held = evaluate_reference_held_from_f32(
+                            rules,
+                            job.controller,
+                            organism,
+                            in_row,
+                            to,
+                            scratch,
+                        )?;
                         decode_held_into(rules, organism, &dec.held, &mut dec.actions)
                     })();
                     if let Err(first_err) = step_res {
                         return Ok(Batched::Fatal(first_err));
                     }
                 }
-                return Ok(Batched::Fatal(err));
+                recovered_failure = Some(err);
             }
         }
         if let Some(failure) = recovered_failure {
             return Ok(Batched::Recovered {
                 failure,
-                evaluated: flat_jobs.len(),
+                work: EvaluationWork {
+                    organisms: flat_jobs.len(),
+                    parameters,
+                },
             });
         }
         let deferred = flat_outputs.valid.iter().filter(|&&v| v == 0).count();
@@ -15121,6 +15902,7 @@ fn decide_batched_flat_f32(
         return Ok(Batched::Done {
             batched: count(flat_jobs.len().saturating_sub(deferred)),
             deferred: count(deferred),
+            parameters,
             device_nanoseconds,
         });
     }
@@ -15173,13 +15955,13 @@ fn decide_batched_flat_f32(
     )?;
     set_len_reuse(flat_inputs_finite, total_due, 0_u8);
 
-    let flat_jobs = {
+    let (flat_jobs, parameters) = {
         ensure_pyramid(pyramid, pyramid_built, &*observed, pyramid_workers)?;
         let view = pyramid.view(&*observed)?;
         if tile_due_info.len() == 1 {
             let mut jobs = Vec::new();
             reserve_for(&mut jobs, total_due, "controller jobs")?;
-            pass1_flat_f32(
+            let parameters = pass1_flat_f32(
                 rules,
                 population,
                 &view,
@@ -15194,7 +15976,7 @@ fn decide_batched_flat_f32(
                 flat_inputs_finite.as_mut_slice(),
                 &mut jobs,
             )?;
-            jobs
+            (jobs, parameters)
         } else {
             struct Pass1Tile<'a, 'p> {
                 start: usize,
@@ -15204,6 +15986,7 @@ fn decide_batched_flat_f32(
                 in_f32: &'a mut [f32],
                 in_fin: &'a mut [u8],
                 jobs: Vec<FlatControllerJob<'p>>,
+                parameters: u64,
             }
             let mut tiles: Vec<Pass1Tile<'_, '_>> = Vec::with_capacity(tile_due_info.len());
             let mut rem_trail = trail_gradients.as_mut_slice();
@@ -15236,6 +16019,7 @@ fn decide_batched_flat_f32(
                     in_f32: my_f32,
                     in_fin: my_fin,
                     jobs,
+                    parameters: 0,
                 });
             }
             flife_core::pool::try_parallel_tasks(
@@ -15243,7 +16027,7 @@ fn decide_batched_flat_f32(
                 "decide",
                 &mut tiles,
                 |_, tile| {
-                    pass1_flat_f32(
+                    tile.parameters = pass1_flat_f32(
                         rules,
                         population,
                         &view,
@@ -15257,15 +16041,18 @@ fn decide_batched_flat_f32(
                         tile.in_f32,
                         tile.in_fin,
                         &mut tile.jobs,
-                    )
+                    )?;
+                    Ok(())
                 },
             )?;
             let mut merged = Vec::new();
             reserve_for(&mut merged, total_due, "controller jobs")?;
+            let mut parameters = 0;
             for mut tile in tiles {
+                parameters += tile.parameters;
                 merged.append(&mut tile.jobs);
             }
-            merged
+            (merged, parameters)
         }
     };
 
@@ -15277,96 +16064,45 @@ fn decide_batched_flat_f32(
             && worker_budget >= 2
             && let Some(ov) = overlap.as_deref_mut()
         {
-            let flat_jobs_ref: &[FlatControllerJob<'_>] = &flat_jobs;
-            let flat_in_f32_ref: &[f32] = flat_inputs_f32;
-            let flat_in_fin_ref: &[u8] = flat_inputs_finite;
-            match device.stage_flat_f32(
-                flat_jobs_ref,
-                input_width,
-                flat_in_f32_ref,
-                flat_in_fin_ref,
-                flat_outputs,
-            ) {
-                Ok(staged) => {
-                    let decisions_ref: &[Decision] = decisions.as_slice();
-                    let (eval_res, ()) = flife_core::pool::overlap_off_cpu(
-                        worker_budget,
-                        "overlap controllers and phase 5",
-                        || {
-                            if staged {
-                                if device.overlaps_staged_finish() {
-                                    device
-                                        .finish_staged_flat_f32(
-                                            flat_jobs_ref,
-                                            input_width,
-                                            flat_in_f32_ref,
-                                            flat_outputs,
-                                        )
-                                        .map(|()| false)
-                                } else {
-                                    match device.submit_staged_flat_f32(
-                                        flat_jobs_ref,
-                                        input_width,
-                                        flat_in_f32_ref,
-                                    ) {
-                                        Ok(true) => Ok(true),
-                                        Ok(false) => device
-                                            .finish_staged_flat_f32(
-                                                flat_jobs_ref,
-                                                input_width,
-                                                flat_in_f32_ref,
-                                                flat_outputs,
-                                            )
-                                            .map(|()| false),
-                                        Err(error) => Err(error),
-                                    }
-                                }
-                            } else {
-                                device
-                                    .evaluate_flat_f32(
-                                        flat_jobs_ref,
-                                        input_width,
-                                        flat_in_f32_ref,
-                                        flat_in_fin_ref,
-                                        flat_outputs,
-                                    )
-                                    .map(|()| false)
-                            }
-                        },
-                        |cpu_workers| {
-                            run_overlapped_phase56(
-                                rules,
-                                population,
-                                observed,
-                                rows,
-                                decisions_ref,
-                                spatial_rows,
-                                row_to_spatial,
-                                spatial_tile_offsets,
-                                lanes,
-                                cpu_workers,
-                                ov,
-                            );
-                        },
-                    )?;
-                    match eval_res {
-                        Ok(true) => {
-                            device.collect_staged_flat_f32(flat_jobs_ref, input_width, flat_outputs)
-                        }
-                        Ok(false) => Ok(()),
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(error),
-            }
-        } else {
-            device.evaluate_flat_f32(
+            let overlap_result = overlapped_controller_batch(
+                unusable,
+                device,
                 &flat_jobs,
                 input_width,
                 flat_inputs_f32,
                 flat_inputs_finite,
                 flat_outputs,
-            )
+                worker_budget,
+                |cpu_workers| {
+                    run_overlapped_phase56(
+                        rules,
+                        population,
+                        observed,
+                        rows,
+                        decisions.as_slice(),
+                        spatial_rows,
+                        row_to_spatial,
+                        spatial_tile_offsets,
+                        lanes,
+                        cpu_workers,
+                        ov,
+                    );
+                },
+            );
+            match overlap_result {
+                Ok(result) => result,
+                Err(error) => return Ok(Batched::Fatal(error)),
+            }
+        } else {
+            controller_call(unusable, "evaluate flat controllers", || {
+                device.evaluate_flat_f32(
+                    &flat_jobs,
+                    input_width,
+                    flat_inputs_f32,
+                    flat_inputs_finite,
+                    flat_outputs,
+                )
+            })
         };
         if let Err(error) = eval_result {
             flat_outputs.clear();
@@ -15477,6 +16213,7 @@ fn decide_batched_flat_f32(
     Ok(Batched::Done {
         batched: count(flat_jobs.len().saturating_sub(deferred)),
         deferred: count(deferred),
+        parameters,
         device_nanoseconds,
     })
 }
@@ -15500,6 +16237,7 @@ fn decide_batched(
     decisions: &mut Vec<Decision>,
     trail_gradients: &mut Vec<[f64; 2]>,
     lanes: &mut [DecisionLane],
+    unusable: &mut bool,
     device: &mut dyn ControllerBackend,
     outputs: &mut Vec<Option<RawOutputs>>,
 ) -> Result<Batched, CoreError> {
@@ -15806,7 +16544,9 @@ fn decide_batched(
     outputs.clear();
     let mut device_nanoseconds = 0;
     if !jobs.is_empty() {
-        if let Err(error) = device.evaluate(&jobs, outputs) {
+        if let Err(error) = controller_call(unusable, "evaluate controllers", || {
+            device.evaluate(&jobs, outputs)
+        }) {
             return Ok(Batched::Device(error));
         }
         device_nanoseconds = device.last_device_nanoseconds();
@@ -15830,6 +16570,10 @@ fn decide_batched(
             }));
         }
     }
+    let parameters = jobs
+        .iter()
+        .map(|job| job.controller.parameters().len() as u64)
+        .sum();
     drop(jobs);
 
     if rows.is_empty() {
@@ -15933,6 +16677,7 @@ fn decide_batched(
     Ok(Batched::Done {
         batched: count(outputs.len() - deferred),
         deferred: count(deferred),
+        parameters,
         device_nanoseconds,
     })
 }
@@ -17372,6 +18117,73 @@ mod tests {
     }
 
     #[test]
+    fn published_rows_match_fresh_gathers_across_turnover_and_cancelled_removals() {
+        use super::{Advance, Arrangement, Intervention, NumericalProfile, Stepped, World};
+        use crate::lifecycle::Disposition;
+        use flife_core::{RunConfig, validate};
+
+        let mut config =
+            RunConfig::from_toml(include_str!("../../../presets/reference-small-world.toml"))
+                .expect("preset");
+        config.world.width = 32.0;
+        config.world.height = 32.0;
+        config.world.grid_width = 32;
+        config.world.grid_height = 32;
+        config.population.initial_count = 32;
+        config.population.maximum_count = 64;
+        config.sources.count = 2;
+        config.sources.sigma_world_units = 3.0;
+        config.controller.evaluation_interval_ticks = 4;
+        let config = validate(config).expect("small ecology");
+        let profile = NumericalProfile::reference_f32().expect("reference profile");
+        for arrangement in [Arrangement::Compact, Arrangement::FreeList] {
+            let mut reused = World::found(&config, arrangement, profile).expect("world");
+            let mut gathered = World::found(&config, arrangement, profile).expect("world");
+            for tick in 0..6 {
+                let mut commands = Vec::new();
+                if tick == 1 || tick == 3 {
+                    let first = reused.population().iter().next().expect("live organism");
+                    commands.push(Intervention::RemoveOrganisms {
+                        center: first.position,
+                        radius: 0.001,
+                        disposition: Disposition::Remove,
+                    });
+                    commands.push(Intervention::IntroduceOrganisms {
+                        cell: [4, 5],
+                        count: 2,
+                        energy: 3.0,
+                    });
+                }
+                if tick == 3 {
+                    let before = reused.digest();
+                    let Advance::Ready(candidate) =
+                        reused.advance_with(&commands).expect("advance")
+                    else {
+                        panic!("unexpected capacity pause");
+                    };
+                    candidate.cancel();
+                    assert_eq!(reused.digest(), before);
+                    commands.clear();
+                }
+                gathered.scratch.survivors_published = false;
+                let Stepped::Published(expected) = gathered.step_with(&commands).expect("gather")
+                else {
+                    panic!("unexpected capacity pause");
+                };
+                let Stepped::Published(actual) = reused.step_with(&commands).expect("reuse") else {
+                    panic!("unexpected capacity pause");
+                };
+                assert_eq!(actual, expected);
+                assert_eq!(reused.digest(), gathered.digest());
+                if tick == 1 {
+                    assert!(!actual.deaths.is_empty());
+                    assert_eq!(actual.introductions.len(), 2);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_f32_finite_matches_std_across_special_values_and_lengths() {
         let valid = [
             0.0_f32,
@@ -17791,36 +18603,36 @@ mod tests {
         assert_eq!(chem_fail.digest(), chem_ref.digest());
         assert!(chem_fail.controller_report().failure.is_some());
 
-        // Adversarial backend returning `valid = 1` with `NaN` in `values` on a
-        // fresh fused world must refuse with canonical `held controller output`
-        // error and preserve committed state.
-        let mut fault_world =
-            World::found(&validated, Arrangement::FreeList, profile).expect("fault world");
-        fault_world
-            .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
-            .expect("4 workers");
-        let before_digest = fault_world.digest();
-        let before_tick = fault_world.tick();
-        fault_world.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
-            poison_nan: Some((5, 17)),
-            defer_row: None,
-            fail_eval: false,
-        })));
-        let err = fault_world
-            .advance()
-            .expect_err("NaN output with valid=1 must be refused");
-        assert!(
-            matches!(
-                err,
-                CoreError::NumericalInvalid {
-                    quantity: "held controller output",
-                    ..
-                }
-            ),
-            "expected held controller output error, got: {err:?}"
-        );
-        assert_eq!(fault_world.tick(), before_tick);
-        assert_eq!(fault_world.digest(), before_digest);
+        // A backend returning `valid = 1` with `NaN` in `values` is a backend
+        // fault. Normal V1 finds it after the field was debited and replays the
+        // saved inputs; chemistry-only finds it before. Both must publish the
+        // reference's tick and report the fault.
+        for (config, expected) in [
+            (&validated, defer_ref.digest()),
+            (&chem_validated, chem_ref.digest()),
+        ] {
+            let mut fault_world =
+                World::found(config, Arrangement::FreeList, profile).expect("fault world");
+            fault_world
+                .set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+                .expect("4 workers");
+            fault_world.set_controller_backend(Some(Box::new(MockOverlapFlatBackend {
+                poison_nan: Some((5, 17)),
+                defer_row: None,
+                fail_eval: false,
+            })));
+            let _ = fault_world.step().expect("recovered step");
+            assert_eq!(fault_world.digest(), expected);
+            let report = fault_world.controller_report();
+            assert_eq!(report.reference_ticks, 1);
+            assert!(
+                report
+                    .failure
+                    .as_deref()
+                    .is_some_and(|failure| failure.contains("held controller output")),
+                "the nonfinite batch must be reported"
+            );
+        }
     }
 
     #[test]
@@ -17944,12 +18756,13 @@ mod tests {
                 .expect("grid");
                 let limits = BufferLimits::host();
                 let mut state = FieldState::zeroed(grid, &limits).expect("field state");
-                state.energy_mut().copy_from_slice(&field.field_f32[..cells]);
+                state
+                    .energy_mut()
+                    .copy_from_slice(&field.field_f32[..cells]);
                 state
                     .moments_mut()
                     .copy_from_slice(&field.field_f32[cells..(CHANNELS + 1) * cells]);
-                let mut pyramid =
-                    SensorPyramid::new(grid, field.levels, &limits).expect("pyramid");
+                let mut pyramid = SensorPyramid::new(grid, field.levels, &limits).expect("pyramid");
                 pyramid.build(&state).expect("build pyramid");
                 let view = pyramid.view(&state).expect("pyramid view");
 
@@ -17973,8 +18786,8 @@ mod tests {
                         velocity: dyn_row.velocity,
                         energy_change_per_second: dyn_row.energy_change_per_second,
                     };
-                    let obs = observe_for_controller(&raw, &intrinsic, &field.scales)
-                        .expect("observe");
+                    let obs =
+                        observe_for_controller(&raw, &intrinsic, &field.scales).expect("observe");
                     let mut ax = 0.0_f64;
                     let mut ay = 0.0_f64;
                     for p in 0..PLANES {
@@ -18195,9 +19008,14 @@ mod tests {
         assert_eq!(fused.controller_report().deferred, 0);
         assert_eq!(fused.controller_report().reference_ticks, 0);
 
-        // Adversarial non-finite output in two different tiles must be refused
-        // with canonical `held controller output` error (not silently retried),
-        // preserving committed state.
+        // Nonfinite output in two different tiles is a backend fault, not a
+        // fault of the world: the batch is dropped before the field is debited,
+        // the reference reruns the tick, and the fault is reported.
+        let mut fault_ref =
+            World::found(&validated, Arrangement::FreeList, profile).expect("fault ref");
+        fault_ref
+            .set_cpu_workers(NonZeroUsize::new(1).expect("1"))
+            .expect("1 worker");
         let mut fault_world =
             World::found(&validated, Arrangement::FreeList, profile).expect("fault world");
         fault_world
@@ -18206,29 +19024,37 @@ mod tests {
         let before_digest = fault_world.digest();
         let before_tick = fault_world.tick();
         let fault_dots = Arc::new(AtomicUsize::new(0));
-        fault_world.set_controller_backend(Some(Box::new(MockFusedGpuDotsBackend::new(
-            vec![(3, 19), (4099, 5)],
-            Arc::clone(&fault_dots),
-        ))));
-        let err = fault_world
-            .advance()
-            .expect_err("NaN output on fused GPU-dots Stage 1-5 path must be refused");
+        let poisoned = || {
+            Box::new(MockFusedGpuDotsBackend::new(
+                vec![(3, 19), (4099, 5)],
+                Arc::clone(&fault_dots),
+            ))
+        };
+        fault_world.set_controller_backend(Some(poisoned()));
+        let super::Advance::Ready(candidate) = fault_world.advance().expect("recovered candidate")
+        else {
+            panic!("the fault world unexpectedly paused");
+        };
+        candidate.cancel();
+        assert_eq!(fault_world.tick(), before_tick);
+        assert_eq!(fault_world.digest(), before_digest);
+
+        fault_world.set_controller_backend(Some(poisoned()));
+        let _ = fault_ref.step().expect("fault ref step");
+        let _ = fault_world.step().expect("recovered step");
+        assert_eq!(fault_world.digest(), fault_ref.digest());
         assert!(
-            matches!(
-                err,
-                CoreError::NumericalInvalid {
-                    quantity: "held controller output",
-                    ..
-                }
-            ),
-            "expected held controller output error, got: {err:?}"
+            fault_world
+                .controller_report()
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.contains("held controller output")),
+            "the nonfinite batch must be reported"
         );
         assert_eq!(
             fault_dots.load(Ordering::Relaxed),
-            1,
-            "NaN fault test must exercise the fused GPU-dots Stage 1-5 path"
+            0,
+            "a nonfinite batch must be dropped before the overlapped field debit"
         );
-        assert_eq!(fault_world.tick(), before_tick);
-        assert_eq!(fault_world.digest(), before_digest);
     }
 }

@@ -295,8 +295,8 @@ generation of a dead genome's slot is uploaded in its place. A parameter shard s
 at the power-of-two tier needed by the batch creating it — and grows by powers of two up to `geometry.slots_per_shard()`
 (`SHARD_BYTES`) as higher arena slots arrive, preserving every `0..old_cap` resident slot bit-for-bit without
 re-uploading existing genomes; it is reclaimed once every occupant retires (`release_slots`) or `forget` drops it. Each
-shard has its own job words (row, offset,
-hidden width, layer widths), and a tick submits one kernel per touched shard in one command buffer. Each tick
+shard has three 32-bit words per job. They hold the row, parameter offset and hidden widths (low and high
+16-bit halves, with a zero high half for one hidden layer). A tick submits one kernel per touched shard in one command buffer. Each tick
 writes only the inputs and job words in place (`SharedBuffer::write_f32/write_u32`, FrankenTorch `1c4febfb`). The
 buffers are `Owned` by its `DeviceOwner`: two per shard, plus the inputs, outputs and fault flags. A job buffer, or
 the per-organism buffers, grow to the next power of two when a batch outgrows them, and a rebuilt buffer retires
@@ -1425,6 +1425,22 @@ hypotheses. The device does the cells' arithmetic, but the host still takes ever
 every packet, as the reference does. Two synchronous commands are added, with the energy plane, 4,096 footprints
 and about 16,000 packets uploaded and the results read back. So nothing selects it. Like phases 2 and 3, it pays
 only once the field stays on the device between phases (FL-032).
+
+**Comparing routes near the memory frontier (FL-044/045).** Run
+`tick_throughput --sequential W T B U choices config.toml` to keep one world resident for its warm-up and
+all measured blocks, then release its genome bank and backend before founding the next route. The first admitted
+route supplies a digest for each of the `B` block boundaries. Every subsequent route must reproduce every digest.
+The default rotating schedule still interleaves co-resident worlds to distribute order effects. Both schedules
+exclude founding, warm-up and hashing from measured rates. Each row reports committed ticks and simulation
+seconds, the actual mean tick and controller-work rates, the population range including the opening boundary,
+and births and deaths. `fully_evaluated_ticks` counts ticks whose evaluated count equals their input population;
+`input_organism_ticks` is the sum of those populations. `input_parameter_ticks` sums the live canonical
+parameter bank at the same committed inputs, counting individual parameters in both F16 and F32. The two
+tick-mean banks divide these sums by committed ticks. Full-population-equivalent and parameter-equivalent
+sweeps/s each divide their measured evaluations/s by the corresponding tick-mean bank (plan B.4). An empty bank
+returns `null`. The record's `controller` object declares the configured interval, canonical weight dtype and
+accumulation dtype. The controller budget applies per world. Experimental
+Metal phase owners, process RSS, frame presentation and input latency require separate measurement.
 
 **The whole tick's frontier and profile (FL-032).** `tick_throughput`'s `+settle` puts phases 6 to 8 on
 `MetalSettle`. `+all` puts the field, sensors, uptake and settlement on one owner. Measured 2026-11-13 on the M5

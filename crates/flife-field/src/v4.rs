@@ -21,6 +21,7 @@ use flife_core::{CoreError, ValidatedConfig};
 use crate::footprint::BufferLimits;
 use crate::grid::FieldGrid;
 use crate::invariants::{ConeTolerance, FieldSummary};
+use crate::state::CarrierEnergy;
 use crate::v3::diffuse_and_decay_plane_neumann;
 
 /// Plane index of conserved nutrient energy `e`.
@@ -89,7 +90,10 @@ impl V4FieldState {
     ///
     /// # Errors
     /// Returns [`CoreError`] if grid dimensions or buffer limits fail validation.
-    pub fn from_validated(validated: &ValidatedConfig, limits: BufferLimits) -> Result<Self, CoreError> {
+    pub fn from_validated(
+        validated: &ValidatedConfig,
+        limits: BufferLimits,
+    ) -> Result<Self, CoreError> {
         let cfg = validated.config();
         let grid = FieldGrid::new(
             cfg.world.grid_width,
@@ -100,11 +104,9 @@ impl V4FieldState {
         let n_cells = usize::try_from(grid.cell_count()).map_err(|_| CoreError::Overflow {
             quantity: "v4 field cells",
         })?;
-        let total_f32 = V4_PLANES
-            .checked_mul(n_cells)
-            .ok_or(CoreError::Overflow {
-                quantity: "v4 field elements",
-            })?;
+        let total_f32 = V4_PLANES.checked_mul(n_cells).ok_or(CoreError::Overflow {
+            quantity: "v4 field elements",
+        })?;
         let bytes = (total_f32 as u64)
             .checked_mul(4)
             .ok_or(CoreError::Overflow {
@@ -236,10 +238,10 @@ impl V4FieldState {
     pub fn is_solid_position(&self, pos: [f64; 2]) -> bool {
         let gx = self.grid.cells_x() as usize;
         let gy = self.grid.cells_y() as usize;
-        let ix = ((pos[0] / self.grid.cell_width()).floor() as isize).rem_euclid(gx as isize)
-            as usize;
-        let iy = ((pos[1] / self.grid.cell_height()).floor() as isize).rem_euclid(gy as isize)
-            as usize;
+        let ix =
+            ((pos[0] / self.grid.cell_width()).floor() as isize).rem_euclid(gx as isize) as usize;
+        let iy =
+            ((pos[1] / self.grid.cell_height()).floor() as isize).rem_euclid(gy as isize) as usize;
         self.is_solid(iy * gx + ix)
     }
 
@@ -315,6 +317,10 @@ impl V4FieldState {
         }
         Ok(FieldSummary {
             energy_total: total_e.value(),
+            carrier_energy: CarrierEnergy {
+                nutrient: total_e.value(),
+                trail: None,
+            },
             max_cone_residual: worst_excess,
             max_cone_residual_cell: worst_cell,
             empty_cells,
@@ -326,10 +332,10 @@ impl V4FieldState {
     pub fn cell_of_position(&self, pos: [f64; 2]) -> usize {
         let gx = self.grid.cells_x() as usize;
         let gy = self.grid.cells_y() as usize;
-        let ix = ((pos[0] / self.grid.cell_width()).floor() as isize).rem_euclid(gx as isize)
-            as usize;
-        let iy = ((pos[1] / self.grid.cell_height()).floor() as isize).rem_euclid(gy as isize)
-            as usize;
+        let ix =
+            ((pos[0] / self.grid.cell_width()).floor() as isize).rem_euclid(gx as isize) as usize;
+        let iy =
+            ((pos[1] / self.grid.cell_height()).floor() as isize).rem_euclid(gy as isize) as usize;
         iy * gx + ix
     }
 
@@ -782,7 +788,11 @@ impl V4FieldState {
         // Outer border frame
         for y in 0..gy {
             for x in 0..gx {
-                if x < thick || x >= gx.saturating_sub(thick) || y < thick || y >= gy.saturating_sub(thick) {
+                if x < thick
+                    || x >= gx.saturating_sub(thick)
+                    || y < thick
+                    || y >= gy.saturating_sub(thick)
+                {
                     self.planes[b_off + y * gx + x] = 1.0;
                 }
             }
@@ -798,7 +808,11 @@ impl V4FieldState {
                 let wx = ix_wall * cell_w;
                 for iy_ch in 0..cy {
                     let y0 = iy_ch * cell_h;
-                    let y1 = if iy_ch + 1 == cy { gy } else { (iy_ch + 1) * cell_h };
+                    let y1 = if iy_ch + 1 == cy {
+                        gy
+                    } else {
+                        (iy_ch + 1) * cell_h
+                    };
                     let y_mid = (y0 + y1) / 2;
                     for y in y0..y1 {
                         let in_slit = slit > 0 && y.abs_diff(y_mid) * 2 < slit;
@@ -817,7 +831,11 @@ impl V4FieldState {
                 let wy = iy_wall * cell_h;
                 for ix_ch in 0..cx {
                     let x0 = ix_ch * cell_w;
-                    let x1 = if ix_ch + 1 == cx { gx } else { (ix_ch + 1) * cell_w };
+                    let x1 = if ix_ch + 1 == cx {
+                        gx
+                    } else {
+                        (ix_ch + 1) * cell_w
+                    };
                     let x_mid = (x0 + x1) / 2;
                     for x in x0..x1 {
                         let in_slit = slit > 0 && x.abs_diff(x_mid) * 2 < slit;

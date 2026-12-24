@@ -1,13 +1,14 @@
 //! Inspection of a run directory's committed state (plan §14.6's
 //! `inspect`, §15.1's raw state; FL-048's H1 and H4).
 //!
-//! [`inspect`] restores one checkpoint of a run directory (the newest that
-//! restores, or the one at the requested tick) and reports its committed
-//! world as records:
-//! - one [`Inspected`] header: the checkpoint, the world's digest, its size
+//! [`inspect`] restores the newest valid checkpoint, or reconstructs an
+//! exact requested tick from a checkpoint and the recorded command history,
+//! and reports its committed world as records:
+//! - one [`Inspected`] header: the inspected tick, the source checkpoint
+//!   when one was restored, the world's digest, its size
 //!   and grid, the live count and the energy the field and the organisms
 //!   hold;
-//! - one [`InspectedOrganism`] per live organism, in identity order: its
+//! - one [`InspectedOrganism`] per selected live organism (all by default), in identity order: its
 //!   identity, genome, lineage, generation, parent and birth tick, its
 //!   position, velocity and energy, its topology and parameter count, its
 //!   heritable chemistry (affinity direction, the 33 motion-response
@@ -17,9 +18,13 @@
 //!   (`y` outer, `x` inner), each cell's `f32` widened exactly;
 //! - with `weights`, one [`InspectedWeights`] per organism named, in the
 //!   order named (plan §14.2's on-demand weight dump): its whole controller,
-//!   each layer's `weights[out][in]` and `biases[out]` as stored.
+//!   each layer's `weights[out][in]` and `biases[out]` as stored;
+//! - with `ancestry`, one [`InspectedAncestry`] per named live organism:
+//!   retained descendant counts and ancestor paths, including their trace
+//!   start tick. Missing history is refused, never reconstructed from only
+//!   the surviving population or reported as zero descendants.
 //!
-//! Every number is the stored value: nothing is resampled or summarized.
+//! Every number is the committed value: nothing is resampled or summarized.
 //! The run directory is checked (its configuration and catalog) before its
 //! store is opened, and the store is opened as `flife resume` and `flife
 //! branch` open it: as its writer, so a run another process holds is
@@ -29,7 +34,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use flife_core::checkpoint::ChunkFamily;
 use flife_core::ids::OrganismId;
 use flife_core::{CoreError, V2Feature};
 use flife_engine::v3_world::{V3_CHECKPOINT_MAGIC, V3World};
@@ -37,12 +41,12 @@ use flife_engine::v4_world::{V4_CHECKPOINT_MAGIC, V4World};
 use flife_engine::v5_world::{V5_FILE_MAGIC, V5World};
 use flife_engine::v6_world::{V6_FILE_MAGIC, V6World};
 use flife_engine::v7_world::{V7_FILE_MAGIC, V7World};
-use flife_engine::{ControllerWeights, NumericalProfile, World};
-use flife_genome::CADHERIN_TERMS;
+use flife_engine::{ControllerWeights, Organism, World};
+use flife_genome::{CADHERIN_TERMS, Genome};
 use flife_store::{ChunkStore, Durability};
 use serde::Serialize;
 
-use crate::persist::{STORE_DIR, read_config, restorable, run_identity};
+use crate::persist::{STORE_DIR, read_config, recover_at, run_identity, select_checkpoint};
 use crate::v2_diagnostics::{self, V2Diagnostics};
 
 /// The inspection records' schema.
@@ -50,17 +54,27 @@ pub const INSPECT_SCHEMA: &str = "frankenlife.inspect.v1";
 
 /// Schema for sealed V3–V7 single-file cellular checkpoint inspection records (`INV-09`).
 pub const CELLULAR_INSPECT_SCHEMA: &str = "frankenlife.inspect.cellular.v1";
+/// Maximum selected ancestry queries in one inspection. Each path has at
+/// most [`flife_engine::ancestry::ANCESTRY_PATH`] ancestors.
+pub const MAX_ANCESTRY_QUERIES: usize = 256;
 
 /// What to inspect.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct InspectOptions {
-    /// The committed tick of the checkpoint; the newest that restores if
-    /// `None`.
+    /// The exact tick to reconstruct using recorded commands and
+    /// cancellations; the newest checkpoint that restores if `None`.
     pub at: Option<u64>,
+    /// Emit rows for these live identities in ascending order, once each.
+    /// `None` includes everyone. An empty selection emits only the header
+    /// and explicitly requested field, weight, ancestry or diagnostic records.
+    pub organisms: Option<Vec<u64>>,
     /// Whether to report the field's energy plane.
     pub field: bool,
     /// The organisms whose whole controller to report, in this order.
     pub weights: Vec<u64>,
+    /// Live organisms whose saved descendant counts and ancestor paths to
+    /// report, in this order; at most [`MAX_ANCESTRY_QUERIES`].
+    pub ancestry: Vec<u64>,
     /// Whether to compute read-only `V2-10` / `V2-17` periodic tissue geometry
     /// and `so2-motor` neural-agency diagnostics directly from the restored
     /// committed world (`INV-09`).
@@ -102,8 +116,11 @@ pub struct Inspected {
     pub schema: &'static str,
     /// The run directory, as given.
     pub run_dir: String,
-    /// The checkpoint restored.
-    pub checkpoint: InspectedCheckpoint,
+    /// The committed tick being inspected, including replayed ticks.
+    pub tick: u64,
+    /// The checkpoint restored before replay; none when reconstruction
+    /// starts from the run's founding world.
+    pub checkpoint: Option<InspectedCheckpoint>,
     /// The committed world's digest.
     pub digest: String,
     /// The model it runs.
@@ -120,8 +137,74 @@ pub struct Inspected {
     pub live: usize,
     /// Energy the field holds.
     pub field_energy: f64,
+    /// Complete nutrient and optional trail holdings at the inspected tick.
+    pub field_carriers: crate::metrics::CarrierHoldings,
     /// Energy the organisms hold.
     pub organism_energy: f64,
+    /// When the saved ancestry trace began, absent for an untraced world.
+    /// Counts before this tick cannot be inferred from surviving organisms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestry_since: Option<u64>,
+    /// Local holdings when the caller requested a measurement disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<InspectedRegion>,
+}
+
+/// One local measurement in the committed world named by the inspection header.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct InspectedRegion {
+    /// Centre of the periodic disk, in world units.
+    pub center: [f64; 2],
+    /// Radius of the disk, in world units.
+    pub radius: f64,
+    /// Local counts and energy, in the same units as branch comparison.
+    #[serde(flatten)]
+    pub holdings: crate::compare::RegionObservation<u64>,
+}
+
+/// Retained genealogy for one selected live organism, at the inspected
+/// committed tick. Counts are complete over the declared trace interval;
+/// ancestor paths retain live ancestors and dead branching points.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InspectedAncestry {
+    /// `ancestry`.
+    pub record: &'static str,
+    /// The organism's stable identity.
+    pub id: u64,
+    /// The committed tick these counts describe.
+    pub tick: u64,
+    /// The committed tick tracing began. Only births after it are counted.
+    pub since: u64,
+    /// Children born after `since`.
+    pub children_born: u64,
+    /// Children still living, including children alive at `since`.
+    pub children_living: u64,
+    /// Descendants born after `since`.
+    pub born: u64,
+    /// Living descendants reachable through the retained trace.
+    pub living: u64,
+    /// Nearest retained ancestors first, bounded by `ANCESTRY_PATH`.
+    pub path: Vec<InspectedAncestor>,
+    /// Retained ancestors beyond the reported path.
+    pub beyond: u64,
+}
+
+/// One retained ancestor, including a dead ancestor where surviving lines
+/// meet. Dead ancestors with only one surviving line may be pruned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InspectedAncestor {
+    /// The ancestor's stable organism identity.
+    pub organism: u64,
+    /// Its generation.
+    pub generation: u64,
+    /// Its first committed tick.
+    pub birth_tick: u64,
+    /// Whether the ancestor lives at the inspected tick.
+    pub alive: bool,
+    /// Its descendants born since tracing began.
+    pub born: u64,
+    /// Its living descendants.
+    pub living: u64,
 }
 
 /// One live organism as stored.
@@ -291,12 +374,14 @@ pub struct InspectedDiagnostics {
 pub struct Inspection {
     /// The header.
     pub inspected: Inspected,
-    /// The live organisms, in identity order.
+    /// The selected live organisms, in identity order.
     pub organisms: Vec<InspectedOrganism>,
     /// The field's energy plane, with [`InspectOptions::field`].
     pub field: Option<InspectedField>,
     /// The controllers [`InspectOptions::weights`] names, in its order.
     pub weights: Vec<InspectedWeights>,
+    /// The saved histories [`InspectOptions::ancestry`] names, in its order.
+    pub ancestry: Vec<InspectedAncestry>,
     /// Read-only `V2-10` / `V2-17` diagnostics, with [`InspectOptions::diagnostics`].
     pub diagnostics: Option<InspectedDiagnostics>,
 }
@@ -308,17 +393,41 @@ fn conflict(detail: String) -> CoreError {
     }
 }
 
-/// Inspect the run in `run_dir` at the checkpoint `options` names.
+/// Inspect the run in `run_dir` at the exact tick `options` names, or its
+/// newest restorable checkpoint when no tick is requested.
 ///
 /// # Errors
 /// As [`read_config`] and the catalog for a directory that holds no run;
 /// [`CoreError::NumericalInvalid`] when `options.diameter` is given without
 /// `options.diagnostics` or is nonfinite/non-positive;
-/// [`CoreError::StateConflict`] when no checkpoint restores (at the
-/// requested tick, if one is given), another process holds the run, or an
-/// organism whose weights are asked for is not in the restored world; the
-/// store's errors.
+/// [`CoreError::StateConflict`] when no checkpoint restores and no founding
+/// reconstruction is available, another process holds the run, or an
+/// organism whose weights are asked for is not in the inspected world;
+/// [`recover_at`]'s replay and memory admission errors; the store's errors.
 pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, CoreError> {
+    inspect_with_region(run_dir, options, None)
+}
+
+/// Inspect a saved world and optionally measure a periodic disk at that boundary.
+/// The header includes the measurement even when organism rows are suppressed.
+///
+/// # Errors
+/// The recovery and selection errors of [`inspect`], plus memory admission
+/// and geometry errors for the requested disk.
+pub fn inspect_with_region(
+    run_dir: &Path,
+    mut options: InspectOptions,
+    region: Option<crate::discovery::Disk>,
+) -> Result<Inspection, CoreError> {
+    if let Some(ids) = &mut options.organisms {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    if options.ancestry.len() > MAX_ANCESTRY_QUERIES {
+        return Err(conflict(format!(
+            "at most {MAX_ANCESTRY_QUERIES} ancestry queries can be inspected at once"
+        )));
+    }
     if let Some(diameter) = options.diameter {
         if !options.diagnostics {
             return Err(CoreError::NumericalInvalid {
@@ -333,31 +442,36 @@ pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, Co
             });
         }
     }
+    if let Some(at) = options.at {
+        let historical = recover_at(run_dir, at)?;
+        let checkpoint = match (historical.from, historical.from_sha256) {
+            (Some(from), Some(sha256)) => Some(InspectedCheckpoint {
+                sequence: from.sequence,
+                tick: from.tick,
+                sha256: sha256.to_hex(),
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(conflict(
+                    "historical checkpoint identity is incomplete".to_owned(),
+                ));
+            }
+        };
+        return of(run_dir, checkpoint, &historical.world, &options, region);
+    }
     let config = read_config(run_dir)?;
     let revision = config.config_hash();
     let (session, _) = run_identity(run_dir, revision)?;
-    let profile = NumericalProfile::reference_f32()?;
     let store = ChunkStore::open(run_dir.join(STORE_DIR), Durability::ProcessCrash)?;
-    // The genome chunk is streamed, never held whole; the container's
-    // digest is the store's, hashed from its files a buffer at a time.
-    let recovered =
-        store.latest_valid_streaming(ChunkFamily::Genomes, |sequence, held, genomes| {
-            let restored = restorable(held, genomes, profile, revision, session)?;
-            let tick = restored.world.tick().get();
-            if options.at.is_some_and(|at| at != tick) {
-                return Err(conflict(format!("it holds tick {tick}")));
-            }
-            Ok((restored.world, store.verify(sequence)?))
-        })?;
-    let Some((sequence, (world, sha256))) = recovered.latest else {
+    let recovered = select_checkpoint(&store, None, revision, session)?;
+    let Some((sequence, (restored, sha256))) = recovered.latest else {
         return Err(conflict(format!(
-            "{} holds no checkpoint that restores{}",
-            run_dir.display(),
-            options
-                .at
-                .map_or_else(String::new, |at| format!(" at tick {at}"))
+            "{} holds no checkpoint that restores",
+            run_dir.display()
         )));
     };
+    drop(restored.book);
+    let world = restored.world;
     // FL-043: admit the restored world against `[execution] maximum_total_bytes`.
     world.admit_memory(false, 0, 0)?;
     let checkpoint = InspectedCheckpoint {
@@ -365,7 +479,7 @@ pub fn inspect(run_dir: &Path, options: InspectOptions) -> Result<Inspection, Co
         tick: world.tick().get(),
         sha256: sha256.to_hex(),
     };
-    of(run_dir, checkpoint, &world, &options)
+    of(run_dir, Some(checkpoint), &world, &options, region)
 }
 
 /// `id`'s whole controller in committed `world`.
@@ -427,13 +541,70 @@ impl InspectedWeights {
     }
 }
 
-/// The records of committed `world`, restored from `checkpoint`.
+/// The records of committed `world`, restored or replayed from `checkpoint`.
 fn of(
     run_dir: &Path,
-    checkpoint: InspectedCheckpoint,
+    checkpoint: Option<InspectedCheckpoint>,
     world: &World,
     options: &InspectOptions,
+    disk: Option<crate::discovery::Disk>,
 ) -> Result<Inspection, CoreError> {
+    let region = if let Some(disk) = disk {
+        let scratch =
+            flife_core::memory::bytes_for::<flife_core::ids::LineageId>(world.population().len());
+        world.admit_memory(false, 0, scratch)?;
+        let reading = world.measure_region(disk.center, disk.radius)?;
+        Some(InspectedRegion {
+            center: disk.center,
+            radius: disk.radius,
+            holdings: crate::compare::RegionObservation::measured(reading)?,
+        })
+    } else {
+        None
+    };
+    let ancestry_since = world.ancestry_held().map(|held| held.since.get());
+    if !options.ancestry.is_empty() && ancestry_since.is_none() {
+        return Err(CoreError::MissingCapability {
+            capability: "this world has no retained ancestry; begin the run with \
+                --trace-ancestry, or enable it on resume/step to trace from that checkpoint"
+                .to_owned(),
+        });
+    }
+    let ancestry = options
+        .ancestry
+        .iter()
+        .map(|&id| {
+            let descendants = world.descendants(OrganismId::new(id)).ok_or_else(|| {
+                conflict(format!(
+                    "organism {id} is not in the retained live ancestry at tick {}",
+                    world.tick().get()
+                ))
+            })?;
+            Ok(InspectedAncestry {
+                record: "ancestry",
+                id,
+                tick: world.tick().get(),
+                since: descendants.since.get(),
+                children_born: descendants.children_born,
+                children_living: descendants.children_living,
+                born: descendants.born,
+                living: descendants.living,
+                path: descendants
+                    .path
+                    .iter()
+                    .map(|ancestor| InspectedAncestor {
+                        organism: ancestor.organism.get(),
+                        generation: u64::from(ancestor.generation.get()),
+                        birth_tick: ancestor.birth_tick.get(),
+                        alive: ancestor.alive,
+                        born: ancestor.born,
+                        living: ancestor.living,
+                    })
+                    .collect(),
+                beyond: descendants.beyond,
+            })
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
     let excitable_active = world
         .config()
         .config()
@@ -456,13 +627,8 @@ fn of(
     let affinity_rotation_active = world.v2_rules().affinity_rotation_enabled();
     let notch_delta_active = world.v2_rules().notch_delta().is_some();
     let population = world.population();
-    let mut organisms = Vec::new();
-    let mut organism_energy = 0.0;
-    for organism in population.iter() {
-        let genome = population
-            .genome(organism.id)
-            .ok_or_else(|| conflict(format!("{} has no genome", organism.id)))?;
-        organism_energy += organism.energy;
+    let record = |organism: Organism, genome: Option<&Genome>| -> Result<_, CoreError> {
+        let genome = genome.ok_or_else(|| conflict(format!("{} has no genome", organism.id)))?;
         let epigenetic_state = differentiation.map(|diff| {
             let state = organism.held.recurrent_state();
             if state.is_empty() {
@@ -478,7 +644,7 @@ fn of(
         } else {
             None
         };
-        organisms.push(InspectedOrganism {
+        Ok(InspectedOrganism {
             record: "organism",
             id: organism.id.get(),
             genome: organism.genome.get(),
@@ -524,15 +690,36 @@ fn of(
             cohesiveness: cadherin_active
                 .then(|| genome.traits().cohesiveness())
                 .flatten(),
-        });
-    }
+        })
+    };
+    let organisms = match &options.organisms {
+        Some(ids) => ids
+            .iter()
+            .map(|&id| {
+                let organism_id = OrganismId::new(id);
+                let organism = population.get(organism_id).ok_or_else(|| {
+                    conflict(format!(
+                        "organism {id} is not in the committed world at tick {}",
+                        world.tick().get()
+                    ))
+                })?;
+                record(organism, population.genome(organism_id))
+            })
+            .collect::<Result<_, _>>()?,
+        None => population
+            .iter_with_genomes()
+            .map(|(organism, genome)| record(organism, genome))
+            .collect::<Result<_, _>>()?,
+    };
     let state = world.field();
     let grid = state.grid();
     let cells = [grid.cells_x(), grid.cells_y()];
+    let carrier_energy = state.carrier_energy();
     let inspected = Inspected {
         record: "inspect",
         schema: INSPECT_SCHEMA,
         run_dir: run_dir.display().to_string(),
+        tick: world.tick().get(),
         checkpoint,
         digest: world.digest().to_hex(),
         model: world.config().config().model.clone(),
@@ -543,9 +730,12 @@ fn of(
             height: grid.world_height(),
             cells,
         },
-        live: organisms.len(),
-        field_energy: state.energy_total(),
-        organism_energy,
+        live: population.len(),
+        field_energy: carrier_energy.total(),
+        field_carriers: carrier_energy.into(),
+        organism_energy: population.energy_sum_ordered_f64(),
+        ancestry_since,
+        region,
     };
     let field = options.field.then(|| {
         let trail_energy = state
@@ -608,6 +798,7 @@ fn of(
         organisms,
         field,
         weights,
+        ancestry,
         diagnostics,
     })
 }
@@ -787,11 +978,13 @@ pub fn inspect_cellular_checkpoint(
         })?;
         let mut n = 0;
         while n < magic.len() {
-            let got = f.read(&mut magic[n..]).map_err(|e| CoreError::StorageFailed {
-                operation: "read checkpoint header",
-                path: path.display().to_string(),
-                reason: e.to_string(),
-            })?;
+            let got = f
+                .read(&mut magic[n..])
+                .map_err(|e| CoreError::StorageFailed {
+                    operation: "read checkpoint header",
+                    path: path.display().to_string(),
+                    reason: e.to_string(),
+                })?;
             if got == 0 {
                 return Ok(None);
             }
@@ -816,10 +1009,11 @@ pub fn inspect_cellular_checkpoint(
         || options.field
         || options.diagnostics
         || options.diameter.is_some()
+        || !options.ancestry.is_empty()
     {
         return Err(CoreError::StateConflict {
             operation: "inspect cellular checkpoint",
-            detail: "single-file V3–V7 checkpoints hold one committed tick and support summary + `--weights <ID>` only (`--at`, `--field`, `--diagnostics`, and `--diameter` apply to V1/V2 run directories)"
+            detail: "single-file V3–V7 checkpoints hold one committed tick and support summary + `--weights <ID>` only (`--at`, `--field`, `--ancestry`, `--diagnostics`, and `--diameter` apply to V1/V2 run directories)"
                 .to_owned(),
         });
     }

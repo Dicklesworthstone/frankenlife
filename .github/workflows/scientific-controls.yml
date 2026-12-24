@@ -1,0 +1,258 @@
+name: Scientific controls
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scientific-controls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interventions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
+      RUSTFLAGS: -Z unstable-options --jobs=1 -Z fewer-names=yes
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Use the workspace's scientific test profile, including its normal
+      # debug assertions and overflow checks. Saved-run and catalog tests
+      # have overflowed their stacks under the blanket opt0 override.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CARGO_HTTP_USER_AGENT: OpenAI File Downloader, XaiImageApiFetch/1.0
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: http.userAgent
+      GIT_CONFIG_VALUE_0: OpenAI File Downloader, XaiImageApiFetch/1.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly-2026-08-31 --profile minimal
+      - name: Test checkpoint streaming and interrupted saved runs
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked -p flife-core --test checkpoint field_and_genomes_authenticate_independently_with_the_original_manifest
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test restore field_
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib published_rows_match_fresh_gathers_
+          cargo -Z git=shallow-deps test --locked -p flife-store --lib pipelined_verify_and_parallel_load_match_naive_across_boundaries
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test history inspection_identifies_the_streamed_container
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test graft
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test transplant
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults interrupted_saved_runs_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults sigterm_to_saved_cli_run_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test endurance_and_faults wall_time_run_and_resume_
+          cargo -Z git=shallow-deps test --locked -p flife-core --features resident-memory --lib resident::tests
+      - name: Test complete carrier observations and endpoint experiments
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-field -p flife-engine -p flife-render -p flife-cli -p flife-studio --test field_layout --test measure --test epochs --test metrics --test compare --test inspect --test trajectories --test carrier_experiments carrier_
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib measure::tests::carrier_breakdown_preserves_the_interleaved_region_total -- --exact
+      - name: Test field commands, replay, laboratory protocols and Studio tools
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/intervention-target"
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-engine -p flife-runtime -p flife-cli -p flife-studio --test region_brush --test brush --test controls --test overlay --test timeline --test experiment_interventions --test trajectories
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib intervention::tests
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume field_removal_
+          cargo -Z git=shallow-deps test --locked -p flife-cli -p flife-studio --bin flife --bin flife-studio
+
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
+      RUSTFLAGS: -Z unstable-options --jobs=1 -Z fewer-names=yes
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+      CARGO_HTTP_USER_AGENT: OpenAI File Downloader, XaiImageApiFetch/1.0
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: http.userAgent
+      GIT_CONFIG_VALUE_0: OpenAI File Downloader, XaiImageApiFetch/1.0
+
+    steps:
+      - name: Configure temporary build storage
+        run: |
+          printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CARGO_TARGET_DIR=%s/frankenlife-target\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out the pushed revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        id: toolchain
+        run: >
+          rustup toolchain install nightly-2026-08-31
+          --profile minimal --component rustfmt --component clippy --component rust-src
+
+      - name: Check comparison and control formatting
+        run: >
+          rustfmt --check --config skip_children=true
+          crates/flife-core/src/model.rs crates/flife-core/src/registry.rs crates/flife-core/src/rng.rs
+          crates/flife-core/src/branching.rs
+          crates/flife-core/tests/core_fixtures.rs crates/flife-core/tests/rng.rs crates/flife-core/tests/branching.rs
+          crates/flife-field/src/sources.rs crates/flife-field/tests/v2_oases_and_tight_junctions.rs
+          crates/flife-engine/src/world.rs crates/flife-engine/src/inspect.rs
+          crates/flife-engine/src/lib.rs
+          crates/flife-engine/src/reproduction.rs crates/flife-engine/src/intervention.rs
+          crates/flife-engine/src/world/checkpoint.rs crates/flife-engine/src/world/crop.rs
+          crates/flife-engine/tests/ablation.rs crates/flife-engine/tests/controller_backend.rs
+          crates/flife-engine/tests/branch_parameters.rs crates/flife-engine/tests/source_edit.rs
+          crates/flife-engine/tests/region_brush.rs
+          crates/flife-runtime/src/book.rs crates/flife-runtime/src/command.rs crates/flife-runtime/src/session.rs
+          crates/flife-runtime/tests/branch.rs crates/flife-runtime/tests/source_admission.rs
+          crates/flife-runtime/tests/source_command_codec.rs crates/flife-runtime/tests/journal_replay.rs
+          crates/flife-runtime/tests/inspect.rs
+          crates/flife-runtime/tests/region_brush.rs
+          crates/flife-store/src/journal.rs crates/flife-store/tests/branch.rs
+          crates/flife-cli/src/branch.rs crates/flife-cli/src/compare.rs crates/flife-cli/src/experiment.rs
+          crates/flife-cli/src/persist.rs crates/flife-cli/src/commands.rs crates/flife-cli/src/run.rs
+          crates/flife-cli/src/metrics.rs crates/flife-cli/src/observe.rs
+          crates/flife-cli/src/trajectories.rs
+          crates/flife-cli/src/lib.rs crates/flife-cli/src/main.rs
+          crates/flife-cli/tests/compare.rs crates/flife-cli/tests/experiment.rs
+          crates/flife-cli/tests/retained_worlds.rs crates/flife-cli/tests/metrics.rs
+          crates/flife-cli/tests/smoke.rs crates/flife-cli/tests/branch.rs crates/flife-cli/tests/resume.rs
+          crates/flife-cli/tests/history.rs crates/flife-cli/tests/experiment_interventions.rs
+          crates/flife-cli/tests/trajectories.rs
+          crates/flife-studio/src/timeline.rs crates/flife-studio/tests/timeline.rs
+          crates/flife-studio/src/brush.rs crates/flife-studio/src/controls.rs crates/flife-studio/src/session.rs
+          crates/flife-studio/src/sources.rs crates/flife-studio/src/host.rs crates/flife-studio/src/overlay.rs
+          crates/flife-studio/src/lib.rs crates/flife-studio/src/main.rs
+          crates/flife-studio/tests/controls.rs crates/flife-studio/tests/brush.rs
+          crates/flife-studio/tests/overlay.rs crates/flife-studio/tests/offscreen.rs
+
+      - name: Test individual seed trajectory export
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test trajectories per_seed
+          cargo -Z git=shallow-deps test --locked -p flife-cli --bin flife trajectories_accepts_exactly_one_experiment_directory
+
+      - name: Test core model contracts
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-core --test core_fixtures --test rng --test branching
+
+      - name: Test engine decisions and backend recovery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-engine --test ablation --test controller_backend --test branch_parameters --test source_edit --test region_brush --test graft
+          cargo -Z git=shallow-deps test --locked -p flife-engine --lib intervention::tests
+
+      - name: Check measured controller work on both CPU routes
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test multirate_preset
+          cargo -Z git=shallow-deps test --locked -p flife-backend-metal --lib parallel_shards::tests
+          cargo -Z git=shallow-deps test --locked -p flife-backend-metal --example tick_throughput
+          cargo -Z git=shallow-deps run --locked -p flife-backend-metal --example tick_throughput -- 1 1 2 1 cpu,torch > "$RUNNER_TEMP/rotating.json"
+          cargo -Z git=shallow-deps run --locked -p flife-backend-metal --example tick_throughput -- --sequential 1 1 2 1 cpu,torch > "$RUNNER_TEMP/sequential.json"
+          python3 - "$RUNNER_TEMP" <<'PYTHON'
+          import json, sys
+          from pathlib import Path
+          digests = []
+          for schedule, residents in [("rotating", 2), ("sequential", 1)]:
+              run = json.loads((Path(sys.argv[1]) / (schedule + ".json")).read_text())
+              assert run["schedule"] == schedule and run["co_resident_worlds"] == residents
+              assert len(run["choices"]) == 2 and run["digests_compared"] and run["digests_equal"]
+              assert run["process_memory_admitted"] is False
+              digests.append(run["digest"])
+              for choice in run["choices"]:
+                  memory = choice["headless_world_admission"]
+                  assert memory["fixed_bytes"] + memory["backend_budget_bytes"] == memory["peak_bytes"]
+                  assert memory["peak_bytes"] <= memory["budget_bytes"]
+                  assert choice["unbudgeted_phase_owners"] == 0
+                  assert choice["backend_resident_peak_bytes"] <= memory["backend_budget_bytes"]
+                  work = choice["measured"]
+                  assert work["population_min"] == work["population_max"] == 4096
+                  assert work["committed_ticks"] == work["fully_evaluated_ticks"] == 2
+                  assert work["evaluations"] == work["input_organism_ticks"] == 2 * 4096
+                  assert work["parameter_evaluations"] == work["evaluations"] * 9988
+                  assert work["simulated_seconds"] == 2 / 128
+          assert digests[0] == digests[1]
+          PYTHON
+
+      - name: Test historical Cinema recordings
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          node --test web/scripts/recording.test.mjs web/scripts/trajectories.test.mjs
+          cargo -Z git=shallow-deps test --locked -p flife-cli --bin flife historical_render_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test render_run
+
+      - name: Test field schedules and accelerator uptake recovery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-field --lib --test transport_sources --test v2_oases_and_tight_junctions --test uptake_ledger
+
+      - name: Test branch revisions and durable source interventions
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked
+          -p flife-runtime --test branch --test source_command_codec --test source_admission --test journal_replay
+          --test inspect --test region_brush
+
+      - name: Test Studio source controls and command delivery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked --no-fail-fast -p flife-studio --lib --bin flife-studio --test controls --test brush --test overlay --test cinema_export --test portable_cinema
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test frame_times
+          cargo -Z git=shallow-deps test --locked -p flife-render --test telemetry
+          cargo -Z git=shallow-deps test --locked -p flife-cli --lib render::stream_mp4
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test offscreen --no-run
+
+      - name: Test independent run catalogs and retained checkpoint copies
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-store --test branch
+          cargo -Z git=shallow-deps test --locked -p flife-store --test store a_retained_copy_
+
+      - name: Test laboratory comparisons and experiments
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo -Z git=shallow-deps test --locked --no-fail-fast
+          -p flife-cli --test compare --test experiment --test v2_toggles
+          --test retained_worlds --test metrics --test smoke --test history --test experiment_interventions --test render_run
+          --test trajectories --test carrier_experiments --test regional_experiments --test distributed_ensemble --test transplant --test transplant_experiments
+
+      - name: Test source commands and interrupted checkpoint recovery
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test branch --test resume source_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume checkpoint_catalog_
+          cargo -Z git=shallow-deps test --locked -p flife-cli --test resume field_removal_
+
+      - name: Test command parsing and source timeline payloads
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          cargo -Z git=shallow-deps test --locked -p flife-cli --lib --bin flife
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test timeline source_
+          cargo -Z git=shallow-deps test --locked -p flife-studio --test timeline trail_
+
+      - name: Lint libraries and the exercised targets
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >
+          cargo clippy -Z git=shallow-deps --locked
+          -p flife-core -p flife-field -p flife-engine -p flife-runtime -p flife-store -p flife-cli -p flife-studio
+          --lib --bin flife --test core_fixtures --test rng --test branching
+          --test ablation --test controller_backend --test branch_parameters --test source_edit
+          --test region_brush
+          --test branch --test source_command_codec --test source_admission --test journal_replay
+          --test inspect --test v2_oases_and_tight_junctions
+          --test compare --test experiment --test v2_toggles --test retained_worlds
+          --test metrics --test smoke --test resume --test history --test experiment_interventions
+          --test trajectories --test carrier_experiments
+          --bin flife-studio --test controls --test brush --test overlay --test offscreen
+          --test timeline -- -D warnings

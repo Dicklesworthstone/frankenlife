@@ -13,10 +13,14 @@
 use std::time::Instant;
 
 use flife_core::{Tick, TickSpan, TimeStep};
+use flife_render::{Metrics, Tally};
+use serde::Serialize;
 
 /// The clocks over one window of wall time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClockReading {
+    /// Work over the displayed scientific boundaries, when both have a contiguous tally.
+    pub controller_work: Option<ControllerWork>,
     /// The window's length in wall seconds.
     pub wall_seconds: f64,
     /// Scientific ticks committed in it.
@@ -45,6 +49,57 @@ pub struct ClockReading {
     pub evaluations_per_second: Option<f64>,
 }
 
+/// Actual controller work between the two render epochs sampled by the clock (plan §19.5).
+/// Equivalent sweeps use the mean input bank over these exact scientific ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ControllerWork {
+    /// First input tick in the work interval.
+    pub from_tick: u64,
+    /// Committed boundary following the last input.
+    pub to_tick: u64,
+    /// Parameters evaluated by the due controllers.
+    pub parameter_evaluations: u128,
+    /// Actual parameter evaluations per wall second.
+    pub parameter_evaluations_per_second: f64,
+    /// Tick-mean input population. Absent when no scientific boundary advanced.
+    pub mean_input_population: Option<f64>,
+    /// Tick-mean input canonical parameter count.
+    pub mean_input_parameters: Option<f64>,
+    /// Individual evaluations per second divided by the tick-mean population.
+    pub full_evaluations_per_second: Option<f64>,
+    /// Parameter evaluations per second divided by the tick-mean parameter bank.
+    pub parameter_sweeps_per_second: Option<f64>,
+}
+
+impl ControllerWork {
+    fn between(open: (Tick, Tally), close: (Tick, Tally), seconds: f64) -> Option<Self> {
+        let (from, a) = open;
+        let (to, b) = close;
+        if a.since != b.since {
+            return None;
+        }
+        let ticks = to.get().checked_sub(from.get())?;
+        let mean = |sum: u128| (ticks > 0).then(|| sum as f64 / ticks as f64);
+        let population = mean(b.input_organism_ticks.checked_sub(a.input_organism_ticks)?);
+        let parameters = mean(b.input_parameter_ticks.checked_sub(a.input_parameter_ticks)?);
+        let evaluations = b.evaluations.checked_sub(a.evaluations)?;
+        let parameter_evaluations = b.parameter_evaluations.checked_sub(a.parameter_evaluations)?;
+        let parameter_rate = parameter_evaluations as f64 / seconds;
+        Some(Self {
+            from_tick: from.get(),
+            to_tick: to.get(),
+            parameter_evaluations,
+            parameter_evaluations_per_second: parameter_rate,
+            mean_input_population: population,
+            mean_input_parameters: parameters,
+            full_evaluations_per_second: population
+                .filter(|&n| n > 0.0)
+                .map(|n| evaluations as f64 / seconds / n),
+            parameter_sweeps_per_second: parameters.filter(|&n| n > 0.0).map(|n| parameter_rate / n),
+        })
+    }
+}
+
 /// Where a window opened.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Mark {
@@ -52,6 +107,7 @@ struct Mark {
     committed: Tick,
     presented: u64,
     evaluated: Option<u64>,
+    tally: Option<(Tick, Tally)>,
 }
 
 /// Reads the clocks over successive windows.
@@ -83,12 +139,47 @@ impl ClockMeter {
         shown: Option<Tick>,
         evaluated: Option<u64>,
     ) -> Option<ClockReading> {
-        let mark = Mark {
+        self.read_mark(
+            Mark {
+                at: now,
+                committed,
+                presented,
+                evaluated,
+                tally: None,
+            },
+            shown,
+        )
+    }
+
+    /// Sample both clocks and actual neural work from the displayed epoch.
+    pub fn read_epoch(
+        &mut self,
+        now: Instant,
+        committed: Tick,
+        presented: u64,
+        shown: Option<Tick>,
+        metrics: &Metrics,
+    ) -> Option<ClockReading> {
+        self.read_mark(
+            Mark {
+                at: now,
+                committed,
+                presented,
+                evaluated: metrics.tally.map(|t| t.evaluations),
+                tally: metrics.tally.map(|t| (metrics.tick, t)),
+            },
+            shown,
+        )
+    }
+
+    fn read_mark(&mut self, mark: Mark, shown: Option<Tick>) -> Option<ClockReading> {
+        let Mark {
             at: now,
             committed,
             presented,
             evaluated,
-        };
+            tally,
+        } = mark;
         let Some(opened) = self.opened else {
             self.opened = Some(mark);
             return None;
@@ -104,7 +195,12 @@ impl ClockMeter {
         let evaluations = evaluated
             .zip(opened.evaluated)
             .map(|(now, then)| now.saturating_sub(then));
+        let controller_work = opened
+            .tally
+            .zip(tally)
+            .and_then(|(a, b)| ControllerWork::between(a, b, wall_seconds));
         Some(ClockReading {
+            controller_work,
             wall_seconds,
             ticks,
             ticks_per_second: ticks as f64 / wall_seconds,
@@ -117,5 +213,42 @@ impl ClockMeter {
             evaluations,
             evaluations_per_second: evaluations.map(|count| count as f64 / wall_seconds),
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::float_cmp,
+    reason = "test with exact known rates"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equivalent_work_uses_the_input_banks_over_the_shown_interval() {
+        let opening = Tally::from(Tick::new(7));
+        // Two ticks, with changing population and topology banks, crossed in one render frame.
+        let closing = Tally {
+            evaluations: 6,
+            parameter_evaluations: 80,
+            input_organism_ticks: 10,
+            input_parameter_ticks: 200,
+            ..opening
+        };
+        let a = (Tick::new(20), opening);
+        let b = (Tick::new(22), closing);
+        let work = ControllerWork::between(a, b, 2.0).expect("contiguous work");
+        assert_eq!(work.mean_input_population, Some(5.0));
+        assert_eq!(work.mean_input_parameters, Some(100.0));
+        assert_eq!(work.full_evaluations_per_second, Some(0.6));
+        assert_eq!(work.parameter_sweeps_per_second, Some(0.4));
+        assert_eq!(work.parameter_evaluations_per_second, 40.0);
+        let paused = ControllerWork::between(b, b, 1.0).expect("paused");
+        assert_eq!(paused.parameter_evaluations, 0);
+        assert_eq!(paused.full_evaluations_per_second, None);
+        assert_eq!(paused.parameter_sweeps_per_second, None);
+        let restarted = (Tick::new(23), Tally::from(Tick::new(22)));
+        assert!(ControllerWork::between(b, restarted, 1.0).is_none());
     }
 }

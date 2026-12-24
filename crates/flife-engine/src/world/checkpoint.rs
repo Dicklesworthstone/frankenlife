@@ -11,13 +11,14 @@
 //! | configuration | the canonical configuration TOML and its hash, the slot arrangement, the numerical profile |
 //! | random | the random addressing algorithm and seed; there are no stateful streams |
 //! | topology | the catalog name and each member's hidden widths and parameter count |
-//! | environment | the tick, the resource epoch, and each source's path ordinal and anchor |
+//! | environment | the tick, the resource epoch, source paths, power/chemistry edits and spatial translations |
 //! | lifecycle | the organism and genome identity allocators, the event count and the genome quota |
 //! | field | every plane of the committed field |
 //! | genomes | every live genome: identity, topology, parent, traits and parameters |
 //! | particles | every live organism: identity, genome, parent, lineage, generation, position, velocity, energy |
 //! | held | per organism: held raw outputs with their evaluation tick, phase, cooldown deadline, birth tick and recent energy change |
 //! | ledger | the ledger's holdings, tick count and every running sum |
+//! | ancestry (optional) | bounded inspection genealogy, without selection or camera-follow state |
 //!
 //! Organisms and genomes are written in identity order. Physical slots are
 //! not written: no result depends on them (the C.7 arrangement test), and
@@ -31,7 +32,9 @@
 //! bit.
 
 use flife_core::binary16::F16;
-use flife_core::checkpoint::{ByteReader, CheckpointReader, CheckpointWriter, ChunkFamily};
+use flife_core::checkpoint::{
+    ByteReader, CHECKPOINT_PAGE_BYTES, CheckpointReader, CheckpointWriter, ChunkFamily, ChunkStream,
+};
 use flife_core::clock::{Tick, stable_phase};
 use flife_core::ids::{
     Generation, GenomeId, IdSequence, LineageId, OrganismId, ResourceEpoch, SourceId,
@@ -46,9 +49,11 @@ use flife_genome::{Genome, GenomeQuota, Traits, WeightsMut};
 use flife_neural::{ACTION_WIDTH, MAX_ACTION_WIDTH, MAXIMUM_RECURRENT_STATE_WIDTH, Weights};
 
 use super::{
-    Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, SourceOverride, Uptake,
-    Watch, World, initial_source_kernels, initial_sources, organism_total,
+    Controllers, Fields, NumericalProfile, Rules, Scratch, Sensors, Settle, SourceOverride,
+    SourceTranslation, Uptake, Watch, World, initial_source_kernels, initial_sources,
+    organism_total,
 };
+use crate::ancestry::Ancestry;
 use crate::emission::INITIAL_SECRETORY_READINESS;
 use crate::population::{Arrangement, DEFAULT_POLARITY, Entrant, HeldOutput, Organism, Population};
 use crate::reproduction::Identities;
@@ -68,6 +73,10 @@ pub const WORLD_V2_CHUNK_VERSION: u16 = 3;
 /// Environment records with persistent source edits. Unedited worlds keep
 /// their original v1/v3 environment record and exact checkpoint bytes.
 const SOURCE_ENVIRONMENT_VERSION: u16 = 4;
+
+/// Environment records with nonzero source-path translations. The v4
+/// source-edit count may be zero; the appended translation count may not.
+const SHIFTED_SOURCE_ENVIRONMENT_VERSION: u16 = 5;
 
 /// The families a world's checkpoint holds, in the order they are written.
 pub const WORLD_CHECKPOINT_CHUNKS: [ChunkFamily; 10] = [
@@ -93,6 +102,27 @@ fn refuse(reason: impl Into<String>) -> CoreError {
     CoreError::IncompatibleCheckpoint {
         reason: reason.into(),
     }
+}
+
+/// Decode one plane directly into its final buffer, even from a short-reading file.
+fn read_field_values(
+    stream: &mut ChunkStream<'_>,
+    values: &mut [f32],
+    validate: impl Fn(usize, f32) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let per_page = CHECKPOINT_PAGE_BYTES / size_of::<f32>();
+    for (page, block) in values.chunks_mut(per_page).enumerate() {
+        let bytes = std::mem::size_of_val(block);
+        stream.fill(bytes)?;
+        let mut input = ByteReader::new(stream.window(), "field chunk");
+        for (index, slot) in block.iter_mut().enumerate() {
+            let value = input.f32()?;
+            validate(page * per_page + index, value)?;
+            *slot = value;
+        }
+        stream.advance(bytes);
+    }
+    Ok(())
 }
 
 /// `value` as a `u64` item count.
@@ -226,7 +256,9 @@ impl World {
 
         writer.chunk_with(
             ChunkFamily::Environment,
-            if self.source_overrides.is_empty() {
+            if !self.source_translations.is_empty() {
+                SHIFTED_SOURCE_ENVIRONMENT_VERSION
+            } else if self.source_overrides.is_empty() {
                 version
             } else {
                 SOURCE_ENVIRONMENT_VERSION
@@ -250,13 +282,22 @@ impl World {
                         out.f64(kernel.sigma());
                     }
                 }
-                if !self.source_overrides.is_empty() {
+                if !self.source_overrides.is_empty() || !self.source_translations.is_empty() {
                     out.u64(items(self.source_overrides.len()));
                     for source in &self.source_overrides {
                         out.u32(source.source.get());
                         out.f64(source.power);
                         for component in source.direction {
                             out.f64(component);
+                        }
+                    }
+                }
+                if !self.source_translations.is_empty() {
+                    out.u64(items(self.source_translations.len()));
+                    for source in &self.source_translations {
+                        out.u32(source.source.get());
+                        for coordinate in source.offset {
+                            out.f64(coordinate);
                         }
                     }
                 }
@@ -452,7 +493,11 @@ impl World {
                 }
                 Ok(())
             },
-        )
+        )?;
+        if let Some(ancestry) = &self.ancestry {
+            ancestry.write_checkpoint(writer)?;
+        }
+        Ok(())
     }
 
     /// The world `reader` holds, checked against `profile` (each chunk's
@@ -595,10 +640,12 @@ impl World {
         let initial_source_list = initial_sources(&config, &rules)?;
         let source_kernels = initial_source_kernels(&rules, &initial_source_list)?;
         let chunk = reader.chunk(ChunkFamily::Environment)?;
-        let has_source_edits = chunk.version == SOURCE_ENVIRONMENT_VERSION;
+        let has_source_translations = chunk.version == SHIFTED_SOURCE_ENVIRONMENT_VERSION;
+        let has_source_edits =
+            chunk.version == SOURCE_ENVIRONMENT_VERSION || has_source_translations;
         if chunk.version != version && !has_source_edits {
             return Err(refuse(format!(
-                "chunk environment is version {}, expected {version} or {SOURCE_ENVIRONMENT_VERSION}",
+                "chunk environment is version {}, expected {version}, {SOURCE_ENVIRONMENT_VERSION} or {SHIFTED_SOURCE_ENVIRONMENT_VERSION}",
                 chunk.version
             )));
         }
@@ -655,7 +702,7 @@ impl World {
         let mut source_overrides = Vec::new();
         if has_source_edits {
             let count = input.count(sources, 4 + 8 + 8 * flife_field::state::CHANNELS)?;
-            if count == 0 {
+            if count == 0 && !has_source_translations {
                 return Err(refuse(
                     "a source-edit environment must hold at least one edit",
                 ));
@@ -690,6 +737,46 @@ impl World {
                 previous = Some(source);
             }
         }
+        let mut source_translations = Vec::new();
+        if has_source_translations {
+            let count = input.count(sources, 4 + 2 * 8)?;
+            if count == 0 {
+                return Err(refuse(
+                    "a shifted-source environment must hold at least one translation",
+                ));
+            }
+            source_translations.try_reserve_exact(count).map_err(|_| {
+                CoreError::AllocationFailed {
+                    buffer: "source translations",
+                    bytes: flife_core::memory::bytes_for::<SourceTranslation>(count),
+                }
+            })?;
+            let mut previous = None;
+            for _ in 0..count {
+                let source = input.u32()?;
+                if source >= model.sources.count || previous.is_some_and(|before| source <= before)
+                {
+                    return Err(refuse(
+                        "source translations must name distinct existing sources in identity order",
+                    ));
+                }
+                let offset = [input.f64()?, input.f64()?];
+                let wrapped = rules
+                    .grid
+                    .wrap_position(offset)
+                    .map_err(|error| refuse(format!("source {source}'s translation: {error}")))?;
+                if wrapped.map(f64::to_bits) != offset.map(f64::to_bits) || offset == [0.0; 2] {
+                    return Err(refuse(
+                        "source translations must be nonzero wrapped offsets with canonical zeros",
+                    ));
+                }
+                source_translations.push(SourceTranslation {
+                    source: SourceId::new(source),
+                    offset,
+                });
+                previous = Some(source);
+            }
+        }
         input.finish()?;
         counted(chunk.items, ChunkFamily::Environment, paths.len())?;
 
@@ -707,10 +794,11 @@ impl World {
         // The field.
         let limits = flife_field::BufferLimits::host();
         let expected_planes = rules.v2.field_planes();
-        let mut field = FieldPair::zeroed_with_planes(rules.grid, expected_planes, &limits)?;
-        let chunk = reader.versioned(ChunkFamily::Field, version)?;
-        let mut input = ByteReader::new(chunk.bytes, "field chunk");
-        let shape = [input.u32()?, input.u32()?, input.u32()?];
+        let mut field_stream = reader.stream(ChunkFamily::Field, version)?;
+        field_stream.fill(12)?;
+        let mut header = ByteReader::new(field_stream.window(), "field chunk");
+        let shape = [header.u32()?, header.u32()?, header.u32()?];
+        field_stream.advance(12);
         if shape != [rules.grid.cells_x(), rules.grid.cells_y(), expected_planes] {
             return Err(refuse(format!(
                 "a {shape:?} field for a {} × {} grid of {expected_planes} planes",
@@ -718,6 +806,29 @@ impl World {
                 rules.grid.cells_y()
             )));
         }
+        // Refuse a short or oversized field before allocating two full field buffers.
+        // Widen the layout arithmetic so even the largest encoded dimensions fit.
+        let cells = u128::from(rules.grid.cell_count());
+        let values = cells * u128::from(expected_planes);
+        if u128::from(field_stream.items()) != values {
+            return Err(refuse(format!(
+                "the manifest counts {} items in chunk field, the grid requires {values}",
+                field_stream.items()
+            )));
+        }
+        let edge_values = if is_v2_chunk && rules.v2.vascular().is_some() {
+            2 * cells
+        } else {
+            0
+        };
+        let expected_bytes = (values + edge_values) * 4 + u128::from(is_v2_chunk);
+        if u128::from(field_stream.remaining()) != expected_bytes {
+            return Err(refuse(format!(
+                "field layout requires {expected_bytes} bytes after its shape, {} remain",
+                field_stream.remaining()
+            )));
+        }
+        let mut field = FieldPair::zeroed_with_planes(rules.grid, expected_planes, &limits)?;
         let state = field.current_mut();
         for plane in 0..expected_planes {
             let values = state
@@ -726,16 +837,18 @@ impl World {
                     buffer: "checkpoint field",
                     detail: format!("plane {plane} is missing"),
                 })?;
-            for value in values {
-                let read = input.f32()?;
-                if !read.is_finite() {
-                    return Err(refuse(format!("field plane {plane} holds {read}")));
+            read_field_values(&mut field_stream, values, |_, value| {
+                if value.is_finite() {
+                    Ok(())
+                } else {
+                    Err(refuse(format!("field plane {plane} holds {value}")))
                 }
-                *value = read;
-            }
+            })?;
         }
         if is_v2_chunk {
-            let has_vascular = input.u8()?;
+            field_stream.fill(1)?;
+            let has_vascular = ByteReader::new(field_stream.window(), "field chunk").u8()?;
+            field_stream.advance(1);
             let expected_vascular = u8::from(rules.v2.vascular().is_some());
             if has_vascular != expected_vascular {
                 return Err(refuse(format!(
@@ -743,53 +856,26 @@ impl World {
                 )));
             }
             if let Some(vascular) = rules.v2.vascular() {
-                let cells =
-                    usize::try_from(rules.grid.cell_count()).map_err(|_| CoreError::Overflow {
-                        quantity: "grid cells",
-                    })?;
                 field.enable_vascular(vascular.initial_conductance(), &limits)?;
-                let mut gx = Vec::new();
-                gx.try_reserve_exact(cells)
-                    .map_err(|_| CoreError::AllocationFailed {
-                        buffer: "checkpoint vascular edges",
-                        bytes: flife_core::memory::bytes_for::<f32>(cells),
-                    })?;
-                let mut gy = Vec::new();
-                gy.try_reserve_exact(cells)
-                    .map_err(|_| CoreError::AllocationFailed {
-                        buffer: "checkpoint vascular edges",
-                        bytes: flife_core::memory::bytes_for::<f32>(cells),
-                    })?;
-                for cell in 0..cells {
-                    let conductance = input.f32()?;
-                    if !conductance.is_finite() || !(0.0..=1.0).contains(&conductance) {
-                        return Err(refuse(format!(
-                            "vascular edge_x conductance {conductance:?} at cell {cell} is outside [0, 1]"
-                        )));
-                    }
-                    gx.push(conductance);
-                }
-                for cell in 0..cells {
-                    let conductance = input.f32()?;
-                    if !conductance.is_finite() || !(0.0..=1.0).contains(&conductance) {
-                        return Err(refuse(format!(
-                            "vascular edge_y conductance {conductance:?} at cell {cell} is outside [0, 1]"
-                        )));
-                    }
-                    gy.push(conductance);
-                }
-                field
+                let (east, north) = field
                     .current_mut()
-                    .set_vascular_edges(&gx, &gy)
-                    .map_err(|error| refuse(format!("vascular edges: {error}")))?;
+                    .vascular_edges_mut()
+                    .ok_or_else(|| refuse("missing vascular edge buffers"))?;
+                for (axis, edges) in [("x", east), ("y", north)] {
+                    read_field_values(&mut field_stream, edges, |cell, conductance| {
+                        if (0.0..=1.0).contains(&conductance) {
+                            Ok(())
+                        } else {
+                            Err(refuse(format!(
+                                "vascular edge_{axis} conductance {conductance:?} at cell {cell} is outside [0, 1]"
+                            )))
+                        }
+                    })?;
+                }
             }
         }
-        input.finish()?;
-        counted(
-            chunk.items,
-            ChunkFamily::Field,
-            field.current().as_slice().len(),
-        )?;
+        let field_window = field_stream.held_bytes();
+        field_stream.finish()?;
 
         // Genomes, particles and held state decoded in lockstep directly into
         // `Population`, one organism at a time from a window over the genome
@@ -1186,6 +1272,19 @@ impl World {
             )));
         }
 
+        let ancestry = if reader
+            .families()
+            .any(|family| family == ChunkFamily::Ancestry)
+        {
+            Some(Ancestry::read_checkpoint(
+                reader,
+                &population,
+                tick,
+                identities.organisms.next_raw(),
+            )?)
+        } else {
+            None
+        };
         let sources = initial_source_list;
         let scratch = Scratch::new(&config, &rules, sources.len(), &source_kernels)?;
         Ok(Self {
@@ -1198,6 +1297,7 @@ impl World {
             population,
             sources,
             source_overrides,
+            source_translations,
             source_kernels,
             paths,
             identities,
@@ -1212,10 +1312,8 @@ impl World {
             settle: Settle::default(),
             // A checkpoint holds no watch: a restored world watches nothing.
             watch: Watch::default(),
-            rows_cache: None,
-            // Nor any ancestry: a restored world traces none until told to.
-            ancestry: None,
-            restored: reader.held_bytes().saturating_add(window),
+            ancestry,
+            restored: reader.held_bytes().saturating_add(window.max(field_window)),
         })
     }
 }

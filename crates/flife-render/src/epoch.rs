@@ -30,7 +30,7 @@
 use flife_core::ids::{OrganismId, RenderEpoch, ResourceEpoch};
 use flife_core::model::MOMENT_CHANNELS;
 use flife_core::{CoreError, LedgerReport, Tick, TimeStep, Transfer, V2Feature};
-use flife_engine::{Followed, TickReport, World};
+use flife_engine::{CarrierEnergy, Followed, TickReport, World};
 
 /// The most texels a field texture has along either axis. A larger grid is
 /// averaged over blocks of whole cells (§9.5: a bounded derived texture,
@@ -1512,6 +1512,8 @@ pub struct Metrics {
     pub organism_energy: f64,
     /// The field's energy, summed in cell order in F64.
     pub field_energy: f64,
+    /// Nutrient and optional trail holdings, independent of visual mappings.
+    pub carrier_energy: CarrierEnergy,
     /// The highest live generation.
     pub max_generation: u32,
     /// Births and deaths published so far.
@@ -1550,6 +1552,12 @@ pub struct Tally {
     pub deaths: u64,
     /// Controller evaluations, regular and forced.
     pub evaluations: u64,
+    /// Canonical parameters actually evaluated, across regular and forced evaluations.
+    pub parameter_evaluations: u128,
+    /// Sum of committed input populations across counted ticks.
+    pub input_organism_ticks: u128,
+    /// Sum of committed input parameter counts across counted ticks.
+    pub input_parameter_ticks: u128,
     /// Birth attempts whose every mutation candidate was rejected.
     pub rejected_births: u64,
     /// Birth attempts `refuse-excess-births-v1` refused for capacity.
@@ -1569,6 +1577,9 @@ impl Tally {
             introductions: 0,
             deaths: 0,
             evaluations: 0,
+            parameter_evaluations: 0,
+            input_organism_ticks: 0,
+            input_parameter_ticks: 0,
             rejected_births: 0,
             refused_births: 0,
             uptake: 0.0,
@@ -1581,6 +1592,9 @@ impl Tally {
         self.introductions += report.introductions.len() as u64;
         self.deaths += report.deaths.len() as u64;
         self.evaluations += report.evaluated as u64;
+        self.parameter_evaluations += u128::from(report.evaluated_parameters);
+        self.input_organism_ticks += report.input_population as u128;
+        self.input_parameter_ticks += u128::from(report.input_parameters);
         self.rejected_births += report.rejected.len() as u64;
         self.refused_births += report.refused.len() as u64;
         self.uptake += report.closure.credited(Transfer::Uptake);
@@ -2105,6 +2119,10 @@ impl Epoch {
                 live: 0,
                 organism_energy: 0.0,
                 field_energy: 0.0,
+                carrier_energy: CarrierEnergy {
+                    nutrient: 0.0,
+                    trail: world.field().is_dual_carrier().then_some(0.0),
+                },
                 max_generation: 0,
                 events: 0,
                 parameters: 0,
@@ -2408,11 +2426,13 @@ impl Epoch {
         self.maximum_speed = world.maximum_speed();
         self.attempt_energy = world.minimum_attempt_energy();
         self.affinity_limit = affinity_limit;
+        let carrier_energy = world.field().carrier_energy();
         self.metrics = Metrics {
             tick: world.tick(),
             live: live as u64,
             organism_energy,
-            field_energy: world.field().energy_total(),
+            field_energy: carrier_energy.total(),
+            carrier_energy,
             max_generation,
             events: world.events(),
             parameters,

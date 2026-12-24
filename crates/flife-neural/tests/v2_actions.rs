@@ -347,8 +347,10 @@ fn decode_with_layout_f32_finite_into_matches_f64_across_v1_and_v2_layouts() -> 
     let all = ActionLayout::new(true, true, true, true, 0)?;
     let mut bad = vec![0.25_f32; all.action_width()];
     bad[all.action_width() - 1] = f32::NAN;
-    let mut out = DecodedActions::default();
-    out.attempt_rate = 0.42;
+    let mut out = DecodedActions {
+        attempt_rate: 0.42,
+        ..DecodedActions::default()
+    };
     let snapshot = out;
     assert!(matches!(
         decode_with_layout_f32_finite_into(&bad, step, &decoding, &all, &mut out),

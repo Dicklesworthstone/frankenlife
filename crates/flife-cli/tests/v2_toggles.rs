@@ -920,6 +920,7 @@ fn v2_17_render_visual_mappings_gate_and_v1_compat_fallback() {
                 controllers: ControllerChoice::Cpu,
                 render_threads: NonZeroUsize::MIN,
                 video: None,
+                recording: false,
                 fps: 30,
                 style: *style,
                 camera: None,

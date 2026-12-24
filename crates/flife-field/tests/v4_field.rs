@@ -12,6 +12,10 @@ use flife_field::v4::{V4_PLANES, V4FieldState};
 
 const STARTER: &str = include_str!("../../../presets/reference-small-world.toml");
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a failure here is a test failure"
+)]
 fn make_validated(chambers: bool, blooms: u32) -> ValidatedConfig {
     let mut cfg = RunConfig::from_toml(STARTER).expect("starter");
     cfg.model = FIELD_ECOLOGY_V4.to_owned();

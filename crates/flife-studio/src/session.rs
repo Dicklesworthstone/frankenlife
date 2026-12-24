@@ -51,7 +51,9 @@ use asupersync::time::{sleep, wall_now};
 use flife_cli::Checkpoints;
 use flife_core::ids::{CommandId, OrganismId};
 use flife_core::{CoreError, Tick};
-use flife_engine::{ControllerWeights, Followed, OrganismSnapshot, RegionMeasurement};
+use flife_engine::{
+    ControllerWeights, Followed, OrganismSnapshot, RegionMeasurement, SourceSnapshot,
+};
 use flife_render::Feed;
 use flife_runtime::{
     Admission, Command, CommandStatus, Outcome, Rejection, RunEnd, SessionClosed, SessionHandle,
@@ -156,6 +158,16 @@ pub enum Status {
         /// It at the session's committed boundary, which its `tick` names;
         /// `None` when the committed world no longer holds it.
         snapshot: Option<Box<OrganismSnapshot>>,
+    },
+    /// One source read for the editor, with the committed tick and the
+    /// next injection's power, composition and position.
+    SourceInspected {
+        /// The zero-based source asked about.
+        source: u32,
+        /// The shown epoch when the source was requested.
+        seen: Tick,
+        /// `None` when the identity is outside the world's source count.
+        snapshot: Option<Box<SourceSnapshot>>,
     },
     /// A follow's answer (plan §2.2): the line begun from the organism at
     /// the session's committed boundary, which its `since` names.
@@ -662,6 +674,14 @@ async fn act(
         Intent::Inspect { organism, seen } => match handle.inspect_organism(cx, organism).await {
             Ok(snapshot) => Status::Inspected {
                 organism,
+                seen,
+                snapshot: snapshot.map(Box::new),
+            },
+            Err(error) => refused(error),
+        },
+        Intent::InspectSource { source, seen } => match handle.inspect_source(cx, source).await {
+            Ok(snapshot) => Status::SourceInspected {
+                source,
                 seen,
                 snapshot: snapshot.map(Box::new),
             },

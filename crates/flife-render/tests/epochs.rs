@@ -99,6 +99,24 @@ fn projected(affinity: &[f64], limit: f64) -> [f32; 3] {
     })
 }
 
+/// Energy metrics against the authoritative planes, without asking the
+/// field's reporting helper for the expected values.
+fn assert_carrier_metrics(epoch: &Epoch, world: &World) {
+    let nutrient: f64 = world.field().energy().iter().map(|&v| f64::from(v)).sum();
+    let trail = world
+        .field()
+        .trail_energy()
+        .map(|plane| plane.iter().map(|&v| f64::from(v)).sum::<f64>());
+    let metrics = epoch.metrics();
+    assert_eq!(metrics.carrier_energy.nutrient.to_bits(), nutrient.to_bits());
+    assert_eq!(
+        metrics.carrier_energy.trail.map(f64::to_bits),
+        trail.map(f64::to_bits)
+    );
+    let total = trail.map_or(nutrient, |value| nutrient + value);
+    assert_eq!(metrics.field_energy.to_bits(), total.to_bits());
+}
+
 /// Every view of `epoch` against `world`'s committed rows.
 #[expect(
     clippy::expect_used,
@@ -155,10 +173,7 @@ fn assert_shows(epoch: &Epoch, world: &World) {
     assert_eq!(metrics.live, rows.len() as u64);
     let energy: f64 = rows.iter().map(|organism| organism.energy).sum();
     assert_eq!(metrics.organism_energy.to_bits(), energy.to_bits());
-    assert_eq!(
-        metrics.field_energy.to_bits(),
-        world.field().energy_total().to_bits()
-    );
+    assert_carrier_metrics(epoch, world);
     assert_eq!(
         metrics.max_generation,
         rows.iter().map(|o| o.generation.get()).max().unwrap_or(0)
@@ -1583,6 +1598,12 @@ fn v2_inv09_presentation_zero_scientific_feedback() {
         step(&mut disabled);
         let lease_obs = offer_and_lease(&mut pub_obs, &observed);
         let lease_dis = offer_and_lease(&mut pub_dis, &disabled);
+        assert_carrier_metrics(&lease_obs, &observed);
+        assert_carrier_metrics(&lease_dis, &disabled);
+        assert_eq!(
+            lease_obs.metrics().carrier_energy,
+            lease_dis.metrics().carrier_energy
+        );
         assert!(lease_obs.cell_states().is_some());
         assert!(lease_dis.cell_states().is_none());
         assert_eq!(
@@ -1596,6 +1617,46 @@ fn v2_inv09_presentation_zero_scientific_feedback() {
             "INV-09 violated with --disable v2-visual-mappings at tick {tick}"
         );
     }
+}
+
+/// Carrier metrics describe scientific state even when the optional trail
+/// texture is disabled, and a real trail injection is observable immediately.
+#[test]
+fn carrier_metrics_follow_trail_injection_without_visual_mappings() {
+    let config = v2_ecology(
+        &[],
+        false,
+        &[flife_core::FeatureOverride::Disable("v2-visual-mappings".to_owned())],
+    );
+    let mut world = found(&config, Arrangement::FreeList);
+    let initial = Epoch::standalone(&world).expect("initial epoch");
+    assert_eq!(initial.metrics().carrier_energy.trail, Some(0.0));
+    assert!(initial.field().trail_energy().is_none());
+    assert_carrier_metrics(&initial, &world);
+    let stepped = world
+        .step_with(&[flife_engine::Intervention::InjectTrailRegion {
+            center: [0.5, 0.5],
+            radius: 3.0,
+            amount: 37.5,
+            direction: [0.0; 8],
+        }])
+        .expect("trail injection");
+    assert!(matches!(stepped, flife_engine::Stepped::Published(_)));
+    let digest = world.digest();
+    let serial = Epoch::standalone(&world).expect("committed epoch");
+    assert!(serial.metrics().carrier_energy.trail.expect("enabled") > 0.0);
+    assert!(serial.field().trail_energy().is_none());
+    assert_carrier_metrics(&serial, &world);
+    world
+        .set_cpu_workers(NonZeroUsize::new(4).expect("workers"))
+        .expect("set workers");
+    let parallel = Epoch::standalone(&world).expect("parallel epoch");
+    assert_eq!(serial.metrics(), parallel.metrics());
+    assert_eq!(
+        world.digest(),
+        digest,
+        "observation is scientifically neutral"
+    );
 }
 
 /// V2-16: quantization helpers (`cell-state-v1`, `polarity-v1`) and scalar

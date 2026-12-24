@@ -22,7 +22,7 @@ use flife_genome::TopologyCatalog;
 use flife_manim::{ColorMapping, Legend, Style};
 use flife_render::Metrics;
 
-use crate::{Brush, ClockReading, Disk, MeasurePreview, Preview, Stroke};
+use crate::{Brush, ClockReading, Disk, MeasurePreview, Preview, SourceEditor, Stroke};
 
 /// The field's key for a frame drawn in `style` (FL-019 and `V2-16`): the
 /// field mapping's legend when the frame draws the field
@@ -233,6 +233,62 @@ pub fn overlay_text(state: &OverlayState<'_>) -> String {
     text
 }
 
+/// Source identity, sampled geometry, explicit draft and exact drag preview.
+/// The snapshot's tick distinguishes its last observed position from live
+/// state. Clicking fixes absolute power, including a time-varying oasis.
+#[must_use]
+pub fn source_lines(editor: &SourceEditor, drag: Option<[f64; 2]>) -> String {
+    let Some(source) = editor.selected() else {
+        return "This world has no sources. S closes the source editor.".to_owned();
+    };
+    let mut text = format!(
+        "source #{source} of {} · [ / ] choose · S closes",
+        editor.count()
+    );
+    if let Some(snapshot) = editor.snapshot() {
+        text.push_str(&format!(
+            "\nnext deposit from tick {}: {} energy/s · center [{}, {}] · ring: 1 sigma",
+            grouped(snapshot.tick.get()),
+            decimal(snapshot.power, places(snapshot.power)),
+            decimal(snapshot.center[0], 2),
+            decimal(snapshot.center[1], 2),
+        ));
+    }
+    if let Some(draft) = editor.draft() {
+        let chemistry = if editor
+            .snapshot()
+            .is_some_and(|snapshot| snapshot.direction != draft.direction)
+        {
+            "edited chemistry"
+        } else {
+            "source chemistry"
+        };
+        text.push_str(&format!(
+            "\ndraft: {} energy/s · {chemistry} · - / = halves/doubles; minimum is off",
+            decimal(draft.power, places(draft.power))
+        ));
+        text.push_str(
+            "\nclick applies constant power and chemistry · / copies selected affinity",
+        );
+    } else {
+        text.push_str("\nreading source; clicks do nothing until the snapshot arrives");
+    }
+    if let Some(delta) = drag {
+        text.push_str(&format!(
+            "\nrelease shifts path by [{}, {}] world units; no direct energy transfer",
+            decimal(delta[0], 2),
+            decimal(delta[1], 2)
+        ));
+    } else {
+        text.push_str("\ndrag shifts the source path; power and motion phase stay unchanged");
+    }
+    if let Some(problem) = editor.problem() {
+        text.push('\n');
+        text.push_str(problem);
+    }
+    text
+}
+
 /// The persistent telemetry's lines (plan §14.1), from the shown epoch's
 /// [`Metrics`]:
 ///
@@ -263,13 +319,11 @@ pub fn telemetry_lines(telemetry: &Telemetry<'_>, clock: Option<&ClockReading>) 
         1 => "controllers every tick".to_owned(),
         ticks => format!("controllers every {} ticks", grouped(u64::from(ticks))),
     };
-    if let Some(rate) = clock.and_then(|clock| clock.evaluations_per_second)
-        && metrics.live > 0
+    if let Some(rate) = clock
+        .and_then(|clock| clock.controller_work)
+        .and_then(|work| work.full_evaluations_per_second)
     {
-        neural.push_str(&format!(
-            " · {} full evaluations/s",
-            decimal(rate / metrics.live as f64, 1)
-        ));
+        neural.push_str(&format!(" · {} full evaluations/s", decimal(rate, 1)));
     }
     let memory = telemetry.memory;
     let headroom = memory.budget_bytes.saturating_sub(memory.peak_bytes);
@@ -428,11 +482,35 @@ pub fn preview_line(preview: &BrushPreview) -> String {
         Preview::NoMaterial => {
             return "a click does nothing: select an organism for its material".to_owned();
         }
+        Preview::NoDonor => {
+            return "a click does nothing: select an organism to clone its genome".to_owned();
+        }
         Preview::DrawnNoMaterial => {
             return "a release does nothing: select an organism for its material".to_owned();
         }
+        Preview::TrailUnavailable => {
+            return "trail brush unavailable: this world has no trail carrier".to_owned();
+        }
+        Preview::TrailDepletionUnavailable => {
+            return "trail depletion unavailable: this world has no trail carrier".to_owned();
+        }
+        Preview::NoTrailMaterial => {
+            return "a click does nothing: select an organism with a nonzero affinity in trail channels".to_owned();
+        }
+        Preview::DrawnNoTrailMaterial => {
+            return "a release does nothing: select an organism with a nonzero affinity in trail channels".to_owned();
+        }
     };
     match stroke {
+        Stroke::SourceEdit { source, power, .. } => format!(
+            "{gesture} sets source #{source} to {} energy/s with the draft chemistry",
+            decimal(power, places(power))
+        ),
+        Stroke::SourceShift { source, displacement } => format!(
+            "{gesture} shifts source #{source}'s path by [{}, {}] world units",
+            decimal(displacement[0], 2),
+            decimal(displacement[1], 2)
+        ),
         Stroke::Energy { cell, amount } => format!(
             "{gesture} adds {} energy to {}",
             decimal(amount, 1),
@@ -454,6 +532,40 @@ pub fn preview_line(preview: &BrushPreview) -> String {
             decimal(amount, 1),
             decimal(radius, places(radius))
         ),
+        Stroke::TrailRegion {
+            radius,
+            amount,
+            direction,
+            ..
+        } => {
+            let composition = [0, 4].map(|first| {
+                direction[first..first + 4]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, value)| format!("{}={value:+.3}", first + offset))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            format!(
+                "{gesture} adds {} total trail energy within {} world units of {about}\n\
+                 Carrier 1, selected affinity tail: {}\ntrail channels: {}",
+                decimal(amount, 1),
+                decimal(radius, places(radius)),
+                composition[0],
+                composition[1],
+            )
+        }
+        Stroke::DepleteField {
+            radius,
+            fraction,
+            carrier,
+            ..
+        } => format!(
+            "{gesture} removes {}% of {} field energy and moments within {} world units of {about}; organisms stay",
+            decimal(fraction * 100.0, 0),
+            carrier.name(),
+            decimal(radius, places(radius))
+        ),
         Stroke::Introduction {
             cell,
             count,
@@ -464,6 +576,20 @@ pub fn preview_line(preview: &BrushPreview) -> String {
             decimal(energy, 2),
             decimal(f64::from(count) * energy, 1),
             place(cell, region)
+        ),
+        Stroke::Cloning {
+            donor,
+            cell,
+            count,
+            energy,
+        } => format!(
+            "clone #{}: {} x {} = +{} energy; cell [{}, {}]",
+            donor.get(),
+            grouped(u64::from(count)),
+            decimal(energy, 2),
+            decimal(f64::from(count) * energy, 1),
+            cell[0],
+            cell[1]
         ),
         Stroke::Removal {
             radius,
@@ -501,17 +627,21 @@ pub fn preview_line(preview: &BrushPreview) -> String {
 /// - while a disk is being drawn, `a release measures within 4.56 world
 ///   units of the press`, or `a release measures nothing: the press was off
 ///   the world`;
-/// - with one placed and its measurement in, `radius 4.56 world units at
-///   tick 5,120: 17 organisms of 41.2 energy, 3 lineages` and `field 812.5
-///   energy in 64 cells`: what a removal of that disk at that committed
-///   boundary would take, and the field cells whose centres the disk holds;
+/// - with one placed and its measurement in, `r 4.56 world units  tick
+///   5,120  3 lineages  1,064 cells` and `energy: 17 organisms = 41.2
+///   nutrient 700.2  trail 112.2`: what a removal of that disk at that
+///   committed boundary would take, and the field cells whose centres the
+///   disk holds;
 /// - with one placed and its measurement not yet in, `radius 4.56 world
 ///   units: measuring`.
 ///
 /// The disk's place is its outline on the world, and its centre exactly
 /// the `measured` record's, so the lines leave it out, as a brush's
 /// preview does. A radius has three significant figures; from 100,000 a
-/// figure is in scientific notation.
+/// figure is in scientific notation. `r` is the radius in world units. An
+/// unavailable trail carrier is written `off`, distinct from an enabled
+/// but empty carrier's `0.0`.
+/// The aggregate field energy remains in the `measured` record.
 #[must_use]
 pub fn measuring_lines(measuring: &Measuring<'_>) -> String {
     let units = |disk: Disk| format!("{} world units", decimal(disk.radius, places(disk.radius)));
@@ -536,16 +666,23 @@ pub fn measuring_lines(measuring: &Measuring<'_>) -> String {
                 .measurement
                 .filter(|measured| measured.center == disk.center && measured.radius == disk.radius)
             {
-                Some(measured) => format!(
-                    "{about} at tick {}: {} organisms of {} energy, {} lineages\n\
-                     field {} energy in {} cells",
-                    grouped(measured.tick.get()),
-                    grouped(measured.organisms),
-                    decimal(measured.organism_energy, 1),
-                    grouped(measured.lineages),
-                    decimal(measured.field_energy, 1),
-                    grouped(measured.cells)
-                ),
+                Some(measured) => {
+                    let trail = measured.carrier_energy.trail.map_or_else(
+                        || "off".to_owned(),
+                        |energy| decimal(energy, 1),
+                    );
+                    format!(
+                        "r {}  tick {}  {} lineages  {} cells\n\
+                         energy: {} organisms = {}  nutrient {}  trail {trail}",
+                        units(disk),
+                        grouped(measured.tick.get()),
+                        grouped(measured.lineages),
+                        grouped(measured.cells),
+                        grouped(measured.organisms),
+                        decimal(measured.organism_energy, 1),
+                        decimal(measured.carrier_energy.nutrient, 1),
+                    )
+                }
                 None => format!("{about}: measuring"),
             }
         }
@@ -1034,4 +1171,75 @@ fn grouped(value: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+#[cfg(test)]
+mod source_editor_tests {
+    use super::*;
+    use flife_engine::SourceSnapshot;
+    use flife_manim::{HUD_MAX_TRIANGLES, HUD_MAX_VERTICES, HUD_TEXT_POINTS, HudFont};
+
+    #[test]
+    fn source_overlay_distinguishes_observed_power_draft_and_drag_units() {
+        assert!(source_lines(&SourceEditor::new(0, 80.0), None).contains("no sources"));
+        let mut editor = SourceEditor::new(2, 80.0);
+        editor.reload();
+        assert_eq!(editor.request(), Some(0));
+        editor.receive(
+            0,
+            Some(SourceSnapshot {
+                source: 0,
+                tick: Tick::new(12),
+                center: [4.0, 8.0],
+                power: 80.0,
+                direction: [0.0; 32],
+                sigma: 2.0,
+            }),
+        );
+        editor.scale_power(false);
+        let text = source_lines(&editor, Some([1.25, -2.5]));
+        assert!(text.contains("source #0 of 2"), "{text}");
+        assert!(text.contains("tick 12: 80"), "{text}");
+        assert!(text.contains("draft: 40"), "{text}");
+        assert!(text.contains("constant power"), "{text}");
+        assert!(
+            text.contains("world units; no direct energy transfer"),
+            "{text}"
+        );
+        assert!(text.contains("ring: 1 sigma"), "{text}");
+
+        // Lay out wide values and an actionable problem at both native
+        // densities. The source panel replaces the organism inspector.
+        let mut widest = SourceEditor::new(u32::MAX, 99_999.99);
+        widest.cycle(false);
+        let source = widest.request().expect("selected source");
+        widest.receive(
+            source,
+            Some(SourceSnapshot {
+                source,
+                tick: Tick::new(999_999_999_999),
+                center: [-99_999.99; 2],
+                power: 99_999.99,
+                direction: [0.0; 32],
+                sigma: 99_999.99,
+            }),
+        );
+        widest.use_material(None);
+        let text = source_lines(&widest, Some([-99_999.99; 2]));
+        let glyphs = text
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .count();
+        let font = HudFont::bundled().expect("bundled HUD font");
+        for scale in [2.0, 3.0] {
+            let laid = font
+                .text(&text, HUD_TEXT_POINTS * scale)
+                .expect("source panel lays out");
+            assert_eq!(laid.glyphs(), glyphs, "{text}");
+            assert_eq!(laid.refused(), 0, "{text}");
+            assert_eq!(laid.left_out(), 0, "{text}");
+            assert!(laid.vertices().len() <= HUD_MAX_VERTICES);
+            assert!(laid.triangles().len() <= HUD_MAX_TRIANGLES);
+        }
+    }
 }

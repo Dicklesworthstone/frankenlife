@@ -174,6 +174,7 @@ fn multirate_held_actions_phase_schedule_and_controller_cost_accounting() {
             .filter(|o| !o.held.is_valid() || next_tick % interval == u64::from(o.phase))
             .count();
 
+        let mut expected_parameters = 0_u64;
         let mut expected_world_ctrl_cost = 0.0_f64;
         for row in before.values() {
             if !row.held.is_valid() || next_tick % interval == u64::from(row.phase) {
@@ -182,6 +183,7 @@ fn multirate_held_actions_phase_schedule_and_controller_cost_accounting() {
                     .genome(row.id)
                     .expect("live organism has genome");
                 let params = u32::try_from(genome.parameters().len()).expect("u32 params");
+                expected_parameters += u64::from(params);
                 expected_world_ctrl_cost += c_neural * f64::from(params);
             }
         }
@@ -197,6 +199,7 @@ fn multirate_held_actions_phase_schedule_and_controller_cost_accounting() {
             report.evaluated, expected_due,
             "tick {next_tick}: evaluated count must match exact phase + newborn forced schedule"
         );
+        assert_eq!(report.evaluated_parameters, expected_parameters);
         total_evaluated += u64::try_from(report.evaluated).expect("u64");
         total_live_ticks += u64::try_from(before.len()).expect("u64");
         total_births += u64::try_from(report.births.len()).expect("u64");
@@ -324,47 +327,69 @@ fn multirate_desktop_profile_is_bit_exact_across_cpu_torch_and_metal() {
     let w1 = NonZeroUsize::new(1).expect("1");
     let w4 = NonZeroUsize::new(4).expect("4");
 
-    let run_route = |choice: ControllerChoice, workers: NonZeroUsize| -> (String, u64, u64, u64) {
-        let mut world =
-            World::found_on(&config, Arrangement::FreeList, profile, workers).expect("found world");
-        configure(&mut world, Some(workers), choice, None).expect("configure route");
-        let mut evaluated = 0_u64;
-        for _ in 0..32 {
-            let report = step(&mut world);
-            evaluated += u64::try_from(report.evaluated).expect("u64");
-        }
-        let ctrl = world.controller_report().clone();
-        assert_eq!(ctrl.failure, None, "route {choice:?} failed");
-        assert_eq!(ctrl.reference_ticks, 0, "route {choice:?} fell back");
-        (
-            world.digest().to_hex(),
-            evaluated,
-            ctrl.batched,
-            ctrl.deferred,
-        )
-    };
+    let run_route =
+        |choice: ControllerChoice, workers: NonZeroUsize| -> (String, u64, u64, u64, u64) {
+            let mut world = World::found_on(&config, Arrangement::FreeList, profile, workers)
+                .expect("found world");
+            configure(&mut world, Some(workers), choice, None).expect("configure route");
+            let mut evaluated = 0_u64;
+            let mut parameters = 0_u64;
+            for _ in 0..32 {
+                let report = step(&mut world);
+                parameters += report.evaluated_parameters;
+                evaluated += u64::try_from(report.evaluated).expect("u64");
+            }
+            let ctrl = world.controller_report().clone();
+            assert_eq!(ctrl.failure, None, "route {choice:?} failed");
+            assert_eq!(ctrl.reference_ticks, 0, "route {choice:?} fell back");
+            (
+                world.digest().to_hex(),
+                evaluated,
+                parameters,
+                ctrl.batched,
+                ctrl.deferred,
+            )
+        };
 
-    let (cpu1_dig, cpu1_eval, _, _) = run_route(ControllerChoice::Cpu, w1);
-    let (cpu4_dig, cpu4_eval, _, _) = run_route(ControllerChoice::Cpu, w4);
+    let (cpu1_dig, cpu1_eval, cpu1_params, _, _) = run_route(ControllerChoice::Cpu, w1);
+    let (cpu4_dig, cpu4_eval, cpu4_params, _, _) = run_route(ControllerChoice::Cpu, w4);
     assert_eq!(cpu1_dig, cpu4_dig, "w=1 vs w=4 must be bit-exact");
     assert_eq!(cpu1_eval, cpu4_eval);
+    assert_eq!(cpu1_params, cpu4_params);
 
-    let (torch_dig, torch_eval, torch_batched, torch_deferred) =
+    let (torch_dig, torch_eval, torch_params, torch_batched, torch_deferred) =
         run_route(ControllerChoice::Torch, w4);
     assert_eq!(torch_dig, cpu1_dig, "torch vs cpu must be bit-exact");
     assert_eq!(torch_eval, cpu1_eval);
+    assert_eq!(torch_params, cpu1_params);
     assert_eq!(torch_batched, cpu1_eval);
     assert_eq!(torch_deferred, 0);
 
     if MetalControllers::open().is_ok() {
-        let (metal_dig, metal_eval, metal_batched, metal_deferred) =
+        let (metal_dig, metal_eval, metal_params, metal_batched, metal_deferred) =
             run_route(ControllerChoice::Metal, w4);
         assert_eq!(metal_dig, cpu1_dig, "metal vs cpu must be bit-exact");
         assert_eq!(metal_eval, cpu1_eval);
+        assert_eq!(metal_params, cpu1_params);
         assert_eq!(metal_batched, cpu1_eval);
         assert_eq!(
             metal_deferred, 0,
             "metal must defer 0 multi-rate evaluations"
         );
     }
+}
+
+#[test]
+fn long_run_work_counts_round_trip_through_json_values() {
+    let tally = flife_cli::Tally {
+        controller_evaluations: u128::from(u64::MAX),
+        parameter_evaluations: u128::from(u64::MAX) + 1,
+        ..Default::default()
+    };
+    let value = serde_json::to_value(tally).expect("work counts serialize exactly");
+    assert_eq!(value["controller_evaluations"].as_u64(), Some(u64::MAX));
+    assert_eq!(
+        value["parameter_evaluations"].as_str(),
+        Some("18446744073709551616")
+    );
 }

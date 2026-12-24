@@ -210,6 +210,17 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     },
     AlgorithmEntry {
         status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::frozen_decisions_keep_first_actions_but_compute_and_charge_due_evaluations",
+        },
+        ..entry(
+            "field-ecology-v1-frozen-decisions",
+            Role::Model,
+            "§15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
             evidence: "test:flife-engine::tests/ablation.rs::an_ungated_motion_world_moves_an_organism_that_absorbed_nothing",
         },
         ..entry(
@@ -217,6 +228,28 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             Role::Model,
             "§5.4",
             "FL-006",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_decisions_preserve_action_cohorts_and_own_recurrent_state",
+        },
+        ..entry(
+            "field-ecology-v1-shuffled-decisions",
+            Role::Model,
+            "§15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_inheritance_preserves_the_admitted_genome_cohort_and_birth_budgets",
+        },
+        ..entry(
+            "field-ecology-v1-shuffled-inheritance",
+            Role::Model,
+            "§15.3, §21.6",
+            "FL-041",
         )
     },
     AlgorithmEntry {
@@ -480,6 +513,39 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
     ),
     entry("metal-v8", Role::Backend, "V8-03", "V8-03"),
     entry("channel-voronoi-v8", Role::ColorMapping, "V8-05", "V8-05"),
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay",
+        },
+        ..entry(
+            "field-ecology-v2-frozen-decisions",
+            Role::Model,
+            "V2-EPIC, §15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_decisions_preserve_action_cohorts_and_own_recurrent_state",
+        },
+        ..entry(
+            "field-ecology-v2-shuffled-decisions",
+            Role::Model,
+            "V2-EPIC, §15.3, H2",
+            "FL-041",
+        )
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-engine::tests/ablation.rs::shuffled_inheritance_preserves_newborn_state_and_replays_across_workers_and_checkpoints",
+        },
+        ..entry(
+            "field-ecology-v2-shuffled-inheritance",
+            Role::Model,
+            "V2-EPIC, §15.3, §21.6",
+            "FL-041",
+        )
+    },
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-field::tests/field_layout.rs::minimum_image_is_half_open_and_adds_no_rounding",

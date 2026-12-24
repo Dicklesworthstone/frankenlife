@@ -80,7 +80,8 @@ use crate::keep::Keeping;
 use crate::timeline::{Exact, TIMELINE_SCHEMA, TimelineCheckpoint, TimelineRecord, TimelineStart};
 use crate::{
     Brush, BrushSettings, CameraMove, Controls, Disk, Intent, MeasurePreview, Pacer, Preview,
-    SessionThread, Status, Supplies, brush, material_for, measure,
+    SessionThread, SourceEditor, Status, Stroke, Supplies, brush, material_for, measure,
+    source_displacement,
 };
 
 /// The session a Studio opens.
@@ -161,6 +162,8 @@ impl Default for StudioOptions {
 pub struct Frame {
     /// The window's state after draining its events.
     pub state: PresentationState,
+    /// Host time just after this call drained the native or offscreen input queue.
+    pub input_drained_at: Instant,
     /// Typed input events drained.
     pub events: usize,
     /// Intents the session accepted into its lane.
@@ -218,6 +221,9 @@ pub struct Frame {
     /// Whether the frame was drawn: presented to the window's drawable, or
     /// rendered offscreen.
     pub drawn: bool,
+    /// Host time when presentation or offscreen readback returned successfully.
+    /// In pipelined mode this belongs to the previous submission.
+    pub drawn_at: Option<Instant>,
     /// A rendered frame's host time deriving FrankenManim's Metal tables
     /// from the view's job (`MetalReport::prepare`), when the route timed
     /// it; `None` when nothing was rendered.
@@ -362,6 +368,8 @@ pub struct Studio {
     material: Option<(OrganismId, Option<[f64; flife_engine::MATERIAL_CHANNELS]>)>,
     /// `population.initial_energy`: each introduced organism's endowment.
     founder_energy: f64,
+    /// One source's bounded inspection and explicit power/chemistry draft.
+    sources: SourceEditor,
     /// The overlay's font (FL-024).
     font: HudFont,
     /// The text drawn over the world.
@@ -428,6 +436,8 @@ pub struct FrameDraw {
     /// Whether the frame was drawn: presented to the window's drawable, or
     /// rendered offscreen.
     pub drawn: bool,
+    /// Host time when this presentation or offscreen readback returned successfully.
+    pub drawn_at: Option<Instant>,
     /// Its host time deriving FrankenManim's Metal tables
     /// (`MetalReport::prepare`).
     pub prepare: Option<Duration>,
@@ -570,8 +580,9 @@ impl Studio {
             from,
             skipped,
         } = flife_cli::recover(&run_dir, |_| {})?;
+        let restored_sha256 = checkpoints.last_sha256().map(|digest| digest.to_hex());
         // Recording, the timeline names the run directory absolutely and
-        // the checkpoint by the pin that keeps it.
+        // the checkpoint by its verified contents and the pin that keeps it.
         let recording = if options.record {
             let absolute =
                 std::fs::canonicalize(&run_dir).map_err(|error| CoreError::StorageFailed {
@@ -609,11 +620,12 @@ impl Studio {
                     sequence: checkpoint.sequence,
                     tick: checkpoint.tick,
                     pin: holder.to_hex(),
+                    sha256: restored_sha256.clone(),
                 }),
                 tick,
             });
         }
-        studio.last_checkpoint = from.map(|checkpoint| (checkpoint, None));
+        studio.last_checkpoint = from.map(|checkpoint| (checkpoint, restored_sha256));
         studio.resumed = Some(Resumed {
             checkpoint: from,
             skipped,
@@ -774,6 +786,7 @@ impl Studio {
         let mut controls = Controls::new();
         controls.set_style(options.style);
         controls.set_v2_visual_enabled(config.is_v2_feature_enabled(V2Feature::V2VisualMappings));
+        controls.set_trail_enabled(config.is_v2_feature_enabled(V2Feature::DualCarrierTrails));
         controls.reserve_moves(INPUT_QUEUE_CAPACITY)?;
         Ok(Self {
             target,
@@ -798,6 +811,7 @@ impl Studio {
             unkept: false,
             material: None,
             founder_energy: model.population.initial_energy,
+            sources: SourceEditor::new(model.sources.count, model.sources.power_per_source),
             font,
             overlay: String::new(),
             swatches: Vec::new(),
@@ -933,14 +947,15 @@ impl Studio {
     }
 
     /// What the brushes draw on now: the selected organism's material,
-    /// once its inspection has answered, a founder's endowment, and
-    /// `settings`.
+    /// once its inspection has answered, its stable donor identity, a
+    /// founder's endowment, and `settings`.
     fn supplies(&self, settings: BrushSettings) -> Supplies {
         Supplies {
             material: self
                 .material
                 .filter(|(organism, _)| self.view.selected() == Some(*organism))
                 .and_then(|(_, material)| material),
+            donor: self.view.selected(),
             founder_energy: self.founder_energy,
             settings,
         }
@@ -960,6 +975,7 @@ impl Studio {
             Target::Window(_) => None,
         };
         let state = self.target.poll_input(&mut self.events)?;
+        let input_drained_at = Instant::now();
         let (mut intents, mut refused) = (0, 0);
         for event in &self.events {
             if let Some(intent) = self.controls.apply(event) {
@@ -988,6 +1004,18 @@ impl Studio {
                     ..
                 } => {
                     self.material = Some((*organism, snapshot_material(snapshot)));
+                }
+                Status::SourceInspected {
+                    source, snapshot, ..
+                } => {
+                    self.sources.receive(*source, snapshot.as_deref().copied());
+                }
+                Status::Refused {
+                    intent: Intent::InspectSource { source, .. },
+                    ..
+                } => self.sources.refused(*source),
+                Status::Finished { .. } if self.controls.brush() == Some(Brush::Source) => {
+                    self.sources.refresh();
                 }
                 Status::Checkpointed {
                     tick,
@@ -1147,10 +1175,30 @@ impl Studio {
                     {
                         let radius = PICK_RADIUS_POINTS * per_point[0].min(per_point[1]);
                         picked = Some(self.view.pick_in(&viewport, point, radius));
+                        // A later clone click in the same input batch uses
+                        // this selection; a later selection cannot rewrite
+                        // any stroke already made.
+                        supplies.donor = picked.flatten();
+                        supplies.material = self
+                            .material
+                            .filter(|(organism, _)| Some(*organism) == supplies.donor)
+                            .and_then(|(_, material)| material);
                     }
                 }
                 // Through the view as it was at the click, as a selection,
                 // with the amounts set then.
+                CameraMove::Brush {
+                    at,
+                    brush: Brush::Source,
+                    ..
+                } => {
+                    let on_world =
+                        logical.and_then(|size| viewport.logical_to_world([at.x, at.y], size));
+                    match on_world.and_then(|_| self.sources.stroke()) {
+                        Some(stroke) => strokes.push(stroke),
+                        None => self.tally.unstroked += 1,
+                    }
+                }
                 CameraMove::Brush {
                     at,
                     brush,
@@ -1218,6 +1266,24 @@ impl Studio {
                 }
                 CameraMove::Weights => weights = true,
                 CameraMove::Track => self.tracking = !self.tracking,
+                CameraMove::InspectSource => self.sources.reload(),
+                CameraMove::CycleSource { next } => self.sources.cycle(next),
+                CameraMove::SourcePower { up } => self.sources.scale_power(up),
+                CameraMove::SourceMaterial => self.sources.use_material(supplies.material),
+                CameraMove::ShiftSource { from, to } => {
+                    let displacement = logical.and_then(|size| {
+                        source_displacement(&viewport, size, [from.x, from.y], [to.x, to.y])
+                    });
+                    match (self.sources.draft(), displacement) {
+                        (Some(draft), Some(displacement)) => {
+                            strokes.push(Stroke::SourceShift {
+                                source: draft.source,
+                                displacement,
+                            });
+                        }
+                        _ => self.tally.unstroked += 1,
+                    }
+                }
             }
         }
         let moved = self.view.set_view(viewport)?;
@@ -1279,6 +1345,19 @@ impl Studio {
                 refused += 1;
                 self.tally.refused += 1;
                 self.controls.refused(intent);
+            }
+        }
+        // One bounded read after draining input. Rapid source cycling
+        // coalesces; late replies cannot overwrite a newer draft.
+        if self.controls.brush() == Some(Brush::Source)
+            && let Some(source) = self.sources.request()
+        {
+            let seen = self.current.tick();
+            if self.offer(Intent::InspectSource { source, seen }) {
+                intents += 1;
+            } else {
+                self.sources.refused(source);
+                refused += 1;
             }
         }
         // Each disk placed is measured; the last stays placed while the
@@ -1445,27 +1524,33 @@ impl Studio {
             .pointer()
             .map(|pointer| [pointer.x, pointer.y]);
         let settings = self.controls.settings();
-        let preview = self
-            .controls
-            .brush()
-            .map(|brush| match self.controls.drawing() {
-                Some(center) => brush::drawing_brush(
-                    brush,
-                    self.view.viewport(),
-                    logical,
-                    [center.x, center.y],
-                    pointer,
-                    &self.supplies(settings),
-                ),
-                None => brush::preview(
-                    brush,
-                    self.view.viewport(),
-                    logical,
-                    self.current.field().cells(),
-                    pointer,
-                    &self.supplies(settings),
-                ),
-            });
+        let preview = if self.controls.trail_depletion_unavailable() {
+            Some(Preview::TrailDepletionUnavailable)
+        } else if self.controls.trail_unavailable() {
+            Some(Preview::TrailUnavailable)
+        } else {
+            self.controls
+                .brush()
+                .filter(|brush| *brush != Brush::Source)
+                .map(|brush| match self.controls.drawing() {
+                    Some(center) => brush::drawing_brush(
+                        brush,
+                        self.view.viewport(),
+                        logical,
+                        [center.x, center.y],
+                        pointer,
+                        &self.supplies(settings),
+                    ),
+                    None => brush::preview(
+                        brush,
+                        self.view.viewport(),
+                        logical,
+                        self.current.field().cells(),
+                        pointer,
+                        &self.supplies(settings),
+                    ),
+                })
+        };
         // The measuring tool's disk, placed or about to be, in the
         // measurement colour (plan §14.3); never with a brush armed.
         let measuring = self.controls.measuring().then(|| {
@@ -1477,10 +1562,29 @@ impl Studio {
                 self.measure,
             )
         });
+        let source_region = self.source_editor().and_then(|editor| {
+            let snapshot = editor.snapshot()?;
+            let mut center = snapshot.center;
+            if let (Some(from), Some(to), Some(size)) =
+                (self.controls.source_drag(), pointer, logical)
+                && let Some(delta) = source_displacement(self.view.viewport(), size, from, to)
+            {
+                let extent = self.view.viewport().extent();
+                center = [0, 1].map(|axis| (center[axis] + delta[axis]).rem_euclid(extent[axis]));
+            }
+            Some(
+                Disk {
+                    center,
+                    radius: snapshot.sigma,
+                }
+                .region(),
+            )
+        });
         let region = preview
             .as_ref()
             .and_then(brush::preview_region)
-            .or_else(|| measuring.and_then(MeasurePreview::disk).map(Disk::region));
+            .or_else(|| measuring.and_then(MeasurePreview::disk).map(Disk::region))
+            .or(source_region);
         if self.view.set_region(region)? {
             self.note(|| TimelineRecord::Region {
                 region: region.map(Into::into),
@@ -1554,12 +1658,14 @@ impl Studio {
         let FrameDraw {
             outcome,
             drawn,
+            drawn_at,
             prepare,
             device,
         } = drew;
 
         Ok(Frame {
             state,
+            input_drained_at,
             events: self.events.len(),
             intents,
             refused,
@@ -1580,6 +1686,7 @@ impl Studio {
             measuring,
             outcome,
             drawn,
+            drawn_at,
             prepare,
             device,
         })
@@ -1641,6 +1748,36 @@ impl Studio {
         .map(Some)
     }
 
+    /// The selected source's observation and draft while the source tool
+    /// is armed. The snapshot names its boundary; it is never a live borrow.
+    #[must_use]
+    pub fn source_editor(&self) -> Option<&SourceEditor> {
+        (self.controls.brush() == Some(Brush::Source)).then_some(&self.sources)
+    }
+
+    /// Refresh the selected source without discarding an explicit draft.
+    /// The binary calls this after a step and at most once a second while
+    /// running. The frame loop coalesces reads to one outstanding request.
+    pub fn source_again(&mut self) {
+        if self.controls.brush() == Some(Brush::Source) {
+            self.sources.refresh();
+        }
+    }
+
+    /// The source drag preview's displacement in world units, if any.
+    #[must_use]
+    pub fn source_drag_displacement(&self) -> Option<[f64; 2]> {
+        let from = self.controls.source_drag()?;
+        let to = self.controls.pointer()?;
+        let size = self.controls.metrics()?;
+        source_displacement(
+            self.view.viewport(),
+            [size.logical_width, size.logical_height],
+            from,
+            [to.x, to.y],
+        )
+    }
+
     /// The disk the measuring tool placed, while it is armed (plan §14.3).
     #[must_use]
     pub const fn measured(&self) -> Option<Disk> {
@@ -1689,6 +1826,19 @@ impl Studio {
             self.controls.refused(intent);
             false
         }
+    }
+
+    /// Observe committed scientific work on the host clock, independent of the
+    /// presentation clock and of which render epochs fit into the feed.
+    ///
+    /// # Errors
+    /// As [`flife_render::feed::Feed::measure_work`].
+    pub fn measure_work(
+        &self,
+        warmup: Duration,
+        duration: Duration,
+    ) -> Result<flife_render::feed::WorkWindow, CoreError> {
+        self.feed.measure_work(warmup, duration)
     }
 
     /// The newest epoch the session has published: its committed tick,
@@ -2067,6 +2217,7 @@ fn tally_draw(
     outcome: Option<PresentOutcome>,
     frame: InFlight,
 ) -> FrameDraw {
+    let completed = Instant::now();
     tally.count_copies(report);
     let drawn = match outcome {
         Some(PresentOutcome::Presented) => {
@@ -2086,7 +2237,7 @@ fn tally_draw(
         let draw = TimelineRecord::Draw {
             frame: frame.frame,
             tick: frame.tick,
-            wall_seconds: Exact(opened.elapsed().as_secs_f64()),
+            wall_seconds: Exact(completed.duration_since(opened).as_secs_f64()),
         };
         recorded.insert(frame.at.min(recorded.len()), draw);
     }
@@ -2094,6 +2245,7 @@ fn tally_draw(
     FrameDraw {
         outcome,
         drawn,
+        drawn_at: drawn.then_some(completed),
         prepare,
         device,
     }

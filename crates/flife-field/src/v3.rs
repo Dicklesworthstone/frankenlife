@@ -24,6 +24,7 @@ use flife_core::{CoreError, TimeStep, ValidatedConfig};
 use crate::footprint::BufferLimits;
 use crate::grid::FieldGrid;
 use crate::invariants::{ConeTolerance, FieldSummary};
+use crate::state::CarrierEnergy;
 
 /// Plane index of conserved ecological energy `e`.
 pub const V3_ENERGY_PLANE: usize = 0;
@@ -98,11 +99,9 @@ impl V3FieldState {
         let cells = usize::try_from(grid.cell_count()).map_err(|_| CoreError::Overflow {
             quantity: "v3 field cells",
         })?;
-        let total_elems = cells
-            .checked_mul(V3_PLANES)
-            .ok_or(CoreError::Overflow {
-                quantity: "v3 field elements",
-            })?;
+        let total_elems = cells.checked_mul(V3_PLANES).ok_or(CoreError::Overflow {
+            quantity: "v3 field elements",
+        })?;
         // 21 authoritative planes + 5 derived/scratch f32 planes = 26 planes total.
         let total_bytes = u64::try_from(cells)
             .ok()
@@ -498,6 +497,10 @@ impl V3FieldState {
 
         Ok(FieldSummary {
             energy_total: energy_total.value(),
+            carrier_energy: CarrierEnergy {
+                nutrient: energy_total.value(),
+                trail: None,
+            },
             max_cone_residual,
             max_cone_residual_cell,
             empty_cells,
@@ -595,8 +598,7 @@ impl V3FieldState {
         let v01 = f64::from(plane[iy1 * gx + ix0]);
         let v11 = f64::from(plane[iy1 * gx + ix1]);
 
-        let val = (1.0 - ty) * ((1.0 - tx) * v00 + tx * v10)
-            + ty * ((1.0 - tx) * v01 + tx * v11);
+        let val = (1.0 - ty) * ((1.0 - tx) * v00 + tx * v10) + ty * ((1.0 - tx) * v01 + tx * v11);
 
         // Bilinear derivative of the cell-centered interpolant matches the
         // smooth central gradient and stays strictly continuous inside each dual cell.
@@ -1177,7 +1179,11 @@ pub fn resolve_and_debit_v3_uptake(
             continue;
         }
         // Record exact composition from observation field before modifying next_field
-        let inv_e = if avail_obs > 0.0 { 1.0 / avail_obs } else { 0.0 };
+        let inv_e = if avail_obs > 0.0 {
+            1.0 / avail_obs
+        } else {
+            0.0
+        };
         let keep_frac = if avail_next > 0.0 {
             (f64::from(after) / avail_next).clamp(0.0, 1.0)
         } else {

@@ -42,8 +42,8 @@ use sensors_fused::{
     BLOCK_THREADS as FUSED_BLOCK_THREADS, DYNAMIC_WORDS as FUSED_DYNAMIC_WORDS, FUSED_MOMENTS,
     FUSED_PLANES, FusedFieldGeometry, FusedSensors, SENSE_JOB_WORDS, SENSE_JOBS_HEADER,
     SIMD_THREADS as FUSED_SIMD_THREADS, SIMD_WARPS_PER_TG as FUSED_SIMD_WARPS,
-    TRAIT_WORDS as FUSED_TRAIT_WORDS, blend_for_scale,
-    pack_dynamic_into, pack_traits_into, required_device_bytes as fused_required_device_bytes,
+    TRAIT_WORDS as FUSED_TRAIT_WORDS, blend_for_scale, pack_dynamic_into, pack_traits_into,
+    required_device_bytes as fused_required_device_bytes,
 };
 
 pub mod birth;
@@ -53,6 +53,7 @@ pub mod emission;
 pub mod field;
 pub mod motion;
 pub mod owner;
+mod parallel_shards;
 pub mod proposal;
 pub mod reduce;
 pub mod sensors;
@@ -278,9 +279,9 @@ fn pack_f16_for_metal(
     Ok(())
 }
 
-/// The jobs words per organism: its row, parameter offset, hidden-layer
-/// count and two hidden widths.
-const JOB_WORDS: usize = 5;
+/// Row, parameter offset, and the two hidden widths in low/high 16-bit halves.
+const JOB_WORDS: usize = 3;
+const _: () = assert!(WIDEST_HIDDEN <= u16::MAX as usize);
 
 /// Words per row of [`MetalControllers::binary64_ops`]'s results.
 pub const BINARY64_RESULT_WORDS: usize = 12;
@@ -489,9 +490,7 @@ fn job_words(
     Ok([
         word(row, "row")?,
         word(offset, "parameter offset")?,
-        word(widths.len(), "hidden layers")?,
-        widths.first().copied().unwrap_or(0),
-        widths.get(1).copied().unwrap_or(0),
+        widths[0] | (widths.get(1).copied().unwrap_or(0) << 16),
     ])
 }
 
@@ -1341,9 +1340,9 @@ struct DeviceBucket {
     /// Widest hidden layer of `topology`, selecting adaptive threadgroup size
     /// (`32` for `<= 64`, `64` for `> 64`).
     widest_hidden: usize,
-    /// Validated `[hidden_layers, w0, w1]` words for the kernel's `jobs`
+    /// Validated packed hidden widths for the kernel's `jobs`
     /// buffer, cached once per topology; `None` for a shape the kernel refuses.
-    shape_words: Option<[u32; 3]>,
+    shape_word: Option<u32>,
     /// `None` when not one slot fits a device shard: its jobs are deferred.
     geometry: Option<ShardGeometry>,
     shards: ShardTable,
@@ -1738,18 +1737,18 @@ impl MetalBackend {
                 .min(SHARD_BYTES)
                 .min(budget_share)
                 / dtype.bytes();
-            let shape_words = usize::try_from(length)
+            let shape_word = usize::try_from(length)
                 .ok()
                 .and_then(|len| job_words(topology, len, 0, 0).ok())
-                .map(|words| [words[2], words[3], words[4]]);
+                .map(|words| words[2]);
             let widest_hidden =
                 topology.hidden_widths().iter().copied().max().unwrap_or(0) as usize;
             DeviceBucket {
                 topology: topology.clone(),
                 dtype,
                 widest_hidden,
-                shape_words,
-                geometry: shape_words.and_then(|_| {
+                shape_word,
+                geometry: shape_word.and_then(|_| {
                     ShardGeometry::fitting_for_dtype(
                         length,
                         dtype,
@@ -1761,7 +1760,7 @@ impl MetalBackend {
                 shards: ShardTable::default(),
             }
         });
-        let serves = bucket.shape_words.is_some()
+        let serves = bucket.shape_word.is_some()
             && bucket.topology == *topology
             && bucket.dtype == dtype
             && bucket
@@ -1803,7 +1802,6 @@ impl MetalBackend {
         if self.staging_workers > 1
             && jobs.len() >= 4_096
             && self.shard_count > 0
-            && self.buckets.len() <= TOPO_CACHE_SLOTS
             && let Some(done) = self.place_and_stage_parallel(jobs, external_finite, batch_dims)?
         {
             return Ok(done);
@@ -2148,7 +2146,7 @@ impl MetalBackend {
                 all_dispatched = false;
                 continue;
             };
-            let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words) else {
+            let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word) else {
                 all_dispatched = false;
                 continue;
             };
@@ -2618,13 +2616,9 @@ impl MetalBackend {
                 if shard.staged.capacity() - shard.staged.len() < JOB_WORDS {
                     reserve(&mut shard.staged, JOB_WORDS, "metal jobs")?;
                 }
-                shard.staged.extend_from_slice(&[
-                    row_word,
-                    offset_word,
-                    shape_words[0],
-                    shape_words[1],
-                    shape_words[2],
-                ]);
+                shard
+                    .staged
+                    .extend_from_slice(&[row_word, offset_word, shape_word]);
             }
         }
         flush_f16_wave(
@@ -2667,7 +2661,7 @@ impl MetalBackend {
                     all_dispatched = false;
                     continue;
                 };
-                let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words)
+                let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word)
                 else {
                     all_dispatched = false;
                     continue;
@@ -2703,13 +2697,9 @@ impl MetalBackend {
                 if shard.staged.capacity() - shard.staged.len() < JOB_WORDS {
                     reserve(&mut shard.staged, JOB_WORDS, "metal jobs")?;
                 }
-                shard.staged.extend_from_slice(&[
-                    row_word,
-                    offset_word,
-                    shape_words[0],
-                    shape_words[1],
-                    shape_words[2],
-                ]);
+                shard
+                    .staged
+                    .extend_from_slice(&[row_word, offset_word, shape_word]);
             }
             dispatched_count = dispatched.len();
         }
@@ -2739,14 +2729,12 @@ impl MetalBackend {
         external_finite: Option<FiniteMask<'_>>,
         batch_dims: (usize, usize),
     ) -> Result<Option<(bool, usize)>, CoreError> {
-        const MAX_FAST_SHARDS: usize = 64;
-        const MAX_FAST_DENSE_SHARDS: usize = 64;
         const MAX_FAST_NEWBORNS: usize = 64;
 
-        #[derive(Clone, Copy)]
         struct FastTopoInfo {
+            shards: parallel_shards::ShardIndex,
             dtype: WeightDtype,
-            shape_words: [u32; 3],
+            shape_word: u32,
             params: u64,
             slots_div: FastDivU64,
             stride: u64,
@@ -2764,98 +2752,127 @@ impl MetalBackend {
             external_finite.unwrap_or(FiniteMask::Slice(self.input_finite.as_slice()));
         finite_flags.len_at_least(jobs.len())?;
 
-        let mut active_shards = [(0_usize, 0_usize); MAX_FAST_SHARDS];
-        let mut active_len = 0_usize;
-        let mut shard_map = [[u8::MAX; MAX_FAST_DENSE_SHARDS]; TOPO_CACHE_SLOTS];
-        let mut topo_info: [Option<FastTopoInfo>; TOPO_CACHE_SLOTS] = [None; TOPO_CACHE_SLOTS];
+        struct VerifyChunk<'a, J> {
+            base: usize,
+            jobs: &'a [J],
+            finite: Option<&'a [u8]>,
+            counts: Vec<usize>,
+            newborns: Vec<NewbornJob>,
+            fallback: bool,
+        }
+        struct EmitChunk<'a, J> {
+            base: usize,
+            jobs: &'a [J],
+            shard_outs: Vec<&'a mut [u32]>,
+        }
 
+        let active_len = usize::try_from(self.shard_count).unwrap_or(usize::MAX);
+        let workers = self.staging_workers.max(1);
+        // Pay for every transient index entry, including holes in dense shard
+        // tables. Sparse maps never allocate by their largest key.
+        let topology_bytes =
+            size_of::<Option<FastTopoInfo>>() + size_of::<Option<&DenseTopology>>();
+        let shard_bytes = size_of::<(usize, u64)>()
+            + size_of::<&[Option<(u32, GenomeId)>]>()
+            + size_of::<(u64, usize)>()
+            + size_of::<usize>();
+        let dense_slots = self.buckets.iter().flatten().fold(0_usize, |sum, bucket| {
+            sum.saturating_add(bucket.shards.dense.len())
+        });
+        let directory_bytes = self
+            .buckets
+            .len()
+            .saturating_mul(topology_bytes)
+            .saturating_add(active_len.saturating_mul(shard_bytes))
+            .saturating_add(dense_slots.saturating_mul(size_of::<usize>()));
+        let newborn_bytes = MAX_FAST_NEWBORNS * size_of::<NewbornJob>();
+        let per_chunk = size_of::<VerifyChunk<'_, J>>()
+            + size_of::<EmitChunk<'_, J>>()
+            + size_of::<Vec<usize>>()
+            + newborn_bytes;
+        // A bounded backend may already hold staging retained from a previous
+        // batch. Leave room for both its actual occupancy and the full staging
+        // allowance used by normal shard admission, including this batch.
+        let headroom = if self.budget.bytes == u64::MAX {
+            u64::MAX
+        } else {
+            let staging = staging_bytes(
+                self.budget.organisms.max(jobs.len() as u64),
+                self.shard_count,
+            );
+            self.budget
+                .bytes
+                .saturating_sub(self.resident_bytes().max(self.held.saturating_add(staging)))
+        };
+        let chunk_count = parallel_shards::parallel_chunks(
+            jobs.len(),
+            workers,
+            active_len,
+            directory_bytes,
+            newborn_bytes,
+            per_chunk,
+            headroom,
+        );
+        if chunk_count < 2 {
+            return Ok(None);
+        }
+        let mut active_shards = Vec::with_capacity(active_len);
+        let mut topo_info = Vec::with_capacity(self.buckets.len());
         for (topology, bucket_opt) in self.buckets.iter().enumerate() {
-            let Some(bucket) = bucket_opt.as_ref() else {
+            let Some(bucket) = bucket_opt else {
+                topo_info.push(None);
                 continue;
             };
-            if !bucket.shards.sparse.is_empty() {
-                return Ok(None);
-            }
-            let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words) else {
-                if bucket.shards.dense.iter().any(Option::is_some) {
+            let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word) else {
+                if bucket.shards.len() != 0 {
                     return Ok(None);
                 }
+                topo_info.push(None);
                 continue;
             };
             let Some(slots_div) = FastDivU64::new(geometry.slots_per_shard()) else {
                 return Ok(None);
             };
-            topo_info[topology] = Some(FastTopoInfo {
+            let shards = parallel_shards::ShardIndex::new(
+                topology,
+                bucket.shards.dense.iter().map(Option::is_some),
+                bucket.shards.sparse.keys().copied(),
+                &mut active_shards,
+            );
+            topo_info.push(Some(FastTopoInfo {
+                shards,
                 dtype: bucket.dtype,
-                shape_words,
+                shape_word,
                 params: geometry.parameters(),
                 slots_div,
                 stride: geometry.slot_stride_elements(),
-            });
-            for (shard_idx, shard_opt) in bucket.shards.dense.iter().enumerate() {
-                if shard_opt.is_none() {
-                    continue;
-                }
-                if shard_idx >= MAX_FAST_DENSE_SHARDS || active_len >= MAX_FAST_SHARDS {
-                    return Ok(None);
-                }
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "active_len < MAX_FAST_SHARDS (64) <= u8::MAX"
-                )]
-                {
-                    shard_map[topology][shard_idx] = active_len as u8;
-                }
-                active_shards[active_len] = (topology, shard_idx);
-                active_len += 1;
-            }
+            }));
         }
-        if active_len == 0 {
+        if active_shards.len() != active_len {
             return Ok(None);
         }
-
-        let workers = self.staging_workers.max(1);
-        let chunk_count = workers
-            .saturating_mul(4)
-            .min(128)
-            .min(jobs.len().div_ceil(512))
-            .max(1);
         let chunk_len = jobs.len().div_ceil(chunk_count);
 
         // Pass A (read-only on `&self.buckets`): verify inputs, topology, and
         // shard residency, count staged jobs per active shard, and collect any
         // empty-slot newborns.
-        let (chunk_counts, newborns): (Vec<[usize; MAX_FAST_SHARDS]>, Vec<NewbornJob>) = {
-            let mut topo_refs: [Option<&DenseTopology>; TOPO_CACHE_SLOTS] =
-                [None; TOPO_CACHE_SLOTS];
-            for (topology, bucket_opt) in self.buckets.iter().enumerate() {
-                if let Some(bucket) = bucket_opt.as_ref() {
-                    topo_refs[topology] = Some(&bucket.topology);
-                }
-            }
-            let mut occupant_slices: [&[Option<(u32, GenomeId)>]; MAX_FAST_SHARDS] =
-                [&[]; MAX_FAST_SHARDS];
-            for s in 0..active_len {
-                let (topology, shard_idx) = active_shards[s];
-                if let Some(shard) = self.buckets[topology]
+        let (chunk_counts, newborns) = {
+            let topo_refs: Vec<_> = self
+                .buckets
+                .iter()
+                .map(|bucket| bucket.as_ref().map(|bucket| &bucket.topology))
+                .collect();
+            let mut occupant_slices = Vec::with_capacity(active_len);
+            for &(topology, key) in &active_shards {
+                let Some(shard) = self.buckets[topology]
                     .as_ref()
-                    .and_then(|b| b.shards.dense.get(shard_idx))
-                    .and_then(Option::as_ref)
-                {
-                    occupant_slices[s] = shard.occupants.as_slice();
-                } else {
+                    .and_then(|bucket| bucket.shards.get(key))
+                else {
                     return Ok(None);
-                }
+                };
+                occupant_slices.push(shard.occupants.as_slice());
             }
 
-            struct VerifyChunk<'a, J> {
-                base: usize,
-                jobs: &'a [J],
-                finite: Option<&'a [u8]>,
-                counts: [usize; MAX_FAST_SHARDS],
-                newborns: Vec<NewbornJob>,
-                fallback: bool,
-            }
             let finite_slice = match finite_flags {
                 FiniteMask::AllFinite => None,
                 FiniteMask::Slice(slice) => Some(slice),
@@ -2869,7 +2886,7 @@ impl MetalBackend {
                         base,
                         jobs: j_chunk,
                         finite: finite_slice.map(|s| &s[base..base + j_chunk.len()]),
-                        counts: [0; MAX_FAST_SHARDS],
+                        counts: vec![0; active_len],
                         newborns: Vec::new(),
                         fallback: false,
                     }
@@ -2877,8 +2894,7 @@ impl MetalBackend {
                 .collect();
 
             pool::parallel_tasks(workers, "metal place verify", &mut tasks, |_, task| {
-                let mut cached_topos: [Option<(*const DenseTopology, WeightDtype, u64)>;
-                    TOPO_CACHE_SLOTS] = [None; TOPO_CACHE_SLOTS];
+                let mut cached_topos = [None; TOPO_CACHE_SLOTS];
                 for (local_i, job) in task.jobs.iter().enumerate() {
                     if let Some(f) = task.finite
                         && f[local_i] == 0
@@ -2888,11 +2904,7 @@ impl MetalBackend {
                     }
                     let slot = job.slot();
                     let topology = slot.topology() as usize;
-                    if topology >= TOPO_CACHE_SLOTS {
-                        task.fallback = true;
-                        return;
-                    }
-                    let Some(info) = topo_info[topology] else {
+                    let Some(info) = topo_info.get(topology).and_then(Option::as_ref) else {
                         task.fallback = true;
                         return;
                     };
@@ -2901,11 +2913,9 @@ impl MetalBackend {
                     let job_dtype = controller.parameters().dtype();
                     let job_len = controller.parameters().len() as u64;
                     let job_ptr = std::ptr::from_ref(job_topo);
-                    let hit = matches!(
-                        cached_topos[topology],
-                        Some((ptr, dt, len))
-                            if std::ptr::eq(ptr, job_ptr) && dt == job_dtype && len == job_len
-                    );
+                    let cache = &mut cached_topos[topology % TOPO_CACHE_SLOTS];
+                    let hit = matches!(*cache, Some((index, ptr, dt, len)) if
+                        index == topology && std::ptr::eq(ptr, job_ptr) && dt == job_dtype && len == job_len);
                     if !hit {
                         let Some(bucket_topo) = topo_refs[topology] else {
                             task.fallback = true;
@@ -2919,22 +2929,18 @@ impl MetalBackend {
                             task.fallback = true;
                             return;
                         }
-                        cached_topos[topology] = Some((job_ptr, job_dtype, job_len));
+                        *cache = Some((topology, job_ptr, job_dtype, job_len));
                     }
                     let (shard_idx_u64, local_u64) = info.slots_div.div_rem(slot.slot());
                     let offset_u64 = local_u64 * info.stride;
-                    if shard_idx_u64 >= MAX_FAST_DENSE_SHARDS as u64
-                        || u32::try_from(offset_u64).is_err()
-                    {
+                    if u32::try_from(offset_u64).is_err() {
                         task.fallback = true;
                         return;
                     }
-                    let active_id = shard_map[topology][shard_idx_u64 as usize];
-                    if active_id == u8::MAX {
+                    let Some(s) = info.shards.get(shard_idx_u64) else {
                         task.fallback = true;
                         return;
-                    }
-                    let s = active_id as usize;
+                    };
                     let Ok(local) = usize::try_from(local_u64) else {
                         task.fallback = true;
                         return;
@@ -2996,8 +3002,7 @@ impl MetalBackend {
                 let (topology, shard_idx) = active_shards[nb.active_shard];
                 let Some(shard) = self.buckets[topology]
                     .as_ref()
-                    .and_then(|b| b.shards.dense.get(shard_idx))
-                    .and_then(Option::as_ref)
+                    .and_then(|b| b.shards.get(shard_idx))
                 else {
                     return Ok(None);
                 };
@@ -3022,8 +3027,7 @@ impl MetalBackend {
                 let (topology, shard_idx) = active_shards[nb.active_shard];
                 let Some(shard) = self.buckets[topology]
                     .as_mut()
-                    .and_then(|b| b.shards.dense.get_mut(shard_idx))
-                    .and_then(Option::as_mut)
+                    .and_then(|b| b.shards.get_mut(shard_idx))
                 else {
                     return Ok(None);
                 };
@@ -3071,7 +3075,7 @@ impl MetalBackend {
         // Compute per-shard totals, size each `shard.staged` once without
         // reallocation in steady state, and populate `touched` in ascending
         // `(topology, shard_idx)` order.
-        let mut shard_totals = [0_usize; MAX_FAST_SHARDS];
+        let mut shard_totals = vec![0_usize; active_len];
         for counts in &chunk_counts {
             for s in 0..active_len {
                 shard_totals[s] += counts[s];
@@ -3079,10 +3083,7 @@ impl MetalBackend {
         }
         self.dispatched.clear();
         self.touched.clear();
-        let touched_count = shard_totals[..active_len]
-            .iter()
-            .filter(|&&c| c > 0)
-            .count();
+        let touched_count = shard_totals.iter().filter(|&&c| c > 0).count();
         if self.touched.capacity() < touched_count {
             reserve(&mut self.touched, touched_count, "metal controller shards")?;
         }
@@ -3091,8 +3092,7 @@ impl MetalBackend {
             let (topology, shard_idx) = active_shards[s];
             let Some(shard) = self.buckets[topology]
                 .as_mut()
-                .and_then(|b| b.shards.dense.get_mut(shard_idx))
-                .and_then(Option::as_mut)
+                .and_then(|b| b.shards.get_mut(shard_idx))
             else {
                 return Ok(None);
             };
@@ -3101,7 +3101,7 @@ impl MetalBackend {
                 shard.staged.clear();
                 continue;
             }
-            self.touched.push((topology, shard_idx as u64));
+            self.touched.push((topology, shard_idx));
             let needed_words = count.checked_mul(JOB_WORDS).ok_or(CoreError::Overflow {
                 quantity: "metal jobs",
             })?;
@@ -3119,68 +3119,85 @@ impl MetalBackend {
         // Split every active shard's `staged` buffer into disjoint per-chunk
         // mutable slices so Pass B emits `JOB_WORDS` in exact ascending `row`
         // order across all workers with zero synchronization.
-        let actual_chunks = chunk_counts.len();
-        struct EmitChunk<'a, J> {
-            base: usize,
-            jobs: &'a [J],
-            shard_outs: [&'a mut [u32]; MAX_FAST_SHARDS],
-        }
         let mut emit_tasks: Vec<EmitChunk<'_, J>> = jobs
             .chunks(chunk_len)
             .enumerate()
             .map(|(idx, j_chunk)| EmitChunk {
                 base: idx * chunk_len,
                 jobs: j_chunk,
-                shard_outs: std::array::from_fn(|_| <&mut [u32]>::default()),
+                shard_outs: (0..active_len).map(|_| <&mut [u32]>::default()).collect(),
             })
             .collect();
 
-        let mut shard_slices: [&mut [u32]; MAX_FAST_SHARDS] =
-            std::array::from_fn(|_| <&mut [u32]>::default());
-        {
-            let mut active_cursor = 0_usize;
-            for bucket in self.buckets.iter_mut().flatten() {
-                for shard in bucket.shards.dense.iter_mut().flatten() {
-                    if active_cursor < active_len {
-                        shard_slices[active_cursor] = shard.staged.as_mut_slice();
-                        active_cursor += 1;
-                    }
+        for (topology, bucket) in self.buckets.iter_mut().enumerate() {
+            let Some(bucket) = bucket else { continue };
+            let Some(info) = &topo_info[topology] else {
+                continue;
+            };
+            let dense = bucket
+                .shards
+                .dense
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(key, slot)| slot.as_mut().map(|shard| (key as u64, shard)));
+            let sparse = bucket
+                .shards
+                .sparse
+                .iter_mut()
+                .map(|(&key, shard)| (key, shard));
+            for (key, shard) in dense.chain(sparse) {
+                let s = info
+                    .shards
+                    .get(key)
+                    .ok_or_else(|| CoreError::StateConflict {
+                        operation: "stage metal controller jobs",
+                        detail: format!("unindexed shard ({topology}, {key})"),
+                    })?;
+                if shard_totals[s] == 0 {
+                    continue;
+                }
+                let counts = chunk_counts.iter().map(|counts| counts[s]);
+                let placed =
+                    parallel_shards::split_rows(&mut shard.staged, JOB_WORDS, counts, |t, rows| {
+                        emit_tasks[t].shard_outs[s] = rows
+                    });
+                if !placed {
+                    return Err(CoreError::LayoutMismatch {
+                        buffer: "metal jobs",
+                        detail: format!("shard {s} staging words disagree with chunk counts"),
+                    });
                 }
             }
         }
-        for (s, slice) in shard_slices.iter_mut().take(active_len).enumerate() {
-            if shard_totals[s] == 0 {
-                continue;
-            }
-            let mut rem = std::mem::take(slice);
-            for t in 0..actual_chunks {
-                let words = chunk_counts[t][s] * JOB_WORDS;
-                let Some((head, tail)) = rem.split_at_mut_checked(words) else {
-                    return Err(CoreError::LayoutMismatch {
-                        buffer: "metal jobs",
-                        detail: format!("shard {s} staging slice underrun for chunk {t}"),
-                    });
-                };
-                rem = tail;
-                emit_tasks[t].shard_outs[s] = head;
-            }
-        }
 
-        pool::parallel_tasks(workers, "metal place stage", &mut emit_tasks, |_, task| {
-            let mut cursors = [0_usize; MAX_FAST_SHARDS];
+        pool::try_parallel_tasks(workers, "metal place stage", &mut emit_tasks, |_, task| {
             for (local_i, job) in task.jobs.iter().enumerate() {
                 let slot = job.slot();
                 let topology = slot.topology() as usize;
-                let Some(info) = topo_info[topology] else {
-                    continue;
-                };
+                let info =
+                    topo_info[topology]
+                        .as_ref()
+                        .ok_or_else(|| CoreError::StateConflict {
+                            operation: "stage metal controller jobs",
+                            detail: format!("missing verified topology {topology}"),
+                        })?;
                 let (shard_idx_u64, local_u64) = info.slots_div.div_rem(slot.slot());
-                let shard_idx = shard_idx_u64 as usize;
                 let offset_u64 = local_u64 * info.stride;
-                let s = shard_map[topology][shard_idx] as usize;
-                let pos = cursors[s];
-                cursors[s] = pos + JOB_WORDS;
-                let out = &mut task.shard_outs[s][pos..pos + JOB_WORDS];
+                let s = info
+                    .shards
+                    .get(shard_idx_u64)
+                    .ok_or_else(|| CoreError::StateConflict {
+                        operation: "stage metal controller jobs",
+                        detail: format!("missing verified shard ({topology}, {shard_idx_u64})"),
+                    })?;
+                let remaining = &mut task.shard_outs[s];
+                let (out, tail) = std::mem::take(remaining)
+                    .split_at_mut_checked(JOB_WORDS)
+                    .ok_or_else(|| CoreError::LayoutMismatch {
+                        buffer: "metal jobs",
+                        detail: format!("verified shard {s} ran out of staging words"),
+                    })?;
+                *remaining = tail;
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "jobs.len() <= u32::MAX and offset_u64 <= u32::MAX verified in Pass A"
@@ -3189,10 +3206,9 @@ impl MetalBackend {
                     out[0] = (task.base + local_i) as u32;
                     out[1] = offset_u64 as u32;
                 }
-                out[2] = info.shape_words[0];
-                out[3] = info.shape_words[1];
-                out[4] = info.shape_words[2];
+                out[2] = info.shape_word;
             }
+            Ok(())
         })?;
 
         Ok(Some((true, jobs.len())))
@@ -3467,7 +3483,7 @@ impl MetalBackend {
     /// thread.
     ///
     /// Keeping this sequential avoids waking the CPU worker pool (and
-    /// contending on `DeviceOwner`'s buffer table lock) for a ~8 MB copy; on
+    /// contending on `DeviceOwner`'s buffer table lock) for a ~4.8 MB copy at 400k; on
     /// the overlapped flat-F32 path it runs on the off-CPU thread behind
     /// concurrent CPU Phases 5–6.
     fn upload_touched_shard_jobs(&mut self) -> Result<(), CoreError> {
@@ -3861,7 +3877,7 @@ impl MetalBackend {
         if count > 0 {
             // Keep `stage_flat_f32` minimal: only pre-size device global and
             // shard-job buffers (no-op in steady state, surfaces budget errors
-            // during staging). All host->device copies (compact ~8 MB shard
+            // during staging). All host->device copies (compact ~4.8 MB shard
             // job words + contiguous ~166 MB inputs), GPU dispatch, and ~57 MB
             // output readback then run sequentially on the off-CPU overlap
             // thread inside `finish_staged_flat_f32` — completely hidden behind
@@ -4761,7 +4777,7 @@ impl MetalBackend {
         #[derive(Clone, Copy)]
         struct FastTopoInfo {
             dtype: WeightDtype,
-            shape_words: [u32; 3],
+            shape_word: u32,
             params: u64,
             slots_div: FastDivU64,
             stride: u64,
@@ -4826,12 +4842,12 @@ impl MetalBackend {
         {
             return Ok(None);
         }
-        let need_dyn_words = keys
-            .len()
-            .checked_mul(FUSED_DYNAMIC_WORDS)
-            .ok_or(CoreError::Overflow {
-                quantity: "metal fused dynamic inputs",
-            })?;
+        let need_dyn_words =
+            keys.len()
+                .checked_mul(FUSED_DYNAMIC_WORDS)
+                .ok_or(CoreError::Overflow {
+                    quantity: "metal fused dynamic inputs",
+                })?;
         if self.fused_dynamic_words.capacity() < need_dyn_words {
             return Ok(None);
         }
@@ -4860,7 +4876,7 @@ impl MetalBackend {
                 Some(prev) if prev != bw => return Ok(None),
                 Some(_) => {}
             }
-            let (Some(geometry), Some(shape_words)) = (bucket.geometry, bucket.shape_words) else {
+            let (Some(geometry), Some(shape_word)) = (bucket.geometry, bucket.shape_word) else {
                 if bucket.shards.dense.iter().any(Option::is_some) {
                     return Ok(None);
                 }
@@ -4871,7 +4887,7 @@ impl MetalBackend {
             };
             topo_info[topology] = Some(FastTopoInfo {
                 dtype: bucket.dtype,
-                shape_words,
+                shape_word,
                 params: geometry.parameters(),
                 slots_div,
                 stride: geometry.slot_stride_elements(),
@@ -5093,11 +5109,13 @@ impl MetalBackend {
                 quantity: "metal jobs",
             })?;
             let needed_sense_words = SENSE_JOBS_HEADER
-                .checked_add(count.checked_mul(SENSE_JOB_WORDS).ok_or(
-                    CoreError::Overflow {
-                        quantity: "metal shard sense jobs",
-                    },
-                )?)
+                .checked_add(
+                    count
+                        .checked_mul(SENSE_JOB_WORDS)
+                        .ok_or(CoreError::Overflow {
+                            quantity: "metal shard sense jobs",
+                        })?,
+                )
                 .ok_or(CoreError::Overflow {
                     quantity: "metal shard sense jobs",
                 })?;
@@ -5197,7 +5215,11 @@ impl MetalBackend {
                         lease.write(offset, values)?;
                     }
                     (Some(ShardWriteLease::F16(lease)), Weights::F16(values)) => {
-                        pack_f16_for_metal(job.controller.topology(), values, &mut self.packed_f16)?;
+                        pack_f16_for_metal(
+                            job.controller.topology(),
+                            values,
+                            &mut self.packed_f16,
+                        )?;
                         lease.write(offset / 2, &self.packed_f16)?;
                     }
                     _ => return Ok(None),
@@ -5231,9 +5253,12 @@ impl MetalBackend {
                     .zip(wave_slice.as_chunks_mut::<FUSED_TRAIT_WORDS>().0)
                 {
                     let job = resolve_job(item.job_idx)?;
-                    let (level, blends, blend_t) =
-                        blend_for_scale(job.sensing_scale, finest, geom.levels)
-                            .unwrap_or((u32::MAX, 0, 0.0));
+                    let (level, blends, blend_t) = blend_for_scale(
+                        job.sensing_scale,
+                        finest,
+                        geom.levels,
+                    )
+                    .unwrap_or((u32::MAX, 0, 0.0));
                     pack_traits_into(
                         job.motion_response,
                         job.affinity,
@@ -5307,10 +5332,9 @@ impl MetalBackend {
             } else {
                 shard.sense_jobs_staged.resize(needed_sense_words, 0);
             }
-            shard.sense_jobs_staged[0] =
-                u32::try_from(count).map_err(|_| CoreError::Overflow {
-                    quantity: "metal shard sense jobs",
-                })?;
+            shard.sense_jobs_staged[0] = u32::try_from(count).map_err(|_| CoreError::Overflow {
+                quantity: "metal shard sense jobs",
+            })?;
             shard.sense_jobs_staged[1] =
                 u32::try_from(job_base).map_err(|_| CoreError::Overflow {
                     quantity: "metal shard sense job base",
@@ -5453,9 +5477,7 @@ impl MetalBackend {
                     let local_word = local_u64 as u32;
                     jout[0] = row_word;
                     jout[1] = offset_word;
-                    jout[2] = info.shape_words[0];
-                    jout[3] = info.shape_words[1];
-                    jout[4] = info.shape_words[2];
+                    jout[2] = info.shape_word;
                     sout[0] = row_word;
                     sout[1] = local_word;
                 }
@@ -5833,10 +5855,7 @@ impl MetalBackend {
                 ]);
                 grids.push((
                     h.pyramid_first,
-                    Grid::linear(
-                        first_cells.div_ceil(FUSED_SIMD_WARPS),
-                        FUSED_SIMD_THREADS,
-                    ),
+                    Grid::linear(first_cells.div_ceil(FUSED_SIMD_WARPS), FUSED_SIMD_THREADS),
                 ));
             }
             for &(next_p, next_cells) in &h.next_params {
@@ -5932,10 +5951,7 @@ impl MetalBackend {
                     h.sensor_faults.writes(),
                     sh.sense_jobs.reads(),
                 ]);
-                grids.push((
-                    h.moments,
-                    Grid::linear(sh.shard_count, FUSED_MOMENTS),
-                ));
+                grids.push((h.moments, Grid::linear(sh.shard_count, FUSED_MOMENTS)));
             }
 
             // Stage 5: `sensor_reduce_accel` (2 threads/org exact left-to-right F64 reduction).
@@ -6269,7 +6285,10 @@ impl ControllerBackend for MetalBackend {
         result
     }
 
-    fn preupload_fused_field_v1(&mut self, field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
+    fn preupload_fused_field_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+    ) -> Result<bool, CoreError> {
         self.preuploaded_field_geom = None;
         self.last_fused_chem_ready = None;
         let geom = FusedFieldGeometry {
@@ -6741,6 +6760,131 @@ mod staging_tests {
     use flife_neural::{ArenaSlot, ControllerJob, DenseTopology, RawOutputs, ReferenceController};
 
     use super::{narrow_inputs, unpack_outputs};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn warm_parallel_placement_matches_serial_across_wide_and_sparse_banks() {
+        let topologies = [8, 16, 32].map(|width| DenseTopology::new(&[width]).expect("topology"));
+        let weights = topologies
+            .each_ref()
+            .map(|topology| vec![0.25_f32; topology.parameter_count()]);
+        let controllers: Vec<_> = topologies
+            .iter()
+            .zip(&weights)
+            .map(|(topology, values)| {
+                ReferenceController::new(topology, values, 4.0).expect("controller")
+            })
+            .collect();
+        let dims = (
+            topologies[0].input_width(),
+            topologies[0].raw_output_width(),
+        );
+        // Three catalog IDs alias the small topology comparison cache. More
+        // than 64 occupied shards, including holes and wide 64-bit keys, are
+        // revisited in different orders by every worker.
+        let mut jobs: Vec<_> = (0..4096)
+            .map(|i| {
+                let genome = (i * 37) % 96;
+                let catalog = if genome < 80 { 0 } else { 1 + genome % 2 };
+                let key = if genome % 11 == 0 {
+                    (1_u64 << 40) + genome as u64
+                } else {
+                    genome as u64 + 2
+                };
+                ControllerJob {
+                    genome: GenomeId::new(genome as u64 + 1),
+                    slot: ArenaSlot::new(catalog as u32 * 8, 2 * key, 1),
+                    controller: controllers[catalog],
+                    inputs: &[],
+                }
+            })
+            .collect();
+        let flags = vec![1; jobs.len()];
+        let finite = super::FiniteMask::Slice(&flags);
+        let mut backend = super::MetalBackend::with_shard_slots(2).expect("open Metal");
+        backend.staging_workers = 1;
+        assert_eq!(
+            backend
+                .place_and_stage(&jobs, Some(finite), dims)
+                .expect("serial placement"),
+            (true, jobs.len())
+        );
+        let staged_words = |backend: &super::MetalBackend| {
+            backend
+                .touched
+                .iter()
+                .map(|&(topology, key)| {
+                    let shard = backend.buckets[topology]
+                        .as_ref()
+                        .and_then(|bucket| bucket.shards.get(key))
+                        .expect("resident shard");
+                    ((topology, key), shard.staged.clone())
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let serial = staged_words(&backend);
+        assert_eq!(serial.len(), 96);
+        let original_budget = backend.budget;
+        backend.budget = super::BackendBudget {
+            bytes: super::ControllerBackend::resident_bytes(&backend),
+            organisms: jobs.len() as u64,
+        };
+        backend.staging_workers = 4;
+        assert_eq!(
+            backend
+                .place_and_stage_parallel(&jobs, Some(finite), dims)
+                .expect("tight budget"),
+            None
+        );
+        assert_eq!(staged_words(&backend), serial);
+        backend.budget = original_budget;
+        let uploads = backend.uploads();
+        backend.staging_workers = 4;
+        assert_eq!(
+            backend
+                .place_and_stage_parallel(&jobs, Some(finite), dims)
+                .expect("parallel placement"),
+            Some((true, jobs.len()))
+        );
+        assert_eq!(staged_words(&backend), serial);
+        assert_eq!(backend.uploads(), uploads);
+        let sparse_slot = jobs[0].slot;
+        let sparse_controller = jobs[0].controller;
+        let last = jobs.last_mut().expect("nonempty");
+        last.genome = GenomeId::new(1000);
+        last.slot = ArenaSlot::new(sparse_slot.topology(), sparse_slot.slot() + 1, 1);
+        last.controller = sparse_controller;
+        assert_eq!(
+            backend
+                .place_and_stage_parallel(&jobs, Some(finite), dims)
+                .expect("parallel newborn placement"),
+            Some((true, jobs.len()))
+        );
+        assert_eq!(backend.uploads(), uploads + 1);
+        let with_newborn = staged_words(&backend);
+        backend.staging_workers = 1;
+        backend
+            .place_and_stage(&jobs, Some(finite), dims)
+            .expect("serial newborn placement");
+        assert_eq!(staged_words(&backend), with_newborn);
+    }
+
+    #[test]
+    fn compact_jobs_keep_the_row_offset_and_every_supported_hidden_shape() {
+        let widest = u16::try_from(super::WIDEST_HIDDEN).expect("Metal hidden width");
+        for first in 1..=widest {
+            for second in 0..=widest {
+                let widths = [u32::from(first), u32::from(second)];
+                let depth = if second == 0 { 1 } else { 2 };
+                let topology = DenseTopology::new(&widths[..depth]).expect("valid topology");
+                let words = super::job_words(&topology, topology.parameter_count(), 12_345, 678)
+                    .expect("metal job");
+                let [a, b] = first.to_le_bytes();
+                let [c, d] = second.to_le_bytes();
+                assert_eq!(words, [678, 12_345, u32::from_le_bytes([a, b, c, d])]);
+            }
+        }
+    }
 
     #[test]
     fn pool_narrow_inputs_and_in_place_unpack_outputs_match_serial_across_shapes() {

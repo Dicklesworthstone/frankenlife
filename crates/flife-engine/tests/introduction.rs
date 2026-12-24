@@ -18,13 +18,16 @@
 
 use std::num::NonZeroUsize;
 
+use flife_core::checkpoint::{CheckpointReader, CheckpointWriter};
 use flife_core::ids::{Generation, LineageId, OrganismId};
 use flife_core::model::FIELD_ECOLOGY_V1;
-use flife_core::{CoreError, Flow, Tick, ValidatedConfig};
+use flife_core::{CoreError, Flow, RunConfig, Tick, ValidatedConfig, validate};
 use flife_engine::{
-    AppliedIntervention, Arrangement, Disposition, HeldOutput, Intervention, IntroductionEvent,
-    MAXIMUM_INTRODUCTION, NumericalProfile, Stepped, TickReport, World,
+    Advance, AppliedIntervention, Arrangement, Disposition, HeldOutput, Intervention,
+    IntroductionEvent, MAXIMUM_INTRODUCTION, NumericalProfile, Stepped, TickReport,
+    WORLD_CHECKPOINT_CHUNKS, World,
 };
+use flife_genome::Weights;
 
 const PLAN: &str = include_str!("../../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENLIFE.md");
 
@@ -525,4 +528,294 @@ fn an_introduced_world_is_the_same_at_any_worker_count() {
         .collect();
     assert_eq!(digests[0], digests[1]);
     assert_eq!(digests[0], digests[2]);
+}
+
+const fn clones(donor: OrganismId, count: u32, energy: f64) -> Intervention {
+    Intervention::IntroduceClones {
+        donor,
+        cell: CELL,
+        count,
+        energy,
+    }
+}
+
+fn checkpoint(world: &World) -> Vec<u8> {
+    let mut writer = CheckpointWriter::new(&world.config().config().model);
+    world.write_checkpoint(&mut writer).expect("checkpoint");
+    writer.finish().expect("checkpoint seal")
+}
+
+fn restore(bytes: &[u8]) -> World {
+    let reader = CheckpointReader::parse(bytes, &WORLD_CHECKPOINT_CHUNKS).expect("reader");
+    World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile"))
+        .expect("restored world")
+}
+
+/// Check F32 and F16 against a living donor's actual stored bits, independently
+/// allocated and quota charged, with fresh state and forced first evaluation.
+#[test]
+fn chosen_genomes_are_independent_exact_copies_with_fresh_organism_state() {
+    for dtype in ["\"f32\"", "\"f16\""] {
+        let config = ecology(&[
+            ("controller", "canonical_weight_dtype", dtype),
+            ("controller", "evaluation_interval_ticks", "4"),
+        ]);
+        let mut world = world_at(&config, 3);
+        let donor = OrganismId::new(7);
+        assert!(
+            world
+                .population()
+                .get(donor)
+                .expect("donor")
+                .held
+                .is_valid()
+        );
+        let genome = world.population().genome(donor).expect("donor genome");
+        let (traits, topology, bits, logical, allocated) = (
+            *genome.traits(),
+            genome.topology(),
+            genome.parameters().bits().collect::<Vec<_>>(),
+            genome.logical_bytes(),
+            genome.allocated_bytes(),
+        );
+        let quota_before = world.quota().clone();
+        let first = world
+            .identities()
+            .organisms
+            .next_raw()
+            .expect("next identity");
+        let report = published(world.step_with(&[clones(donor, 3, 2.5)]).expect("clones"));
+        assert!(report.births.is_empty() && report.deaths.is_empty());
+        assert_eq!(report.introductions.len(), 3);
+        assert_eq!(report.interventions[0].introduced, 3);
+        assert_eq!(report.interventions[0].applied, 7.5);
+        assert_eq!(report.closure.flow(Flow::CommandInjection), 7.5);
+        assert_eq!(
+            world.quota().logical_bytes(),
+            quota_before.logical_bytes() + 3 * logical
+        );
+        assert_eq!(
+            world.quota().allocated_bytes(),
+            quota_before.allocated_bytes() + 3 * allocated
+        );
+        for raw in first..first + 3 {
+            let id = OrganismId::new(raw);
+            let organism = world.population().get(id).expect("clone");
+            let genome = world.population().genome(id).expect("clone genome");
+            assert_eq!(genome.topology(), topology);
+            assert_eq!(genome.traits(), &traits);
+            assert_eq!(genome.parameters().bits().collect::<Vec<_>>(), bits);
+            assert_eq!(genome.parent(), None);
+            assert_eq!(organism.parent, None);
+            assert_eq!(organism.lineage, LineageId::new(raw));
+            assert_eq!(organism.generation, Generation::FOUNDER);
+            assert_eq!(organism.birth_tick, report.tick);
+            assert_eq!(organism.energy, 2.5);
+            assert_eq!(organism.energy_change_rate, 0.0);
+            assert_eq!(organism.velocity, [0.0, 0.0]);
+            assert_eq!(organism.held, HeldOutput::INVALID);
+            assert_eq!(organism.phase, (raw % 4) as u32);
+            assert!(organism.cooldown_deadline > report.tick);
+            assert!((15.0..16.0).contains(&organism.position[0]));
+            assert!((17.0..18.0).contains(&organism.position[1]));
+            let source = world.population().genome(donor).expect("donor remains");
+            match (genome.parameters(), source.parameters()) {
+                (Weights::F32(a), Weights::F32(b)) => assert_ne!(a.as_ptr(), b.as_ptr()),
+                (Weights::F16(a), Weights::F16(b)) => assert_ne!(a.as_ptr(), b.as_ptr()),
+                _ => panic!("clone changed parameter dtype"),
+            }
+        }
+        published(world.step().expect("first clone evaluation"));
+        for raw in first..first + 3 {
+            assert!(
+                world
+                    .population()
+                    .get(OrganismId::new(raw))
+                    .expect("live clone")
+                    .held
+                    .is_valid()
+            );
+        }
+    }
+}
+
+/// A partially affordable attempt consumes neither identities nor endowments;
+/// a later command sees the capacity as if that rejected command was unsent.
+#[test]
+fn clone_introductions_are_all_or_none_under_population_and_genome_quotas() {
+    let donor = OrganismId::new(7);
+    let per_genome = found(&ecology(&[]))
+        .population()
+        .genome(donor)
+        .expect("genome")
+        .logical_bytes();
+    let room = (50 * per_genome).to_string();
+    for config in [
+        ecology(&[("population", "maximum_count", "50")]),
+        ecology(&[("execution", "maximum_logical_genome_bytes", &room)]),
+        ecology(&[
+            ("execution", "maximum_allocated_genome_bytes", &room),
+            ("execution", "maximum_logical_genome_bytes", &room),
+        ]),
+    ] {
+        let mut world = found(&config);
+        let mut unsent = found(&config);
+        let accepted = clones(donor, 2, 1.5);
+        let report = published(
+            world
+                .step_with(&[clones(donor, 3, 9.0), accepted])
+                .expect("step"),
+        );
+        published(unsent.step_with(&[accepted]).expect("control"));
+        assert_eq!(report.interventions[0].introduced, 0);
+        assert_eq!(report.interventions[0].applied, 0.0);
+        assert_eq!(report.interventions[1].introduced, 2);
+        assert_eq!(report.closure.flow(Flow::CommandInjection), 3.0);
+        assert_eq!(world.identities().organisms.next_raw(), Some(50));
+        assert_eq!(world.identities().genomes.next_raw(), Some(50));
+        assert_eq!(world.quota().live(), 50);
+        assert_eq!(world.digest(), unsent.digest());
+        assert_eq!(checkpoint(&world), checkpoint(&unsent));
+    }
+}
+
+/// Donors are immutable boundary state: removal this tick does not erase the
+/// template, but a just-introduced organism cannot be used until the next tick.
+#[test]
+fn clone_donors_are_resolved_at_the_committed_boundary() {
+    let config = ecology(&[]);
+    let mut world = world_at(&config, 3);
+    let donor = OrganismId::new(7);
+    let position = world.population().get(donor).expect("donor").position;
+    let expected = world
+        .population()
+        .genome(donor)
+        .expect("genome")
+        .parameters()
+        .bits()
+        .collect::<Vec<_>>();
+    let first = world.identities().organisms.next_raw().expect("next");
+    let commands = [
+        Intervention::RemoveOrganisms {
+            center: position,
+            radius: 0.0001,
+            disposition: Disposition::Remove,
+        },
+        clones(donor, 1, 2.5),
+        clones(OrganismId::new(first), 1, 2.5),
+    ];
+    let report = published(world.step_with(&commands).expect("boundary"));
+    assert!(world.population().get(donor).is_none());
+    assert_eq!(report.interventions[0].removed, 1);
+    assert_eq!(report.interventions[1].introduced, 1);
+    assert_eq!(report.interventions[2].introduced, 0);
+    assert_eq!(report.closure.flow(Flow::CommandInjection), 2.5);
+    assert_eq!(
+        world
+            .population()
+            .genome(OrganismId::new(first))
+            .expect("clone")
+            .parameters()
+            .bits()
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let mut unsent = restore(&checkpoint(&world));
+    let report = published(
+        world
+            .step_with(&[clones(donor, 1, 8.0)])
+            .expect("missing donor"),
+    );
+    published(unsent.step().expect("control"));
+    assert_eq!(report.interventions[0].introduced, 0);
+    assert_eq!(report.interventions[0].applied, 0.0);
+    assert!(world.fault().is_none());
+    assert_eq!(world.digest(), unsent.digest());
+}
+
+/// Cancellation leaves quota and identities untouched; restored worlds apply
+/// the same clone command and continue identically across worker counts.
+#[test]
+fn cloning_cancels_and_replays_across_workers() {
+    let config = ecology(&[]);
+    let mut world = world_at(&config, 3);
+    let bytes = checkpoint(&world);
+    let command = clones(OrganismId::new(7), 5, 2.5);
+    match world.advance_with(&[command]).expect("prepare") {
+        Advance::Ready(candidate) => candidate.cancel(),
+        Advance::Paused(shortfall) => panic!("paused: {shortfall:?}"),
+    }
+    assert_eq!(checkpoint(&world), bytes);
+    let mut parallel = restore(&bytes);
+    parallel
+        .set_cpu_workers(NonZeroUsize::new(4).expect("workers"))
+        .expect("workers");
+    assert_eq!(
+        published(world.step_with(&[command]).expect("step")),
+        published(parallel.step_with(&[command]).expect("parallel step"))
+    );
+    let mut resumed = restore(&checkpoint(&world));
+    for _ in 0..40 {
+        published(world.step().expect("step"));
+        published(parallel.step().expect("parallel step"));
+        published(resumed.step().expect("resumed step"));
+        assert_eq!(world.digest(), parallel.digest());
+        assert_eq!(world.digest(), resumed.digest());
+    }
+}
+
+/// The full tissue genotype survives copying, but acquired recurrent state,
+/// neighbor state and held actions are reset for the externally born founder.
+#[test]
+fn v2_clones_preserve_heritable_traits_but_reset_epigenetic_state() {
+    const TISSUE: &str = include_str!("../../../presets/morphogenesis-tissue-v2.toml");
+    let mut cfg = RunConfig::from_toml(TISSUE).expect("tissue");
+    cfg.world.width = 16.0;
+    cfg.world.height = 16.0;
+    cfg.world.grid_width = 64;
+    cfg.world.grid_height = 64;
+    cfg.population.initial_count = 16;
+    cfg.population.maximum_count = 128;
+    cfg.sources.count = 4;
+    cfg.sources.power_per_source = 16.0;
+    cfg.sources.sigma_world_units = 1.5;
+    cfg.reproduction.maximum_attempt_rate_per_second = 0.0;
+    cfg.controller.evaluation_interval_ticks = 4;
+    let config = validate(cfg).expect("small tissue");
+    let mut world = world_at(&config, 3);
+    let donor = world.population().ids().next().expect("a donor");
+    let row = world.population().get(donor).expect("donor");
+    assert!(row.held.is_valid());
+    assert!(row.held.recurrent_state_array().iter().any(|&x| x != 0.0));
+    let genome = world.population().genome(donor).expect("genome");
+    let expected_traits = *genome.traits();
+    assert!(expected_traits.polarity_traits().is_some());
+    assert!(expected_traits.cadherin_traits().is_some());
+    let expected_bits = genome.parameters().bits().collect::<Vec<_>>();
+    let report = published(world.step_with(&[clones(donor, 2, 2.5)]).expect("clones"));
+    assert_eq!(report.introductions.len(), 2);
+    for event in report.introductions {
+        let organism = world.population().get(event.organism).expect("clone");
+        let genome = world.population().genome(event.organism).expect("genome");
+        assert_eq!(genome.traits(), &expected_traits);
+        assert_eq!(
+            genome.parameters().bits().collect::<Vec<_>>(),
+            expected_bits
+        );
+        assert_eq!(organism.held, HeldOutput::INVALID);
+        assert!(
+            organism
+                .held
+                .recurrent_state_array()
+                .iter()
+                .all(|&x| x == 0.0)
+        );
+        assert_eq!(organism.last_neighbor_h0, 0.0);
+    }
+    let mut resumed = restore(&checkpoint(&world));
+    for _ in 0..8 {
+        published(world.step().expect("step"));
+        published(resumed.step().expect("resumed step"));
+        assert_eq!(world.digest(), resumed.digest());
+    }
 }

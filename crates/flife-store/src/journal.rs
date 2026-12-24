@@ -126,6 +126,45 @@ fn storage(operation: &'static str, path: &Path, error: &FrankenError) -> CoreEr
     }
 }
 
+/// Run `body` as one transaction on the catalog at `path`: commit if it
+/// succeeds, roll back if it fails.
+///
+/// A process killed after a commit reached the write-ahead log, but before
+/// the shared index advertised it, leaves a log the next commit is refused
+/// over (`BusyRecovery`). FrankenSQLite recovers that log when the next
+/// transaction begins, so a commit refused this way is run once more; a second
+/// refusal is an error. `body` can therefore run twice, and must find or
+/// refuse its own rows if the first commit did land.
+pub(crate) async fn transaction<T>(
+    connection: &Connection,
+    path: &Path,
+    operation: &'static str,
+    body: impl AsyncFn(&Connection) -> Result<T, CoreError>,
+) -> Result<T, CoreError> {
+    let mut recovering = false;
+    loop {
+        connection
+            .execute("BEGIN")
+            .await
+            .map_err(|error| storage(operation, path, &error))?;
+        let refused = match body(connection).await {
+            Ok(value) => match connection.execute("COMMIT").await {
+                Ok(_) => return Ok(value),
+                Err(error) => error,
+            },
+            Err(error) => {
+                let _ = connection.execute("ROLLBACK").await;
+                return Err(error);
+            }
+        };
+        let _ = connection.execute("ROLLBACK").await;
+        if recovering || !matches!(refused, FrankenError::BusyRecovery) {
+            return Err(storage(operation, path, &refused));
+        }
+        recovering = true;
+    }
+}
+
 /// A `u64` as the SQL integer with the same bits.
 fn int(value: u64) -> SqliteValue {
     SqliteValue::Integer(i64::from_le_bytes(value.to_le_bytes()))
@@ -476,30 +515,13 @@ impl CommandJournal {
         })
     }
 
-    /// Run `body` as one transaction: commit if it succeeds, roll back if it
-    /// fails.
+    /// [`transaction`] on this catalog.
     async fn transaction<T>(
         &self,
         operation: &'static str,
-        body: impl AsyncFnOnce(&Connection) -> Result<T, CoreError>,
+        body: impl AsyncFn(&Connection) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        self.connection
-            .execute("BEGIN")
-            .await
-            .map_err(|error| storage(operation, &self.path, &error))?;
-        match body(&self.connection).await {
-            Ok(value) => {
-                if let Err(error) = self.connection.execute("COMMIT").await {
-                    let _ = self.connection.execute("ROLLBACK").await;
-                    return Err(storage(operation, &self.path, &error));
-                }
-                Ok(value)
-            }
-            Err(error) => {
-                let _ = self.connection.execute("ROLLBACK").await;
-                Err(error)
-            }
-        }
+        transaction(&self.connection, &self.path, operation, body).await
     }
 
     async fn count(
@@ -829,6 +851,78 @@ impl CommandJournal {
         }))
     }
 
+    /// Read one checkpoint from a saved single-session run without writing
+    /// its database or opening its command history. The caller must hold the
+    /// store lock while checking the indexed checkpoint bytes.
+    ///
+    /// # Errors
+    /// Refuses a foreign catalog, session, revision or command schema. A
+    /// missing index row yields `None`. Storage and decoding errors propagate.
+    pub fn read_indexed_checkpoint(
+        path: &Path,
+        session: SessionId,
+        revision: Sha256Digest,
+        sequence: u64,
+    ) -> Result<Option<IndexedCheckpoint>, CoreError> {
+        let connection = block_on_inline(fsqlite::compat::open_with_flags(
+            &path.display().to_string(),
+            fsqlite::compat::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ))
+        .map_err(|error| storage("open saved run catalog", path, &error))?;
+        let journal = Self {
+            connection,
+            path: path.to_path_buf(),
+            session: None,
+        };
+        block_on_inline(async {
+            let connection = &journal.connection;
+            let format = connection
+                .query("SELECT value FROM catalog WHERE key = 'format'")
+                .await
+                .map_err(|error| storage("read catalog format", path, &error))?;
+            let found = format
+                .first()
+                .and_then(|row| row.get(0))
+                .and_then(SqliteValue::as_text);
+            if found != Some(CATALOG_FORMAT) {
+                return Err(CoreError::SchemaMismatch {
+                    expected: CATALOG_FORMAT.into(),
+                    found: found.unwrap_or_default().to_owned(),
+                });
+            }
+            let runs = connection
+                .query("SELECT session FROM runs LIMIT 2")
+                .await
+                .map_err(|error| storage("read run catalog", path, &error))?;
+            let [run] = runs.as_slice() else {
+                return Err(malformed("expected a single recorded run"));
+            };
+            if integer(run, 0)? != session.get()
+                || !Self::recorded_run(connection, path, session, revision).await?
+            {
+                return Err(malformed("recorded run differs from the retained session"));
+            }
+            let rows = connection
+                .query_with_params(
+                    "SELECT sequence, tick, epoch, digest FROM checkpoints \
+                     WHERE session = ?1 AND sequence = ?2",
+                    &[int(session.get()), int(sequence)],
+                )
+                .await
+                .map_err(|error| storage("read checkpoint index", path, &error))?;
+            rows.first().map(Self::indexed_checkpoint).transpose()
+        })
+    }
+
+    fn indexed_checkpoint(row: &fsqlite::Row) -> Result<IndexedCheckpoint, CoreError> {
+        Ok(IndexedCheckpoint {
+            sequence: integer(row, 0)?,
+            tick: Tick::new(integer(row, 1)?),
+            epoch: ResourceEpoch::new(integer(row, 2)?),
+            digest: digest(row, 3)?,
+        })
+    }
+
     /// The bound session's indexed checkpoints, in sequence order.
     ///
     /// # Errors
@@ -845,16 +939,124 @@ impl CommandJournal {
                 )
                 .await
                 .map_err(|error| storage("read checkpoint index", &self.path, &error))?;
-            rows.iter()
-                .map(|row| {
-                    Ok(IndexedCheckpoint {
-                        sequence: integer(row, 0)?,
-                        tick: Tick::new(integer(row, 1)?),
-                        epoch: ResourceEpoch::new(integer(row, 2)?),
-                        digest: digest(row, 3)?,
-                    })
-                })
-                .collect()
+            rows.iter().map(Self::indexed_checkpoint).collect()
+        })
+    }
+
+    async fn recorded_run(
+        connection: &Connection,
+        path: &Path,
+        session: SessionId,
+        revision: Sha256Digest,
+    ) -> Result<bool, CoreError> {
+        let rows = connection
+            .query_with_params(
+                "SELECT revision, command_schema FROM runs WHERE session = ?1",
+                &[int(session.get())],
+            )
+            .await
+            .map_err(|error| storage("read run catalog", path, &error))?;
+        let Some(row) = rows.first() else {
+            return Ok(false);
+        };
+        let recorded = digest(row, 0)?;
+        let schema = string(row, 1)?.unwrap_or_default();
+        if recorded != revision || schema != COMMAND_SCHEMA {
+            return Err(CoreError::StateConflict {
+                operation: "open run",
+                detail: format!(
+                    "session {session} is recorded running configuration {} \
+                     with {schema}, not {} with {COMMAND_SCHEMA}",
+                    recorded.to_hex(),
+                    revision.to_hex()
+                ),
+            });
+        }
+        Ok(true)
+    }
+
+    /// Bind catalog operations to an existing, revision-checked run without
+    /// materializing its entire command history. Replay uses [`Journal::open_run`].
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] for a missing run or incompatible revision
+    /// or command schema; the catalog's read errors.
+    pub fn bind_existing_run(
+        &mut self,
+        session: SessionId,
+        revision: Sha256Digest,
+    ) -> Result<(), CoreError> {
+        if !block_on_inline(Self::recorded_run(
+            &self.connection,
+            &self.path,
+            session,
+            revision,
+        ))? {
+            return Err(CoreError::StateConflict {
+                operation: "bind run catalog",
+                detail: format!("no catalog entry for session {session}"),
+            });
+        }
+        self.session = Some(session);
+        Ok(())
+    }
+
+    /// Highest sequence ever indexed for the bound session, including retired checkpoints.
+    ///
+    /// # Errors
+    /// As [`CommandJournal::checkpoints`].
+    pub fn highest_checkpoint_sequence(&self) -> Result<Option<u64>, CoreError> {
+        let session = self.bound()?;
+        block_on_inline(async {
+            // The (session, sequence) primary key uses signed SQL integers.
+            // Probe its upper u64 half first to avoid sorting an entire run.
+            for sql in [
+                "SELECT sequence FROM checkpoints WHERE session = ?1 AND sequence < 0 \
+                 ORDER BY sequence DESC LIMIT 1",
+                "SELECT sequence FROM checkpoints WHERE session = ?1 \
+                 ORDER BY sequence DESC LIMIT 1",
+            ] {
+                let rows = self
+                    .connection
+                    .query_with_params(sql, &[int(session.get())])
+                    .await
+                    .map_err(|error| {
+                        storage("read highest checkpoint sequence", &self.path, &error)
+                    })?;
+                if let Some(row) = rows.first() {
+                    return integer(row, 0).map(Some);
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    /// The bound session's checkpoint sequences with this exact tick and
+    /// container digest, newest first. The caller verifies retained files.
+    ///
+    /// # Errors
+    /// As [`CommandJournal::checkpoints`].
+    pub fn matching_checkpoints(
+        &self,
+        tick: Tick,
+        container: Sha256Digest,
+    ) -> Result<Vec<u64>, CoreError> {
+        let session = self.bound()?;
+        block_on_inline(async {
+            let rows = self
+                .connection
+                .query_with_params(
+                    "SELECT sequence FROM checkpoints WHERE session = ?1 \
+                     AND tick = ?2 AND digest = ?3 ORDER BY sequence DESC",
+                    &[
+                        int(session.get()),
+                        int(tick.get()),
+                        blob(container.as_bytes()),
+                    ],
+                )
+                .await
+                .map_err(|error| storage("find ancestor checkpoint", &self.path, &error))?;
+            rows.iter().map(|row| integer(row, 0)).collect()
         })
     }
 
@@ -1078,6 +1280,82 @@ impl CommandJournal {
         })
     }
 
+    /// Rebuild the bound session in a new, independent catalog at `destination`.
+    /// Acceptances, outcomes, branch provenance and checkpoint index entries
+    /// retain their original identities. Other sessions are not copied.
+    ///
+    /// The caller must keep the source run unchanged throughout this call,
+    /// normally by holding its chunk store's writer lock, and publish the
+    /// destination only after this succeeds. Checkpoint files are not copied.
+    /// A failed write may leave a partial destination for the caller to discard.
+    ///
+    /// # Errors
+    /// As the journal read/write operations; [`CoreError::StateConflict`] if no
+    /// session is bound or any entry already occupies the destination path.
+    pub fn snapshot_to(&mut self, destination: &Path) -> Result<(), CoreError> {
+        let session = self.bound()?;
+        let revision = self
+            .runs()?
+            .into_iter()
+            .find_map(|(held, revision)| (held == session).then_some(revision))
+            .ok_or_else(|| malformed(format!("bound {session} has no run record")))?;
+        // Re-read through the normal path so the schema and canonical command
+        // identities are checked before creating anything in the destination.
+        let history = self.open_run(session, revision)?;
+        let lineage = self.lineage()?;
+        let origin = self.branch_origin()?;
+        let checkpoints = self.checkpoints()?;
+        if lineage.is_empty() != origin.is_none() {
+            return Err(malformed("branch lineage and origin disagree"));
+        }
+        let reservation = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    CoreError::StateConflict {
+                        operation: "snapshot run catalog",
+                        detail: format!("destination already exists: {}", destination.display()),
+                    }
+                } else {
+                    CoreError::StorageFailed {
+                        operation: "create journal snapshot",
+                        path: destination.display().to_string(),
+                        reason: error.to_string(),
+                    }
+                }
+            })?;
+        drop(reservation);
+        let mut snapshot = Self::open(destination)?;
+        if let Some(origin) = origin {
+            snapshot.open_branch(session, revision, &lineage, &origin, &history)?;
+        } else {
+            snapshot.open_run(session, revision)?;
+            for (command, accepted) in history.accepted {
+                snapshot.append(&JournalRecord::Accepted { command, accepted })?;
+            }
+            for (id, outcome) in history.outcomes {
+                snapshot.append(&JournalRecord::Ended { id, outcome })?;
+            }
+        }
+        for checkpoint in checkpoints {
+            snapshot.index_checkpoint(checkpoint)?;
+        }
+        // Flush the rebuilt WAL before its staging directory is published;
+        // unlike Drop, report a close/checkpoint failure to the caller.
+        snapshot.close()
+    }
+
+    /// Flush and close a run catalog before publishing its containing directory.
+    ///
+    /// # Errors
+    /// Returns a storage error if the journal cannot be closed durably.
+    pub fn close(mut self) -> Result<(), CoreError> {
+        block_on_inline(self.connection.close_in_place())
+            .map_err(|error| storage("close run catalog", &self.path, &error))
+    }
+
     /// The sessions the catalog records, with the configuration hash each
     /// runs, in session order.
     ///
@@ -1106,43 +1384,19 @@ impl Journal for CommandJournal {
         let path = self.path.clone();
         block_on_inline(async {
             self.transaction("open run", async |connection| {
-                let held = connection
-                    .query_with_params(
-                        "SELECT revision, command_schema FROM runs WHERE session = ?1",
-                        &[int(session.get())],
-                    )
-                    .await
-                    .map_err(|error| storage("read run catalog", &path, &error))?;
-                match held.first() {
-                    Some(row) => {
-                        let recorded = digest(row, 0)?;
-                        let schema = string(row, 1)?.unwrap_or_default();
-                        if recorded != revision || schema != COMMAND_SCHEMA {
-                            return Err(CoreError::StateConflict {
-                                operation: "open run",
-                                detail: format!(
-                                    "session {session} is recorded running configuration {} \
-                                     with {schema}, not {} with {COMMAND_SCHEMA}",
-                                    recorded.to_hex(),
-                                    revision.to_hex()
-                                ),
-                            });
-                        }
-                    }
-                    None => {
-                        connection
-                            .execute_with_params(
-                                "INSERT INTO runs (session, revision, command_schema) \
-                                 VALUES (?1, ?2, ?3)",
-                                &[
-                                    int(session.get()),
-                                    blob(revision.as_bytes()),
-                                    text(COMMAND_SCHEMA),
-                                ],
-                            )
-                            .await
-                            .map_err(|error| storage("record run", &path, &error))?;
-                    }
+                if !Self::recorded_run(connection, &path, session, revision).await? {
+                    connection
+                        .execute_with_params(
+                            "INSERT INTO runs (session, revision, command_schema) \
+                             VALUES (?1, ?2, ?3)",
+                            &[
+                                int(session.get()),
+                                blob(revision.as_bytes()),
+                                text(COMMAND_SCHEMA),
+                            ],
+                        )
+                        .await
+                        .map_err(|error| storage("record run", &path, &error))?;
                 }
                 Ok(())
             })

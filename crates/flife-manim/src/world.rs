@@ -1488,7 +1488,13 @@ impl WorldView {
     /// the bloom's row sums ([`WorldView::bloom_bytes`]).
     #[must_use]
     pub fn offline_bytes(&self, threads: usize) -> u64 {
-        let [width, height] = self.viewport.drawable().map(u64::from);
+        self.offline_bytes_for(self.viewport.drawable(), threads)
+    }
+
+    /// CPU frame working set for a proposed drawable, before resizing (FL-043).
+    #[must_use]
+    pub fn offline_bytes_for(&self, drawable: [u32; 2], threads: usize) -> u64 {
+        let [width, height] = drawable.map(u64::from);
         let pixels = width.saturating_mul(height);
         let tile = u64::from(Tiling::default().fine_tile).pow(2);
         let scratch = tile.saturating_mul(
@@ -1499,7 +1505,7 @@ impl WorldView {
         total([
             pixels.saturating_mul(8 + 4),
             scratch.saturating_mul(threads.max(1) as u64),
-            self.bloom_bytes(self.viewport.drawable()),
+            self.bloom_bytes(drawable),
         ])
     }
 

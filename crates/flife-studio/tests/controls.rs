@@ -6,9 +6,10 @@ use flife_manim::Viewport;
 use flife_studio::{
     BRUSH_ENERGY, BRUSH_INTRODUCTION, Brush, BrushSettings, CameraMove, ColorMapping, Controls,
     ENERGY_STEPS, FieldComponent, FieldMapping, INTRODUCTION_STEPS, Intent, KEY_C, KEY_D,
-    KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_LEFT_BRACKET, KEY_M,
-    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_SLASH, KEY_SPACE, KEY_T, KEY_W,
-    KEY_X, KEY_ZERO, Look, Particles, Style, ZOOM_PER_LINE, ZOOM_PER_POINT, ZOOM_STEP_LIMIT,
+    KEY_DIGITS, KEY_E, KEY_EQUAL, KEY_ESCAPE, KEY_F, KEY_G, KEY_I, KEY_K, KEY_LEFT_BRACKET, KEY_M,
+    KEY_MINUS, KEY_PERIOD, KEY_R, KEY_RIGHT, KEY_RIGHT_BRACKET, KEY_S, KEY_SLASH, KEY_SPACE,
+    KEY_T, KEY_W, KEY_X, KEY_ZERO, Look, Particles, Style, ZOOM_PER_LINE, ZOOM_PER_POINT,
+    ZOOM_STEP_LIMIT,
     scroll_zoom,
 };
 use fmn_render::metal::{
@@ -515,6 +516,216 @@ fn energy_and_material_drags_capture_one_disk_at_release() {
     }
 }
 
+#[test]
+fn trail_brush_arming_uses_model_capability_independently_of_display_mappings() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for visual in [false, true] {
+        let mut controls = Controls::new();
+        controls.set_v2_visual_enabled(visual);
+        tap(&mut controls, KEY_M);
+        assert_eq!(controls.brush(), Some(Brush::Material));
+        controls.apply(&button(true, point(30.0, 40.0)));
+        assert_eq!(controls.apply(&key(KEY_M, true, false, shift)), None);
+        assert!(!controls.trail_enabled());
+        assert!(controls.trail_unavailable());
+        assert_eq!(controls.brush(), None);
+        controls.apply(&button(false, point(30.0, 40.0)));
+        assert!(moves(&mut controls).is_empty(), "unavailable trails never fall back to nutrients");
+        tap(&mut controls, KEY_M);
+        assert_eq!(controls.brush(), Some(Brush::Material));
+        assert!(!controls.trail_unavailable());
+
+        controls.set_trail_enabled(true);
+        controls.apply(&key(KEY_M, true, false, shift));
+        assert!(controls.trail_enabled());
+        assert_eq!(controls.brush(), Some(Brush::Trail));
+        assert!(!controls.trail_unavailable());
+        assert_eq!(controls.v2_visual_enabled(), visual);
+        // Auto-repeat, release and Command+Shift+M do not change the tool.
+        controls.apply(&key(KEY_M, true, true, shift));
+        controls.apply(&key(KEY_M, false, false, shift));
+        controls.apply(&key(KEY_M, true, false, Modifiers { command: true, ..shift }));
+        assert_eq!(controls.brush(), Some(Brush::Trail));
+        controls.set_v2_visual_enabled(!visual);
+        assert_eq!(controls.brush(), Some(Brush::Trail));
+        controls.apply(&key(KEY_M, true, false, shift));
+        assert_eq!(controls.brush(), None);
+        tap(&mut controls, KEY_M);
+        assert_eq!(controls.brush(), Some(Brush::Material), "plain M keeps its original meaning");
+        tap(&mut controls, KEY_T);
+        assert_eq!(moves(&mut controls), [CameraMove::Track]);
+    }
+}
+
+#[test]
+fn trail_brush_clicks_and_drags_capture_one_total_amount_without_panning() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    let mut controls = Controls::new();
+    controls.set_trail_enabled(true);
+    controls.apply(&key(KEY_M, true, false, shift));
+    controls.apply(&button(true, point(100.0, 100.0)));
+    controls.apply(&button(false, point(101.0, 101.0)));
+    assert_eq!(moves(&mut controls), [CameraMove::Brush {
+        at: point(100.0, 100.0),
+        brush: Brush::Trail,
+        settings: BrushSettings::default(),
+    }]);
+    controls.apply(&button(true, point(100.0, 100.0)));
+    controls.apply(&drag_to(point(110.0, 110.0)));
+    controls.apply(&drag_to(point(130.0, 140.0)));
+    assert_eq!(controls.drawing(), Some(point(100.0, 100.0)));
+    assert!(moves(&mut controls).is_empty(), "a held trail disk neither pans nor paints repeatedly");
+    tap(&mut controls, KEY_EQUAL);
+    let captured = controls.settings();
+    controls.apply(&button(false, point(130.0, 140.0)));
+    tap(&mut controls, KEY_MINUS);
+    assert_eq!(moves(&mut controls), [CameraMove::DrawnRegion {
+        center: point(100.0, 100.0),
+        edge: point(130.0, 140.0),
+        brush: Brush::Trail,
+        settings: captured,
+    }]);
+    assert_eq!(captured.amount(Brush::Trail), Some(BRUSH_ENERGY * 2.0));
+    assert_eq!(controls.settings().amount(Brush::Trail), Some(BRUSH_ENERGY));
+    assert_eq!(controls.settings().amount(Brush::Material), Some(BRUSH_ENERGY));
+    controls.apply(&button(false, point(130.0, 140.0)));
+    assert!(moves(&mut controls).is_empty(), "repeated release cannot inject twice");
+}
+
+#[test]
+fn trail_gestures_cannot_survive_tool_changes_or_loss_of_the_press() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for dragged in [false, true] {
+        for cancel in 0..7 {
+            let mut controls = Controls::new();
+            controls.set_trail_enabled(true);
+            controls.apply(&key(KEY_M, true, false, shift));
+            controls.apply(&button(true, point(40.0, 50.0)));
+            if dragged {
+                controls.apply(&drag_to(point(60.0, 50.0)));
+            }
+            match cancel {
+                0 => { tap(&mut controls, KEY_M); }
+                1 => { tap(&mut controls, KEY_E); }
+                2 => { tap(&mut controls, KEY_G); }
+                3 => { controls.apply(&key(KEY_M, true, false, shift)); }
+                4 => controls.set_trail_enabled(false),
+                5 => { controls.apply(&InputEvent::FocusLost); }
+                _ => { controls.apply(&InputEvent::PointerCaptureLost {
+                    released: ButtonSet::EMPTY.with(PointerButton::Primary),
+                }); }
+            }
+            assert_eq!(controls.drawing(), None);
+            controls.apply(&button(false, point(60.0, 50.0)));
+            assert!(moves(&mut controls).is_empty(), "cancel {cancel}, dragged {dragged}");
+        }
+    }
+}
+
+#[test]
+fn field_depletion_keys_capture_carrier_fraction_and_one_gesture() {
+    let shift = Modifiers { shift: true, ..Modifiers::NONE };
+    for (code, brush, other) in [
+        (KEY_E, Brush::DepleteNutrient, Brush::DepleteTrail),
+        (KEY_R, Brush::DepleteTrail, Brush::DepleteNutrient),
+    ] {
+        let mut controls = Controls::new();
+        controls.set_trail_enabled(true);
+        let style = controls.style();
+        controls.apply(&key(code, true, false, shift));
+        assert_eq!(controls.brush(), Some(brush));
+        assert_eq!(controls.settings().fraction(brush), Some(1.0));
+        for expected in [0.75, 0.5, 0.25, 0.25] {
+            tap(&mut controls, KEY_LEFT_BRACKET);
+            assert_eq!(controls.settings().fraction(brush), Some(expected));
+        }
+        for expected in [0.5, 0.75, 1.0, 1.0] {
+            tap(&mut controls, KEY_RIGHT_BRACKET);
+            assert_eq!(controls.settings().fraction(brush), Some(expected));
+        }
+        tap(&mut controls, KEY_LEFT_BRACKET);
+        tap(&mut controls, KEY_LEFT_BRACKET);
+        assert_eq!(controls.settings().fraction(other), Some(1.0));
+        assert_eq!(controls.settings().amount(Brush::Energy), Some(BRUSH_ENERGY));
+        assert_eq!(controls.style(), style, "brackets adjust depletion, not the displayed field");
+        assert!(moves(&mut controls).is_empty());
+        for (pressed, repeat, modifiers) in [
+            (true, true, shift),
+            (false, false, shift),
+            (true, false, Modifiers { command: true, ..shift }),
+        ] {
+            controls.apply(&key(code, pressed, repeat, modifiers));
+            assert_eq!(controls.brush(), Some(brush));
+        }
+        controls.apply(&button(true, point(100.0, 100.0)));
+        controls.apply(&button(false, point(101.0, 101.0)));
+        assert_eq!(moves(&mut controls), [CameraMove::Brush {
+            at: point(100.0, 100.0),
+            brush,
+            settings: controls.settings(),
+        }]);
+        controls.apply(&button(true, point(100.0, 100.0)));
+        controls.apply(&drag_to(point(130.0, 140.0)));
+        assert_eq!(controls.drawing(), Some(point(100.0, 100.0)));
+        assert!(moves(&mut controls).is_empty());
+        let captured = controls.settings();
+        controls.apply(&button(false, point(130.0, 140.0)));
+        tap(&mut controls, KEY_RIGHT_BRACKET);
+        assert_eq!(moves(&mut controls), [CameraMove::DrawnRegion {
+            center: point(100.0, 100.0),
+            edge: point(130.0, 140.0),
+            brush,
+            settings: captured,
+        }]);
+        assert_eq!(captured.fraction(brush), Some(0.5));
+        controls.apply(&button(false, point(130.0, 140.0)));
+        assert!(moves(&mut controls).is_empty());
+        for cancel in 0..4 {
+            controls.apply(&button(true, point(30.0, 40.0)));
+            controls.apply(&drag_to(point(60.0, 40.0)));
+            match cancel {
+                0 => { tap(&mut controls, KEY_G); }
+                1 => { tap(&mut controls, KEY_M); }
+                2 => { controls.apply(&InputEvent::FocusLost); }
+                _ => { controls.apply(&InputEvent::PointerCaptureLost {
+                    released: ButtonSet::EMPTY.with(PointerButton::Primary),
+                }); }
+            }
+            moves(&mut controls);
+            controls.apply(&button(false, point(60.0, 40.0)));
+            assert!(moves(&mut controls).is_empty());
+            if controls.brush() != Some(brush) {
+                controls.apply(&key(code, true, false, shift));
+            }
+        }
+    }
+    let mut controls = Controls::new();
+    controls.apply(&key(KEY_E, true, false, shift));
+    assert_eq!(controls.brush(), Some(Brush::DepleteNutrient));
+    controls.apply(&button(true, point(30.0, 40.0)));
+    controls.apply(&key(KEY_R, true, false, shift));
+    assert_eq!(controls.brush(), None);
+    assert!(controls.trail_depletion_unavailable());
+    assert!(!controls.trail_unavailable());
+    controls.apply(&button(false, point(30.0, 40.0)));
+    assert!(moves(&mut controls).is_empty());
+    controls.set_trail_enabled(true);
+    controls.apply(&key(KEY_R, true, false, shift));
+    controls.apply(&button(true, point(30.0, 40.0)));
+    controls.apply(&drag_to(point(60.0, 40.0)));
+    controls.set_trail_enabled(false);
+    assert_eq!(controls.brush(), None);
+    assert!(controls.trail_depletion_unavailable());
+    controls.apply(&button(false, point(60.0, 40.0)));
+    assert!(moves(&mut controls).is_empty());
+    tap(&mut controls, KEY_E);
+    assert_eq!(controls.brush(), Some(Brush::Energy));
+    assert!(!controls.trail_depletion_unavailable());
+    let look = controls.style().look;
+    tap(&mut controls, KEY_R);
+    assert_ne!(controls.style().look, look, "plain R still changes the look");
+}
+
 /// A disk belongs to the tool that began drawing it. Changing tools,
 /// losing focus or losing pointer capture cannot apply it on release.
 #[test]
@@ -832,6 +1043,7 @@ fn g_arms_the_measuring_tool_apart_from_the_brushes() {
         (KEY_X, Brush::Removal),
         (KEY_M, Brush::Material),
         (KEY_I, Brush::Introduction),
+        (KEY_K, Brush::Cloning),
     ] {
         tap(&mut controls, code);
         assert_eq!(controls.brush(), Some(brush));
@@ -1400,4 +1612,233 @@ fn v2_visual_keys_8_9_and_c_cycle_gate_cleanly_on_feature_flag() {
     v2.set_v2_visual_enabled(false);
     assert_eq!(v2.style().mapping, ColorMapping::Lineage);
     assert_eq!(v2.style().field_mapping, FieldMapping::Energy);
+}
+
+/// K follows the brush key rules, with its own count. Clicks capture that
+/// count before later keys; disarming restores selection, and drags pan.
+#[test]
+fn k_arms_cloning_and_captures_its_independent_count() {
+    assert_eq!(KEY_K, 0x28);
+    let mut controls = Controls::new();
+    let style = controls.style();
+    for (repeat, modifiers) in [
+        (true, Modifiers::NONE),
+        (
+            false,
+            Modifiers {
+                command: true,
+                ..Modifiers::NONE
+            },
+        ),
+    ] {
+        assert_eq!(controls.apply(&key(KEY_K, true, repeat, modifiers)), None);
+        assert_eq!(controls.brush(), None);
+    }
+    tap(&mut controls, KEY_G);
+    assert!(controls.measuring());
+    assert!(tap(&mut controls, KEY_K).is_empty());
+    assert_eq!(controls.brush(), Some(Brush::Cloning));
+    assert!(!controls.measuring());
+    assert_eq!(controls.settings().clone_count(), 8);
+    tap(&mut controls, KEY_I);
+    tap(&mut controls, KEY_EQUAL);
+    assert_eq!(controls.settings().count(), 16);
+    tap(&mut controls, KEY_K);
+    assert_eq!(controls.settings().clone_count(), 8);
+    for _ in 0..20 {
+        tap(&mut controls, KEY_MINUS);
+    }
+    assert_eq!(controls.settings().clone_count(), 1);
+    for _ in 0..20 {
+        tap(&mut controls, KEY_EQUAL);
+    }
+    assert_eq!(controls.settings().clone_count(), 64);
+    assert_eq!(controls.settings().count(), 16);
+    tap(&mut controls, KEY_MINUS);
+    tap(&mut controls, KEY_MINUS);
+    let clicked = controls.settings();
+    assert_eq!(clicked.clone_count(), 16);
+    controls.apply(&button(true, point(40.0, 50.0)));
+    controls.apply(&button(false, point(40.0, 50.0)));
+    tap(&mut controls, KEY_EQUAL);
+    assert_eq!(controls.settings().clone_count(), 32);
+    tap(&mut controls, KEY_K);
+    assert_eq!(controls.brush(), None);
+    controls.apply(&button(true, point(3.0, 4.0)));
+    controls.apply(&button(false, point(3.0, 4.0)));
+    tap(&mut controls, KEY_K);
+    controls.apply(&button(true, point(10.0, 10.0)));
+    controls.apply(&drag_to(point(30.0, 10.0)));
+    assert_eq!(controls.drawing(), None);
+    controls.apply(&button(false, point(30.0, 10.0)));
+    assert_eq!(
+        moves(&mut controls),
+        [
+            CameraMove::Brush {
+                at: point(40.0, 50.0),
+                brush: Brush::Cloning,
+                settings: clicked,
+            },
+            CameraMove::Select {
+                at: point(3.0, 4.0)
+            },
+            CameraMove::Pan { delta: [20.0, 0.0] },
+        ]
+    );
+    // A lost press cannot submit a clone when a stale release arrives.
+    controls.apply(&button(true, point(9.0, 9.0)));
+    controls.apply(&InputEvent::PointerCaptureLost {
+        released: ButtonSet::EMPTY.with(PointerButton::Primary),
+    });
+    controls.apply(&button(false, point(9.0, 9.0)));
+    assert!(moves(&mut controls).is_empty());
+    assert_eq!(controls.style(), style);
+}
+
+/// Source keys edit only a draft; they cannot admit a command, alter the
+/// field palette or change another brush's amounts.
+#[test]
+fn source_keys_select_and_edit_a_draft_without_changing_science_or_style() {
+    assert_eq!(KEY_S, 0x01);
+    let mut controls = Controls::new();
+    let style = controls.style();
+    let settings = controls.settings();
+    for (repeat, modifiers) in [
+        (true, Modifiers::NONE),
+        (
+            false,
+            Modifiers {
+                command: true,
+                ..Modifiers::NONE
+            },
+        ),
+    ] {
+        assert_eq!(controls.apply(&key(KEY_S, true, repeat, modifiers)), None);
+        assert_eq!(controls.brush(), None);
+        assert!(moves(&mut controls).is_empty());
+    }
+    tap(&mut controls, KEY_G);
+    assert!(controls.measuring());
+    assert!(tap(&mut controls, KEY_S).is_empty());
+    assert_eq!(controls.brush(), Some(Brush::Source));
+    assert!(!controls.measuring());
+    for code in [
+        KEY_RIGHT_BRACKET,
+        KEY_LEFT_BRACKET,
+        KEY_MINUS,
+        KEY_EQUAL,
+        KEY_SLASH,
+    ] {
+        assert!(tap(&mut controls, code).is_empty());
+    }
+    assert_eq!(
+        moves(&mut controls),
+        [
+            CameraMove::InspectSource,
+            CameraMove::CycleSource { next: true },
+            CameraMove::CycleSource { next: false },
+            CameraMove::SourcePower { up: false },
+            CameraMove::SourcePower { up: true },
+            CameraMove::SourceMaterial,
+        ]
+    );
+    for code in [KEY_S, KEY_LEFT_BRACKET, KEY_EQUAL, KEY_SLASH] {
+        controls.apply(&key(code, true, true, Modifiers::NONE));
+        controls.apply(&key(
+            code,
+            true,
+            false,
+            Modifiers {
+                command: true,
+                ..Modifiers::NONE
+            },
+        ));
+    }
+    assert!(moves(&mut controls).is_empty());
+    assert_eq!(controls.style(), style);
+    assert_eq!(controls.settings(), settings);
+    tap(&mut controls, KEY_S);
+    assert_eq!(controls.brush(), None);
+    tap(&mut controls, KEY_RIGHT_BRACKET);
+    assert_ne!(
+        controls.style(),
+        style,
+        "field-channel keys resume their ordinary meaning"
+    );
+}
+
+/// Click-to-apply and drag-to-shift are distinct gestures. A source drag
+/// yields exactly one complete translation and never moves the camera.
+#[test]
+fn source_click_applies_a_draft_and_drag_shifts_the_path_once() {
+    let mut controls = Controls::new();
+    tap(&mut controls, KEY_S);
+    moves(&mut controls);
+    controls.apply(&button(true, point(30.0, 40.0)));
+    controls.apply(&button(false, point(31.0, 41.0)));
+    assert_eq!(
+        moves(&mut controls),
+        [CameraMove::Brush {
+            at: point(30.0, 40.0),
+            brush: Brush::Source,
+            settings: BrushSettings::DEFAULT,
+        }]
+    );
+    controls.apply(&button(true, point(12.0, 15.0)));
+    controls.apply(&drag_to(point(32.0, 15.0)));
+    controls.apply(&drag_to(point(42.0, 25.0)));
+    assert_eq!(controls.source_drag(), Some([12.0, 15.0]));
+    assert!(moves(&mut controls).is_empty());
+    controls.apply(&button(false, point(42.0, 25.0)));
+    assert_eq!(controls.source_drag(), None);
+    assert_eq!(
+        moves(&mut controls),
+        [CameraMove::ShiftSource {
+            from: point(12.0, 15.0),
+            to: point(42.0, 25.0),
+        }]
+    );
+    controls.apply(&button(false, point(42.0, 25.0)));
+    assert!(moves(&mut controls).is_empty());
+}
+
+/// A source drag belongs to the selected source when it began. Cycling
+/// sources, changing tools or losing the press cannot submit it later.
+#[test]
+fn source_gestures_do_not_survive_source_or_tool_changes_and_lost_focus() {
+    for code in [KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, KEY_S, KEY_E, KEY_G] {
+        for dragged in [false, true] {
+            let mut controls = Controls::new();
+            tap(&mut controls, KEY_S);
+            moves(&mut controls);
+            controls.apply(&button(true, point(50.0, 50.0)));
+            if dragged {
+                controls.apply(&drag_to(point(80.0, 50.0)));
+            }
+            tap(&mut controls, code);
+            moves(&mut controls);
+            assert_eq!(controls.source_drag(), None);
+            controls.apply(&button(false, point(80.0, 50.0)));
+            assert!(
+                moves(&mut controls).is_empty(),
+                "key {code}, dragged {dragged}"
+            );
+        }
+    }
+    for loss in [
+        InputEvent::FocusLost,
+        InputEvent::PointerCaptureLost {
+            released: ButtonSet::EMPTY.with(PointerButton::Primary),
+        },
+    ] {
+        let mut controls = Controls::new();
+        tap(&mut controls, KEY_S);
+        moves(&mut controls);
+        controls.apply(&button(true, point(50.0, 50.0)));
+        controls.apply(&drag_to(point(80.0, 50.0)));
+        controls.apply(&loss);
+        assert_eq!(controls.source_drag(), None);
+        controls.apply(&button(false, point(80.0, 50.0)));
+        assert!(moves(&mut controls).is_empty());
+    }
 }

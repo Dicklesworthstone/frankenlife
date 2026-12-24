@@ -185,6 +185,29 @@ impl CommandBook {
         tick: Tick,
         checkpoint: Sha256Digest,
     ) -> Result<Self, CoreError> {
+        self.branch_with_revision(session, tick, checkpoint, self.revision)
+    }
+
+    /// Fork this book while binding future command admission to `revision`.
+    /// Every inherited canonical command, expected revision, acceptance,
+    /// outcome and pending boundary stays byte-for-byte unchanged. Expected
+    /// revisions were checked at their original admission; they are not
+    /// rewritten or re-admitted when a child changes its parameters.
+    ///
+    /// The caller must first check the world's configuration change with
+    /// [`World::reconfigure_branch`]. The exact parent checkpoint in the
+    /// appended [`Fork`] retains the original configuration provenance.
+    ///
+    /// # Errors
+    /// [`CoreError::StateConflict`] when `session` is this session or one
+    /// it descends from.
+    pub fn branch_with_revision(
+        &self,
+        session: SessionId,
+        tick: Tick,
+        checkpoint: Sha256Digest,
+        revision: Sha256Digest,
+    ) -> Result<Self, CoreError> {
         if session == self.session || self.lineage.iter().any(|fork| fork.parent == session) {
             return Err(CoreError::StateConflict {
                 operation: "branch session",
@@ -199,6 +222,7 @@ impl CommandBook {
             checkpoint,
         });
         branch.session = session;
+        branch.revision = revision;
         branch.closed = false;
         branch.durability = Durability::Volatile;
         Ok(branch)

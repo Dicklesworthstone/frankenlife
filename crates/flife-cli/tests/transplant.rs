@@ -27,15 +27,20 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flife_cli::{CHECKPOINT_FIXED_BYTES, RESERVE_BYTES, found, read_package, transplant_session};
+use flife_cli::{
+    CHECKPOINT_FIXED_BYTES, GraftContents, RESERVE_BYTES, found, read_package, restore_checkpoint,
+    transplant_session, transplant_session_with_contents,
+};
 use flife_core::ValidatedConfig;
 use flife_core::canonical::Sha256Digest;
+use flife_core::checkpoint::{CHECKPOINT_PAGE_BYTES, CheckpointManifest, ChunkFamily};
 use flife_engine::NumericalProfile;
 use flife_store::Durability;
 use serde_json::Value;
@@ -276,6 +281,35 @@ fn transplant(
     ])
 }
 
+fn transplant_contents(
+    config: &Path,
+    run_dir: &Path,
+    at: &str,
+    name: &str,
+    contents: &str,
+) -> (Option<i32>, Vec<Value>, Vec<Value>) {
+    flife(&[
+        "transplant",
+        text(package()),
+        text(run_dir),
+        "--config",
+        text(config),
+        "--at",
+        at,
+        "--name",
+        name,
+        "--contents",
+        contents,
+        "--checkpoint-durability",
+        "process-crash",
+    ])
+}
+
+fn run_manifest(run_dir: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(run_dir.join("manifest.json")).expect("manifest"))
+        .expect("manifest parses")
+}
+
 /// `flife resume` of `run_dir` to `until`: its records.
 fn resume(run_dir: &Path, until: u64) -> Vec<Value> {
     let (status, out, err) = flife(&[
@@ -337,6 +371,7 @@ fn a_transplant_is_a_run_that_resumes_from_the_grafted_world() {
     let offset = [0, 1].map(|axis| (AT[axis] - center[axis]).round() as i64);
     assert_eq!(offset, [-8, 9]);
     let graft = &record["graft"];
+    assert_eq!(graft["contents"], "whole", "the legacy default");
     assert_eq!(graft["offset"], serde_json::json!(offset));
     assert_eq!(graft["at"], serde_json::json!(AT));
     let placed = [0, 1].map(|axis| (center[axis] + offset[axis] as f64).rem_euclid(SIDE));
@@ -683,8 +718,7 @@ fn a_transplant_is_admitted_with_its_package_or_refused() {
     // The host's terms, added up here: the allocated genome quota, the
     // founded world's state, field, scratch and staging, the streamed
     // checkpoint's fixed heap and the reserve. The package's: its restored
-    // world, what its restore held (the container but its genome chunk, and
-    // a window of that chunk: all of this small package's container) and
+    // world, the retained chunks and the larger of the two read windows, and
     // the graft's parts. No term depends on the budget.
     let (_, probe) = ecology("budget-probe.toml", &[("", "seed", "7")]);
     let world = found(&probe).expect("founds");
@@ -696,11 +730,24 @@ fn a_transplant_is_admitted_with_its_package_or_refused() {
         graft > world.quota().allocated_bytes() + crop.quota().allocated_bytes(),
         "the graft rebuilds both worlds' genomes in a second population"
     );
+    let container = fs::read(package().join(&declared.world.path)).expect("package container");
+    let manifest = CheckpointManifest::parse(&container).expect("manifest");
+    let chunk_length = |family| {
+        manifest
+            .entries()
+            .iter()
+            .find(|entry| entry.family == family)
+            .expect("chunk")
+            .length
+    };
+    let field = chunk_length(ChunkFamily::Field);
+    let genomes = chunk_length(ChunkFamily::Genomes);
+    let window = field.max(genomes).min(CHECKPOINT_PAGE_BYTES as u64);
     assert_eq!(
         crop.restored_bytes(),
-        declared.world.bytes,
-        "a genome chunk under a page is read through a window of its length"
+        declared.world.bytes - field - genomes + window
     );
+    assert!(crop.restored_bytes() < declared.world.bytes);
     let package_term = crop.held_bytes() + crop.restored_bytes() + graft;
     drop((world, crop));
     let host_terms = probe.config().execution.maximum_allocated_genome_bytes
@@ -745,12 +792,395 @@ fn a_transplant_is_admitted_with_its_package_or_refused() {
     assert!(run_dir.join("transplant.json").exists());
 }
 
+/// Selective transfers are inspected from their committed checkpoints.
+/// Expectations come from the independently founded host and source crop,
+/// never from invoking the graft implementation again.
+#[test]
+fn selective_transplants_preserve_the_unselected_host_state_and_resume() {
+    let (host_path, config) = ecology(
+        "selective-host.toml",
+        &[
+            ("", "seed", "7"),
+            ("field_initialization", "energy_per_cell", "1.25"),
+        ],
+    );
+    let before = found(&config).expect("host founds");
+    let (declared, crop) = read_package(
+        package(),
+        NumericalProfile::reference_f32().expect("profile"),
+    )
+    .expect("package verifies");
+    let source_rows: Vec<_> = crop.population().iter().collect();
+    let host_rows: Vec<_> = before.population().iter().collect();
+    assert!(!source_rows.is_empty());
+    assert!(crop.field().energy_total() > 0.0);
+    let offset = [-8_i64, 9];
+    let center = [8.0, 25.0];
+    let disk = declared.crop.disk();
+    assert_eq!(disk.center, [16.0, 16.0]);
+    assert_eq!(disk.radius, 6.0);
+    let inside = |origin: [f64; 2], position: [f64; 2]| {
+        wrapped(origin[0], position[0]).powi(2) + wrapped(origin[1], position[1]).powi(2)
+            <= disk.radius.powi(2)
+    };
+    let survivors: Vec<_> = host_rows
+        .iter()
+        .copied()
+        .filter(|row| !inside(center, row.position))
+        .collect();
+    assert!(!survivors.is_empty());
+    assert!(
+        survivors.len() < host_rows.len(),
+        "the disk displaces founders"
+    );
+
+    // This fixture has one cell per unit. Translate each selected source
+    // cell by the declared integer offset, with independent torus wrapping.
+    let mut cells = BTreeMap::new();
+    assert_eq!(crop.field().grid().cells_x(), 32);
+    assert_eq!(crop.field().grid().cells_y(), 32);
+    for y in 0..32_usize {
+        for x in 0..32_usize {
+            if inside(disk.center, [x as f64 + 0.5, y as f64 + 0.5]) {
+                let hx = (x as i64 + offset[0]).rem_euclid(32) as usize;
+                let hy = (y as i64 + offset[1]).rem_euclid(32) as usize;
+                assert!(cells.insert(hy * 32 + hx, y * 32 + x).is_none());
+            }
+        }
+    }
+    assert!(!cells.is_empty());
+    let mut sessions = Vec::new();
+    let mut resumed_digests = Vec::new();
+    for (contents, label) in [
+        (GraftContents::Organisms, "organisms"),
+        (GraftContents::Field, "field"),
+    ] {
+        let run_dir = fresh(&format!("selected-{label}"));
+        let (status, out, err) =
+            transplant_contents(&host_path, &run_dir, "8.3,24.6", "selected", label);
+        assert_eq!(status, Some(0), "{label}: {err:?}");
+        let record = one(&out, "transplant");
+        let kept: Value = serde_json::from_str(
+            &fs::read_to_string(run_dir.join("transplant.json")).expect("kept record"),
+        )
+        .expect("record parses");
+        assert_eq!(&kept, record);
+        assert_eq!(record["graft"]["contents"], label);
+        assert_eq!(
+            run_manifest(&run_dir)["identity"]["parent"]["contents"],
+            label
+        );
+        assert_eq!(record["package"]["sha256"], declared.world.sha256);
+        assert_eq!(record["host"]["digest"], before.digest().to_hex());
+        let session = transplant_session_with_contents(
+            &declared.world.sha256,
+            config.config_hash(),
+            offset,
+            "selected",
+            contents,
+        );
+        assert_eq!(record["session"], session.get());
+        assert_ne!(
+            session,
+            transplant_session(
+                &declared.world.sha256,
+                config.config_hash(),
+                offset,
+                "selected"
+            )
+        );
+        sessions.push(session);
+        let sequence = record["checkpoint"]["sequence"].as_u64().expect("sequence");
+        let actual = restore_checkpoint(&run_dir, &config, sequence).expect("saved graft restores");
+        assert_eq!(actual.digest().to_hex(), record["digest"]);
+        let graft = &record["graft"];
+        let rows: Vec<_> = actual.population().iter().collect();
+
+        // Every field plane is checked bit-for-bit, including moments;
+        // cells outside the selected disk must always remain the host's.
+        assert_eq!(actual.field().planes(), before.field().planes());
+        assert_eq!(actual.field().planes(), crop.field().planes());
+        let mut changed_cells = 0;
+        for plane in 0..actual.field().planes() {
+            let old = before.field().plane(plane).expect("host plane");
+            let source = crop.field().plane(plane).expect("package plane");
+            for (index, &value) in actual
+                .field()
+                .plane(plane)
+                .expect("saved plane")
+                .iter()
+                .enumerate()
+            {
+                let expected = if contents == GraftContents::Field {
+                    cells
+                        .get(&index)
+                        .map_or(old[index], |&source_index| source[source_index])
+                } else {
+                    old[index]
+                };
+                assert_eq!(
+                    value.to_bits(),
+                    expected.to_bits(),
+                    "{label} plane {plane}, cell {index}"
+                );
+                changed_cells += usize::from(value.to_bits() != old[index].to_bits());
+            }
+        }
+        if contents == GraftContents::Field {
+            assert!(
+                changed_cells > 0,
+                "the field transfer changes the nonzero host field"
+            );
+            assert_eq!(
+                rows, host_rows,
+                "every host identity and organism state survives"
+            );
+            for row in &host_rows {
+                assert_eq!(
+                    actual.population().genome(row.id),
+                    before.population().genome(row.id)
+                );
+            }
+            assert_eq!(actual.population().latest(), before.population().latest());
+            assert_eq!(
+                actual.quota().logical_bytes(),
+                before.quota().logical_bytes()
+            );
+            assert_eq!(
+                actual.quota().allocated_bytes(),
+                before.quota().allocated_bytes()
+            );
+            assert_eq!(graft["cells"], cells.len() as u64);
+            for key in ["organisms", "lineages", "displaced_organisms"] {
+                assert_eq!(graft[key], 0, "{key} is not selected");
+            }
+            assert_eq!(number(&graft["displaced_organism_energy"]), 0.0);
+            assert_eq!(number(&graft["endowment"]["organisms"]), 0.0);
+            assert_eq!(
+                number(&graft["endowment"]["field"]),
+                crop.field().energy_total()
+            );
+            assert_eq!(number(&graft["displaced_field"]), cells.len() as f64 * 1.25);
+        } else {
+            assert_eq!(changed_cells, 0);
+            assert_eq!(&rows[..survivors.len()], survivors.as_slice());
+            for row in &survivors {
+                assert_eq!(
+                    actual.population().genome(row.id),
+                    before.population().genome(row.id)
+                );
+            }
+            let newcomers = &rows[survivors.len()..];
+            assert_eq!(newcomers.len(), source_rows.len());
+            let first = before.population().latest().expect("founders").get() + 1;
+            for (index, (new, old)) in newcomers.iter().zip(&source_rows).enumerate() {
+                assert_eq!(new.id.get(), first + index as u64);
+                assert_eq!(
+                    (new.parent, new.generation.get(), new.birth_tick.get()),
+                    (None, 0, 0)
+                );
+                assert_eq!(new.energy.to_bits(), old.energy.to_bits());
+                assert_eq!(new.velocity, old.velocity);
+                for axis in 0..2 {
+                    let expected = (center[axis] + wrapped(disk.center[axis], old.position[axis]))
+                        .rem_euclid(SIDE);
+                    assert!((new.position[axis] - expected).abs() < 1e-9);
+                }
+                let genome = actual.population().genome(new.id).expect("new genome");
+                let original = crop.population().genome(old.id).expect("source genome");
+                assert_eq!(genome.parent(), None);
+                assert_eq!(genome.topology(), original.topology());
+                assert_eq!(genome.traits(), original.traits());
+                assert_eq!(genome.parameters(), original.parameters());
+            }
+            assert_eq!(graft["organisms"], declared.organisms);
+            assert_eq!(graft["lineages"], declared.lineages);
+            assert_eq!(
+                graft["displaced_organisms"],
+                (host_rows.len() - survivors.len()) as u64
+            );
+            assert_eq!(
+                number(&graft["displaced_organism_energy"]),
+                (host_rows.len() - survivors.len()) as f64 * 3.0
+            );
+            assert_eq!(graft["cells"], 0);
+            assert_eq!(number(&graft["displaced_field"]), 0.0);
+            assert_eq!(number(&graft["endowment"]["field"]), 0.0);
+            assert_eq!(
+                number(&graft["endowment"]["organisms"]),
+                crop.ledger().holdings().organisms()
+            );
+        }
+        let expected = before.ledger().holdings().total()
+            - number(&graft["displaced_field"])
+            - number(&graft["displaced_organism_energy"])
+            + number(&graft["endowment"]["total"]);
+        assert!((number(&graft["after"]["total"]) - expected).abs() <= 1e-9 * expected);
+        assert_eq!(
+            number(&graft["after"]["total"]),
+            actual.ledger().holdings().total()
+        );
+        drop(actual);
+
+        let straight = fresh(&format!("selected-{label}-straight"));
+        let legs = fresh(&format!("selected-{label}-legs"));
+        copy_tree(&run_dir, &straight);
+        copy_tree(&run_dir, &legs);
+        let uninterrupted = resume(&straight, 10);
+        resume(&legs, 4);
+        let restarted = resume(&legs, 10);
+        let digest = &one(&uninterrupted, "end")["digest"];
+        assert_eq!(digest, &one(&restarted, "end")["digest"]);
+        resumed_digests.push(digest.clone());
+        for path in [&straight, &legs] {
+            assert_eq!(run_manifest(path)["identity"]["parent"]["contents"], label);
+        }
+    }
+    assert_ne!(
+        sessions[0], sessions[1],
+        "selection is part of session identity"
+    );
+    assert_ne!(
+        resumed_digests[0], resumed_digests[1],
+        "the different saved grafts survive resume"
+    );
+}
+
+/// Field-only transfer must not make unused package genomes part of host
+/// admission, even when the host has no genome or population headroom and
+/// uses another controller ABI and parameter representation.
+#[test]
+fn field_only_transplants_ignore_unselected_genomes_and_full_host_quotas() {
+    let (_, probe) = ecology(
+        "field-only-probe.toml",
+        &[
+            ("", "seed", "7"),
+            ("population", "maximum_count", "48"),
+            ("field_initialization", "energy_per_cell", "1.25"),
+        ],
+    );
+    let mut raw = probe.config().clone();
+    raw.controller.family = "independent-recurrent-mlp-v1".to_owned();
+    raw.controller.recurrent_state_width = Some(2);
+    raw.controller.canonical_weight_dtype = "f16".to_owned();
+    raw.architecture_mutation.catalog = "recurrent-104-36-catalog-v1".to_owned();
+    let unbounded = flife_core::validate(raw.clone()).expect("recurrent host validates");
+    let probe = found(&unbounded).expect("recurrent host founds");
+    raw.execution.maximum_logical_genome_bytes = probe.quota().logical_bytes();
+    raw.execution.maximum_allocated_genome_bytes = probe
+        .quota()
+        .allocated_bytes()
+        .max(probe.quota().logical_bytes());
+    drop(probe);
+    let config = flife_core::validate(raw).expect("exact founder quota validates");
+    let host_path = scratch().join("field-only-full-recurrent.toml");
+    write_whole(&host_path, &config.canonical_toml());
+    let before = found(&config).expect("founders fit exactly");
+    assert_eq!(before.population().len(), 48);
+    assert_eq!(
+        before.quota().logical_bytes(),
+        config.config().execution.maximum_logical_genome_bytes
+    );
+
+    let run_dir = fresh("field-only-full-recurrent");
+    let (status, out, err) =
+        transplant_contents(&host_path, &run_dir, "8.3,24.6", "full-field", "field");
+    assert_eq!(status, Some(0), "{err:?}");
+    let record = one(&out, "transplant");
+    assert_eq!(record["graft"]["contents"], "field");
+    assert_eq!(record["graft"]["organisms"], 0);
+    assert_eq!(record["graft"]["displaced_organisms"], 0);
+    let actual = restore_checkpoint(
+        &run_dir,
+        &config,
+        record["checkpoint"]["sequence"].as_u64().expect("sequence"),
+    )
+    .expect("field-only checkpoint restores with its host ABI");
+    assert_eq!(
+        actual.population().iter().collect::<Vec<_>>(),
+        before.population().iter().collect::<Vec<_>>()
+    );
+    for row in before.population().iter() {
+        assert_eq!(
+            actual.population().genome(row.id),
+            before.population().genome(row.id)
+        );
+    }
+    assert_eq!(actual.population().latest(), before.population().latest());
+    assert_eq!(
+        actual.quota().logical_bytes(),
+        before.quota().logical_bytes()
+    );
+    assert_eq!(
+        actual.quota().allocated_bytes(),
+        before.quota().allocated_bytes()
+    );
+    assert_ne!(
+        actual.field().energy(),
+        before.field().energy(),
+        "the selected field was transferred"
+    );
+    for contents in ["whole", "organisms"] {
+        let refused = fresh(&format!("incompatible-genomes-{contents}"));
+        let (status, out, err) =
+            transplant_contents(&host_path, &refused, "8.3,24.6", "full-field", contents);
+        assert_eq!(status, Some(2), "{contents}: {err:?}");
+        assert!(out.is_empty());
+        assert_eq!(err.len(), 1);
+        assert_eq!(err[0]["kind"], "state-conflict");
+        assert!(
+            !refused.exists(),
+            "incompatible selected genomes publish no run"
+        );
+    }
+}
+
+#[test]
+fn explicit_whole_transplants_keep_the_legacy_default_world_and_identity() {
+    let (host_path, _) = host();
+    let default_dir = fresh("contents-default");
+    let explicit_dir = fresh("contents-whole");
+    let (status, default, err) = transplant(&host_path, &default_dir, "8.3,24.6", "same-inputs");
+    assert_eq!(status, Some(0), "{err:?}");
+    let (status, explicit, err) = transplant_contents(
+        &host_path,
+        &explicit_dir,
+        "8.3,24.6",
+        "same-inputs",
+        "whole",
+    );
+    assert_eq!(status, Some(0), "{err:?}");
+    let default = one(&default, "transplant");
+    let explicit = one(&explicit, "transplant");
+    for key in ["session", "digest", "graft"] {
+        assert_eq!(default[key], explicit[key], "{key}");
+    }
+    assert_eq!(default["graft"]["contents"], "whole");
+    assert_eq!(
+        run_manifest(&default_dir)["identity"]["parent"]["contents"],
+        "whole"
+    );
+}
+
 /// The session derives from every input: the package, the host, the
 /// offset and the name.
 #[test]
 fn a_transplant_session_names_its_inputs() {
     let host = Sha256Digest::of(b"host");
     let base = transplant_session("aa", host, [1, 2], "n");
+    // Independent fixture for the legacy v1 SHA-256 preimage; implicit
+    // and explicit Whole mode keep that identity.
+    assert_eq!(base.get(), 10_355_458_845_768_206_344);
+    assert_eq!(
+        transplant_session_with_contents("aa", host, [1, 2], "n", GraftContents::Whole),
+        base
+    );
+    let organisms =
+        transplant_session_with_contents("aa", host, [1, 2], "n", GraftContents::Organisms);
+    let field = transplant_session_with_contents("aa", host, [1, 2], "n", GraftContents::Field);
+    assert_ne!(organisms, base);
+    assert_ne!(field, base);
+    assert_ne!(organisms, field);
     for other in [
         transplant_session("ab", host, [1, 2], "n"),
         transplant_session("aa", Sha256Digest::of(b"other"), [1, 2], "n"),

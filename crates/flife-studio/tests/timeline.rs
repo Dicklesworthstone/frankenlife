@@ -634,6 +634,109 @@ fn region_brush_timeline_records_preserve_exact_payloads() {
     );
 }
 
+#[test]
+fn trail_region_timeline_preserves_exact_payload_and_carrier() {
+    let mut direction = [0.0; flife_engine::TRAIL_CHANNELS];
+    direction[0] = 0.6;
+    direction[3] = -0.0;
+    direction[7] = -0.8;
+    let command = Intervention::InjectTrailRegion {
+        center: [0.25, -0.0],
+        radius: 2.5,
+        amount: 0.1,
+        direction,
+    };
+    let record = TimelineIntervention::from(&command);
+    let line = serde_json::to_string(&record).expect("written");
+    let json: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(json["kind"], "inject-trail-region");
+    assert_eq!(json["center"][1], "8000000000000000");
+    assert_eq!(json["amount"], "3fb999999999999a");
+    assert_eq!(json["direction"][0], "3fe3333333333333");
+    assert_eq!(json["direction"][3], "8000000000000000");
+    assert_eq!(json["direction"][7], "bfe999999999999a");
+    let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+    let restored = read.intervention().expect("trail brush");
+    assert_eq!(TimelineIntervention::from(&restored), record);
+    assert!(matches!(restored, Intervention::InjectTrailRegion { .. }));
+    for count in [7, 9, MATERIAL_CHANNELS] {
+        let invalid = TimelineIntervention::InjectTrailRegion {
+            center: [Exact(1.0), Exact(2.0)],
+            radius: Exact(3.0),
+            amount: Exact(4.0),
+            direction: vec![Exact(0.0); count],
+        };
+        assert!(matches!(
+            invalid.intervention(),
+            Err(CoreError::NumericalInvalid {
+                quantity: "timeline intervention",
+                ..
+            })
+        ));
+    }
+}
+
+/// A field depletion is replayed on its recorded carrier with the exact
+/// fraction and world-space disk, independently of the viewer's mappings.
+#[test]
+fn field_depletion_timeline_preserves_exact_fraction_geometry_and_carrier() {
+    for (carrier, name) in [
+        (flife_engine::FieldCarrier::Nutrient, "nutrient"),
+        (flife_engine::FieldCarrier::Trail, "trail"),
+    ] {
+        let command = Intervention::RemoveFieldRegion {
+            center: [0.25, -0.0],
+            radius: 2.5,
+            fraction: 0.1,
+            carrier,
+        };
+        let record = TimelineIntervention::from(&command);
+        let line = serde_json::to_string(&record).expect("written");
+        assert_eq!(
+            line,
+            format!(
+                "{{\"kind\":\"remove-field-region\",\"center\":[\"3fd0000000000000\",\"8000000000000000\"],\"radius\":\"4004000000000000\",\"fraction\":\"3fb999999999999a\",\"carrier\":\"{name}\"}}"
+            )
+        );
+        let read: TimelineIntervention = serde_json::from_str(&line).expect("read");
+        let restored = read.intervention().expect("field depletion");
+        assert_eq!(TimelineIntervention::from(&restored), record);
+        let Intervention::RemoveFieldRegion {
+            center,
+            radius,
+            fraction,
+            carrier: restored_carrier,
+        } = restored else {
+            panic!("field depletion stays a field operation");
+        };
+        assert_eq!(center.map(f64::to_bits), [0x3fd0_0000_0000_0000, 0x8000_0000_0000_0000]);
+        assert_eq!(radius.to_bits(), 0x4004_0000_0000_0000);
+        assert_eq!(fraction.to_bits(), 0x3fb9_9999_9999_999a);
+        assert_eq!(restored_carrier, carrier);
+    }
+    for carrier in ["", "organisms", "0", "trails"] {
+        let record = TimelineIntervention::RemoveFieldRegion {
+            center: [Exact(0.0), Exact(0.0)],
+            radius: Exact(1.0),
+            fraction: Exact(1.0),
+            carrier: carrier.into(),
+        };
+        assert!(matches!(
+            record.intervention(),
+            Err(CoreError::NumericalInvalid {
+                quantity: "timeline intervention",
+                ..
+            })
+        ));
+    }
+    for malformed in [
+        r#"{"kind":"remove-field-region","center":["0000000000000000","0000000000000000"],"radius":"3ff0000000000000","fraction":"3ff0000000000000"}"#,
+        r#"{"kind":"remove-field-region","center":["0000000000000000","0000000000000000"],"radius":"3ff0000000000000","fraction":0.5,"carrier":"nutrient"}"#,
+    ] {
+        assert!(serde_json::from_str::<TimelineIntervention>(malformed).is_err());
+    }
+}
+
 /// A material region's channel count is part of its ABI; a shortened or
 /// extended direction never silently becomes a different composition.
 #[test]
@@ -724,6 +827,44 @@ fn source_edit_timeline_preserves_replacement_bits() {
             Err(CoreError::NumericalInvalid { .. })
         ));
     }
+}
+
+#[test]
+fn source_shift_timeline_preserves_signed_displacement_bits() {
+    let shift = Intervention::ShiftSource {
+        source: 3,
+        displacement: [12.5, -0.0],
+    };
+    let encoded = serde_json::to_value(TimelineIntervention::from(&shift)).expect("written");
+    assert_eq!(
+        encoded,
+        serde_json::json!({
+            "kind": "shift-source",
+            "source": 3,
+            "displacement": ["4029000000000000", "8000000000000000"],
+        })
+    );
+    let read: TimelineIntervention = serde_json::from_value(encoded).expect("read");
+    let Intervention::ShiftSource {
+        source,
+        displacement,
+    } = read.intervention().expect("source shift")
+    else {
+        panic!("source shift");
+    };
+    assert_eq!(source, 3);
+    assert_eq!(
+        displacement.map(f64::to_bits),
+        [12.5_f64.to_bits(), (-0.0_f64).to_bits()]
+    );
+    assert!(
+        serde_json::from_value::<TimelineIntervention>(serde_json::json!({
+            "kind": "shift-source",
+            "source": 3,
+            "displacement": ["4029000000000000"],
+        }))
+        .is_err()
+    );
 }
 
 /// A region record says whether it outlines a measurement (plan §14.3):
@@ -1190,4 +1331,35 @@ fn agreement(ours: &[u8], theirs: &[u8]) -> (f64, f64) {
     let count = ours.len() as f64;
     let psnr = 10.0 * (255.0 * 255.0 / (squared / count).max(1e-9)).log10();
     (psnr, shift / count)
+}
+
+/// Clone introductions use an integer donor and bit-exact energy in recorded
+/// timelines, including identities beyond the exact range of an F64 number.
+/// This format test needs neither a window nor a Metal device.
+#[test]
+fn clone_introduction_timeline_preserves_full_donor_and_energy_bits() {
+    let intervention = Intervention::IntroduceClones {
+        donor: flife_core::ids::OrganismId::new(u64::MAX),
+        cell: [3, 7],
+        count: 2,
+        energy: f64::from_bits(0x3ff0_0000_0000_0001),
+    };
+    let record = TimelineIntervention::from(&intervention);
+    let json = serde_json::to_string(&record).expect("serialize clone introduction");
+    assert_eq!(
+        json,
+        r#"{"kind":"introduce-clones","donor":18446744073709551615,"cell":[3,7],"count":2,"energy":"3ff0000000000001"}"#
+    );
+    let restored: TimelineIntervention =
+        serde_json::from_str(&json).expect("read clone introduction");
+    assert_eq!(restored, record);
+    assert_eq!(restored.intervention().expect("payload"), intervention);
+
+    for malformed in [
+        r#"{"kind":"introduce-clones","cell":[3,7],"count":2,"energy":"3ff0000000000001"}"#,
+        r#"{"kind":"introduce-clones","donor":18446744073709551616,"cell":[3,7],"count":2,"energy":"3ff0000000000001"}"#,
+        r#"{"kind":"introduce-clones","donor":7,"cell":[3,7],"count":2,"energy":"1.0"}"#,
+    ] {
+        assert!(serde_json::from_str::<TimelineIntervention>(malformed).is_err());
+    }
 }

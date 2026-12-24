@@ -308,6 +308,82 @@ fn cfl_bound_subcycles_instead_of_going_negative() {
 }
 
 #[test]
+fn moving_gaussian_runs_match_full_grid_cell_order_and_scalar_weights() {
+    let grid = grid(19, 13, 19.0, 13.0);
+    for (sigma, cutoff) in [(0.8, 1.0), (2.25, 2.0), (20.0, 3.0)] {
+        let kernel = SourceKernel::new(sigma, cutoff).expect("kernel");
+        let mut support = SourceSupport::for_kernel(&kernel, &grid).expect("reserve");
+        let reserved = support.allocated_bytes();
+        for center in [[0.5, 0.5], [9.1, 7.2], [18.9, 12.8], [0.5, 0.5]] {
+            kernel.support_into(&grid, center, &mut support).expect("support");
+            let mut expected = Vec::new();
+            let mut sum = 0.0;
+            for y in 0..grid.cells_y() {
+                for x in 0..grid.cells_x() {
+                    if let Some(w) = kernel.weight(&grid, center, x, y).expect("scalar weight") {
+                        expected.push((grid.cell_index(x, y).expect("cell"), w));
+                        sum += w;
+                    }
+                }
+            }
+            assert_eq!(support.len(), expected.len());
+            assert_eq!(support.weight_sum().to_bits(), sum.to_bits());
+            assert_eq!(support.allocated_bytes(), reserved);
+            let got: Vec<_> = support.normalized().map(|(i, w)| (i, w.to_bits())).collect();
+            let want: Vec<_> = expected.into_iter().map(|(i, w)| (i, (w / sum).to_bits())).collect();
+            assert_eq!(got, want, "center={center:?}, sigma={sigma}");
+        }
+    }
+}
+
+#[test]
+fn accelerator_weights_can_form_arbitrarily_fragmented_cell_runs() {
+    let grid = grid(13, 7, 13.0, 7.0);
+    let center = [0.5, 0.5];
+    let kernel = SourceKernel::new(20.0, 3.0).expect("kernel");
+    let mut support = SourceSupport::new();
+    kernel.candidates_into(&grid, center, &mut support).expect("candidates");
+    for stride in [2, 5, 1] {
+        kernel.weigh_into(&grid, center, &mut support, |x, y| {
+            Ok(((x + 13 * y) % stride == 0).then_some(1.0))
+        }).expect("accelerator support");
+        let indices: Vec<_> = support.normalized().map(|(i, _)| i).collect();
+        let expected: Vec<_> = (0..91).step_by(stride as usize).collect();
+        assert_eq!(indices, expected);
+    }
+}
+
+#[test]
+fn transport_workers_reserve_one_intermediate_plane_only_if_either_carrier_subcycles() {
+    use std::num::NonZeroUsize;
+
+    let square = grid(32, 32, 32.0, 32.0);
+    let one = plan(square, 0.15, 0.0);
+    let multi = plan(square, 75.0, 0.0);
+    assert_eq!(one.substeps(), 1);
+    assert!(multi.substeps() > 1);
+    let limits = BufferLimits::host();
+    let mut single = FieldWork::for_plans(&one, Some(&one), &limits, NonZeroUsize::MIN)
+        .expect("single-substep work");
+    let mut trail = FieldWork::for_plans(&one, Some(&multi), &limits, NonZeroUsize::MIN)
+        .expect("subcycled trail work");
+    let mut material = FieldWork::for_plans(&multi, None, &limits, NonZeroUsize::MIN)
+        .expect("subcycled material work");
+    for workers in [1, 4, 2] {
+        let count = NonZeroUsize::new(workers).expect("workers");
+        single.set_workers(count).expect("resize");
+        trail.set_workers(count).expect("resize");
+        material.set_workers(count).expect("resize");
+        let planes = square.cell_count() * 4 * workers as u64;
+        assert_eq!(
+            material.allocated_bytes(),
+            single.allocated_bytes() + planes
+        );
+        assert_eq!(trail.allocated_bytes(), material.allocated_bytes());
+    }
+}
+
+#[test]
 fn transport_refuses_what_it_cannot_run() {
     let square = grid(8, 8, 8.0, 8.0);
     let too_fast = 128.0 * 0.5 * f64::from(MAX_SUBSTEPS) * 1.5;

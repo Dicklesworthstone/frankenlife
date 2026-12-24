@@ -46,6 +46,8 @@ are no hidden defaults.
 - Checkpoints (FL-016): `checkpoint::{CheckpointWriter, CheckpointReader, Chunk, ChunkFamily, ByteWriter,
   ByteReader}` and the format constants. `LedgerState`, `EnergyLedger::state` and `EnergyLedger::restore` carry
   every bit of a ledger; `CompensatedSum::{from_parts, parts}` and `Sha256Digest::from_bytes` support them.
+  `ChunkFamily::Ancestry` is an optional observer chunk; the required scientific world and session family lists
+  remain unchanged. Untraced worlds retain their existing checkpoint representation.
   FL-035 adds `CheckpointManifest` and `ManifestEntry`, which verify a container's sealed prefix without its
   payload, so `flife-store` can keep the prefix as a manifest and the chunks by digest. `CheckpointReader::parse`
   is that check plus the chunk hashes and the payload's exact coverage. `SEALED_PREFIX_MAX_BYTES` (65,843: the
@@ -65,6 +67,9 @@ are no hidden defaults.
   `fixed_bytes()`; `restoring_bytes()` is the restore's phase, the genome quota, `state`, `field`, `scratch`,
   `restore` and `reserve`, and `peak_bytes` the larger phase. `CheckpointReader::held_bytes()` is the length of
   the bytes it was given to hold (it replaced `container_length()`).
+- `CheckpointReader::parse_with_sources` accepts a reader for each omitted chunk family. Each reader can be
+  consumed once. Consumers authenticate each stream with `finish` and can release its window before reading
+  another family.
 - FL-043, a streamed restore: `CheckpointReader::parse_streamed(held, required, streamed, source)` verifies `held`,
   the sealed prefix and every chunk but `streamed`'s in manifest order, as `parse` does (each held chunk's hash,
   the held payload's exact coverage, the required families, the streamed one counted). That chunk's bytes come from
@@ -86,6 +91,27 @@ are no hidden defaults.
   writer and the descriptor all read it, and the round-trip test catches a key missing from the table.
 - Equal configurations serialize to equal bytes, and the canonical TOML parses back to an equal configuration.
   Floats use shortest round-trip form with `-0.0` written as `0.0`.
+- `branch_config_changes(parent, child)` admits `BRANCH_PARAMETER_KEYS`: paid-emission rate and transfer
+  efficiency, architecture-mutation enablement and probability, the five weight/trait mutation rates, and basal,
+  sensor, controller, motion and birth costs. It separately admits model-identity changes within five explicit,
+  symmetric scientific-control groups:
+  - `field-ecology-v1` and its `-chemistry-only`, `-fresh-offspring`, `-frozen-decisions`,
+    `-shuffled-decisions` and `-shuffled-inheritance` controls;
+  - `field-ecology-v1-contact` and its `-chemistry-only` and `-fresh-offspring` controls;
+  - `field-ecology-v1-contact-inhibition` and its two corresponding controls;
+  - `field-ecology-v1-contact-sorting` and its two corresponding controls;
+  - `field-ecology-v2` and its `-chemistry-only`, `-fresh-offspring`, `-fixed-controller`,
+    `-frozen-decisions`, `-shuffled-decisions` and `-shuffled-inheritance` controls.
+  Membership names every registered constant; sharing a prefix never admits a new model. No transition between
+  these groups is allowed. `field-ecology-v1-ungated-motion` may only keep its identity. Both effective
+  configurations must already validate. Complete typed configurations are compared after substituting only
+  the admitted rates and a model change within its group, so every other or future field is refused; the schema
+  table only supplies the sorted changed-key report, including `model` when it changes. Seed, controller ABI
+  and cadence, topology catalog, contact settings, V2 feature declarations, initialization, storage dtypes,
+  capacities and execution/presentation settings remain fixed. Equal ABIs alone do not permit a feature change.
+  Every changed rate or control has a new canonical configuration hash; state transformation is not part of
+  this policy. `tests/branching.rs::model_controls_are_symmetric_only_within_the_five_explicit_state_families`
+  covers every admitted pair, cross-family refusals and ungated-motion's unchanged-identity case.
 - Every named algorithm resolves to exactly one registry entry for its key. An unknown name, or a known name under
   the wrong key, is refused.
 - Ledger (INV-03).
@@ -145,7 +171,10 @@ are no hidden defaults.
     and (FL-011) `birthing`.
   - A lane packs `candidate << 56 | kind << 48 | index` with frozen kind codes 1–13, and a neuron index
     `layer << 32 | output << 16 | input`. A value out of range is refused (`Overflow`), never wrapped. Codes 11–13
-    (`Step`, `Channel`, `GeneGroup`) belong to `field-ecology-v8` (`flife-uew`).
+    (`Step`, `Channel`, `GeneGroup`) belong to `field-ecology-v8` (`flife-uew`). Two of them have a second
+    owner, frozen on a separate line of work before the two were merged: `InheritanceShuffle` is also 11 and
+    `DecisionShuffle` also 12 (FL-041). Moving either would change recorded worlds, so both stay. No world draws
+    from both owners of a code, because V8 has no shuffled control. A new kind takes an unused code, 14 or above.
   - Distinct addresses never share a block, because the counter map is injective and Philox is a bijection for
     a fixed key.
   - Nothing is stateful. A block depends on the seed and its address, never on worker, task order, storage slot,
@@ -291,6 +320,17 @@ Every issue is reported, not just the first.
   ratio, cited to the same file.
   A configuration naming one validates like `field-ecology-v1` and has its own configuration hash and model
   descriptor.
+- FL-041 also registers `field-ecology-v1-shuffled-inheritance` and
+  `field-ecology-v2-shuffled-inheritance`: normally mutated genomes are permuted within each tick's admitted
+  newborn cohort. `LaneKind::InheritanceShuffle` adds code 11 on the birth stream; every existing lane code
+  and baseline address stays unchanged. The v2 identity keeps the configured modular features. Full semantics
+  and direct cohort, budget, worker/layout and checkpoint regressions belong to `flife-engine`.
+- FL-041's `field-ecology-v1-shuffled-decisions` and `field-ecology-v2-shuffled-decisions` permute only
+  the raw action vectors of each tick's due-evaluation cohort, in stable identity order. Controllers still
+  evaluate on their own inputs, update their own recurrent state, and pay normal costs; non-due and singleton
+  cohorts are unchanged. `Stream::Controls` adds the frozen tag `controls` and `LaneKind::DecisionShuffle`
+  adds code 12, leaving every previous code and draw unchanged. The model identity records the control;
+  existing held actions and recurrent state suffice for exact checkpoint continuation.
 - Every other entry is `Specified`: defined in the plan and owned by the named FL item, with no known-answer
   vectors yet. A run naming one cannot pass G1 or G3 until its owner implements it.
 - An `Implemented` entry cites a `test:<crate>::<path>::<fn>`, and the registry test checks that the cited

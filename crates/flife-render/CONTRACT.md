@@ -102,7 +102,11 @@ A slow consumer can therefore cost display freshness, never the world.
   512 × 512 field 6.3 ms, a 1024 × 1024 field (2 × 2 blocks) 26 ms. These were measured before the components
   were added, which store one byte per channel per texel in the same pass; not measured since.
 - `Metrics`: source tick, live count, organism energy (F64 in identity order), field energy (F64 in cell order),
-  highest generation and event cursor. FL-024 adds:
+  highest generation and event cursor. `carrier_energy` gives nutrient and optional trail holdings from the
+  same reduction as `field_energy`, with no additional full-field scan; the aggregate retains its original
+  reduction order. A disabled trail carrier is `None`, an enabled empty carrier is `Some(0.0)`, independently
+  of `v2-visual-mappings` and optional texture allocation. These metrics are observations, never checkpoint
+  state or simulation inputs. FL-024 adds:
   - `parameters`: the live organisms' logical neural parameters, summed;
   - `genome_logical_bytes` and `genome_allocated_bytes`: the genome quota's;
   - `ledger`: the run ledger's `LedgerReport` (cumulative injection, removal, dissipation, turnover and residual);

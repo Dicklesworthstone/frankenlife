@@ -597,6 +597,10 @@ under a microscope. The new settings won all 16 pairs, as they had on four other
 judged them. No birth was refused after tick 8,000 in any of the eight. On seed 207 random genomes give faint dust
 (41,502 organisms) and no push gives tiny one-colour clumps (85,491).
 
+These counts include organisms no picture can show. Nothing in V8 limits how many stand on one grid cell, and a family can
+collapse onto the scent of its own leavings. On seed 207 at tick 24,000, 11% of all organisms stood ten or more to a cell,
+and one cell held 9,243 of them. The five other V8 worlds measured had 1% to 34% in such piles.
+
 This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain. His organisms crowd into
 thin dense walls with clean black between them, while ours sit evenly spaced inside a body, so most edges here are soft;
 and his bodies stack many narrow layers where ours have two or three broad ones.

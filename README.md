@@ -469,8 +469,10 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every
   --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
 flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 40000 --width 1800 --height 1800 \
+  --frame-every 4000 --pictures out/lamps          # the richest world so far; 10 GB of memory, about 10 minutes
 flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --width 1800 --height 1800 \
-  --frame-every 4000 --pictures out/slow           # the richest world so far; 10 GB of memory, about 10 minutes
+  --frame-every 4000 --pictures out/slow           # the same slow lives under even light
 flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 \
   --pictures out/tissue                            # joined tissues under broad lamps; takes 20 GB of memory
 flife v8 search presets/foam-uniform-v8.toml --out out/search --draws 16    # random sets of constants, judged by eye
@@ -547,15 +549,36 @@ refused:
 | Offspring get random genomes | 112 | 28,000 | 23,664 | 98% | 0.02% | an even dust |
 | No push | 112 | 28,000 | 26,218 | 98% | 0.2% | dust and a few tiny clumps, still growing slowly at tick 32,000 |
 
-This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain: many bodies still have
-softer edges than his, some are broad plain sheets, and fewer sizes of structure sit inside one another. Three more
-things to know:
+Three more things to know:
 
 - The world is almost empty until about tick 20,000.
 - It never settles. After tick 32,000 seed 112 held from 226,865 to 1,168,692 organisms, and one family at times holds up
   to 72% of them.
 - The settings were chosen by eye on seeds 102, 104, 107, 108 and 110. Seed 112 first ran afterwards, and its two controls
   are the only ones run.
+
+`mosaic-lamps-v8` puts the slow world under moving light: 96 soft lamps, each drifting about 0.4 of the world's width in
+40,000 ticks, replace the even light, with half as many founders. Everything else is the same. The world then fills with
+separate bodies of many colours on black, with walls, layers, cores and vein nets. No birth refused:
+
+| Rules, slow lives and drifting lamps | Seed | Tick | Organisms | Empty cells | Largest family | By eye |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 112 | 40,000 | 1,055,615 | 50% | 31% | dozens of bodies with walls, cores and chambers |
+| Full | 201 | 40,000 | 806,614 | 60% | 63% | the same kinds of body, crowded by one spreading magenta family |
+| Full | 202 | 40,000 | 509,821 | 66% | 37% | separate layered and rimmed bodies |
+| Full | 203 | 40,000 | 912,558 | 52% | 29% | dozens of layered bodies and vein nets |
+| Full | 201 | 24,000 | 466,659 | 75% | 46% | separate bodies, as the magenta family starts to spread |
+| Offspring get random genomes | 201 | 24,000 | 58,175 | 95% | 0.1% | faint dust |
+| No push | 201 | 24,000 | 83,954 | 95% | 1% | tiny clumps of one colour along the lamps |
+
+The lamps were chosen by eye on seeds 22, 101, 102, 105 and 112. A pass mark was then written down (no birth refused
+after tick 8,000, the largest family below 50%, and at least ten separate bodies in four colours with inner parts in at
+least two, each missed at two checks at most), and seeds 201, 202 and 203 ran for the first time. 202 and 203 passed.
+201 failed: one family held more than half of all organisms from tick 32,000.
+
+This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain. His walls are thin sharp
+lines, while most edges here are soft bands; fewer sizes of structure sit inside one another; and some families still
+spread as plain clouds.
 
 Films of the slow world (seed 107) and the broad-lamp world (seed 55, from tick 400 to 3,600) open
 [frankenlife.org](https://frankenlife.org), whose Version 8 chapter shows close-ups and controls;

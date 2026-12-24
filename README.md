@@ -469,8 +469,10 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every
   --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
 flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
+  --frame-every 4000 --pictures out/organs         # the best world so far; 10 GB of memory, about 5 minutes
 flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 40000 --width 1800 --height 1800 \
-  --frame-every 4000 --pictures out/lamps          # the richest world so far; 10 GB of memory, about 10 minutes
+  --frame-every 4000 --pictures out/lamps          # the settings that one was searched from; about 10 minutes
 flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --width 1800 --height 1800 \
   --frame-every 4000 --pictures out/slow           # the same slow lives under even light
 flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 \
@@ -578,9 +580,26 @@ after tick 8,000, the largest family below 50%, and at least ten separate bodies
 least two, each missed at two checks at most), and seeds 201, 202 and 203 ran for the first time. 202 and 203 passed.
 201 failed: one family held more than half of all organisms from tick 32,000.
 
-This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain. His walls are thin sharp
-lines, while most edges here are soft bands; fewer sizes of structure sit inside one another; and some families still
-spread as plain clouds.
+`organs-lamps-v8` is what an automatic search found around those settings. Fifteen random sets of constants ran on
+512 × 512 cells, and Claude picked one before opening its settings. It moves twelve constants at once: fewer and slower
+lamps, children nearer their parents, fewer newcomers, more energy needed to divide, less damping and smaller mutations.
+At full size it then met `mosaic-lamps-v8` on four seeds neither had run, for 24,000 ticks:
+
+| Seed | Organisms, new and old | Empty cells, new and old | Largest family from tick 12,000, new and old |
+|---:|---:|---:|---:|
+| 204 | 291,258 and 490,278 | 81% and 70% | 13% and 44% |
+| 205 | 540,755 and 464,571 | 72% and 69% | 24% and 12% |
+| 206 | 402,101 and 433,960 | 73% and 72% | 22% and 17% |
+| 207 | 547,446 and 780,805 | 70% and 58% | 29% and 25% |
+
+Two Claude judges, who did not know which world was which, ranked all eight pictures by how much they look like tissue
+under a microscope. The new settings won all 16 pairs, as they had on four other unseen seeds at 512 × 512. No person has
+judged them. No birth was refused after tick 8,000 in any of the eight. On seed 207 random genomes give faint dust
+(41,502 organisms) and no push gives tiny one-colour clumps (85,491).
+
+This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain. His organisms crowd into
+thin dense walls with clean black between them, while ours sit evenly spaced inside a body, so most edges here are soft;
+and his bodies stack many narrow layers where ours have two or three broad ones.
 
 Films of the slow world (seed 107) and the broad-lamp world (seed 55, from tick 400 to 3,600) open
 [frankenlife.org](https://frankenlife.org), whose Version 8 chapter shows close-ups and controls;

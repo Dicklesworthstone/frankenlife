@@ -1,8 +1,8 @@
 # FrankenLife website
 
 The project's page: Next.js 16 as a static export, served by Cloudflare as Workers static assets behind a
-small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows nineteen films rendered by
-`flife` from committed worlds, from the v1 confluent world to field-ecology-v8's slow world, with a readout of each
+small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty films rendered by
+`flife` from committed worlds, from the v1 confluent world to field-ecology-v8's drifting lamps, with a readout of each
 frame's tick and live organisms taken from flife's own records. The Rust workspace does not
 build or read this directory (`.rchignore` keeps it out of remote builds too).
 

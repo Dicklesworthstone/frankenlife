@@ -40,6 +40,7 @@ const PANELS: {
       { id: "v8-lamps-seed", text: "Another seed" },
     ],
     body: "The newest world. It keeps the slow lives described below and swaps their even light for 96 broad lamps that drift slowly. Different places can then feed different families, and the feeding places move, so the world fills with separate bodies of many colours on black, with walls, layers and cores. The lamps are far wider than any wall. Under the same lamps, on the one seed tried, the world without inheritance grew only faint dust, and the world without the push only tiny clumps.",
+    film: "v8-lamps",
   },
   {
     title: "Slow lives, even light",

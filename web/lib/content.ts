@@ -11,7 +11,10 @@ import { filmById } from "@/lib/media";
 // Chapter 1 zooms into the confluent film; its organisms on its first frame, from flife render's record of that frame.
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
-// The two Version 8 films' organisms alive at their first and last frames, from their manifests.
+// The three Version 8 films' organisms alive at their first and last frames, from their manifests.
+const v8Drift = filmById("v8-lamps").world;
+const v8DriftFirst = v8Drift.live[0] ?? 0;
+const v8DriftLast = v8Drift.live.at(-1) ?? 0;
 const v8Slow = filmById("v8-mosaic").world;
 const v8SlowFirst = v8Slow.live[0] ?? 0;
 const v8SlowLast = v8Slow.live.at(-1) ?? 0;
@@ -51,7 +54,7 @@ export const filmFacts = {
     {
       value: `38k – ${million(v8Last)}`,
       label: "independent brains live",
-      body: `V8's slow world goes from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} organisms in its film and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, both on 1,024² cells with no birth refused. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: `V8's world of drifting lamps goes from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")} organisms in its film, its slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
       value: "3D Voronoi · glow",
@@ -60,7 +63,7 @@ export const filmFacts = {
     },
     {
       value: "Real rules",
-      label: "across nineteen films",
+      label: "across twenty films",
       body: "V8 has no contact forces: organisms meet only through 32 kinds of energy. V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
@@ -82,6 +85,12 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v8-lamps": {
+    tab: "V8 · Drifting lamps",
+    chip: "v8 · lamp drift 1024²",
+    title: "V8 slow world under drifting lamps, as its bodies form and change",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells under 96 broad lamps that drift slowly, ticks ${v8Drift.from.tick.toLocaleString("en-US")} to ${v8Drift.to.tick.toLocaleString("en-US")}: ${v8DriftFirst.toLocaleString("en-US")} organisms at the start and ${v8DriftLast.toLocaleString("en-US")} at the end, with no birth refused. The lamps feed different places in turn, and separate bodies grow, change shape and dissolve. A solid red body opens into a net of strands and closes again, and an orange net of veins grows into lobes. Seed 203 and the stretch were chosen: of three new seeds, two passed the mark set beforehand, and this is one of them. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
   "v8-mosaic": {
     tab: "V8 · Slow world",
     chip: "v8 · slow lives 1024²",

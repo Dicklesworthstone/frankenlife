@@ -24,11 +24,13 @@ import v6SunlightGarden from "./v6-sunlight-garden.json";
 import v7Baffles from "./v7-baffles.json";
 import v7NeuralKimchi from "./v7-neural-kimchi.json";
 import v7SunlightGarden from "./v7-sunlight-garden.json";
+import v8Lamps from "./v8-lamps.json";
 import v8Mosaic from "./v8-mosaic.json";
 import v8Tissue from "./v8-tissue.json";
 
 // A JSON import types each array as a list, not a pair; scripts/media*.ts write the FilmManifest shape.
 export const FILM_MANIFESTS = [
+  v8Lamps,
   v8Mosaic,
   v8Tissue,
   v7Baffles,

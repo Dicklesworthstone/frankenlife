@@ -42,10 +42,10 @@ export function reproduceCommands(film: FilmManifest, noteConfig?: string): stri
   const isV3 = world.model?.startsWith("field-ecology-v3") ?? false;
   const lines = ["# flife is `cargo run --release -p flife-cli --` in the repository"];
   if (isV8) {
-    lines.push(
-      render.command.replace("OUT.mp4", "world.mp4"),
-      `# this film is that video from tick ${world.from.tick} on, encoded again for the web (web/scripts/media-v8.ts)`,
-    );
+    // A film that starts late is drawn from a checkpoint at its first tick; an early one is the end of a whole run.
+    const commands = render.command.replace("OUT.mp4", "world.mp4").split(" && ");
+    const part = commands.length > 1 ? "" : ` from tick ${world.from.tick} on`;
+    lines.push(...commands, `# this film is that video${part}, encoded again for the web (web/scripts/media-v8.ts)`);
   } else if (isV7) {
     lines.push(
       `flife v7 run ${cfg} --backend metal --ticks ${world.from.tick} --out-ckpt RUN/ckpt.flv7`,

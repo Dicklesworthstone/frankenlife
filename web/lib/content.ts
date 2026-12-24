@@ -11,7 +11,10 @@ import { filmById } from "@/lib/media";
 // Chapter 1 zooms into the confluent film; its organisms on its first frame, from flife render's record of that frame.
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
-// The Version 8 film's organisms alive at its first and last frame, from its manifest.
+// The two Version 8 films' organisms alive at their first and last frames, from their manifests.
+const v8Slow = filmById("v8-mosaic").world;
+const v8SlowFirst = v8Slow.live[0] ?? 0;
+const v8SlowLast = v8Slow.live.at(-1) ?? 0;
 const v8Film = filmById("v8-tissue").world;
 const v8First = v8Film.live[0] ?? 0;
 const v8Last = v8Film.live.at(-1) ?? 0;
@@ -48,7 +51,7 @@ export const filmFacts = {
     {
       value: `38k – ${million(v8Last)}`,
       label: "independent brains live",
-      body: `V8 grows from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")} organisms on 1,024² cells, with no birth refused. ` + "The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: `V8's slow world goes from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} organisms in its film and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, both on 1,024² cells with no birth refused. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
       value: "3D Voronoi · glow",
@@ -57,13 +60,13 @@ export const filmFacts = {
     },
     {
       value: "Real rules",
-      label: "across eighteen films",
+      label: "across nineteen films",
       body: "V8 has no contact forces: organisms meet only through 32 kinds of energy. V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V8 keeps its whole world in view from tick 400 on, with no camera moves. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V8 keeps its whole world in view, with no camera moves. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -79,6 +82,12 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v8-mosaic": {
+    tab: "V8 · Slow world",
+    chip: "v8 · slow lives 1024²",
+    title: "V8 slow world, as a coiled body grows",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells under even, dim light, ticks ${v8Slow.from.tick.toLocaleString("en-US")} to ${v8Slow.to.tick.toLocaleString("en-US")}: ${v8SlowFirst.toLocaleString("en-US")} organisms at the start and ${v8SlowLast.toLocaleString("en-US")} at the end, with no birth refused. Feeding, spending and ageing run 16 times slower than in the tissue world. A green body starts inside pocketed tissue, grows a rim and coils, beside a bright sheet full of holes. The stretch was chosen: the world is almost empty until tick 20,000 and grows plainer after the film ends. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
   "v8-tissue": {
     tab: "V8 · Tissue",
     chip: "v8 · pure field 1024²",
@@ -1456,6 +1465,18 @@ export const presets: {
     body: "Top-down Beer-Lambert canopy shading (0.24) and downward gravity (0.26) on 512²: 113.4k brains evolved 485 gens (14.2M births, 0 refused) into turquoise brain-coral and violet vacuole leviathans plus segmented swimming caterpillars over 63.3% dark abyssal void.",
   },
   {
+    file: "mosaic-uniform-v8",
+    model: "field-ecology-v8 · slow lives, even light",
+    founders: 524288,
+    ceiling: 1572864,
+    grid: 1024,
+    torus: 1024,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · the opening film",
+    body: "Feeding, spending and ageing run 16 times slower than under the broad lamps, and every cell gets the same dim light. Almost empty until tick 20,000, richest from about 40,000: 487,202 organisms at tick 48,000, in coiled and walled bodies, pocketed tissue and nets. It takes 10 GB of memory.",
+  },
+  {
     file: "tissue-lamps-v8",
     model: "field-ecology-v8 · broad still lamps",
     founders: 2560000,
@@ -1464,7 +1485,7 @@ export const presets: {
     torus: 1024,
     dt: "1/1",
     kind: "v8",
-    chosen: "V8 · the opening film",
+    chosen: "V8 · broad lamps, on film",
     body: "Under 96 broad lamps that stand still, 1.3 to 1.5 million organisms at tick 3,000 over three seeds, in joined tissues with cores, veins and holes. It takes 20 GB of memory.",
   },
   {
@@ -2833,11 +2854,11 @@ export const v7Residuals = [
 export const v8Rules = [
   {
     name: "Many kinds of energy",
-    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the film's world, lamps feed 16 of them. The other 16 reach the field only through what organisms give back.",
+    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the two filmed worlds, light feeds 16 of them. The other 16 reach the field only through what organisms give back.",
   },
   {
     name: "An inherited diet",
-    body: "Each organism inherits which kinds feed it and how fast it eats them. Thin food is hard to eat, so a crowd that lives on its own leavings outlasts a lone organism.",
+    body: "Each organism inherits which kinds feed it and how fast it eats them. One that eats many kinds gets less of each, and thin food is hard to eat, so a crowd that lives on its own leavings outlasts a lone organism.",
   },
   {
     name: "An inherited push",
@@ -2849,12 +2870,13 @@ export const v8Rules = [
   },
   {
     name: "Leavings and newcomers",
-    body: "Most of what an organism spends returns to the field, 88% in the film's world, so neighbours live on one another's leavings. Each tick also adds up to 256 newcomers with random genomes, and almost all of their lines die out.",
+    body: "Most of what an organism spends returns to the field, 88% in the two filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 16 in the slow world and 256 under the broad lamps, and almost all of their lines die out.",
   },
 ];
 
-/** The controls on V8's three kinds of world, seed by seed (README "FieldEcologyV8"). */
+/** The controls on V8's four kinds of world, seed by seed (README "FieldEcologyV8"). */
 export const v8Controls = [
+  { world: "Slow lives, even light", preset: "mosaic-uniform-v8", tick: 28000, seeds: [112], full: ["1,264k"], fresh: ["24k"], noPush: ["26k"] },
   { world: "Drifting patches", preset: "bodies-patches-v8", tick: 3000, seeds: [9775, 22, 33], full: ["289k", "306k", "363k"], fresh: ["30k", "42k", "50k"], noPush: ["20k", "43k", "44k"] },
   { world: "Even light", preset: "foam-uniform-v8", tick: 4000, seeds: [22, 33, 44], full: ["378k", "379k", "339k"], fresh: ["22k", "25k", "23k"], noPush: ["173k", "227k", "202k"] },
   { world: "Broad lamps", preset: "tissue-lamps-v8", tick: 3000, seeds: [55], full: ["1,323k"], fresh: ["145k"], noPush: ["689k"] },
@@ -2863,15 +2885,19 @@ export const v8Controls = [
 export const v8Limits = [
   {
     title: "The settings were picked by eye",
-    body: "The constants come from random draws, and Claude chose among the pictures. For the film's world that choice rested on seeds 22, 33 and 44; seeds 55, the film's, and 71 ran only afterwards, and both grew the same kinds of tissue. No person has reviewed them yet.",
+    body: "The constants began as random draws, and Claude chose among the pictures. The slow world's rest on seeds 102, 104, 107, 108 and 110, and its film shows seed 107; seed 112 first ran afterwards and grew the same kinds of body. The broad-lamp world's rest on seeds 22, 33 and 44, and seeds 55 and 71 first ran afterwards. No person has reviewed them yet.",
+  },
+  {
+    title: "The slow world never settles",
+    body: "Its numbers boom and crash. After tick 32,000, seed 112 held anywhere from 227,000 to 1.17 million organisms, and one family at times holds up to 72% of them. The film shows a chosen stretch of seed 107; by tick 56,000 one family holds 69% there and the picture is plainer.",
   },
   {
     title: "Lamps place the tissues",
-    body: "The lamps decide where a tissue can live and why its outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps.",
+    body: "In the broad-lamp world the lamps decide where a tissue can live and why its outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world has no lamps.",
   },
   {
-    title: "Edges are still soft",
-    body: "Next to the films that inspired the project, these bodies have softer edges, no thin double membranes and fewer sizes of structure inside one another. Tissues also broaden with age.",
+    title: "Many edges are still soft",
+    body: "Next to the films that inspired the project, many bodies still have softer edges, some are broad plain sheets, and fewer sizes of structure sit inside one another.",
   },
   {
     title: "Large worlds ran on Metal alone",
@@ -3042,8 +3068,9 @@ export const commands = [
     ].join("\n"),
   },
   {
-    comment: "Grow the Version 8 tissue world and draw it (20 GB of memory), film the smaller world of drifting patches, or take heredity away from it",
+    comment: "Grow the slow Version 8 world and draw it every 4,000 ticks (10 GB of memory), then the tissue world (20 GB), film the smaller world of drifting patches, or take heredity away from it",
     command: [
+      "cargo run --release -p flife-cli -- v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --frame-every 4000 --width 1800 --height 1800 --pictures slow",
       "cargo run --release -p flife-cli -- v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 --pictures tissue",
       "cargo run --release -p flife-cli -- v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video patches.mp4",
       `cargo run --release -p flife-cli -- v8 run presets/bodies-patches-v8.toml --backend metal --set 'model="field-ecology-v8-fresh-offspring"' --ticks 3000 --pictures no-heredity`,

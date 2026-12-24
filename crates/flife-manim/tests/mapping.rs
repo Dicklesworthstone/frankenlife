@@ -999,8 +999,9 @@ fn every_registered_colour_mapping_is_drawn_and_configurable() {
             "darkfield-v5",
             "protoplasm-v6",
             "darkfield-v7",
+            "channel-voronoi-v8",
         ],
-        "V3-V7 cellular colour mappings are explicitly accounted for"
+        "V3-V8 cellular colour mappings are explicitly accounted for"
     );
     for cellular_name in cellular_registered {
         assert_eq!(ColorMapping::from_registry(cellular_name), None);

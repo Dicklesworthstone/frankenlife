@@ -32,6 +32,7 @@ describe("FilmReel version grouping", () => {
     expect(byId.get("v7-neural-kimchi")).toBe("v7");
     expect(byId.get("v7-sunlight-garden")).toBe("v7");
     expect(byId.get("v8-tissue")).toBe("v8");
+    expect(byId.get("v8-mosaic")).toBe("v8");
   });
 
   test("defines all eight version buckets with V8 leading", () => {

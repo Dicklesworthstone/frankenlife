@@ -73,6 +73,10 @@ const EVIDENCE_FILES: &[(&str, &str)] = &[
         include_str!("../../flife-studio/tests/cellular_live.rs"),
     ),
     (
+        "flife-backend-metal::tests/v8_metal.rs",
+        include_str!("../../flife-backend-metal/tests/v8_metal.rs"),
+    ),
+    (
         "flife-engine::tests/organism_phase.rs",
         include_str!("../../flife-engine/tests/organism_phase.rs"),
     ),

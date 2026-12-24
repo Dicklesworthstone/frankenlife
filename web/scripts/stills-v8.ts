@@ -1,9 +1,12 @@
-// Render the Version 8 chapter's stills, each by the one `flife v8 run` command its record names:
+// Render the Version 8 chapter's stills, each by the `flife v8 run` command its record names:
 //
-//   bun scripts/stills-v8.ts --flife ../target/release/flife --work WORK [--publish true]
+//   bun scripts/stills-v8.ts --flife ../target/release/flife --work WORK [--only ID,ID] [--publish true]
 //
-// The worlds run one at a time (the large ones hold 20 GB each). A still already in `--work` is not drawn again.
-// `--publish true` copies the JPEGs into public/media/, named by their SHA-256, and writes lib/v8-stills.json.
+// The worlds run one at a time (the large ones hold 10 to 20 GB each, and more for a moment when reopened). Stills of
+// one world at one tick share a run: it saves a checkpoint SETTLE ticks early, and each view runs those last ticks
+// again. A still already in `--work` is not drawn again. `--only` draws the stills named and keeps the published record
+// of the others, which the same `flife` must have drawn. `--publish true` copies the JPEGs into public/media/, named by
+// their SHA-256, and writes lib/v8-stills.json.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,6 +19,9 @@ import { ASSET_LIMIT } from "./media-options";
 const WEB = fileURLToPath(new URL("..", import.meta.url));
 const REPO = resolve(WEB, "..");
 const SIZE = 1440;
+// flife draws a slow average of each organism's colour (2% a tick), which a checkpoint does not keep. After 400 ticks,
+// 0.03% of the colour a reopened world starts with is left.
+const SETTLE = 400;
 const JPEG = ["-q:v", "3"];
 
 type Spec = {
@@ -33,12 +39,64 @@ type Spec = {
 };
 
 const TISSUE = "presets/tissue-lamps-v8.toml";
+const MOSAIC = "presets/mosaic-uniform-v8.toml";
 const SPECS: Spec[] = [
+  {
+    id: "v8-mosaic-wide",
+    group: "flagship",
+    label: "Slow world, all of it",
+    caption: "Seed 107 at tick 48,000: a coiled green body with a red band inside the coil, set in pocketed tissue, beside a bright sheet full of holes and a dense blue body.",
+    preset: MOSAIC,
+    seed: 107,
+    ticks: 48000,
+  },
+  {
+    id: "v8-mosaic-holes",
+    group: "flagship",
+    label: "The sheet with holes, 3×",
+    caption: "The same world and tick, three times closer: thin bridges between dark holes, and a rim where the sheet meets its neighbours.",
+    preset: MOSAIC,
+    seed: 107,
+    ticks: 48000,
+    zoom: 3,
+    center: [796, 588],
+  },
+  {
+    id: "v8-mosaic-cells",
+    group: "flagship",
+    label: "Single organisms, 20×",
+    caption: "The same world and tick, twenty times closer, on that sheet: each bead is one organism with its own network, and the bridge on the left is one or two of them wide.",
+    preset: MOSAIC,
+    seed: 107,
+    ticks: 48000,
+    zoom: 20,
+    center: [752, 566],
+  },
+  {
+    id: "v8-mosaic-net",
+    group: "flagship",
+    label: "Another seed, all of it",
+    caption: "Seed 112 at tick 56,000, first run after the settings were fixed: a large purple body with an orange core, wrapped in fine nets.",
+    preset: MOSAIC,
+    seed: 112,
+    ticks: 56000,
+  },
+  {
+    id: "v8-mosaic-net-close",
+    group: "flagship",
+    label: "Its net, 4×",
+    caption: "Seed 112 at tick 56,000, four times closer: a net of fine strands around open holes, beside an orange body.",
+    preset: MOSAIC,
+    seed: 112,
+    ticks: 56000,
+    zoom: 4,
+    center: [150, 370],
+  },
   {
     id: "v8-tissue-wide",
     group: "flagship",
     label: "Tissue world, all of it",
-    caption: "The film's world at tick 3,000: joined bodies of uneven shape, some with cores and holes, and black gaps between them.",
+    caption: "The tissue film's world at tick 3,000: joined bodies of uneven shape, some with cores and holes, and black gaps between them.",
     preset: TISSUE,
     seed: 55,
     ticks: 3000,
@@ -91,7 +149,7 @@ const SPECS: Spec[] = [
     id: "v8-ctrl-no-heredity",
     group: "control",
     label: "Offspring get random genomes",
-    caption: "The film's world, lamps and seed, but no child inherits anything: a grey dust, thicker under the lamps.",
+    caption: "The tissue film's world, lamps and seed, but no child inherits anything: a grey dust, thicker under the lamps.",
     preset: TISSUE,
     seed: 55,
     ticks: 3000,
@@ -101,7 +159,7 @@ const SPECS: Spec[] = [
     id: "v8-ctrl-no-push",
     group: "control",
     label: "Energy cannot push",
-    caption: "The film's world, lamps and seed, but gradients of energy move nobody: small solid lumps, one colour each.",
+    caption: "The tissue film's world, lamps and seed, but gradients of energy move nobody: small solid lumps, one colour each.",
     preset: TISSUE,
     seed: 55,
     ticks: 3000,
@@ -151,22 +209,57 @@ const work = resolve(need("work"));
 const publish = options.get("publish") === "true";
 const revision = options.get("revision") ?? run("git", ["rev-parse", "HEAD"]).trim();
 
+const PUBLISHED = join(WEB, "lib", "v8-stills.json");
+const only = options.get("only")?.split(",");
+for (const id of only ?? []) if (!SPECS.some((spec) => spec.id === id)) throw new Error(`no still is called ${id}`);
+const wanted = (spec: Spec) => !only || only.includes(spec.id);
+const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ticks].join("|");
+const picture = (directory: string, tick: number) => join(directory, `t${String(tick).padStart(7, "0")}.png`);
+const quoted = (args: string[]) => args.map((arg) => (arg.includes('"') ? `'${arg}'` : arg)).join(" ");
+const kept = only
+  ? (JSON.parse(readFileSync(PUBLISHED, "utf8")) as { revision: string; flife_sha256: string; stills: { id: string }[] })
+  : undefined;
+if (kept && kept.flife_sha256 !== sha256(flife)) throw new Error("another flife drew the published stills: draw them all, without --only");
+
 const stills = SPECS.map((spec) => {
+  if (!wanted(spec)) {
+    const still = kept?.stills.find(({ id }) => id === spec.id);
+    if (!still) throw new Error(`${spec.id} was never published: name it in --only`);
+    return { ...still, label: spec.label, caption: spec.caption };
+  }
   const preset = Bun.TOML.parse(readFileSync(join(REPO, spec.preset), "utf8")) as { seed: number; model: string; world: { grid_width: number } };
-  const args = ["v8", "run", spec.preset, "--backend", "metal"];
-  if (spec.seed !== preset.seed) args.push("--seed", String(spec.seed));
-  if (spec.model) args.push("--set", `model="${spec.model}"`);
-  args.push("--ticks", String(spec.ticks), "--width", String(SIZE), "--height", String(SIZE));
-  if (spec.zoom) args.push("--zoom", String(spec.zoom));
-  if (spec.center) args.push("--center", spec.center.join(","));
+  const founding = ["v8", "run", spec.preset, "--backend", "metal"];
+  if (spec.seed !== preset.seed) founding.push("--seed", String(spec.seed));
+  if (spec.model) founding.push("--set", `model="${spec.model}"`);
+  const shares = SPECS.some((other) => other !== spec && wanted(other) && world(other) === world(spec));
+  const view = ["--width", String(SIZE), "--height", String(SIZE)];
+  if (spec.zoom) view.push("--zoom", String(spec.zoom));
+  if (spec.center) view.push("--center", spec.center.join(","));
+  const args = [...founding, "--ticks", String(spec.ticks), ...view];
+  const early = [...founding, "--ticks", String(spec.ticks - SETTLE)];
+  const settle = ["--backend", "metal", "--ticks", String(SETTLE), ...view];
 
   const at = join(work, spec.id);
   mkdirSync(at, { recursive: true });
   const report = join(at, "report.json");
-  const png = join(at, `t${String(spec.ticks).padStart(7, "0")}.png`);
+  const png = picture(at, spec.ticks);
   if (!existsSync(report) || !existsSync(png)) {
     console.error(`${spec.id}: flife ${args.join(" ")}`);
-    writeFileSync(report, run(flife, [...args, "--pictures", at]).trim().split("\n").pop() ?? "");
+    const last = (printed: string) => printed.trim().split("\n").pop() ?? "";
+    if (!shares) {
+      writeFileSync(report, last(run(flife, [...args, "--pictures", at])));
+    } else {
+      const shared = join(work, `world-${createHash("sha256").update(world(spec)).digest("hex").slice(0, 12)}`);
+      const checkpoint = join(shared, "world.flv8");
+      const counted = join(shared, "report.json");
+      if (!existsSync(counted)) {
+        mkdirSync(shared, { recursive: true });
+        writeFileSync(counted, last(run(flife, [...early, "--checkpoint", checkpoint])));
+      }
+      const before = JSON.parse(readFileSync(counted, "utf8")) as { refused: number };
+      const after = JSON.parse(last(run(flife, ["v8", "run", checkpoint, ...settle, "--pictures", at]))) as { refused: number };
+      writeFileSync(report, JSON.stringify({ ...after, refused: before.refused + after.refused }));
+    }
   }
   const counts = JSON.parse(readFileSync(report, "utf8")) as { tick: number; population: number; refused: number; empty_share: number };
   if (counts.tick !== spec.ticks || counts.refused !== 0) throw new Error(`${spec.id}: tick ${counts.tick}, ${counts.refused} births refused`);
@@ -191,7 +284,9 @@ const stills = SPECS.map((spec) => {
     empty: Number(counts.empty_share.toFixed(4)),
     zoom: spec.zoom ?? 1,
     hardware: "Apple M5 Ultra, Metal",
-    command: `flife ${args.map((arg) => (arg.includes('"') ? `'${arg}'` : arg)).join(" ")} --pictures OUT`,
+    command: shares
+      ? `flife ${quoted(early)} --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 ${quoted(settle)} --pictures OUT`
+      : `flife ${quoted(args)} --pictures OUT`,
     width: SIZE,
     height: SIZE,
     src: `/media/${name}`,
@@ -202,12 +297,12 @@ const stills = SPECS.map((spec) => {
 
 const manifest = {
   schema: "frankenlife.website-v8-stills.v1",
-  revision,
+  revision: kept?.revision ?? revision,
   flife_sha256: sha256(flife),
   jpeg: JPEG,
   report: "README.md, FieldEcologyV8",
   stills,
 };
-const path = publish ? join(WEB, "lib", "v8-stills.json") : join(work, "v8-stills.json");
+const path = publish ? PUBLISHED : join(work, "v8-stills.json");
 writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 console.error(`${stills.length} stills -> ${path}`);

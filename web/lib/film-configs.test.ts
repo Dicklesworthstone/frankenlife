@@ -102,7 +102,7 @@ describe("film configurations", () => {
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v5")).length).toBe(3);
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v6")).length).toBe(3);
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v7")).length).toBe(3);
-    expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v8")).length).toBe(1);
+    expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v8")).length).toBe(2);
     for (const film of films) {
       if (film.world.model?.startsWith("field-ecology-v8")) {
         expect(film.world.live.every((count) => count > 100_000 && count < 3_145_728)).toBe(true);

@@ -421,9 +421,10 @@ export const POSTER_AVIF_CRF = 42;
  * at `size` (the film's own, or the phone encode's), one frame. The JPEG's samples keep their own colour, BT.601 at
  * full range, and are tagged so: drawn by Chrome, that is closer to the JPEG (mean error 3.1, 2.3 and 3.8 levels in
  * R, G and B, near-lossless at 1080²) than tagging them BT.709 (4.6, 2.1, 5.4) or a 4:2:0 JPEG (4.4, 2.8, 5.6). At
- * this CRF the error is 8.3, 5.7 and 9.7 levels, a little smoothing of single bodies the film soon replaces.
+ * this CRF the error is 8.3, 5.7 and 9.7 levels, a little smoothing of single bodies the film soon replaces. A frame
+ * of very many single dots needs a higher `crf` to stay small.
  */
-export function buildPosterAvifArgs(size: readonly [number, number]): string[] {
+export function buildPosterAvifArgs(size: readonly [number, number], crf: number = POSTER_AVIF_CRF): string[] {
   return [
     "-vf",
     `scale=w=${size[0]}:h=${size[1]}:flags=lanczos:in_range=full:out_range=full,format=yuv420p`,
@@ -434,7 +435,7 @@ export function buildPosterAvifArgs(size: readonly [number, number]): string[] {
     "-preset",
     "4",
     "-crf",
-    String(POSTER_AVIF_CRF),
+    String(crf),
     "-colorspace",
     "bt470bg",
     "-color_range",

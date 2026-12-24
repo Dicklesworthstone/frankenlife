@@ -885,7 +885,7 @@ export default function Home() {
             title="Bodies that join into [tissues]."
             kicker={
               <>
-                More than a million organisms on 1,024 × 1,024 cells, each with its own diet, pushes and network. Nothing
+                Up to two million organisms on 1,024 × 1,024 cells, each with its own diet, pushes and network. Nothing
                 in the rules mentions a body, a wall or a vein. A colour shows which kinds of energy an organism gives
                 back, not its family.{" "}
                 <a className={link} href={siteConfig.v8Report}>
@@ -917,7 +917,7 @@ export default function Home() {
             layout="wide"
             eyebrow="Controls"
             title="Take a cause [away]."
-            kicker="Without heredity only dust is left. Without the push there are small solid lumps, but no walls, veins or holes."
+            kicker="Without heredity only dust is left. Without the push there are small lumps at most, and no walls, veins or holes."
           >
             <Reveal>
               <V8ControlsStrip />

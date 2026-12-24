@@ -17,9 +17,19 @@ describe("FilmProvenance reproduceCommands", () => {
       const model = f.world.model ?? "";
       if (model.startsWith("field-ecology-v8")) {
         expect(runLine).toStartWith(`flife v8 run ${f.world.preset} `);
-        expect(runLine).toContain(`--ticks ${f.world.to.tick} `);
-        expect(runLine).toEndWith("--video world.mp4");
-        expect(cmds[2]).toContain(`from tick ${f.world.from.tick} on`);
+        if (f.id === "v8-mosaic") {
+          expect(runLine).toEndWith(`--ticks ${f.world.from.tick} --checkpoint FROM.flv8`);
+          expect(cmds[2]).toStartWith("flife v8 run FROM.flv8 ");
+          expect(cmds[2]).toContain(`--ticks ${f.world.to.tick - f.world.from.tick} `);
+          expect(cmds[2]).toContain(`--frame-every ${f.world.every} `);
+          expect(cmds[2]).toEndWith("--video world.mp4");
+          expect(cmds[3]).toStartWith("# this film is that video, ");
+          expect(cmds.length).toBe(4);
+        } else {
+          expect(runLine).toContain(`--ticks ${f.world.to.tick} `);
+          expect(runLine).toEndWith("--video world.mp4");
+          expect(cmds[2]).toContain(`from tick ${f.world.from.tick} on`);
+        }
       } else if (model.startsWith("field-ecology-v7")) {
         expect(runLine).toStartWith("flife v7 run ");
         expect(runLine).toContain("--out-ckpt RUN/ckpt.flv7");

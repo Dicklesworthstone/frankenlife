@@ -3,12 +3,13 @@
 //   bun scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
 //     --flife ../target/release/flife --work WORK --from 400 --to 3600
 //
-// `flife v8 run` draws the whole torus, still, every `--every` ticks from tick 0; the film keeps the frames from
-// `--from` on. Its frames go through a named pipe into one ffmpeg that writes the 2160² film and the 1080² phone
-// encode, so no master file is kept. A second run of the same world draws lossless pictures every `--pictures`
-// ticks: the poster (the film's first frame), the social card and the last frame. V8 has no world digest on the
-// command line, so the manifest names the first and last frames by their pictures' SHA-256.
+// `flife v8 run` grows the world to tick `--from` and saves a checkpoint. From there one run draws the whole torus,
+// still, every `--every` ticks; its frames go through a named pipe into one ffmpeg that writes the 2160² film and the
+// 1080² phone encode, so no master file is kept. Another run of the same ticks draws lossless pictures every
+// `--pictures` ticks: the poster (the film's first frame), the social card and the last frame. V8 has no world digest
+// on the command line, so the manifest names the first and last frames by their pictures' SHA-256.
 //
+// These runs follow one another, never side by side: a large world holds 10 to 20 GB.
 // Everything lands in `--work`; `--publish true` also copies the files into media-r2/ and public/media/ and writes
 // lib/films/<id>.json.
 
@@ -18,7 +19,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileS
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ASSET_LIMIT, SOCIAL_CROP_VF, buildPosterAvifArgs, buildWebEncodeArgs } from "./media-options";
+import { ASSET_LIMIT, POSTER_AVIF_CRF, SOCIAL_CROP_VF, buildPosterAvifArgs, buildWebEncodeArgs } from "./media-options";
 
 const WEB = fileURLToPath(new URL("..", import.meta.url));
 const REPO = resolve(WEB, "..");
@@ -70,6 +71,9 @@ const small = number("small", 1080);
 const fps = number("fps", 60);
 const crf = number("crf", 30);
 const smallCrf = number("small-crf", 26);
+// The poster's JPEG (ffmpeg's -q:v, lower is finer) is for browsers without AVIF; the site's stills share 145 MiB.
+const posterQuality = number("poster-q", 2);
+const posterCrf = number("poster-crf", POSTER_AVIF_CRF);
 const publish = options.get("publish") === "true";
 const revision = options.get("revision") ?? run("git", ["rev-parse", "HEAD"]).trim();
 for (const tick of [from, socialTick, to]) {
@@ -82,15 +86,43 @@ const { world: space, population } = world;
 if (!space || !population) throw new Error(`${config} has no [world] or [population]`);
 const validated = JSON.parse(run(flife, ["validate", config]).trim()) as { config_hash: string; name: string; model: string; seed: number };
 
-const draw = ["v8", "run", config, "--backend", "metal", "--ticks", String(to), "--width", String(size), "--height", String(size)];
+type Count = { tick: number; population: number; refused: number };
+const frame = ["--width", String(size), "--height", String(size)];
+const named = (directory: string, tick: number) => join(work, directory, `t${String(tick).padStart(7, "0")}.png`);
+const picture = (tick: number) => named("pictures", tick);
 
-// 1. Lossless pictures of the same run.
-const picture = (tick: number) => join(work, "pictures", `t${String(tick).padStart(7, "0")}.png`);
+// 1. Grow the world to the film's first tick once and keep it; the pictures and the film both go on from there.
+const checkpoint = join(work, "from.flv8");
+const grown = join(work, "from.json");
+const grow = ["v8", "run", config, "--backend", "metal", "--ticks", String(from)];
+if (!existsSync(grown)) {
+  const printed = run(flife, [...grow, ...frame, "--pictures", join(work, "grown"), "--checkpoint", checkpoint]);
+  writeFileSync(grown, printed.trim().split("\n").pop() ?? "");
+}
+const first = JSON.parse(readFileSync(grown, "utf8")) as Count;
+if (first.tick !== from) throw new Error(`the world was grown to tick ${first.tick}, not ${from}`);
+const draw = ["v8", "run", checkpoint, "--backend", "metal", "--ticks", String(to - from), ...frame];
+
+// 2. Lossless pictures of the same ticks.
 if (![from, socialTick, to].every((tick) => existsSync(picture(tick)))) {
   run(flife, [...draw, "--frame-every", String(pictures), "--pictures", join(work, "pictures")]);
 }
+// A reopened world holds the same organisms in the same places. Only their colours differ at first: flife draws a
+// slow average of each one's colour (2% a tick), which a checkpoint does not keep.
+const pixels = (path: string): Buffer => {
+  const res = spawnSync("ffmpeg", ["-loglevel", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { maxBuffer: 1 << 28 });
+  if (res.status !== 0 || res.stdout.length !== size * size * 3) throw new Error(`cannot read ${path}`);
+  return res.stdout;
+};
+const [reopened, original] = [pixels(picture(from)), pixels(named("grown", from))];
+let moved = 0;
+for (let at = 0; at < original.length; at += 3) {
+  const lit = (image: Buffer) => image[at] || image[at + 1] || image[at + 2];
+  if (!lit(reopened) !== !lit(original)) moved += 1;
+}
+if (moved > size * size * 1e-4) throw new Error(`${checkpoint} is another world: ${moved} pixels are lit in only one picture of tick ${from}`);
 
-// 2. The film: flife's encoder writes a near-lossless stream into the pipe, and one ffmpeg reads it.
+// 3. The film: flife's encoder writes a near-lossless stream into the pipe, and one ffmpeg reads it.
 const counts = join(work, "counts.ndjson");
 const large = join(work, `${film}.mp4`);
 const phone = join(work, `${film}-small.mp4`);
@@ -99,28 +131,26 @@ const smallEncode = buildWebEncodeArgs(smallCrf, fps, [small, small]);
 if (!existsSync(large) || !existsSync(phone) || !existsSync(counts)) {
   const pipe = join(work, "frames.mkv");
   if (!existsSync(pipe)) run("mkfifo", [pipe]);
-  // Both encodes drop the frames before `from`; the rest of each filter is the site's own colour chain.
-  const cut = (args: string[]) => args.map((arg, at) => (args[at - 1] === "-vf" ? `trim=start_frame=${from / every},setpts=PTS-STARTPTS,${arg}` : arg));
-  const reader = start("ffmpeg", ["-y", "-loglevel", "error", "-i", pipe, ...cut(encode), large, ...cut(smallEncode), phone]);
+  const reader = start("ffmpeg", ["-y", "-loglevel", "error", "-i", pipe, ...encode, large, ...smallEncode, phone]);
   const writer = start(flife, [...draw, "--every", String(every), "--frame-every", String(every), "--fps", String(fps), "--crf", "10", "--video", pipe]);
   const [, printed] = await Promise.all([reader, writer]);
   writeFileSync(counts, printed);
 }
-type Count = { tick: number; population: number; refused: number };
+// A run reports nothing for the tick it starts at, and counts its refusals from there.
 const reports = readFileSync(counts, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Count);
-const shown = reports.filter((report) => report.tick >= from);
+const shown = [first, ...reports];
 const frames = (to - from) / every + 1;
 if (shown.length !== frames) throw new Error(`${shown.length} counts for ${frames} frames`);
-const refused = reports.at(-1)?.refused ?? 0;
+const refused = first.refused + (reports.at(-1)?.refused ?? 0);
 if (refused !== 0) throw new Error(`${refused} births refused: the pool's limit shaped this world`);
 const drawn = (path: string) =>
   Number(run("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", path]).trim());
 for (const path of [large, phone]) if (drawn(path) !== frames) throw new Error(`${path} has ${drawn(path)} frames, not ${frames}`);
 
-// 3. The poster, its AVIFs and the social card.
+// 4. The poster, its AVIFs and the social card.
 const poster = join(work, "poster.jpg");
-run("ffmpeg", ["-y", "-loglevel", "error", "-i", picture(from), "-q:v", "2", poster]);
-const avifArgs = buildPosterAvifArgs([size, size]);
+run("ffmpeg", ["-y", "-loglevel", "error", "-i", picture(from), "-q:v", String(posterQuality), poster]);
+const avifArgs = buildPosterAvifArgs([size, size], posterCrf);
 const avif = join(work, "poster.avif");
 run("ffmpeg", ["-y", "-loglevel", "error", "-i", poster, ...avifArgs, avif]);
 const smallAvifArgs = buildPosterAvifArgs([small, small]);
@@ -176,7 +206,9 @@ const manifest = {
     to: { tick: to, picture: sha256(picture(to)) },
   },
   render: {
-    command: `flife ${draw.join(" ")} --frame-every ${every} --fps ${fps} --video OUT.mp4`,
+    command:
+      `flife ${grow.join(" ")} --checkpoint FROM.flv8 && ` +
+      `flife ${draw.map((arg) => (arg === checkpoint ? "FROM.flv8" : arg)).join(" ")} --frame-every ${every} --fps ${fps} --video OUT.mp4`,
     camera: null,
     mapping: "channel-voronoi-v8",
     meaning: "the energy each gives back: hue from the kinds of energy an organism returns to the field, and from its push genes",

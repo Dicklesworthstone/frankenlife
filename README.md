@@ -469,11 +469,18 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every
   --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
 flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --width 1800 --height 1800 \
+  --frame-every 4000 --pictures out/slow           # the richest world so far; 10 GB of memory, about 10 minutes
 flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 \
-  --pictures out/tissue                            # the richest world so far; takes 20 GB of memory
+  --pictures out/tissue                            # joined tissues under broad lamps; takes 20 GB of memory
 flife v8 search presets/foam-uniform-v8.toml --out out/search --draws 16    # random sets of constants, judged by eye
 scripts/studio.sh presets/bodies-patches-v8.toml                            # live window
+flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 40000 --checkpoint out/slow.flv8
+scripts/studio.sh out/slow.flv8                  # live window on the grown world, from the repository root
 ```
+
+The slow world starts almost empty and fills by about tick 20,000, so grow it first and open the saved world. Opening
+one needs about 31 GB of memory for a moment.
 
 **Observed** on an Apple M5 Ultra (Metal), `bodies-patches-v8` at tick 3,000, seeds 9775 / 22 / 33, no birth refused:
 
@@ -524,12 +531,35 @@ tissue can live and why its outer edge fades; the walls, veins and holes are muc
 grow none of them under the same lamps. Seed 22 ran on to tick 9,000: 2.06 million organisms, growth slowing, 26% of
 cells empty, the largest family at 14%, structures still changing but broader and closer together.
 
-Set beside frames of Fraser Price's published films, this is the nearest V8 has come, and gaps remain. His bodies have
-sharper edges, thinner double membranes and more sizes of structure inside one another; V8's outer edges fade with the
-lamps, and its tissues broaden with age.
+`mosaic-uniform-v8` slows life down. Everything an organism spends, eats and gives back runs 16 times slower than under
+the broad lamps, as do ageing, chance death and the fading of the field, and division waits 16 times longer; motion,
+diffusion and the mutation per birth keep their speed. Organisms then have time to sort themselves before they starve or
+divide. The light is even and dim, they steer by fainter energy, eating many kinds costs more, the push is twice as
+strong and the noise a quarter. All of that is configuration; the rules are the same. On 1,024 × 1,024 cells, no birth
+refused:
 
-A film of this world, seed 55 from tick 400 to 3,600, opens [frankenlife.org](https://frankenlife.org), whose Version 8
-chapter shows its close-ups and controls; `web/scripts/media-v8.ts` makes it from the preset.
+| Rules, slow lives and even light | Seed | Tick | Organisms | Empty cells | Largest family | By eye |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 107 | 48,000 | 487,202 | 66% | 38% | a coiled body with a rim, pocketed tissue, a bright sheet full of holes |
+| Full | 107 | 56,000 | 896,517 | 45% | 69% | broad plain sheets around one net |
+| Full | 112 | 28,000 | 1,263,979 | 36% | 62% | a large folded body with thin membranes and nested bodies |
+| Full | 112 | 56,000 | 801,676 | 48% | 34% | a large walled body with a core, wrapped in fine nets |
+| Offspring get random genomes | 112 | 28,000 | 23,664 | 98% | 0.02% | an even dust |
+| No push | 112 | 28,000 | 26,218 | 98% | 0.2% | dust and a few tiny clumps, still growing slowly at tick 32,000 |
+
+This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain: many bodies still have
+softer edges than his, some are broad plain sheets, and fewer sizes of structure sit inside one another. Three more
+things to know:
+
+- The world is almost empty until about tick 20,000.
+- It never settles. After tick 32,000 seed 112 held from 226,865 to 1,168,692 organisms, and one family at times holds up
+  to 72% of them.
+- The settings were chosen by eye on seeds 102, 104, 107, 108 and 110. Seed 112 first ran afterwards, and its two controls
+  are the only ones run.
+
+Films of the slow world (seed 107) and the broad-lamp world (seed 55, from tick 400 to 3,600) open
+[frankenlife.org](https://frankenlife.org), whose Version 8 chapter shows close-ups and controls;
+`web/scripts/media-v8.ts` makes them from the presets.
 
 Longer and larger runs of the patchy world, no birth refused:
 

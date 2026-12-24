@@ -27,7 +27,22 @@ const PANELS: {
   views: View[];
   label: string;
   body: string;
+  /** The film of this panel's first world. */
+  film?: string;
 }[] = [
+  {
+    title: "Slow lives, even light",
+    label: "Which picture of the slow worlds",
+    views: [
+      { id: "v8-mosaic-wide", text: "Whole" },
+      { id: "v8-mosaic-holes", text: "Holes 3×" },
+      { id: "v8-mosaic-cells", text: "Cells 20×" },
+      { id: "v8-mosaic-net", text: "Another seed" },
+      { id: "v8-mosaic-net-close", text: "Its net 4×" },
+    ],
+    body: "The newest world. Everything an organism spends, eats and gives back runs 16 times slower, while movement keeps its speed, so organisms have time to sort themselves before they starve or divide. Every cell gets the same dim light, so no outline comes from a lamp. The world stays almost empty for 20,000 ticks, then grows bodies with walls and cores, pocketed tissue and fine nets.",
+    film: "v8-mosaic",
+  },
   {
     title: "Under broad lamps",
     label: "Which picture of the tissue worlds",
@@ -38,7 +53,8 @@ const PANELS: {
       { id: "v8-tissue-scroll", text: "Scroll 4×" },
       { id: "v8-tissue-cells", text: "Cells 24×" },
     ],
-    body: "The film's world: 96 wide lamps that never move. Bodies run into one another, join, and open holes and cavities. The close-ups are spots picked by eye, in two seeds, 55 and 71, that first ran after the settings were chosen.",
+    body: "Lives here run 16 times faster than in the slow world, under 96 wide lamps that never move. Bodies run into one another, join, and open holes and cavities. The close-ups are spots picked by eye, in two seeds, 55 and 71, that first ran after the settings were chosen.",
+    film: "v8-tissue",
   },
   {
     title: "Without lamps, and with small ones",
@@ -51,19 +67,23 @@ const PANELS: {
   },
 ];
 
-/** Two panels, each one still at a time: the broad-lamp worlds, near and far, and the two smaller worlds. */
+/** Three panels, each one still at a time: the slow worlds across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
+        const lead = at === 0;
         return (
-          <Reveal key={panel.title} delay={at * 0.08}>
-            <article className="panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]">
+          <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
+            <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>
               <a
                 href={still.src}
-                className="focus-inset relative block aspect-square overflow-hidden rounded-t-[1.75rem] bg-black"
+                className={cn(
+                  "focus-inset relative block aspect-square overflow-hidden rounded-t-[1.75rem] bg-black",
+                  lead && "lg:w-3/5 lg:shrink-0 lg:rounded-l-[1.75rem] lg:rounded-tr-none",
+                )}
                 aria-label={`${still.label}, ${grouped(still.live)} alive: open the ${still.width} × ${still.height} still`}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element -- static export; the manifest names the file */}
@@ -111,9 +131,9 @@ export function V8Worlds() {
                 <p className="mt-3 font-mono text-[11px] leading-relaxed text-slate-500">
                   {still.preset} · seed {still.seed} · tick {grouped(still.tick)} · {percent(still.empty)} of cells empty
                 </p>
-                {at === 0 ? (
+                {panel.film ? (
                   <div className="mt-auto pt-6">
-                    <WatchFilm id="v8-tissue" label={`Watch ${filmNotes["v8-tissue"]?.tab ?? "V8"} (4K60)`} />
+                    <WatchFilm id={panel.film} label={`Watch ${filmNotes[panel.film]?.tab ?? "V8"} (4K60)`} />
                   </div>
                 ) : null}
               </div>

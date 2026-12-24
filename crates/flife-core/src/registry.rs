@@ -493,12 +493,7 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V8-EPIC, §15.3, §21.6",
         "V8-01",
     ),
-    entry(
-        "channel-weber-104-v8",
-        Role::SensorSchema,
-        "V8-01",
-        "V8-01",
-    ),
+    entry("channel-weber-104-v8", Role::SensorSchema, "V8-01", "V8-01"),
     entry(
         "independent-channel-recurrent-mlp-v8",
         Role::ControllerFamily,
@@ -512,7 +507,6 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V8-01",
     ),
     entry("metal-v8", Role::Backend, "V8-03", "V8-03"),
-    entry("channel-voronoi-v8", Role::ColorMapping, "V8-05", "V8-05"),
     AlgorithmEntry {
         status: Status::Implemented {
             evidence: "test:flife-engine::tests/ablation.rs::frozen_decisions_preserve_recurrence_newborn_evaluation_and_checkpoint_replay",
@@ -1310,6 +1304,12 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
             evidence: "test:flife-studio::tests/cellular_live.rs::cellular_studio_offscreen_runs_live_metal_v7_and_renders_non_empty_frames",
         },
         ..entry("darkfield-v7", Role::ColorMapping, "V7-03", "V7-03")
+    },
+    AlgorithmEntry {
+        status: Status::Implemented {
+            evidence: "test:flife-backend-metal::tests/v8_metal.rs::a_reopened_world_has_its_colours_before_its_first_tick",
+        },
+        ..entry("channel-voronoi-v8", Role::ColorMapping, "V8-05", "V8-05")
     },
     AlgorithmEntry {
         status: Status::Implemented {

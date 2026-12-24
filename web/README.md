@@ -1,8 +1,8 @@
 # FrankenLife website
 
 The project's page: Next.js 16 as a static export, served by Cloudflare as Workers static assets behind a
-small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows eighteen films rendered by
-`flife` from committed worlds, from the v1 confluent world to field-ecology-v8's tissue world, with a readout of each
+small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows nineteen films rendered by
+`flife` from committed worlds, from the v1 confluent world to field-ecology-v8's slow world, with a readout of each
 frame's tick and live organisms taken from flife's own records. The Rust workspace does not
 build or read this directory (`.rchignore` keeps it out of remote builds too).
 
@@ -180,7 +180,7 @@ film has a committed manifest, `lib/films/<id>.json`, written by `bun run media 
 each file by its SHA-256 and records how it was made: the world (preset, configuration hash, seed, torus,
 the starting tick and digest), every frame's tick and live count, the render command, flife's revision and
 binary hash, and the ffmpeg arguments. `lib/films/index.ts` lists the films the page shows, in the hero's
-order; the first, now Version 8's `v8-tissue`, opens the page and the share card is cut from it. The explainers
+order; the first, now Version 8's `v8-mosaic`, opens the page and the share card is cut from it. The explainers
 (the zoom ladder, the controls) are cut from the v1 confluent film; `confluent-veins` (vascular-field) and
 `confluent-polarity` (pcp-polarity) are its world with one v2 mechanism on; versions 3 to 7 have two or three
 films each, made by their own `scripts/media-v3.ts` to `media-v7.ts`. A world without a preset names its committed configuration in `lib/content.ts`
@@ -321,16 +321,25 @@ digest at the last frame is in the manifest (`world.to.digest`) and in the rende
 
 ## The Version 8 film and stills
 
-`flife v8 run` draws its own frames, so a Version 8 film needs no run directory: `scripts/media-v8.ts` runs the
-preset from tick 0 and passes the frames through a named pipe to one ffmpeg, which writes the 2160² film and the
-1080² phone encode. No master file is kept. It refuses a world in which any birth was refused for lack of room, and
-one whose frame and count totals differ. V8 prints no world digest, so the manifest names the first and last frames
-by the SHA-256 of the lossless pictures a second run of the same preset drew. The camera is still and shows the whole
-torus. `scripts/stills-v8.ts` draws the chapter's nine stills, each with the one command its record in
+`flife v8 run` draws its own frames, so a Version 8 film needs no run directory. `scripts/media-v8.ts` grows the
+preset's world to the film's first tick and saves a checkpoint there. One run from that checkpoint passes the frames
+through a named pipe to one ffmpeg, which writes the 2160² film and the 1080² phone encode; no master file is kept. A
+second run of the same ticks draws lossless pictures. V8 prints no world digest, so the manifest names the first and
+last frames by those pictures' SHA-256. The script refuses a world in which any birth was refused for lack of room,
+one whose frame and count totals differ, and a reopened world whose organisms are not where they were. The camera is
+still and shows the whole torus.
+
+A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
+world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
+and runs those ticks for every view. It draws the chapter's fourteen stills, each with the command its record in
 `lib/v8-stills.json` names.
 
 ```bash
-# From the repository root; WORK outside git. The world takes 20 GB of memory, so run one at a time.
+# From the repository root; WORK outside git. These worlds take 10 to 20 GB of memory, and up to 31 GB for a moment when
+# a checkpoint is opened, so run one at a time.
+bun web/scripts/media-v8.ts --film v8-mosaic --config presets/mosaic-uniform-v8.toml \
+  --flife target/release/flife --work WORK-SLOW --from 40000 --to 52000 --every 5 --social 48000 --crf 34 \
+  --small-crf 28 --poster-q 6 --poster-crf 48    # dense frames: at the defaults, its files break the site's size limits
 bun web/scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
   --flife target/release/flife --work WORK --from 400 --to 3600 --social 2800 --crf 34
 # CRF 34 gives 111 MB (33 Mbit/s); the default 30 gave 314 MB (94 Mbit/s), more than any other film here.

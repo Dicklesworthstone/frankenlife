@@ -681,9 +681,11 @@ pub(crate) fn apply(
                 amount,
                 ref direction,
             } => {
-                let carrier = field.carrier1().ok_or_else(|| CoreError::MissingCapability {
-                    capability: "trail injection requires a dual-carrier-trails field".into(),
-                })?;
+                let carrier = field
+                    .carrier1()
+                    .ok_or_else(|| CoreError::MissingCapability {
+                        capability: "trail injection requires a dual-carrier-trails field".into(),
+                    })?;
                 inject_region_into(field, center, radius, amount, Some(direction), carrier)?
             }
             Intervention::RemoveFieldRegion {
@@ -694,11 +696,14 @@ pub(crate) fn apply(
             } => {
                 let layout = match carrier {
                     FieldCarrier::Nutrient => field.carrier0(),
-                    FieldCarrier::Trail => field.carrier1().ok_or_else(|| {
-                        CoreError::MissingCapability {
-                            capability: "trail removal requires a dual-carrier-trails field".into(),
-                        }
-                    })?,
+                    FieldCarrier::Trail => {
+                        field
+                            .carrier1()
+                            .ok_or_else(|| CoreError::MissingCapability {
+                                capability: "trail removal requires a dual-carrier-trails field"
+                                    .into(),
+                            })?
+                    }
                 };
                 remove_field_region(field, center, radius, fraction, layout)?
             }
@@ -1058,12 +1063,12 @@ fn inject_energy_into(
                 quantity: "injection cell",
                 detail: format!("{cell:?} is outside the grid"),
             })?;
-    let plane = field.plane_mut(carrier.energy_plane).ok_or_else(|| {
-        CoreError::LayoutMismatch {
+    let plane = field
+        .plane_mut(carrier.energy_plane)
+        .ok_or_else(|| CoreError::LayoutMismatch {
             buffer: "field",
             detail: format!("carrier energy plane {} is missing", carrier.energy_plane),
-        }
-    })?;
+        })?;
     let before = plane[index];
     // The F64 addition itself can round up exactly to the next F32 cell
     // value. Round it down first so even a sub-ULP request never adds more
@@ -1097,7 +1102,13 @@ fn inject_packet(
     direction: Option<&[f64; MATERIAL_CHANNELS]>,
 ) -> Result<(usize, f64), CoreError> {
     let carrier = field.carrier0();
-    inject_packet_into(field, cell, amount, direction.map(|values| &values[..]), carrier)
+    inject_packet_into(
+        field,
+        cell,
+        amount,
+        direction.map(|values| &values[..]),
+        carrier,
+    )
 }
 
 fn inject_packet_into(
@@ -1278,12 +1289,14 @@ fn scale_carrier_cell(
     retained: f64,
     carrier: CarrierLayout,
 ) -> Result<f64, CoreError> {
-    let index = field.grid().cell_index(cell[0], cell[1]).ok_or_else(|| {
-        CoreError::LayoutMismatch {
-            buffer: "field",
-            detail: format!("removal cell {cell:?} is outside the grid"),
-        }
-    })?;
+    let index =
+        field
+            .grid()
+            .cell_index(cell[0], cell[1])
+            .ok_or_else(|| CoreError::LayoutMismatch {
+                buffer: "field",
+                detail: format!("removal cell {cell:?} is outside the grid"),
+            })?;
     let planes = std::iter::once(carrier.energy_plane)
         .chain(carrier.first_moment_plane..carrier.first_moment_plane + carrier.moment_count);
     let mut removed = 0.0;
@@ -1610,7 +1623,11 @@ mod tests {
         let (records, closure) = applied(&mut field, &[brush]);
         let delta = f64::from(1.1_f32.next_down()) - 1.0;
         for plane in 0..25 {
-            assert_eq!(field.plane(plane), before.plane(plane), "Carrier-0 plane {plane}");
+            assert_eq!(
+                field.plane(plane),
+                before.plane(plane),
+                "Carrier-0 plane {plane}"
+            );
         }
         for index in 0..16 {
             let selected = [0, 3, 12, 15].contains(&index);
@@ -1624,7 +1641,11 @@ mod tests {
             );
             assert_eq!(
                 field.trail_moment(7).expect("last trail channel")[index],
-                if selected { (-0.25 - 0.8 * delta) as f32 } else { -0.25 }
+                if selected {
+                    (-0.25 - 0.8 * delta) as f32
+                } else {
+                    -0.25
+                }
             );
             assert_eq!(
                 field.trail_moment(4).expect("untouched trail channel")[index].to_bits(),
@@ -1635,7 +1656,9 @@ mod tests {
         assert_eq!(records[0].applied, 4.0 * delta);
         assert_eq!(closure.flow(Flow::CommandInjection), 4.0 * delta);
         assert!(records[0].applied < brush.declared_energy());
-        field.check_invariants(ConeTolerance::EXACT).expect("both cones");
+        field
+            .check_invariants(ConeTolerance::EXACT)
+            .expect("both cones");
     }
 
     #[test]
@@ -1654,14 +1677,21 @@ mod tests {
                 }],
             );
             assert_eq!(
-                field.trail_energy().expect("trail").iter().filter(|&&value| value > 0.0).count(),
+                field
+                    .trail_energy()
+                    .expect("trail")
+                    .iter()
+                    .filter(|&&value| value > 0.0)
+                    .count(),
                 expected_cells
             );
             assert!(field.energy().iter().all(|&value| value == 0.0));
             assert_eq!(total(&field), 12.0);
             assert_eq!(records[0].applied, 12.0);
             assert_eq!(closure.flow(Flow::CommandInjection), 12.0);
-            field.check_invariants(ConeTolerance::EXACT).expect("neutral trail");
+            field
+                .check_invariants(ConeTolerance::EXACT)
+                .expect("neutral trail");
         }
 
         let grid = FieldGrid::new(4, 4, 4.0, 4.0).expect("grid");
@@ -1680,9 +1710,18 @@ mod tests {
             }],
         );
         assert_eq!(field.trail_energy().expect("trail")[9], 1.0);
-        assert_eq!(records[0].applied, 0.0, "a sub-quantum request cannot round up");
+        assert_eq!(
+            records[0].applied, 0.0,
+            "a sub-quantum request cannot round up"
+        );
         assert_eq!(closure.flow(Flow::CommandInjection), 0.0);
-        assert!(field.trail_moment(7).expect("trail moment").iter().all(|&value| value == 0.0));
+        assert!(
+            field
+                .trail_moment(7)
+                .expect("trail moment")
+                .iter()
+                .all(|&value| value == 0.0)
+        );
 
         let (records, closure) = applied(
             &mut field,
@@ -1732,24 +1771,23 @@ mod tests {
             let (records, closure) = applied(&mut field, &[command]);
             for plane in 0..34 {
                 for index in 0..16 {
-                    let expected = if selected_planes.contains(&plane)
-                        && [0, 3, 12, 15].contains(&index)
-                    {
-                        // Hand-set quarter-removal oracle, independent of
-                        // the production cell scaler and disk visitor.
-                        match plane {
-                            0 => 6.0_f32,
-                            1 => 2.25,
-                            6 | 30 => -0.0,
-                            24 => -3.0,
-                            25 => 3.0,
-                            26 => 0.75,
-                            33 => -1.5,
-                            _ => 0.0,
-                        }
-                    } else {
-                        before.plane(plane).expect("plane")[index]
-                    };
+                    let expected =
+                        if selected_planes.contains(&plane) && [0, 3, 12, 15].contains(&index) {
+                            // Hand-set quarter-removal oracle, independent of
+                            // the production cell scaler and disk visitor.
+                            match plane {
+                                0 => 6.0_f32,
+                                1 => 2.25,
+                                6 | 30 => -0.0,
+                                24 => -3.0,
+                                25 => 3.0,
+                                26 => 0.75,
+                                33 => -1.5,
+                                _ => 0.0,
+                            }
+                        } else {
+                            before.plane(plane).expect("plane")[index]
+                        };
                     assert_eq!(
                         field.plane(plane).expect("plane")[index].to_bits(),
                         expected.to_bits(),
@@ -1764,7 +1802,9 @@ mod tests {
             assert_eq!(closure.flow(Flow::CommandRemoval), removed);
             assert_eq!(closure.flow(Flow::CommandInjection), 0.0);
             assert_eq!(total(&before) - total(&field), removed);
-            field.check_invariants(ConeTolerance::EXACT).expect("both cones");
+            field
+                .check_invariants(ConeTolerance::EXACT)
+                .expect("both cones");
         }
     }
 
@@ -1783,10 +1823,18 @@ mod tests {
                 let (records, closure) = applied(&mut field, &[command(fraction)]);
                 for plane in 0..34 {
                     assert_eq!(
-                        field.plane(plane).expect("plane")
-                            .iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                        before.plane(plane).expect("plane")
-                            .iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                        field
+                            .plane(plane)
+                            .expect("plane")
+                            .iter()
+                            .map(|x| x.to_bits())
+                            .collect::<Vec<_>>(),
+                        before
+                            .plane(plane)
+                            .expect("plane")
+                            .iter()
+                            .map(|x| x.to_bits())
+                            .collect::<Vec<_>>()
                     );
                 }
                 assert_eq!(records[0].applied, 0.0);
@@ -1812,7 +1860,9 @@ mod tests {
             }
             assert_eq!(records[0].applied, removed);
             assert_eq!(closure.flow(Flow::CommandRemoval), removed);
-            field.check_invariants(ConeTolerance::EXACT).expect("erased cell");
+            field
+                .check_invariants(ConeTolerance::EXACT)
+                .expect("erased cell");
         }
     }
 

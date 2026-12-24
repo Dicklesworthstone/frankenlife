@@ -132,44 +132,28 @@ impl ModelDescriptor {
             for slug in v4.enabled_scientific_slugs_sorted() {
                 let _ = writeln!(canonical, "v4_feature\t{slug}");
             }
-            let _ = writeln!(
-                canonical,
-                "v4_inv08_pure_field\t{}",
-                v4.inv08_pure_field()
-            );
+            let _ = writeln!(canonical, "v4_inv08_pure_field\t{}", v4.inv08_pure_field());
             let _ = writeln!(canonical, "v4_abi\t{}", v4.abi().descriptor_tag());
         }
         if v5_model && let Some(v5) = config.config().v5.as_ref() {
             for slug in v5.enabled_scientific_slugs_sorted() {
                 let _ = writeln!(canonical, "v5_feature\t{slug}");
             }
-            let _ = writeln!(
-                canonical,
-                "v5_inv08_pure_field\t{}",
-                v5.inv08_pure_field()
-            );
+            let _ = writeln!(canonical, "v5_inv08_pure_field\t{}", v5.inv08_pure_field());
             let _ = writeln!(canonical, "v5_abi\t{}", v5.abi().descriptor_tag());
         }
         if v6_model && let Some(v6) = config.config().v6.as_ref() {
             for slug in v6.enabled_scientific_slugs_sorted() {
                 let _ = writeln!(canonical, "v6_feature\t{slug}");
             }
-            let _ = writeln!(
-                canonical,
-                "v6_inv08_pure_field\t{}",
-                v6.inv08_pure_field()
-            );
+            let _ = writeln!(canonical, "v6_inv08_pure_field\t{}", v6.inv08_pure_field());
             let _ = writeln!(canonical, "v6_abi\t{}", v6.abi().descriptor_tag());
         }
         if v7_model && let Some(v7) = config.config().v7.as_ref() {
             for slug in v7.enabled_scientific_slugs_sorted() {
                 let _ = writeln!(canonical, "v7_feature\t{slug}");
             }
-            let _ = writeln!(
-                canonical,
-                "v7_inv08_pure_field\t{}",
-                v7.inv08_pure_field()
-            );
+            let _ = writeln!(canonical, "v7_inv08_pure_field\t{}", v7.inv08_pure_field());
             let _ = writeln!(canonical, "v7_abi\t{}", v7.abi().descriptor_tag());
         }
         if v8_model {

@@ -432,7 +432,10 @@ pub trait ControllerBackend: Debug + Send {
     ///
     /// # Errors
     /// Device or layout failure.
-    fn preupload_fused_field_v1(&mut self, _field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
+    fn preupload_fused_field_v1(
+        &mut self,
+        _field: &FusedSensorField<'_>,
+    ) -> Result<bool, CoreError> {
         Ok(false)
     }
 

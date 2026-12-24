@@ -108,7 +108,8 @@ impl V3SensorScales {
             age_scale_seconds: s.age_scale_seconds,
             velocity_scale: s.velocity_scale,
             energy_change_scale: s.energy_change_scale_per_second,
-            weber_fechner_morphogens: v3.is_some_and(|v| v.morphogens.sensing_mode == "weber-fechner"),
+            weber_fechner_morphogens: v3
+                .is_some_and(|v| v.morphogens.sensing_mode == "weber-fechner"),
             morphogen_lengths,
         }
     }
@@ -158,9 +159,7 @@ pub struct V3Observation {
 #[must_use]
 #[inline]
 pub fn symplectic_partner_8(a: &[f64; V3_MOMENTS]) -> [f64; V3_MOMENTS] {
-    [
-        -a[1], a[0], -a[3], a[2], -a[5], a[4], -a[7], a[6],
-    ]
+    [-a[1], a[0], -a[3], a[2], -a[5], a[4], -a[7], a[6]]
 }
 
 #[inline]
@@ -425,7 +424,10 @@ pub fn decode_v3_actions(
     if raw.len() < V3_ACTION_LEN {
         return Err(CoreError::LayoutMismatch {
             buffer: "v3 raw action logits",
-            detail: format!("expected at least {V3_ACTION_LEN} logits, got {}", raw.len()),
+            detail: format!(
+                "expected at least {V3_ACTION_LEN} logits, got {}",
+                raw.len()
+            ),
         });
     }
     for (i, &v) in raw[..V3_ACTION_LEN].iter().enumerate() {
@@ -464,19 +466,19 @@ pub fn decode_v3_actions(
         norm_sq += dk * dk;
     }
     let norm = norm_sq.sqrt();
-    let (emission_spend_fraction, emission_direction) =
-        if emission_gate > decoding.emission_gate_threshold
-            && norm > decoding.zero_direction_threshold
-        {
-            let inv = 1.0 / norm;
-            for c in &mut dir {
-                *c *= inv;
-            }
-            let frac = expm1_neg(emission_rate * decoding.dt).unwrap_or(1.0);
-            (frac.clamp(0.0, 1.0), Some(dir))
-        } else {
-            (0.0, None)
-        };
+    let (emission_spend_fraction, emission_direction) = if emission_gate
+        > decoding.emission_gate_threshold
+        && norm > decoding.zero_direction_threshold
+    {
+        let inv = 1.0 / norm;
+        for c in &mut dir {
+            *c *= inv;
+        }
+        let frac = expm1_neg(emission_rate * decoding.dt).unwrap_or(1.0);
+        (frac.clamp(0.0, 1.0), Some(dir))
+    } else {
+        (0.0, None)
+    };
 
     let birth_rate = decoding.max_birth_rate * sig1(raw[30]);
     let birth_probability = expm1_neg(birth_rate * decoding.dt)
@@ -488,8 +490,8 @@ pub fn decode_v3_actions(
         beta_raw.clamp(decoding.min_child_fraction, decoding.max_child_fraction);
     let budding_angle_offset = PI * tanh1(raw[32]);
     let asymmetric_diff_kick = sig1(raw[33]);
-    let uptake_throttle = decoding.uptake_throttle_floor
-        + (1.0 - decoding.uptake_throttle_floor) * sig1(raw[34]);
+    let uptake_throttle =
+        decoding.uptake_throttle_floor + (1.0 - decoding.uptake_throttle_floor) * sig1(raw[34]);
     let lysis_expression = sig1(raw[35]);
 
     Ok(V3DecodedActions {

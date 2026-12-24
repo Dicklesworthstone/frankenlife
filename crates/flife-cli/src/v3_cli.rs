@@ -207,7 +207,9 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
         }])
     };
     if key == "hidden" {
-        let h: u32 = val.parse().map_err(|_| bad("expected 4-aligned hidden width (e.g. 16, 24, 32)"))?;
+        let h: u32 = val
+            .parse()
+            .map_err(|_| bad("expected 4-aligned hidden width (e.g. 16, 24, 32)"))?;
         cfg.controller.hidden_widths = vec![h];
         return Ok(());
     }
@@ -330,7 +332,11 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
                 v3.control.oriented_budding = false;
                 v3.control.asymmetric_division_kick = 0.0;
             }
-            _ => return Err(bad("expected `asymmetric`, `symmetric`, or `isotropic-bud`")),
+            _ => {
+                return Err(bad(
+                    "expected `asymmetric`, `symmetric`, or `isotropic-bud`",
+                ));
+            }
         },
         "ambient" => match val {
             "biome-mosaic" | "bands" | "neutral" | "uniform-axis" => {
@@ -340,7 +346,11 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
             "off" => {
                 v3.ambient.enabled = false;
             }
-            _ => return Err(bad("expected `biome-mosaic`, `bands`, `neutral`, `uniform-axis`, or `off`")),
+            _ => {
+                return Err(bad(
+                    "expected `biome-mosaic`, `bands`, `neutral`, `uniform-axis`, or `off`",
+                ));
+            }
         },
         "layout" => match val {
             "open" | "border" | "grid" | "maze" => {
@@ -469,7 +479,9 @@ fn apply_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> {
             v3.trophics.symplectic_waste_fraction = w;
         }
         "world-scale" => {
-            let s: f64 = val.parse().map_err(|_| bad("expected positive world side length"))?;
+            let s: f64 = val
+                .parse()
+                .map_err(|_| bad("expected positive world side length"))?;
             cfg.world.width = s;
             cfg.world.height = s;
         }
@@ -499,7 +511,10 @@ pub fn init_v3_checkpoint(
     let world = V3World::new(config)?;
     let bytes = world.encode_checkpoint_v4();
     crate::write_bytes_atomic(out_ckpt, "write checkpoint v4", &bytes)?;
-    Ok((world.organisms().len() as u32, world.state_digest().to_string()))
+    Ok((
+        world.organisms().len() as u32,
+        world.state_digest().to_string(),
+    ))
 }
 
 /// Run the Reference CPU `V3World` for `ticks`, streaming NDJSON reports to `emit`,
@@ -535,7 +550,11 @@ pub fn run_v3_cpu(
     }
     if let Some(dir) = render_dir {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create render dir", dir, &e))?;
-        write_epoch_png(&V3RenderEpoch::from_world(&world), camera, &dir.join(format!("frame_{:06}.png", world.tick().get())))?;
+        write_epoch_png(
+            &V3RenderEpoch::from_world(&world),
+            camera,
+            &dir.join(format!("frame_{:06}.png", world.tick().get())),
+        )?;
     }
 
     let every = report_every.max(1);
@@ -657,10 +676,7 @@ pub fn v3_metal_to_world(
     Ok(world)
 }
 
-fn metal_render_to_epoch(
-    world: &V3World,
-    snap: &V3MetalRenderSnapshot,
-) -> V3RenderEpoch {
+fn metal_render_to_epoch(world: &V3World, snap: &V3MetalRenderSnapshot) -> V3RenderEpoch {
     let cfg = world.config().config();
     let gx = cfg.world.grid_width;
     let gy = cfg.world.grid_height;
@@ -897,7 +913,8 @@ pub fn write_epoch_png(
     out_png: &Path,
 ) -> Result<(), CoreError> {
     let rgba = render_v3_rgba8(epoch, camera);
-    let png = fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
+    let png =
+        fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
     if let Some(parent) = out_png.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -933,16 +950,8 @@ pub fn batch_render_v3_epochs(
     video_out: Option<&Path>,
     fps: u32,
 ) -> Result<usize, CoreError> {
-    let records = batch_render_v3_epochs_with_camera(
-        in_dir,
-        out_dir,
-        camera,
-        None,
-        video_out,
-        fps,
-        0,
-        None,
-    )?;
+    let records =
+        batch_render_v3_epochs_with_camera(in_dir, out_dir, camera, None, video_out, fps, 0, None)?;
     Ok(records.len())
 }
 
@@ -1014,15 +1023,15 @@ pub fn batch_render_v3_epochs_with_camera(
                         let epoch = load_v3_epoch_or_ckpt(path)?;
                         let mut cam = *base_camera;
                         let (center, zoom) = if let Some(cpath) = camera_path {
-                            let view = cpath.at(epoch.tick, [epoch.world_width, epoch.world_height]);
+                            let view =
+                                cpath.at(epoch.tick, [epoch.world_width, epoch.world_height]);
                             cam.center = Some(view.center);
                             cam.zoom = view.zoom;
                             (view.center, view.zoom)
                         } else {
-                            let c = cam.center.unwrap_or([
-                                epoch.world_width * 0.5,
-                                epoch.world_height * 0.5,
-                            ]);
+                            let c = cam
+                                .center
+                                .unwrap_or([epoch.world_width * 0.5, epoch.world_height * 0.5]);
                             (c, cam.zoom)
                         };
                         let out_png = out_dir.join(format!("frame_{idx:06}.png"));

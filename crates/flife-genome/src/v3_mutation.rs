@@ -17,12 +17,12 @@
 //!    and avoidance adaptation.
 //! 5. **Heritable 8D chemistry affinity & asymmetric epigenetic bias mutations**.
 
+use flife_core::CoreError;
 use flife_core::binary16::F16;
 use flife_core::ids::OrganismId;
 use flife_core::model::V3_MOMENT_CHANNELS;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, box_muller, half_open_unit};
 use flife_core::v3::V3MutationConfig;
-use flife_core::CoreError;
 use flife_neural::v3_abi::{V3_INPUT_LEN, V3_REC_LEN};
 use flife_neural::v3_controller::SkipRecurrentShape;
 
@@ -298,7 +298,9 @@ pub fn mutate_v3_genome(
         // 1. Sparse point weight mutations (draw expected count via fast Bernoulli/stride)
         let n_params = shape.total_params;
         if point_weight_prob > 0.0 && point_weight_std > 0.0 {
-            let expected = (point_weight_prob * (n_params as f64)).round().clamp(1.0, 64.0) as u32;
+            let expected = (point_weight_prob * (n_params as f64))
+                .round()
+                .clamp(1.0, 64.0) as u32;
             for _ in 0..expected {
                 let b = next_block();
                 let target = (b[0] as usize) % n_params;
@@ -341,8 +343,9 @@ pub fn mutate_v3_genome(
             let b_bias = next_block();
             let (nb, _) = normal_pair(b_bias[0], b_bias[1]);
             let b_slot = shape.b0_index(h);
-            child.weights_f16[b_slot] =
-                round_f16_clamped(f64::from(child.weights_f16[b_slot].to_f32()) + nb * v3_mut.correlated_std);
+            child.weights_f16[b_slot] = round_f16_clamped(
+                f64::from(child.weights_f16[b_slot].to_f32()) + nb * v3_mut.correlated_std,
+            );
             // Perturb W1[0..52][h]
             let mut o = 0_usize;
             while o < shape.output {
@@ -390,8 +393,7 @@ pub fn mutate_v3_genome(
                 let s_idx = (base_in + dt).min(V3_INPUT_LEN - 1);
                 let slot = shape.w0_index(h_pick, s_idx);
                 let old = f64::from(child.weights_f16[slot].to_f32());
-                child.weights_f16[slot] =
-                    round_f16_clamped(old + n * v3_mut.correlated_std);
+                child.weights_f16[slot] = round_f16_clamped(old + n * v3_mut.correlated_std);
             }
             // Also co-mutate the corresponding morphogen chemotaxis / motor output weight!
             if (2..=9).contains(&triplet_pick) {
@@ -399,8 +401,7 @@ pub fn mutate_v3_genome(
                 let motor_out = 4 + m_ch; // morphogen_chemotaxis[m_ch]
                 let slot_w1 = shape.w1_index(motor_out, h_pick);
                 let old_w1 = f64::from(child.weights_f16[slot_w1].to_f32());
-                child.weights_f16[slot_w1] =
-                    round_f16_clamped(old_w1 + n3 * v3_mut.correlated_std);
+                child.weights_f16[slot_w1] = round_f16_clamped(old_w1 + n3 * v3_mut.correlated_std);
             }
             summary.correlated_channels += 1;
         }

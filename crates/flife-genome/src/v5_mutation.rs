@@ -7,11 +7,11 @@
 //! clean evolutionary exploration on unbonded dispersal/germline births
 //! (`germline_weight_probability` ~ 0.004) plus rare punctuated macro-mutations.
 
+use flife_core::CoreError;
 use flife_core::binary16::F16;
 use flife_core::ids::OrganismId;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
 use flife_core::v5::V5Config;
-use flife_core::CoreError;
 use flife_neural::v5_abi::{
     V5_CHEM_LEN, V5_EREG_LEN, V5_INPUT_LEN, V5_REC_LEN, V5BrainShape, normalize4_v5,
 };
@@ -94,11 +94,10 @@ pub fn founder_v5_genome(
 
     let max_val = f64::from(v5.bonds.max_valence.max(1));
     let base_bud_angle = ((half_open_unit(t1[0]) * 2.0 - 1.0) * std::f64::consts::PI) as f32;
-    let base_valence = (1.5 + half_open_unit(t1[1]) * (max_val - 1.5).max(0.0))
-        .clamp(1.0, max_val) as f32;
-    let base_bond_bias =
-        (v5.bonds.birth_bond_bias + (half_open_unit(t1[2]) * 2.0 - 1.0) * 1.2).clamp(-3.0, 4.0)
-            as f32;
+    let base_valence =
+        (1.5 + half_open_unit(t1[1]) * (max_val - 1.5).max(0.0)).clamp(1.0, max_val) as f32;
+    let base_bond_bias = (v5.bonds.birth_bond_bias + (half_open_unit(t1[2]) * 2.0 - 1.0) * 1.2)
+        .clamp(-3.0, 4.0) as f32;
     // Start founders predominantly grazing with modest hunting/armor variation so
     // initial populations establish cleanly before trophic arms races diverge.
     let base_role_bias = [
@@ -228,20 +227,16 @@ pub fn mutate_v5_genome(
 
         let ts = mu.trait_std * trait_scale;
         let max_val = f64::from(v5.bonds.max_valence.max(1));
-        child.base_bud_angle = wrap_pi(f64::from(child.base_bud_angle) + tri_noise(t1[0]) * ts * 0.6)
-            as f32;
-        child.base_valence =
-            (f64::from(child.base_valence) + tri_noise(t1[1]) * ts * 0.4).clamp(1.0, max_val)
-                as f32;
+        child.base_bud_angle =
+            wrap_pi(f64::from(child.base_bud_angle) + tri_noise(t1[0]) * ts * 0.6) as f32;
+        child.base_valence = (f64::from(child.base_valence) + tri_noise(t1[1]) * ts * 0.4)
+            .clamp(1.0, max_val) as f32;
         child.base_bond_bias =
-            (f64::from(child.base_bond_bias) + tri_noise(t1[2]) * ts * 0.6).clamp(-4.0, 4.0)
-                as f32;
-        child.base_role_bias[0] =
-            (f64::from(child.base_role_bias[0]) + tri_noise(t1[3]) * ts * 0.6).clamp(-4.0, 4.0)
-                as f32;
-        child.base_role_bias[1] =
-            (f64::from(child.base_role_bias[1]) + tri_noise(t3[0]) * ts * 0.6).clamp(-4.0, 4.0)
-                as f32;
+            (f64::from(child.base_bond_bias) + tri_noise(t1[2]) * ts * 0.6).clamp(-4.0, 4.0) as f32;
+        child.base_role_bias[0] = (f64::from(child.base_role_bias[0]) + tri_noise(t1[3]) * ts * 0.6)
+            .clamp(-4.0, 4.0) as f32;
+        child.base_role_bias[1] = (f64::from(child.base_role_bias[1]) + tri_noise(t3[0]) * ts * 0.6)
+            .clamp(-4.0, 4.0) as f32;
         for (slot, &word) in child.epigenetic_kick.iter_mut().zip(t2.iter()) {
             *slot = (f64::from(*slot) + tri_noise(word) * ts * 0.45).clamp(-1.0, 1.0) as f32;
         }
@@ -252,10 +247,7 @@ pub fn mutate_v5_genome(
     } else {
         mu.germline_weight_probability
     };
-    if !fixed_controller
-        && mu.weight_std > 0.0
-        && (base_prob > 0.0 || mu.ereg_probability > 0.0)
-    {
+    if !fixed_controller && mu.weight_std > 0.0 && (base_prob > 0.0 || mu.ereg_probability > 0.0) {
         let macro_blk = rng.block(Address {
             stream: Stream::Mutation,
             entity: parent_id.get(),
@@ -263,13 +255,12 @@ pub fn mutate_v5_genome(
             lane: trait_lane,
             draw: 4,
         });
-        let macro_mult = if !somatic_bonded
-            && half_open_unit(macro_blk[0]) < mu.macro_mutation_probability
-        {
-            3.0
-        } else {
-            1.0
-        };
+        let macro_mult =
+            if !somatic_bonded && half_open_unit(macro_blk[0]) < mu.macro_mutation_probability {
+                3.0
+            } else {
+                1.0
+            };
         let eff_std = mu.weight_std * macro_mult;
         let ereg_prob = if somatic_bonded {
             mu.ereg_probability * 0.2

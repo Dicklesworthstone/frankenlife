@@ -846,7 +846,9 @@ direction = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8]
                 assert!(applied > 0.0);
                 if matches!(commands[0], Intervention::RemoveFieldRegion { .. }) {
                     assert_eq!(
-                        report.closure.flow(flife_core::ledger::Flow::CommandRemoval),
+                        report
+                            .closure
+                            .flow(flife_core::ledger::Flow::CommandRemoval),
                         applied
                     );
                 } else {
@@ -876,7 +878,10 @@ direction = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8]
             );
             assert_eq!(provenance["scheduled_interventions"][1]["carrier"], "trail");
             assert_eq!(provenance["scheduled_interventions"][1]["fraction"], 1.0);
-            assert_eq!(provenance["scheduled_interventions"][2]["carrier"], "nutrient");
+            assert_eq!(
+                provenance["scheduled_interventions"][2]["carrier"],
+                "nutrient"
+            );
             assert_eq!(provenance["scheduled_interventions"][2]["fraction"], 0.5);
             let outcomes = provenance["intervention_outcomes"]
                 .as_array()

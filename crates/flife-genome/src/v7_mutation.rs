@@ -150,7 +150,11 @@ pub fn mutate_v7_child(
     // and `interact_k` (zero self-cannibalism!), reserving speciation & matrix mutation for
     // germline spore/bud divisions!
     let (p_w, k_std, g_std) = if is_somatic {
-        (v7.ecology.somatic_weight_probability as f32, 0.0_f32, 0.0_f32)
+        (
+            v7.ecology.somatic_weight_probability as f32,
+            0.0_f32,
+            0.0_f32,
+        )
     } else {
         (
             v7.ecology.germline_weight_probability as f32,

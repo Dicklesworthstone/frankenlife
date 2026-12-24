@@ -168,12 +168,20 @@ fn v4_gate_g4_cpu_vs_apple_metal_full_multicellular_parity() {
     assert!(pop_rel <= 0.02, "population rel diff too high: {pop_rel}");
     assert!(tot_rel < 2e-3, "total energy rel diff too high: {tot_rel}");
     assert!(fe_rel < 2e-3, "field energy rel diff too high: {fe_rel}");
-    assert!(contact_diff < 0.05, "mean_contacts diff too high: {contact_diff}");
-    assert!(epi_diff < 5e-3, "epigenetic_divergence diff too high: {epi_diff}");
+    assert!(
+        contact_diff < 0.05,
+        "mean_contacts diff too high: {contact_diff}"
+    );
+    assert!(
+        epi_diff < 5e-3,
+        "epigenetic_divergence diff too high: {epi_diff}"
+    );
     assert!(adh_diff < 5e-3 && arm_diff < 5e-3 && bite_diff < 5e-3);
 
     // Verify Metal -> Checkpoint v6 -> CPU resume closes INV-03 cleanly!
-    cpu.field_mut().raw_planes_mut().copy_from_slice(&m_snap.field);
+    cpu.field_mut()
+        .raw_planes_mut()
+        .copy_from_slice(&m_snap.field);
     cpu.replace_state(
         Tick::new(m_snap.tick),
         m_snap.next_organism_id,
@@ -233,7 +241,10 @@ fn v4_gate_g4_active_mitosis_gap_predation_and_ablation_parity() {
     let cpu_rep = cpu_last.expect("30 steps ran");
     let m_sum = metal.read_summary().expect("metal summary");
 
-    assert!(cpu_births > 10, "expected active births on CPU, got {cpu_births}");
+    assert!(
+        cpu_births > 10,
+        "expected active births on CPU, got {cpu_births}"
+    );
     assert!(
         m_sum.births_window > 10,
         "expected active births on Metal, got {}",
@@ -248,8 +259,14 @@ fn v4_gate_g4_active_mitosis_gap_predation_and_ablation_parity() {
         "[V4 Metal G4] mitosis+predation (30t): cpu_pop={} (births={}) metal_pop={} (births={}) tot_rel={tot_rel:.3e} pop_rel={pop_rel:.3e}",
         cpu_rep.population, cpu_births, m_sum.population, m_sum.births_window
     );
-    assert!(tot_rel < 5e-3, "total energy diverged during active mitosis: {tot_rel}");
-    assert!(pop_rel < 0.05, "population diverged during active mitosis: {pop_rel}");
+    assert!(
+        tot_rel < 5e-3,
+        "total energy diverged during active mitosis: {tot_rel}"
+    );
+    assert!(
+        pop_rel < 0.05,
+        "population diverged during active mitosis: {pop_rel}"
+    );
 
     // Targeted single-organism weight inspection matches full snapshot bit-for-bit without reading field.
     let full = metal.download_snapshot().expect("v4 download_snapshot");

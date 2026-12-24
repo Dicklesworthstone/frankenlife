@@ -339,14 +339,23 @@ fn v5_exact_newtons_third_law_on_stretch_damping_steric_and_bending() {
     // every force is strictly internal -> linear momentum MUST be conserved to < 1e-11!
     let custom = default_v5_section()
         .replace("drag_parallel = 1.0", "drag_parallel = 0.0")
-        .replace("anisotropic_drag_ratio = 2.2", "anisotropic_drag_ratio = 1.0")
+        .replace(
+            "anisotropic_drag_ratio = 2.2",
+            "anisotropic_drag_ratio = 1.0",
+        )
         .replace("max_acceleration = 16.0", "max_acceleration = 0.0")
         .replace("turn_rate_limit = 6.0", "turn_rate_limit = 0.0");
     let toml = make_v5_toml(&custom)
-        .replace(r#"model = "field-ecology-v5""#, r#"model = "field-ecology-v5-chemistry-only""#)
+        .replace(
+            r#"model = "field-ecology-v5""#,
+            r#"model = "field-ecology-v5-chemistry-only""#,
+        )
         .replace("initial_count = 32", "initial_count = 3")
         .replace("initial_energy = 12.0", "initial_energy = 3.0")
-        .replace("maximum_attempt_rate_per_second = 4.0", "maximum_attempt_rate_per_second = 0.0001");
+        .replace(
+            "maximum_attempt_rate_per_second = 4.0",
+            "maximum_attempt_rate_per_second = 0.0001",
+        );
     let cfg = RunConfig::from_toml(&toml).expect("parse v5");
     let val = validate(cfg).expect("validate v5");
     let mut world = V5World::new(val).expect("new v5");
@@ -369,10 +378,26 @@ fn v5_exact_newtons_third_law_on_stretch_damping_steric_and_bending() {
         orgs[0].muscle_bend = 0.6;
         orgs[1].muscle_bend = -0.8;
         orgs[2].muscle_stretch = 0.5;
-        orgs[0].bonds[0] = V5Bond { partner_slot: 1, partner_id: id1, rest_angle: 0.0 };
-        orgs[1].bonds[0] = V5Bond { partner_slot: 0, partner_id: id0, rest_angle: PI as f32 };
-        orgs[1].bonds[1] = V5Bond { partner_slot: 2, partner_id: id2, rest_angle: 0.0 };
-        orgs[2].bonds[0] = V5Bond { partner_slot: 1, partner_id: id1, rest_angle: PI as f32 };
+        orgs[0].bonds[0] = V5Bond {
+            partner_slot: 1,
+            partner_id: id1,
+            rest_angle: 0.0,
+        };
+        orgs[1].bonds[0] = V5Bond {
+            partner_slot: 0,
+            partner_id: id0,
+            rest_angle: PI as f32,
+        };
+        orgs[1].bonds[1] = V5Bond {
+            partner_slot: 2,
+            partner_id: id2,
+            rest_angle: 0.0,
+        };
+        orgs[2].bonds[0] = V5Bond {
+            partner_slot: 1,
+            partner_id: id1,
+            rest_angle: PI as f32,
+        };
         for o in orgs.iter_mut() {
             o.energy = 3.0; // below repro threshold so no births
         }
@@ -418,7 +443,10 @@ fn v5_resistive_force_theory_bending_wave_propels_swimmer_with_zero_thruster() {
             )
             .replace("initial_count = 32", "initial_count = 10")
             .replace("initial_energy = 12.0", "initial_energy = 2.5")
-            .replace("basal_energy_per_second = 0.85", "basal_energy_per_second = 0.05")
+            .replace(
+                "basal_energy_per_second = 0.85",
+                "basal_energy_per_second = 0.05",
+            )
             .replace(
                 "maximum_attempt_rate_per_second = 4.0",
                 "maximum_attempt_rate_per_second = 0.0001",
@@ -469,8 +497,7 @@ fn v5_resistive_force_theory_bending_wave_propels_swimmer_with_zero_thruster() {
             }
             let _ = world.step().expect("step");
         }
-        let end_x: f64 =
-            world.organisms().iter().map(|o| o.position[0]).sum::<f64>() / (n as f64);
+        let end_x: f64 = world.organisms().iter().map(|o| o.position[0]).sum::<f64>() / (n as f64);
         (end_x - start_x).abs()
     };
 
@@ -607,14 +634,23 @@ fn v5_inv05_simultaneous_vascular_and_predation_never_creates_energy() {
     let toml = make_v5_toml(&format!(
         "{}\n",
         default_v5_section()
-            .replace("enabled = true\nmode = \"pockets\"", "enabled = false\nmode = \"pockets\"")
-            .replace("bite_rate_per_second = 55.0", "bite_rate_per_second = 400.0")
+            .replace(
+                "enabled = true\nmode = \"pockets\"",
+                "enabled = false\nmode = \"pockets\""
+            )
+            .replace(
+                "bite_rate_per_second = 55.0",
+                "bite_rate_per_second = 400.0"
+            )
             .replace("atp_conductance = 45.0", "atp_conductance = 200.0")
     ))
     .replace("initial_count = 32", "initial_count = 4")
     .replace("energy_per_cell = 4.0", "energy_per_cell = 0.0")
     .replace("decay_per_second = 0.05", "decay_per_second = 0.0")
-    .replace("basal_energy_per_second = 0.85", "basal_energy_per_second = 0.0");
+    .replace(
+        "basal_energy_per_second = 0.85",
+        "basal_energy_per_second = 0.0",
+    );
 
     let cfg = RunConfig::from_toml(&toml).expect("parse inv05 regression");
     let val = validate(cfg).expect("validate inv05 regression");

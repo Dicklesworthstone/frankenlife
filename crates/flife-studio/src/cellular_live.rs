@@ -1221,115 +1221,140 @@ impl CellularEngine {
             }
             Self::V7Cpu { world } => {
                 let tick = world.tick().get();
-                Ok(world.organisms().iter().find(|o| o.id.get() == id).map(|o| {
-                    let mut traits = Vec::with_capacity(20);
-                    traits.extend_from_slice(&o.genome.gene_id);
-                    traits.extend_from_slice(&o.genome.interact_k);
-                    CellularWeightDump {
-                        tick,
-                        id: o.id.get(),
-                        lineage: o.lineage.get(),
-                        generation: o.generation,
-                        genome_traits: traits,
-                        weights_f16_bits: o.genome.weights_f16.clone(),
-                    }
-                }))
+                Ok(world
+                    .organisms()
+                    .iter()
+                    .find(|o| o.id.get() == id)
+                    .map(|o| {
+                        let mut traits = Vec::with_capacity(20);
+                        traits.extend_from_slice(&o.genome.gene_id);
+                        traits.extend_from_slice(&o.genome.interact_k);
+                        CellularWeightDump {
+                            tick,
+                            id: o.id.get(),
+                            lineage: o.lineage.get(),
+                            generation: o.generation,
+                            genome_traits: traits,
+                            weights_f16_bits: o.genome.weights_f16.clone(),
+                        }
+                    }))
             }
             Self::V6Metal { engine, .. } => {
                 let tick = engine.tick();
-                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
-                    tick,
-                    id: o.id,
-                    lineage: o.lineage,
-                    generation: o.generation,
-                    genome_traits: o.base_chem.to_vec(),
-                    weights_f16_bits: o.weights_f16,
-                }))
+                Ok(engine
+                    .inspect_organism_weights(id)?
+                    .map(|o| CellularWeightDump {
+                        tick,
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: o.generation,
+                        genome_traits: o.base_chem.to_vec(),
+                        weights_f16_bits: o.weights_f16,
+                    }))
             }
             Self::V6Cpu { world } => {
                 let tick = world.tick().get();
-                Ok(world.organisms().iter().find(|o| o.id.get() == id).map(|o| {
-                    CellularWeightDump {
+                Ok(world
+                    .organisms()
+                    .iter()
+                    .find(|o| o.id.get() == id)
+                    .map(|o| CellularWeightDump {
                         tick,
                         id: o.id.get(),
                         lineage: o.lineage.get(),
                         generation: o.generation,
                         genome_traits: o.genome.base_chem.to_vec(),
                         weights_f16_bits: o.genome.weights_f16.clone(),
-                    }
-                }))
+                    }))
             }
             Self::V5Metal { engine, .. } => {
                 let tick = engine.tick();
-                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
-                    tick,
-                    id: o.id,
-                    lineage: o.lineage,
-                    generation: o.generation,
-                    genome_traits: o.base_chem.to_vec(),
-                    weights_f16_bits: o.weights_f16,
-                }))
+                Ok(engine
+                    .inspect_organism_weights(id)?
+                    .map(|o| CellularWeightDump {
+                        tick,
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: o.generation,
+                        genome_traits: o.base_chem.to_vec(),
+                        weights_f16_bits: o.weights_f16,
+                    }))
             }
             Self::V5Cpu { world } => {
                 let tick = world.tick().get();
-                Ok(world.organisms().iter().find(|o| o.id.get() == id).map(|o| {
-                    CellularWeightDump {
+                Ok(world
+                    .organisms()
+                    .iter()
+                    .find(|o| o.id.get() == id)
+                    .map(|o| CellularWeightDump {
                         tick,
                         id: o.id.get(),
                         lineage: o.lineage.get(),
                         generation: o.generation,
                         genome_traits: o.genome.base_chem.to_vec(),
                         weights_f16_bits: o.genome.weights_f16.clone(),
-                    }
-                }))
+                    }))
             }
             Self::V4Metal { engine, .. } => {
                 let tick = engine.tick();
-                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
-                    tick,
-                    id: o.id,
-                    lineage: o.lineage,
-                    generation: 0,
-                    genome_traits: o.base_chem.to_vec(),
-                    weights_f16_bits: o.weights_f16,
-                }))
+                Ok(engine
+                    .inspect_organism_weights(id)?
+                    .map(|o| CellularWeightDump {
+                        tick,
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: 0,
+                        genome_traits: o.base_chem.to_vec(),
+                        weights_f16_bits: o.weights_f16,
+                    }))
             }
             Self::V4Cpu { world } => {
                 let tick = world.tick().get();
-                Ok(world.organisms().iter().find(|o| o.id.get() == id).map(|o| {
-                    CellularWeightDump {
+                Ok(world
+                    .organisms()
+                    .iter()
+                    .find(|o| o.id.get() == id)
+                    .map(|o| CellularWeightDump {
                         tick,
                         id: o.id.get(),
                         lineage: o.lineage.get(),
                         generation: 0,
                         genome_traits: o.genome.base_chem.to_vec(),
                         weights_f16_bits: o.genome.weights_f16.clone(),
-                    }
-                }))
+                    }))
             }
             Self::V3Metal { engine, .. } => {
                 let tick = engine.tick();
-                Ok(engine.inspect_organism_weights(id)?.map(|o| CellularWeightDump {
-                    tick,
-                    id: o.id,
-                    lineage: o.lineage,
-                    generation: o.generation,
-                    genome_traits: o.affinity.iter().map(|&v| v as f32).collect(),
-                    weights_f16_bits: o.weights_f16.iter().map(|w| w.to_bits()).collect(),
-                }))
+                Ok(engine
+                    .inspect_organism_weights(id)?
+                    .map(|o| CellularWeightDump {
+                        tick,
+                        id: o.id,
+                        lineage: o.lineage,
+                        generation: o.generation,
+                        genome_traits: o.affinity.iter().map(|&v| v as f32).collect(),
+                        weights_f16_bits: o.weights_f16.iter().map(|w| w.to_bits()).collect(),
+                    }))
             }
             Self::V3Cpu { world } => {
                 let tick = world.tick().get();
-                Ok(world.organisms().iter().find(|o| o.id.get() == id).map(|o| {
-                    CellularWeightDump {
+                Ok(world
+                    .organisms()
+                    .iter()
+                    .find(|o| o.id.get() == id)
+                    .map(|o| CellularWeightDump {
                         tick,
                         id: o.id.get(),
                         lineage: o.lineage.get(),
                         generation: o.generation.get(),
                         genome_traits: o.genome.affinity.iter().map(|&v| v as f32).collect(),
-                        weights_f16_bits: o.genome.weights_f16.iter().map(|w| w.to_bits()).collect(),
-                    }
-                }))
+                        weights_f16_bits: o
+                            .genome
+                            .weights_f16
+                            .iter()
+                            .map(|w| w.to_bits())
+                            .collect(),
+                    }))
             }
         }
     }
@@ -1561,20 +1586,21 @@ impl CellularEngine {
                 let planes = &world.field.planes;
                 let e_amb = &planes[V7_PLANE_E_AMB * cells_n..(V7_PLANE_E_AMB + 1) * cells_n];
                 let e_org = &planes[V7_PLANE_E_ORG * cells_n..(V7_PLANE_E_ORG + 1) * cells_n];
-                let energy: Vec<f32> = e_amb
-                    .iter()
-                    .zip(e_org.iter())
-                    .map(|(a, b)| a + b)
-                    .collect();
+                let energy: Vec<f32> = e_amb.iter().zip(e_org.iter()).map(|(a, b)| a + b).collect();
                 let barrier: Vec<f32> = world
                     .field
                     .barrier
                     .iter()
                     .map(|&b| if b != 0 { 1.0_f32 } else { 0.0_f32 })
                     .collect();
-                let morph0 = planes[V7_PLANE_SCENT0 * cells_n..(V7_PLANE_SCENT0 + 1) * cells_n].to_vec();
-                let morph1 = planes[(V7_PLANE_SCENT0 + 1) * cells_n..(V7_PLANE_SCENT0 + 2) * cells_n].to_vec();
-                let morph2 = planes[(V7_PLANE_SCENT0 + 2) * cells_n..(V7_PLANE_SCENT0 + 3) * cells_n].to_vec();
+                let morph0 =
+                    planes[V7_PLANE_SCENT0 * cells_n..(V7_PLANE_SCENT0 + 1) * cells_n].to_vec();
+                let morph1 = planes
+                    [(V7_PLANE_SCENT0 + 1) * cells_n..(V7_PLANE_SCENT0 + 2) * cells_n]
+                    .to_vec();
+                let morph2 = planes
+                    [(V7_PLANE_SCENT0 + 2) * cells_n..(V7_PLANE_SCENT0 + 3) * cells_n]
+                    .to_vec();
                 let population = orgs.len();
                 Ok(CellularSnapshot {
                     tick: world.tick().get(),
@@ -1651,14 +1677,13 @@ impl CellularEngine {
                 };
                 let e_amb = &field[V6_PLANE_E_AMB * cells_n..(V6_PLANE_E_AMB + 1) * cells_n];
                 let e_org = &field[V6_PLANE_E_ORG * cells_n..(V6_PLANE_E_ORG + 1) * cells_n];
-                let energy: Vec<f32> = e_amb
-                    .iter()
-                    .zip(e_org.iter())
-                    .map(|(a, b)| a + b)
-                    .collect();
-                let morph0 = field[V6_PLANE_CHEM0 * cells_n..(V6_PLANE_CHEM0 + 1) * cells_n].to_vec();
-                let morph1 = field[(V6_PLANE_CHEM0 + 1) * cells_n..(V6_PLANE_CHEM0 + 2) * cells_n].to_vec();
-                let morph2 = field[(V6_PLANE_CHEM0 + 2) * cells_n..(V6_PLANE_CHEM0 + 3) * cells_n].to_vec();
+                let energy: Vec<f32> = e_amb.iter().zip(e_org.iter()).map(|(a, b)| a + b).collect();
+                let morph0 =
+                    field[V6_PLANE_CHEM0 * cells_n..(V6_PLANE_CHEM0 + 1) * cells_n].to_vec();
+                let morph1 =
+                    field[(V6_PLANE_CHEM0 + 1) * cells_n..(V6_PLANE_CHEM0 + 2) * cells_n].to_vec();
+                let morph2 =
+                    field[(V6_PLANE_CHEM0 + 2) * cells_n..(V6_PLANE_CHEM0 + 3) * cells_n].to_vec();
                 let population = orgs.len();
                 Ok(CellularSnapshot {
                     tick: engine.tick(),
@@ -1730,20 +1755,19 @@ impl CellularEngine {
                 let planes = &world.field.planes;
                 let e_amb = &planes[V6_PLANE_E_AMB * cells_n..(V6_PLANE_E_AMB + 1) * cells_n];
                 let e_org = &planes[V6_PLANE_E_ORG * cells_n..(V6_PLANE_E_ORG + 1) * cells_n];
-                let energy: Vec<f32> = e_amb
-                    .iter()
-                    .zip(e_org.iter())
-                    .map(|(a, b)| a + b)
-                    .collect();
+                let energy: Vec<f32> = e_amb.iter().zip(e_org.iter()).map(|(a, b)| a + b).collect();
                 let barrier: Vec<f32> = world
                     .field
                     .barrier
                     .iter()
                     .map(|&b| if b != 0 { 1.0_f32 } else { 0.0_f32 })
                     .collect();
-                let morph0 = planes[V6_PLANE_CHEM0 * cells_n..(V6_PLANE_CHEM0 + 1) * cells_n].to_vec();
-                let morph1 = planes[(V6_PLANE_CHEM0 + 1) * cells_n..(V6_PLANE_CHEM0 + 2) * cells_n].to_vec();
-                let morph2 = planes[(V6_PLANE_CHEM0 + 2) * cells_n..(V6_PLANE_CHEM0 + 3) * cells_n].to_vec();
+                let morph0 =
+                    planes[V6_PLANE_CHEM0 * cells_n..(V6_PLANE_CHEM0 + 1) * cells_n].to_vec();
+                let morph1 =
+                    planes[(V6_PLANE_CHEM0 + 1) * cells_n..(V6_PLANE_CHEM0 + 2) * cells_n].to_vec();
+                let morph2 =
+                    planes[(V6_PLANE_CHEM0 + 2) * cells_n..(V6_PLANE_CHEM0 + 3) * cells_n].to_vec();
                 let population = orgs.len();
                 Ok(CellularSnapshot {
                     tick: world.tick().get(),
@@ -1826,13 +1850,21 @@ impl CellularEngine {
                     cell_radius: *cell_radius,
                     orgs,
                     gpu_frame: None,
-                    energy: field[V5_ENERGY_PLANE * cells_n..(V5_ENERGY_PLANE + 1) * cells_n].to_vec(),
-                    barrier: field[V5_BARRIER_PLANE * cells_n..(V5_BARRIER_PLANE + 1) * cells_n].to_vec(),
+                    energy: field[V5_ENERGY_PLANE * cells_n..(V5_ENERGY_PLANE + 1) * cells_n]
+                        .to_vec(),
+                    barrier: field[V5_BARRIER_PLANE * cells_n..(V5_BARRIER_PLANE + 1) * cells_n]
+                        .to_vec(),
                     pressure: Vec::new(),
                     vorticity: Vec::new(),
-                    morph0: field[V5_FIRST_CHEM_PLANE * cells_n..(V5_FIRST_CHEM_PLANE + 1) * cells_n].to_vec(),
-                    morph1: field[(V5_FIRST_CHEM_PLANE + 1) * cells_n..(V5_FIRST_CHEM_PLANE + 2) * cells_n].to_vec(),
-                    morph2: field[(V5_FIRST_CHEM_PLANE + 2) * cells_n..(V5_FIRST_CHEM_PLANE + 3) * cells_n].to_vec(),
+                    morph0: field
+                        [V5_FIRST_CHEM_PLANE * cells_n..(V5_FIRST_CHEM_PLANE + 1) * cells_n]
+                        .to_vec(),
+                    morph1: field
+                        [(V5_FIRST_CHEM_PLANE + 1) * cells_n..(V5_FIRST_CHEM_PLANE + 2) * cells_n]
+                        .to_vec(),
+                    morph2: field
+                        [(V5_FIRST_CHEM_PLANE + 2) * cells_n..(V5_FIRST_CHEM_PLANE + 3) * cells_n]
+                        .to_vec(),
                     protease: Vec::new(),
                     epi_div: epi_sum * inv_n,
                     mean_contacts: contact_sum * inv_n,
@@ -1896,13 +1928,21 @@ impl CellularEngine {
                     cell_radius,
                     orgs,
                     gpu_frame: None,
-                    energy: planes[V5_ENERGY_PLANE * cells_n..(V5_ENERGY_PLANE + 1) * cells_n].to_vec(),
-                    barrier: planes[V5_BARRIER_PLANE * cells_n..(V5_BARRIER_PLANE + 1) * cells_n].to_vec(),
+                    energy: planes[V5_ENERGY_PLANE * cells_n..(V5_ENERGY_PLANE + 1) * cells_n]
+                        .to_vec(),
+                    barrier: planes[V5_BARRIER_PLANE * cells_n..(V5_BARRIER_PLANE + 1) * cells_n]
+                        .to_vec(),
                     pressure: Vec::new(),
                     vorticity: Vec::new(),
-                    morph0: planes[V5_FIRST_CHEM_PLANE * cells_n..(V5_FIRST_CHEM_PLANE + 1) * cells_n].to_vec(),
-                    morph1: planes[(V5_FIRST_CHEM_PLANE + 1) * cells_n..(V5_FIRST_CHEM_PLANE + 2) * cells_n].to_vec(),
-                    morph2: planes[(V5_FIRST_CHEM_PLANE + 2) * cells_n..(V5_FIRST_CHEM_PLANE + 3) * cells_n].to_vec(),
+                    morph0: planes
+                        [V5_FIRST_CHEM_PLANE * cells_n..(V5_FIRST_CHEM_PLANE + 1) * cells_n]
+                        .to_vec(),
+                    morph1: planes
+                        [(V5_FIRST_CHEM_PLANE + 1) * cells_n..(V5_FIRST_CHEM_PLANE + 2) * cells_n]
+                        .to_vec(),
+                    morph2: planes
+                        [(V5_FIRST_CHEM_PLANE + 2) * cells_n..(V5_FIRST_CHEM_PLANE + 3) * cells_n]
+                        .to_vec(),
                     protease: Vec::new(),
                     epi_div: epi_sum * inv_n,
                     mean_contacts: contact_sum * inv_n,
@@ -1985,7 +2025,12 @@ impl CellularEngine {
             Self::V4Cpu { world } => {
                 let f = world.field();
                 let g = f.grid();
-                let e_scale = world.config().config().sensors.internal_energy_scale.max(1e-6);
+                let e_scale = world
+                    .config()
+                    .config()
+                    .sensors
+                    .internal_energy_scale
+                    .max(1e-6);
                 let mut orgs = Vec::with_capacity(world.organisms().len());
                 let mut epi_sum = 0.0_f64;
                 let mut contact_sum = 0.0_f64;
@@ -2114,7 +2159,12 @@ impl CellularEngine {
             Self::V3Cpu { world } => {
                 let f = world.field();
                 let g = f.grid();
-                let e_scale = world.config().config().sensors.internal_energy_scale.max(1e-6);
+                let e_scale = world
+                    .config()
+                    .config()
+                    .sensors
+                    .internal_energy_scale
+                    .max(1e-6);
                 let mut orgs = Vec::with_capacity(world.organisms().len());
                 for o in world.organisms() {
                     let en = (o.energy / (o.energy + e_scale)).clamp(0.0, 1.0) as f32;
@@ -2221,8 +2271,9 @@ fn build_engine(
 ) -> Result<(CellularEngine, InitMeta), CoreError> {
     if kind.is_checkpoint() && !options.ab_switches.is_empty() {
         return Err(CoreError::IncompatibleCheckpoint {
-            reason: "founding `--ab` overrides are refused when opening a sealed checkpoint (INV-14)"
-                .to_owned(),
+            reason:
+                "founding `--ab` overrides are refused when opening a sealed checkpoint (INV-14)"
+                    .to_owned(),
         });
     }
     let want_metal = !matches!(
@@ -2409,7 +2460,12 @@ fn build_engine(
                 v7_exposure,
                 initial_color,
             };
-            Ok((CellularEngine::V7Cpu { world: Box::new(world) }, meta))
+            Ok((
+                CellularEngine::V7Cpu {
+                    world: Box::new(world),
+                },
+                meta,
+            ))
         }
         CellularKind::V6Config | CellularKind::V6Checkpoint => {
             let overrides = if kind == CellularKind::V6Checkpoint {
@@ -2517,7 +2573,12 @@ fn build_engine(
                 v7_exposure: 1.0,
                 initial_color,
             };
-            Ok((CellularEngine::V6Cpu { world: Box::new(world) }, meta))
+            Ok((
+                CellularEngine::V6Cpu {
+                    world: Box::new(world),
+                },
+                meta,
+            ))
         }
         CellularKind::V5Config | CellularKind::V5Checkpoint => {
             let overrides = if kind == CellularKind::V5Checkpoint {
@@ -2610,7 +2671,12 @@ fn build_engine(
                 v7_exposure: 1.0,
                 initial_color,
             };
-            Ok((CellularEngine::V5Cpu { world: Box::new(world) }, meta))
+            Ok((
+                CellularEngine::V5Cpu {
+                    world: Box::new(world),
+                },
+                meta,
+            ))
         }
         CellularKind::V4Config | CellularKind::V4Checkpoint => {
             let world = if kind == CellularKind::V4Checkpoint {
@@ -2718,7 +2784,12 @@ fn build_engine(
                 v7_exposure: 1.0,
                 initial_color,
             };
-            Ok((CellularEngine::V4Cpu { world: Box::new(world) }, meta))
+            Ok((
+                CellularEngine::V4Cpu {
+                    world: Box::new(world),
+                },
+                meta,
+            ))
         }
         CellularKind::V3Config | CellularKind::V3Checkpoint => {
             let world = if kind == CellularKind::V3Checkpoint {
@@ -2847,7 +2918,12 @@ fn build_engine(
                 v7_exposure: 1.0,
                 initial_color,
             };
-            Ok((CellularEngine::V3Cpu { world: Box::new(world) }, meta))
+            Ok((
+                CellularEngine::V3Cpu {
+                    world: Box::new(world),
+                },
+                meta,
+            ))
         }
     }
 }
@@ -3001,9 +3077,9 @@ fn spawn_worker(
                                         if shared.v7_track_gen.load(Ordering::Acquire) == req_gen
                                             && tg.is_some_and(|(cur_gen, _, _)| cur_gen == req_gen)
                                         {
-                                            *tg = updated
-                                                .as_ref()
-                                                .map(|c| (req_gen, c.id, fb_lin.map(|_| c.lineage)));
+                                            *tg = updated.as_ref().map(|c| {
+                                                (req_gen, c.id, fb_lin.map(|_| c.lineage))
+                                            });
                                         }
                                     }
                                     if let Ok(mut ig) = shared.v7_inspected.lock() {
@@ -3168,10 +3244,7 @@ fn gpu_rgba8_to_texture(
     })
 }
 
-fn v7_camera_quad(
-    viewport: &Viewport,
-    req: V7RenderRequest,
-) -> Result<SurfaceMesh, CoreError> {
+fn v7_camera_quad(viewport: &Viewport, req: V7RenderRequest) -> Result<SurfaceMesh, CoreError> {
     let extent = viewport.extent();
     let cur = viewport.center();
     // Place the GPU frame at the minimal wrapped offset between its rendered camera center
@@ -3267,7 +3340,11 @@ fn build_field_texture(
             CellularFieldLayer::Protease => {
                 let raw = snap.protease.get(i).copied().unwrap_or(0.0);
                 let v = (raw / max_prot).clamp(0.0, 1.0).sqrt();
-                [0.008 + 0.92 * v, 0.006 + 0.28 * v * v, 0.016 + 0.72 * v.powf(0.8)]
+                [
+                    0.008 + 0.92 * v,
+                    0.006 + 0.28 * v * v,
+                    0.016 + 0.72 * v.powf(0.8),
+                ]
             }
             CellularFieldLayer::Energy => {
                 let v = (snap.energy.get(i).copied().unwrap_or(0.0) / max_e)
@@ -3403,8 +3480,8 @@ pub fn run_cellular_studio(
         ),
     };
 
-    let mut viewport = Viewport::fit(meta.world, init_drawable)?
-        .with_pixels_per_point(init_scale)?;
+    let mut viewport =
+        Viewport::fit(meta.world, init_drawable)?.with_pixels_per_point(init_scale)?;
     let font = HudFont::bundled()?;
     let srgb_lut = srgb_u8_lut();
     let prep_threads = options
@@ -3418,7 +3495,12 @@ pub fn run_cellular_studio(
         });
 
     let mut color_mode = options.color_override.unwrap_or(meta.initial_color);
-    if !meta.is_v4 && !matches!(color_mode, CellularColorMode::Expressed | CellularColorMode::Lineage) {
+    if !meta.is_v4
+        && !matches!(
+            color_mode,
+            CellularColorMode::Expressed | CellularColorMode::Lineage
+        )
+    {
         color_mode = CellularColorMode::Expressed;
     }
     let mut field_layer = options
@@ -3632,7 +3714,10 @@ pub fn run_cellular_studio(
         for ev in &events {
             match ev {
                 InputEvent::Resized(metrics) => {
-                    let dw = [metrics.drawable_width.max(1), metrics.drawable_height.max(1)];
+                    let dw = [
+                        metrics.drawable_width.max(1),
+                        metrics.drawable_height.max(1),
+                    ];
                     logical_dims = [
                         metrics.logical_width.max(1.0),
                         metrics.logical_height.max(1.0),
@@ -3679,7 +3764,10 @@ pub fn run_cellular_studio(
                                     ui_track_gen =
                                         shared.v7_track_gen.fetch_add(1, Ordering::AcqRel) + 1;
                                     if let Ok(mut pg) = shared.v7_inspect_pick.lock() {
-                                        *pg = Some((ui_track_gen, [world_pt[0], world_pt[1], pick_radius]));
+                                        *pg = Some((
+                                            ui_track_gen,
+                                            [world_pt[0], world_pt[1], pick_radius],
+                                        ));
                                     }
                                 } else if let Some(snap) = last_snap.as_ref() {
                                     let picked = inspect_nearest_in_rows(
@@ -3931,8 +4019,7 @@ pub fn run_cellular_studio(
                 if res_gen == ui_track_gen {
                     match maybe_cell {
                         Some(cell) => {
-                            let changed_id =
-                                selected_cell.as_ref().is_none_or(|p| p.id != cell.id);
+                            let changed_id = selected_cell.as_ref().is_none_or(|p| p.id != cell.id);
                             if cell.handed_off {
                                 status_banner = Some((
                                     cell.heir_banner(),
@@ -4177,13 +4264,16 @@ pub fn run_cellular_studio(
                     None => true,
                 };
                 if need_gpu_tex {
-                    let tex = gpu_rgba8_to_texture(gpu_f.width, gpu_f.height, &gpu_f.rgba, &srgb_lut)?;
+                    let tex =
+                        gpu_rgba8_to_texture(gpu_f.width, gpu_f.height, &gpu_f.rgba, &srgb_lut)?;
                     cached_gpu_tex = Some((snap.tick, gpu_f.req, tex));
                 }
                 v7_quad_slot = Some(v7_camera_quad(&viewport, gpu_f.req)?);
             } else {
                 let need_tex = match &cached_tex {
-                    Some((t, l, b, _)) => *t != snap.tick || *l != field_layer || *b != show_barriers,
+                    Some((t, l, b, _)) => {
+                        *t != snap.tick || *l != field_layer || *b != show_barriers
+                    }
                     None => true,
                 };
                 if need_tex {
@@ -4193,7 +4283,8 @@ pub fn run_cellular_studio(
                 field_quad_slot = Some(centered_periodic_quad(&viewport)?);
 
                 // Lower organisms into GPU DotCloudDraw
-                let dot_r = dot_radius_with(&viewport, DOT_RADIUS_MIN_POINTS, Some(snap.cell_radius));
+                let dot_r =
+                    dot_radius_with(&viewport, DOT_RADIUS_MIN_POINTS, Some(snap.cell_radius));
                 let color_str = color_mode.name();
                 dots.clear();
                 halos.clear();
@@ -4270,19 +4361,18 @@ pub fn run_cellular_studio(
                 ..DotCloudDraw::new(&halos)
             };
 
-            let selection_ring_mesh: Option<SurfaceMesh> = if show_hud
-                && let Some(ref cell) = selected_cell
-            {
-                let cell_r = if cell.radius > 0.0 {
-                    cell.radius
+            let selection_ring_mesh: Option<SurfaceMesh> =
+                if show_hud && let Some(ref cell) = selected_cell {
+                    let cell_r = if cell.radius > 0.0 {
+                        cell.radius
+                    } else {
+                        snap.cell_radius
+                    };
+                    let reticle_r = dot_radius_with(&viewport, DOT_RADIUS_MIN_POINTS, Some(cell_r));
+                    selection_ring_around(&viewport, cell.position, reticle_r).ok()
                 } else {
-                    snap.cell_radius
+                    None
                 };
-                let reticle_r = dot_radius_with(&viewport, DOT_RADIUS_MIN_POINTS, Some(cell_r));
-                selection_ring_around(&viewport, cell.position, reticle_r).ok()
-            } else {
-                None
-            };
 
             let mut draws: Vec<ThreeDDraw<'_>> = Vec::with_capacity(8);
             if let (Some(q), Some((_, _, tex))) = (&v7_quad_slot, &cached_gpu_tex) {
@@ -4304,9 +4394,7 @@ pub fn run_cellular_studio(
                     ..SurfaceDraw::new(ring)
                 }));
             }
-            if show_hud
-                && let Some((_, plate, glyphs)) = &cached_hud
-            {
+            if show_hud && let Some((_, plate, glyphs)) = &cached_hud {
                 draws.push(ThreeDDraw::Surface(SurfaceDraw {
                     shading: [0.0; 3],
                     depth_test: false,
@@ -4343,8 +4431,8 @@ pub fn run_cellular_studio(
                 detail: err.to_string(),
             })?;
             if use_bloom {
-                let sigma = (BLOOM_SIGMA_POINTS * viewport.pixels_per_point())
-                    .min(BLOOM_SIGMA_MAX_PIXELS);
+                let sigma =
+                    (BLOOM_SIGMA_POINTS * viewport.pixels_per_point()).min(BLOOM_SIGMA_MAX_PIXELS);
                 if let Ok(bloom) = Bloom::new(0.28, sigma) {
                     job = job.with_bloom(bloom);
                 }
@@ -4360,12 +4448,12 @@ pub fn run_cellular_studio(
                         })?;
                 }
                 RenderTarget::Offscreen { renderer, .. } => {
-                    let (frame, _report) = renderer
-                        .render_three_d_rgba8(&job)
-                        .map_err(|err| CoreError::StateConflict {
+                    let (frame, _report) = renderer.render_three_d_rgba8(&job).map_err(|err| {
+                        CoreError::StateConflict {
                             operation: "render offscreen cellular studio frame",
                             detail: err.to_string(),
-                        })?;
+                        }
+                    })?;
                     let bytes = frame.as_bytes();
                     let mut nb = 0_usize;
                     for px in bytes.as_chunks::<4>().0 {
@@ -4379,82 +4467,82 @@ pub fn run_cellular_studio(
 
             if want_screenshot {
                 want_screenshot = false;
-                let shot_res: Result<(u32, u32, PathBuf), CoreError> =
-                    if let Some(gpu_f) = snap.gpu_frame.as_ref() {
-                        save_rgba8_png_atomic(
-                            &shared.checkpoint_dir,
-                            meta.model_tag,
-                            snap.tick,
-                            gpu_f.width,
-                            gpu_f.height,
-                            &gpu_f.rgba,
+                let shot_res: Result<(u32, u32, PathBuf), CoreError> = if let Some(gpu_f) =
+                    snap.gpu_frame.as_ref()
+                {
+                    save_rgba8_png_atomic(
+                        &shared.checkpoint_dir,
+                        meta.model_tag,
+                        snap.tick,
+                        gpu_f.width,
+                        gpu_f.height,
+                        &gpu_f.rgba,
+                    )
+                    .map(|p| (gpu_f.width, gpu_f.height, p))
+                } else {
+                    (|| -> Result<(u32, u32, PathBuf), CoreError> {
+                        let [sw, sh] = viewport.drawable();
+                        let mut clean_job = ThreeDJob::new_with_threads(
+                            &camera,
+                            &draws[..world_draw_count],
+                            Tiling::default(),
+                            limits,
+                            prep_threads,
                         )
-                        .map(|p| (gpu_f.width, gpu_f.height, p))
-                    } else {
-                        (|| -> Result<(u32, u32, PathBuf), CoreError> {
-                            let [sw, sh] = viewport.drawable();
-                            let mut clean_job = ThreeDJob::new_with_threads(
-                                &camera,
-                                &draws[..world_draw_count],
-                                Tiling::default(),
-                                limits,
-                                prep_threads,
-                            )
-                            .map_err(|err| CoreError::NumericalInvalid {
-                                quantity: "cellular studio screenshot job",
-                                detail: err.to_string(),
-                            })?;
-                            if use_bloom {
-                                let sigma = (BLOOM_SIGMA_POINTS * viewport.pixels_per_point())
-                                    .min(BLOOM_SIGMA_MAX_PIXELS);
-                                if let Ok(bloom) = Bloom::new(0.28, sigma) {
-                                    clean_job = clean_job.with_bloom(bloom);
-                                }
+                        .map_err(|err| CoreError::NumericalInvalid {
+                            quantity: "cellular studio screenshot job",
+                            detail: err.to_string(),
+                        })?;
+                        if use_bloom {
+                            let sigma = (BLOOM_SIGMA_POINTS * viewport.pixels_per_point())
+                                .min(BLOOM_SIGMA_MAX_PIXELS);
+                            if let Ok(bloom) = Bloom::new(0.28, sigma) {
+                                clean_job = clean_job.with_bloom(bloom);
                             }
-                            let (frame, _) = match &mut target {
-                                RenderTarget::Offscreen { renderer, .. } => {
-                                    renderer.render_three_d_rgba8(&clean_job).map_err(|err| {
-                                        CoreError::StateConflict {
-                                            operation: "render offscreen studio screenshot",
-                                            detail: err.to_string(),
-                                        }
-                                    })?
-                                }
-                                RenderTarget::Window(_) => {
-                                    if screenshot_renderer.is_none() {
-                                        screenshot_renderer = Some(MetalRenderer::new().map_err(
-                                            |err| CoreError::MissingCapability {
+                        }
+                        let (frame, _) = match &mut target {
+                            RenderTarget::Offscreen { renderer, .. } => renderer
+                                .render_three_d_rgba8(&clean_job)
+                                .map_err(|err| CoreError::StateConflict {
+                                    operation: "render offscreen studio screenshot",
+                                    detail: err.to_string(),
+                                })?,
+                            RenderTarget::Window(_) => {
+                                if screenshot_renderer.is_none() {
+                                    screenshot_renderer =
+                                        Some(MetalRenderer::new().map_err(|err| {
+                                            CoreError::MissingCapability {
                                                 capability: format!(
                                                     "Metal screenshot renderer unavailable: {err}"
                                                 ),
-                                            },
-                                        )?);
-                                    }
-                                    let Some(r) = screenshot_renderer.as_mut() else {
-                                        return Err(CoreError::StateConflict {
-                                            operation: "render studio screenshot",
-                                            detail: "screenshot renderer unavailable".to_owned(),
-                                        });
-                                    };
-                                    r.render_three_d_rgba8(&clean_job).map_err(|err| {
-                                        CoreError::StateConflict {
-                                            operation: "render studio screenshot",
-                                            detail: err.to_string(),
-                                        }
-                                    })?
+                                            }
+                                        })?);
                                 }
-                            };
-                            let out = save_rgba8_png_atomic(
-                                &shared.checkpoint_dir,
-                                meta.model_tag,
-                                snap.tick,
-                                sw,
-                                sh,
-                                frame.as_bytes(),
-                            )?;
-                            Ok((sw, sh, out))
-                        })()
-                    };
+                                let Some(r) = screenshot_renderer.as_mut() else {
+                                    return Err(CoreError::StateConflict {
+                                        operation: "render studio screenshot",
+                                        detail: "screenshot renderer unavailable".to_owned(),
+                                    });
+                                };
+                                r.render_three_d_rgba8(&clean_job).map_err(|err| {
+                                    CoreError::StateConflict {
+                                        operation: "render studio screenshot",
+                                        detail: err.to_string(),
+                                    }
+                                })?
+                            }
+                        };
+                        let out = save_rgba8_png_atomic(
+                            &shared.checkpoint_dir,
+                            meta.model_tag,
+                            snap.tick,
+                            sw,
+                            sh,
+                            frame.as_bytes(),
+                        )?;
+                        Ok((sw, sh, out))
+                    })()
+                };
                 match shot_res {
                     Ok((sw, sh, path)) => {
                         let path_s = path.display().to_string();
@@ -4594,12 +4682,9 @@ mod tests {
                 a: 1.0,
             })
             .expect("viewport camera");
-        let tex = Texture::from_premultiplied_linear_unhashed(
-            2,
-            2,
-            vec![[0.25, 0.5, 0.75, 1.0]; 4],
-        )
-        .expect("dummy gpu texture");
+        let tex =
+            Texture::from_premultiplied_linear_unhashed(2, 2, vec![[0.25, 0.5, 0.75, 1.0]; 4])
+                .expect("dummy gpu texture");
 
         // Test extreme stale-frame offsets (including full-world vertical/horizontal seam wrap
         // and half-world zoom=1 corner worst cases) to ensure `ThreeDJob` never rejects the quad.
@@ -4665,7 +4750,10 @@ mod tests {
         let v7_dir = base.join("v7");
         assert!(!v7_dir.exists());
         let (t7, p7, path7) = v7_engine.save_checkpoint_in(&v7_dir).expect("save v7");
-        assert_eq!(detect_cellular_input(&path7).expect("detect v7"), Some(CellularKind::V7Checkpoint));
+        assert_eq!(
+            detect_cellular_input(&path7).expect("detect v7"),
+            Some(CellularKind::V7Checkpoint)
+        );
         let rel7 = V7World::load_checkpoint_file(&path7).expect("reload v7");
         assert_eq!((rel7.tick().get(), rel7.organisms().len()), (t7, p7));
 
@@ -4683,8 +4771,13 @@ mod tests {
                 V6World::new(flife_core::validate(cfg_v6).expect("valid v6")).expect("v6 world"),
             ),
         };
-        let (t6, p6, path6) = v6_engine.save_checkpoint_in(&base.join("v6")).expect("save v6");
-        assert_eq!(detect_cellular_input(&path6).expect("detect v6"), Some(CellularKind::V6Checkpoint));
+        let (t6, p6, path6) = v6_engine
+            .save_checkpoint_in(&base.join("v6"))
+            .expect("save v6");
+        assert_eq!(
+            detect_cellular_input(&path6).expect("detect v6"),
+            Some(CellularKind::V6Checkpoint)
+        );
         let rel6 = V6World::decode_checkpoint_v8(&std::fs::read(&path6).expect("read v6"))
             .expect("reload v6");
         assert_eq!((rel6.tick().get(), rel6.organisms().len()), (t6, p6));
@@ -4703,8 +4796,13 @@ mod tests {
                 V5World::new(flife_core::validate(cfg_v5).expect("valid v5")).expect("v5 world"),
             ),
         };
-        let (t5, p5, path5) = v5_engine.save_checkpoint_in(&base.join("v5")).expect("save v5");
-        assert_eq!(detect_cellular_input(&path5).expect("detect v5"), Some(CellularKind::V5Checkpoint));
+        let (t5, p5, path5) = v5_engine
+            .save_checkpoint_in(&base.join("v5"))
+            .expect("save v5");
+        assert_eq!(
+            detect_cellular_input(&path5).expect("detect v5"),
+            Some(CellularKind::V5Checkpoint)
+        );
         let rel5 = V5World::decode_checkpoint_v7(&std::fs::read(&path5).expect("read v5"))
             .expect("reload v5");
         assert_eq!((rel5.tick().get(), rel5.organisms().len()), (t5, p5));
@@ -4723,8 +4821,13 @@ mod tests {
                 V4World::new(flife_core::validate(cfg_v4).expect("valid v4")).expect("v4 world"),
             ),
         };
-        let (t4, p4, path4) = v4_engine.save_checkpoint_in(&base.join("v4")).expect("save v4");
-        assert_eq!(detect_cellular_input(&path4).expect("detect v4"), Some(CellularKind::V4Checkpoint));
+        let (t4, p4, path4) = v4_engine
+            .save_checkpoint_in(&base.join("v4"))
+            .expect("save v4");
+        assert_eq!(
+            detect_cellular_input(&path4).expect("detect v4"),
+            Some(CellularKind::V4Checkpoint)
+        );
         let rel4 = V4World::decode_checkpoint_v6(&std::fs::read(&path4).expect("read v4"))
             .expect("reload v4");
         assert_eq!((rel4.tick().get(), rel4.organisms().len()), (t4, p4));
@@ -4743,8 +4846,13 @@ mod tests {
                 V3World::new(flife_core::validate(cfg_v3).expect("valid v3")).expect("v3 world"),
             ),
         };
-        let (t3, p3, path3) = v3_engine.save_checkpoint_in(&base.join("v3")).expect("save v3");
-        assert_eq!(detect_cellular_input(&path3).expect("detect v3"), Some(CellularKind::V3Checkpoint));
+        let (t3, p3, path3) = v3_engine
+            .save_checkpoint_in(&base.join("v3"))
+            .expect("save v3");
+        assert_eq!(
+            detect_cellular_input(&path3).expect("detect v3"),
+            Some(CellularKind::V3Checkpoint)
+        );
         let rel3 = V3World::decode_checkpoint_v4(&std::fs::read(&path3).expect("read v3"))
             .expect("reload v3");
         assert_eq!((rel3.tick().get(), rel3.organisms().len()), (t3, p3));
@@ -4767,16 +4875,45 @@ mod tests {
         };
 
         let cases = [
-            ("baffles-ecosystem-v7.toml", CellularKind::V7Config, CellularKind::V7Checkpoint, "v7"),
-            ("protoplasm-v6.toml", CellularKind::V6Config, CellularKind::V6Checkpoint, "v6"),
-            ("genesis-v5.toml", CellularKind::V5Config, CellularKind::V5Checkpoint, "v5"),
-            ("genesis-v4.toml", CellularKind::V4Config, CellularKind::V4Checkpoint, "v4"),
-            ("biosphere-v3.toml", CellularKind::V3Config, CellularKind::V3Checkpoint, "v3"),
+            (
+                "baffles-ecosystem-v7.toml",
+                CellularKind::V7Config,
+                CellularKind::V7Checkpoint,
+                "v7",
+            ),
+            (
+                "protoplasm-v6.toml",
+                CellularKind::V6Config,
+                CellularKind::V6Checkpoint,
+                "v6",
+            ),
+            (
+                "genesis-v5.toml",
+                CellularKind::V5Config,
+                CellularKind::V5Checkpoint,
+                "v5",
+            ),
+            (
+                "genesis-v4.toml",
+                CellularKind::V4Config,
+                CellularKind::V4Checkpoint,
+                "v4",
+            ),
+            (
+                "biosphere-v3.toml",
+                CellularKind::V3Config,
+                CellularKind::V3Checkpoint,
+                "v3",
+            ),
         ];
         for (file, cfg_kind, ckpt_kind, sub) in cases {
             let raw = std::fs::read_to_string(presets_dir.join(file)).expect("read preset");
             let mut cfg = RunConfig::from_toml(&raw).expect("parse preset");
-            let w = if cfg_kind == CellularKind::V3Config { 32.0 } else { 64.0 };
+            let w = if cfg_kind == CellularKind::V3Config {
+                32.0
+            } else {
+                64.0
+            };
             cfg.world.width = w;
             cfg.world.height = w;
             cfg.world.grid_width = 32;
@@ -4793,7 +4930,11 @@ mod tests {
                 Err(CoreError::MissingCapability { .. }) => return, // Skip cleanly on non-Metal hosts
                 Err(err) => panic!("metal build_engine failed for {sub}: {err}"),
             };
-            assert!(meta.backend.starts_with("metal-"), "expected metal backend for {sub}, got {}", meta.backend);
+            assert!(
+                meta.backend.starts_with("metal-"),
+                "expected metal backend for {sub}, got {}",
+                meta.backend
+            );
             engine.step_batch(2).expect("step 2 ticks on Metal");
             let (tick, pop, saved) = engine
                 .save_checkpoint_in(&base.join(sub))
@@ -4857,9 +4998,18 @@ mod tests {
                     .dump_weights_by_id(first_org.id)
                     .expect("metal dump_weights_by_id")
                     .expect("live org on metal");
-                assert_eq!((d_gpu.tick, d_gpu.id, d_gpu.lineage, d_gpu.generation), (d_cpu.tick, d_cpu.id, d_cpu.lineage, d_cpu.generation));
-                assert_eq!(d_gpu.genome_traits, d_cpu.genome_traits, "{sub} genome traits mismatch");
-                assert_eq!(d_gpu.weights_f16_bits, d_cpu.weights_f16_bits, "{sub} F16 weight bits mismatch");
+                assert_eq!(
+                    (d_gpu.tick, d_gpu.id, d_gpu.lineage, d_gpu.generation),
+                    (d_cpu.tick, d_cpu.id, d_cpu.lineage, d_cpu.generation)
+                );
+                assert_eq!(
+                    d_gpu.genome_traits, d_cpu.genome_traits,
+                    "{sub} genome traits mismatch"
+                );
+                assert_eq!(
+                    d_gpu.weights_f16_bits, d_cpu.weights_f16_bits,
+                    "{sub} F16 weight bits mismatch"
+                );
                 assert!(!d_gpu.weights_f16_bits.is_empty());
             }
             assert!(
@@ -4982,7 +5132,10 @@ mod tests {
 
         // Non-finite energy heir is skipped cleanly in favor of finite living heir,
         // and non-positive world extents return None without NaN.
-        let mut nan_rows = vec![mk(41, 400, 10.0, 10.0, f32::NAN), mk(42, 400, 12.0, 12.0, 3.0)];
+        let mut nan_rows = vec![
+            mk(41, 400, 10.0, 10.0, f32::NAN),
+            mk(42, 400, 12.0, 12.0, 3.0),
+        ];
         let finite_heir = inspect_by_id_in_rows(9, &nan_rows, 999, Some(400))
             .expect("must skip NaN energy heir and pick finite heir");
         assert_eq!(finite_heir.id, 42);
@@ -5021,14 +5174,19 @@ mod tests {
             std::process::id(),
             unique
         ));
-        let rgba = vec![255_u8, 64, 128, 255, 10, 200, 30, 255, 0, 0, 0, 255, 80, 90, 240, 255];
+        let rgba = vec![
+            255_u8, 64, 128, 255, 10, 200, 30, 255, 0, 0, 0, 255, 80, 90, 240, 255,
+        ];
         let out = save_rgba8_png_atomic(&dir, "v7", 42, 2, 2, &rgba).expect("save png");
         assert_eq!(
             out.file_name().and_then(|n| n.to_str()),
             Some("studio_v7_tick_00000042.png")
         );
         let bytes = std::fs::read(&out).expect("read png");
-        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "PNG signature must match");
+        assert!(
+            bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "PNG signature must match"
+        );
         let leftover_tmp = std::fs::read_dir(&dir)
             .expect("read_dir")
             .filter_map(Result::ok)
@@ -5215,7 +5373,10 @@ mod tests {
             .inspect_by_id_on_device(picked.id, Some(picked.lineage))
             .expect("v7 metal id lookup")
             .expect("must find same organism by id");
-        assert_eq!((exact.id, exact.lineage, exact.handed_off), (picked.id, picked.lineage, false));
+        assert_eq!(
+            (exact.id, exact.lineage, exact.handed_off),
+            (picked.id, picked.lineage, false)
+        );
 
         // Live GPU snapshot + atomic PNG capture produces a valid non-empty PNG.
         let req = V7RenderRequest {
@@ -5250,7 +5411,10 @@ mod tests {
             .dump_weights_by_id(picked.id)
             .expect("v7 metal weight dump")
             .expect("living org must dump weights");
-        assert_eq!((dump.id, dump.lineage, dump.tick), (picked.id, picked.lineage, 2));
+        assert_eq!(
+            (dump.id, dump.lineage, dump.tick),
+            (picked.id, picked.lineage, 2)
+        );
         assert_eq!(dump.genome_traits.len(), 20);
         assert!(dump.weights_f16_bits.len() >= 500);
         assert!(

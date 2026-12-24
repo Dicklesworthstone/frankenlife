@@ -740,7 +740,8 @@ pub(crate) fn validate_v3_text(path: &str, text: &str) -> Option<String> {
             )),
         },
         "v3.visual.style" => match text {
-            "cellular" | "spheres" | "points" | "raw-energy" | "morphogen" | "pressure" | "vorticity" => None,
+            "cellular" | "spheres" | "points" | "raw-energy" | "morphogen" | "pressure"
+            | "vorticity" => None,
             other => Some(format!(
                 "expected `cellular`, `spheres`, `points`, `raw-energy`, `morphogen`, `pressure`, or `vorticity`, got `{other}`"
             )),
@@ -824,10 +825,7 @@ pub(crate) fn validate_v3(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
     if v3.environment.wall_thickness_cells > 16 {
         issues.push(ConfigIssue {
             path: "v3.environment.wall_thickness_cells".to_owned(),
-            problem: format!(
-                "must be <= 16, got {}",
-                v3.environment.wall_thickness_cells
-            ),
+            problem: format!("must be <= 16, got {}", v3.environment.wall_thickness_cells),
         });
     }
 

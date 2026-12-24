@@ -339,11 +339,10 @@ impl V7MetalWorld {
                 detail: format!("expected {cells} barrier cells, got {}", barrier.len()),
             });
         }
-        let max_pop = usize::try_from(cfg.population.maximum_count).map_err(|_| {
-            CoreError::Overflow {
+        let max_pop =
+            usize::try_from(cfg.population.maximum_count).map_err(|_| CoreError::Overflow {
                 quantity: "metal v7 maximum_count",
-            }
-        })?;
+            })?;
         let n_init = initial_organisms.len();
         if n_init > max_pop {
             return Err(CoreError::LayoutMismatch {
@@ -448,8 +447,8 @@ impl V7MetalWorld {
             0.0
         };
         let alpha_v = -(-v7.physics.drag_rate * dt).exp_m1();
-        let child_frac =
-            0.5 * (cfg.reproduction.minimum_child_fraction + cfg.reproduction.maximum_child_fraction);
+        let child_frac = 0.5
+            * (cfg.reproduction.minimum_child_fraction + cfg.reproduction.maximum_child_fraction);
 
         let mut cfg_f_host = [0.0_f32; CFG_F_WORDS];
         cfg_f_host[0] = cfg.world.width as f32;
@@ -786,8 +785,9 @@ impl V7MetalWorld {
         };
         let g_orgs = Grid::linear(dispatch_pop.div_ceil(THREADS_1D), THREADS_1D);
         let is_sunlight = self.v7.ecology.resource_mode == "sunlight";
-        let needs_sources =
-            !is_sunlight && self.v7.ecology.resource_mode != "uniform-sparse" && self.v7.ecology.source_count > 0;
+        let needs_sources = !is_sunlight
+            && self.v7.ecology.resource_mode != "uniform-sparse"
+            && self.v7.ecology.source_count > 0;
 
         let mut bindings: Vec<Vec<Binding>> = Vec::with_capacity(chunk_ticks * 22);
         let mut specs: Vec<(&Pipeline, Grid)> = Vec::with_capacity(chunk_ticks * 22);

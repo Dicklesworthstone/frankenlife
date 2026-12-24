@@ -167,7 +167,12 @@ impl V5RenderEpoch {
     pub fn from_world(world: &V5World, color_mode: &str) -> Self {
         let field = world.field();
         let grid = field.grid();
-        let e_scale = world.validated().config().sensors.internal_energy_scale.max(1e-6);
+        let e_scale = world
+            .validated()
+            .config()
+            .sensors
+            .internal_energy_scale
+            .max(1e-6);
         let cell_radius = world.v5_config().mechanics.cell_radius as f32;
         let clamp_y = world.v5_config().environment.enabled
             && world.v5_config().environment.layout == "benthic";

@@ -290,7 +290,8 @@ impl CellBinGrid {
         let dome = 0.48 + 0.52 * interior.sqrt();
         let key = (-0.42 * nx - 0.52 * ny).clamp(-0.35, 0.65);
         let spec = if r_px >= 2.2 {
-            (1.0 - ((nx + 0.30) * (nx + 0.30) + (ny + 0.34) * (ny + 0.34)) * 3.8).clamp(0.0, 1.0)
+            (1.0 - ((nx + 0.30) * (nx + 0.30) + (ny + 0.34) * (ny + 0.34)) * 3.8)
+                .clamp(0.0, 1.0)
                 .powi(3)
                 * 0.36
         } else {
@@ -363,10 +364,7 @@ fn sample_grid_bilinear_f32(
     let v10 = grid[iy0 * gw + ix1];
     let v01 = grid[iy1 * gw + ix0];
     let v11 = grid[iy1 * gw + ix1];
-    (1.0 - fx) * (1.0 - fy) * v00
-        + fx * (1.0 - fy) * v10
-        + (1.0 - fx) * fy * v01
-        + fx * fy * v11
+    (1.0 - fx) * (1.0 - fy) * v00 + fx * (1.0 - fy) * v10 + (1.0 - fx) * fy * v01 + fx * fy * v11
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -718,8 +716,7 @@ pub fn render_v6_rgba8_with_threads(
                                 rgb[1] = acc[1] * 0.25 + rgb[1] * (1.0 - a);
                                 rgb[2] = acc[2] * 0.25 + rgb[2] * (1.0 - a);
                             } else {
-                                let (cr, a) =
-                                    g.eval_protoplasm(&epoch.cells, wx, wy, world_per_px);
+                                let (cr, a) = g.eval_protoplasm(&epoch.cells, wx, wy, world_per_px);
                                 rgb[0] = cr[0] * a + rgb[0] * (1.0 - a);
                                 rgb[1] = cr[1] * a + rgb[1] * (1.0 - a);
                                 rgb[2] = cr[2] * a + rgb[2] * (1.0 - a);

@@ -1029,10 +1029,7 @@ pub fn validate_v4(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
     if v4.adhesion.cadherin_threshold >= 0.99 {
         issues.push(ConfigIssue {
             path: "v4.adhesion.cadherin_threshold".to_owned(),
-            problem: format!(
-                "must be < 0.99, got {}",
-                v4.adhesion.cadherin_threshold
-            ),
+            problem: format!("must be < 0.99, got {}", v4.adhesion.cadherin_threshold),
         });
     }
     if v4.adhesion.max_wedge > 0.45 {

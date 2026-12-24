@@ -319,9 +319,8 @@ impl V6World {
     /// Canonical SHA-256 digest of the committed tick, field planes, and organisms.
     #[must_use]
     pub fn state_digest(&self) -> Sha256Digest {
-        let mut buf = Vec::with_capacity(
-            64 + self.field.planes.len() * 4 + self.organisms.len() * 128,
-        );
+        let mut buf =
+            Vec::with_capacity(64 + self.field.planes.len() * 4 + self.organisms.len() * 128);
         buf.extend_from_slice(&self.tick.get().to_le_bytes());
         buf.extend_from_slice(&self.next_org_id.to_le_bytes());
         buf.extend_from_slice(&(self.organisms.len() as u64).to_le_bytes());
@@ -518,19 +517,17 @@ impl V6World {
                 }
             }
 
-            let vis = self.field.sample_vision(
-                oi.pos[0],
-                oi.pos[1],
-                oi.genome.affinity,
-                far_enabled,
-            );
+            let vis =
+                self.field
+                    .sample_vision(oi.pos[0], oi.pos[1], oi.genome.affinity, far_enabled);
             let cos_h = oi.heading.cos() as f32;
             let sin_h = oi.heading.sin() as f32;
             let rot_fwd = |gx: f32, gy: f32| -> f32 { gx * cos_h + gy * sin_h };
             let rot_lat = |gx: f32, gy: f32| -> f32 { -gx * sin_h + gy * cos_h };
 
             let l0_compat = dot8_v6(oi.genome.affinity, vis.l0_chem);
-            let tox_stress = ((-l0_compat - v6.fluid.chem_toxicity_threshold as f32).max(0.0)).tanh();
+            let tox_stress =
+                ((-l0_compat - v6.fluid.chem_toxicity_threshold as f32).max(0.0)).tanh();
             let slip_x = vis.fluid_u[0] - oi.vel[0] as f32;
             let slip_y = vis.fluid_u[1] - oi.vel[1] as f32;
 
@@ -618,12 +615,7 @@ impl V6World {
 
             // Organic cross-feeding requires positive chemical receptor match
             let chem_dir = normalize8_v6(vis.l0_chem);
-            let chem_mag = vis
-                .l0_chem
-                .iter()
-                .map(|x| x * x)
-                .sum::<f32>()
-                .sqrt();
+            let chem_mag = vis.l0_chem.iter().map(|x| x * x).sum::<f32>().sqrt();
             let cross_match = if chem_mag > 1e-5 {
                 f64::from(dot8_v6(oi.genome.affinity, chem_dir).max(0.0))
             } else {
@@ -800,7 +792,11 @@ impl V6World {
                                 }
 
                                 // 4. Vascular gap-junction ATP outflow demand
-                                if atp_cond > 0.0 && d < 1.32 * rij && q_mhc > 0.25 && oi.energy > oj.energy {
+                                if atp_cond > 0.0
+                                    && d < 1.32 * rij
+                                    && q_mhc > 0.25
+                                    && oi.energy > oj.energy
+                                {
                                     v_dem += 0.5 * atp_cond * dt * (oi.energy - oj.energy);
                                 }
 
@@ -808,7 +804,8 @@ impl V6World {
                                 let mismatch = 0.5 * (1.0 - q_mhc);
                                 if pred_on && d < 1.22 * rij && mismatch >= mhc_thresh {
                                     let act_j = &actions[j];
-                                    let size_adv = (oj.radius / oi.radius.max(1e-6)).clamp(0.4, 2.5);
+                                    let size_adv =
+                                        (oj.radius / oi.radius.max(1e-6)).clamp(0.4, 2.5);
                                     let bite = bite_rate
                                         * dt
                                         * f64::from(act_j.bite_effort)
@@ -903,12 +900,18 @@ impl V6World {
                             let rij = oi.radius + oj.radius;
                             let d2 = dx * dx + dy * dy;
                             let q_mhc = dot8_v6(oi.genome.base_chem, oj.genome.base_chem);
-                            if atp_cond > 0.0 && d2 < (1.32 * rij) * (1.32 * rij) && q_mhc > 0.25 && oj.energy > oi.energy {
-                                let flow = 0.5 * atp_cond * dt * (oj.energy - oi.energy) * vasc_scale[j];
+                            if atp_cond > 0.0
+                                && d2 < (1.32 * rij) * (1.32 * rij)
+                                && q_mhc > 0.25
+                                && oj.energy > oi.energy
+                            {
+                                let flow =
+                                    0.5 * atp_cond * dt * (oj.energy - oi.energy) * vasc_scale[j];
                                 de += flow;
                             }
                             let mismatch = 0.5 * (1.0 - q_mhc);
-                            if pred_on && d2 < (1.22 * rij) * (1.22 * rij) && mismatch >= mhc_thresh {
+                            if pred_on && d2 < (1.22 * rij) * (1.22 * rij) && mismatch >= mhc_thresh
+                            {
                                 let act_j = &actions[j];
                                 let size_adv = (oi.radius / oj.radius.max(1e-6)).clamp(0.4, 2.5);
                                 let raw_bite = bite_rate
@@ -995,8 +998,8 @@ impl V6World {
             // Only touching KIN tissue (contacts_kin) provides metabolic shielding, making
             // cohesive multicellularity an evolutionarily stable strategy (ESS) against unicellular weeds.
             let shield_frac = (f64::from(contacts_kin[i]).min(5.0)) / 5.0;
-            let exp_fac =
-                v6.ecology.interior_basal_fraction + (1.0 - v6.ecology.interior_basal_fraction) * (1.0 - shield_frac);
+            let exp_fac = v6.ecology.interior_basal_fraction
+                + (1.0 - v6.ecology.interior_basal_fraction) * (1.0 - shield_frac);
             let r_ratio = o.radius / r0;
             let size_maint = 0.50 + 0.50 * r_ratio;
             let sen_mult = if v6.ecology.senescence_scale_seconds > 0.0 {
@@ -1007,8 +1010,10 @@ impl V6World {
                 1.0
             };
             let basal_req = (cfg.costs.basal_energy_per_second * exp_fac * size_maint * sen_mult
-                + v6.ecology.armor_maintenance_per_second * f64::from(act.armor_level * act.armor_level)
-                + v6.ecology.bite_maintenance_per_second * f64::from(act.bite_effort * act.bite_effort))
+                + v6.ecology.armor_maintenance_per_second
+                    * f64::from(act.armor_level * act.armor_level)
+                + v6.ecology.bite_maintenance_per_second
+                    * f64::from(act.bite_effort * act.bite_effort))
                 * dt;
             let paid_basal = o.energy.min(basal_req.max(0.0));
             o.energy -= paid_basal;
@@ -1182,8 +1187,8 @@ impl V6World {
             // 5. Post-motion paid active secretion into E_organic + M[0..8]
             let post_fp = self.field.cic_footprint(o.pos[0], o.pos[1]);
             if o.energy > 1e-9 && v6.fluid.chem_enabled && v6.fluid.active_emit_energy_rate > 0.0 {
-                let emit_req =
-                    (v6.fluid.active_emit_energy_rate * dt * f64::from(act.emit_rate)).min(0.25 * o.energy);
+                let emit_req = (v6.fluid.active_emit_energy_rate * dt * f64::from(act.emit_rate))
+                    .min(0.25 * o.energy);
                 if emit_req > 1e-8 {
                     o.energy -= emit_req;
                     secretion_flow += emit_req;
@@ -1412,12 +1417,11 @@ impl V6World {
                 detail: "truncated canonical TOML".to_owned(),
             });
         }
-        let toml_str = core::str::from_utf8(&bytes[16..toml_end]).map_err(|e| {
-            CoreError::LayoutMismatch {
+        let toml_str =
+            core::str::from_utf8(&bytes[16..toml_end]).map_err(|e| CoreError::LayoutMismatch {
                 buffer: "v6 checkpoint toml",
                 detail: e.to_string(),
-            }
-        })?;
+            })?;
         let validated = ValidatedConfig::from_toml(toml_str)?;
         let mut world = Self::new(validated)?;
         world.decode_payload_v8(&bytes[toml_end..])?;
@@ -1509,12 +1513,8 @@ impl V6World {
                 s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
             ]))
         };
-        let r_f32 = |p: &mut usize| -> Result<f32, CoreError> {
-            Ok(f32::from_bits(r_u32(p)?))
-        };
-        let r_f64 = |p: &mut usize| -> Result<f64, CoreError> {
-            Ok(f64::from_bits(r_u64(p)?))
-        };
+        let r_f32 = |p: &mut usize| -> Result<f32, CoreError> { Ok(f32::from_bits(r_u32(p)?)) };
+        let r_f64 = |p: &mut usize| -> Result<f64, CoreError> { Ok(f64::from_bits(r_u64(p)?)) };
 
         let tick = Tick::new(r_u64(&mut pos)?);
         let next_org_id = r_u64(&mut pos)?;
@@ -1663,15 +1663,7 @@ fn deposit_organic_and_chem(
 }
 
 #[inline]
-fn min_image_v6(
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-    ww: f64,
-    wh: f64,
-    clamp_y: bool,
-) -> (f64, f64) {
+fn min_image_v6(x0: f64, y0: f64, x1: f64, y1: f64, ww: f64, wh: f64, clamp_y: bool) -> (f64, f64) {
     let mut dx = x1 - x0;
     if dx > 0.5 * ww {
         dx -= ww;

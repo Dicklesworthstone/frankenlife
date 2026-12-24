@@ -13,10 +13,10 @@
 //!   coherent eddies, wakes, jets, and luminal pumping streams while enforcing
 //!   zero-slip (`u = 0`) inside solid barrier cells.
 
+use flife_core::CoreError;
 use flife_core::clock::TimeStep;
 use flife_core::numerics::exp_neg;
 use flife_core::v3::{V3FluidConfig, V3PressureConfig};
-use flife_core::CoreError;
 
 use crate::grid::FieldGrid;
 use crate::v3::{
@@ -488,7 +488,8 @@ pub fn step_viscous_fluid(
                 }
                 let xw = if x > 0 { x - 1 } else { gx - 1 };
                 let mut ux_val = 0.5 * (scratch.face_u_east[row + xw] + scratch.face_u_east[idx]);
-                let mut uy_val = 0.5 * (scratch.face_v_north[row_s + x] + scratch.face_v_north[idx]);
+                let mut uy_val =
+                    0.5 * (scratch.face_v_north[row_s + x] + scratch.face_v_north[idx]);
                 let sq = ux_val * ux_val + uy_val * uy_val;
                 if sq > u_max_sq && sq > 0.0 {
                     let scale = u_max / sq.sqrt();
@@ -667,8 +668,8 @@ pub fn advect_v3_scalars_upwind(
             let vw = f64::from(scratch.face_u_east[row + xw]);
             let vn = f64::from(scratch.face_v_north[idx]);
             let vs = f64::from(scratch.face_v_north[row_s + x]);
-            let out_rate = (ve.max(0.0) + (-vw).max(0.0)) * inv_hx
-                + (vn.max(0.0) + (-vs).max(0.0)) * inv_hy;
+            let out_rate =
+                (ve.max(0.0) + (-vw).max(0.0)) * inv_hx + (vn.max(0.0) + (-vs).max(0.0)) * inv_hy;
             if out_rate > max_out_rate {
                 max_out_rate = out_rate;
             }
@@ -687,64 +688,61 @@ pub fn advect_v3_scalars_upwind(
     let cy = (dt_sub / hy) as f32;
 
     // Helper closure to advect one plane in place over `substeps` using exact face fluxes.
-    let advect_plane = |plane: &mut [f32],
-                        tmp: &mut [f32],
-                        face_e: &[f32],
-                        face_n: &[f32],
-                        clamp_nonneg: bool| {
-        for _ in 0..substeps {
-            tmp.copy_from_slice(plane);
-            // Apply East face fluxes (between (x,y) and (x+1,y))
-            for y in 0..gy {
-                let row = y * gx;
-                for x in 0..gx {
-                    let i_l = row + x;
-                    let ve = face_e[i_l];
-                    if ve == 0.0 {
-                        continue;
-                    }
-                    let xe = if x + 1 < gx { x + 1 } else { 0 };
-                    let i_r = row + xe;
-                    let flux = if ve > 0.0 {
-                        (ve * cx) * plane[i_l]
-                    } else {
-                        (ve * cx) * plane[i_r]
-                    };
-                    tmp[i_l] -= flux;
-                    tmp[i_r] += flux;
-                }
-            }
-            // Apply North face fluxes (between (x,y) and (x,y+1))
-            for y in 0..gy {
-                let yn = if y + 1 < gy { y + 1 } else { 0 };
-                let row = y * gx;
-                let row_n = yn * gx;
-                for x in 0..gx {
-                    let i_s = row + x;
-                    let vn = face_n[i_s];
-                    if vn == 0.0 {
-                        continue;
-                    }
-                    let i_n = row_n + x;
-                    let flux = if vn > 0.0 {
-                        (vn * cy) * plane[i_s]
-                    } else {
-                        (vn * cy) * plane[i_n]
-                    };
-                    tmp[i_s] -= flux;
-                    tmp[i_n] += flux;
-                }
-            }
-            if clamp_nonneg {
-                for v in tmp.iter_mut() {
-                    if *v < 0.0 {
-                        *v = 0.0;
+    let advect_plane =
+        |plane: &mut [f32], tmp: &mut [f32], face_e: &[f32], face_n: &[f32], clamp_nonneg: bool| {
+            for _ in 0..substeps {
+                tmp.copy_from_slice(plane);
+                // Apply East face fluxes (between (x,y) and (x+1,y))
+                for y in 0..gy {
+                    let row = y * gx;
+                    for x in 0..gx {
+                        let i_l = row + x;
+                        let ve = face_e[i_l];
+                        if ve == 0.0 {
+                            continue;
+                        }
+                        let xe = if x + 1 < gx { x + 1 } else { 0 };
+                        let i_r = row + xe;
+                        let flux = if ve > 0.0 {
+                            (ve * cx) * plane[i_l]
+                        } else {
+                            (ve * cx) * plane[i_r]
+                        };
+                        tmp[i_l] -= flux;
+                        tmp[i_r] += flux;
                     }
                 }
+                // Apply North face fluxes (between (x,y) and (x,y+1))
+                for y in 0..gy {
+                    let yn = if y + 1 < gy { y + 1 } else { 0 };
+                    let row = y * gx;
+                    let row_n = yn * gx;
+                    for x in 0..gx {
+                        let i_s = row + x;
+                        let vn = face_n[i_s];
+                        if vn == 0.0 {
+                            continue;
+                        }
+                        let i_n = row_n + x;
+                        let flux = if vn > 0.0 {
+                            (vn * cy) * plane[i_s]
+                        } else {
+                            (vn * cy) * plane[i_n]
+                        };
+                        tmp[i_s] -= flux;
+                        tmp[i_n] += flux;
+                    }
+                }
+                if clamp_nonneg {
+                    for v in tmp.iter_mut() {
+                        if *v < 0.0 {
+                            *v = 0.0;
+                        }
+                    }
+                }
+                plane.copy_from_slice(tmp);
             }
-            plane.copy_from_slice(tmp);
-        }
-    };
+        };
 
     if fluid_cfg.advect_conserved {
         // Energy plane 0 + all 8 moment planes 1..9 with IDENTICAL face fluxes -> Theorem D.1!

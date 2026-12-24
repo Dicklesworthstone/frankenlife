@@ -6,7 +6,9 @@
 //!   and flux-conservative donor-cell upwind advection (Theorem D.1)
 
 use flife_core::clock::{Tick, TimeStep};
-use flife_core::v3::{V3AmbientConfig, V3Config, V3EnvironmentConfig, V3FluidConfig, V3PressureConfig};
+use flife_core::v3::{
+    V3AmbientConfig, V3Config, V3EnvironmentConfig, V3FluidConfig, V3PressureConfig,
+};
 use flife_field::footprint::BufferLimits;
 use flife_field::grid::FieldGrid;
 use flife_field::invariants::ConeTolerance;
@@ -19,7 +21,8 @@ use flife_field::v3_env::{
     step_position_with_barriers,
 };
 use flife_field::v3_fluid::{
-    V3FluidScratch, advect_v3_scalars_upwind, step_viscous_fluid, update_steric_density_and_pressure,
+    V3FluidScratch, advect_v3_scalars_upwind, step_viscous_fluid,
+    update_steric_density_and_pressure,
 };
 
 fn limits() -> BufferLimits {
@@ -94,17 +97,20 @@ fn v3_02_opposite_moment_packets_cancel_moment_never_energy_and_preserve_cone() 
     let mut neg_dir = [0.0_f64; V3_MOMENT_COUNT];
     neg_dir[0] = -1.0;
 
-    let c1 = pair.current_mut().deposit_conserved_cic([15.5, 16.5], 50.0, &pos_dir);
-    let c2 = pair.current_mut().deposit_conserved_cic([16.5, 16.5], 50.0, &neg_dir);
+    let c1 = pair
+        .current_mut()
+        .deposit_conserved_cic([15.5, 16.5], 50.0, &pos_dir);
+    let c2 = pair
+        .current_mut()
+        .deposit_conserved_cic([16.5, 16.5], 50.0, &neg_dir);
     let initial_energy = c1 + c2;
     assert!((initial_energy - 100.0).abs() < 1e-4);
 
     let tol = ConeTolerance::new(1e-6, 1e-5).expect("tol");
     for _ in 0..40 {
         let (cur, next) = pair.split_mut();
-        let report =
-            transport_v3_diffusion_and_decay(cur, next, 4.0, 0.0, false, &params, step)
-                .expect("transport");
+        let report = transport_v3_diffusion_and_decay(cur, next, 4.0, 0.0, false, &params, step)
+            .expect("transport");
         assert_eq!(report.conserved_decay_loss, 0.0);
         pair.publish();
         let summary = pair.current().check_invariants(tol).expect("cone holds");
@@ -213,7 +219,10 @@ fn v3_03_barriers_neumann_conservation_ambient_sunlight_and_wall_reflection() {
                 .expect("neumann diffuse");
             pair.publish();
         }
-        let summary = pair.current().check_invariants(tol).expect("post-diffusion invariants");
+        let summary = pair
+            .current()
+            .check_invariants(tol)
+            .expect("post-diffusion invariants");
         let rel_err = (summary.energy_total - e0).abs() / e0;
         assert!(
             rel_err < 1e-4,
@@ -222,7 +231,11 @@ fn v3_03_barriers_neumann_conservation_ambient_sunlight_and_wall_reflection() {
 
         // Specular wall reflection: launch an organism fast across the world; never enters a wall!
         let mut pos = snap_to_fluid_position(pair.current(), [24.0, 24.0]).expect("fluid pos");
-        assert!(!pair.current().is_solid(cell_of_position(pair.current(), pos)));
+        assert!(
+            !pair
+                .current()
+                .is_solid(cell_of_position(pair.current(), pos))
+        );
         let mut vel = [15.0, 11.0];
         let v0_sq = vel[0] * vel[0] + vel[1] * vel[1];
         for _ in 0..40 {
@@ -230,7 +243,9 @@ fn v3_03_barriers_neumann_conservation_ambient_sunlight_and_wall_reflection() {
                 step_position_with_barriers(pair.current(), pos, vel, 0.1, env.wall_restitution)
                     .expect("step");
             assert!(
-                !pair.current().is_solid(cell_of_position(pair.current(), np)),
+                !pair
+                    .current()
+                    .is_solid(cell_of_position(pair.current(), np)),
                 "organism entered solid wall in layout {layout} at {np:?}"
             );
             assert!(
@@ -262,7 +277,10 @@ fn v3_04_steric_pressure_dipole_vortex_and_flux_conservative_upwind_advection() 
     update_steric_density_and_pressure(&mut field, &cluster, &pressure_cfg);
     let (p_center, _, _) = field.sample_slice_with_grad(field.pressure(), [24.5, 24.5]);
     let (_, dp_dx_right, _) = field.sample_slice_with_grad(field.pressure(), [25.2, 24.5]);
-    assert!(p_center > 0.0, "dense cluster must generate positive steric pressure");
+    assert!(
+        p_center > 0.0,
+        "dense cluster must generate positive steric pressure"
+    );
     assert!(
         dp_dx_right < 0.0,
         "pressure must slope down to the right so -grad P pushes outward: dp_dx={dp_dx_right}"
@@ -285,8 +303,8 @@ fn v3_04_steric_pressure_dipole_vortex_and_flux_conservative_upwind_advection() 
     let mut field_raw = field.clone();
     scratch.clear_impulses();
     scratch.deposit_reaction_impulse(&field_raw, [24.5, 24.5], [4.0, 0.0]);
-    let rep_raw = step_viscous_fluid(&mut field_raw, &fluid_no_proj, step, &mut scratch)
-        .expect("raw fluid");
+    let rep_raw =
+        step_viscous_fluid(&mut field_raw, &fluid_no_proj, step, &mut scratch).expect("raw fluid");
 
     scratch.clear_impulses();
     scratch.deposit_reaction_impulse(&field, [24.5, 24.5], [4.0, 0.0]);
@@ -322,8 +340,11 @@ fn v3_04_steric_pressure_dipole_vortex_and_flux_conservative_upwind_advection() 
     let tol = ConeTolerance::new(1e-5, 1e-5).expect("tol");
     let mut total_substeps = 0_u32;
     for _ in 0..30 {
-        total_substeps += advect_v3_scalars_upwind(&mut field, &fluid_with_proj, step, &mut scratch);
-        let summary = field.check_invariants(tol).expect("upwind preserves INV-01/02");
+        total_substeps +=
+            advect_v3_scalars_upwind(&mut field, &fluid_with_proj, step, &mut scratch);
+        let summary = field
+            .check_invariants(tol)
+            .expect("upwind preserves INV-01/02");
         let rel_err = (summary.energy_total - e_init).abs() / e_init;
         assert!(
             rel_err < 1e-5,
@@ -369,8 +390,12 @@ fn v3_1_tight_junctions_seal_compartment_and_beer_lambert_shading_conserves_sour
         }
     }
     let dir = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    let e0 = sealed.current_mut().deposit_conserved_cic([16.5, 16.5], 50.0, &dir);
-    let _ = open.current_mut().deposit_conserved_cic([16.5, 16.5], 50.0, &dir);
+    let e0 = sealed
+        .current_mut()
+        .deposit_conserved_cic([16.5, 16.5], 50.0, &dir);
+    let _ = open
+        .current_mut()
+        .deposit_conserved_cic([16.5, 16.5], 50.0, &dir);
 
     for _ in 0..40 {
         let rho_ring = sealed.current().density().to_vec();
@@ -391,9 +416,15 @@ fn v3_1_tight_junctions_seal_compartment_and_beer_lambert_shading_conserves_sour
         open.publish();
     }
 
-    let s_sum = sealed.current().check_invariants(tol).expect("sealed INV-01/02");
+    let s_sum = sealed
+        .current()
+        .check_invariants(tol)
+        .expect("sealed INV-01/02");
     let rel_err = (s_sum.energy_total - e0).abs() / e0;
-    assert!(rel_err < 1e-4, "tight-junction diffusion must conserve global energy: rel={rel_err:.3e}");
+    assert!(
+        rel_err < 1e-4,
+        "tight-junction diffusion must conserve global energy: rel={rel_err:.3e}"
+    );
 
     let e_in_sealed = sealed.current().energy()[16 * 32 + 16];
     let e_in_open = open.current().energy()[16 * 32 + 16];
@@ -418,7 +449,10 @@ fn v3_1_tight_junctions_seal_compartment_and_beer_lambert_shading_conserves_sour
     };
     let inj = apply_ambient_sunlight(&mut shaded, &amb, Tick::ZERO, step);
     let tot = shaded.conserved_energy_total();
-    assert!((inj - tot).abs() < 1e-6, "shaded ambient ledger must remain exact");
+    assert!(
+        (inj - tot).abs() < 1e-6,
+        "shaded ambient ledger must remain exact"
+    );
     let ratio = shaded.energy()[1] / shaded.energy()[0];
     let expected = (-4.0_f32).exp();
     assert!(

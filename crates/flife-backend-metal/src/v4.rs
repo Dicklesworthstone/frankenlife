@@ -457,7 +457,8 @@ impl MetalV4Engine {
             h_blooms[base + 7] = sp.direction[3] as f32;
         }
 
-        let barrier_slice = &initial_field[V4_BARRIER_PLANE * cells..(V4_BARRIER_PLANE + 1) * cells];
+        let barrier_slice =
+            &initial_field[V4_BARRIER_PLANE * cells..(V4_BARRIER_PLANE + 1) * cells];
         let open_cells = barrier_slice.iter().filter(|&&b| b < 0.5).count();
 
         let dt = config.report().timestep.seconds_per_tick();
@@ -1048,7 +1049,9 @@ impl MetalV4Engine {
             std::mem::swap(&mut self.org_cur, &mut self.org_nxt);
             std::mem::swap(&mut self.meta_cur, &mut self.meta_nxt);
             let mut q = [0_u32; QUEUE_WORDS];
-            self.owner.read(self.queues, Purpose::Readback)?.read(&mut q)?;
+            self.owner
+                .read(self.queues, Purpose::Readback)?
+                .read(&mut q)?;
             self.population = (q[Q_NEXT_CNT] as usize).min(self.max_pop);
         }
         self.tick = self.tick.saturating_add(1);
@@ -1073,7 +1076,9 @@ impl MetalV4Engine {
     /// Returns [`CoreError`] on Metal read/write failure.
     pub fn reset_window_counters(&mut self) -> Result<(), CoreError> {
         let mut q = [0_u32; QUEUE_WORDS];
-        self.owner.read(self.queues, Purpose::Readback)?.read(&mut q)?;
+        self.owner
+            .read(self.queues, Purpose::Readback)?
+            .read(&mut q)?;
         q[Q_BIRTHS] = 0;
         q[Q_DEATHS] = 0;
         q[Q_REFUSED] = 0;
@@ -1090,7 +1095,9 @@ impl MetalV4Engine {
     /// Returns [`CoreError`] on Metal readback failure.
     pub fn read_summary(&self) -> Result<V4MetalSummary, CoreError> {
         let mut q = [0_u32; QUEUE_WORDS];
-        self.owner.read(self.queues, Purpose::Readback)?.read(&mut q)?;
+        self.owner
+            .read(self.queues, Purpose::Readback)?
+            .read(&mut q)?;
         let n = self.population;
 
         let mut field_e = vec![0.0_f32; self.cells];

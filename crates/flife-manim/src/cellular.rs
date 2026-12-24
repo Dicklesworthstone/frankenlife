@@ -169,7 +169,11 @@ fn render_rgba8_inner(
     let view_w = epoch.world_width / zoom;
     let view_h = view_w * (h as f64) / (w as f64);
     let px_per_world = (w as f64) / view_w;
-    let cell_r_world = f64::from(cam.cell_radius_override.unwrap_or(epoch.cell_radius).max(0.05));
+    let cell_r_world = f64::from(
+        cam.cell_radius_override
+            .unwrap_or(epoch.cell_radius)
+            .max(0.05),
+    );
     let cell_r_px = (cell_r_world * px_per_world) as f32;
 
     let gw = epoch.grid_width as usize;
@@ -177,16 +181,8 @@ fn render_rgba8_inner(
 
     // 1. Background / raw diagnostic field pass
     let mut hdr = vec![[0.0_f32; 3]; w * h];
-    let max_e = epoch
-        .energy
-        .iter()
-        .copied()
-        .fold(0.01_f32, f32::max);
-    let max_p = epoch
-        .pressure
-        .iter()
-        .copied()
-        .fold(0.01_f32, f32::max);
+    let max_e = epoch.energy.iter().copied().fold(0.01_f32, f32::max);
+    let max_p = epoch.pressure.iter().copied().fold(0.01_f32, f32::max);
     let max_vort = epoch
         .vorticity
         .iter()
@@ -213,8 +209,10 @@ fn render_rgba8_inner(
 
             // Static barrier walls
             if cam.show_barriers {
-                let ix = ((u.rem_euclid(1.0) * (gw as f64)).floor() as usize).min(gw.saturating_sub(1));
-                let iy = ((v.rem_euclid(1.0) * (gh as f64)).floor() as usize).min(gh.saturating_sub(1));
+                let ix =
+                    ((u.rem_euclid(1.0) * (gw as f64)).floor() as usize).min(gw.saturating_sub(1));
+                let iy =
+                    ((v.rem_euclid(1.0) * (gh as f64)).floor() as usize).min(gh.saturating_sub(1));
                 if epoch.barrier.get(iy * gw + ix).copied().unwrap_or(0.0) > 0.5 {
                     hdr[row + px] = [0.055, 0.060, 0.072];
                     continue;
@@ -260,7 +258,11 @@ fn render_rgba8_inner(
                         / max_m[o])
                         .clamp(0.0, 1.0)
                         .sqrt();
-                    [0.01 + 0.92 * val, 0.02 + 0.15 * val + 0.72 * val * val, 0.03 + 0.90 * val.powf(0.65)]
+                    [
+                        0.01 + 0.92 * val,
+                        0.02 + 0.15 * val + 0.72 * val * val,
+                        0.03 + 0.90 * val.powf(0.65),
+                    ]
                 }
                 V3RenderStyle::Pressure => {
                     let val = (sample_grid_bilinear(&epoch.pressure, gw, gh, u, v) / max_p)
@@ -284,7 +286,11 @@ fn render_rgba8_inner(
                         .map(|s| sample_grid_bilinear(s, gw, gh, u, v))
                         .unwrap_or(0.0);
                     let val = (raw / max_prot).clamp(0.0, 1.0).sqrt();
-                    [0.01 + 0.98 * val, 0.01 + 0.35 * val * val, 0.02 + 0.78 * val.powf(0.8)]
+                    [
+                        0.01 + 0.98 * val,
+                        0.01 + 0.35 * val * val,
+                        0.02 + 0.78 * val.powf(0.8),
+                    ]
                 }
             };
         }
@@ -380,7 +386,10 @@ fn render_rgba8_inner(
             // `cell_r_px = 4.5..10.5` px for zero visual pop on 1x -> 25x zooms.
             // `Cellular`: full Voronoi bisector clipping from `2.0 px`.
             // `Spheres`: smooth unclipped 3D spheres for A/B visual comparison.
-            let use_voronoi = matches!(cam.style, V3RenderStyle::Cellular | V3RenderStyle::Multiscale);
+            let use_voronoi = matches!(
+                cam.style,
+                V3RenderStyle::Cellular | V3RenderStyle::Multiscale
+            );
             let micro_t = if cam.style == V3RenderStyle::Multiscale {
                 ((cell_r_px - 4.5) / 6.0).clamp(0.0, 1.0)
             } else {
@@ -394,10 +403,10 @@ fn render_rgba8_inner(
             let n_buckets = bx_n * by_n;
             let mut counts = vec![0_u32; n_buckets];
             let cell_bucket = |px: f32, py: f32| -> usize {
-                let bx = ((px * inv_bucket).floor() as isize + 1).clamp(0, (bx_n - 1) as isize)
-                    as usize;
-                let by = ((py * inv_bucket).floor() as isize + 1).clamp(0, (by_n - 1) as isize)
-                    as usize;
+                let bx =
+                    ((px * inv_bucket).floor() as isize + 1).clamp(0, (bx_n - 1) as isize) as usize;
+                let by =
+                    ((py * inv_bucket).floor() as isize + 1).clamp(0, (by_n - 1) as isize) as usize;
                 by * bx_n + bx
             };
             for sc in &visible {
@@ -524,7 +533,8 @@ fn render_rgba8_inner(
                     let light = (0.34 * nx + 0.50 * ny + 0.80 * nz).max(0.0);
                     // Tactile dark membrane crease along Voronoi polygon boundaries ("matchboard" & "stone")
                     let seam_ao = if min_bisector.is_finite() {
-                        let raw_ao = ((min_bisector - seam_gap) / (cell_r_px * 0.34)).clamp(0.10, 1.0);
+                        let raw_ao =
+                            ((min_bisector - seam_gap) / (cell_r_px * 0.34)).clamp(0.10, 1.0);
                         1.0 - micro_t * (1.0 - raw_ao)
                     } else {
                         1.0
@@ -536,7 +546,8 @@ fn render_rgba8_inner(
                     } else {
                         (0.26 + 0.80 * light) * seam_ao
                     };
-                    let rim = (1.0 - nz).powf(2.4) * (0.18 + 0.14 * owner.energy) * micro_t * seam_ao;
+                    let rim =
+                        (1.0 - nz).powf(2.4) * (0.18 + 0.14 * owner.energy) * micro_t * seam_ao;
                     let spec_gain = if cam.style == V3RenderStyle::Multiscale {
                         0.22 * micro_t
                     } else {
@@ -547,9 +558,12 @@ fn render_rgba8_inner(
                         * (0.10 + 0.22 * owner.energy)
                         * micro_t;
 
-                    let raw_r = owner.rgb[0] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[0]);
-                    let raw_g = owner.rgb[1] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[1]);
-                    let raw_b = owner.rgb[2] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[2]);
+                    let raw_r =
+                        owner.rgb[0] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[0]);
+                    let raw_g =
+                        owner.rgb[1] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[1]);
+                    let raw_b =
+                        owner.rgb[2] * (shade + rim) + spec + core * (0.35 + 0.65 * owner.rgb[2]);
                     let cr = raw_r / (1.0 + 0.14 * raw_r);
                     let cg = raw_g / (1.0 + 0.14 * raw_g);
                     let cb = raw_b / (1.0 + 0.14 * raw_b);
@@ -563,7 +577,11 @@ fn render_rgba8_inner(
             // Wide/medium ecosystem view: silky bioluminescent darkfield PSF splats so
             // 100k-2M cells read as velvety living tissues, filaments, and hollow organs
             // against obsidian pitch-black space (zero pixel-mosaic gravel!).
-            let max_splat = if cam.style == V3RenderStyle::Multiscale { 4.6 } else { 2.0 };
+            let max_splat = if cam.style == V3RenderStyle::Multiscale {
+                4.6
+            } else {
+                2.0
+            };
             let splat_r = if cam.style == V3RenderStyle::Multiscale {
                 (cell_r_px * 1.15).clamp(0.85, max_splat)
             } else {

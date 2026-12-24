@@ -231,12 +231,9 @@ fn appendix_a_initial_field_is_uniform_with_zero_moments() {
 #[test]
 fn carrier_energy_distinguishes_absent_empty_and_populated_trails() {
     for planes in [FIELD_PLANES, DUAL_CARRIER_PLANES] {
-        let mut field = FieldState::zeroed_with_planes(
-            grid(4, 4, 4.0, 4.0),
-            planes,
-            &BufferLimits::host(),
-        )
-        .expect("field");
+        let mut field =
+            FieldState::zeroed_with_planes(grid(4, 4, 4.0, 4.0), planes, &BufferLimits::host())
+                .expect("field");
         let dual = planes == DUAL_CARRIER_PLANES;
         let empty = CarrierEnergy {
             nutrient: 0.0,
@@ -293,11 +290,9 @@ fn carrier_energy_distinguishes_absent_empty_and_populated_trails() {
 /// This grid also crosses the parallel invariant check's range threshold.
 #[test]
 fn carrier_summaries_keep_cell_order_across_workers_and_backend_scans() {
-    let mut field = FieldState::zeroed_dual_carrier(
-        grid(128, 128, 128.0, 128.0),
-        &BufferLimits::host(),
-    )
-    .expect("field");
+    let mut field =
+        FieldState::zeroed_dual_carrier(grid(128, 128, 128.0, 128.0), &BufferLimits::host())
+            .expect("field");
     field.energy_mut().fill(1.0);
     field.energy_mut()[0] = f32::from_bits(0x5a80_0000); // 2^54 exactly.
     field.trail_energy_mut().expect("trail").fill(0.25);

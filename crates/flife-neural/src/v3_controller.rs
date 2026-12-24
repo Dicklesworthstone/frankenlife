@@ -23,12 +23,12 @@
 //! - `H = 24, skip = 12`: `3,628` params (`7,256 B` in F16 -> `1,000,000` orgs = `7.2 GB`)
 //! - `H = 32, skip = 12`: `4,564` params (`9,128 B` in F16)
 
+use flife_core::CoreError;
 use flife_core::binary16::F16;
 use flife_core::model::{
     V3_RAW_OUTPUT_WIDTH, V3_SENSOR_WIDTH, V3_SKIP_OUTPUT_WIDTH, skip_recurrent_parameter_count,
 };
 use flife_core::numerics::tanh_f32;
-use flife_core::CoreError;
 
 use crate::v3_abi::{V3_INPUT_LEN, V3_RAW_OUTPUT_LEN};
 
@@ -84,13 +84,13 @@ impl SkipRecurrentShape {
                 ),
             });
         }
-        let skip_out = if skip_enabled { V3_SKIP_OUTPUT_WIDTH } else { 0 };
-        let total = skip_recurrent_parameter_count(
-            V3_SENSOR_WIDTH,
-            hidden,
-            V3_RAW_OUTPUT_WIDTH,
-            skip_out,
-        )?;
+        let skip_out = if skip_enabled {
+            V3_SKIP_OUTPUT_WIDTH
+        } else {
+            0
+        };
+        let total =
+            skip_recurrent_parameter_count(V3_SENSOR_WIDTH, hidden, V3_RAW_OUTPUT_WIDTH, skip_out)?;
         let total_params = usize::try_from(total).map_err(|_| CoreError::Overflow {
             quantity: "v3 controller parameters",
         })?;

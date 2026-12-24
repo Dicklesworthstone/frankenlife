@@ -47,11 +47,10 @@ impl V6BrainShape {
     /// # Errors
     /// Returns [`CoreError`] on invalid `h`.
     pub fn new(h: u32) -> Result<Self, CoreError> {
-        let total = usize::try_from(v6_brain_parameter_count(h)?).map_err(|_| {
-            CoreError::Overflow {
+        let total =
+            usize::try_from(v6_brain_parameter_count(h)?).map_err(|_| CoreError::Overflow {
                 quantity: "v6 brain shape",
-            }
-        })?;
+            })?;
         let hidden = h as usize;
         let off_b1 = V6_INPUT_LEN * hidden;
         let off_w2 = off_b1 + hidden;
@@ -187,10 +186,7 @@ pub fn eval_v6_controller_f16(
 
 /// Decode the 28 linear outputs into bounded physical actions (`C.11`: single activation).
 #[must_use]
-pub fn decode_v6_action(
-    raw: &[f32; V6_RAW_OUT_LEN],
-    base_radius_gene: f32,
-) -> V6DecodedAction {
+pub fn decode_v6_action(raw: &[f32; V6_RAW_OUT_LEN], base_radius_gene: f32) -> V6DecodedAction {
     let mut emit_chem_delta = [0.0_f32; V6_CHEM_LEN];
     let mut h_drive = [0.0_f32; V6_REC_LEN];
     for c in 0..V6_CHEM_LEN {

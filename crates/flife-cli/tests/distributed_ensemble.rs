@@ -116,7 +116,10 @@ fn automatic_parallelism_reports_admission_and_preserves_the_scientific_report()
     let spec = fs::read_to_string(&spec_path).expect("specification");
     fs::write(
         &spec_path,
-        spec.replace("discovery = [11, 12, 13]", "discovery = [11, 12, 13, 14, 15, 16]"),
+        spec.replace(
+            "discovery = [11, 12, 13]",
+            "discovery = [11, 12, 13, 14, 15, 16]",
+        ),
     )
     .expect("additional discovery seeds");
     let exp = Experiment::load(&spec_path).expect("load spec");
@@ -147,7 +150,11 @@ fn automatic_parallelism_reports_admission_and_preserves_the_scientific_report()
     })
     .expect("bounded automatic ensemble");
     assert!(matches!(outcome, EnsembleOutcome::Complete(_)));
-    assert_eq!(schedules.len(), 2, "discovery and held-out execution stages");
+    assert_eq!(
+        schedules.len(),
+        2,
+        "discovery and held-out execution stages"
+    );
     for (schedule, (split, pending)) in schedules.iter().zip([(DISCOVERY, 18), (HELD_OUT, 6)]) {
         assert_eq!(schedule["record"], "experiment-workers");
         assert_eq!(schedule["split"], split);
@@ -173,8 +180,8 @@ fn automatic_parallelism_reports_admission_and_preserves_the_scientific_report()
                 .join(RUNS_DIR)
                 .join(format!("run-{ordinal:06}.ndjson"));
             let records = fs::read_to_string(path).expect("completed run records");
-            let start: Value = serde_json::from_str(records.lines().next().expect("start"))
-                .expect("start record");
+            let start: Value =
+                serde_json::from_str(records.lines().next().expect("start")).expect("start record");
             assert_eq!(start["record"], "start");
             assert_eq!(start["cpu_workers"], workers, "actual world's worker count");
         }
@@ -232,7 +239,12 @@ fn ensemble_memory_caps_workers_without_changing_scientific_reports() {
     let expected = fs::read(baseline.join(REPORT_FILE)).expect("baseline report");
 
     for (label, cpu_workers, memory, parallel) in [
-        ("explicit", Some(NonZeroUsize::MIN), 2 * LARGE_WORLD_ALLOWANCE, 2),
+        (
+            "explicit",
+            Some(NonZeroUsize::MIN),
+            2 * LARGE_WORLD_ALLOWANCE,
+            2,
+        ),
         ("automatic", None, LARGE_WORLD_ALLOWANCE, 1),
     ] {
         let directory = root.join(label);
@@ -291,10 +303,16 @@ fn ensemble_memory_caps_workers_without_changing_scientific_reports() {
                 let records = fs::read_to_string(path).expect("run records");
                 let start: Value = serde_json::from_str(records.lines().next().expect("start"))
                     .expect("start record");
-                assert_eq!(start["cpu_workers"], workers, "actual allocated CPU workers");
+                assert_eq!(
+                    start["cpu_workers"], workers,
+                    "actual allocated CPU workers"
+                );
             }
         }
-        assert_eq!(fs::read(directory.join(REPORT_FILE)).expect("report"), expected);
+        assert_eq!(
+            fs::read(directory.join(REPORT_FILE)).expect("report"),
+            expected
+        );
     }
 }
 
@@ -434,7 +452,10 @@ fn cli_ensemble_memory_budget_is_positive_and_refuses_before_jobs() {
     let root = scratch_dir("memory-cli");
     let spec = write_memory_spec(&root, "fl057-memory-cli", true);
     let bin = env!("CARGO_BIN_EXE_flife");
-    for (index, invalid) in ["0", "-1", "18446744073709551616", "not-bytes"].iter().enumerate() {
+    for (index, invalid) in ["0", "-1", "18446744073709551616", "not-bytes"]
+        .iter()
+        .enumerate()
+    {
         let directory = root.join(format!("invalid-{index}"));
         let output = Command::new(bin)
             .arg("experiment")
@@ -449,13 +470,23 @@ fn cli_ensemble_memory_budget_is_positive_and_refuses_before_jobs() {
         assert!(!directory.exists(), "invalid syntax creates no experiment");
     }
     let directory = root.join("retry");
-    for (budget, admitted) in [(SMALL_WORLD_ALLOWANCE, false), (2 * LARGE_WORLD_ALLOWANCE, true)] {
+    for (budget, admitted) in [
+        (SMALL_WORLD_ALLOWANCE, false),
+        (2 * LARGE_WORLD_ALLOWANCE, true),
+    ] {
         let output = Command::new(bin)
             .arg("experiment")
             .arg(&spec)
             .arg("--out")
             .arg(&directory)
-            .args(["--controllers", "cpu", "--cpu-workers", "1", "--parallel", "8"])
+            .args([
+                "--controllers",
+                "cpu",
+                "--cpu-workers",
+                "1",
+                "--parallel",
+                "8",
+            ])
             .arg("--memory-budget-bytes")
             .arg(budget.to_string())
             .output()
@@ -494,7 +525,12 @@ fn cli_ensemble_memory_budget_is_positive_and_refuses_before_jobs() {
             )
             .expect("typed error");
             assert_eq!(error["kind"], "budget-exhausted");
-            assert!(error["detail"].as_str().expect("detail").contains("ensemble memory"));
+            assert!(
+                error["detail"]
+                    .as_str()
+                    .expect("detail")
+                    .contains("ensemble memory")
+            );
             assert!(!records.iter().any(|record| {
                 record["record"] == "experiment-workers" || record["record"] == "experiment-run"
             }));

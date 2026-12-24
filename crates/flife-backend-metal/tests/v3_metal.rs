@@ -58,7 +58,10 @@ fn v3_09_gate_g4_cpu_vs_apple_metal_parity_and_ab_matrix() {
         Err(e) => panic!("MetalV3Engine failed unexpectedly on Metal host: {e}"),
     };
 
-    eprintln!("[V3-09] Running Gate G4 CPU <-> Metal parity on: {}", metal.device_name());
+    eprintln!(
+        "[V3-09] Running Gate G4 CPU <-> Metal parity on: {}",
+        metal.device_name()
+    );
     let mut cpu_last = None;
     for _ in 0..30 {
         cpu_last = Some(cpu.step().expect("CPU step"));
@@ -87,10 +90,22 @@ fn v3_09_gate_g4_cpu_vs_apple_metal_parity_and_ab_matrix() {
         "[V3-09] Gate G4 CPU vs Metal (30 ticks): pop={}=={} fe_rel={fe_rel:.3e} tot_rel={tot_rel:.3e} vort_rel={vort_rel:.3e} morph_rel={morph_rel:.3e}",
         cpu_rep.population, m_sum.population
     );
-    assert!(tot_rel < 1e-4, "total energy relative diff too high: {tot_rel}");
-    assert!(fe_rel < 1e-3, "field energy relative diff too high: {fe_rel}");
-    assert!(vort_rel < 1e-2, "vorticity relative diff too high: {vort_rel}");
-    assert!(morph_rel < 1e-2, "morphogen mass relative diff too high: {morph_rel}");
+    assert!(
+        tot_rel < 1e-4,
+        "total energy relative diff too high: {tot_rel}"
+    );
+    assert!(
+        fe_rel < 1e-3,
+        "field energy relative diff too high: {fe_rel}"
+    );
+    assert!(
+        vort_rel < 1e-2,
+        "vorticity relative diff too high: {vort_rel}"
+    );
+    assert!(
+        morph_rel < 1e-2,
+        "morphogen mass relative diff too high: {morph_rel}"
+    );
 }
 
 #[test]
@@ -141,10 +156,19 @@ fn v3_09_metal_active_births_deaths_mutations_and_option_b_switches() {
     }
     let cpu_rep = cpu_last.expect("40 steps ran");
     let m_sum = metal.read_summary().expect("metal summary");
-    let r_snap = metal.download_render_snapshot().expect("metal render snapshot");
+    let r_snap = metal
+        .download_render_snapshot()
+        .expect("metal render snapshot");
 
-    assert!(cpu_births > 20, "expected active reproduction on CPU, got {cpu_births}");
-    assert!(m_sum.births_window > 20, "expected active reproduction on Metal, got {}", m_sum.births_window);
+    assert!(
+        cpu_births > 20,
+        "expected active reproduction on CPU, got {cpu_births}"
+    );
+    assert!(
+        m_sum.births_window > 20,
+        "expected active reproduction on Metal, got {}",
+        m_sum.births_window
+    );
     assert_eq!(r_snap.organisms.len() as u32, m_sum.population);
     assert!(m_sum.distinct_lineages > 0);
 
@@ -156,14 +180,25 @@ fn v3_09_metal_active_births_deaths_mutations_and_option_b_switches() {
 
     eprintln!(
         "[V3-09] Active births + Option B (40 ticks): cpu_pop={} (births={}) metal_pop={} (births={}) tot_rel={tot_rel:.3e} pop_rel={pop_rel:.3e} lineages={}",
-        cpu_rep.population, cpu_births, m_sum.population, m_sum.births_window, m_sum.distinct_lineages
+        cpu_rep.population,
+        cpu_births,
+        m_sum.population,
+        m_sum.births_window,
+        m_sum.distinct_lineages
     );
-    assert!(tot_rel < 5e-3, "total energy diverged under active births: {tot_rel}");
-    assert!(pop_rel < 0.05, "population diverged under active births: {pop_rel}");
+    assert!(
+        tot_rel < 5e-3,
+        "total energy diverged under active births: {tot_rel}"
+    );
+    assert!(
+        pop_rel < 0.05,
+        "population diverged under active births: {pop_rel}"
+    );
 }
 
 #[test]
-fn v3_1_metal_matches_cpu_with_weber_fechner_shading_tight_junctions_clonal_fidelity_and_strict_trophics() {
+fn v3_1_metal_matches_cpu_with_weber_fechner_shading_tight_junctions_clonal_fidelity_and_strict_trophics()
+ {
     let toml_str = include_str!("../../../presets/biosphere-v3.toml");
     let mut raw = RunConfig::from_toml(toml_str).expect("parse biosphere-v3");
     raw.seed = 2027;

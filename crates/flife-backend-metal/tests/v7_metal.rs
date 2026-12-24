@@ -3,9 +3,7 @@
 
 use std::time::Instant;
 
-use flife_backend_metal::v7::{
-    V7ColorMode, V7MetalOrganism, V7MetalWorld, V7RenderStyle,
-};
+use flife_backend_metal::v7::{V7ColorMode, V7MetalOrganism, V7MetalWorld, V7RenderStyle};
 use flife_core::ValidatedConfig;
 use flife_engine::v7_world::{V7Organism, V7World};
 use flife_genome::v7_mutation::V7Genome;
@@ -672,7 +670,10 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
         .iter()
         .filter(|px| px[0] > 4 || px[1] > 4 || px[2] > 4)
         .count();
-    assert!(lit > 500, "widescreen voronoi must render lit cells, got {lit}");
+    assert!(
+        lit > 500,
+        "widescreen voronoi must render lit cells, got {lit}"
+    );
 
     // 3. Benthic (`clamp_y`) out-of-bounds darkfield & voronoi must return pure black void (no wall smear).
     let benthic_toml = v7_test_toml(7722, 96.0, 48, 64, 512, "benthic", "sunlight");
@@ -754,7 +755,10 @@ fn v7_metal_64bit_id_wrap_and_widescreen_viewport_render() {
             1.35,
         )
         .expect_err("non-finite cam_x must be refused");
-    assert!(matches!(nan_err, flife_core::CoreError::NumericalInvalid { .. }));
+    assert!(matches!(
+        nan_err,
+        flife_core::CoreError::NumericalInvalid { .. }
+    ));
 
     // 5. Widescreen 16:9 at zoom=1.0 on a square `baffles` world must leave pure black void in
     //    the pillarbox margins (zero ghost granite walls or duplicated torus strips!).
@@ -834,15 +838,8 @@ fn v7_metal_inspect_nearest_seam_benthic_and_lineage_handoff() {
         o.pos = [48.0, 48.0];
     }
 
-    let gpu = V7MetalWorld::new(
-        val,
-        0,
-        1000,
-        &cpu.field.planes,
-        &cpu.field.barrier,
-        &orgs,
-    )
-    .expect("open metal");
+    let gpu = V7MetalWorld::new(val, 0, 1000, &cpu.field.planes, &cpu.field.barrier, &orgs)
+        .expect("open metal");
 
     // Toroidal wrap pick: query (0.05, 0.05) is sqrt(0.15^2 + 0.15^2) ~= 0.212 away from (63.9, 63.9)!
     let picked = gpu

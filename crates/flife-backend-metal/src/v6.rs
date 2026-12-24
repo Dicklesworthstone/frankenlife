@@ -278,11 +278,10 @@ impl V6MetalWorld {
                 detail: format!("expected {cells} barrier cells, got {}", barrier.len()),
             });
         }
-        let max_pop = usize::try_from(cfg.population.maximum_count).map_err(|_| {
-            CoreError::Overflow {
+        let max_pop =
+            usize::try_from(cfg.population.maximum_count).map_err(|_| CoreError::Overflow {
                 quantity: "metal v6 maximum_count",
-            }
-        })?;
+            })?;
         let n_init = initial_organisms.len();
         if n_init > max_pop {
             return Err(CoreError::LayoutMismatch {

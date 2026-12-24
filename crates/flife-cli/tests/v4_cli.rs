@@ -10,8 +10,8 @@ use flife_cli::v4_cli::{
     init_v4_checkpoint, load_v4_config, load_v4_epoch_or_ckpt, load_v4_epoch_or_ckpt_with_color,
     parse_v4_style, run_v4_cpu, run_v4_cuda_worker, write_v4_epoch_png,
 };
-use flife_core::{CoreError, ValidatedConfig};
 use flife_core::clock::Tick;
+use flife_core::{CoreError, ValidatedConfig};
 use flife_manim::cellular::{V3CameraStyle, V3RenderStyle};
 
 fn repo_preset(name: &str) -> PathBuf {
@@ -192,15 +192,26 @@ fn v4_cli_init_run_render_multiscale_batch_numeric_sort_and_parity_end_to_end() 
 
     // Render multiscale and cellular PNGs directly from Checkpoint v6.
     let ep = load_v4_epoch_or_ckpt(&ckpt_a).expect("load ckpt as epoch");
-    assert_eq!(parse_v4_style("multiscale").expect("multiscale"), V3RenderStyle::Multiscale);
+    assert_eq!(
+        parse_v4_style("multiscale").expect("multiscale"),
+        V3RenderStyle::Multiscale
+    );
     write_v4_epoch_png(&ep, &cam, &png_multi).expect("write multiscale png");
     let cam_cell = V3CameraStyle {
         style: V3RenderStyle::Cellular,
         ..cam
     };
     write_v4_epoch_png(&ep, &cam_cell, &png_cell).expect("write cellular png");
-    assert!(std::fs::read(&png_multi).expect("read multi png").starts_with(b"\x89PNG"));
-    assert!(std::fs::read(&png_cell).expect("read cell png").starts_with(b"\x89PNG"));
+    assert!(
+        std::fs::read(&png_multi)
+            .expect("read multi png")
+            .starts_with(b"\x89PNG")
+    );
+    assert!(
+        std::fs::read(&png_cell)
+            .expect("read cell png")
+            .starts_with(b"\x89PNG")
+    );
 
     // Verify numeric tick ordering across 6-digit vs 7-digit boundary (999990 < 1000000).
     let raw_ep = std::fs::read(epoch_dir.join("epoch_0000003.v4epoch")).expect("read epoch 3");
@@ -212,19 +223,14 @@ fn v4_cli_init_run_render_multiscale_batch_numeric_sort_and_parity_end_to_end() 
     ep_hi.base.tick = 1_000_000;
     std::fs::write(sort_dir.join("epoch_1000000.v4epoch"), ep_hi.encode_bytes()).expect("w2");
 
-    let batch = batch_render_v4_epochs_with_camera(
-        &sort_dir,
-        &batch_out,
-        &cam,
-        None,
-        None,
-        60,
-        2,
-        None,
-    )
-    .expect("batch render");
+    let batch =
+        batch_render_v4_epochs_with_camera(&sort_dir, &batch_out, &cam, None, None, 60, 2, None)
+            .expect("batch render");
     assert_eq!(batch.len(), 2);
-    assert_eq!(batch[0].tick, 999_990, "numeric sort must put 999990 before 1000000");
+    assert_eq!(
+        batch[0].tick, 999_990,
+        "numeric sort must put 999990 before 1000000"
+    );
     assert_eq!(batch[1].tick, 1_000_000);
 
     // Parity refuses mismatched grid sizes & detects ID-matched chemistry divergence under index shift.

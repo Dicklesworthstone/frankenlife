@@ -25,16 +25,40 @@ impl StreamingMp4 {
     /// it shares the host with the replay. The file-encode profile is independent.
     pub fn arguments() -> impl Iterator<Item = &'static str> {
         [
-            "-nostdin", "-y", "-loglevel", "error", "-filter_threads", "1",
-            "-threads:v", "1", "-thread_queue_size", "1", "-probesize", "32",
-            "-analyzeduration", "1", "-fpsprobesize", "0", "-f", "yuv4mpegpipe",
-            "-i", "pipe:0",
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-filter_threads",
+            "1",
+            "-threads:v",
+            "1",
+            "-thread_queue_size",
+            "1",
+            "-probesize",
+            "32",
+            "-analyzeduration",
+            "1",
+            "-fpsprobesize",
+            "0",
+            "-f",
+            "yuv4mpegpipe",
+            "-i",
+            "pipe:0",
         ]
         .into_iter()
         .chain(Y4M_TO_H264)
         .chain([
-            "-threads:v", "1", "-refs", "1", "-bf", "0", "-x264-params",
-            "rc-lookahead=0:sync-lookahead=0:lookahead-threads=1", "-f", "mp4",
+            "-threads:v",
+            "1",
+            "-refs",
+            "1",
+            "-bf",
+            "0",
+            "-x264-params",
+            "rc-lookahead=0:sync-lookahead=0:lookahead-threads=1",
+            "-f",
+            "mp4",
         ])
     }
 
@@ -48,9 +72,13 @@ impl StreamingMp4 {
         if destination.try_exists().map_err(failed)? {
             return Err(failed(io::ErrorKind::AlreadyExists.into()));
         }
-        let parent = destination.parent().filter(|path| !path.as_os_str().is_empty())
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let temporary = tempfile::NamedTempFile::new_in(parent).map_err(failed)?.into_temp_path();
+        let temporary = tempfile::NamedTempFile::new_in(parent)
+            .map_err(failed)?
+            .into_temp_path();
         // Use a file so encoder diagnostics cannot fill a pipe and stall a frame write.
         let errors = tempfile::tempfile().map_err(failed)?;
         let child = Command::new("ffmpeg")
@@ -63,7 +91,12 @@ impl StreamingMp4 {
             .map_err(|error| CoreError::MissingCapability {
                 capability: format!("ffmpeg, to stream a Cinema MP4: {error}"),
             })?;
-        Ok(Self { child: Some(child), temporary: Some(temporary), destination: destination.to_owned(), errors })
+        Ok(Self {
+            child: Some(child),
+            temporary: Some(temporary),
+            destination: destination.to_owned(),
+            errors,
+        })
     }
 
     fn closed() -> io::Error {
@@ -84,27 +117,47 @@ impl StreamingMp4 {
         if !status.success() {
             self.errors.rewind().map_err(failed)?;
             let mut message = Vec::new();
-            (&mut self.errors).take(8192).read_to_end(&mut message).map_err(failed)?;
+            (&mut self.errors)
+                .take(8192)
+                .read_to_end(&mut message)
+                .map_err(failed)?;
             return Err(CoreError::StateConflict {
                 operation: "encode video",
-                detail: format!("ffmpeg exited with {status}: {}", String::from_utf8_lossy(&message).trim()),
+                detail: format!(
+                    "ffmpeg exited with {status}: {}",
+                    String::from_utf8_lossy(&message).trim()
+                ),
             });
         }
-        let path = self.temporary.take().ok_or_else(|| failed(Self::closed()))?;
-        File::options().write(true).open(&*path).and_then(|file| file.sync_all()).map_err(failed)?;
-        path.persist_noclobber(&self.destination).map_err(|error| failed(error.error))
+        let path = self
+            .temporary
+            .take()
+            .ok_or_else(|| failed(Self::closed()))?;
+        File::options()
+            .write(true)
+            .open(&*path)
+            .and_then(|file| file.sync_all())
+            .map_err(failed)?;
+        path.persist_noclobber(&self.destination)
+            .map_err(|error| failed(error.error))
     }
 }
 
 impl Write for StreamingMp4 {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.child.as_mut().and_then(|child| child.stdin.as_mut())
-            .ok_or_else(Self::closed)?.write(bytes)
+        self.child
+            .as_mut()
+            .and_then(|child| child.stdin.as_mut())
+            .ok_or_else(Self::closed)?
+            .write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.child.as_mut().and_then(|child| child.stdin.as_mut())
-            .ok_or_else(Self::closed)?.flush()
+        self.child
+            .as_mut()
+            .and_then(|child| child.stdin.as_mut())
+            .ok_or_else(Self::closed)?
+            .flush()
     }
 }
 
@@ -119,7 +172,10 @@ impl Drop for StreamingMp4 {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, reason = "an unexpected encoder failure fails the test")]
+    #![allow(
+        clippy::expect_used,
+        reason = "an unexpected encoder failure fails the test"
+    )]
 
     use super::*;
     use crate::render::video_encoder;
@@ -141,7 +197,11 @@ mod tests {
             .args(["-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"])
             .output()
             .expect("decode movie");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         output.stdout
     }
 
@@ -168,7 +228,11 @@ mod tests {
             .arg(&baseline)
             .output()
             .expect("reference encode");
-        assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
+        assert!(
+            encoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&encoded.stderr)
+        );
         let target = dir.path().join("streamed.mp4");
         let mut pipe = StreamingMp4::new(&target).expect("open encoder");
         for chunk in input.chunks(73) {
@@ -190,10 +254,17 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary directory");
         let target = dir.path().join("capture.mp4");
         let mut invalid = StreamingMp4::new(&target).expect("open invalid encoder");
-        invalid.write_all(b"invalid header\n").expect("write invalid header");
+        invalid
+            .write_all(b"invalid header\n")
+            .expect("write invalid header");
         assert!(invalid.finish().is_err());
         drop(StreamingMp4::new(&target).expect("open abandoned encoder"));
-        assert_eq!(std::fs::read_dir(dir.path()).expect("directory entries").count(), 0);
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .expect("directory entries")
+                .count(),
+            0
+        );
 
         let mut competing = StreamingMp4::new(&target).expect("open racing encoder");
         competing.write_all(&two_frames()).expect("write frames");
@@ -201,6 +272,11 @@ mod tests {
         assert!(competing.finish().is_err());
         assert!(StreamingMp4::new(&target).is_err());
         assert_eq!(std::fs::read(&target).expect("original file"), b"original");
-        assert_eq!(std::fs::read_dir(dir.path()).expect("directory entries").count(), 1);
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .expect("directory entries")
+                .count(),
+            1
+        );
     }
 }

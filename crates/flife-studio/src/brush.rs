@@ -598,8 +598,7 @@ pub fn material_for(affinity: &[f64; MATERIAL_CHANNELS]) -> Option<[f64; MATERIA
 #[must_use]
 pub fn trail_for(material: &[f64; MATERIAL_CHANNELS]) -> Option<[f64; TRAIL_CHANNELS]> {
     let mut padded = [0.0; MATERIAL_CHANNELS];
-    padded[..TRAIL_CHANNELS]
-        .copy_from_slice(&material[MATERIAL_CHANNELS - TRAIL_CHANNELS..]);
+    padded[..TRAIL_CHANNELS].copy_from_slice(&material[MATERIAL_CHANNELS - TRAIL_CHANNELS..]);
     let unit = unit_direction(&padded).ok()?;
     Some(std::array::from_fn(|channel| unit[channel]))
 }

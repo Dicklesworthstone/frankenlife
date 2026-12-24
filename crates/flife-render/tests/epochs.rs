@@ -108,7 +108,10 @@ fn assert_carrier_metrics(epoch: &Epoch, world: &World) {
         .trail_energy()
         .map(|plane| plane.iter().map(|&v| f64::from(v)).sum::<f64>());
     let metrics = epoch.metrics();
-    assert_eq!(metrics.carrier_energy.nutrient.to_bits(), nutrient.to_bits());
+    assert_eq!(
+        metrics.carrier_energy.nutrient.to_bits(),
+        nutrient.to_bits()
+    );
     assert_eq!(
         metrics.carrier_energy.trail.map(f64::to_bits),
         trail.map(f64::to_bits)
@@ -1626,7 +1629,9 @@ fn carrier_metrics_follow_trail_injection_without_visual_mappings() {
     let config = v2_ecology(
         &[],
         false,
-        &[flife_core::FeatureOverride::Disable("v2-visual-mappings".to_owned())],
+        &[flife_core::FeatureOverride::Disable(
+            "v2-visual-mappings".to_owned(),
+        )],
     );
     let mut world = found(&config, Arrangement::FreeList);
     let initial = Epoch::standalone(&world).expect("initial epoch");

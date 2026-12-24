@@ -631,7 +631,10 @@ impl ControllerBackend for TimedController {
             })
     }
 
-    fn preupload_fused_field_v1(&mut self, field: &FusedSensorField<'_>) -> Result<bool, CoreError> {
+    fn preupload_fused_field_v1(
+        &mut self,
+        field: &FusedSensorField<'_>,
+    ) -> Result<bool, CoreError> {
         let inner = &mut self.inner;
         self.counters.record(Subphase::ControllerEval, None, || {
             inner.preupload_fused_field_v1(field)

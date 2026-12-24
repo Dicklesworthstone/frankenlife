@@ -7,8 +7,8 @@
 
 use std::f64::consts::TAU;
 
-use flife_core::model::{V3_MOMENT_CHANNELS, V3_MORPHOGEN_CHANNELS};
 use flife_core::CoreError;
+use flife_core::model::{V3_MOMENT_CHANNELS, V3_MORPHOGEN_CHANNELS};
 use flife_engine::v3_world::V3World;
 
 const V3_MOMENT_COUNT: usize = V3_MOMENT_CHANNELS as usize;
@@ -107,8 +107,10 @@ pub fn v3_organism_rgb(
             // (emerald, electric magenta, crimson, gold, cobalt, cyan) while high-pole
             // species (|cz| > 0.55) naturally express crisp porcelain white/ivory/silver!
             let cz = 0.5
-                * (affinity[0] - affinity[2] + affinity[4] - affinity[6]
-                    + affinity[1] - affinity[3] + affinity[5] - affinity[7]);
+                * (affinity[0] - affinity[2] + affinity[4] - affinity[6] + affinity[1]
+                    - affinity[3]
+                    + affinity[5]
+                    - affinity[7]);
             let hue = cy.atan2(cx).rem_euclid(TAU);
             let pole = ((cz.abs() - 0.55) / 0.35).clamp(0.0, 1.0);
             let chroma = (0.94 * (1.0 - 0.90 * pole * pole)).clamp(0.06, 0.96);
@@ -167,7 +169,12 @@ impl V3RenderEpoch {
     pub fn from_world(world: &V3World) -> Self {
         let field = world.field();
         let grid = field.grid();
-        let e_scale = world.config().config().sensors.internal_energy_scale.max(1e-6);
+        let e_scale = world
+            .config()
+            .config()
+            .sensors
+            .internal_energy_scale
+            .max(1e-6);
         let cell_radius = world.v3_config().visual.cell_radius_world_units as f32;
         let color_mode = world.v3_config().visual.color_mode.as_str();
 
@@ -295,8 +302,10 @@ impl V3RenderEpoch {
                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
             ]))
         };
-        let take_f32 = |c: &mut usize| -> Result<f32, CoreError> { Ok(f32::from_bits(take_u32(c)?)) };
-        let take_f64 = |c: &mut usize| -> Result<f64, CoreError> { Ok(f64::from_bits(take_u64(c)?)) };
+        let take_f32 =
+            |c: &mut usize| -> Result<f32, CoreError> { Ok(f32::from_bits(take_u32(c)?)) };
+        let take_f64 =
+            |c: &mut usize| -> Result<f64, CoreError> { Ok(f64::from_bits(take_u64(c)?)) };
 
         if take(&mut cur, 8)? != V3_EPOCH_MAGIC {
             return Err(bad("invalid v3 render epoch magic"));
@@ -316,7 +325,11 @@ impl V3RenderEpoch {
                 y: take_f32(&mut cur)?,
                 heading: take_f32(&mut cur)?,
                 energy_norm: take_f32(&mut cur)?,
-                rgb: [take_f32(&mut cur)?, take_f32(&mut cur)?, take_f32(&mut cur)?],
+                rgb: [
+                    take_f32(&mut cur)?,
+                    take_f32(&mut cur)?,
+                    take_f32(&mut cur)?,
+                ],
                 h0: take_f32(&mut cur)?,
                 lineage_slot: take_u16(&mut cur)?,
             });

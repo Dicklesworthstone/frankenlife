@@ -1355,7 +1355,9 @@ fn main() -> ExitCode {
                         2,
                     );
                 }
-                let look = if matches.value_source("look") == Some(clap::parser::ValueSource::CommandLine) {
+                let look = if matches.value_source("look")
+                    == Some(clap::parser::ValueSource::CommandLine)
+                {
                     cli.look
                 } else {
                     Look::Sphere
@@ -1363,7 +1365,9 @@ fn main() -> ExitCode {
                 let color_override = match cli.color {
                     None => None,
                     Some(c) if !kind.is_v4() => match c {
-                        ColorMapping::Lineage | ColorMapping::Motion | ColorMapping::LineageEnergy => {
+                        ColorMapping::Lineage
+                        | ColorMapping::Motion
+                        | ColorMapping::LineageEnergy => {
                             Some(flife_studio::cellular_live::CellularColorMode::Lineage)
                         }
                         ColorMapping::CellState | ColorMapping::Polarity => {
@@ -1379,11 +1383,17 @@ fn main() -> ExitCode {
                         }
                     },
                     Some(c) => Some(match c {
-                        ColorMapping::Affinity => flife_studio::cellular_live::CellularColorMode::Genome,
-                        ColorMapping::Lineage | ColorMapping::Motion | ColorMapping::LineageEnergy => {
+                        ColorMapping::Affinity => {
+                            flife_studio::cellular_live::CellularColorMode::Genome
+                        }
+                        ColorMapping::Lineage
+                        | ColorMapping::Motion
+                        | ColorMapping::LineageEnergy => {
                             flife_studio::cellular_live::CellularColorMode::Lineage
                         }
-                        ColorMapping::Energy | ColorMapping::Generation | ColorMapping::Topology => {
+                        ColorMapping::Energy
+                        | ColorMapping::Generation
+                        | ColorMapping::Topology => {
                             flife_studio::cellular_live::CellularColorMode::Trophic
                         }
                         ColorMapping::CellState | ColorMapping::Polarity => {
@@ -1418,11 +1428,7 @@ fn main() -> ExitCode {
                 } else {
                     parsed_field_layer
                 };
-                let show_barriers_override = if cli.no_barriers {
-                    Some(false)
-                } else {
-                    None
-                };
+                let show_barriers_override = if cli.no_barriers { Some(false) } else { None };
                 let cellular_opts = flife_studio::cellular_live::CellularStudioOptions {
                     size: cli.width.zip(cli.height).map(|(w, h)| [w, h]),
                     resizable: !cli.fixed,

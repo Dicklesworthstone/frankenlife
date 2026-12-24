@@ -16,7 +16,10 @@ fn v3_06_founder_genomes_are_deterministic_independent_and_unit_affinity() {
     let g2 = founder_v3_genome(12345, OrganismId::new(2), shape).expect("g2");
 
     assert_eq!(g1, g1_again, "founder genome must be purely deterministic");
-    assert_ne!(g1.weights_f16, g2.weights_f16, "distinct organisms must hold independent weights (INV-13)");
+    assert_ne!(
+        g1.weights_f16, g2.weights_f16,
+        "distinct organisms must hold independent weights (INV-13)"
+    );
     assert_ne!(g1.affinity, g2.affinity);
 
     let norm: f64 = g1.affinity.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -50,7 +53,10 @@ fn v3_06_correlated_mutations_produce_coherent_behavioral_diversity_and_respect_
         mutate_v3_genome(99, parent_id, 42, &parent, 0.005, 0.05, &mut_cfg, false).expect("mut a");
     let (child_b, sum_b) =
         mutate_v3_genome(99, parent_id, 42, &parent, 0.005, 0.05, &mut_cfg, false).expect("mut b");
-    assert_eq!(child_a, child_b, "semantic RNG mutations must replay bit-for-bit (INV-11)");
+    assert_eq!(
+        child_a, child_b,
+        "semantic RNG mutations must replay bit-for-bit (INV-11)"
+    );
     assert_eq!(sum_a, sum_b);
     assert!(sum_a.any_changed());
     assert_eq!(sum_a.correlated_neurons, 1);
@@ -95,6 +101,9 @@ fn v3_06_correlated_mutations_produce_coherent_behavioral_diversity_and_respect_
     };
     let (clone_child, clone_sum) =
         mutate_v3_genome(99, parent_id, 42, &parent, 0.05, 0.2, &clonal_cfg, false).expect("clone");
-    assert_eq!(clone_child, parent, "p=0 somatic division must be an exact clone");
+    assert_eq!(
+        clone_child, parent,
+        "p=0 somatic division must be an exact clone"
+    );
     assert!(!clone_sum.any_changed());
 }

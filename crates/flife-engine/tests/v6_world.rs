@@ -337,7 +337,10 @@ fn v6_inv03_conservation_fluid_advection_radius_remodeling_and_ckpt_v8() {
         assert!(sum.field_energy.is_finite() && sum.field_energy >= 0.0);
         assert!(sum.organism_energy.is_finite() && sum.organism_energy >= 0.0);
     }
-    assert!(total_births > 0, "expected births over 24 ticks with high init energy");
+    assert!(
+        total_births > 0,
+        "expected births over 24 ticks with high init energy"
+    );
 
     // Checkpoint v8 roundtrip must preserve digest and subsequent ticks bit-for-bit.
     let ckpt = world.encode_checkpoint_v8();
@@ -394,7 +397,10 @@ fn v6_inv05_simultaneous_vascular_and_predation_never_creates_energy() {
 #[test]
 fn v6_chemical_moat_repels_foreign_cell_while_cross_feeder_harvests_organic() {
     let mut toml = test_v6_toml(909, 2, "open");
-    toml = toml.replace("model = \"field-ecology-v6\"", "model = \"field-ecology-v6-chemistry-only\"");
+    toml = toml.replace(
+        "model = \"field-ecology-v6\"",
+        "model = \"field-ecology-v6-chemistry-only\"",
+    );
     let cfg = ValidatedConfig::from_toml(&toml).expect("validate");
     let mut world = V6World::new(cfg).expect("init");
 

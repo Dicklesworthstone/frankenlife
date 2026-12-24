@@ -68,11 +68,17 @@ pub(super) fn parallel_chunks(
     if shards == 0 || directory_bytes > DIRECTORY_LIMIT {
         return 0;
     }
-    let remaining = usize::try_from(headroom).unwrap_or(usize::MAX)
-        .saturating_sub(directory_bytes).saturating_sub(fixed_bytes);
-    let bytes_per_chunk = shards.saturating_mul(size_of::<usize>() + size_of::<&mut [u32]>())
+    let remaining = usize::try_from(headroom)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(directory_bytes)
+        .saturating_sub(fixed_bytes);
+    let bytes_per_chunk = shards
+        .saturating_mul(size_of::<usize>() + size_of::<&mut [u32]>())
         .saturating_add(task_bytes);
-    workers.saturating_mul(4).min(128).min(jobs.div_ceil(512))
+    workers
+        .saturating_mul(4)
+        .min(128)
+        .min(jobs.div_ceil(512))
         .min(remaining.min(MATRIX_LIMIT) / bytes_per_chunk)
 }
 
@@ -166,7 +172,10 @@ mod tests {
         assert_eq!(plan(required - 1), 1);
         assert_eq!(plan(required), 2);
         assert_eq!(plan(required + per_chunk), 3);
-        assert_eq!(parallel_chunks(4096, 8, 80, (4 << 20) + 1, 0, 0, u64::MAX), 0);
+        assert_eq!(
+            parallel_chunks(4096, 8, 80, (4 << 20) + 1, 0, 0, u64::MAX),
+            0
+        );
     }
 
     #[test]
@@ -174,7 +183,10 @@ mod tests {
         assert_eq!(parallel_chunks(4096, 8, 80, 0, 0, 0, u64::MAX), 8);
         assert_eq!(parallel_chunks(400_000, 8, 200, 0, 0, 0, u64::MAX), 32);
         assert_eq!(parallel_chunks(400_000, 8, 0, 0, 0, 0, u64::MAX), 0);
-        assert_eq!(parallel_chunks(400_000, 8, usize::MAX, 0, 0, 0, u64::MAX), 0);
+        assert_eq!(
+            parallel_chunks(400_000, 8, usize::MAX, 0, 0, 0, u64::MAX),
+            0
+        );
         let shards = 20_000;
         let chunks = parallel_chunks(400_000, 32, shards, 0, 0, 0, u64::MAX);
         assert!(chunks > 1 && chunks < 128);

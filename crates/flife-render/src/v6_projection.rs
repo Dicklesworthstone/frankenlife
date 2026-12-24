@@ -87,10 +87,10 @@ pub struct V6RenderEpoch {
 /// Project an 8D chemical signature vector `c` on `S^7` to `(hue, pearl_ivory)` in `[0, 1]^2`.
 #[inline]
 fn chem8_hue_pearl(c: &[f32; V6_CHEM]) -> (f64, f64) {
-    let ax = f64::from(c[0]) + 0.55 * f64::from(c[2]) - 0.45 * f64::from(c[4])
-        + 0.35 * f64::from(c[6]);
-    let ay = f64::from(c[1]) + 0.55 * f64::from(c[3]) - 0.45 * f64::from(c[5])
-        - 0.35 * f64::from(c[7]);
+    let ax =
+        f64::from(c[0]) + 0.55 * f64::from(c[2]) - 0.45 * f64::from(c[4]) + 0.35 * f64::from(c[6]);
+    let ay =
+        f64::from(c[1]) + 0.55 * f64::from(c[3]) - 0.45 * f64::from(c[5]) - 0.35 * f64::from(c[7]);
     let hue = ay.atan2(ax).rem_euclid(TAU) / TAU;
     let pearl = ((f64::from(c[4]) + f64::from(c[5])) * 0.55 - 0.22).clamp(0.0, 1.0);
     (hue, pearl)
@@ -547,10 +547,7 @@ fn project_field_planes(planes: &[f32], n: usize) -> (Vec<[f32; 3]>, Vec<f32>, V
         let (rgb, mag) = v6_chem_field_rgb(&m);
         chem_rgb.push(rgb);
         chem_mag.push(mag);
-        fluid_u.push([
-            planes[V6_PLANE_UX * n + i],
-            planes[V6_PLANE_UY * n + i],
-        ]);
+        fluid_u.push([planes[V6_PLANE_UX * n + i], planes[V6_PLANE_UY * n + i]]);
     }
     (chem_rgb, chem_mag, fluid_u)
 }

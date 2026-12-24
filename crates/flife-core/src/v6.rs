@@ -331,7 +331,9 @@ impl V6Config {
     #[must_use]
     pub fn is_enabled(&self, feature: V6Feature) -> bool {
         match feature {
-            V6Feature::SoftTissue => self.tissue.adhesion_enabled || self.tissue.repulsion_stiffness > 0.0,
+            V6Feature::SoftTissue => {
+                self.tissue.adhesion_enabled || self.tissue.repulsion_stiffness > 0.0
+            }
             V6Feature::ViscousFluid => self.fluid.fluid_enabled,
             V6Feature::ChemicalMoats => self.fluid.chem_enabled,
             V6Feature::FarVision => self.fluid.far_vision_enabled,
@@ -444,14 +446,19 @@ pub fn validate_v6(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
     if config.v2.is_some() || config.v3.is_some() || config.v4.is_some() || config.v5.is_some() {
         issues.push(ConfigIssue {
             path: "v6".to_owned(),
-            problem: "field-ecology-v6 cannot be combined with [v2], [v3], [v4], or [v5]".to_owned(),
+            problem: "field-ecology-v6 cannot be combined with [v2], [v3], [v4], or [v5]"
+                .to_owned(),
         });
     }
 
     validate_v6_controller(&config.controller, issues);
 
     let t = &v6.tissue;
-    if !(t.min_radius_mult > 0.1 && t.min_radius_mult <= 1.0 && t.max_radius_mult >= 1.0 && t.max_radius_mult <= 5.0) {
+    if !(t.min_radius_mult > 0.1
+        && t.min_radius_mult <= 1.0
+        && t.max_radius_mult >= 1.0
+        && t.max_radius_mult <= 5.0)
+    {
         issues.push(ConfigIssue {
             path: "v6.tissue.min_radius_mult".to_owned(),
             problem: "need 0.1 < min_radius_mult <= 1.0 <= max_radius_mult <= 5.0".to_owned(),
@@ -519,8 +526,9 @@ fn validate_v6_controller(controller: &ControllerConfig, issues: &mut Vec<Config
     if controller.hidden_widths.len() != 1 {
         issues.push(ConfigIssue {
             path: "controller.hidden_widths".to_owned(),
-            problem: "field-ecology-v6 uses a single 4-aligned hidden layer [H] (e.g. [24] or [32])"
-                .to_owned(),
+            problem:
+                "field-ecology-v6 uses a single 4-aligned hidden layer [H] (e.g. [24] or [32])"
+                    .to_owned(),
         });
     } else if let Some(&h) = controller.hidden_widths.first()
         && (!(8..=64).contains(&h) || !h.is_multiple_of(4))
@@ -533,7 +541,9 @@ fn validate_v6_controller(controller: &ControllerConfig, issues: &mut Vec<Config
     if controller.recurrent_state_width != Some(V6_RECURRENT_WIDTH) {
         issues.push(ConfigIssue {
             path: "controller.recurrent_state_width".to_owned(),
-            problem: format!("field-ecology-v6 requires recurrent_state_width = {V6_RECURRENT_WIDTH}"),
+            problem: format!(
+                "field-ecology-v6 requires recurrent_state_width = {V6_RECURRENT_WIDTH}"
+            ),
         });
     }
 }

@@ -666,15 +666,8 @@ fn inject_v7_sources(
         }
     } else {
         // Dynamic oases or drifting plumes with exact background_fraction split
-        let sources = v7_source_positions_and_weights(
-            seed,
-            tick,
-            dt,
-            field.ww,
-            field.wh,
-            field.clamp_y,
-            v7,
-        );
+        let sources =
+            v7_source_positions_and_weights(seed, tick, dt, field.ww, field.wh, field.clamp_y, v7);
         let sigma = v7.ecology.source_radius.max(1.0);
         let inv_2s2 = 1.0 / (2.0 * sigma * sigma);
         let bg = v7.ecology.background_fraction.clamp(0.0, 1.0);

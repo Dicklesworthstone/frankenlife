@@ -356,11 +356,10 @@ impl V5MetalWorld {
                 ),
             });
         }
-        let max_pop = usize::try_from(cfg.population.maximum_count).map_err(|_| {
-            CoreError::Overflow {
+        let max_pop =
+            usize::try_from(cfg.population.maximum_count).map_err(|_| CoreError::Overflow {
                 quantity: "metal v5 maximum_count",
-            }
-        })?;
+            })?;
         let n_init = initial_organisms.len();
         if n_init > max_pop {
             return Err(CoreError::LayoutMismatch {
@@ -398,7 +397,8 @@ impl V5MetalWorld {
             _ => 0,
         };
 
-        let barrier_slice = &initial_field[V5_BARRIER_PLANE * cells..(V5_BARRIER_PLANE + 1) * cells];
+        let barrier_slice =
+            &initial_field[V5_BARRIER_PLANE * cells..(V5_BARRIER_PLANE + 1) * cells];
         let open_cells = barrier_slice.iter().filter(|&&b| b < 0.5).count();
 
         let owner = DeviceOwner::open(Limits::UNBOUNDED)?;
@@ -768,8 +768,14 @@ impl V5MetalWorld {
     }
 
     fn rebuild_pyramid_gpu(&mut self) -> Result<(), CoreError> {
-        let g1 = Grid::linear((V5_ACTIVE_PLANES * self.l1_cells).div_ceil(THREADS_1D), THREADS_1D);
-        let g2 = Grid::linear((V5_ACTIVE_PLANES * self.l2_cells).div_ceil(THREADS_1D), THREADS_1D);
+        let g1 = Grid::linear(
+            (V5_ACTIVE_PLANES * self.l1_cells).div_ceil(THREADS_1D),
+            THREADS_1D,
+        );
+        let g2 = Grid::linear(
+            (V5_ACTIVE_PLANES * self.l2_cells).div_ceil(THREADS_1D),
+            THREADS_1D,
+        );
         let b_d1 = [
             self.l1_down_dims.reads(),
             self.field_cur.reads(),
@@ -801,12 +807,36 @@ impl V5MetalWorld {
             self.l2_planes.writes(),
         ];
         let kernels = [
-            Kernel { pipeline: &self.pipes.pyr_down4, bindings: &b_d1, grid: g1 },
-            Kernel { pipeline: &self.pipes.pyr_down4, bindings: &b_d2, grid: g2 },
-            Kernel { pipeline: &self.pipes.pyr_smooth_h, bindings: &b_s1h, grid: g1 },
-            Kernel { pipeline: &self.pipes.pyr_smooth_v, bindings: &b_s1v, grid: g1 },
-            Kernel { pipeline: &self.pipes.pyr_smooth_h, bindings: &b_s2h, grid: g2 },
-            Kernel { pipeline: &self.pipes.pyr_smooth_v, bindings: &b_s2v, grid: g2 },
+            Kernel {
+                pipeline: &self.pipes.pyr_down4,
+                bindings: &b_d1,
+                grid: g1,
+            },
+            Kernel {
+                pipeline: &self.pipes.pyr_down4,
+                bindings: &b_d2,
+                grid: g2,
+            },
+            Kernel {
+                pipeline: &self.pipes.pyr_smooth_h,
+                bindings: &b_s1h,
+                grid: g1,
+            },
+            Kernel {
+                pipeline: &self.pipes.pyr_smooth_v,
+                bindings: &b_s1v,
+                grid: g1,
+            },
+            Kernel {
+                pipeline: &self.pipes.pyr_smooth_h,
+                bindings: &b_s2h,
+                grid: g2,
+            },
+            Kernel {
+                pipeline: &self.pipes.pyr_smooth_v,
+                bindings: &b_s2v,
+                grid: g2,
+            },
         ];
         let _ = self.owner.submit_batch(&kernels)?;
         Ok(())
@@ -833,8 +863,14 @@ impl V5MetalWorld {
         let g_orgs = Grid::linear(n_orgs.max(1).div_ceil(THREADS_1D), THREADS_1D);
         let remap_bound = (n_orgs * 2 + 256).min(self.max_pop).max(1);
         let g_remap = Grid::linear(remap_bound.div_ceil(THREADS_1D), THREADS_1D);
-        let g_l1 = Grid::linear((V5_ACTIVE_PLANES * self.l1_cells).div_ceil(THREADS_1D), THREADS_1D);
-        let g_l2 = Grid::linear((V5_ACTIVE_PLANES * self.l2_cells).div_ceil(THREADS_1D), THREADS_1D);
+        let g_l1 = Grid::linear(
+            (V5_ACTIVE_PLANES * self.l1_cells).div_ceil(THREADS_1D),
+            THREADS_1D,
+        );
+        let g_l2 = Grid::linear(
+            (V5_ACTIVE_PLANES * self.l2_cells).div_ceil(THREADS_1D),
+            THREADS_1D,
+        );
 
         let mut bindings: Vec<Vec<crate::owner::Binding>> = Vec::with_capacity(48);
         let mut kernels_spec: Vec<(&Pipeline, Grid)> = Vec::with_capacity(48);
@@ -1286,7 +1322,11 @@ impl V5MetalWorld {
 
         multi_sizes.sort_unstable();
         let inv_n = 1.0 / (n as f64);
-        let inv_b = if bonded_total > 0 { 1.0 / (bonded_total as f64) } else { 0.0 };
+        let inv_b = if bonded_total > 0 {
+            1.0 / (bonded_total as f64)
+        } else {
+            0.0
+        };
         let max_body_size = multi_sizes.last().copied().unwrap_or(1);
         let p90_body_size = if multi_sizes.is_empty() {
             1
@@ -1331,7 +1371,11 @@ impl V5MetalWorld {
             } else {
                 0.0
             },
-            mean_roles: [role_sum[0] * inv_n, role_sum[1] * inv_n, role_sum[2] * inv_n],
+            mean_roles: [
+                role_sum[0] * inv_n,
+                role_sum[1] * inv_n,
+                role_sum[2] * inv_n,
+            ],
             epigenetic_divergence: epi_sum * inv_n,
             mean_generation: (gen_sum as f64) * inv_n,
             max_generation: max_gen,
@@ -1380,10 +1424,25 @@ impl V5MetalWorld {
                 velocity: [h_org[ob + 2], h_org[ob + 3]],
                 heading: h_org[ob + 4],
                 energy: h_org[ob + 5],
-                expressed_chem: [h_org[ob + 12], h_org[ob + 13], h_org[ob + 14], h_org[ob + 15]],
-                base_chem: [h_org[ob + 16], h_org[ob + 17], h_org[ob + 18], h_org[ob + 19]],
+                expressed_chem: [
+                    h_org[ob + 12],
+                    h_org[ob + 13],
+                    h_org[ob + 14],
+                    h_org[ob + 15],
+                ],
+                base_chem: [
+                    h_org[ob + 16],
+                    h_org[ob + 17],
+                    h_org[ob + 18],
+                    h_org[ob + 19],
+                ],
                 role: [h_org[ob + 30], h_org[ob + 31], h_org[ob + 32]],
-                bond_slots: [h_meta[mb + 8], h_meta[mb + 9], h_meta[mb + 10], h_meta[mb + 11]],
+                bond_slots: [
+                    h_meta[mb + 8],
+                    h_meta[mb + 9],
+                    h_meta[mb + 10],
+                    h_meta[mb + 11],
+                ],
             });
         }
         Ok((field, rows))
@@ -1440,9 +1499,24 @@ impl V5MetalWorld {
             prev_energy: f64::from(h_org[ob + 6]),
             structural_energy: f64::from(h_org[ob + 7]),
             recurrent: [h_org[ob + 8], h_org[ob + 9], h_org[ob + 10], h_org[ob + 11]],
-            expressed_chem: [h_org[ob + 12], h_org[ob + 13], h_org[ob + 14], h_org[ob + 15]],
-            base_chem: [h_org[ob + 16], h_org[ob + 17], h_org[ob + 18], h_org[ob + 19]],
-            epigenetic_kick: [h_org[ob + 20], h_org[ob + 21], h_org[ob + 22], h_org[ob + 23]],
+            expressed_chem: [
+                h_org[ob + 12],
+                h_org[ob + 13],
+                h_org[ob + 14],
+                h_org[ob + 15],
+            ],
+            base_chem: [
+                h_org[ob + 16],
+                h_org[ob + 17],
+                h_org[ob + 18],
+                h_org[ob + 19],
+            ],
+            epigenetic_kick: [
+                h_org[ob + 20],
+                h_org[ob + 21],
+                h_org[ob + 22],
+                h_org[ob + 23],
+            ],
             base_bud_angle: h_org[ob + 24],
             base_valence: h_org[ob + 25],
             base_bond_bias: h_org[ob + 26],

@@ -905,9 +905,8 @@ toxicity_lysis_direction = "{tox_dir}"
         let mut max_rel = 0.0_f64;
         for step_idx in 0..32 {
             let interventions: &[Intervention] = if step_idx == 0 { &[venom] } else { &[] };
-            let Stepped::Published(report) = world
-                .step_with(interventions)
-                .expect("step with venom")
+            let Stepped::Published(report) =
+                world.step_with(interventions).expect("step with venom")
             else {
                 panic!("unexpected pause");
             };
@@ -1008,7 +1007,12 @@ emt_adhesion_enabled = false
     let v2 = cfg.config().v2.as_ref().expect("v2");
     let abi = v2.abi(&cfg.config().controller);
     assert_eq!(
-        (abi.input_width, abi.action_width, abi.raw_output_width, abi.field_planes),
+        (
+            abi.input_width,
+            abi.action_width,
+            abi.raw_output_width,
+            abi.field_planes
+        ),
         (112, 40, 48, 34)
     );
     assert!(v2.inv08_pure_field(cfg.config().contact.is_some()));
@@ -1020,7 +1024,8 @@ emt_adhesion_enabled = false
     let mut c1 = World::found(&cfg, Arrangement::Compact, profile).expect("c1");
     let mut fl1 = World::found(&cfg, Arrangement::FreeList, profile).expect("fl1");
     let mut c4 = World::found(&cfg, Arrangement::Compact, profile).expect("c4");
-    c4.set_cpu_workers(NonZeroUsize::new(4).expect("4")).expect("4w");
+    c4.set_cpu_workers(NonZeroUsize::new(4).expect("4"))
+        .expect("4w");
 
     let mut max_rel = 0.0_f64;
     for tick in 0..16 {
@@ -1030,7 +1035,11 @@ emt_adhesion_enabled = false
         let _ = fl1.step().expect("fl1 step");
         let _ = c4.step().expect("c4 step");
         assert_eq!(c1.digest(), fl1.digest(), "C.7 mismatch at tick {tick}");
-        assert_eq!(c1.digest(), c4.digest(), "1 vs 4 worker mismatch at tick {tick}");
+        assert_eq!(
+            c1.digest(),
+            c4.digest(),
+            "1 vs 4 worker mismatch at tick {tick}"
+        );
         max_rel = max_rel.max(r1.closure.residual().abs() / r1.closure.scale().max(1.0));
     }
 
@@ -1046,7 +1055,11 @@ emt_adhesion_enabled = false
             panic!("pause");
         };
         let _ = restored.step().expect("restored post");
-        assert_eq!(c1.digest(), restored.digest(), "checkpoint mismatch at {tick}");
+        assert_eq!(
+            c1.digest(),
+            restored.digest(),
+            "checkpoint mismatch at {tick}"
+        );
         max_rel = max_rel.max(r1.closure.residual().abs() / r1.closure.scale().max(1.0));
     }
     check_inv03(&c1, profile, max_rel);

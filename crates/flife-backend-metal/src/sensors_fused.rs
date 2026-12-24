@@ -1072,10 +1072,7 @@ impl FusedSensors {
                 buf.sensor_faults.buffer().writes(),
                 jobs_buf.buffer().reads(),
             ]);
-            grids.push((
-                &self.moments,
-                Grid::linear(job_count, FUSED_MOMENTS),
-            ));
+            grids.push((&self.moments, Grid::linear(job_count, FUSED_MOMENTS)));
 
             let reduce_threads = job_count.checked_mul(2).ok_or_else(overflow)?;
             bindings_storage.push(vec![

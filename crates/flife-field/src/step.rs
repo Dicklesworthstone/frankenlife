@@ -1071,7 +1071,9 @@ pub fn advance_field_wave2_on(
                             let active_kernel = per_source_kernels
                                 .and_then(|kernels| kernels.get(index))
                                 .unwrap_or(kernel);
-                            if let Err(err) = active_kernel.support_into(&grid, source.center(), support) {
+                            if let Err(err) =
+                                active_kernel.support_into(&grid, source.center(), support)
+                            {
                                 if first_error.is_none() {
                                     *first_error = Some((index, err));
                                 }

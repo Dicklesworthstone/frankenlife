@@ -2549,7 +2549,12 @@ fn scale_pending_4<const M: usize>(
     directions: &[[f64; CHANNELS]],
     pending: [(usize, usize, f64, f64); 4],
 ) {
-    let [(b0, e0, t0, f0), (b1, e1, t1, f1), (b2, e2, t2, f2), (b3, e3, t3, f3)] = pending;
+    let [
+        (b0, e0, t0, f0),
+        (b1, e1, t1, f1),
+        (b2, e2, t2, f2),
+        (b3, e3, t3, f3),
+    ] = pending;
     let d0 = &directions[e0][..M];
     let d1 = &directions[e1][..M];
     let d2 = &directions[e2][..M];
@@ -3607,7 +3612,8 @@ mod flush_tests {
                     let mut total = 0.0_f64;
                     let mut mom = [0.0_f64; CHANNELS];
                     for &ord_u in &order[first..end] {
-                        let pkt_idx = seq_opt.map_or(ord_u as usize, |s| s[ord_u as usize] as usize);
+                        let pkt_idx =
+                            seq_opt.map_or(ord_u as usize, |s| s[ord_u as usize] as usize);
                         let p = &packets[pkt_idx];
                         total = add_down(total, p.amount);
                         let dir = &directions[p.entry as usize];
@@ -3649,10 +3655,7 @@ mod flush_tests {
                 let got_occ = {
                     let mut mom_iter = act_moments.iter_mut();
                     let mom_refs: [&mut [f32]; CHANNELS] = std::array::from_fn(|_| {
-                        mom_iter
-                            .next()
-                            .expect("CHANNELS planes")
-                            .as_mut_slice()
+                        mom_iter.next().expect("CHANNELS planes").as_mut_slice()
                     });
                     let mut run = super::Run {
                         cell_base: 0,

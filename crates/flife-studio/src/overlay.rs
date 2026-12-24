@@ -267,9 +267,7 @@ pub fn source_lines(editor: &SourceEditor, drag: Option<[f64; 2]>) -> String {
             "\ndraft: {} energy/s · {chemistry} · - / = halves/doubles; minimum is off",
             decimal(draft.power, places(draft.power))
         ));
-        text.push_str(
-            "\nclick applies constant power and chemistry · / copies selected affinity",
-        );
+        text.push_str("\nclick applies constant power and chemistry · / copies selected affinity");
     } else {
         text.push_str("\nreading source; clicks do nothing until the snapshot arrives");
     }
@@ -506,7 +504,10 @@ pub fn preview_line(preview: &BrushPreview) -> String {
             "{gesture} sets source #{source} to {} energy/s with the draft chemistry",
             decimal(power, places(power))
         ),
-        Stroke::SourceShift { source, displacement } => format!(
+        Stroke::SourceShift {
+            source,
+            displacement,
+        } => format!(
             "{gesture} shifts source #{source}'s path by [{}, {}] world units",
             decimal(displacement[0], 2),
             decimal(displacement[1], 2)
@@ -667,10 +668,10 @@ pub fn measuring_lines(measuring: &Measuring<'_>) -> String {
                 .filter(|measured| measured.center == disk.center && measured.radius == disk.radius)
             {
                 Some(measured) => {
-                    let trail = measured.carrier_energy.trail.map_or_else(
-                        || "off".to_owned(),
-                        |energy| decimal(energy, 1),
-                    );
+                    let trail = measured
+                        .carrier_energy
+                        .trail
+                        .map_or_else(|| "off".to_owned(), |energy| decimal(energy, 1));
                     format!(
                         "r {}  tick {}  {} lineages  {} cells\n\
                          energy: {} organisms = {}  nutrient {}  trail {trail}",

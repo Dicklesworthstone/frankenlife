@@ -1,12 +1,12 @@
 //! Clean 4-aligned cellular recurrent brain ABI (`28 -> H -> 16` + `E_reg[4x4]`)
 //! for `field-ecology-v4` multicellular biophysics.
 
+use flife_core::CoreError;
 use flife_core::binary16::F16;
 use flife_core::model::{
     V4_ACTION_WIDTH, V4_EREG_PARAMS, V4_MOMENT_CHANNELS, V4_RECURRENT_WIDTH, V4_SENSOR_WIDTH,
     v4_brain_parameter_count,
 };
-use flife_core::CoreError;
 
 /// Body-frame SO(2)-equivariant input width (`28`).
 pub const V4_INPUT_LEN: usize = V4_SENSOR_WIDTH as usize;
@@ -46,11 +46,10 @@ impl V4BrainShape {
     /// # Errors
     /// Returns [`CoreError`] on invalid `h`.
     pub fn new(h: u32) -> Result<Self, CoreError> {
-        let total = usize::try_from(v4_brain_parameter_count(h)?).map_err(|_| {
-            CoreError::Overflow {
+        let total =
+            usize::try_from(v4_brain_parameter_count(h)?).map_err(|_| CoreError::Overflow {
                 quantity: "v4 brain params",
-            }
-        })?;
+            })?;
         let hidden = h as usize;
         let off_b1 = V4_INPUT_LEN * hidden;
         let off_w2 = off_b1 + hidden;

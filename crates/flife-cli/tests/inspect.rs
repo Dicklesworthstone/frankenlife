@@ -764,9 +764,11 @@ fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
         }
         let (status, records, err) = flife(&args);
         assert_eq!(status, Some(0), "{label}: {err:?}");
-        assert!(records.iter().any(|record| {
-            record["record"] == "checkpoint" && record["tick"] == 2
-        }));
+        assert!(
+            records
+                .iter()
+                .any(|record| { record["record"] == "checkpoint" && record["tick"] == 2 })
+        );
 
         let mut world = flife_cli::found(&config).expect("independent world");
         for tick in [0_u64, 2, 3] {
@@ -788,8 +790,7 @@ fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
                 ));
             }
             let at = tick.to_string();
-            let (status, inspected, err) =
-                flife(&["inspect", text(&run_dir), "--at", &at]);
+            let (status, inspected, err) = flife(&["inspect", text(&run_dir), "--at", &at]);
             assert_eq!(status, Some(0), "{label} at {tick}: {err:?}");
             let header = &inspected[0];
             assert_eq!(header["tick"], tick);
@@ -861,7 +862,8 @@ fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
             assert_eq!(disk["organism_energy"], expected.organism_energy);
             assert_eq!(disk["field_energy"], expected.field_energy);
             assert_eq!(
-                disk["field_carriers"]["nutrient"], expected.carrier_energy.nutrient
+                disk["field_carriers"]["nutrient"],
+                expected.carrier_energy.nutrient
             );
             assert_eq!(
                 disk["field_carriers"]["trail"].as_f64(),
@@ -872,13 +874,24 @@ fn carrier_inspection_preserves_raw_holdings_through_checkpoint_replay() {
                 expected.field_energy + expected.organism_energy
             );
         }
-        let latest = flife(&["inspect", text(&run_dir), "--summary", "--region", "0.5,0.5,1"]);
+        let latest = flife(&[
+            "inspect",
+            text(&run_dir),
+            "--summary",
+            "--region",
+            "0.5,0.5,1",
+        ]);
         assert_eq!(latest.0, Some(0), "{:?}", latest.2);
         assert_eq!(latest.1.len(), 1);
         assert_eq!(latest.1[0]["tick"], 4);
         assert_eq!(latest.1[0]["region"]["cells"], 5);
-        let (status, out, _) =
-            flife(&["inspect", text(&run_dir), "--summary", "--region", "0.5,0.5,-1"]);
+        let (status, out, _) = flife(&[
+            "inspect",
+            text(&run_dir),
+            "--summary",
+            "--region",
+            "0.5,0.5,-1",
+        ]);
         assert_eq!(status, Some(2));
         assert!(out.is_empty());
     }
@@ -1333,7 +1346,10 @@ fn cellular_checkpoint_inspect_and_v1_command_routing_refusal_end_to_end() {
     assert_eq!(weights.len(), 1);
     assert_eq!(weights[0]["id"], 1);
     assert_eq!(
-        weights[0]["genome_traits"].as_array().expect("traits").len(),
+        weights[0]["genome_traits"]
+            .as_array()
+            .expect("traits")
+            .len(),
         20
     );
     assert!(

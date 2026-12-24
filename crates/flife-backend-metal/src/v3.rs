@@ -8,7 +8,10 @@
 //! (plan §18.5: never placeholder success).
 
 use flife_core::binary16::F16;
-use flife_core::model::{V3_FIELD_PLANES, V3_MOMENT_CHANNELS, V3_MORPHOGEN_CHANNELS, V3_RAW_OUTPUT_WIDTH, V3_RECURRENT_WIDTH, V3_SKIP_OUTPUT_WIDTH};
+use flife_core::model::{
+    V3_FIELD_PLANES, V3_MOMENT_CHANNELS, V3_MORPHOGEN_CHANNELS, V3_RAW_OUTPUT_WIDTH,
+    V3_RECURRENT_WIDTH, V3_SKIP_OUTPUT_WIDTH,
+};
 use flife_core::v3::V3Config;
 use flife_core::{CoreError, ValidatedConfig};
 use ft_kernel_metal::compute::{Grid, MathMode, Pipeline};
@@ -344,7 +347,9 @@ impl MetalV3Engine {
             });
         }
 
-        let cap = (cfg.population.maximum_count as usize).max(initial_organisms.len()).max(1);
+        let cap = (cfg.population.maximum_count as usize)
+            .max(initial_organisms.len())
+            .max(1);
         let max_births_tick = cap.clamp(1, 131_072);
         let hidden = cfg.controller.hidden_widths.first().copied().unwrap_or(24) as usize;
         let skip_out = if v3.control.skip_enabled {
@@ -383,18 +388,42 @@ impl MetalV3Engine {
             _ => 0,
         };
         let mut flags = 0_u32;
-        if v3.morphogens.enabled { flags |= 1 << 0; }
-        if v3.ambient.enabled { flags |= 1 << 1; }
-        if v3.environment.enabled { flags |= 1 << 2; }
-        if v3.pressure.enabled { flags |= 1 << 3; }
-        if v3.fluid.enabled { flags |= 1 << 4; }
-        if v3.fluid.advect_conserved { flags |= 1 << 5; }
-        if v3.fluid.advect_morphogens { flags |= 1 << 6; }
-        if v3.control.recurrent_enabled { flags |= 1 << 7; }
-        if v3.control.oriented_budding { flags |= 1 << 8; }
-        if v3.trophics.lysis_enabled { flags |= 1 << 9; }
-        if v3.morphogens.sensing_mode == "weber-fechner" { flags |= 1 << 10; }
-        if v3.trophics.strict_trophics { flags |= 1 << 11; }
+        if v3.morphogens.enabled {
+            flags |= 1 << 0;
+        }
+        if v3.ambient.enabled {
+            flags |= 1 << 1;
+        }
+        if v3.environment.enabled {
+            flags |= 1 << 2;
+        }
+        if v3.pressure.enabled {
+            flags |= 1 << 3;
+        }
+        if v3.fluid.enabled {
+            flags |= 1 << 4;
+        }
+        if v3.fluid.advect_conserved {
+            flags |= 1 << 5;
+        }
+        if v3.fluid.advect_morphogens {
+            flags |= 1 << 6;
+        }
+        if v3.control.recurrent_enabled {
+            flags |= 1 << 7;
+        }
+        if v3.control.oriented_budding {
+            flags |= 1 << 8;
+        }
+        if v3.trophics.lysis_enabled {
+            flags |= 1 << 9;
+        }
+        if v3.morphogens.sensing_mode == "weber-fechner" {
+            flags |= 1 << 10;
+        }
+        if v3.trophics.strict_trophics {
+            flags |= 1 << 11;
+        }
 
         let amb_mode: u32 = match v3.ambient.chemical_mode.as_str() {
             "neutral" => 0,
@@ -440,8 +469,16 @@ impl MetalV3Engine {
         set_f32(&mut base_params, 26, hx);
         set_f32(&mut base_params, 27, hy);
         set_f32(&mut base_params, 28, dt);
-        set_f32(&mut base_params, 29, cfg.chemistry.uptake_capacity_per_second);
-        set_f32(&mut base_params, 30, cfg.chemistry.uptake_half_saturation_density);
+        set_f32(
+            &mut base_params,
+            29,
+            cfg.chemistry.uptake_capacity_per_second,
+        );
+        set_f32(
+            &mut base_params,
+            30,
+            cfg.chemistry.uptake_half_saturation_density,
+        );
         set_f32(&mut base_params, 31, cfg.chemistry.maximum_efficiency);
         set_f32(&mut base_params, 32, cfg.chemistry.toxicity_sensitivity);
         set_f32(&mut base_params, 33, cfg.chemistry.maximum_acceleration);
@@ -449,31 +486,83 @@ impl MetalV3Engine {
         set_f32(&mut base_params, 35, drag_decay);
         set_f32(&mut base_params, 36, drag_force_coeff);
         set_f32(&mut base_params, 37, cfg.costs.basal_energy_per_second);
-        set_f32(&mut base_params, 38, cfg.costs.sensor_energy_per_second_at_unit_scale);
-        set_f32(&mut base_params, 39, cfg.costs.neural_energy_per_parameter_evaluation);
-        set_f32(&mut base_params, 40, cfg.costs.motion_energy_per_speed_squared_second);
+        set_f32(
+            &mut base_params,
+            38,
+            cfg.costs.sensor_energy_per_second_at_unit_scale,
+        );
+        set_f32(
+            &mut base_params,
+            39,
+            cfg.costs.neural_energy_per_parameter_evaluation,
+        );
+        set_f32(
+            &mut base_params,
+            40,
+            cfg.costs.motion_energy_per_speed_squared_second,
+        );
         set_f32(&mut base_params, 41, cfg.costs.birth_energy);
-        set_f32(&mut base_params, 42, cfg.emission.maximum_fractional_rate_per_second);
+        set_f32(
+            &mut base_params,
+            42,
+            cfg.emission.maximum_fractional_rate_per_second,
+        );
         set_f32(&mut base_params, 43, cfg.emission.gate_threshold);
         set_f32(&mut base_params, 44, cfg.emission.direction_zero_threshold);
         set_f32(&mut base_params, 45, cfg.emission.transfer_efficiency);
-        set_f32(&mut base_params, 46, cfg.reproduction.maximum_attempt_rate_per_second);
-        set_f32(&mut base_params, 47, cfg.reproduction.minimum_parent_energy_before_attempt);
-        set_f32(&mut base_params, 48, cfg.reproduction.minimum_parent_energy_after_split);
+        set_f32(
+            &mut base_params,
+            46,
+            cfg.reproduction.maximum_attempt_rate_per_second,
+        );
+        set_f32(
+            &mut base_params,
+            47,
+            cfg.reproduction.minimum_parent_energy_before_attempt,
+        );
+        set_f32(
+            &mut base_params,
+            48,
+            cfg.reproduction.minimum_parent_energy_after_split,
+        );
         set_f32(&mut base_params, 49, cfg.reproduction.minimum_child_energy);
-        set_f32(&mut base_params, 50, cfg.reproduction.minimum_child_fraction);
-        set_f32(&mut base_params, 51, cfg.reproduction.maximum_child_fraction);
+        set_f32(
+            &mut base_params,
+            50,
+            cfg.reproduction.minimum_child_fraction,
+        );
+        set_f32(
+            &mut base_params,
+            51,
+            cfg.reproduction.maximum_child_fraction,
+        );
         set_f32(&mut base_params, 52, cfg.sensors.energy_density_scale);
-        set_f32(&mut base_params, 53, cfg.sensors.composition_energy_floor_density);
-        set_f32(&mut base_params, 54, cfg.sensors.gradient_length_scale_world_units);
+        set_f32(
+            &mut base_params,
+            53,
+            cfg.sensors.composition_energy_floor_density,
+        );
+        set_f32(
+            &mut base_params,
+            54,
+            cfg.sensors.gradient_length_scale_world_units,
+        );
         set_f32(&mut base_params, 55, cfg.sensors.internal_energy_scale);
         set_f32(&mut base_params, 56, cfg.sensors.age_scale_seconds);
         set_f32(&mut base_params, 57, cfg.sensors.velocity_scale);
-        set_f32(&mut base_params, 58, cfg.sensors.energy_change_scale_per_second);
+        set_f32(
+            &mut base_params,
+            58,
+            cfg.sensors.energy_change_scale_per_second,
+        );
         set_f32(&mut base_params, 59, cfg.mutation.weight_probability);
         set_f32(&mut base_params, 60, cfg.mutation.weight_standard_deviation);
         set_f32(&mut base_params, 61, v3.morphogens.secretion_cost_per_unit);
-        set_f32(&mut base_params, 62, v3.morphogens.max_secretion_rate_per_second);
+        set_f32(
+            &mut base_params,
+            62,
+            v3.morphogens.max_secretion_rate_per_second,
+        );
         set_f32(&mut base_params, 63, v3.morphogens.sensing_scale);
         set_f32(&mut base_params, 64, v3.morphogens.gradient_length_scale);
         set_f32(&mut base_params, 65, v3.ambient.power_per_area);
@@ -500,12 +589,24 @@ impl MetalV3Engine {
         set_f32(&mut base_params, 86, v3.control.asymmetric_division_kick);
         set_f32(&mut base_params, 87, v3.control.budding_offset_radius);
         set_f32(&mut base_params, 88, v3.control.uptake_throttle_floor);
-        set_f32(&mut base_params, 89, v3.mutation.correlated_neuron_probability);
-        set_f32(&mut base_params, 90, v3.mutation.correlated_channel_probability);
+        set_f32(
+            &mut base_params,
+            89,
+            v3.mutation.correlated_neuron_probability,
+        );
+        set_f32(
+            &mut base_params,
+            90,
+            v3.mutation.correlated_channel_probability,
+        );
         set_f32(&mut base_params, 91, v3.mutation.skip_reflex_probability);
         set_f32(&mut base_params, 92, v3.mutation.correlated_std);
         set_f32(&mut base_params, 93, v3.mutation.chemistry_mutation_std);
-        set_f32(&mut base_params, 94, v3.mutation.epigenetic_bias_mutation_std);
+        set_f32(
+            &mut base_params,
+            94,
+            v3.mutation.epigenetic_bias_mutation_std,
+        );
         set_f32(&mut base_params, 95, v3.trophics.lysis_rate_per_second);
         set_f32(&mut base_params, 96, v3.trophics.lysis_efficiency);
         set_f32(&mut base_params, 97, v3.trophics.symplectic_waste_fraction);
@@ -515,8 +616,16 @@ impl MetalV3Engine {
         base_params[108] = lysis_mode;
         set_f32(&mut base_params, 109, v3.ambient.canopy_shading);
         set_f32(&mut base_params, 110, v3.pressure.tight_junction_kappa);
-        set_f32(&mut base_params, 111, v3.mutation.genome_mutation_probability);
-        set_f32(&mut base_params, 112, v3.mutation.chemistry_mutation_probability);
+        set_f32(
+            &mut base_params,
+            111,
+            v3.mutation.genome_mutation_probability,
+        );
+        set_f32(
+            &mut base_params,
+            112,
+            v3.mutation.chemistry_mutation_probability,
+        );
         let mp = v3.morphogen_channel_params();
         for oct in 0..4 {
             let (d_k, l_k) = mp[oct * 2];
@@ -672,19 +781,52 @@ impl MetalV3Engine {
 
     fn rebuild_wall_proximity(&mut self) -> Result<(), CoreError> {
         let cells = self.cells;
-        let p_copy = self.write_params(0, &[(PLANE_BARRIER * cells) as u32, (DER_WPROX * cells) as u32, cells as u32])?;
+        let p_copy = self.write_params(
+            0,
+            &[
+                (PLANE_BARRIER * cells) as u32,
+                (DER_WPROX * cells) as u32,
+                cells as u32,
+            ],
+        )?;
         let p_a = self.write_params(1, &[(DER_WPROX * cells) as u32, (FW_TMP0 * cells) as u32])?;
         let p_b = self.write_params(2, &[(FW_TMP0 * cells) as u32, (DER_WPROX * cells) as u32])?;
 
-        let b_copy = [self.field_cur.reads(), self.derived.writes(), p_copy.reads()];
-        let b_a = [self.derived.reads(), self.field_cur.reads(), self.fluid_work.writes(), p_a.reads()];
-        let b_b = [self.fluid_work.reads(), self.field_cur.reads(), self.derived.writes(), p_b.reads()];
+        let b_copy = [
+            self.field_cur.reads(),
+            self.derived.writes(),
+            p_copy.reads(),
+        ];
+        let b_a = [
+            self.derived.reads(),
+            self.field_cur.reads(),
+            self.fluid_work.writes(),
+            p_a.reads(),
+        ];
+        let b_b = [
+            self.fluid_work.reads(),
+            self.field_cur.reads(),
+            self.derived.writes(),
+            p_b.reads(),
+        ];
 
         let mut kernels = Vec::with_capacity(13);
-        kernels.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_copy, grid: grid_1d(cells) });
+        kernels.push(Kernel {
+            pipeline: &self.pipes.copy_f32,
+            bindings: &b_copy,
+            grid: grid_1d(cells),
+        });
         for _ in 0..6 {
-            kernels.push(Kernel { pipeline: &self.pipes.wall_prox, bindings: &b_a, grid: grid_1d(cells) });
-            kernels.push(Kernel { pipeline: &self.pipes.wall_prox, bindings: &b_b, grid: grid_1d(cells) });
+            kernels.push(Kernel {
+                pipeline: &self.pipes.wall_prox,
+                bindings: &b_a,
+                grid: grid_1d(cells),
+            });
+            kernels.push(Kernel {
+                pipeline: &self.pipes.wall_prox,
+                bindings: &b_b,
+                grid: grid_1d(cells),
+            });
         }
         self.owner.submit_batch(&kernels)?;
         Ok(())
@@ -726,10 +868,31 @@ impl MetalV3Engine {
         // --- Stage 1: Reset per-tick queue counters, build active list, diffuse all planes, ambient, steric density & pressure ---
         let p_zero_q = self.write_params(0, &[0, 4])?; // Q_ACTIVE, Q_DUE, Q_BIRTH, Q_DEAD
         let p_base = self.write_params(1, &[])?;
-        let p_cp_bar = self.write_params(2, &[(PLANE_BARRIER * cells) as u32, (PLANE_BARRIER * cells) as u32, cells as u32])?;
-        let p_cp_uv = self.write_params(3, &[(PLANE_UX * cells) as u32, (PLANE_UX * cells) as u32, (2 * cells) as u32])?;
+        let p_cp_bar = self.write_params(
+            2,
+            &[
+                (PLANE_BARRIER * cells) as u32,
+                (PLANE_BARRIER * cells) as u32,
+                cells as u32,
+            ],
+        )?;
+        let p_cp_uv = self.write_params(
+            3,
+            &[
+                (PLANE_UX * cells) as u32,
+                (PLANE_UX * cells) as u32,
+                (2 * cells) as u32,
+            ],
+        )?;
         let p_zero_dem = self.write_params(4, &[(ACC_DEMAND * cells) as u32, cells as u32])?;
-        let p_cp_den = self.write_params(5, &[(PLANE_DENSITY * cells) as u32, (PLANE_DENSITY * cells) as u32, cells as u32])?;
+        let p_cp_den = self.write_params(
+            5,
+            &[
+                (PLANE_DENSITY * cells) as u32,
+                (PLANE_DENSITY * cells) as u32,
+                cells as u32,
+            ],
+        )?;
 
         // Build diffusion dispatch descriptors dynamically into param_pool slots >= 6
         let mut pslot = 6_usize;
@@ -743,18 +906,48 @@ impl MetalV3Engine {
         let mut diff_passes: Vec<DiffPass> = Vec::new();
 
         // Helper to schedule batched diffusion for `n_planes` contiguous planes starting at `plane_start`
-        let mut schedule_diffuse = |engine: &mut Self, plane_start: usize, n_planes: usize, diff: f64, decay: f64, clamp_mode: u32| -> Result<(), CoreError> {
-            let dec = if decay > 0.0 && dt > 0.0 { (-decay * dt).exp() as f32 } else { 1.0_f32 };
-            let subs = if diff <= 0.0 { 1 } else { diffusion_substeps(hx, hy, diff, dt) };
+        let mut schedule_diffuse = |engine: &mut Self,
+                                    plane_start: usize,
+                                    n_planes: usize,
+                                    diff: f64,
+                                    decay: f64,
+                                    clamp_mode: u32|
+         -> Result<(), CoreError> {
+            let dec = if decay > 0.0 && dt > 0.0 {
+                (-decay * dt).exp() as f32
+            } else {
+                1.0_f32
+            };
+            let subs = if diff <= 0.0 {
+                1
+            } else {
+                diffusion_substeps(hx, hy, diff, dt)
+            };
             let dts = dt / f64::from(subs);
-            let ax = if diff <= 0.0 { 0.0_f32 } else { (diff * dts / (hx * hx)) as f32 };
-            let ay = if diff <= 0.0 { 0.0_f32 } else { (diff * dts / (hy * hy)) as f32 };
+            let ax = if diff <= 0.0 {
+                0.0_f32
+            } else {
+                (diff * dts / (hx * hx)) as f32
+            };
+            let ay = if diff <= 0.0 {
+                0.0_f32
+            } else {
+                (diff * dts / (hy * hy)) as f32
+            };
             for st in 0..subs {
                 let src_is_cur = st == 0;
                 let src_is_fw = st > 0 && ((subs - st) % 2 == 1);
                 let dst_is_fw = (subs - 1 - st) % 2 == 1;
-                let src_off = if src_is_fw { FW_TMP0 * cells } else { plane_start * cells };
-                let dst_off = if dst_is_fw { FW_TMP0 * cells } else { plane_start * cells };
+                let src_off = if src_is_fw {
+                    FW_TMP0 * cells
+                } else {
+                    plane_start * cells
+                };
+                let dst_off = if dst_is_fw {
+                    FW_TMP0 * cells
+                } else {
+                    plane_start * cells
+                };
                 let f_dec = if st == subs - 1 { dec } else { 1.0_f32 };
                 let p_buf = engine.write_params(
                     pslot,
@@ -815,9 +1008,12 @@ impl MetalV3Engine {
         }
         // Stage 1b + 2 + 3 + 4 + 5 param slots continue from `pslot` so ALL kernels submit in ONE command buffer!
         let mut pslot2 = pslot;
-        let p_base2 = self.write_params(pslot2, &[])?; pslot2 += 1;
-        let p_rb0 = self.write_params(pslot2, &[0])?; pslot2 += 1;
-        let p_rb1 = self.write_params(pslot2, &[1])?; pslot2 += 1;
+        let p_base2 = self.write_params(pslot2, &[])?;
+        pslot2 += 1;
+        let p_rb0 = self.write_params(pslot2, &[0])?;
+        pslot2 += 1;
+        let p_rb1 = self.write_params(pslot2, &[1])?;
+        pslot2 += 1;
 
         // Viscous fluid diffusion (2 planes)
         let fluid_enabled = self.v3.fluid.enabled;
@@ -827,50 +1023,153 @@ impl MetalV3Engine {
             1
         };
         let f_dts = dt / f64::from(f_subs);
-        let f_ax = if self.v3.fluid.viscosity > 0.0 { (self.v3.fluid.viscosity * f_dts / (hx * hx)) as f32 } else { 0.0_f32 };
-        let f_ay = if self.v3.fluid.viscosity > 0.0 { (self.v3.fluid.viscosity * f_dts / (hy * hy)) as f32 } else { 0.0_f32 };
-        let f_dec = if self.v3.fluid.friction_per_second > 0.0 { (-self.v3.fluid.friction_per_second * dt).exp() as f32 } else { 1.0_f32 };
+        let f_ax = if self.v3.fluid.viscosity > 0.0 {
+            (self.v3.fluid.viscosity * f_dts / (hx * hx)) as f32
+        } else {
+            0.0_f32
+        };
+        let f_ay = if self.v3.fluid.viscosity > 0.0 {
+            (self.v3.fluid.viscosity * f_dts / (hy * hy)) as f32
+        } else {
+            0.0_f32
+        };
+        let f_dec = if self.v3.fluid.friction_per_second > 0.0 {
+            (-self.v3.fluid.friction_per_second * dt).exp() as f32
+        } else {
+            1.0_f32
+        };
 
         let mut f_diff_p: Vec<(bool, Buffer<u32>)> = Vec::new();
         if fluid_enabled {
             for st in 0..f_subs {
                 let dst_is_fw = (st % 2) == 0;
-                let src_off = if dst_is_fw { PLANE_UX * cells } else { FW_TMP0 * cells };
-                let dst_off = if dst_is_fw { FW_TMP0 * cells } else { PLANE_UX * cells };
+                let src_off = if dst_is_fw {
+                    PLANE_UX * cells
+                } else {
+                    FW_TMP0 * cells
+                };
+                let dst_off = if dst_is_fw {
+                    FW_TMP0 * cells
+                } else {
+                    PLANE_UX * cells
+                };
                 let dec_v = if st == f_subs - 1 { f_dec } else { 1.0_f32 };
-                let pb = self.write_params(pslot2, &[src_off as u32, dst_off as u32, 2, f_ax.to_bits(), f_ay.to_bits(), dec_v.to_bits(), 0])?;
+                let pb = self.write_params(
+                    pslot2,
+                    &[
+                        src_off as u32,
+                        dst_off as u32,
+                        2,
+                        f_ax.to_bits(),
+                        f_ay.to_bits(),
+                        dec_v.to_bits(),
+                        0,
+                    ],
+                )?;
                 pslot2 += 1;
                 f_diff_p.push((dst_is_fw, pb));
             }
         }
-        let p_cp_fw_uv = self.write_params(pslot2, &[(FW_TMP0 * cells) as u32, (PLANE_UX * cells) as u32, (2 * cells) as u32])?; pslot2 += 1;
+        let p_cp_fw_uv = self.write_params(
+            pslot2,
+            &[
+                (FW_TMP0 * cells) as u32,
+                (PLANE_UX * cells) as u32,
+                (2 * cells) as u32,
+            ],
+        )?;
+        pslot2 += 1;
 
         let max_c = self.v3.fluid.max_speed * dt * (1.0 / hx + 1.0 / hy);
-        let adv_subs = if max_c > 0.80 { (max_c / 0.80).ceil().max(1.0) as u32 } else { 1 };
+        let adv_subs = if max_c > 0.80 {
+            (max_c / 0.80).ceil().max(1.0) as u32
+        } else {
+            1
+        };
         let adv_dts = (dt / f64::from(adv_subs)) as f32;
-        let p_adv_c = self.write_params(pslot2, &[PLANE_ENERGY as u32, 9, adv_dts.to_bits(), 1])?; pslot2 += 1;
-        let p_cp_adv_c = self.write_params(pslot2, &[0, (PLANE_ENERGY * cells) as u32, (9 * cells) as u32])?; pslot2 += 1;
-        let p_adv_m = self.write_params(pslot2, &[PLANE_MORPH0 as u32, MORPHOGENS as u32, adv_dts.to_bits(), 2])?; pslot2 += 1;
-        let p_cp_adv_m = self.write_params(pslot2, &[0, (PLANE_MORPH0 * cells) as u32, (MORPHOGENS * cells) as u32])?; pslot2 += 1;
+        let p_adv_c = self.write_params(pslot2, &[PLANE_ENERGY as u32, 9, adv_dts.to_bits(), 1])?;
+        pslot2 += 1;
+        let p_cp_adv_c = self.write_params(
+            pslot2,
+            &[0, (PLANE_ENERGY * cells) as u32, (9 * cells) as u32],
+        )?;
+        pslot2 += 1;
+        let p_adv_m = self.write_params(
+            pslot2,
+            &[PLANE_MORPH0 as u32, MORPHOGENS as u32, adv_dts.to_bits(), 2],
+        )?;
+        pslot2 += 1;
+        let p_cp_adv_m = self.write_params(
+            pslot2,
+            &[
+                0,
+                (PLANE_MORPH0 * cells) as u32,
+                (MORPHOGENS * cells) as u32,
+            ],
+        )?;
+        pslot2 += 1;
 
-        let p_cp_efar = self.write_params(pslot2, &[(PLANE_ENERGY * cells) as u32, (DER_EFAR * cells) as u32, cells as u32])?; pslot2 += 1;
-        let p_blur_a = self.write_params(pslot2, &[(DER_EFAR * cells) as u32, (FW_TMP0 * cells) as u32])?; pslot2 += 1;
-        let p_blur_b = self.write_params(pslot2, &[(FW_TMP0 * cells) as u32, (DER_EFAR * cells) as u32])?; pslot2 += 1;
-        let p_cp_obs = self.write_params(pslot2, &[0, 0, (PLANES * cells) as u32])?; pslot2 += 1;
-        let p_zero_dem2 = self.write_params(pslot2, &[(ACC_DEMAND * cells) as u32, cells as u32])?; pslot2 += 1;
-        let p_zero_dep = self.write_params(pslot2, &[(ACC_DEP_E * cells) as u32, (19 * cells) as u32])?;
+        let p_cp_efar = self.write_params(
+            pslot2,
+            &[
+                (PLANE_ENERGY * cells) as u32,
+                (DER_EFAR * cells) as u32,
+                cells as u32,
+            ],
+        )?;
+        pslot2 += 1;
+        let p_blur_a = self.write_params(
+            pslot2,
+            &[(DER_EFAR * cells) as u32, (FW_TMP0 * cells) as u32],
+        )?;
+        pslot2 += 1;
+        let p_blur_b = self.write_params(
+            pslot2,
+            &[(FW_TMP0 * cells) as u32, (DER_EFAR * cells) as u32],
+        )?;
+        pslot2 += 1;
+        let p_cp_obs = self.write_params(pslot2, &[0, 0, (PLANES * cells) as u32])?;
+        pslot2 += 1;
+        let p_zero_dem2 =
+            self.write_params(pslot2, &[(ACC_DEMAND * cells) as u32, cells as u32])?;
+        pslot2 += 1;
+        let p_zero_dep =
+            self.write_params(pslot2, &[(ACC_DEP_E * cells) as u32, (19 * cells) as u32])?;
         let _ = pslot2;
 
         // Bindings for ALL phases (1a + 1b + 2 + 3 + 4 + 5)
         let b_zero_q = [self.queues.writes(), p_zero_q.reads()];
         let b_build_act = [self.org_meta.reads(), self.queues.writes(), p_base.reads()];
-        let b_cp_bar = [self.field_cur.reads(), self.field_next.writes(), p_cp_bar.reads()];
-        let b_cp_uv = [self.field_cur.reads(), self.field_next.writes(), p_cp_uv.reads()];
+        let b_cp_bar = [
+            self.field_cur.reads(),
+            self.field_next.writes(),
+            p_cp_bar.reads(),
+        ];
+        let b_cp_uv = [
+            self.field_cur.reads(),
+            self.field_next.writes(),
+            p_cp_uv.reads(),
+        ];
         let b_amb = [self.field_next.writes(), p_base.reads()];
         let b_zero_dem = [self.accum.writes(), p_zero_dem.reads()];
-        let b_scat_den = [self.queues.reads(), self.org_state.reads(), self.field_next.reads(), self.accum.writes(), p_base.reads()];
-        let b_pres = [self.accum.reads(), self.field_next.writes(), self.derived.writes(), p_base.reads()];
-        let b_cp_den = [self.field_next.reads(), self.field_cur.writes(), p_cp_den.reads()];
+        let b_scat_den = [
+            self.queues.reads(),
+            self.org_state.reads(),
+            self.field_next.reads(),
+            self.accum.writes(),
+            p_base.reads(),
+        ];
+        let b_pres = [
+            self.accum.reads(),
+            self.field_next.writes(),
+            self.derived.writes(),
+            p_base.reads(),
+        ];
+        let b_cp_den = [
+            self.field_next.reads(),
+            self.field_cur.writes(),
+            p_cp_den.reads(),
+        ];
 
         let diff_bindings: Vec<[Binding; 4]> = diff_passes
             .iter()
@@ -895,30 +1194,106 @@ impl MetalV3Engine {
             .iter()
             .map(|&(dst_is_fw, pb)| {
                 if dst_is_fw {
-                    [self.field_next.reads(), self.field_cur.reads(), self.fluid_work.writes(), pb.reads()]
+                    [
+                        self.field_next.reads(),
+                        self.field_cur.reads(),
+                        self.fluid_work.writes(),
+                        pb.reads(),
+                    ]
                 } else {
-                    [self.fluid_work.reads(), self.field_cur.reads(), self.field_next.writes(), pb.reads()]
+                    [
+                        self.fluid_work.reads(),
+                        self.field_cur.reads(),
+                        self.field_next.writes(),
+                        pb.reads(),
+                    ]
                 }
             })
             .collect();
-        let b_cp_fw_uv = [self.fluid_work.reads(), self.field_next.writes(), p_cp_fw_uv.reads()];
+        let b_cp_fw_uv = [
+            self.fluid_work.reads(),
+            self.field_next.writes(),
+            p_cp_fw_uv.reads(),
+        ];
         let b_clamp_f = [self.field_next.writes(), p_base2.reads()];
-        let b_mac = [self.field_next.reads(), self.fluid_work.writes(), p_base2.reads()];
-        let b_div = [self.field_next.reads(), self.fluid_work.writes(), p_base2.reads()];
-        let b_rb0 = [self.field_next.reads(), self.fluid_work.writes(), p_rb0.reads()];
-        let b_rb1 = [self.field_next.reads(), self.fluid_work.writes(), p_rb1.reads()];
-        let b_proj = [self.field_next.reads(), self.fluid_work.writes(), p_base2.reads()];
-        let b_rec = [self.fluid_work.reads(), self.field_next.writes(), p_base2.reads()];
-        let b_vort = [self.field_next.reads(), self.derived.writes(), p_base2.reads()];
-        let b_adv_c = [self.field_next.reads(), self.fluid_work.writes(), p_adv_c.reads()];
-        let b_cp_adv_c = [self.fluid_work.reads(), self.field_next.writes(), p_cp_adv_c.reads()];
-        let b_adv_m = [self.field_next.reads(), self.fluid_work.writes(), p_adv_m.reads()];
-        let b_cp_adv_m = [self.fluid_work.reads(), self.field_next.writes(), p_cp_adv_m.reads()];
+        let b_mac = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_base2.reads(),
+        ];
+        let b_div = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_base2.reads(),
+        ];
+        let b_rb0 = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_rb0.reads(),
+        ];
+        let b_rb1 = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_rb1.reads(),
+        ];
+        let b_proj = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_base2.reads(),
+        ];
+        let b_rec = [
+            self.fluid_work.reads(),
+            self.field_next.writes(),
+            p_base2.reads(),
+        ];
+        let b_vort = [
+            self.field_next.reads(),
+            self.derived.writes(),
+            p_base2.reads(),
+        ];
+        let b_adv_c = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_adv_c.reads(),
+        ];
+        let b_cp_adv_c = [
+            self.fluid_work.reads(),
+            self.field_next.writes(),
+            p_cp_adv_c.reads(),
+        ];
+        let b_adv_m = [
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_adv_m.reads(),
+        ];
+        let b_cp_adv_m = [
+            self.fluid_work.reads(),
+            self.field_next.writes(),
+            p_cp_adv_m.reads(),
+        ];
 
-        let b_cp_efar = [self.field_next.reads(), self.derived.writes(), p_cp_efar.reads()];
-        let b_blur_a = [self.derived.reads(), self.field_next.reads(), self.fluid_work.writes(), p_blur_a.reads()];
-        let b_blur_b = [self.fluid_work.reads(), self.field_next.reads(), self.derived.writes(), p_blur_b.reads()];
-        let b_cp_obs = [self.field_next.reads(), self.obs_field.writes(), p_cp_obs.reads()];
+        let b_cp_efar = [
+            self.field_next.reads(),
+            self.derived.writes(),
+            p_cp_efar.reads(),
+        ];
+        let b_blur_a = [
+            self.derived.reads(),
+            self.field_next.reads(),
+            self.fluid_work.writes(),
+            p_blur_a.reads(),
+        ];
+        let b_blur_b = [
+            self.fluid_work.reads(),
+            self.field_next.reads(),
+            self.derived.writes(),
+            p_blur_b.reads(),
+        ];
+        let b_cp_obs = [
+            self.field_next.reads(),
+            self.obs_field.writes(),
+            p_cp_obs.reads(),
+        ];
 
         let b_sense = [
             self.queues.writes(),
@@ -948,7 +1323,12 @@ impl MetalV3Engine {
             self.accum.writes(),
             p_base2.reads(),
         ];
-        let b_uptake = [self.obs_field.reads(), self.field_next.writes(), self.accum.writes(), p_base2.reads()];
+        let b_uptake = [
+            self.obs_field.reads(),
+            self.field_next.writes(),
+            self.accum.writes(),
+            p_base2.reads(),
+        ];
         let b_zero_dep = [self.accum.writes(), p_zero_dep.reads()];
         let b_settle = [
             self.queues.writes(),
@@ -961,7 +1341,11 @@ impl MetalV3Engine {
             self.birth_reqs.writes(),
             p_base2.reads(),
         ];
-        let b_apply_dep = [self.accum.reads(), self.field_next.writes(), p_base2.reads()];
+        let b_apply_dep = [
+            self.accum.reads(),
+            self.field_next.writes(),
+            p_base2.reads(),
+        ];
         let b_births = [
             self.queues.reads(),
             self.birth_reqs.reads(),
@@ -976,80 +1360,244 @@ impl MetalV3Engine {
         // Encode ALL Phases (1a + 1b + 2 + 3 + 4 + 5) IN ONE SINGLE METAL COMMAND BUFFER (ZERO MID-TICK STALLS!)
         {
             let mut k_all: Vec<Kernel<'_>> = Vec::with_capacity(diff_passes.len() + 80);
-            k_all.push(Kernel { pipeline: &self.pipes.zero_u32, bindings: &b_zero_q, grid: grid_1d(4) });
-            k_all.push(Kernel { pipeline: &self.pipes.build_active, bindings: &b_build_act, grid: grid_1d(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_bar, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_uv, grid: grid_1d(2 * cells) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.zero_u32,
+                bindings: &b_zero_q,
+                grid: grid_1d(4),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.build_active,
+                bindings: &b_build_act,
+                grid: grid_1d(cap),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.copy_f32,
+                bindings: &b_cp_bar,
+                grid: grid_1d(cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.copy_f32,
+                bindings: &b_cp_uv,
+                grid: grid_1d(2 * cells),
+            });
             // Compute exact committed tick-n density & pressure FIRST so both tight-junction
             // diffusion (reading field_cur[PLANE_DENSITY]) and Beer-Lambert canopy self-shading
             // (reading field_next[PLANE_DENSITY]) observe committed tick-n organism density!
-            k_all.push(Kernel { pipeline: &self.pipes.zero_u32, bindings: &b_zero_dem, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.scatter_density, bindings: &b_scat_den, grid: grid_1d(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.density_and_pressure, bindings: &b_pres, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_den, grid: grid_1d(cells) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.zero_u32,
+                bindings: &b_zero_dem,
+                grid: grid_1d(cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.scatter_density,
+                bindings: &b_scat_den,
+                grid: grid_1d(cap),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.density_and_pressure,
+                bindings: &b_pres,
+                grid: grid_1d(cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.copy_f32,
+                bindings: &b_cp_den,
+                grid: grid_1d(cells),
+            });
             for (dp, b) in diff_passes.iter().zip(diff_bindings.iter()) {
-                k_all.push(Kernel { pipeline: &self.pipes.diffuse_planes, bindings: b, grid: grid_1d(dp.count) });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.diffuse_planes,
+                    bindings: b,
+                    grid: grid_1d(dp.count),
+                });
             }
-            k_all.push(Kernel { pipeline: &self.pipes.ambient, bindings: &b_amb, grid: grid_1d(cells) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.ambient,
+                bindings: &b_amb,
+                grid: grid_1d(cells),
+            });
 
             if fluid_enabled {
                 for b in &f_diff_b {
-                    k_all.push(Kernel { pipeline: &self.pipes.diffuse_planes, bindings: b, grid: grid_1d(2 * cells) });
+                    k_all.push(Kernel {
+                        pipeline: &self.pipes.diffuse_planes,
+                        bindings: b,
+                        grid: grid_1d(2 * cells),
+                    });
                 }
                 if f_subs % 2 == 1 {
-                    k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_fw_uv, grid: grid_1d(2 * cells) });
+                    k_all.push(Kernel {
+                        pipeline: &self.pipes.copy_f32,
+                        bindings: &b_cp_fw_uv,
+                        grid: grid_1d(2 * cells),
+                    });
                 }
-                k_all.push(Kernel { pipeline: &self.pipes.clamp_fluid, bindings: &b_clamp_f, grid: grid_1d(cells) });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.clamp_fluid,
+                    bindings: &b_clamp_f,
+                    grid: grid_1d(cells),
+                });
                 if self.v3.fluid.projection_sweeps > 0 {
-                    k_all.push(Kernel { pipeline: &self.pipes.fluid_mac_faces, bindings: &b_mac, grid: grid_1d(cells) });
-                    k_all.push(Kernel { pipeline: &self.pipes.fluid_div, bindings: &b_div, grid: grid_1d(cells) });
+                    k_all.push(Kernel {
+                        pipeline: &self.pipes.fluid_mac_faces,
+                        bindings: &b_mac,
+                        grid: grid_1d(cells),
+                    });
+                    k_all.push(Kernel {
+                        pipeline: &self.pipes.fluid_div,
+                        bindings: &b_div,
+                        grid: grid_1d(cells),
+                    });
                     for _ in 0..self.v3.fluid.projection_sweeps {
-                        k_all.push(Kernel { pipeline: &self.pipes.fluid_rbgs, bindings: &b_rb0, grid: grid_1d(cells) });
-                        k_all.push(Kernel { pipeline: &self.pipes.fluid_rbgs, bindings: &b_rb1, grid: grid_1d(cells) });
+                        k_all.push(Kernel {
+                            pipeline: &self.pipes.fluid_rbgs,
+                            bindings: &b_rb0,
+                            grid: grid_1d(cells),
+                        });
+                        k_all.push(Kernel {
+                            pipeline: &self.pipes.fluid_rbgs,
+                            bindings: &b_rb1,
+                            grid: grid_1d(cells),
+                        });
                     }
-                    k_all.push(Kernel { pipeline: &self.pipes.fluid_project_faces, bindings: &b_proj, grid: grid_1d(cells) });
-                    k_all.push(Kernel { pipeline: &self.pipes.fluid_reconstruct, bindings: &b_rec, grid: grid_1d(cells) });
+                    k_all.push(Kernel {
+                        pipeline: &self.pipes.fluid_project_faces,
+                        bindings: &b_proj,
+                        grid: grid_1d(cells),
+                    });
+                    k_all.push(Kernel {
+                        pipeline: &self.pipes.fluid_reconstruct,
+                        bindings: &b_rec,
+                        grid: grid_1d(cells),
+                    });
                 }
-                k_all.push(Kernel { pipeline: &self.pipes.vorticity, bindings: &b_vort, grid: grid_1d(cells) });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.vorticity,
+                    bindings: &b_vort,
+                    grid: grid_1d(cells),
+                });
                 if self.v3.fluid.advect_conserved {
                     for _ in 0..adv_subs {
-                        k_all.push(Kernel { pipeline: &self.pipes.upwind_advect, bindings: &b_adv_c, grid: grid_1d(9 * cells) });
-                        k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_adv_c, grid: grid_1d(9 * cells) });
+                        k_all.push(Kernel {
+                            pipeline: &self.pipes.upwind_advect,
+                            bindings: &b_adv_c,
+                            grid: grid_1d(9 * cells),
+                        });
+                        k_all.push(Kernel {
+                            pipeline: &self.pipes.copy_f32,
+                            bindings: &b_cp_adv_c,
+                            grid: grid_1d(9 * cells),
+                        });
                     }
                 }
                 if self.v3.fluid.advect_morphogens && morph_enabled {
                     for _ in 0..adv_subs {
-                        k_all.push(Kernel { pipeline: &self.pipes.upwind_advect, bindings: &b_adv_m, grid: grid_1d(MORPHOGENS * cells) });
-                        k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_adv_m, grid: grid_1d(MORPHOGENS * cells) });
+                        k_all.push(Kernel {
+                            pipeline: &self.pipes.upwind_advect,
+                            bindings: &b_adv_m,
+                            grid: grid_1d(MORPHOGENS * cells),
+                        });
+                        k_all.push(Kernel {
+                            pipeline: &self.pipes.copy_f32,
+                            bindings: &b_cp_adv_m,
+                            grid: grid_1d(MORPHOGENS * cells),
+                        });
                     }
                 }
             } else {
-                k_all.push(Kernel { pipeline: &self.pipes.clamp_fluid, bindings: &b_clamp_f, grid: grid_1d(cells) });
-                k_all.push(Kernel { pipeline: &self.pipes.vorticity, bindings: &b_vort, grid: grid_1d(cells) });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.clamp_fluid,
+                    bindings: &b_clamp_f,
+                    grid: grid_1d(cells),
+                });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.vorticity,
+                    bindings: &b_vort,
+                    grid: grid_1d(cells),
+                });
             }
 
             // 4-pass energy_far + immutable obs_field snapshot
-            k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_efar, grid: grid_1d(cells) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.copy_f32,
+                bindings: &b_cp_efar,
+                grid: grid_1d(cells),
+            });
             for _ in 0..2 {
-                k_all.push(Kernel { pipeline: &self.pipes.blur_efar, bindings: &b_blur_a, grid: grid_1d(cells) });
-                k_all.push(Kernel { pipeline: &self.pipes.blur_efar, bindings: &b_blur_b, grid: grid_1d(cells) });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.blur_efar,
+                    bindings: &b_blur_a,
+                    grid: grid_1d(cells),
+                });
+                k_all.push(Kernel {
+                    pipeline: &self.pipes.blur_efar,
+                    bindings: &b_blur_b,
+                    grid: grid_1d(cells),
+                });
             }
-            k_all.push(Kernel { pipeline: &self.pipes.copy_f32, bindings: &b_cp_obs, grid: grid_1d(PLANES * cells) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.copy_f32,
+                bindings: &b_cp_obs,
+                grid: grid_1d(PLANES * cells),
+            });
 
             // Phase 2: Sense + Simdgroup MLP + Demand Scatter
-            k_all.push(Kernel { pipeline: &self.pipes.sense_active, bindings: &b_sense, grid: grid_1d(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.mlp_simdgroup, bindings: &b_mlp, grid: grid_simd(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.zero_u32, bindings: &b_zero_dem2, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.scatter_demand, bindings: &b_scat_dem, grid: grid_1d(cap) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.sense_active,
+                bindings: &b_sense,
+                grid: grid_1d(cap),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.mlp_simdgroup,
+                bindings: &b_mlp,
+                grid: grid_simd(cap),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.zero_u32,
+                bindings: &b_zero_dem2,
+                grid: grid_1d(cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.scatter_demand,
+                bindings: &b_scat_dem,
+                grid: grid_1d(cap),
+            });
 
             // Phase 3 + 4 + 5: Uptake Debit + Settle + Deposits/Cone + Births + Dead Reclaim
-            k_all.push(Kernel { pipeline: &self.pipes.uptake_debit, bindings: &b_uptake, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.zero_u32, bindings: &b_zero_dep, grid: grid_1d(19 * cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.settle_active, bindings: &b_settle, grid: grid_1d(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.apply_deposits_cone, bindings: &b_apply_dep, grid: grid_1d(cells) });
-            k_all.push(Kernel { pipeline: &self.pipes.apply_births, bindings: &b_births, grid: grid_simd(self.max_births_tick) });
-            k_all.push(Kernel { pipeline: &self.pipes.reclaim_dead, bindings: &b_reclaim, grid: grid_1d(cap) });
-            k_all.push(Kernel { pipeline: &self.pipes.finalize_free_top, bindings: &b_reclaim, grid: Grid::linear(1, 1) });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.uptake_debit,
+                bindings: &b_uptake,
+                grid: grid_1d(cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.zero_u32,
+                bindings: &b_zero_dep,
+                grid: grid_1d(19 * cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.settle_active,
+                bindings: &b_settle,
+                grid: grid_1d(cap),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.apply_deposits_cone,
+                bindings: &b_apply_dep,
+                grid: grid_1d(cells),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.apply_births,
+                bindings: &b_births,
+                grid: grid_simd(self.max_births_tick),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.reclaim_dead,
+                bindings: &b_reclaim,
+                grid: grid_1d(cap),
+            });
+            k_all.push(Kernel {
+                pipeline: &self.pipes.finalize_free_top,
+                bindings: &b_reclaim,
+                grid: Grid::linear(1, 1),
+            });
 
             self.owner.submit_batch(&k_all)?;
         }
@@ -1066,15 +1614,25 @@ impl MetalV3Engine {
     /// [`CoreError`] if GPU readback fails.
     pub fn read_summary(&mut self) -> Result<V3MetalSummary, CoreError> {
         let mut h_q = vec![0_u32; QUEUE_HDR + 4 * self.cap];
-        self.owner.read(self.queues, Purpose::Readback)?.read(&mut h_q)?;
+        self.owner
+            .read(self.queues, Purpose::Readback)?
+            .read(&mut h_q)?;
         let mut h_field = vec![0.0_f32; PLANES * self.cells];
-        self.owner.read(self.field_cur, Purpose::Readback)?.read(&mut h_field)?;
+        self.owner
+            .read(self.field_cur, Purpose::Readback)?
+            .read(&mut h_field)?;
         let mut h_der = vec![0.0_f32; 4 * self.cells];
-        self.owner.read(self.derived, Purpose::Readback)?.read(&mut h_der)?;
+        self.owner
+            .read(self.derived, Purpose::Readback)?
+            .read(&mut h_der)?;
         let mut h_meta = vec![0_u32; self.cap * ORG_META_STRIDE];
-        self.owner.read(self.org_meta, Purpose::Readback)?.read(&mut h_meta)?;
+        self.owner
+            .read(self.org_meta, Purpose::Readback)?
+            .read(&mut h_meta)?;
         let mut h_state = vec![0.0_f32; self.cap * ORG_STATE_STRIDE];
-        self.owner.read(self.org_state, Purpose::Readback)?.read(&mut h_state)?;
+        self.owner
+            .read(self.org_state, Purpose::Readback)?
+            .read(&mut h_state)?;
 
         let mut field_energy = 0.0_f64;
         let mut vort_sq = 0.0_f64;
@@ -1155,13 +1713,21 @@ impl MetalV3Engine {
     /// [`CoreError`] if GPU readback fails.
     pub fn download_render_snapshot(&self) -> Result<V3MetalRenderSnapshot, CoreError> {
         let mut h_field = vec![0.0_f32; PLANES * self.cells];
-        self.owner.read(self.field_cur, Purpose::Readback)?.read(&mut h_field)?;
+        self.owner
+            .read(self.field_cur, Purpose::Readback)?
+            .read(&mut h_field)?;
         let mut h_der = vec![0.0_f32; 4 * self.cells];
-        self.owner.read(self.derived, Purpose::Readback)?.read(&mut h_der)?;
+        self.owner
+            .read(self.derived, Purpose::Readback)?
+            .read(&mut h_der)?;
         let mut h_meta = vec![0_u32; self.cap * ORG_META_STRIDE];
-        self.owner.read(self.org_meta, Purpose::Readback)?.read(&mut h_meta)?;
+        self.owner
+            .read(self.org_meta, Purpose::Readback)?
+            .read(&mut h_meta)?;
         let mut h_state = vec![0.0_f32; self.cap * ORG_STATE_STRIDE];
-        self.owner.read(self.org_state, Purpose::Readback)?.read(&mut h_state)?;
+        self.owner
+            .read(self.org_state, Purpose::Readback)?
+            .read(&mut h_state)?;
 
         let mut organisms = Vec::new();
         for s in 0..self.cap {
@@ -1178,7 +1744,10 @@ impl MetalV3Engine {
             organisms.push(V3MetalRenderOrganism {
                 id: u64::from(m[1]) | (u64::from(m[2]) << 32),
                 generation: m[5],
-                age_ticks: self.tick.saturating_sub(birth_tick).min(u64::from(u32::MAX)) as u32,
+                age_ticks: self
+                    .tick
+                    .saturating_sub(birth_tick)
+                    .min(u64::from(u32::MAX)) as u32,
                 position: [st[0], st[1]],
                 velocity: [st[2], st[3]],
                 heading: st[4],
@@ -1278,25 +1847,27 @@ impl MetalV3Engine {
             buffer: "v3 metal slot prefix",
             detail: format!("overflowing slot count for slot {s}"),
         })?;
-        let state_prefix = slots_needed
-            .checked_mul(ORG_STATE_STRIDE)
-            .ok_or_else(|| CoreError::LayoutMismatch {
+        let state_prefix = slots_needed.checked_mul(ORG_STATE_STRIDE).ok_or_else(|| {
+            CoreError::LayoutMismatch {
                 buffer: "v3 metal state prefix",
                 detail: format!("overflowing state length for slot {s}"),
-            })?;
-        let held_prefix = slots_needed
-            .checked_mul(RAW_OUT_LEN)
-            .ok_or_else(|| CoreError::LayoutMismatch {
-                buffer: "v3 metal held prefix",
-                detail: format!("overflowing held length for slot {s}"),
-            })?;
+            }
+        })?;
+        let held_prefix =
+            slots_needed
+                .checked_mul(RAW_OUT_LEN)
+                .ok_or_else(|| CoreError::LayoutMismatch {
+                    buffer: "v3 metal held prefix",
+                    detail: format!("overflowing held length for slot {s}"),
+                })?;
         let weight_words = self.total_params.div_ceil(2);
-        let weights_prefix = slots_needed
-            .checked_mul(weight_words)
-            .ok_or_else(|| CoreError::LayoutMismatch {
-                buffer: "v3 metal weights prefix",
-                detail: format!("overflowing weight length for slot {s}"),
-            })?;
+        let weights_prefix =
+            slots_needed
+                .checked_mul(weight_words)
+                .ok_or_else(|| CoreError::LayoutMismatch {
+                    buffer: "v3 metal weights prefix",
+                    detail: format!("overflowing weight length for slot {s}"),
+                })?;
         let mut h_state = vec![0.0_f32; state_prefix];
         let mut h_held = vec![0.0_f32; held_prefix];
         let mut h_weights = vec![0_u32; weights_prefix];
@@ -1328,20 +1899,34 @@ impl MetalV3Engine {
     /// [`CoreError`] if GPU readback fails.
     pub fn download_snapshot(&self) -> Result<V3MetalSnapshot, CoreError> {
         let mut h_q = vec![0_u32; QUEUE_HDR + 4 * self.cap];
-        self.owner.read(self.queues, Purpose::Checkpointing)?.read(&mut h_q)?;
+        self.owner
+            .read(self.queues, Purpose::Checkpointing)?
+            .read(&mut h_q)?;
         let mut h_field = vec![0.0_f32; PLANES * self.cells];
-        self.owner.read(self.field_cur, Purpose::Checkpointing)?.read(&mut h_field)?;
+        self.owner
+            .read(self.field_cur, Purpose::Checkpointing)?
+            .read(&mut h_field)?;
         let mut h_der = vec![0.0_f32; 4 * self.cells];
-        self.owner.read(self.derived, Purpose::Checkpointing)?.read(&mut h_der)?;
+        self.owner
+            .read(self.derived, Purpose::Checkpointing)?
+            .read(&mut h_der)?;
         let mut h_meta = vec![0_u32; self.cap * ORG_META_STRIDE];
-        self.owner.read(self.org_meta, Purpose::Checkpointing)?.read(&mut h_meta)?;
+        self.owner
+            .read(self.org_meta, Purpose::Checkpointing)?
+            .read(&mut h_meta)?;
         let mut h_state = vec![0.0_f32; self.cap * ORG_STATE_STRIDE];
-        self.owner.read(self.org_state, Purpose::Checkpointing)?.read(&mut h_state)?;
+        self.owner
+            .read(self.org_state, Purpose::Checkpointing)?
+            .read(&mut h_state)?;
         let mut h_held = vec![0.0_f32; self.cap * RAW_OUT_LEN];
-        self.owner.read(self.org_held_raw, Purpose::Checkpointing)?.read(&mut h_held)?;
+        self.owner
+            .read(self.org_held_raw, Purpose::Checkpointing)?
+            .read(&mut h_held)?;
         let weight_words = self.total_params.div_ceil(2);
         let mut h_weights = vec![0_u32; self.cap * weight_words];
-        self.owner.read(self.weights_u32, Purpose::Checkpointing)?.read(&mut h_weights)?;
+        self.owner
+            .read(self.weights_u32, Purpose::Checkpointing)?
+            .read(&mut h_weights)?;
 
         let next_org_id = u64::from(h_q[Q_NEXT_ID_LO]) | (u64::from(h_q[Q_NEXT_ID_HI]) << 32);
         let mut organisms = Vec::new();

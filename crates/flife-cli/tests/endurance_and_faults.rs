@@ -576,7 +576,9 @@ fn interrupted_saved_runs_checkpoint_the_boundary_and_replay_pending_commands() 
                 assert_eq!(metrics.sampled.lag, 0);
                 last_metrics_tick = Some(metrics.tick);
             }
-            Record::Progress { tick: committed, .. } if *committed == tick => token.cancel(),
+            Record::Progress {
+                tick: committed, ..
+            } if *committed == tick => token.cancel(),
             Record::End {
                 tick: committed,
                 stop,
@@ -587,7 +589,10 @@ fn interrupted_saved_runs_checkpoint_the_boundary_and_replay_pending_commands() 
                 assert_eq!(*committed, tick);
                 assert_eq!(*stop, Stop::Interrupted);
                 assert_eq!(
-                    persisted.as_ref().and_then(|p| p.checkpoint).map(|at| at.tick),
+                    persisted
+                        .as_ref()
+                        .and_then(|p| p.checkpoint)
+                        .map(|at| at.tick),
                     Some(tick),
                 );
             }
@@ -638,7 +643,10 @@ fn interrupted_saved_runs_checkpoint_the_boundary_and_replay_pending_commands() 
     let finished = resume(&run_dir, &resume_options, |_| {}).expect("finish the treatment");
     assert_eq!(finished.stop, Stop::Reached);
     assert_eq!(finished.tally.ticks, 9);
-    assert_eq!(finished.closed.world.digest(), expected.closed.world.digest());
+    assert_eq!(
+        finished.closed.world.digest(),
+        expected.closed.world.digest()
+    );
 }
 
 /// Exercise the signal handler installed by the CLI, with the driver already
@@ -659,8 +667,16 @@ fn sigterm_to_saved_cli_run_reports_its_last_durable_tick() {
         .arg("--run-dir")
         .arg(&run_dir)
         .args([
-            "--ticks", "2048", "--every", "1", "--checkpoint-every", "0",
-            "--cpu-workers", "1", "--controllers", "cpu",
+            "--ticks",
+            "2048",
+            "--every",
+            "1",
+            "--checkpoint-every",
+            "0",
+            "--cpu-workers",
+            "1",
+            "--controllers",
+            "cpu",
         ])
         .stdout(Stdio::piped())
         .spawn()
@@ -700,8 +716,18 @@ fn sigterm_to_saved_cli_run_reports_its_last_durable_tick() {
         .args(["--controllers", "cpu"])
         .output()
         .expect("restore interrupted boundary");
-    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
-    let last = resumed.stdout.as_slice().lines().last().expect("end").expect("end line");
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let last = resumed
+        .stdout
+        .as_slice()
+        .lines()
+        .last()
+        .expect("end")
+        .expect("end line");
     let restored: serde_json::Value = serde_json::from_str(&last).expect("restored end record");
     assert_eq!(restored["record"], "end");
     assert_eq!(restored["digest"], end["digest"]);
@@ -728,15 +754,41 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
         } else {
             call.arg("resume").arg(&run_dir);
         }
-        let output = call.args([
-            "--wall-seconds", "1", "--every", "0", "--metrics-every", "1000000",
-            "--checkpoint-every", "0", "--checkpoint-durability", "process-crash",
-            "--controllers", "cpu", "--cpu-workers", "1",
-        ]).output().expect("run wall interval");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = call
+            .args([
+                "--wall-seconds",
+                "1",
+                "--every",
+                "0",
+                "--metrics-every",
+                "1000000",
+                "--checkpoint-every",
+                "0",
+                "--checkpoint-durability",
+                "process-crash",
+                "--controllers",
+                "cpu",
+                "--cpu-workers",
+                "1",
+            ])
+            .output()
+            .expect("run wall interval");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let records: Vec<serde_json::Value> = String::from_utf8(output.stdout)
-            .expect("UTF-8").lines().map(|line| serde_json::from_str(line).expect("record")).collect();
-        let get = |kind: &str| records.iter().find(|r| r["record"] == kind).expect("record kind");
+            .expect("UTF-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("record"))
+            .collect();
+        let get = |kind: &str| {
+            records
+                .iter()
+                .find(|r| r["record"] == kind)
+                .expect("record kind")
+        };
         let start = get("start");
         let end = get("end");
         assert_eq!(start["wall_seconds_limit"], 1);
@@ -748,7 +800,10 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
         assert!(tick > from);
         assert_eq!(end["tally"]["ticks"], tick - from);
         assert_eq!(end["persisted"]["checkpoint"]["tick"], tick);
-        let metrics = records.iter().rfind(|r| r["record"] == "metrics").expect("closing metrics");
+        let metrics = records
+            .iter()
+            .rfind(|r| r["record"] == "metrics")
+            .expect("closing metrics");
         assert_eq!(metrics["tick"], tick);
         assert_eq!(metrics["sampled"]["source_tick"], tick);
         let bytes = fs::read(run_dir.join("manifest.json")).expect("durable manifest");
@@ -763,18 +818,24 @@ fn wall_time_run_and_resume_save_the_last_measured_boundary() {
         assert_eq!(interval["elapsed_millis"], end["stop"]["elapsed_millis"]);
         assert_eq!(interval["from_tick"], from);
         let rss = &interval["process_resident"];
-        assert!(rss["samples"].as_u64().expect("samples")
-            + rss["unavailable_samples"].as_u64().expect("missing probes") >= 2);
+        assert!(
+            rss["samples"].as_u64().expect("samples")
+                + rss["unavailable_samples"].as_u64().expect("missing probes")
+                >= 2
+        );
         assert_eq!(manifest["results"]["wall_interval"], *interval);
         assert_eq!(manifest["results"]["digest"], end["digest"]);
         let until = tick.to_string();
         let replay = Command::new(env!("CARGO_BIN_EXE_flife"))
-            .arg("resume").arg(&run_dir).args(["--until", &until, "--controllers", "cpu"])
-            .output().expect("restore exact checkpoint");
+            .arg("resume")
+            .arg(&run_dir)
+            .args(["--until", &until, "--controllers", "cpu"])
+            .output()
+            .expect("restore exact checkpoint");
         assert!(replay.status.success());
         let text = String::from_utf8(replay.stdout).expect("replay stdout");
-        let restored: serde_json::Value = serde_json::from_str(text.lines().last().expect("end"))
-            .expect("restored record");
+        let restored: serde_json::Value =
+            serde_json::from_str(text.lines().last().expect("end")).expect("restored record");
         assert_eq!(restored["digest"], end["digest"]);
         let intervals = fs::read_dir(run_dir.join("intervals")).expect("interval history");
         assert_eq!(intervals.count(), observations.len());

@@ -1,11 +1,11 @@
 //! Heritable genome initialization and deterministic semantic mutation for
 //! `field-ecology-v4` multicellular biophysics (`INV-11`).
 
+use flife_core::CoreError;
 use flife_core::binary16::F16;
 use flife_core::ids::OrganismId;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
 use flife_core::v4::V4Config;
-use flife_core::CoreError;
 use flife_neural::v4_abi::{
     V4_EREG_LEN, V4_INPUT_LEN, V4_MOMENTS, V4_REC_LEN, V4BrainShape, normalize4_f32,
 };
@@ -79,9 +79,9 @@ pub fn founder_v4_genome(
     let base_polarity = (0.04 + half_open_unit(t1[1]) * 0.88) as f32;
     let max_w = v4.adhesion.max_wedge;
     let base_wedge = ((half_open_unit(t1[2]) * 2.0 - 1.0) * 0.55 * max_w) as f32;
-    let base_adhesion =
-        (v4.adhesion.base_adhesion_init + (half_open_unit(t1[3]) * 2.0 - 1.0) * 0.15)
-            .clamp(0.05, 0.95) as f32;
+    let base_adhesion = (v4.adhesion.base_adhesion_init
+        + (half_open_unit(t1[3]) * 2.0 - 1.0) * 0.15)
+        .clamp(0.05, 0.95) as f32;
 
     let epigenetic_kick = [
         ((half_open_unit(t2[0]) * 2.0 - 1.0) * 0.25) as f32,
@@ -184,22 +184,21 @@ pub fn mutate_v4_genome(
             *slot += (tri_noise(word) * mu.trait_std * 0.08) as f32;
         }
         child.base_chem = normalize4_f32(raw_c, parent.base_chem);
-        child.hetero_affinity =
-            (f64::from(child.hetero_affinity) + tri_noise(t1[0]) * mu.trait_std * 0.35)
-                .clamp(0.0, 1.0) as f32;
-        child.base_polarity =
-            (f64::from(child.base_polarity) + tri_noise(t1[1]) * mu.trait_std * 0.45)
-                .clamp(0.05, 0.95) as f32;
+        child.hetero_affinity = (f64::from(child.hetero_affinity)
+            + tri_noise(t1[0]) * mu.trait_std * 0.35)
+            .clamp(0.0, 1.0) as f32;
+        child.base_polarity = (f64::from(child.base_polarity)
+            + tri_noise(t1[1]) * mu.trait_std * 0.45)
+            .clamp(0.05, 0.95) as f32;
         let mw = v4.adhesion.max_wedge;
-        child.base_wedge =
-            (f64::from(child.base_wedge) + tri_noise(t1[2]) * mu.trait_std * 0.25)
-                .clamp(-mw, mw) as f32;
-        child.base_adhesion =
-            (f64::from(child.base_adhesion) + tri_noise(t1[3]) * mu.trait_std * 0.45)
-                .clamp(0.05, 0.95) as f32;
+        child.base_wedge = (f64::from(child.base_wedge) + tri_noise(t1[2]) * mu.trait_std * 0.25)
+            .clamp(-mw, mw) as f32;
+        child.base_adhesion = (f64::from(child.base_adhesion)
+            + tri_noise(t1[3]) * mu.trait_std * 0.45)
+            .clamp(0.05, 0.95) as f32;
         for (slot, &word) in child.epigenetic_kick.iter_mut().zip(t2.iter()) {
-            *slot = (f64::from(*slot) + tri_noise(word) * mu.trait_std * 0.5).clamp(-1.0, 1.0)
-                as f32;
+            *slot =
+                (f64::from(*slot) + tri_noise(word) * mu.trait_std * 0.5).clamp(-1.0, 1.0) as f32;
         }
     }
 

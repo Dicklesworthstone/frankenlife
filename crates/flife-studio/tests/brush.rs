@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use flife_core::ids::{CommandId, OrganismId, SessionId};
 use flife_core::{Tick, ValidatedConfig, validate};
 use flife_engine::{
-    AppliedIntervention, Arrangement, Disposition, Intervention, MATERIAL_CHANNELS, NumericalProfile,
-    Stepped, TRAIL_CHANNELS, World,
+    AppliedIntervention, Arrangement, Disposition, Intervention, MATERIAL_CHANNELS,
+    NumericalProfile, Stepped, TRAIL_CHANNELS, World,
 };
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 use flife_runtime::Outcome;
@@ -1635,10 +1635,7 @@ fn source_strokes_preserve_the_exact_edit_and_translation_payloads() {
 fn studio_source_edits_and_shifts_apply_at_the_reported_boundary() {
     let config = small();
     let mut direct = found(&config);
-    let original = direct
-        .source_snapshot(2)
-        .expect("reads")
-        .expect("source 2");
+    let original = direct.source_snapshot(2).expect("reads").expect("source 2");
     let session = spawn(&config);
     let inspected = |statuses: &[Status]| {
         statuses
@@ -1861,17 +1858,25 @@ fn trail_templates_normalize_only_the_eight_trail_components() {
     material[31] = -0.4;
     let expected: [f64; TRAIL_CHANNELS] = [0.6, 0.0, 0.0, -0.0, 0.0, 0.0, 0.0, -0.8];
     assert_eq!(
-        trail_for(&material).expect("the 3-4-5 direction").map(f64::to_bits),
+        trail_for(&material)
+            .expect("the 3-4-5 direction")
+            .map(f64::to_bits),
         expected.map(f64::to_bits)
     );
     material[0] = -0.5;
     material[23] = 0.125;
     assert_eq!(
-        trail_for(&material).expect("metabolic channels are independent").map(f64::to_bits),
+        trail_for(&material)
+            .expect("metabolic channels are independent")
+            .map(f64::to_bits),
         expected.map(f64::to_bits)
     );
     material[24..].fill(0.0);
-    assert_eq!(trail_for(&material), None, "no fallback to the metabolic prefix");
+    assert_eq!(
+        trail_for(&material),
+        None,
+        "no fallback to the metabolic prefix"
+    );
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         material[31] = bad;
         assert_eq!(trail_for(&material), None);
@@ -1919,36 +1924,84 @@ fn trail_clicks_and_drags_capture_periodic_disks_and_one_total_energy() {
                 assert_eq!(made.disposed(Disposition::Remove), made);
                 assert_eq!(
                     made.intervention(),
-                    Intervention::InjectTrailRegion { center, radius, amount: 128.0, direction }
+                    Intervention::InjectTrailRegion {
+                        center,
+                        radius,
+                        amount: 128.0,
+                        direction
+                    }
                 );
-                let Intervention::InjectTrailRegion { direction: recorded, .. } = made.intervention() else {
+                let Intervention::InjectTrailRegion {
+                    direction: recorded,
+                    ..
+                } = made.intervention()
+                else {
                     panic!("the trail carrier");
                 };
                 assert_eq!(recorded.map(f64::to_bits), direction.map(f64::to_bits));
-                let shown = preview(Brush::Trail, &viewport, Some(logical), cells, Some(at), &supplies);
-                assert_eq!(shown, Preview::Stroke { stroke: expected, region: None });
+                let shown = preview(
+                    Brush::Trail,
+                    &viewport,
+                    Some(logical),
+                    cells,
+                    Some(at),
+                    &supplies,
+                );
+                assert_eq!(
+                    shown,
+                    Preview::Stroke {
+                        stroke: expected,
+                        region: None
+                    }
+                );
                 assert_eq!(
                     preview_region(&shown),
-                    Some(Region { shape: RegionShape::Disc { center, radius }, effect: RegionEffect::Adds })
+                    Some(Region {
+                        shape: RegionShape::Disc { center, radius },
+                        effect: RegionEffect::Adds
+                    })
                 );
             }
             for points in [BRUSH_RADIUS_POINTS, 20.0, 2000.0] {
                 let radius = (points / (10.0 * zoom)).min(16.0);
                 let edge = [at[0] + points, at[1]];
-                let expected = Stroke::TrailRegion { center, radius, amount: 128.0, direction };
+                let expected = Stroke::TrailRegion {
+                    center,
+                    radius,
+                    amount: 128.0,
+                    direction,
+                };
                 assert_eq!(
                     drawn_brush(Brush::Trail, &viewport, logical, at, edge, &supplies),
                     Some(expected)
                 );
-                let shown = drawing_brush(Brush::Trail, &viewport, Some(logical), at, Some(edge), &supplies);
-                assert_eq!(shown, Preview::Drawn { stroke: Some(expected) });
+                let shown = drawing_brush(
+                    Brush::Trail,
+                    &viewport,
+                    Some(logical),
+                    at,
+                    Some(edge),
+                    &supplies,
+                );
+                assert_eq!(
+                    shown,
+                    Preview::Drawn {
+                        stroke: Some(expected)
+                    }
+                );
                 assert_eq!(
                     preview_region(&shown),
-                    Some(Region { shape: RegionShape::Disc { center, radius }, effect: RegionEffect::Adds })
+                    Some(Region {
+                        shape: RegionShape::Disc { center, radius },
+                        effect: RegionEffect::Adds
+                    })
                 );
             }
-            let Some(Stroke::Material { direction: unchanged, amount, .. }) =
-                stroke(Brush::Material, &viewport, logical, [32, 32], at, &supplies)
+            let Some(Stroke::Material {
+                direction: unchanged,
+                amount,
+                ..
+            }) = stroke(Brush::Material, &viewport, logical, [32, 32], at, &supplies)
             else {
                 panic!("ordinary material is still a cell brush");
             };
@@ -1970,21 +2023,55 @@ fn unavailable_trail_compositions_never_produce_a_stroke_or_outline() {
     invalid_tail[31] = f64::NAN;
     for material in [None, Some(metabolic_only), Some(invalid_tail)] {
         let supplies = Supplies { material, ..NONE };
-        assert_eq!(stroke(Brush::Trail, &viewport, logical, [32, 32], at, &supplies), None);
-        assert_eq!(drawn_brush(Brush::Trail, &viewport, logical, at, edge, &supplies), None);
-        let click = preview(Brush::Trail, &viewport, Some(logical), [32, 32], Some(at), &supplies);
-        let drawing = drawing_brush(Brush::Trail, &viewport, Some(logical), at, Some(edge), &supplies);
+        assert_eq!(
+            stroke(Brush::Trail, &viewport, logical, [32, 32], at, &supplies),
+            None
+        );
+        assert_eq!(
+            drawn_brush(Brush::Trail, &viewport, logical, at, edge, &supplies),
+            None
+        );
+        let click = preview(
+            Brush::Trail,
+            &viewport,
+            Some(logical),
+            [32, 32],
+            Some(at),
+            &supplies,
+        );
+        let drawing = drawing_brush(
+            Brush::Trail,
+            &viewport,
+            Some(logical),
+            at,
+            Some(edge),
+            &supplies,
+        );
         assert_eq!(click, Preview::NoTrailMaterial);
         assert_eq!(drawing, Preview::DrawnNoTrailMaterial);
         assert_eq!(preview_region(&click), None);
         assert_eq!(preview_region(&drawing), None);
         assert_eq!(
-            preview(Brush::Trail, &viewport, Some(logical), [32, 32], Some([10.0, 300.0]), &supplies),
+            preview(
+                Brush::Trail,
+                &viewport,
+                Some(logical),
+                [32, 32],
+                Some([10.0, 300.0]),
+                &supplies
+            ),
             Preview::OffWorld
         );
         for bad_edge in [at, [f64::NAN, 300.0], [f64::INFINITY, 300.0]] {
             assert_eq!(
-                drawing_brush(Brush::Trail, &viewport, Some(logical), at, Some(bad_edge), &supplies),
+                drawing_brush(
+                    Brush::Trail,
+                    &viewport,
+                    Some(logical),
+                    at,
+                    Some(bad_edge),
+                    &supplies
+                ),
                 Preview::Drawn { stroke: None }
             );
         }
@@ -2009,30 +2096,66 @@ fn trail_strokes_apply_on_the_real_dual_carrier_session_and_refuse_single_carrie
     let mut material = [0.0; MATERIAL_CHANNELS];
     material[24] = 0.3;
     material[31] = -0.4;
-    let supplies = Supplies { material: Some(material), ..NONE };
+    let supplies = Supplies {
+        material: Some(material),
+        ..NONE
+    };
     let direction: [f64; TRAIL_CHANNELS] = [0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8];
     let strokes = [
-        stroke(Brush::Trail, &viewport, [640.0, 640.0], [32, 32], [5.0, 5.0], &supplies)
-            .expect("clicked trail"),
-        drawn_brush(Brush::Trail, &viewport, [640.0, 640.0], [630.0, 5.0], [670.0, 5.0], &supplies)
-            .expect("drawn trail across a seam"),
+        stroke(
+            Brush::Trail,
+            &viewport,
+            [640.0, 640.0],
+            [32, 32],
+            [5.0, 5.0],
+            &supplies,
+        )
+        .expect("clicked trail"),
+        drawn_brush(
+            Brush::Trail,
+            &viewport,
+            [640.0, 640.0],
+            [630.0, 5.0],
+            [670.0, 5.0],
+            &supplies,
+        )
+        .expect("drawn trail across a seam"),
     ];
     let oracle = [
-        Intervention::InjectTrailRegion { center: [0.25, 0.25], radius: 0.6, amount: 64.0, direction },
-        Intervention::InjectTrailRegion { center: [31.5, 0.25], radius: 2.0, amount: 64.0, direction },
+        Intervention::InjectTrailRegion {
+            center: [0.25, 0.25],
+            radius: 0.6,
+            amount: 64.0,
+            direction,
+        },
+        Intervention::InjectTrailRegion {
+            center: [31.5, 0.25],
+            radius: 2.0,
+            amount: 64.0,
+            direction,
+        },
     ];
     let session = spawn(&config);
     for stroke in strokes {
-        session.send(Intent::Intervene { stroke, seen: Tick::ZERO }).expect("offered");
+        session
+            .send(Intent::Intervene {
+                stroke,
+                seen: Tick::ZERO,
+            })
+            .expect("offered");
     }
-    let statuses = gather(&session, Vec::new(), |statuses| count(statuses, is_submitted) == 2);
+    let statuses = gather(&session, Vec::new(), |statuses| {
+        count(statuses, is_submitted) == 2
+    });
     assert_eq!(count(&statuses, is_finished), 0);
     for (index, (_, stroke, seen, effective)) in submissions(&statuses).iter().enumerate() {
         assert_eq!(*stroke, strokes[index]);
         assert_eq!((*seen, *effective), (Tick::ZERO, Tick::ZERO));
     }
     session.send(Intent::Step).expect("offered");
-    let statuses = gather(&session, statuses, |statuses| count(statuses, is_finished) == 2);
+    let statuses = gather(&session, statuses, |statuses| {
+        count(statuses, is_finished) == 2
+    });
     let reports = step_with(&mut direct, &oracle);
     for ((_, tick, published, energy), report) in applied(&statuses).iter().zip(&reports) {
         assert_eq!((*tick, *published), (Tick::ZERO, Tick::new(1)));
@@ -2046,9 +2169,16 @@ fn trail_strokes_apply_on_the_real_dual_carrier_session_and_refuse_single_carrie
     let single = small();
     let before = found(&single).digest();
     let session = spawn(&single);
-    session.send(Intent::Intervene { stroke: strokes[0], seen: Tick::ZERO }).expect("offered");
+    session
+        .send(Intent::Intervene {
+            stroke: strokes[0],
+            seen: Tick::ZERO,
+        })
+        .expect("offered");
     let statuses = gather(&session, Vec::new(), |statuses| {
-        statuses.iter().any(|status| matches!(status, Status::Refused { .. }))
+        statuses
+            .iter()
+            .any(|status| matches!(status, Status::Refused { .. }))
     });
     assert_eq!(count(&statuses, is_submitted), 0);
     let closed = session.close().expect("closes");
@@ -2067,28 +2197,76 @@ fn field_depletion_disks_capture_fraction_without_needing_a_selected_organism() 
             .adjusted_depletion(brush, false)
             .adjusted_depletion(brush, false);
         let supplies = Supplies { settings, ..NONE };
-        let clicked = stroke(brush, &viewport, [640.0, 640.0], [32, 32], [5.0, 5.0], &supplies)
-            .expect("click needs no composition or donor");
+        let clicked = stroke(
+            brush,
+            &viewport,
+            [640.0, 640.0],
+            [32, 32],
+            [5.0, 5.0],
+            &supplies,
+        )
+        .expect("click needs no composition or donor");
         let expected = Stroke::DepleteField {
-            center: [0.25, 0.25], radius: 0.6, fraction: 0.5, carrier,
+            center: [0.25, 0.25],
+            radius: 0.6,
+            fraction: 0.5,
+            carrier,
         };
         assert_eq!(clicked, expected);
         assert_eq!(clicked.cell(), None);
         assert_eq!(clicked.brush(), brush);
         assert_eq!(clicked.disposed(Disposition::Recycle), expected);
-        assert_eq!(clicked.intervention(), Intervention::RemoveFieldRegion {
-            center: [0.25, 0.25], radius: 0.6, fraction: 0.5, carrier,
-        });
-        let shown = preview(brush, &viewport, Some([640.0, 640.0]), [32, 32], Some([5.0, 5.0]), &supplies);
-        assert_eq!(shown, Preview::Stroke { stroke: expected, region: None });
-        assert_eq!(preview_region(&shown), Some(Region {
-            shape: RegionShape::Disc { center: [0.25, 0.25], radius: 0.6 },
-            effect: RegionEffect::Removes,
-        }));
-        let drawn = drawn_brush(brush, &viewport, [640.0, 640.0], [630.0, 5.0], [670.0, 5.0], &supplies);
-        assert_eq!(drawn, Some(Stroke::DepleteField {
-            center: [31.5, 0.25], radius: 2.0, fraction: 0.5, carrier,
-        }));
+        assert_eq!(
+            clicked.intervention(),
+            Intervention::RemoveFieldRegion {
+                center: [0.25, 0.25],
+                radius: 0.6,
+                fraction: 0.5,
+                carrier,
+            }
+        );
+        let shown = preview(
+            brush,
+            &viewport,
+            Some([640.0, 640.0]),
+            [32, 32],
+            Some([5.0, 5.0]),
+            &supplies,
+        );
+        assert_eq!(
+            shown,
+            Preview::Stroke {
+                stroke: expected,
+                region: None
+            }
+        );
+        assert_eq!(
+            preview_region(&shown),
+            Some(Region {
+                shape: RegionShape::Disc {
+                    center: [0.25, 0.25],
+                    radius: 0.6
+                },
+                effect: RegionEffect::Removes,
+            })
+        );
+        let drawn = drawn_brush(
+            brush,
+            &viewport,
+            [640.0, 640.0],
+            [630.0, 5.0],
+            [670.0, 5.0],
+            &supplies,
+        );
+        assert_eq!(
+            drawn,
+            Some(Stroke::DepleteField {
+                center: [31.5, 0.25],
+                radius: 2.0,
+                fraction: 0.5,
+                carrier,
+            })
+        );
         assert_eq!(settings.scaled(brush, true), settings);
         assert_eq!(settings.amount(brush), None);
     }
@@ -2114,10 +2292,17 @@ fn field_depletion_strokes_match_the_real_session_and_preserve_carrier_admission
         let config = validate(raw).expect("world");
         let mut direct = found(&config);
         let injection = if carrier == flife_engine::FieldCarrier::Nutrient {
-            Stroke::EnergyRegion { center: [0.25, 0.25], radius: 2.0, amount: 64.0 }
+            Stroke::EnergyRegion {
+                center: [0.25, 0.25],
+                radius: 2.0,
+                amount: 64.0,
+            }
         } else {
             Stroke::TrailRegion {
-                center: [0.25, 0.25], radius: 2.0, amount: 64.0, direction: [0.0; TRAIL_CHANNELS],
+                center: [0.25, 0.25],
+                radius: 2.0,
+                amount: 64.0,
+                direction: [0.0; TRAIL_CHANNELS],
             }
         };
         let supplies = Supplies {
@@ -2128,28 +2313,59 @@ fn field_depletion_strokes_match_the_real_session_and_preserve_carrier_admission
         };
         let strokes = [
             injection,
-            stroke(brush, &viewport, [640.0, 640.0], [32, 32], [5.0, 5.0], &supplies).expect("click"),
-            drawn_brush(brush, &viewport, [640.0, 640.0], [630.0, 5.0], [670.0, 5.0], &NONE).expect("drawn disk"),
+            stroke(
+                brush,
+                &viewport,
+                [640.0, 640.0],
+                [32, 32],
+                [5.0, 5.0],
+                &supplies,
+            )
+            .expect("click"),
+            drawn_brush(
+                brush,
+                &viewport,
+                [640.0, 640.0],
+                [630.0, 5.0],
+                [670.0, 5.0],
+                &NONE,
+            )
+            .expect("drawn disk"),
         ];
         // Independent world-space payloads: the UI conversion does not
         // compute the oracle's geometry or captured removal fractions.
         let oracle = [
             injection.intervention(),
             Intervention::RemoveFieldRegion {
-                center: [0.25, 0.25], radius: 0.6, fraction: 0.5, carrier,
+                center: [0.25, 0.25],
+                radius: 0.6,
+                fraction: 0.5,
+                carrier,
             },
             Intervention::RemoveFieldRegion {
-                center: [31.5, 0.25], radius: 2.0, fraction: 1.0, carrier,
+                center: [31.5, 0.25],
+                radius: 2.0,
+                fraction: 1.0,
+                carrier,
             },
         ];
         let session = spawn(&config);
         for stroke in strokes {
-            session.send(Intent::Intervene { stroke, seen: Tick::ZERO }).expect("offered");
+            session
+                .send(Intent::Intervene {
+                    stroke,
+                    seen: Tick::ZERO,
+                })
+                .expect("offered");
         }
-        let statuses = gather(&session, Vec::new(), |statuses| count(statuses, is_submitted) == 3);
+        let statuses = gather(&session, Vec::new(), |statuses| {
+            count(statuses, is_submitted) == 3
+        });
         assert_eq!(count(&statuses, is_finished), 0);
         session.send(Intent::Step).expect("step offered");
-        let statuses = gather(&session, statuses, |statuses| count(statuses, is_finished) == 3);
+        let statuses = gather(&session, statuses, |statuses| {
+            count(statuses, is_finished) == 3
+        });
         let reports = step_with(&mut direct, &oracle);
         for ((_, tick, published, energy), report) in applied(&statuses).iter().zip(&reports) {
             assert_eq!((*tick, *published), (Tick::ZERO, Tick::new(1)));
@@ -2164,15 +2380,21 @@ fn field_depletion_strokes_match_the_real_session_and_preserve_carrier_admission
     let config = small();
     let before = found(&config).digest();
     let session = spawn(&config);
-    session.send(Intent::Intervene {
-        stroke: Stroke::DepleteField {
-            center: [0.25, 0.25], radius: 0.6, fraction: 1.0,
-            carrier: flife_engine::FieldCarrier::Trail,
-        },
-        seen: Tick::ZERO,
-    }).expect("offered");
+    session
+        .send(Intent::Intervene {
+            stroke: Stroke::DepleteField {
+                center: [0.25, 0.25],
+                radius: 0.6,
+                fraction: 1.0,
+                carrier: flife_engine::FieldCarrier::Trail,
+            },
+            seen: Tick::ZERO,
+        })
+        .expect("offered");
     let statuses = gather(&session, Vec::new(), |statuses| {
-        statuses.iter().any(|status| matches!(status, Status::Refused { .. }))
+        statuses
+            .iter()
+            .any(|status| matches!(status, Status::Refused { .. }))
     });
     assert_eq!(count(&statuses, is_submitted), 0);
     let closed = session.close().expect("closes");

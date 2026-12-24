@@ -1405,12 +1405,15 @@ fn the_longest_overlay_is_set_whole_within_its_budget() {
     ]
     .into_iter()
     .flat_map(|brush| {
-        every_setting(brush)
-            .into_iter()
-            .map(move |settings| {
-                let lines = if brush == Brush::Trail { 27 } else { 25 };
-                (Some(brush), Some(widest_preview(brush, settings)), None, lines)
-            })
+        every_setting(brush).into_iter().map(move |settings| {
+            let lines = if brush == Brush::Trail { 27 } else { 25 };
+            (
+                Some(brush),
+                Some(widest_preview(brush, settings)),
+                None,
+                lines,
+            )
+        })
     })
     .chain(Disposition::ALL.map(|disposition| {
         (
@@ -2313,22 +2316,49 @@ fn trail_previews_identify_carrier_total_energy_and_the_captured_affinity_templa
         amount: 8.0,
         direction,
     };
-    let preview = |preview| BrushPreview { preview, recycle_fraction: 0.5 };
+    let preview = |preview| BrushPreview {
+        preview,
+        recycle_fraction: 0.5,
+    };
     let suffix = "Carrier 1, selected affinity tail: 0=+0.600, 1=-0.000, 2=+0.000, 3=+0.000\n\
                   trail channels: 4=+0.000, 5=+0.000, 6=+0.000, 7=-0.800";
     for (shown, gesture, about) in [
-        (Preview::Stroke { stroke, region: None }, "a click", "the pointer"),
-        (Preview::Drawn { stroke: Some(stroke) }, "a release", "the press"),
+        (
+            Preview::Stroke {
+                stroke,
+                region: None,
+            },
+            "a click",
+            "the pointer",
+        ),
+        (
+            Preview::Drawn {
+                stroke: Some(stroke),
+            },
+            "a release",
+            "the press",
+        ),
     ] {
         assert_eq!(
             preview_line(&preview(shown)),
-            format!("{gesture} adds 8.0 total trail energy within 2.00 world units of {about}\n{suffix}")
+            format!(
+                "{gesture} adds 8.0 total trail energy within 2.00 world units of {about}\n{suffix}"
+            )
         );
     }
     for (shown, text) in [
-        (Preview::TrailUnavailable, "trail brush unavailable: this world has no trail carrier"),
-        (Preview::NoTrailMaterial, "a click does nothing: select an organism with a nonzero affinity in trail channels"),
-        (Preview::DrawnNoTrailMaterial, "a release does nothing: select an organism with a nonzero affinity in trail channels"),
+        (
+            Preview::TrailUnavailable,
+            "trail brush unavailable: this world has no trail carrier",
+        ),
+        (
+            Preview::NoTrailMaterial,
+            "a click does nothing: select an organism with a nonzero affinity in trail channels",
+        ),
+        (
+            Preview::DrawnNoTrailMaterial,
+            "a release does nothing: select an organism with a nonzero affinity in trail channels",
+        ),
     ] {
         assert_eq!(preview_line(&preview(shown)), text);
     }
@@ -2347,15 +2377,36 @@ fn field_depletion_previews_name_the_carrier_and_fraction_without_organism_remov
         (flife_engine::FieldCarrier::Trail, "trail"),
     ] {
         let stroke = Stroke::DepleteField {
-            center: [3.0, 4.0], radius: 2.0, fraction: 0.5, carrier,
+            center: [3.0, 4.0],
+            radius: 2.0,
+            fraction: 0.5,
+            carrier,
         };
         for (preview, gesture, about) in [
-            (Preview::Stroke { stroke, region: None }, "a click", "the pointer"),
-            (Preview::Drawn { stroke: Some(stroke) }, "a release", "the press"),
+            (
+                Preview::Stroke {
+                    stroke,
+                    region: None,
+                },
+                "a click",
+                "the pointer",
+            ),
+            (
+                Preview::Drawn {
+                    stroke: Some(stroke),
+                },
+                "a release",
+                "the press",
+            ),
         ] {
             assert_eq!(
-                preview_line(&BrushPreview { preview, recycle_fraction: 0.5 }),
-                format!("{gesture} removes 50% of {name} field energy and moments within 2.00 world units of {about}; organisms stay")
+                preview_line(&BrushPreview {
+                    preview,
+                    recycle_fraction: 0.5
+                }),
+                format!(
+                    "{gesture} removes 50% of {name} field energy and moments within 2.00 world units of {about}; organisms stay"
+                )
             );
         }
     }

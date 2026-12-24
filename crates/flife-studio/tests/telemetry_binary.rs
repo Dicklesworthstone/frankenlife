@@ -152,7 +152,8 @@ impl Direct {
     fn to(&mut self, tick: u64) {
         while self.world.tick().get() < tick {
             let live = self.world.population().len();
-            let parameters = self.world.quota().logical_bytes() / self.world.quota().dtype().bytes();
+            let parameters =
+                self.world.quota().logical_bytes() / self.world.quota().dtype().bytes();
             match self.world.step().expect("steps") {
                 Stepped::Published(report) => {
                     let tally = &mut self.tally;
@@ -387,14 +388,23 @@ fn the_binary_reports_and_draws_the_shown_worlds_telemetry() {
             let work = &clock["controller_work"];
             let ticks = shown - previous_tick;
             let parameters = tally.parameter_evaluations - before.parameter_evaluations;
-            assert_eq!(u128::from(number(work, "parameter_evaluations")), parameters);
+            assert_eq!(
+                u128::from(number(work, "parameter_evaluations")),
+                parameters
+            );
             assert_eq!(number(work, "from_tick"), previous_tick);
             assert_eq!(number(work, "to_tick"), shown);
             let pop_sum = tally.input_organism_ticks - before.input_organism_ticks;
             let param_sum = tally.input_parameter_ticks - before.input_parameter_ticks;
             if ticks > 0 {
-                assert_eq!(float(work, "mean_input_population"), pop_sum as f64 / ticks as f64);
-                assert_eq!(float(work, "mean_input_parameters"), param_sum as f64 / ticks as f64);
+                assert_eq!(
+                    float(work, "mean_input_population"),
+                    pop_sum as f64 / ticks as f64
+                );
+                assert_eq!(
+                    float(work, "mean_input_parameters"),
+                    param_sum as f64 / ticks as f64
+                );
             }
             if ticks == 0 || pop_sum == 0 {
                 assert_eq!(record["full_evaluations_per_second"], Value::Null);

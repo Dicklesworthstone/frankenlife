@@ -12,7 +12,9 @@ mod common;
 
 use common::{SESSION, advance, at, command, cx, ecology, found, lab, reference};
 use flife_core::{CoreError, Tick, ValidatedConfig, validate};
-use flife_engine::{FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS};
+use flife_engine::{
+    FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile, TRAIL_CHANNELS,
+};
 use flife_runtime::{
     Admission, Cancellation, Command, CommandBook, CommandStatus, Outcome, Rejection, RunEnd,
     checkpoint, replay_journal, restore,
@@ -337,7 +339,9 @@ fn trail_command_records_pin_the_carrier_and_all_eight_local_components() {
     expected.extend_from_slice(&7_u64.to_le_bytes());
     expected.extend_from_slice(&[0, 0]);
     expected.extend_from_slice(b"inject-trail-region\0");
-    for number in [0.25_f64, 1.5, 2.5, 7.0, 0.6, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8] {
+    for number in [
+        0.25_f64, 1.5, 2.5, 7.0, 0.6, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.8,
+    ] {
         expected.extend_from_slice(&number.to_le_bytes());
     }
     assert_eq!(brushing.canonical_bytes(), expected);
@@ -393,7 +397,11 @@ fn session_trail_admission_requires_carrier_one_without_reserving_a_rejected_id(
     let dual = trail_config();
     let later = command(2, at(3), trail([31.75, 0.25], 2.0, 9.0));
     let cancelled = command(3, at(1), trail([16.0, 16.0], 4.0, 1000.0));
-    let expected = reference(&dual, 5, &[(0, invalid.intervention), (3, later.intervention)]);
+    let expected = reference(
+        &dual,
+        5,
+        &[(0, invalid.intervention), (3, later.intervention)],
+    );
     for seed in [1, 41] {
         let (_, closed) = lab(seed, &dual, |handle| {
             vec![Box::pin(async move {
@@ -433,7 +441,9 @@ fn pending_trail_commands_and_cancellations_replay_from_a_checkpoint() {
     let late = command(2, at(5), trail([15.5, 7.5], 1.0, 12.0));
     let cancelled = command(3, at(3), trail([16.0, 16.0], 3.0, 100.0));
     for command in [early, late, cancelled] {
-        world.check_intervention(&command.intervention).expect("supported");
+        world
+            .check_intervention(&command.intervention)
+            .expect("supported");
         assert!(matches!(
             book.admit(command, world.tick(), world.field().grid(), false),
             Admission::Accepted { retry: false, .. }
@@ -446,7 +456,10 @@ fn pending_trail_commands_and_cancellations_replay_from_a_checkpoint() {
     let mut restored =
         restore(&bytes, NumericalProfile::reference_f32().expect("profile")).expect("restore");
     assert_eq!(restored.book.status(late.id), Some(&CommandStatus::Pending));
-    assert_eq!(checkpoint(&restored.world, &restored.book).expect("re-encode"), bytes);
+    assert_eq!(
+        checkpoint(&restored.world, &restored.book).expect("re-encode"),
+        bytes
+    );
     assert!(matches!(
         book.cancel(cancelled.id, world.tick()),
         Cancellation::Cancelled { sealed: false, .. }
@@ -455,7 +468,11 @@ fn pending_trail_commands_and_cancellations_replay_from_a_checkpoint() {
         advance(&mut world, &mut book);
     }
     replay_journal(&mut restored.world, &mut restored.book, &book.history()).expect("replay");
-    let expected = reference(&config, 6, &[(0, early.intervention), (5, late.intervention)]);
+    let expected = reference(
+        &config,
+        6,
+        &[(0, early.intervention), (5, late.intervention)],
+    );
     assert_eq!(world.digest(), expected.digest());
     assert_eq!(restored.world.digest(), expected.digest());
     assert_eq!(restored.book.outcome_stream(), book.outcome_stream());
@@ -504,7 +521,11 @@ fn field_removal_records_pin_carrier_fraction_and_signed_zero() {
         unknown_carrier[carrier_at] = b'X';
         let mut extended = expected.clone();
         extended.push(0);
-        for damaged in [expected[..expected.len() - 1].to_vec(), unknown_carrier, extended] {
+        for damaged in [
+            expected[..expected.len() - 1].to_vec(),
+            unknown_carrier,
+            extended,
+        ] {
             assert!(matches!(
                 Command::from_canonical_bytes(&damaged),
                 Err(CoreError::IncompatibleCheckpoint { .. })
@@ -531,13 +552,21 @@ fn session_field_removal_refuses_unsupported_carriers_without_reserving_the_id()
                 for fraction in [0.0, 1.0] {
                     let invalid = command(1, at(0), field_removal(FieldCarrier::Trail, fraction));
                     assert!(matches!(
-                        handle.submit(&cx, invalid).await.expect("submit unsupported"),
-                        Admission::Rejected(Rejection::Invalid(CoreError::MissingCapability { .. }))
+                        handle
+                            .submit(&cx, invalid)
+                            .await
+                            .expect("submit unsupported"),
+                        Admission::Rejected(Rejection::Invalid(
+                            CoreError::MissingCapability { .. }
+                        ))
                     ));
                 }
                 assert_eq!(handle.status(&cx, valid.id).await.expect("status"), None);
                 assert!(matches!(
-                    handle.submit(&cx, valid).await.expect("submit nutrient removal"),
+                    handle
+                        .submit(&cx, valid)
+                        .await
+                        .expect("submit nutrient removal"),
                     Admission::Accepted { retry: false, .. }
                 ));
                 assert!(matches!(
@@ -597,8 +626,8 @@ fn field_removal_pending_commands_cancel_and_replay_once_from_checkpoints() {
             advance(&mut world, &mut book);
         }
         let bytes = checkpoint(&world, &book).expect("checkpoint");
-        let mut restored = restore(&bytes, NumericalProfile::reference_f32().expect("profile"))
-            .expect("restore");
+        let mut restored =
+            restore(&bytes, NumericalProfile::reference_f32().expect("profile")).expect("restore");
         assert_eq!(
             checkpoint(&restored.world, &restored.book).expect("re-encode"),
             bytes
@@ -614,7 +643,11 @@ fn field_removal_pending_commands_cancel_and_replay_once_from_checkpoints() {
         let expected = reference(
             &config,
             6,
-            &[(0, inject.intervention), (0, early.intervention), (5, late.intervention)],
+            &[
+                (0, inject.intervention),
+                (0, early.intervention),
+                (5, late.intervention),
+            ],
         );
         assert_eq!(world.digest(), expected.digest());
         assert_eq!(restored.world.digest(), expected.digest());

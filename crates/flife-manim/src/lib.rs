@@ -29,8 +29,6 @@
 #![forbid(unsafe_code)]
 
 pub mod cellular;
-pub mod v5_darkfield;
-pub mod v6_protoplasm;
 mod cloud;
 mod density;
 mod field;
@@ -39,6 +37,8 @@ mod mapping;
 mod region;
 mod selection;
 mod v2;
+pub mod v5_darkfield;
+pub mod v6_protoplasm;
 mod viewport;
 mod world;
 

@@ -25,16 +25,15 @@ use crate::model::{
     FIELD_ECOLOGY_V1_CONTACT_SORTING_FRESH_OFFSPRING, FIELD_ECOLOGY_V2_FIXED_CONTROLLER,
     FIELD_ECOLOGY_V3_FIXED_CONTROLLER, FIELD_ECOLOGY_V4_FIXED_CONTROLLER,
     FIELD_ECOLOGY_V5_FIXED_CONTROLLER, FIELD_ECOLOGY_V6_FIXED_CONTROLLER,
-    FIELD_ECOLOGY_V7_FIXED_CONTROLLER, INTRINSIC_INPUTS,
-    MAXIMUM_CONTACT_SWEEPS, MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH, MOMENT_CHANNELS,
-    SENSOR_WIDTH, V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, V4_ACTION_WIDTH,
-    V4_MOMENT_CHANNELS, V4_SENSOR_WIDTH, V5_ACTION_WIDTH, V5_CHEM_CHANNELS, V5_SENSOR_WIDTH,
-    V6_ACTION_WIDTH, V6_CHEM_CHANNELS, V6_SENSOR_WIDTH, V7_ACTION_WIDTH, V7_SENSOR_WIDTH,
-    V7_STATE_CHANNELS, dense_parameter_count, genome_bank_bytes, is_v2_model, is_v3_model,
-    is_v4_model, is_v5_model, is_v6_model, is_v7_model, skip_recurrent_parameter_count,
-    v4_brain_parameter_count, v5_brain_parameter_count, v6_brain_parameter_count,
-    V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_SENSOR_WIDTH, is_v8_model,
-    v7_brain_parameter_count,
+    FIELD_ECOLOGY_V7_FIXED_CONTROLLER, INTRINSIC_INPUTS, MAXIMUM_CONTACT_SWEEPS,
+    MAXIMUM_HIDDEN_LAYERS, MAXIMUM_RECURRENT_STATE_WIDTH, MOMENT_CHANNELS, SENSOR_WIDTH,
+    V3_ACTION_WIDTH, V3_MOMENT_CHANNELS, V3_OBSERVATION_WIDTH, V4_ACTION_WIDTH, V4_MOMENT_CHANNELS,
+    V4_SENSOR_WIDTH, V5_ACTION_WIDTH, V5_CHEM_CHANNELS, V5_SENSOR_WIDTH, V6_ACTION_WIDTH,
+    V6_CHEM_CHANNELS, V6_SENSOR_WIDTH, V7_ACTION_WIDTH, V7_SENSOR_WIDTH, V7_STATE_CHANNELS,
+    V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_SENSOR_WIDTH, dense_parameter_count,
+    genome_bank_bytes, is_v2_model, is_v3_model, is_v4_model, is_v5_model, is_v6_model,
+    is_v7_model, is_v8_model, skip_recurrent_parameter_count, v4_brain_parameter_count,
+    v5_brain_parameter_count, v6_brain_parameter_count, v7_brain_parameter_count,
 };
 use crate::registry::{self, REGISTRY};
 use crate::schema::{self, FloatBound, IntBound, Kind, Value};
@@ -707,9 +706,7 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
         ) => {
             issues.add(
                 "architecture_mutation.catalog",
-                format!(
-                    "{catalog} does not belong to independent-dense-mlp-v1"
-                ),
+                format!("{catalog} does not belong to independent-dense-mlp-v1"),
             );
         }
         (
@@ -724,7 +721,9 @@ fn check_controller(config: &RunConfig, issues: &mut Issues) {
                  \"recurrent-104-36-catalog-v1\"",
             );
         }
-        ("independent-skip-recurrent-mlp-v1", other) if other != "skip-recurrent-64-36-catalog-v1" => {
+        ("independent-skip-recurrent-mlp-v1", other)
+            if other != "skip-recurrent-64-36-catalog-v1" =>
+        {
             issues.add(
                 "architecture_mutation.catalog",
                 "independent-skip-recurrent-mlp-v1 needs architecture_mutation.catalog = \
@@ -802,11 +801,22 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
     let default_parameter_count = if is_v8_model(&config.model) {
         for (path, expected, got) in [
             ("world.moment_channels", V8_CHANNELS, world.moment_channels),
-            ("controller.input_width", V8_SENSOR_WIDTH, controller.input_width),
-            ("controller.output_width", V8_ACTION_WIDTH, controller.output_width),
+            (
+                "controller.input_width",
+                V8_SENSOR_WIDTH,
+                controller.input_width,
+            ),
+            (
+                "controller.output_width",
+                V8_ACTION_WIDTH,
+                controller.output_width,
+            ),
         ] {
             if got != expected {
-                issues.add(path, format!("field-ecology-v8 needs {expected}, got {got}"));
+                issues.add(
+                    path,
+                    format!("field-ecology-v8 needs {expected}, got {got}"),
+                );
             }
         }
         if sensors.schema != "channel-weber-104-v8" {
@@ -1013,9 +1023,16 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 ),
             );
         }
-        let abi = config.v3_abi().unwrap_or_else(|| v3::V3Abi::canonical(true));
+        let abi = config
+            .v3_abi()
+            .unwrap_or_else(|| v3::V3Abi::canonical(true));
         let hidden = controller.hidden_widths.first().copied().unwrap_or(0);
-        skip_recurrent_parameter_count(abi.input_width, hidden, abi.raw_output_width, abi.skip_output_width)
+        skip_recurrent_parameter_count(
+            abi.input_width,
+            hidden,
+            abi.raw_output_width,
+            abi.skip_output_width,
+        )
     } else {
         if world.moment_channels != MOMENT_CHANNELS {
             issues.add(
@@ -1102,14 +1119,15 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
                 abi.raw_output_width,
             )
         } else {
-            let recurrent_width = match (controller.family.as_str(), controller.recurrent_state_width) {
-                ("independent-recurrent-mlp-v1", Some(width))
-                    if (1..=MAXIMUM_RECURRENT_STATE_WIDTH).contains(&width) =>
-                {
-                    width
-                }
-                _ => 0,
-            };
+            let recurrent_width =
+                match (controller.family.as_str(), controller.recurrent_state_width) {
+                    ("independent-recurrent-mlp-v1", Some(width))
+                        if (1..=MAXIMUM_RECURRENT_STATE_WIDTH).contains(&width) =>
+                    {
+                        width
+                    }
+                    _ => 0,
+                };
             dense_parameter_count(
                 controller.input_width.saturating_add(recurrent_width),
                 &controller.hidden_widths,
@@ -1260,18 +1278,20 @@ fn check_model(config: &RunConfig, issues: &mut Issues) -> Option<ValidationRepo
             || (v2.is_enabled(V2Feature::Cadherin4d) && v2.contact.cadherin.mutation_std > 0.0)
     });
     let any_v3_trait_mutation = config.v3.as_ref().is_some_and(|v3| {
-        v3.mutation.chemistry_mutation_std > 0.0
-            || v3.mutation.epigenetic_bias_mutation_std > 0.0
+        v3.mutation.chemistry_mutation_std > 0.0 || v3.mutation.epigenetic_bias_mutation_std > 0.0
     });
-    let any_v4_trait_mutation = config.v4.as_ref().is_some_and(|v4| {
-        v4.mutation.trait_std > 0.0
-    });
-    let any_v5_trait_mutation = config.v5.as_ref().is_some_and(|v5| {
-        v5.mutation.trait_std > 0.0
-    });
-    let any_v6_trait_mutation = config.v6.as_ref().is_some_and(|v6| {
-        v6.ecology.trait_std > 0.0
-    });
+    let any_v4_trait_mutation = config
+        .v4
+        .as_ref()
+        .is_some_and(|v4| v4.mutation.trait_std > 0.0);
+    let any_v5_trait_mutation = config
+        .v5
+        .as_ref()
+        .is_some_and(|v5| v5.mutation.trait_std > 0.0);
+    let any_v6_trait_mutation = config
+        .v6
+        .as_ref()
+        .is_some_and(|v6| v6.ecology.trait_std > 0.0);
     let any_mutation = any_controller_mutation
         || mutation.chemistry_standard_deviation > 0.0
         || mutation.sensing_log_scale_standard_deviation > 0.0

@@ -535,7 +535,11 @@ pub fn validate_v7(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
             problem: "state_update_rate must lie in (0.0, 1.0]".to_owned(),
         });
     }
-    check_nonneg(issues, "v7.physics.repulsion_stiffness", p.repulsion_stiffness);
+    check_nonneg(
+        issues,
+        "v7.physics.repulsion_stiffness",
+        p.repulsion_stiffness,
+    );
     check_nonneg(
         issues,
         "v7.physics.particle_life_strength",
@@ -548,7 +552,11 @@ pub fn validate_v7(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         p.aniso_membrane_strength,
     );
     check_nonneg(issues, "v7.physics.chem_taxis_speed", p.chem_taxis_speed);
-    check_nonneg(issues, "v7.physics.polarity_alignment", p.polarity_alignment);
+    check_nonneg(
+        issues,
+        "v7.physics.polarity_alignment",
+        p.polarity_alignment,
+    );
     check_nonneg(issues, "v7.physics.drag_rate", p.drag_rate);
     check_nonneg(issues, "v7.physics.max_acceleration", p.max_acceleration);
     check_nonneg(issues, "v7.physics.max_speed", p.max_speed);
@@ -591,7 +599,11 @@ pub fn validate_v7(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         "v7.ecology.surface_crowding_penalty",
         e.surface_crowding_penalty,
     );
-    check_nonneg(issues, "v7.ecology.halo_toxicity_rate", e.halo_toxicity_rate);
+    check_nonneg(
+        issues,
+        "v7.ecology.halo_toxicity_rate",
+        e.halo_toxicity_rate,
+    );
     check_nonneg(issues, "v7.ecology.power_per_area", e.power_per_area);
     check_nonneg(issues, "v7.ecology.share_conductance", e.share_conductance);
     check_nonneg(
@@ -638,8 +650,9 @@ fn validate_v7_controller(controller: &ControllerConfig, issues: &mut Vec<Config
     if controller.hidden_widths.len() != 1 {
         issues.push(ConfigIssue {
             path: "controller.hidden_widths".to_owned(),
-            problem: "field-ecology-v7 uses a single 4-aligned hidden layer [H] (e.g. [12] or [16])"
-                .to_owned(),
+            problem:
+                "field-ecology-v7 uses a single 4-aligned hidden layer [H] (e.g. [12] or [16])"
+                    .to_owned(),
         });
     } else if let Some(&h) = controller.hidden_widths.first()
         && (!(8..=48).contains(&h) || !h.is_multiple_of(4))

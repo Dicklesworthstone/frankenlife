@@ -126,7 +126,12 @@ impl V4RenderEpoch {
         let field = world.field();
         let grid = field.grid();
         let n = field.cell_count();
-        let e_scale = world.config().config().sensors.internal_energy_scale.max(1e-6);
+        let e_scale = world
+            .config()
+            .config()
+            .sensors
+            .internal_energy_scale
+            .max(1e-6);
         let cell_radius = world.v4_config().visual.cell_radius_world_units as f32;
 
         let mut cells = Vec::with_capacity(world.organisms().len());

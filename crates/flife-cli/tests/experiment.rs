@@ -473,10 +473,16 @@ fn experiment_writers_are_exclusive_but_catalog_readers_are_not() {
         assert_eq!(catalog_runs(&out, &spec), rows);
     })
     .expect("the original writer completes");
-    assert!(checked, "contention was exercised while the writer was active");
+    assert!(
+        checked,
+        "contention was exercised while the writer was active"
+    );
     let before = fs::read(out.join(REPORT_FILE)).expect("the original report");
     assert_eq!(run(&spec, &out, 1, ControllerChoice::Cpu), report);
-    assert_eq!(fs::read(out.join(REPORT_FILE)).expect("continued report"), before);
+    assert_eq!(
+        fs::read(out.join(REPORT_FILE)).expect("continued report"),
+        before
+    );
 }
 
 #[test]
@@ -1456,7 +1462,10 @@ fn specifications_that_would_hide_a_choice_are_refused() {
         "{taken:?}"
     );
     assert_eq!(fs::read_dir(&root).expect("lists").count(), 1);
-    assert_eq!(fs::read_to_string(root.join("notes.txt")).expect("notes"), "mine");
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).expect("notes"),
+        "mine"
+    );
 }
 
 #[test]
@@ -1878,7 +1887,11 @@ fn regional_endpoints_measure_the_periodic_disk_and_select_without_metrics() {
     let unobserved = run_regional(&legacy, &root.join("unobserved"));
     assert_eq!(report.measurement_region, measured.spec.measurement_region);
     assert_eq!(report.selection.selected.as_deref(), Some("local"));
-    assert_eq!(report.runs.len(), 5, "three discovery and two held-out runs");
+    assert_eq!(
+        report.runs.len(),
+        5,
+        "three discovery and two held-out runs"
+    );
     assert_eq!(report.measures.len(), MEASURES.len() + 8);
     for row in &report.runs {
         assert!(row.result.complete());
@@ -1999,7 +2012,10 @@ fn regional_zero_trail_is_observed_and_missing_regional_payloads_are_refused() {
             }
             row.result = serde_json::to_string(&result).expect("malformed result");
         }
-        assert!(Report::of(&experiment, &malformed, None).is_err(), "{label}");
+        assert!(
+            Report::of(&experiment, &malformed, None).is_err(),
+            "{label}"
+        );
         let shard = root.join(label);
         fs::create_dir_all(shard.join(RUNS_DIR)).expect("tampered shard directory");
         let mut catalog = ExperimentCatalog::open(
@@ -2093,8 +2109,7 @@ fn regional_declarations_validate_every_grid_and_change_experiment_identity() {
     let mut unselected = input.clone();
     unselected.extra_measures = vec!["region_live".into()];
     unselected.select = Some(
-        toml::from_str("measure = \"region_total_energy\"\nrule = \"max\"")
-            .expect("selection"),
+        toml::from_str("measure = \"region_total_energy\"\nrule = \"max\"").expect("selection"),
     );
     assert!(
         Experiment::new(unselected, &base).is_err(),
@@ -2116,7 +2131,9 @@ fn regional_declarations_validate_every_grid_and_change_experiment_identity() {
     }
     let error = Experiment::new(other_grid, &base).expect_err("region must fit every condition");
     assert!(
-        error.to_string().contains("condition `local` measurement_region"),
+        error
+            .to_string()
+            .contains("condition `local` measurement_region"),
         "{error}"
     );
     assert!(toml::from_str::<Disk>("center = [0.0, 0.5]\nradius = 1.5\nextra = 1").is_err());
@@ -2183,4 +2200,3 @@ fn regional_declarations_validate_every_grid_and_change_experiment_identity() {
         .expect_err("manifest region must agree with the design");
     assert!(error.to_string().contains("measurement_region"), "{error}");
 }
-

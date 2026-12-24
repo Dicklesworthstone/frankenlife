@@ -2129,7 +2129,11 @@ fn source_tool_applies_the_displayed_draft_and_drag_through_the_session() {
         10.0 * f64::from(SCALE) / viewport.scale(),
     ];
     assert_eq!(studio.source_drag_displacement(), Some(displacement));
-    assert_eq!(*studio.view().viewport(), viewport, "source drag never pans");
+    assert_eq!(
+        *studio.view().viewport(),
+        viewport,
+        "source drag never pans"
+    );
     studio
         .post_input(InputEvent::Button {
             button: PointerButton::Primary,

@@ -70,9 +70,14 @@ fn save_source(config: &ValidatedConfig, directory: &Path, energy: f64) -> Sourc
     let sequences = store.sequences().expect("source checkpoints");
     assert_eq!(sequences.len(), 1, "final-only source checkpoint");
     let sequence = sequences[0];
-    let sha256 = store.verify(sequence).expect("source container hash").to_hex();
+    let sha256 = store
+        .verify(sequence)
+        .expect("source container hash")
+        .to_hex();
     let holder = Sha256Digest::of(b"portable Cinema recording fixture");
-    store.pin(sequence, &holder).expect("recording pins its source");
+    store
+        .pin(sequence, &holder)
+        .expect("recording pins its source");
     Source {
         directory: fs::canonicalize(directory).expect("absolute source location"),
         checkpoint: TimelineCheckpoint {
@@ -153,7 +158,9 @@ impl Fixture {
                 .map(|&(_, cell, amount)| Intervention::InjectEnergy { cell, amount })
                 .collect();
             assert!(matches!(
-                world.step_with(&interventions).expect("independent native tick"),
+                world
+                    .step_with(&interventions)
+                    .expect("independent native tick"),
                 Stepped::Published(_)
             ));
             if world.tick().get() == OPENED {
@@ -245,7 +252,11 @@ fn moved_source_replays_identical_frames_and_preserves_recorded_provenance() {
         .expect("original native replay");
     assert_eq!(baseline.digest, fixture.ending);
     assert_eq!(
-        baseline.frames.iter().map(|frame| frame.tick).collect::<Vec<_>>(),
+        baseline
+            .frames
+            .iter()
+            .map(|frame| frame.tick)
+            .collect::<Vec<_>>(),
         [4, 6, 8]
     );
     assert_eq!(baseline.timeline_sha256, original_hash);
@@ -307,7 +318,10 @@ fn moved_source_replays_identical_frames_and_preserves_recorded_provenance() {
     )
     .expect("relocated clip still verifies the complete timeline");
     assert_eq!(
-        clip.frames.iter().map(|frame| frame.tick).collect::<Vec<_>>(),
+        clip.frames
+            .iter()
+            .map(|frame| frame.tick)
+            .collect::<Vec<_>>(),
         [5, 6, 7]
     );
     assert_eq!(clip.digest, fixture.ending);
@@ -319,11 +333,7 @@ fn moved_source_replays_identical_frames_and_preserves_recorded_provenance() {
 #[test]
 fn replacement_world_and_damaged_source_are_refused_before_any_export() {
     let fixture = Fixture::new("integrity");
-    let other = save_source(
-        &fixture.config,
-        &fixture.root.join("different-world"),
-        13.0,
-    );
+    let other = save_source(&fixture.config, &fixture.root.join("different-world"), 13.0);
     assert_eq!(
         other.checkpoint.sequence,
         fixture.source.checkpoint.sequence
@@ -363,8 +373,8 @@ fn replacement_world_and_damaged_source_are_refused_before_any_export() {
         StoreDurability::ProcessCrash,
     )
     .expect("saved source");
-    let prefix = fs::read(store.manifest_path(fixture.source.checkpoint.sequence))
-        .expect("sealed manifest");
+    let prefix =
+        fs::read(store.manifest_path(fixture.source.checkpoint.sequence)).expect("sealed manifest");
     let manifest = CheckpointManifest::parse(&prefix).expect("native checkpoint manifest");
     let field = manifest
         .entries()

@@ -340,15 +340,12 @@ impl V4World {
     /// Allocate an empty world shell without generating founders (used by checkpoint decode).
     fn new_empty_shell(validated: ValidatedConfig) -> Result<Self, CoreError> {
         let cfg = validated.config();
-        let v4 = cfg
-            .v4
-            .clone()
-            .ok_or_else(|| {
-                CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
-                    path: "v4".to_owned(),
-                    problem: "V4World requires a field-ecology-v4 configuration".to_owned(),
-                }])
-            })?;
+        let v4 = cfg.v4.clone().ok_or_else(|| {
+            CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+                path: "v4".to_owned(),
+                problem: "V4World requires a field-ecology-v4 configuration".to_owned(),
+            }])
+        })?;
         let variant = V4ModelVariant::from_model(&cfg.model);
         let h = cfg.controller.hidden_widths.first().copied().unwrap_or(16);
         let shape = V4BrainShape::new(h)?;
@@ -634,12 +631,14 @@ impl V4World {
                         // the same clone bonded while `q_diff` sorts layers (Steinberg DAH).
                         let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
                         let q_homo = dot4_f32(&oi.expressed_chem, &oj.expressed_chem);
-                        let q_het = f64::from(oi.expressed_chem[0]) * f64::from(oj.expressed_chem[1])
+                        let q_het = f64::from(oi.expressed_chem[0])
+                            * f64::from(oj.expressed_chem[1])
                             + f64::from(oi.expressed_chem[1]) * f64::from(oj.expressed_chem[0])
                             + f64::from(oi.expressed_chem[2]) * f64::from(oj.expressed_chem[3])
                             + f64::from(oi.expressed_chem[3]) * f64::from(oj.expressed_chem[2]);
-                        let eta_het =
-                            0.5 * (f64::from(oi.genome.hetero_affinity) + f64::from(oj.genome.hetero_affinity));
+                        let eta_het = 0.5
+                            * (f64::from(oi.genome.hetero_affinity)
+                                + f64::from(oj.genome.hetero_affinity));
                         let q_diff = (1.0 - eta_het) * q_homo + eta_het * q_het;
                         let q_cad = 0.62 * q_mhc + 0.38 * q_diff;
                         let cad_match = ((q_cad - tau_cad) * inv_one_minus_tau).clamp(0.0, 1.0);
@@ -655,9 +654,10 @@ impl V4World {
                         // Apical-basal PCP lateral+wedge factor S_wedge (symmetric!)
                         let px_j = oj.heading.cos();
                         let py_j = oj.heading.sin();
-                        let alpha_ij = (f64::from(oi.polarity_strength) * f64::from(oj.polarity_strength))
-                            .max(0.0)
-                            .sqrt();
+                        let alpha_ij = (f64::from(oi.polarity_strength)
+                            * f64::from(oj.polarity_strength))
+                        .max(0.0)
+                        .sqrt();
                         let bar_beta = 0.5 * (f64::from(oi.wedge) + f64::from(oj.wedge));
                         let p_dot = px_i * px_j + py_i * py_j;
                         let ri = px_i * rx + py_i * ry;
@@ -687,7 +687,8 @@ impl V4World {
 
                         // 3) Active Newton's-3rd-law actomyosin contraction/extension
                         if a_ij > 0.0 && mech.contractile_gain > 0.0 {
-                            let u_con = 0.5 * (f64::from(oi.contractile) + f64::from(oj.contractile));
+                            let u_con =
+                                0.5 * (f64::from(oi.contractile) + f64::from(oj.contractile));
                             f_radial += mech.contractile_gain * u_con * a_ij * s_act;
                         }
                         out.f_mech[0] += f_radial * rx;
@@ -712,11 +713,14 @@ impl V4World {
                         }
 
                         // 6) Deterministic PCP alignment & wedge curvature torque
-                        if adh.enabled && adh.pcp_enabled && a_ij > 0.0 && adh.pcp_torque_rate > 0.0 {
+                        if adh.enabled && adh.pcp_enabled && a_ij > 0.0 && adh.pcp_torque_rate > 0.0
+                        {
                             let cross_p = px_i * py_j - py_i * px_j;
                             let ri_perp = perp_x_i * rx + perp_y_i * ry;
-                            out.torque_passive +=
-                                alpha_ij * a_ij * s_act * (cross_p - ri * ri_perp + bar_beta * ri_perp);
+                            out.torque_passive += alpha_ij
+                                * a_ij
+                                * s_act
+                                * (cross_p - ri * ri_perp + bar_beta * ri_perp);
                         }
 
                         // 7) Gap-junction outgoing ATP demand (pure passive Fickian E_i > E_j)
@@ -809,7 +813,8 @@ impl V4World {
             self.cell_density[c] += 1.0;
             let e_c = f64::from(energy_slice[c]);
             if e_c > 0.0 && !self.field.is_solid(c) {
-                let arm_f = (1.0 - troph.armor_uptake_penalty * f64::from(o.armor)).clamp(0.05, 1.0);
+                let arm_f =
+                    (1.0 - troph.armor_uptake_penalty * f64::from(o.armor)).clamp(0.05, 1.0);
                 let bite_f = (1.0 - troph.bite_uptake_penalty * f64::from(o.bite)).clamp(0.05, 1.0);
                 let req = u_max * arm_f * bite_f * (e_c / (e_c + k_u)) * dt_s;
                 self.org_u_req[i] = req;
@@ -882,8 +887,7 @@ impl V4World {
         };
         let rng = SemanticRng::new(cfg.seed);
         let birth_lane = Lane::new(0, LaneKind::Topology, 0)?;
-        let cooldown_ticks =
-            ((cfg.reproduction.cooldown_seconds / dt_s).round().max(0.0)) as u64;
+        let cooldown_ticks = ((cfg.reproduction.cooldown_seconds / dt_s).round().max(0.0)) as u64;
         let max_wedge = adh.max_wedge;
         let epi = &self.v4.epigenetics;
         let morph = &self.v4.morphogens;
@@ -927,11 +931,16 @@ impl V4World {
                             if gap.enabled && oj.energy > oi.energy {
                                 let p1j = self.pass1[j];
                                 if p1j.gap_scale > 0.0 {
-                                    let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
-                                    let q_het = f64::from(oi.expressed_chem[0]) * f64::from(oj.expressed_chem[1])
-                                        + f64::from(oi.expressed_chem[1]) * f64::from(oj.expressed_chem[0])
-                                        + f64::from(oi.expressed_chem[2]) * f64::from(oj.expressed_chem[3])
-                                        + f64::from(oi.expressed_chem[3]) * f64::from(oj.expressed_chem[2]);
+                                    let q_mhc =
+                                        dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
+                                    let q_het = f64::from(oi.expressed_chem[0])
+                                        * f64::from(oj.expressed_chem[1])
+                                        + f64::from(oi.expressed_chem[1])
+                                            * f64::from(oj.expressed_chem[0])
+                                        + f64::from(oi.expressed_chem[2])
+                                            * f64::from(oj.expressed_chem[3])
+                                        + f64::from(oi.expressed_chem[3])
+                                            * f64::from(oj.expressed_chem[2]);
                                     let eta_het = 0.5
                                         * (f64::from(oi.genome.hetero_affinity)
                                             + f64::from(oj.genome.hetero_affinity));
@@ -963,7 +972,8 @@ impl V4World {
                             if troph.predation_enabled && d < r_bite {
                                 let p1j = self.pass1[j];
                                 if p1j.prey_scale > 0.0 {
-                                    let q_mhc = dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
+                                    let q_mhc =
+                                        dot4_f32(&oi.genome.base_chem, &oj.genome.base_chem);
                                     let mismatch = (0.5 * (1.0 - q_mhc)).clamp(0.0, 1.0);
                                     if mismatch > troph.kin_mismatch_threshold {
                                         let b_want = troph.bite_rate_per_second
@@ -1092,8 +1102,10 @@ impl V4World {
             let next_bite = sigmoid(f64::from(raw_out[7]) - 0.65) as f32;
             let next_pol =
                 sigmoid(f64::from(raw_out[8]) + logit(f64::from(oi.genome.base_polarity))) as f32;
-            let base_w_norm = (f64::from(oi.genome.base_wedge) / max_wedge.max(1e-6)).clamp(-0.95, 0.95);
-            let next_wedge = (max_wedge * (f64::from(raw_out[9]) + base_w_norm.atanh()).tanh()) as f32;
+            let base_w_norm =
+                (f64::from(oi.genome.base_wedge) / max_wedge.max(1e-6)).clamp(-0.95, 0.95);
+            let next_wedge =
+                (max_wedge * (f64::from(raw_out[9]) + base_w_norm.atanh()).tanh()) as f32;
             let repro_gate = sigmoid(f64::from(raw_out[10]) + 0.5);
             let bud_angle_rel = std::f64::consts::PI * f64::from(raw_out[11]).tanh();
 
@@ -1146,7 +1158,8 @@ impl V4World {
                 * (cfg.costs.basal_energy_per_second * seal_mult * sen_mult
                     + troph.armor_maintenance_per_second * arm_f64 * arm_f64
                     + troph.bite_maintenance_per_second * bite_f64 * bite_f64)
-                + cfg.costs.neural_energy_per_parameter_evaluation * (self.shape.total_params as f64);
+                + cfg.costs.neural_energy_per_parameter_evaluation
+                    * (self.shape.total_params as f64);
             if maint_req > 0.0 {
                 let pay = budget.pay(maint_req)?;
                 if pay.paid > 0.0 {
@@ -1190,7 +1203,8 @@ impl V4World {
                     vx *= s;
                     vy *= s;
                 }
-                let dtheta_passive = (adh.pcp_torque_rate * p1.torque_passive * dt_s).clamp(-0.25, 0.25);
+                let dtheta_passive =
+                    (adh.pcp_torque_rate * p1.torque_passive * dt_s).clamp(-0.25, 0.25);
                 let dtheta_act = afford_scale * mech.turn_rate_limit * turn_cmd * dt_s;
                 new_heading = (oi.heading + dtheta_passive + dtheta_act).rem_euclid(TAU);
 
@@ -1314,7 +1328,8 @@ impl V4World {
                             if epi.enabled {
                                 let k_mag = epi.asymmetric_division_kick as f32;
                                 for k in 0..4 {
-                                    child_h[k] = (next_h[k] + k_mag * child_genome.epigenetic_kick[k])
+                                    child_h[k] = (next_h[k]
+                                        + k_mag * child_genome.epigenetic_kick[k])
                                         .clamp(-1.0, 1.0);
                                 }
                             }
@@ -1458,10 +1473,8 @@ impl V4World {
             lineages.insert(o.lineage.get());
         }
 
-        let holdings_after = Holdings::new(
-            next_field.conserved_energy_total(),
-            org_e_after.value(),
-        )?;
+        let holdings_after =
+            Holdings::new(next_field.conserved_energy_total(), org_e_after.value())?;
         let closure = tick_ledger.close(holdings_after)?;
         let ledger_residual = closure.residual().abs();
         self.ledger.commit(&closure)?;
@@ -1598,11 +1611,15 @@ impl V4World {
             return Err(bad("invalid v4 checkpoint magic (expected FLV4CK06)"));
         }
         let rd_u32 = |off: usize| -> Result<u32, CoreError> {
-            let s = bytes.get(off..off + 4).ok_or_else(|| bad("truncated u32"))?;
+            let s = bytes
+                .get(off..off + 4)
+                .ok_or_else(|| bad("truncated u32"))?;
             Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
         };
         let rd_u64 = |off: usize| -> Result<u64, CoreError> {
-            let s = bytes.get(off..off + 8).ok_or_else(|| bad("truncated u64"))?;
+            let s = bytes
+                .get(off..off + 8)
+                .ok_or_else(|| bad("truncated u64"))?;
             Ok(u64::from_le_bytes([
                 s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
             ]))
@@ -1633,7 +1650,9 @@ impl V4World {
         let mut world = Self::new_empty_shell(validated)?;
 
         if world.field.grid().cells_x() != gw || world.field.grid().cells_y() != gh {
-            return Err(bad("checkpoint grid dimensions do not match embedded config"));
+            return Err(bad(
+                "checkpoint grid dimensions do not match embedded config",
+            ));
         }
         if world.shape.hidden != hidden as usize || world.shape.total_params != params_per_org {
             return Err(bad("checkpoint brain shape does not match embedded config"));
@@ -1662,7 +1681,11 @@ impl V4World {
 
         // Exact byte-length validation BEFORE Vec::with_capacity (prevents corrupt-header OOM)
         let org_stride = 200_usize
-            .checked_add(params_per_org.checked_mul(2).ok_or_else(|| bad("param stride overflow"))?)
+            .checked_add(
+                params_per_org
+                    .checked_mul(2)
+                    .ok_or_else(|| bad("param stride overflow"))?,
+            )
             .ok_or_else(|| bad("org stride overflow"))?;
         let expected_org_bytes = n_orgs
             .checked_mul(org_stride)
@@ -1671,12 +1694,8 @@ impl V4World {
             return Err(bad("organism payload byte length mismatch"));
         }
 
-        let rd_f64 = |off: usize| -> Result<f64, CoreError> {
-            Ok(f64::from_bits(rd_u64(off)?))
-        };
-        let rd_f32 = |off: usize| -> Result<f32, CoreError> {
-            Ok(f32::from_bits(rd_u32(off)?))
-        };
+        let rd_f64 = |off: usize| -> Result<f64, CoreError> { Ok(f64::from_bits(rd_u64(off)?)) };
+        let rd_f32 = |off: usize| -> Result<f32, CoreError> { Ok(f32::from_bits(rd_u32(off)?)) };
 
         let mut orgs = Vec::with_capacity(n_orgs);
         for _ in 0..n_orgs {
@@ -1698,7 +1717,9 @@ impl V4World {
                 || !velocity[1].is_finite()
                 || !heading.is_finite()
             {
-                return Err(bad("corrupt organism violates INV-01 finiteness or positive energy"));
+                return Err(bad(
+                    "corrupt organism violates INV-01 finiteness or positive energy",
+                ));
             }
             let recurrent = [
                 rd_f32(cursor + 88)?,

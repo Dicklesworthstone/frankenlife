@@ -625,11 +625,11 @@ impl V5World {
             let bx = ((o.position[0] / self.bin_w).floor() as isize)
                 .rem_euclid(self.bin_nx as isize) as usize;
             let by = if clamp_y {
-                ((o.position[1] / self.bin_h).floor() as isize)
-                    .clamp(0, (self.bin_ny - 1) as isize) as usize
+                ((o.position[1] / self.bin_h).floor() as isize).clamp(0, (self.bin_ny - 1) as isize)
+                    as usize
             } else {
-                ((o.position[1] / self.bin_h).floor() as isize)
-                    .rem_euclid(self.bin_ny as isize) as usize
+                ((o.position[1] / self.bin_h).floor() as isize).rem_euclid(self.bin_ny as isize)
+                    as usize
             };
             let bidx = by * self.bin_nx + bx;
             let slot = self.bin_counts[bidx] as usize;
@@ -835,7 +835,8 @@ impl V5World {
                     let perp_y = ux;
 
                     // Longitudinal Hooke spring + symmetric active muscle contraction + Kelvin-Voigt damping
-                    let musc_avg = 0.5 * (f64::from(oi.muscle_stretch) + f64::from(oj.muscle_stretch));
+                    let musc_avg =
+                        0.5 * (f64::from(oi.muscle_stretch) + f64::from(oj.muscle_stretch));
                     let l_eq = l0 * (1.0 + bonds_cfg.muscle_stretch_amp * musc_avg);
                     let f_stretch = bonds_cfg.stretch_stiffness * (d - l_eq);
                     let v_rel_rad = (oj.velocity[0] - vxi) * ux + (oj.velocity[1] - vyi) * uy;
@@ -1305,7 +1306,8 @@ impl V5World {
                 * (cfg.costs.basal_energy_per_second * bond_disc * sen_mult
                     + eco.bite_maintenance_per_second * w_hunt
                     + eco.armor_maintenance_per_second * w_armor)
-                + cfg.costs.neural_energy_per_parameter_evaluation * (self.shape.total_params as f64);
+                + cfg.costs.neural_energy_per_parameter_evaluation
+                    * (self.shape.total_params as f64);
             let mut maint_paid = 0.0_f64;
             if maint_req > 0.0 {
                 let pay = budget.pay(maint_req)?;
@@ -1343,10 +1345,14 @@ impl V5World {
                 let perp_y_i = px_i;
 
                 let ax_total = p1.f_mech[0]
-                    + afford * mech.max_acceleration * (thrust_fwd * px_i + 0.5 * thrust_lat * perp_x_i);
+                    + afford
+                        * mech.max_acceleration
+                        * (thrust_fwd * px_i + 0.5 * thrust_lat * perp_x_i);
                 let ay_total = p1.f_mech[1]
                     + gravity
-                    + afford * mech.max_acceleration * (thrust_fwd * py_i + 0.5 * thrust_lat * perp_y_i);
+                    + afford
+                        * mech.max_acceleration
+                        * (thrust_fwd * py_i + 0.5 * thrust_lat * perp_y_i);
 
                 // Decompose into body-frame parallel & perpendicular components for RFT swimming!
                 let v_par = oi.velocity[0] * px_i + oi.velocity[1] * py_i;
@@ -1556,7 +1562,8 @@ impl V5World {
                             if somatic_bonded {
                                 somatic_births += 1;
                             }
-                            spawned_child = Some((child, somatic_bonded, rest_angle_p, rest_angle_c));
+                            spawned_child =
+                                Some((child, somatic_bonded, rest_angle_p, rest_angle_c));
                         }
                     }
                 }
@@ -1615,7 +1622,11 @@ impl V5World {
                         pending_energy_deposits.push((new_pos, recycled));
                     }
                     if vis.enabled {
-                        pending_chem_deposits.push((new_pos, dead_total * 0.5, oi.genome.base_chem));
+                        pending_chem_deposits.push((
+                            new_pos,
+                            dead_total * 0.5,
+                            oi.genome.base_chem,
+                        ));
                     }
                 }
                 if let Some((child, _somatic, _ra_p, _ra_c)) = spawned_child {
@@ -1829,7 +1840,11 @@ impl V5World {
             mean_bonds: (bond_sum as f64) * inv_n,
             bonded_fraction: (bonded_cnt as f64) * inv_n,
             mean_speed: spd_sum * inv_n,
-            mean_roles: [role_sum[0] * inv_n, role_sum[1] * inv_n, role_sum[2] * inv_n],
+            mean_roles: [
+                role_sum[0] * inv_n,
+                role_sum[1] * inv_n,
+                role_sum[2] * inv_n,
+            ],
             mean_epigenetic_divergence: epi_div_sum * inv_n,
             mean_generation: (gen_sum as f64) * inv_n,
             max_generation: max_gen,
@@ -2135,7 +2150,11 @@ impl V5World {
         cursor += field_bytes;
 
         let org_stride = 280_usize
-            .checked_add(params_per_org.checked_mul(2).ok_or_else(|| bad("param stride overflow"))?)
+            .checked_add(
+                params_per_org
+                    .checked_mul(2)
+                    .ok_or_else(|| bad("param stride overflow"))?,
+            )
             .ok_or_else(|| bad("org stride overflow"))?;
         let expected_org_bytes = n_orgs
             .checked_mul(org_stride)
@@ -2167,7 +2186,9 @@ impl V5World {
                 || !velocity[1].is_finite()
                 || !heading.is_finite()
             {
-                return Err(bad("corrupt organism violates INV-01 finiteness or positive energy"));
+                return Err(bad(
+                    "corrupt organism violates INV-01 finiteness or positive energy",
+                ));
             }
             let recurrent = [
                 rd_f32(cursor + 100)?,

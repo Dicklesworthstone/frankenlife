@@ -111,7 +111,10 @@ fn restored(bytes: &[u8]) -> World {
 fn snapshots(world: &World) -> [SourceSnapshot; 4] {
     std::array::from_fn(|source| {
         let source = u32::try_from(source).expect("four sources");
-        let snapshot = world.source_snapshot(source).expect("inspect").expect("source");
+        let snapshot = world
+            .source_snapshot(source)
+            .expect("inspect")
+            .expect("source");
         assert_eq!(snapshot.source, source);
         snapshot
     })
@@ -153,7 +156,8 @@ fn source_snapshots_reconstruct_the_next_injection_after_edits_and_shifts() {
                 .iter()
                 .map(|s| kernel.with_sigma(s.sigma).expect("inspected kernel"))
                 .collect();
-            work.reserve_supports_for_kernels(&kernels).expect("supports");
+            work.reserve_supports_for_kernels(&kernels)
+                .expect("supports");
             let mut predicted = FieldPair::from_states(
                 w.field().clone(),
                 FieldState::zeroed(grid, &limits).expect("field"),

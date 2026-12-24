@@ -8,8 +8,8 @@ use std::num::NonZeroUsize;
 use flife_core::checkpoint::{CheckpointReader, CheckpointWriter};
 use flife_core::{CoreError, Flow, RunConfig, ValidatedConfig, validate};
 use flife_engine::{
-    Advance, Arrangement, FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile,
-    Stepped, TRAIL_CHANNELS, TickReport, WORLD_CHECKPOINT_CHUNKS, World,
+    Advance, Arrangement, FieldCarrier, Intervention, MATERIAL_CHANNELS, NumericalProfile, Stepped,
+    TRAIL_CHANNELS, TickReport, WORLD_CHECKPOINT_CHUNKS, World,
 };
 
 const PRESET: &str = include_str!("../../../presets/reference-small-world.toml");
@@ -181,15 +181,17 @@ fn cancellation_and_replay(config: &ValidatedConfig, commands: [Intervention; 2]
     let actual = published(cancelled.step_with(&commands).expect("retried tick"));
     assert_eq!(actual, expected);
     assert_eq!(cancelled.digest(), direct.digest());
-    for (flow, removal) in [(Flow::CommandInjection, false), (Flow::CommandRemoval, true)] {
+    for (flow, removal) in [
+        (Flow::CommandInjection, false),
+        (Flow::CommandRemoval, true),
+    ] {
         assert_eq!(
             actual.closure.flow(flow),
             actual
                 .interventions
                 .iter()
                 .filter(|record| {
-                    matches!(record.intervention, Intervention::RemoveFieldRegion { .. })
-                        == removal
+                    matches!(record.intervention, Intervention::RemoveFieldRegion { .. }) == removal
                 })
                 .map(|record| record.applied)
                 .sum::<f64>()
@@ -227,7 +229,11 @@ fn trail_capability_and_payload_refusals_leave_the_world_running() {
         Err(CoreError::MissingCapability { .. })
     ));
     assert_eq!(single.digest(), before);
-    published(single.step().expect("capability refusal does not stop the run"));
+    published(
+        single
+            .step()
+            .expect("capability refusal does not stop the run"),
+    );
 
     let mut dual = found(&trail_ecology(), 1);
     let before = dual.digest();
@@ -259,9 +265,15 @@ fn trail_capability_and_payload_refusals_leave_the_world_running() {
         ));
         assert_eq!(dual.digest(), before);
     }
-    let report = published(dual.step_with(&[command]).expect("valid trail after refusal"));
+    let report = published(
+        dual.step_with(&[command])
+            .expect("valid trail after refusal"),
+    );
     assert!(report.interventions[0].applied > 0.0);
-    assert_eq!(report.closure.flow(Flow::CommandInjection), report.interventions[0].applied);
+    assert_eq!(
+        report.closure.flow(Flow::CommandInjection),
+        report.interventions[0].applied
+    );
 }
 
 #[test]

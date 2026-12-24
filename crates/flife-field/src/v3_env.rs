@@ -8,11 +8,11 @@
 
 use std::f64::consts::TAU;
 
+use flife_core::CoreError;
 use flife_core::clock::{Tick, TimeStep};
 use flife_core::ledger::CompensatedSum;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
 use flife_core::v3::{V3AmbientConfig, V3EnvironmentConfig};
-use flife_core::CoreError;
 
 use crate::v3::{V3_BARRIER_PLANE, V3_FIRST_MOMENT_PLANE, V3_MOMENT_COUNT, V3FieldState};
 

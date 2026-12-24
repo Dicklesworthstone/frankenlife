@@ -885,14 +885,22 @@ fn field_and_genomes_authenticate_independently_with_the_original_manifest() {
     use ChunkFamily::{Configuration, Field, Genomes, Ledger};
     use std::collections::BTreeMap;
 
-    let chunks: [(ChunkFamily, &[u8]); 4] =
-        [(Configuration, b"config"), (Field, b"field!"), (Ledger, b"ledger"), (Genomes, b"genome")];
+    let chunks: [(ChunkFamily, &[u8]); 4] = [
+        (Configuration, b"config"),
+        (Field, b"field!"),
+        (Ledger, b"ledger"),
+        (Genomes, b"genome"),
+    ];
     let mut writer = CheckpointWriter::new(MODEL);
     for (family, bytes) in chunks {
-        writer.chunk(family, 1, 1, bytes.to_vec(), &[]).expect("chunk");
+        writer
+            .chunk(family, 1, 1, bytes.to_vec(), &[])
+            .expect("chunk");
     }
     let whole = writer.finish().expect("checkpoint");
-    let prefix = CheckpointManifest::parse(&whole).expect("manifest").sealed_length();
+    let prefix = CheckpointManifest::parse(&whole)
+        .expect("manifest")
+        .sealed_length();
     let mut held = whole[..prefix].to_vec();
     held.extend_from_slice(b"configledger");
 
@@ -908,7 +916,10 @@ fn field_and_genomes_authenticate_independently_with_the_original_manifest() {
         let reader = CheckpointReader::parse_with_sources(&held, &[Field, Genomes], sources)
             .expect("parse the held prefix and remaining payloads");
         assert_eq!(reader.held_bytes(), held.len() as u64);
-        assert_eq!(reader.chunk(Configuration).expect("configuration").bytes, b"config");
+        assert_eq!(
+            reader.chunk(Configuration).expect("configuration").bytes,
+            b"config"
+        );
         assert_eq!(reader.chunk(Ledger).expect("ledger").bytes, b"ledger");
 
         // Consume the two streams in reverse manifest order. Corrupting
@@ -922,7 +933,10 @@ fn field_and_genomes_authenticate_independently_with_the_original_manifest() {
             stream.advance(expected.len());
             if damaged == Some(family) {
                 let reason = incompatible(stream.finish());
-                assert!(reason.contains(&format!("chunk {} hash mismatch", family.name())), "{reason}");
+                assert!(
+                    reason.contains(&format!("chunk {} hash mismatch", family.name())),
+                    "{reason}"
+                );
             } else {
                 stream.finish().expect("original digest");
             }

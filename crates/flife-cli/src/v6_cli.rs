@@ -20,9 +20,7 @@ use flife_genome::v6_mutation::V6Genome;
 use flife_manim::v6_protoplasm::{
     V6CameraStyle, V6RenderStyle, render_v6_rgba8, render_v6_rgba8_with_threads,
 };
-use flife_render::v6_projection::{
-    V6_EPOCH_MAGIC, V6RenderCell, V6RenderEpoch, v6_organism_rgb,
-};
+use flife_render::v6_projection::{V6_EPOCH_MAGIC, V6RenderCell, V6RenderEpoch, v6_organism_rgb};
 
 const V6_CHEM: usize = V6_CHEM_CHANNELS as usize;
 const V6_PLANE_E_AMB: usize = 0;
@@ -680,7 +678,8 @@ fn compute_v6_scorecard(
     let mut head = vec![usize::MAX; bx * by];
     let mut next = vec![usize::MAX; n];
     for (i, c) in cells.iter().enumerate() {
-        let ix = (((f64::from(c.pos[0]) / ww) * bx as f64).floor() as isize).rem_euclid(bx as isize) as usize;
+        let ix = (((f64::from(c.pos[0]) / ww) * bx as f64).floor() as isize).rem_euclid(bx as isize)
+            as usize;
         let iy_raw = ((f64::from(c.pos[1]) / wh) * by as f64).floor() as isize;
         let iy = if clamp_y {
             iy_raw.clamp(0, by as isize - 1) as usize
@@ -706,7 +705,8 @@ fn compute_v6_scorecard(
 
     for i in 0..n {
         let ci = &cells[i];
-        let ix0 = (((f64::from(ci.pos[0]) / ww) * bx as f64).floor() as isize).rem_euclid(bx as isize);
+        let ix0 =
+            (((f64::from(ci.pos[0]) / ww) * bx as f64).floor() as isize).rem_euclid(bx as isize);
         let iy0_raw = ((f64::from(ci.pos[1]) / wh) * by as f64).floor() as isize;
         let iy0 = if clamp_y {
             iy0_raw.clamp(0, by as isize - 1)
@@ -1186,10 +1186,13 @@ fn compute_v6_scorecard(
     };
 
     // Axis 1: Clonal Macro-Organism Scale (log-scale target 500..3000+ cells) + Radius Polymorphism (>= 2.0x)
-    let scale_part = ((biomass_weighted_body_size.max(1.0).ln() - 2.0) / 5.5).clamp(0.0, 1.0) * kinship_gate;
-    let big_frac_part = (frac_biomass_ge_100 * 0.5 + frac_biomass_ge_500 * 0.5).clamp(0.0, 1.0) * kinship_gate;
+    let scale_part =
+        ((biomass_weighted_body_size.max(1.0).ln() - 2.0) / 5.5).clamp(0.0, 1.0) * kinship_gate;
+    let big_frac_part =
+        (frac_biomass_ge_100 * 0.5 + frac_biomass_ge_500 * 0.5).clamp(0.0, 1.0) * kinship_gate;
     let poly_part = ((radius_polymorphism_ratio - 1.15) / 1.35).clamp(0.0, 1.0);
-    let axis1_scale_score = (100.0 * (0.45 * scale_part + 0.30 * big_frac_part + 0.25 * poly_part)).clamp(0.0, 100.0);
+    let axis1_scale_score =
+        (100.0 * (0.45 * scale_part + 0.30 * big_frac_part + 0.25 * poly_part)).clamp(0.0, 100.0);
 
     // Axis 2: Figure-Ground Void (ideal 0.35..0.78), Sharpness, Moat Contrast, Non-Circular Contour (> 1.8)
     let void_part = if (0.30..=0.82).contains(&void_fraction) {
@@ -1202,16 +1205,18 @@ fn compute_v6_scorecard(
     let sharp_part = (boundary_sharpness / 0.85).clamp(0.0, 1.0);
     let moat_part = (moat_contrast / 0.65).clamp(0.0, 1.0);
     let iso_part = ((mean_isoperimetric_ratio - 1.25) / 2.25).clamp(0.0, 1.0);
-    let axis2_moat_contour_score =
-        (100.0 * (0.25 * void_part + 0.20 * sharp_part + 0.30 * moat_part + 0.25 * iso_part)).clamp(0.0, 100.0);
+    let axis2_moat_contour_score = (100.0
+        * (0.25 * void_part + 0.20 * sharp_part + 0.30 * moat_part + 0.25 * iso_part))
+        .clamp(0.0, 100.0);
 
     // Axis 3: Viscous Protoplasmic Coherence (alignment >= 0.72) + Active Macro-Locomotion (honest 1.50 speed target)
     let align_part = ((neighbor_velocity_alignment - 0.20) / 0.65).clamp(0.0, 1.0);
     let com_part = (macro_com_speed / 1.50).clamp(0.0, 1.0);
     let ratio_part = (com_to_cell_speed_ratio / 0.75).clamp(0.0, 1.0);
     let fluid_part = (fluid_rms_speed / 2.00).clamp(0.0, 1.0);
-    let axis3_locomotion_score =
-        (100.0 * (0.35 * align_part + 0.35 * com_part + 0.15 * ratio_part + 0.15 * fluid_part)).clamp(0.0, 100.0);
+    let axis3_locomotion_score = (100.0
+        * (0.35 * align_part + 0.35 * com_part + 0.15 * ratio_part + 0.15 * fluid_part))
+        .clamp(0.0, 100.0);
 
     // Axis 4: Clonal Layered Anatomy (`kinship_gate` blocks random rainbow confetti from scoring!)
     let layer_part = (radial_layering_corr / 0.35).clamp(0.0, 1.0) * kinship_gate;
@@ -1225,8 +1230,9 @@ fn compute_v6_scorecard(
     let eff_part = (energy_capture_efficiency / 0.75).clamp(0.0, 1.0);
     let div_part = (lineage_entropy / 2.2).clamp(0.0, 1.0);
     let chem_part = (chem_field_rms / 0.35).clamp(0.0, 1.0);
-    let axis5_darwinian_score =
-        (100.0 * (0.35 * gen_part + 0.25 * eff_part + 0.20 * div_part + 0.20 * chem_part)).clamp(0.0, 100.0);
+    let axis5_darwinian_score = (100.0
+        * (0.35 * gen_part + 0.25 * eff_part + 0.20 * div_part + 0.20 * chem_part))
+        .clamp(0.0, 100.0);
 
     let composite_lifelike_score = 0.25 * axis1_scale_score
         + 0.22 * axis2_moat_contour_score
@@ -1532,12 +1538,8 @@ pub fn write_v6_epoch_png(
     camera: &V6CameraStyle,
 ) -> Result<(), CoreError> {
     let rgba = render_v6_rgba8(epoch, *camera);
-    let png = fmn_codec::png::encode_rgba8(
-        camera.width,
-        camera.height,
-        &rgba,
-        CompressionLevel::Fast,
-    );
+    let png =
+        fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -1663,7 +1665,8 @@ pub fn run_v6_world<F: FnMut(&V6RunRecord)>(
                     let cur_c = gpu.read_counters()?;
                     let dt_sec = last_rep_time.elapsed().as_secs_f64().max(1e-6);
                     let tps = (t - last_rep_t) as f64 / dt_sec;
-                    let sc = score_v6_metal_snapshot(&validated, &v6, t, &planes, &barrier, &rcells);
+                    let sc =
+                        score_v6_metal_snapshot(&validated, &v6, t, &planes, &barrier, &rcells);
                     let rec = V6RunRecord {
                         schema: "frankenlife.v6.run.v1",
                         tick: t,
@@ -1872,12 +1875,8 @@ fn write_v6_epoch_png_threads(
         })?;
     }
     let rgba = render_v6_rgba8_with_threads(epoch, *camera, max_threads);
-    let png = fmn_codec::png::encode_rgba8(
-        camera.width,
-        camera.height,
-        &rgba,
-        CompressionLevel::Fast,
-    );
+    let png =
+        fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
     std::fs::write(out, &png).map_err(|e| CoreError::StateConflict {
         operation: "v6 png write",
         detail: format!("{e}"),
@@ -1930,8 +1929,7 @@ pub fn batch_render_v6_epochs_with_camera(
         detail: format!("{e}"),
     })?;
 
-    let avail = std::thread::available_parallelism()
-        .map_or(8, std::num::NonZeroUsize::get);
+    let avail = std::thread::available_parallelism().map_or(8, std::num::NonZeroUsize::get);
     let total_budget = threads.unwrap_or(avail).clamp(1, avail.max(1));
     // Parallelize across frames (decoding + Voronoi raster + PNG encode concurrently)
     let frame_workers = total_budget.min(files.len()).min(12);
@@ -1939,40 +1937,43 @@ pub fn batch_render_v6_epochs_with_camera(
     let next_idx = std::sync::atomic::AtomicUsize::new(0);
     let files_ref = &files;
 
-    let mut worker_results: Vec<Result<Vec<V6FrameRecord>, CoreError>> = Vec::with_capacity(frame_workers);
+    let mut worker_results: Vec<Result<Vec<V6FrameRecord>, CoreError>> =
+        Vec::with_capacity(frame_workers);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(frame_workers);
         for _ in 0..frame_workers {
             let next_ref = &next_idx;
-            handles.push(scope.spawn(move || -> Result<Vec<V6FrameRecord>, CoreError> {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= files_ref.len() {
-                        break;
+            handles.push(
+                scope.spawn(move || -> Result<Vec<V6FrameRecord>, CoreError> {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= files_ref.len() {
+                            break;
+                        }
+                        let path = &files_ref[idx];
+                        let epoch = load_v6_epoch_or_ckpt_with_color(path, color_override)?;
+                        let mut cam = *camera;
+                        let extent = [f64::from(epoch.world_width), f64::from(epoch.world_height)];
+                        let default_center = [0.5 * extent[0], 0.5 * extent[1]];
+                        if let Some(cp) = camera_path {
+                            let v = cp.at(epoch.tick, extent);
+                            cam.center = Some(v.center);
+                            cam.zoom = v.zoom;
+                        }
+                        let out_png = out_dir.join(format!("frame_{idx:06}.png"));
+                        write_v6_epoch_png_threads(&epoch, &out_png, &cam, inner_threads)?;
+                        local.push(V6FrameRecord {
+                            frame: idx,
+                            tick: epoch.tick,
+                            live: epoch.cells.len(),
+                            center: cam.center.unwrap_or(default_center),
+                            zoom: cam.zoom,
+                        });
                     }
-                    let path = &files_ref[idx];
-                    let epoch = load_v6_epoch_or_ckpt_with_color(path, color_override)?;
-                    let mut cam = *camera;
-                    let extent = [f64::from(epoch.world_width), f64::from(epoch.world_height)];
-                    let default_center = [0.5 * extent[0], 0.5 * extent[1]];
-                    if let Some(cp) = camera_path {
-                        let v = cp.at(epoch.tick, extent);
-                        cam.center = Some(v.center);
-                        cam.zoom = v.zoom;
-                    }
-                    let out_png = out_dir.join(format!("frame_{idx:06}.png"));
-                    write_v6_epoch_png_threads(&epoch, &out_png, &cam, inner_threads)?;
-                    local.push(V6FrameRecord {
-                        frame: idx,
-                        tick: epoch.tick,
-                        live: epoch.cells.len(),
-                        center: cam.center.unwrap_or(default_center),
-                        zoom: cam.zoom,
-                    });
-                }
-                Ok(local)
-            }));
+                    Ok(local)
+                }),
+            );
         }
         for h in handles {
             match h.join() {
@@ -1992,11 +1993,16 @@ pub fn batch_render_v6_epochs_with_camera(
     records.sort_by_key(|r| r.frame);
 
     if let Some(fj) = frames_json {
-        let encoded = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
-            operation: "v6 frames_json serialize",
-            detail: format!("{e}"),
-        })?;
-        crate::write_bytes_atomic(fj, "v6 frames_json write", format!("{encoded}\n").as_bytes())?;
+        let encoded =
+            serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
+                operation: "v6 frames_json serialize",
+                detail: format!("{e}"),
+            })?;
+        crate::write_bytes_atomic(
+            fj,
+            "v6 frames_json write",
+            format!("{encoded}\n").as_bytes(),
+        )?;
     }
 
     if let Some(vid) = video {

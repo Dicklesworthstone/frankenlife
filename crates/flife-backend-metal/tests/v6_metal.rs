@@ -6,7 +6,13 @@ use flife_backend_metal::v6::{V6MetalOrganism, V6MetalWorld};
 use flife_core::ValidatedConfig;
 use flife_engine::v6_world::V6World;
 
-fn v6_test_toml(seed: u64, initial_count: u32, max_count: u32, layout: &str, res_mode: &str) -> String {
+fn v6_test_toml(
+    seed: u64,
+    initial_count: u32,
+    max_count: u32,
+    layout: &str,
+    res_mode: &str,
+) -> String {
     let gravity = if layout == "benthic" { 0.4 } else { 0.0 };
     format!(
         r##"

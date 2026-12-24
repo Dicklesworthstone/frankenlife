@@ -184,9 +184,13 @@ fn v5_cli_init_run_stats_render_edge_zoom_and_numeric_batch_sort() {
         out_ckpt: Some(ckpt_metal_8.clone()),
         ..metal_opts
     };
-    let resumed =
-        run_v5_world(&ckpt_metal, &V5InitOverrides::default(), &resume_opts, |_| {})
-            .expect("metal resume from tick 4");
+    let resumed = run_v5_world(
+        &ckpt_metal,
+        &V5InitOverrides::default(),
+        &resume_opts,
+        |_| {},
+    )
+    .expect("metal resume from tick 4");
     assert_eq!(resumed.tick, 8);
 
     // Check `v5 stats` report including canonical digest.
@@ -197,7 +201,8 @@ fn v5_cli_init_run_stats_render_edge_zoom_and_numeric_batch_sort() {
 
     // Render 1× wide, 24× extreme off-screen corner zoom (regression test for negative-isize cast),
     // and Gate G5 RawEnergy view.
-    let ep_expr = load_v5_epoch_or_ckpt_with_color(&ckpt_cpu, Some("expressed")).expect("expressed");
+    let ep_expr =
+        load_v5_epoch_or_ckpt_with_color(&ckpt_cpu, Some("expressed")).expect("expressed");
     let ep_role = load_v5_epoch_or_ckpt_with_color(&ckpt_cpu, Some("role")).expect("role");
     assert_eq!(ep_expr.cells.len(), ep_role.cells.len());
     assert!(load_v5_epoch_or_ckpt_with_color(&ckpt_cpu, Some("bogus")).is_err());
@@ -209,7 +214,11 @@ fn v5_cli_init_run_stats_render_edge_zoom_and_numeric_batch_sort() {
         ..V5CameraStyle::default()
     };
     write_v5_epoch_png(&ep_expr, &cam_wide, &png_wide).expect("wide png");
-    assert!(std::fs::read(&png_wide).expect("read wide").starts_with(b"\x89PNG"));
+    assert!(
+        std::fs::read(&png_wide)
+            .expect("read wide")
+            .starts_with(b"\x89PNG")
+    );
 
     let cam_edge = V5CameraStyle {
         width: 128,
@@ -233,7 +242,11 @@ fn v5_cli_init_run_stats_render_edge_zoom_and_numeric_batch_sort() {
         ..V5CameraStyle::default()
     };
     write_v5_epoch_png(&ep_expr, &cam_raw, &png_raw).expect("raw energy png");
-    assert!(std::fs::read(&png_raw).expect("read raw").starts_with(b"\x89PNG"));
+    assert!(
+        std::fs::read(&png_raw)
+            .expect("read raw")
+            .starts_with(b"\x89PNG")
+    );
 
     // Numeric tick sort regression across 6-digit vs 7-digit boundary (999990 < 1000000).
     let raw_ep = std::fs::read(epoch_dir.join("epoch_000001.v5epoch")).expect("read epoch 1");
@@ -246,18 +259,13 @@ fn v5_cli_init_run_stats_render_edge_zoom_and_numeric_batch_sort() {
     std::fs::write(sort_dir.join("epoch_1000000.v5epoch"), ep_hi.to_bytes()).expect("w2");
 
     let batch = batch_render_v5_epochs_with_camera(
-        &sort_dir,
-        &batch_out,
-        &cam_wide,
-        None,
-        None,
-        None,
-        60,
-        2,
-        None,
+        &sort_dir, &batch_out, &cam_wide, None, None, None, 60, 2, None,
     )
     .expect("batch render");
     assert_eq!(batch.len(), 2);
-    assert_eq!(batch[0].tick, 999_990, "numeric sort must put 999990 before 1000000");
+    assert_eq!(
+        batch[0].tick, 999_990,
+        "numeric sort must put 999990 before 1000000"
+    );
     assert_eq!(batch[1].tick, 1_000_000);
 }

@@ -606,7 +606,6 @@ fn a_followed_line_passes_to_the_heir_the_genealogy_names() {
     assert!(ended >= 1, "ended {ended}");
 }
 
-
 /// A checkpoint made through the same writer used by sessions.
 fn checkpoint(world: &World) -> Vec<u8> {
     let mut writer = CheckpointWriter::new(FIELD_ECOLOGY_V1);
@@ -616,11 +615,8 @@ fn checkpoint(world: &World) -> Vec<u8> {
 
 fn restored(bytes: &[u8]) -> World {
     let reader = CheckpointReader::parse(bytes, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
-    World::read_checkpoint(
-        &reader,
-        NumericalProfile::reference_f32().expect("profile"),
-    )
-    .expect("restores")
+    World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile"))
+        .expect("restores")
 }
 
 fn assert_genealogy(world: &World, genealogy: &Genealogy) {
@@ -654,9 +650,7 @@ fn checkpoints_preserve_genealogy_and_continuation() {
         assert_eq!(resumed.digest(), uninterrupted.digest());
         genealogy.fold(&report, &uninterrupted);
         let held = uninterrupted.ancestry_held().expect("traced");
-        if report.tick.get().is_multiple_of(125)
-            || (!saved_dead_ancestor && held.dead > 0)
-        {
+        if report.tick.get().is_multiple_of(125) || (!saved_dead_ancestor && held.dead > 0) {
             assert_genealogy(&uninterrupted, &genealogy);
             assert_genealogy(&resumed, &genealogy);
             let bytes = checkpoint(&uninterrupted);
@@ -676,7 +670,10 @@ fn checkpoints_preserve_genealogy_and_continuation() {
             assert_genealogy(&resumed, &genealogy);
         }
     }
-    assert!(saved_dead_ancestor, "checkpointed a dead branching ancestor");
+    assert!(
+        saved_dead_ancestor,
+        "checkpointed a dead branching ancestor"
+    );
     assert!(compacted, "checkpointed an index with discarded tombstones");
     assert_genealogy(&resumed, &genealogy);
 }
@@ -692,9 +689,8 @@ fn late_trace_checkpoint_preserves_its_observation_boundary() {
         assert!(world.tick().get() < 1_200, "a living parent bears a child");
         let report = step(&mut world);
         if let Some(parent) = report.births.iter().find_map(|birth| {
-            (world.population().contains(birth.parent)
-                && world.population().contains(birth.child))
-            .then_some(birth.parent)
+            (world.population().contains(birth.parent) && world.population().contains(birth.child))
+                .then_some(birth.parent)
         }) {
             break parent;
         }
@@ -767,7 +763,10 @@ fn extinct_trace_checkpoint_preserves_identity_watermark() {
         Stepped::Published(report) => *report,
         Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
     };
-    match resumed.step_with(&introduction).expect("introduces after resume") {
+    match resumed
+        .step_with(&introduction)
+        .expect("introduces after resume")
+    {
         Stepped::Published(after) => assert_eq!(*after, report),
         Stepped::Paused(shortfall) => panic!("paused: {shortfall:?}"),
     }
@@ -810,8 +809,7 @@ fn ancestry_chunk_is_optional_and_rejects_malformed_history() {
     let config = config();
     let mut world = found(&config);
     let plain = checkpoint(&world);
-    let plain_reader =
-        CheckpointReader::parse(&plain, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
+    let plain_reader = CheckpointReader::parse(&plain, &WORLD_CHECKPOINT_CHUNKS).expect("parses");
     assert_eq!(
         plain_reader.families().collect::<Vec<_>>(),
         WORLD_CHECKPOINT_CHUNKS.to_vec()
@@ -833,7 +831,10 @@ fn ancestry_chunk_is_optional_and_rejects_malformed_history() {
     let resumed = restored(&bytes);
     let held = resumed.ancestry_held().expect("traced");
     assert_eq!(resumed.restored_bytes(), bytes.len() as u64);
-    assert_eq!(resumed.footprint().state, untraced.footprint().state + held.bytes);
+    assert_eq!(
+        resumed.footprint().state,
+        untraced.footprint().state + held.bytes
+    );
 
     let chunk = reader.chunk(ChunkFamily::Ancestry).expect("ancestry");
     assert_eq!(chunk.version, 1);
@@ -845,17 +846,19 @@ fn ancestry_chunk_is_optional_and_rejects_malformed_history() {
         let reader =
             CheckpointReader::parse(&damaged, &WORLD_CHECKPOINT_CHUNKS).expect("valid container");
         assert!(
-            World::read_checkpoint(
-                &reader,
-                NumericalProfile::reference_f32().expect("profile")
-            )
-            .is_err(),
+            World::read_checkpoint(&reader, NumericalProfile::reference_f32().expect("profile"))
+                .is_err(),
             "accepted {name}"
         );
     };
     refuse("unknown version", 2, chunk.items, chunk.bytes);
     refuse("wrong manifest count", 1, chunk.items - 1, chunk.bytes);
-    refuse("truncated record", 1, chunk.items, &chunk.bytes[..chunk.bytes.len() - 1]);
+    refuse(
+        "truncated record",
+        1,
+        chunk.items,
+        &chunk.bytes[..chunk.bytes.len() - 1],
+    );
     let mut trailing = chunk.bytes.to_vec();
     trailing.push(0);
     refuse("trailing byte", 1, chunk.items, &trailing);

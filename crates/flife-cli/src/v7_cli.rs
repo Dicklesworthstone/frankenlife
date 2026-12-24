@@ -338,7 +338,9 @@ pub fn parse_v7_color(raw: &str) -> Result<V7ColorMode, CoreError> {
         "velocity" | "flow" => Ok(V7ColorMode::Velocity),
         other => Err(CoreError::StateConflict {
             operation: "parse v7 color",
-            detail: format!("unknown color mode `{other}`, expected bioelectric|genome|trophic|velocity"),
+            detail: format!(
+                "unknown color mode `{other}`, expected bioelectric|genome|trophic|velocity"
+            ),
         }),
     }
 }
@@ -915,8 +917,8 @@ pub fn score_v7_snapshot(
 
     for i in 0..n {
         let ci = &cells[i];
-        let ix0 = (((f64::from(ci.pos[0]) / ww) * (bx as f64)).floor() as isize)
-            .rem_euclid(bx as isize);
+        let ix0 =
+            (((f64::from(ci.pos[0]) / ww) * (bx as f64)).floor() as isize).rem_euclid(bx as isize);
         let iy0 = if clamp_y {
             (((f64::from(ci.pos[1]) / wh) * (by as f64)).floor() as isize).clamp(0, by as isize - 1)
         } else {
@@ -1094,7 +1096,8 @@ pub fn score_v7_snapshot(
         }
 
         let inv_sz = (sz as f64).recip();
-        let com_x = (sx_c.atan2(cx_c).rem_euclid(core::f64::consts::TAU) / core::f64::consts::TAU) * ww;
+        let com_x =
+            (sx_c.atan2(cx_c).rem_euclid(core::f64::consts::TAU) / core::f64::consts::TAU) * ww;
         let com_y = if clamp_y {
             y_lin * inv_sz
         } else {
@@ -1278,9 +1281,11 @@ pub fn score_v7_snapshot(
     } else {
         1.0
     };
-    let morphology_score = ((scale_s + thin_s + lumen_s - blob_penalty).max(0.0) * ocean_mult).min(100.0);
+    let morphology_score =
+        ((scale_s + thin_s + lumen_s - blob_penalty).max(0.0) * ocean_mult).min(100.0);
 
-    let spd_s = (mean_speed / 2.2).clamp(0.0, 1.0) * 22.0 + (body_com_speed / 0.8).clamp(0.0, 1.0) * 18.0;
+    let spd_s =
+        (mean_speed / 2.2).clamp(0.0, 1.0) * 22.0 + (body_com_speed / 0.8).clamp(0.0, 1.0) * 18.0;
     let chemo_s = ((food_grad_alignment - 0.02).max(0.0) / 0.22).clamp(0.0, 1.0) * 26.0;
     let coh_s = (local_vel_coherence.max(0.0) / 0.45).clamp(0.0, 1.0) * 16.0;
     let stream_s = (internal_shear_rms / 1.2).clamp(0.0, 1.0) * 18.0;
@@ -1406,7 +1411,9 @@ where
 
     if opts.backend == "cpu" && opts.render_dir.is_some() {
         return Err(CoreError::MissingCapability {
-            capability: "V7 periodic PNG preview rendering (`--render-dir`) requires `--backend metal`".into(),
+            capability:
+                "V7 periodic PNG preview rendering (`--render-dir`) requires `--backend metal`"
+                    .into(),
         });
     }
     if let Some(ref sdir) = opts.snapshot_dir {
@@ -1651,7 +1658,9 @@ pub fn run_v7_tournament(
     if sample_k == 0 {
         return Err(CoreError::StateConflict {
             operation: "v7 tournament",
-            detail: format!("cannot run tournament with empty cohort (early={n_early}, late={n_late})"),
+            detail: format!(
+                "cannot run tournament with empty cohort (early={n_early}, late={n_late})"
+            ),
         });
     }
 
@@ -1718,7 +1727,10 @@ pub fn run_v7_tournament(
     for slot in 0..sample_k {
         let e_idx = (slot * n_early) / sample_k;
         let l_idx = (slot * n_late) / sample_k;
-        for (lineage_num, src) in [(1_u64, &early.organisms()[e_idx]), (2_u64, &late.organisms()[l_idx])] {
+        for (lineage_num, src) in [
+            (1_u64, &early.organisms()[e_idx]),
+            (2_u64, &late.organisms()[l_idx]),
+        ] {
             let id = OrganismId::new(next_id);
             next_id += 1;
             let [mut px, mut py] = arena.field.first_open_world_pos();
@@ -1885,7 +1897,10 @@ pub fn render_v7_ckpt_png(
         &world.field.barrier,
         &m_orgs,
     )?;
-    let [cx, cy] = center.unwrap_or([0.5 * (cfg.world.width as f32), 0.5 * (cfg.world.height as f32)]);
+    let [cx, cy] = center.unwrap_or([
+        0.5 * (cfg.world.width as f32),
+        0.5 * (cfg.world.height as f32),
+    ]);
     let rgba = gpu.render_frame_rgba8(
         width,
         height,
@@ -2059,10 +2074,12 @@ pub fn batch_render_v7_video(
         if let Some(ref mut child) = ffmpeg_pipe.0
             && let Some(ref mut stdin) = child.stdin
         {
-            stdin.write_all(&rgba).map_err(|e| CoreError::StateConflict {
-                operation: "v7 ffmpeg write frame",
-                detail: format!("frame {f_idx}: {e}"),
-            })?;
+            stdin
+                .write_all(&rgba)
+                .map_err(|e| CoreError::StateConflict {
+                    operation: "v7 ffmpeg write frame",
+                    detail: format!("frame {f_idx}: {e}"),
+                })?;
         }
 
         records.push(V7FrameRecord {
@@ -2089,11 +2106,16 @@ pub fn batch_render_v7_video(
     }
 
     if let Some(fj) = frames_json {
-        let encoded = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
-            operation: "v7 frames_json serialize",
-            detail: format!("{e}"),
-        })?;
-        crate::write_bytes_atomic(fj, "v7 frames_json write", format!("{encoded}\n").as_bytes())?;
+        let encoded =
+            serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
+                operation: "v7 frames_json serialize",
+                detail: format!("{e}"),
+            })?;
+        crate::write_bytes_atomic(
+            fj,
+            "v7 frames_json write",
+            format!("{encoded}\n").as_bytes(),
+        )?;
     }
 
     Ok(records)

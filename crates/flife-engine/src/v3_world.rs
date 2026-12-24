@@ -207,14 +207,12 @@ impl V3World {
     /// barrier/field initialization failure.
     pub fn new(config: ValidatedConfig) -> Result<Self, CoreError> {
         let variant = V3ModelVariant::from_model_name(&config.config().model)?;
-        let v3 = config
-            .config()
-            .v3
-            .clone()
-            .ok_or_else(|| CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
+        let v3 = config.config().v3.clone().ok_or_else(|| {
+            CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
                 path: "v3".to_owned(),
                 problem: "missing [v3] configuration on field-ecology-v3 model".to_owned(),
-            }]))?;
+            }])
+        })?;
 
         let hidden = config
             .config()
@@ -430,7 +428,8 @@ impl V3World {
         self.next_organism_id = IdSequence::starting_at(next_organism_id.max(1));
         let max_lineage = organisms.iter().map(|o| o.lineage.get()).max().unwrap_or(0);
         let cur_next_lin = self.next_lineage_id.next_raw().unwrap_or(1);
-        self.next_lineage_id = IdSequence::starting_at(cur_next_lin.max(max_lineage.saturating_add(1)));
+        self.next_lineage_id =
+            IdSequence::starting_at(cur_next_lin.max(max_lineage.saturating_add(1)));
         self.field_pair
             .current_mut()
             .as_mut_slice()
@@ -556,10 +555,16 @@ impl V3World {
 
         // Prepare spare next_field as exact copy of observation field before uptake debits
         let (_cur_ref, next_field) = self.field_pair.split_mut();
-        next_field.as_mut_slice().copy_from_slice(self.obs_field.as_slice());
+        next_field
+            .as_mut_slice()
+            .copy_from_slice(self.obs_field.as_slice());
         next_field.copy_static_environment_from(&self.obs_field);
-        next_field.pressure_mut().copy_from_slice(self.obs_field.pressure());
-        next_field.vorticity_mut().copy_from_slice(self.obs_field.vorticity());
+        next_field
+            .pressure_mut()
+            .copy_from_slice(self.obs_field.pressure());
+        next_field
+            .vorticity_mut()
+            .copy_from_slice(self.obs_field.vorticity());
 
         // -----------------------------------------------------------------
         // Phase 2: 64-input SO(2) body-frame sensing & independent skip-MLP
@@ -710,22 +715,24 @@ impl V3World {
                     (0.35 * eff_max, eff_max * pos * pos)
                 } else {
                     // Option B (legacy): Broad linear affinity conversion
-                    (eff_neutral, eff_min + (eff_max - eff_min) * (0.5 * (1.0 + cos_a)))
+                    (
+                        eff_neutral,
+                        eff_min + (eff_max - eff_min) * (0.5 * (1.0 + cos_a)),
+                    )
                 };
                 let eff = ((1.0 - z_norm) * eff_neut_cur + z_norm * polarized_eff).clamp(0.0, 1.0);
                 let gain = (u * eff).min(u);
                 let unconverted = (u - gain).max(0.0);
 
                 // Symplectic metabolic waste returned cleanly to field (exact conservation!)
-                let waste_credited = if self.v3.trophics.symplectic_waste_fraction > 0.0
-                    && unconverted > 0.0
-                {
-                    let waste_want = unconverted * self.v3.trophics.symplectic_waste_fraction;
-                    let waste_dir = symplectic_partner_8(&org.genome.affinity);
-                    next_field.deposit_conserved_cic(org.position, waste_want, &waste_dir)
-                } else {
-                    0.0
-                };
+                let waste_credited =
+                    if self.v3.trophics.symplectic_waste_fraction > 0.0 && unconverted > 0.0 {
+                        let waste_want = unconverted * self.v3.trophics.symplectic_waste_fraction;
+                        let waste_dir = symplectic_partner_8(&org.genome.affinity);
+                        next_field.deposit_conserved_cic(org.position, waste_want, &waste_dir)
+                    } else {
+                        0.0
+                    };
 
                 // Record uptake & byproduct with exact conservation
                 let net_uptake_debit = (u - waste_credited).max(gain);
@@ -1006,17 +1013,19 @@ impl V3World {
                                 V3ModelVariant::FreshOffspring => {
                                     founder_v3_genome(world_seed, child_id, self.shape)?
                                 }
-                                V3ModelVariant::FixedController => mutate_v3_genome(
-                                    world_seed,
-                                    org.id,
-                                    self.tick.get(),
-                                    &org.genome,
-                                    cfg.mutation.weight_probability,
-                                    cfg.mutation.weight_standard_deviation,
-                                    &self.v3.mutation,
-                                    true,
-                                )?
-                                .0,
+                                V3ModelVariant::FixedController => {
+                                    mutate_v3_genome(
+                                        world_seed,
+                                        org.id,
+                                        self.tick.get(),
+                                        &org.genome,
+                                        cfg.mutation.weight_probability,
+                                        cfg.mutation.weight_standard_deviation,
+                                        &self.v3.mutation,
+                                        true,
+                                    )?
+                                    .0
+                                }
                                 V3ModelVariant::Full | V3ModelVariant::ChemistryOnly => {
                                     mutate_v3_genome(
                                         world_seed,
@@ -1188,7 +1197,11 @@ impl V3World {
             if !org.energy.is_finite() || org.energy <= 0.0 {
                 return Err(CoreError::NumericalInvalid {
                     quantity: "v3 organism energy (INV-01)",
-                    detail: format!("organism {} committed with energy {}", org.id.get(), org.energy),
+                    detail: format!(
+                        "organism {} committed with energy {}",
+                        org.id.get(),
+                        org.energy
+                    ),
                 });
             }
             closing_org_e.add(org.energy);
@@ -1301,16 +1314,14 @@ impl V3World {
         payload.extend_from_slice(&toml_bytes);
 
         payload.extend_from_slice(&self.tick.get().to_le_bytes());
-        let write_opt_u64 = |buf: &mut Vec<u8>, opt: Option<u64>| {
-            match opt {
-                Some(v) => {
-                    buf.push(1);
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
-                None => {
-                    buf.push(0);
-                    buf.extend_from_slice(&0_u64.to_le_bytes());
-                }
+        let write_opt_u64 = |buf: &mut Vec<u8>, opt: Option<u64>| match opt {
+            Some(v) => {
+                buf.push(1);
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            None => {
+                buf.push(0);
+                buf.extend_from_slice(&0_u64.to_le_bytes());
             }
         };
         write_opt_u64(&mut payload, self.next_organism_id.next_raw());
@@ -1408,7 +1419,9 @@ impl V3World {
         let mut cursor = 0_usize;
 
         let take = |cur: &mut usize, n: usize| -> Result<&[u8], CoreError> {
-            let end = cur.checked_add(n).ok_or_else(|| bad("checkpoint overflow"))?;
+            let end = cur
+                .checked_add(n)
+                .ok_or_else(|| bad("checkpoint overflow"))?;
             if end > body.len() {
                 return Err(bad("unexpected EOF in v3 checkpoint"));
             }
@@ -1426,12 +1439,10 @@ impl V3World {
                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
             ]))
         };
-        let take_f32 = |cur: &mut usize| -> Result<f32, CoreError> {
-            Ok(f32::from_bits(take_u32(cur)?))
-        };
-        let take_f64 = |cur: &mut usize| -> Result<f64, CoreError> {
-            Ok(f64::from_bits(take_u64(cur)?))
-        };
+        let take_f32 =
+            |cur: &mut usize| -> Result<f32, CoreError> { Ok(f32::from_bits(take_u32(cur)?)) };
+        let take_f64 =
+            |cur: &mut usize| -> Result<f64, CoreError> { Ok(f64::from_bits(take_u64(cur)?)) };
 
         if take(&mut cursor, 8)? != V3_CHECKPOINT_MAGIC {
             return Err(bad("wrong v3 checkpoint magic"));

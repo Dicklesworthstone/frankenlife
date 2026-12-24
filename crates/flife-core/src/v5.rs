@@ -482,7 +482,8 @@ pub fn validate_v5(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
     if config.contact.is_some() {
         issues.push(ConfigIssue {
             path: "contact".into(),
-            problem: "field-ecology-v5* uses [v5.mechanics]/[v5.bonds], not legacy [contact]".into(),
+            problem: "field-ecology-v5* uses [v5.mechanics]/[v5.bonds], not legacy [contact]"
+                .into(),
         });
     }
     if config.v2.is_some() || config.v3.is_some() || config.v4.is_some() {
@@ -606,7 +607,10 @@ pub fn validate_v5(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
     }
 
     // Environment checks
-    if !matches!(v5.environment.layout.as_str(), "open" | "benthic" | "chambers") {
+    if !matches!(
+        v5.environment.layout.as_str(),
+        "open" | "benthic" | "chambers"
+    ) {
         issues.push(ConfigIssue {
             path: "v5.environment.layout".into(),
             problem: format!(

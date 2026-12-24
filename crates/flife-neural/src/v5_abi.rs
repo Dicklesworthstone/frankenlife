@@ -1,12 +1,12 @@
 //! Clean 4-aligned cellular recurrent brain ABI (`36 -> H -> 16` + `E_reg[4x4]`)
 //! for `field-ecology-v5` neural biomorphogenesis & ecological field physics.
 
+use flife_core::CoreError;
 use flife_core::binary16::F16;
 use flife_core::model::{
     V5_ACTION_WIDTH, V5_CHEM_CHANNELS, V5_EREG_PARAMS, V5_RECURRENT_WIDTH, V5_SENSOR_WIDTH,
     v5_brain_parameter_count,
 };
-use flife_core::CoreError;
 
 /// Body-frame SO(2)/SO(4)-invariant multi-scale input width (`36`).
 pub const V5_INPUT_LEN: usize = V5_SENSOR_WIDTH as usize;
@@ -46,11 +46,10 @@ impl V5BrainShape {
     /// # Errors
     /// Returns [`CoreError`] on invalid `h`.
     pub fn new(h: u32) -> Result<Self, CoreError> {
-        let total = usize::try_from(v5_brain_parameter_count(h)?).map_err(|_| {
-            CoreError::Overflow {
+        let total =
+            usize::try_from(v5_brain_parameter_count(h)?).map_err(|_| CoreError::Overflow {
                 quantity: "v5 brain params",
-            }
-        })?;
+            })?;
         let hidden = h as usize;
         let off_b1 = V5_INPUT_LEN * hidden;
         let off_w2 = off_b1 + hidden;

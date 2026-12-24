@@ -1614,7 +1614,10 @@ fn streamed_encoder_reservation_covers_geometry_and_slot_tables() {
         60 * 256
     );
     assert!(streamed_mp4_reservation_bytes(CINEMA_4K, 60) > full_hd);
-    assert_eq!(streamed_mp4_reservation_bytes([u32::MAX; 2], u64::MAX), u64::MAX);
+    assert_eq!(
+        streamed_mp4_reservation_bytes([u32::MAX; 2], u64::MAX),
+        u64::MAX
+    );
 }
 
 /// The direct encoder consumes the same slot sequence and adds its concurrent
@@ -1673,7 +1676,10 @@ fn simulation_time_streamed_mp4_preserves_frames_timing_and_provenance() {
     assert_eq!(video.slots, raw_video.slots);
     assert_eq!(video.dropped, raw_video.dropped);
     assert_eq!(video.repeated, raw_video.repeated);
-    assert_eq!(encoded.source_sha256.as_deref(), Some(raw_video.sha256.as_str()));
+    assert_eq!(
+        encoded.source_sha256.as_deref(),
+        Some(raw_video.sha256.as_str())
+    );
     assert_eq!(video.sha256, encoded.sha256);
     assert_eq!(
         video.sha256,
@@ -1681,22 +1687,35 @@ fn simulation_time_streamed_mp4_preserves_frames_timing_and_provenance() {
     );
     assert_eq!(
         encoded.settings,
-        flife_cli::StreamingMp4::arguments().collect::<Vec<_>>().join(" ")
+        flife_cli::StreamingMp4::arguments()
+            .collect::<Vec<_>>()
+            .join(" ")
     );
     let charge = streamed_mp4_reservation_bytes(video.size, video.slots);
     assert_eq!(raw.concurrent_encoder_reservation_bytes, None);
     assert_eq!(direct.concurrent_encoder_reservation_bytes, Some(charge));
     let peak = direct.admitted_peak_bytes.expect("direct admission");
-    assert_eq!(peak, raw.admitted_peak_bytes.expect("raw admission") + charge);
+    assert_eq!(
+        peak,
+        raw.admitted_peak_bytes.expect("raw admission") + charge
+    );
 
     // The raw export still fits. The extra, concurrent process misses by one byte.
     let tight = config_at(&(peak - 1).to_string());
     let tight_text = recording(&tight);
-    export_cinema(&tight, &tight_text, &options, &fresh("raw-without-headroom"))
-        .expect("raw export fits");
+    export_cinema(
+        &tight,
+        &tight_text,
+        &options,
+        &fresh("raw-without-headroom"),
+    )
+    .expect("raw export fits");
     let refused = fresh("stream-without-headroom");
     let error = flife_studio::export_cinema_streamed_mp4(&tight, &tight_text, &options, &refused)
         .expect_err("streaming requires headroom");
-    assert!(matches!(error, CoreError::BudgetExhausted { .. }), "{error:?}");
+    assert!(
+        matches!(error, CoreError::BudgetExhausted { .. }),
+        "{error:?}"
+    );
     assert!(!refused.exists());
 }

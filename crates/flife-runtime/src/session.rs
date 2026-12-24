@@ -1265,7 +1265,8 @@ impl AdmissionRules {
                     carrier: FieldCarrier::Trail,
                     ..
                 }
-        ) && !self.dual_carrier {
+        ) && !self.dual_carrier
+        {
             return Err(CoreError::MissingCapability {
                 capability: "trail interventions require a dual-carrier-trails field".into(),
             });

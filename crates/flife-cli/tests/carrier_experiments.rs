@@ -172,7 +172,11 @@ fn carrier_endpoints_support_discovery_selection_and_pooled_effects_without_metr
     for (experiment, report) in [(&a, &reports[0]), (&b, &reports[1])] {
         check_endpoints(experiment, report);
         assert_eq!(report.selection.selected.as_deref(), Some("high"));
-        assert_eq!(report.runs.len(), 5, "three discovery and two held-out runs");
+        assert_eq!(
+            report.runs.len(),
+            5,
+            "three discovery and two held-out runs"
+        );
         assert_eq!(report.measures.len(), MEASURES.len() + 2);
         assert_eq!(report.measures[MEASURES.len()].name, "nutrient_energy");
         assert_eq!(report.measures[MEASURES.len() + 1].name, "trail_energy");
@@ -227,11 +231,20 @@ fn carrier_opt_in_preserves_legacy_designs_results_and_pooled_analysis() {
     let explicit = design(false, 11, &[], "extra_measures = []", None).expect("empty extras");
     assert_eq!(a.identity(), explicit.identity());
     assert_eq!(a.design(), explicit.design());
-    assert_eq!(MEASURES.len(), 33, "the default declaration remains unchanged");
+    assert_eq!(
+        MEASURES.len(),
+        33,
+        "the default declaration remains unchanged"
+    );
     let declaration: Value = serde_json::from_str(a.design()).expect("design JSON");
     assert_eq!(
         declaration["measures"],
-        json!(MEASURES.iter().map(|measure| measure.name).collect::<Vec<_>>())
+        json!(
+            MEASURES
+                .iter()
+                .map(|measure| measure.name)
+                .collect::<Vec<_>>()
+        )
     );
     assert!(declaration.get("extra_measures").is_none());
     for extra in [
@@ -382,7 +395,9 @@ fn carrier_catalogs_distinguish_unavailable_trails_from_unrecorded_endpoints() {
             "failed validation publishes no rows"
         );
         assert_eq!(
-            fs::read_dir(imported.join(RUNS_DIR)).expect("artifacts").count(),
+            fs::read_dir(imported.join(RUNS_DIR))
+                .expect("artifacts")
+                .count(),
             0
         );
     }
@@ -397,10 +412,22 @@ measurement_region = { center = [0.5, 0.5], radius = 1.0 }
 #[test]
 fn carrier_regional_endpoints_pool_exact_declared_disks_without_periodic_metrics() {
     let root = directory("regional-pooling");
-    let a = design(true, 11, &[21], REGIONAL_CARRIERS, Some("region_trail_energy"))
-        .expect("regional design A");
-    let b = design(true, 12, &[22], REGIONAL_CARRIERS, Some("region_trail_energy"))
-        .expect("regional design B");
+    let a = design(
+        true,
+        11,
+        &[21],
+        REGIONAL_CARRIERS,
+        Some("region_trail_energy"),
+    )
+    .expect("regional design A");
+    let b = design(
+        true,
+        12,
+        &[22],
+        REGIONAL_CARRIERS,
+        Some("region_trail_energy"),
+    )
+    .expect("regional design B");
     let left = root.join("left");
     let right = root.join("right");
     let reports = [run(&a, &left), run(&b, &right)];
@@ -413,7 +440,10 @@ fn carrier_regional_endpoints_pool_exact_declared_disks_without_periodic_metrics
             let measures = row.result.measures.expect("completed endpoint");
             assert!(measures.last.is_none(), "metrics are disabled");
             let regional = measures.region.expect("committed world measurement");
-            assert_eq!(regional.cells, 5, "the periodic disk covers five cell centers");
+            assert_eq!(
+                regional.cells, 5,
+                "the periodic disk covers five cell centers"
+            );
             assert!(regional.field_carriers.trail.is_some());
         }
     }
@@ -482,8 +512,12 @@ fn carrier_regional_analysis_refuses_other_disks_and_incomplete_declarations() {
                     .remove("measurement_region");
             }
             _ => {
-                declared["measures"] =
-                    json!(MEASURES.iter().map(|measure| measure.name).collect::<Vec<_>>());
+                declared["measures"] = json!(
+                    MEASURES
+                        .iter()
+                        .map(|measure| measure.name)
+                        .collect::<Vec<_>>()
+                );
             }
         }
         let destination = root.join(label);
@@ -497,7 +531,8 @@ fn carrier_regional_analysis_refuses_other_disks_and_incomplete_declarations() {
             )
             .expect("altered catalog"),
         );
-        let error = analyze(&[&left, &destination]).expect_err("a different region cannot be pooled");
+        let error =
+            analyze(&[&left, &destination]).expect_err("a different region cannot be pooled");
         assert!(
             error.to_string().contains("measurement region"),
             "{label}: {error}"
@@ -550,4 +585,3 @@ fn carrier_regional_analysis_refuses_other_disks_and_incomplete_declarations() {
         );
     }
 }
-

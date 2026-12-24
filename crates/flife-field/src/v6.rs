@@ -493,7 +493,11 @@ impl V6FieldState {
             }
             "uniform-sparse" => {
                 for i in 0..n {
-                    let val = if self.barrier[i] == 0 { 1.0_f32 } else { 0.0_f32 };
+                    let val = if self.barrier[i] == 0 {
+                        1.0_f32
+                    } else {
+                        0.0_f32
+                    };
                     weights[i] = val;
                     w_sum += f64::from(val);
                 }
@@ -640,32 +644,15 @@ impl V6FieldState {
         let h0 = self.height;
         let n0 = w0 * h0;
 
-        let (e0, _, _) = self.sample_plane_val_grad(
-            &self.planes[..n0],
-            w0,
-            h0,
-            wx,
-            wy,
-        );
-        let (eo0, _, _) = self.sample_plane_val_grad(
-            &self.planes[n0..2 * n0],
-            w0,
-            h0,
-            wx,
-            wy,
-        );
+        let (e0, _, _) = self.sample_plane_val_grad(&self.planes[..n0], w0, h0, wx, wy);
+        let (eo0, _, _) = self.sample_plane_val_grad(&self.planes[n0..2 * n0], w0, h0, wx, wy);
         out.l0_e_amb = e0;
         out.l0_e_org = eo0;
 
         for c in 0..V6_CHEM {
             let base = (V6_PLANE_CHEM0 + c) * n0;
-            let (v, gx, gy) = self.sample_plane_val_grad(
-                &self.planes[base..base + n0],
-                w0,
-                h0,
-                wx,
-                wy,
-            );
+            let (v, gx, gy) =
+                self.sample_plane_val_grad(&self.planes[base..base + n0], w0, h0, wx, wy);
             out.l0_chem[c] = v;
             out.l0_chem_gx[c] = gx;
             out.l0_chem_gy[c] = gy;
@@ -824,10 +811,38 @@ impl V6FieldState {
         }
         let inv = open_sum.recip();
         [
-            (i00, if self.barrier[i00] == 0 { raw[0].1 * inv } else { 0.0 }),
-            (i10, if self.barrier[i10] == 0 { raw[1].1 * inv } else { 0.0 }),
-            (i01, if self.barrier[i01] == 0 { raw[2].1 * inv } else { 0.0 }),
-            (i11, if self.barrier[i11] == 0 { raw[3].1 * inv } else { 0.0 }),
+            (
+                i00,
+                if self.barrier[i00] == 0 {
+                    raw[0].1 * inv
+                } else {
+                    0.0
+                },
+            ),
+            (
+                i10,
+                if self.barrier[i10] == 0 {
+                    raw[1].1 * inv
+                } else {
+                    0.0
+                },
+            ),
+            (
+                i01,
+                if self.barrier[i01] == 0 {
+                    raw[2].1 * inv
+                } else {
+                    0.0
+                },
+            ),
+            (
+                i11,
+                if self.barrier[i11] == 0 {
+                    raw[3].1 * inv
+                } else {
+                    0.0
+                },
+            ),
         ]
     }
 }

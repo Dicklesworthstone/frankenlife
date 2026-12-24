@@ -51,11 +51,10 @@ impl V7BrainShape {
     /// # Errors
     /// Returns [`CoreError`] on invalid `h`.
     pub fn new(h: u32) -> Result<Self, CoreError> {
-        let total = usize::try_from(v7_brain_parameter_count(h)?).map_err(|_| {
-            CoreError::Overflow {
+        let total =
+            usize::try_from(v7_brain_parameter_count(h)?).map_err(|_| CoreError::Overflow {
                 quantity: "v7 brain shape",
-            }
-        })?;
+            })?;
         let hidden = h as usize;
         let off_b1 = V7_INPUT_LEN * hidden;
         let off_w2 = off_b1 + hidden;

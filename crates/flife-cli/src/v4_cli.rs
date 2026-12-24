@@ -318,7 +318,11 @@ fn apply_v4_ab_switch(cfg: &mut RunConfig, spec: &str) -> Result<(), CoreError> 
             "expressed" | "genome" | "lineage" | "trophic" => {
                 v4.visual.color_mode = val.to_owned();
             }
-            _ => return Err(bad("expected `expressed`, `genome`, `lineage`, or `trophic`")),
+            _ => {
+                return Err(bad(
+                    "expected `expressed`, `genome`, `lineage`, or `trophic`",
+                ));
+            }
         },
         _ => {
             return Err(CoreError::InvalidConfig(vec![flife_core::ConfigIssue {
@@ -849,7 +853,8 @@ pub fn write_v4_epoch_png(
     out_png: &Path,
 ) -> Result<(), CoreError> {
     let rgba = render_v4_rgba8(epoch, camera);
-    let png = fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
+    let png =
+        fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
     if let Some(parent) = out_png.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -909,56 +914,58 @@ pub fn batch_render_v4_epochs_with_camera(
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                if first_err.lock().ok().is_some_and(|g| g.is_some()) {
-                    break;
-                }
-                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= n_files {
-                    break;
-                }
-                let path = &files[idx];
-                let step_res: Result<V4BatchFrameRecord, CoreError> = (|| {
-                    let epoch = load_v4_epoch_or_ckpt(path)?;
-                    let mut cam = *base_camera;
-                    let (center, zoom) = if let Some(cpath) = camera_path {
-                        let view = cpath.at(
-                            epoch.base.tick,
-                            [epoch.base.world_width, epoch.base.world_height],
-                        );
-                        cam.center = Some(view.center);
-                        cam.zoom = view.zoom;
-                        (view.center, view.zoom)
-                    } else {
-                        let c = cam.center.unwrap_or([
-                            epoch.base.world_width * 0.5,
-                            epoch.base.world_height * 0.5,
-                        ]);
-                        (c, cam.zoom)
-                    };
-                    let out_png = out_dir.join(format!("frame_{idx:06}.png"));
-                    write_v4_epoch_png(&epoch, &cam, &out_png)?;
-                    Ok(V4BatchFrameRecord {
-                        frame: idx,
-                        tick: epoch.base.tick,
-                        live: epoch.base.cells.len() as u32,
-                        center,
-                        zoom,
-                    })
-                })();
-                match step_res {
-                    Ok(rec) => {
-                        if let Ok(mut guard) = results.lock() {
-                            guard[idx] = Some(rec);
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut guard) = first_err.lock()
-                            && guard.is_none()
-                        {
-                            *guard = Some(e);
-                        }
+            scope.spawn(|| {
+                loop {
+                    if first_err.lock().ok().is_some_and(|g| g.is_some()) {
                         break;
+                    }
+                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= n_files {
+                        break;
+                    }
+                    let path = &files[idx];
+                    let step_res: Result<V4BatchFrameRecord, CoreError> = (|| {
+                        let epoch = load_v4_epoch_or_ckpt(path)?;
+                        let mut cam = *base_camera;
+                        let (center, zoom) = if let Some(cpath) = camera_path {
+                            let view = cpath.at(
+                                epoch.base.tick,
+                                [epoch.base.world_width, epoch.base.world_height],
+                            );
+                            cam.center = Some(view.center);
+                            cam.zoom = view.zoom;
+                            (view.center, view.zoom)
+                        } else {
+                            let c = cam.center.unwrap_or([
+                                epoch.base.world_width * 0.5,
+                                epoch.base.world_height * 0.5,
+                            ]);
+                            (c, cam.zoom)
+                        };
+                        let out_png = out_dir.join(format!("frame_{idx:06}.png"));
+                        write_v4_epoch_png(&epoch, &cam, &out_png)?;
+                        Ok(V4BatchFrameRecord {
+                            frame: idx,
+                            tick: epoch.base.tick,
+                            live: epoch.base.cells.len() as u32,
+                            center,
+                            zoom,
+                        })
+                    })();
+                    match step_res {
+                        Ok(rec) => {
+                            if let Ok(mut guard) = results.lock() {
+                                guard[idx] = Some(rec);
+                            }
+                        }
+                        Err(e) => {
+                            if let Ok(mut guard) = first_err.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(e);
+                            }
+                            break;
+                        }
                     }
                 }
             });
@@ -982,10 +989,11 @@ pub fn batch_render_v4_epochs_with_camera(
         .collect();
 
     if let Some(meta_path) = frames_json {
-        let json = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
-            operation: "serialize v4 frames_json",
-            detail: e.to_string(),
-        })?;
+        let json =
+            serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
+                operation: "serialize v4 frames_json",
+                detail: e.to_string(),
+            })?;
         crate::write_bytes_atomic(meta_path, "write frames_json", json.as_bytes())?;
     }
 
@@ -1085,11 +1093,8 @@ pub fn compare_v4_checkpoints(path_a: &Path, path_b: &Path) -> Result<V4ParityRe
 
     let ww = ga.world_width();
     let wh = ga.world_height();
-    let by_id_b: HashMap<u64, &V4Organism> = wb
-        .organisms()
-        .iter()
-        .map(|o| (o.id.get(), o))
-        .collect();
+    let by_id_b: HashMap<u64, &V4Organism> =
+        wb.organisms().iter().map(|o| (o.id.get(), o)).collect();
     let mut matched_organisms = 0_usize;
     let mut max_expressed_chem_diff = 0.0_f64;
     let mut pos_diff_sum = 0.0_f64;

@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 
 use flife_core::ids::SessionId;
 use flife_core::{Tick, ValidatedConfig, validate};
-use flife_engine::{Arrangement, Intervention, NumericalProfile, RegionMeasurement, Stepped, World};
+use flife_engine::{
+    Arrangement, Intervention, NumericalProfile, RegionMeasurement, Stepped, World,
+};
 use flife_field::CarrierEnergy;
 use flife_manim::{Region, RegionEffect, RegionShape, Viewport};
 use flife_studio::{
@@ -381,7 +383,9 @@ fn carrier_session_measurements_distinguish_absent_empty_and_populated_trails() 
                 seen: Tick::ZERO,
             })
             .expect("offered");
-        let statuses = gather(&session, Vec::new(), |statuses| measured(statuses).len() == 1);
+        let statuses = gather(&session, Vec::new(), |statuses| {
+            measured(statuses).len() == 1
+        });
         let (seen, initial) = measured(&statuses)[0];
         assert_eq!(
             (seen, initial.tick, initial.cells),
@@ -447,10 +451,7 @@ fn carrier_session_measurements_distinguish_absent_empty_and_populated_trails() 
             .expect("offered");
         let statuses = gather(&session, statuses, |statuses| measured(statuses).len() == 2);
         let (seen, held) = measured(&statuses)[1];
-        assert_eq!(
-            (seen, held.tick, held.cells),
-            (Tick::ZERO, Tick::new(1), 1)
-        );
+        assert_eq!((seen, held.tick, held.cells), (Tick::ZERO, Tick::new(1), 1));
         assert_eq!(
             held.carrier_energy,
             CarrierEnergy {
@@ -465,7 +466,10 @@ fn carrier_session_measurements_distinguish_absent_empty_and_populated_trails() 
             direct.step_with(&interventions).expect("steps"),
             Stepped::Published(_)
         ));
-        exactly(&held, &direct.measure_region(center, radius).expect("measures"));
+        exactly(
+            &held,
+            &direct.measure_region(center, radius).expect("measures"),
+        );
 
         let closed = session.close().expect("closes");
         assert_eq!(closed.boundary.tick, Tick::new(1));

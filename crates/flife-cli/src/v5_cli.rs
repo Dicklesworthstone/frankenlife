@@ -16,9 +16,7 @@ use flife_core::{ConfigIssue, CoreError, RunConfig, V5Config, ValidatedConfig, v
 use flife_engine::v5_world::{NO_BOND_SLOT, V5_FILE_MAGIC, V5Bond, V5Organism, V5World};
 use flife_genome::v5_mutation::V5Genome;
 use flife_manim::v5_darkfield::{V5CameraStyle, V5RenderStyle, render_v5_rgba8};
-use flife_render::v5_projection::{
-    V5_EPOCH_MAGIC, V5RenderCell, V5RenderEpoch, v5_organism_rgb,
-};
+use flife_render::v5_projection::{V5_EPOCH_MAGIC, V5RenderCell, V5RenderEpoch, v5_organism_rgb};
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
 
@@ -1054,7 +1052,8 @@ pub fn write_v5_epoch_png(
     out_png: &Path,
 ) -> Result<(), CoreError> {
     let rgba = render_v5_rgba8(epoch, *camera);
-    let png = fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
+    let png =
+        fmn_codec::png::encode_rgba8(camera.width, camera.height, &rgba, CompressionLevel::Fast);
     if let Some(parent) = out_png.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -1076,8 +1075,8 @@ pub fn v5_checkpoint_stats(ckpt_path: &Path) -> Result<V5StatsReport, CoreError>
     let grid = world.field().grid();
     let ww = grid.world_width();
     let wh = grid.world_height();
-    let clamp_y = world.v5_config().environment.enabled
-        && world.v5_config().environment.layout == "benthic";
+    let clamp_y =
+        world.v5_config().environment.enabled && world.v5_config().environment.layout == "benthic";
     let ms = world.analyze_morphology();
 
     let mut bond_sum = 0_usize;
@@ -1239,7 +1238,11 @@ pub fn v5_checkpoint_stats(ckpt_path: &Path) -> Result<V5StatsReport, CoreError>
         mean_speed: spd_sum * inv_n,
         cohesive_com_speed: ms.cohesive_com_speed,
         organ_differentiation: ms.organ_differentiation,
-        mean_roles: [role_sum[0] * inv_n, role_sum[1] * inv_n, role_sum[2] * inv_n],
+        mean_roles: [
+            role_sum[0] * inv_n,
+            role_sum[1] * inv_n,
+            role_sum[2] * inv_n,
+        ],
         epigenetic_divergence: epi_sum * inv_n,
         mean_generation: (gen_sum as f64) * inv_n,
         max_generation: max_gen,
@@ -1303,58 +1306,60 @@ pub fn batch_render_v5_epochs_with_camera(
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                if first_err.lock().ok().is_some_and(|g| g.is_some()) {
-                    break;
-                }
-                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= n_files {
-                    break;
-                }
-                let path = &files[idx];
-                let step_res: Result<V5BatchFrameRecord, CoreError> = (|| {
-                    let epoch = load_v5_epoch_or_ckpt_with_color(path, color_override)?;
-                    let mut cam = *base_camera;
-                    let (center, zoom) = if let Some(cpath) = camera_path {
-                        let view = cpath.at(
-                            epoch.tick,
-                            [f64::from(epoch.world_width), f64::from(epoch.world_height)],
-                        );
-                        cam.center = Some(view.center);
-                        cam.zoom = view.zoom;
-                        (view.center, view.zoom)
-                    } else {
-                        let c = cam.center.unwrap_or_else(|| {
-                            [
-                                f64::from(epoch.world_width) * 0.5,
-                                f64::from(epoch.world_height) * 0.5,
-                            ]
-                        });
-                        (c, cam.zoom)
-                    };
-                    let out_png = out_dir.join(format!("frame_{idx:06}.png"));
-                    write_v5_epoch_png(&epoch, &cam, &out_png)?;
-                    Ok(V5BatchFrameRecord {
-                        frame: idx,
-                        tick: epoch.tick,
-                        live: epoch.cells.len() as u32,
-                        center,
-                        zoom,
-                    })
-                })();
-                match step_res {
-                    Ok(rec) => {
-                        if let Ok(mut guard) = results.lock() {
-                            guard[idx] = Some(rec);
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut guard) = first_err.lock()
-                            && guard.is_none()
-                        {
-                            *guard = Some(e);
-                        }
+            scope.spawn(|| {
+                loop {
+                    if first_err.lock().ok().is_some_and(|g| g.is_some()) {
                         break;
+                    }
+                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= n_files {
+                        break;
+                    }
+                    let path = &files[idx];
+                    let step_res: Result<V5BatchFrameRecord, CoreError> = (|| {
+                        let epoch = load_v5_epoch_or_ckpt_with_color(path, color_override)?;
+                        let mut cam = *base_camera;
+                        let (center, zoom) = if let Some(cpath) = camera_path {
+                            let view = cpath.at(
+                                epoch.tick,
+                                [f64::from(epoch.world_width), f64::from(epoch.world_height)],
+                            );
+                            cam.center = Some(view.center);
+                            cam.zoom = view.zoom;
+                            (view.center, view.zoom)
+                        } else {
+                            let c = cam.center.unwrap_or_else(|| {
+                                [
+                                    f64::from(epoch.world_width) * 0.5,
+                                    f64::from(epoch.world_height) * 0.5,
+                                ]
+                            });
+                            (c, cam.zoom)
+                        };
+                        let out_png = out_dir.join(format!("frame_{idx:06}.png"));
+                        write_v5_epoch_png(&epoch, &cam, &out_png)?;
+                        Ok(V5BatchFrameRecord {
+                            frame: idx,
+                            tick: epoch.tick,
+                            live: epoch.cells.len() as u32,
+                            center,
+                            zoom,
+                        })
+                    })();
+                    match step_res {
+                        Ok(rec) => {
+                            if let Ok(mut guard) = results.lock() {
+                                guard[idx] = Some(rec);
+                            }
+                        }
+                        Err(e) => {
+                            if let Ok(mut guard) = first_err.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(e);
+                            }
+                            break;
+                        }
                     }
                 }
             });
@@ -1378,10 +1383,11 @@ pub fn batch_render_v5_epochs_with_camera(
         .collect();
 
     if let Some(meta_path) = frames_json {
-        let json = serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
-            operation: "serialize v5 frames_json",
-            detail: e.to_string(),
-        })?;
+        let json =
+            serde_json::to_string_pretty(&records).map_err(|e| CoreError::StateConflict {
+                operation: "serialize v5 frames_json",
+                detail: e.to_string(),
+            })?;
         crate::write_bytes_atomic(meta_path, "write frames_json", json.as_bytes())?;
     }
 

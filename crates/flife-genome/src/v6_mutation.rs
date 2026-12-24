@@ -13,9 +13,7 @@ use flife_core::binary16::F16;
 use flife_core::ids::OrganismId;
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
 use flife_core::v6::V6Config;
-use flife_neural::v6_abi::{
-    V6_CHEM_LEN, V6_INPUT_LEN, V6_REC_LEN, V6BrainShape, normalize8_v6,
-};
+use flife_neural::v6_abi::{V6_CHEM_LEN, V6_INPUT_LEN, V6_REC_LEN, V6BrainShape, normalize8_v6};
 
 /// Heritable genome of one `field-ecology-v6` organism.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,7 +176,13 @@ pub fn mutate_v6_child(
     let aff_step = if is_interior { 0.15_f32 } else { 0.65_f32 };
     if t_std > 0.0 {
         for p in 0..4_u32 {
-            let blk = rng.block(addr(Stream::Mutation, child_id, birth_tick, trait_lane, 1 + p));
+            let blk = rng.block(addr(
+                Stream::Mutation,
+                child_id,
+                birth_tick,
+                trait_lane,
+                1 + p,
+            ));
             let (g0, g1) = box_muller_pair(half_open_unit(blk[0]), half_open_unit(blk[1]));
             let (g2, g3) = box_muller_pair(half_open_unit(blk[2]), half_open_unit(blk[3]));
             let idx = (p * 2) as usize;
@@ -198,7 +202,13 @@ pub fn mutate_v6_child(
     let mut epigenetic_kick = parent.epigenetic_kick;
     if t_std > 0.0 {
         for p in 0..4_u32 {
-            let blk = rng.block(addr(Stream::Mutation, child_id, birth_tick, trait_lane, 20 + p));
+            let blk = rng.block(addr(
+                Stream::Mutation,
+                child_id,
+                birth_tick,
+                trait_lane,
+                20 + p,
+            ));
             let (g0, g1) = box_muller_pair(half_open_unit(blk[0]), half_open_unit(blk[1]));
             let idx = (p * 2) as usize;
             epigenetic_kick[idx] = (epigenetic_kick[idx] + g0 * t_std * 0.5).clamp(-1.0, 1.0);
@@ -221,7 +231,13 @@ pub fn mutate_v6_child(
 
     if p_w > 0.0 && w_std > 0.0 {
         for (i, w_bits) in weights_f16.iter_mut().enumerate() {
-            let blk = rng.block(addr(Stream::Mutation, child_id, birth_tick, w_lane, i as u32));
+            let blk = rng.block(addr(
+                Stream::Mutation,
+                child_id,
+                birth_tick,
+                w_lane,
+                i as u32,
+            ));
             if half_open_unit(blk[0]) < p_w {
                 let (g, _) = box_muller_pair(half_open_unit(blk[1]), half_open_unit(blk[2]));
                 let next = (F16::from_bits(*w_bits).to_f32() + g * w_std).clamp(-4.5, 4.5);

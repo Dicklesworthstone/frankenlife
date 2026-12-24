@@ -81,9 +81,14 @@ impl ControllerWork {
         let ticks = to.get().checked_sub(from.get())?;
         let mean = |sum: u128| (ticks > 0).then(|| sum as f64 / ticks as f64);
         let population = mean(b.input_organism_ticks.checked_sub(a.input_organism_ticks)?);
-        let parameters = mean(b.input_parameter_ticks.checked_sub(a.input_parameter_ticks)?);
+        let parameters = mean(
+            b.input_parameter_ticks
+                .checked_sub(a.input_parameter_ticks)?,
+        );
         let evaluations = b.evaluations.checked_sub(a.evaluations)?;
-        let parameter_evaluations = b.parameter_evaluations.checked_sub(a.parameter_evaluations)?;
+        let parameter_evaluations = b
+            .parameter_evaluations
+            .checked_sub(a.parameter_evaluations)?;
         let parameter_rate = parameter_evaluations as f64 / seconds;
         Some(Self {
             from_tick: from.get(),
@@ -95,7 +100,9 @@ impl ControllerWork {
             full_evaluations_per_second: population
                 .filter(|&n| n > 0.0)
                 .map(|n| evaluations as f64 / seconds / n),
-            parameter_sweeps_per_second: parameters.filter(|&n| n > 0.0).map(|n| parameter_rate / n),
+            parameter_sweeps_per_second: parameters
+                .filter(|&n| n > 0.0)
+                .map(|n| parameter_rate / n),
         })
     }
 }

@@ -205,7 +205,10 @@ impl V7World {
                 pos: [px, py],
                 vel: [0.0, 0.0],
                 heading,
-                energy: cfg.population.initial_energy.max(V7_LYSIS_ENERGY_FLOOR + 0.5),
+                energy: cfg
+                    .population
+                    .initial_energy
+                    .max(V7_LYSIS_ENERGY_FLOOR + 0.5),
                 last_de: 0.0,
                 last_contacts: 0,
                 last_kin_contacts: 0,
@@ -397,9 +400,9 @@ impl V7World {
         let e_before = self.field.total_energy() + self.total_organism_energy();
 
         // ── Phase 0: 6-Plane Field Transport + Exact C.17 Source Injection ──
-        let (injected, mut dissipated) =
-            self.field
-                .step_transport_and_sources(cfg.seed, next_tick, dt, &v7);
+        let (injected, mut dissipated) = self
+            .field
+            .step_transport_and_sources(cfg.seed, next_tick, dt, &v7);
 
         let n_org = self.organisms.len();
         if n_org == 0 {
@@ -907,11 +910,14 @@ impl V7World {
                                         let w_c = 4.0 * sc * (1.0 - sc);
                                         let cf = ux * ch_i + uy * sh_i;
                                         let cos2phi = 2.0 * cf * cf - 1.0;
-                                        let adh_gate =
-                                            (0.60 + 0.65 * f64::from(act_i.adhesion)).clamp(-0.15, 1.25);
-                                        let aniso_ratio = (aniso_str / adh_str.max(1.0)).clamp(0.0, 0.85);
-                                        let aniso_mod =
-                                            1.0 + aniso_ratio * f64::from(act_i.aniso_membrane) * cos2phi;
+                                        let adh_gate = (0.60 + 0.65 * f64::from(act_i.adhesion))
+                                            .clamp(-0.15, 1.25);
+                                        let aniso_ratio =
+                                            (aniso_str / adh_str.max(1.0)).clamp(0.0, 0.85);
+                                        let aniso_mod = 1.0
+                                            + aniso_ratio
+                                                * f64::from(act_i.aniso_membrane)
+                                                * cos2phi;
                                         let f_kin = (adh_str * adh_gate * aniso_mod + kin_bias)
                                             * f64::from(q_kin);
                                         let vm = w_c * f_kin;
@@ -952,8 +958,7 @@ impl V7World {
                                     && oi.energy > oj.energy
                                 {
                                     let act_j = &actions[j];
-                                    let gate =
-                                        0.5 * f64::from(act_i.share_gate + act_j.share_gate);
+                                    let gate = 0.5 * f64::from(act_i.share_gate + act_j.share_gate);
                                     v_dem += 0.5 * share_cond * dt * gate * (oi.energy - oj.energy);
                                 }
 
@@ -967,8 +972,9 @@ impl V7World {
                                     if rps > 0.08 {
                                         let rps_gain = f64::from((rps * 2.2).clamp(0.0, 1.0));
                                         let act_j = &actions[j];
-                                        let facing_j = (-ux * oj.heading.cos() - uy * oj.heading.sin())
-                                            .max(0.0);
+                                        let facing_j = (-ux * oj.heading.cos()
+                                            - uy * oj.heading.sin())
+                                        .max(0.0);
                                         let cone = 0.25 + 0.75 * facing_j * facing_j;
                                         let bite = bite_rate
                                             * dt
@@ -992,7 +998,8 @@ impl V7World {
                 rx *= sc;
                 ry *= sc;
             }
-            let cad_sat = (1.0 - 0.14 * (f64::from(contacts_kin[i]) - 3.0).max(0.0)).clamp(0.0, 1.0);
+            let cad_sat =
+                (1.0 - 0.14 * (f64::from(contacts_kin[i]) - 3.0).max(0.0)).clamp(0.0, 1.0);
             let kin_sc = cad_sat / f64::from(kin_pair_n.max(1)).sqrt();
             let mid_sc = 1.0 / f64::from(mid_pair_n.max(1)).sqrt();
             let mut px = pkx * kin_sc + pmx * mid_sc;
@@ -1096,8 +1103,7 @@ impl V7World {
                                     && oi.energy > oj.energy
                                 {
                                     let act_j = &actions[j];
-                                    let gate =
-                                        0.5 * f64::from(act_i.share_gate + act_j.share_gate);
+                                    let gate = 0.5 * f64::from(act_i.share_gate + act_j.share_gate);
                                     let raw_v =
                                         0.5 * share_cond * dt * gate * (oi.energy - oj.energy);
                                     energy_delta[j] += raw_v * share_scale[i];
@@ -1120,12 +1126,14 @@ impl V7World {
                                                 clippy::approx_constant,
                                                 reason = "exact golden-angle tie-breaker matching Metal MSL"
                                             )]
-                                            let ang = ((i as f64) * 1.618_033_988_75).rem_euclid(TAU);
+                                            let ang =
+                                                ((i as f64) * 1.618_033_988_75).rem_euclid(TAU);
                                             (ang.cos(), ang.sin())
                                         };
                                         let act_j = &actions[j];
-                                        let facing_j = (-ux * oj.heading.cos() - uy * oj.heading.sin())
-                                            .max(0.0);
+                                        let facing_j = (-ux * oj.heading.cos()
+                                            - uy * oj.heading.sin())
+                                        .max(0.0);
                                         let cone = 0.25 + 0.75 * facing_j * facing_j;
                                         let bite = bite_rate
                                             * dt
@@ -1169,8 +1177,8 @@ impl V7World {
         let min_parent_e = cfg.reproduction.minimum_parent_energy_before_attempt;
         let min_child_e = cfg.reproduction.minimum_child_energy;
         let min_after_e = cfg.reproduction.minimum_parent_energy_after_split;
-        let child_frac =
-            0.5 * (cfg.reproduction.minimum_child_fraction + cfg.reproduction.maximum_child_fraction);
+        let child_frac = 0.5
+            * (cfg.reproduction.minimum_child_fraction + cfg.reproduction.maximum_child_fraction);
         let repro_haz_rate = cfg.reproduction.maximum_attempt_rate_per_second;
         let cd_ticks = (cfg.reproduction.cooldown_seconds / dt).round().max(1.0) as u32;
         let max_pop = cfg.population.maximum_count as usize;
@@ -1204,10 +1212,10 @@ impl V7World {
             let sh = o.heading.sin();
 
             // 2. Neural-driven locomotion: body-frame swim + exact SO(2)-equivariant field-following
-            let v_swim_x =
-                f64::from(act.thrust_fwd) * swim_spd * ch - f64::from(act.thrust_lat) * swim_spd * 0.55 * sh;
-            let v_swim_y =
-                f64::from(act.thrust_fwd) * swim_spd * sh + f64::from(act.thrust_lat) * swim_spd * 0.55 * ch;
+            let v_swim_x = f64::from(act.thrust_fwd) * swim_spd * ch
+                - f64::from(act.thrust_lat) * swim_spd * 0.55 * sh;
+            let v_swim_y = f64::from(act.thrust_fwd) * swim_spd * sh
+                + f64::from(act.thrust_lat) * swim_spd * 0.55 * ch;
             let vx_act = v_swim_x + v_chem_buf[i][0];
             let vy_act = v_swim_y + v_chem_buf[i][1];
 
@@ -1316,8 +1324,7 @@ impl V7World {
 
             // 7. Reproduction + polarity-coupled mitosis + somatic/germline/crossover heredity
             if o.cooldown_ticks == 0 && o.energy >= min_parent_e {
-                let p_haz =
-                    -(-(repro_haz_rate * f64::from(act.repro_gate) * dt)).exp_m1();
+                let p_haz = -(-(repro_haz_rate * f64::from(act.repro_gate) * dt)).exp_m1();
                 let blk = rng_rep.block(Address {
                     stream: Stream::Birth,
                     entity: o.id.get(),
@@ -1388,8 +1395,8 @@ impl V7World {
                             });
                             let mut child_state = [0.0_f32; V7_STATE_LEN];
                             for c in 0..V7_STATE_LEN {
-                                let k = ((half_open_unit(kick_blk[c]) as f32) * 2.0 - 1.0)
-                                    * kick_amp;
+                                let k =
+                                    ((half_open_unit(kick_blk[c]) as f32) * 2.0 - 1.0) * kick_amp;
                                 child_state[c] = (o.state[c] + k).clamp(-1.0, 1.0);
                             }
 
@@ -1552,11 +1559,9 @@ impl V7World {
         let payload_len = usize::try_from(payload_len_u64).map_err(|_| CoreError::Overflow {
             quantity: "v7 checkpoint payload_len",
         })?;
-        let toml_end = 20_usize
-            .checked_add(toml_len)
-            .ok_or(CoreError::Overflow {
-                quantity: "v7 checkpoint toml_end",
-            })?;
+        let toml_end = 20_usize.checked_add(toml_len).ok_or(CoreError::Overflow {
+            quantity: "v7 checkpoint toml_end",
+        })?;
         let total_body = toml_end
             .checked_add(payload_len)
             .ok_or(CoreError::Overflow {
@@ -1568,12 +1573,11 @@ impl V7World {
                 detail: "length mismatch in FLV7FILE header".to_owned(),
             });
         }
-        let toml_str = std::str::from_utf8(&bytes[20..toml_end]).map_err(|_| {
-            CoreError::LayoutMismatch {
+        let toml_str =
+            std::str::from_utf8(&bytes[20..toml_end]).map_err(|_| CoreError::LayoutMismatch {
                 buffer: "v7 checkpoint",
                 detail: "invalid UTF-8 TOML".to_owned(),
-            }
-        })?;
+            })?;
         let run_cfg = flife_core::RunConfig::from_toml(toml_str)?;
         let validated = flife_core::validate(run_cfg)?;
         let mut world = Self::new(validated)?;
@@ -1659,12 +1663,10 @@ impl V7World {
                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
             ]))
         };
-        let read_f32 = |pos: &mut usize| -> Result<f32, CoreError> {
-            Ok(f32::from_bits(read_u32(pos)?))
-        };
-        let read_f64 = |pos: &mut usize| -> Result<f64, CoreError> {
-            Ok(f64::from_bits(read_u64(pos)?))
-        };
+        let read_f32 =
+            |pos: &mut usize| -> Result<f32, CoreError> { Ok(f32::from_bits(read_u32(pos)?)) };
+        let read_f64 =
+            |pos: &mut usize| -> Result<f64, CoreError> { Ok(f64::from_bits(read_u64(pos)?)) };
         let read_u16 = |pos: &mut usize| -> Result<u16, CoreError> {
             let b = read_bytes(pos, 2)?;
             Ok(u16::from_le_bytes([b[0], b[1]]))
@@ -1822,15 +1824,7 @@ fn wrap_angle_v7(a: f64) -> f64 {
 }
 
 #[inline]
-fn min_image_v7(
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-    ww: f64,
-    wh: f64,
-    clamp_y: bool,
-) -> (f64, f64) {
+fn min_image_v7(x0: f64, y0: f64, x1: f64, y1: f64, ww: f64, wh: f64, clamp_y: bool) -> (f64, f64) {
     let mut dx = x1 - x0;
     if dx > 0.5 * ww {
         dx -= ww;
@@ -1858,7 +1852,10 @@ fn deposit_v7_organic(field: &mut V7FieldState, fp: &[(usize, f32); 4], energy: 
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "explicit analytical SDF laminar wall slide")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit analytical SDF laminar wall slide"
+)]
 fn step_position_with_sdf_v7(
     field: &V7FieldState,
     v7: &V7Config,

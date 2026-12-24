@@ -766,7 +766,15 @@ fn carrier_holdings_survive_zero_tick_samples_and_refounding() {
         assert_holdings(&metrics, &world);
         assert_eq!(metrics.window.tally.ticks, 1);
         if dual {
-            assert!(metrics.window.holdings.field_carriers.trail.expect("enabled") > 0.0);
+            assert!(
+                metrics
+                    .window
+                    .holdings
+                    .field_carriers
+                    .trail
+                    .expect("enabled")
+                    > 0.0
+            );
         }
 
         for refound in [false, true] {

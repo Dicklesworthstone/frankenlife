@@ -252,7 +252,12 @@ impl Ancestry {
             ChunkFamily::Ancestry,
             CHECKPOINT_VERSION,
             members,
-            &[ChunkFamily::Environment, ChunkFamily::Lifecycle, ChunkFamily::Particles, ChunkFamily::Held],
+            &[
+                ChunkFamily::Environment,
+                ChunkFamily::Lifecycle,
+                ChunkFamily::Particles,
+                ChunkFamily::Held,
+            ],
             |out| {
                 out.u64(self.since.get());
                 out.option_u64(self.newest.map(OrganismId::get));
@@ -260,7 +265,10 @@ impl Ancestry {
                 for entry in self.entries.iter().filter(|entry| entry.member()) {
                     out.u64(entry.organism.get());
                     out.option_u64(entry.parent.map(OrganismId::get));
-                    out.option_u64(self.resolve(entry.link).map(|at| self.entries[at].organism.get()));
+                    out.option_u64(
+                        self.resolve(entry.link)
+                            .map(|at| self.entries[at].organism.get()),
+                    );
                     out.u32(entry.generation.get());
                     out.u64(entry.birth_tick.get());
                     out.u8(u8::from(entry.standing == Standing::Living));
@@ -297,11 +305,13 @@ impl Ancestry {
         if chunk.items != u64::try_from(count).unwrap_or(u64::MAX) {
             return Err(incompatible("the member count disagrees with the manifest"));
         }
-        let room = population.capacity().checked_mul(ROOM_PER_ORGANISM).ok_or(
-            CoreError::Overflow {
-                quantity: "ancestry index room",
-            },
-        )?;
+        let room =
+            population
+                .capacity()
+                .checked_mul(ROOM_PER_ORGANISM)
+                .ok_or(CoreError::Overflow {
+                    quantity: "ancestry index room",
+                })?;
         let mut ancestry = Self::with_room(room, since)?;
         ancestry.newest = newest;
         let mut live = 0;
@@ -314,7 +324,10 @@ impl Ancestry {
             let alive = input.flag()?;
             let children_born = input.u64()?;
             let born = input.u64()?;
-            if ancestry.entries.last().is_some_and(|entry| entry.organism >= organism)
+            if ancestry
+                .entries
+                .last()
+                .is_some_and(|entry| entry.organism >= organism)
                 || newest.is_none_or(|newest| organism > newest)
             {
                 return Err(incompatible("members are not in issued identity order"));
@@ -327,7 +340,9 @@ impl Ancestry {
                 || newest.is_none_or(|newest| born > newest.get() - organism.get())
                 || (since == tick && (born != 0 || !alive))
             {
-                return Err(incompatible(format!("invalid ancestry metadata for {organism}")));
+                return Err(incompatible(format!(
+                    "invalid ancestry metadata for {organism}"
+                )));
             }
             if let Some(link) = link {
                 let above = ancestry.find(link).ok_or_else(|| {
@@ -335,10 +350,15 @@ impl Ancestry {
                 })?;
                 let ancestor = ancestry.entries[above];
                 let minimum_gap = if Some(link) == parent { 1 } else { 2 };
-                if generation.get().checked_sub(ancestor.generation.get())
+                if generation
+                    .get()
+                    .checked_sub(ancestor.generation.get())
                     .is_none_or(|gap| gap < minimum_gap)
-                    || birth_tick <= ancestor.birth_tick {
-                    return Err(incompatible(format!("{organism}'s ancestor has a later generation or birth")));
+                    || birth_tick <= ancestor.birth_tick
+                {
+                    return Err(incompatible(format!(
+                        "{organism}'s ancestor has a later generation or birth"
+                    )));
                 }
             }
             if let Some(parent) = parent.and_then(|parent| ancestry.find(parent)) {
@@ -346,19 +366,33 @@ impl Ancestry {
                 if link != Some(parent.organism)
                     || parent.generation.get().checked_add(1) != Some(generation.get())
                 {
-                    return Err(incompatible(format!("{organism} bypasses its retained parent")));
+                    return Err(incompatible(format!(
+                        "{organism} bypasses its retained parent"
+                    )));
                 }
             }
             match (alive, population.get(organism)) {
                 (true, Some(row))
-                    if row.parent == parent && row.generation == generation
-                        && row.birth_tick == birth_tick => live += 1,
+                    if row.parent == parent
+                        && row.generation == generation
+                        && row.birth_tick == birth_tick =>
+                {
+                    live += 1
+                }
                 (false, None) => {}
-                _ => return Err(incompatible(format!("{organism} disagrees with the live population"))),
+                _ => {
+                    return Err(incompatible(format!(
+                        "{organism} disagrees with the live population"
+                    )));
+                }
             }
             ancestry.entries.push(Entry {
                 link,
-                standing: if alive { Standing::Living } else { Standing::Meeting },
+                standing: if alive {
+                    Standing::Living
+                } else {
+                    Standing::Meeting
+                },
                 children_born,
                 born,
                 // Scratch lower bound: every direct birth contributes to
@@ -382,15 +416,23 @@ impl Ancestry {
         for at in (0..self.entries.len()).rev() {
             let entry = self.entries[at];
             if entry.born < entry.living || entry.children_born < entry.children_living {
-                return Err(incompatible(format!("{}'s birth totals omit retained descendants", entry.organism)));
+                return Err(incompatible(format!(
+                    "{}'s birth totals omit retained descendants",
+                    entry.organism
+                )));
             }
             let counted = u64::from(entry.parent.is_some() && entry.birth_tick > self.since);
             if let Some(above) = entry.link.and_then(|link| self.find(link)) {
-                self.entries[above].living = self.entries[above].living
+                self.entries[above].living = self.entries[above]
+                    .living
                     .checked_add(entry.born)
-                    .and_then(|sum| sum.checked_add(
-                        if entry.parent == entry.link { 0 } else { counted }
-                    ))
+                    .and_then(|sum| {
+                        sum.checked_add(if entry.parent == entry.link {
+                            0
+                        } else {
+                            counted
+                        })
+                    })
                     .ok_or_else(|| incompatible("descendant birth totals overflow"))?;
             }
             if let Some(parent) = entry.parent.and_then(|parent| self.find(parent)) {
@@ -404,12 +446,17 @@ impl Ancestry {
         for at in (0..self.entries.len()).rev() {
             let entry = self.entries[at];
             if entry.standing == Standing::Meeting && entry.lines < 2 {
-                return Err(incompatible(format!("{} is not a retained branching ancestor", entry.organism)));
+                return Err(incompatible(format!(
+                    "{} is not a retained branching ancestor",
+                    entry.organism
+                )));
             }
             let alive = u64::from(entry.standing == Standing::Living);
             if let Some(above) = entry.link.and_then(|link| self.find(link)) {
                 self.entries[above].living += entry.living + alive;
-                self.entries[above].lines = self.entries[above].lines.checked_add(1)
+                self.entries[above].lines = self.entries[above]
+                    .lines
+                    .checked_add(1)
                     .ok_or_else(|| incompatible("retained child-line count overflow"))?;
             }
             if let Some(parent) = entry.parent.and_then(|parent| self.find(parent)) {

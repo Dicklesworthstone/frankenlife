@@ -364,7 +364,11 @@ impl V5FieldState {
         let gy = self.grid.cells_y() as usize;
         let n = gx * gy;
         let x = ix % gx;
-        let y = if self.clamp_y { iy.min(gy - 1) } else { iy % gy };
+        let y = if self.clamp_y {
+            iy.min(gy - 1)
+        } else {
+            iy % gy
+        };
         self.planes[V5_BARRIER_PLANE * n + y * gx + x] >= 0.5
     }
 
@@ -471,20 +475,32 @@ impl V5FieldState {
         let gy = self.grid.cells_y() as usize;
         let n0 = gx * gy;
 
-        let (e_near, ge_nx, ge_ny, kin_near, gkn_x, gkn_y, oth_near, gon_x, gon_y, epi_near, gep_x, gep_y) =
-            sample_level(
-                &self.planes,
-                gx,
-                gy,
-                n0,
-                self.grid.world_width(),
-                self.grid.world_height(),
-                self.clamp_y,
-                pos,
-                c_base,
-                c_eff,
-                true,
-            );
+        let (
+            e_near,
+            ge_nx,
+            ge_ny,
+            kin_near,
+            gkn_x,
+            gkn_y,
+            oth_near,
+            gon_x,
+            gon_y,
+            epi_near,
+            gep_x,
+            gep_y,
+        ) = sample_level(
+            &self.planes,
+            gx,
+            gy,
+            n0,
+            self.grid.world_width(),
+            self.grid.world_height(),
+            self.clamp_y,
+            pos,
+            c_base,
+            c_eff,
+            true,
+        );
 
         let (kin_mid, gkm_x, gkm_y, oth_mid, gom_x, gom_y) = if far_enabled {
             let n1 = self.l1_w * self.l1_h;
@@ -580,7 +596,8 @@ impl V5FieldState {
             if amp.abs() <= 1e-12 {
                 continue;
             }
-            let plane = &mut self.planes[(V5_FIRST_CHEM_PLANE + ch) * n..(V5_FIRST_CHEM_PLANE + ch + 1) * n];
+            let plane = &mut self.planes
+                [(V5_FIRST_CHEM_PLANE + ch) * n..(V5_FIRST_CHEM_PLANE + ch + 1) * n];
             for (&c, &w) in cells.iter().zip(weights.iter()) {
                 if w > 0.0 {
                     plane[c] = (f64::from(plane[c]) + amp * w).clamp(-32.0, 32.0) as f32;
@@ -619,7 +636,12 @@ impl V5FieldState {
             let y0 = iy0_i.rem_euclid(gy as isize) as usize;
             (y0, (y0 + 1) % gy)
         };
-        let cells = [iy0 * gx + ix0, iy0 * gx + ix1, iy1 * gx + ix0, iy1 * gx + ix1];
+        let cells = [
+            iy0 * gx + ix0,
+            iy0 * gx + ix1,
+            iy1 * gx + ix0,
+            iy1 * gx + ix1,
+        ];
         let mut weights = [
             (1.0 - fx) * (1.0 - fy),
             fx * (1.0 - fy),
@@ -1041,7 +1063,8 @@ fn smooth_mip_level(planes: &mut [f32], w: usize, h: usize, clamp_y: bool) {
             for x in 0..w {
                 let xl = if x == 0 { w - 1 } else { x - 1 };
                 let xr = if x + 1 == w { 0 } else { x + 1 };
-                tmp[row + x] = 0.25 * slice[row + xl] + 0.5 * slice[row + x] + 0.25 * slice[row + xr];
+                tmp[row + x] =
+                    0.25 * slice[row + xl] + 0.5 * slice[row + x] + 0.25 * slice[row + xr];
             }
         }
         // Vertical [1, 2, 1] / 4 (clamped in benthic mode, periodic otherwise)

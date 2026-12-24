@@ -46,7 +46,10 @@ impl ResidentMemory {
             false,
             ProcessRefreshKind::nothing().without_tasks().with_memory(),
         );
-        let bytes = self.system.process(self.pid).map(|process| process.memory());
+        let bytes = self
+            .system
+            .process(self.pid)
+            .map(|process| process.memory());
         let end = Instant::now();
         self.last_attempt = end;
         self.observations.probe_time += end.duration_since(started);
@@ -120,11 +123,9 @@ impl Observations {
     fn record(&self) -> Value {
         let window = self.opening.zip(self.closing);
         let span = window.map(|(start, end)| (end.0 - start.0).as_secs_f64());
-        let largest_gap = window.map(|(start, end)| {
-            match self.first.zip(self.last) {
-                Some((first, last)) => self.longest_gap.max(first.0 - start.0).max(end.0 - last.0),
-                None => end.0 - start.0,
-            }
+        let largest_gap = window.map(|(start, end)| match self.first.zip(self.last) {
+            Some((first, last)) => self.longest_gap.max(first.0 - start.0).max(end.0 - last.0),
+            None => end.0 - start.0,
         });
         json!({
             "source": "self process resident bytes reported by sysinfo",
@@ -154,7 +155,11 @@ mod tests {
     fn samples_the_resident_set_of_this_process_at_both_boundaries() {
         let observation = ResidentMemory::start().finish();
         assert_eq!(observation["samples"], 2);
-        assert!(observation["min_observed_bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+        assert!(
+            observation["min_observed_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+        );
         assert!(observation["linear_change_bytes_per_second"].is_null());
     }
 

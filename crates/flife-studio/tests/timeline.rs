@@ -706,10 +706,14 @@ fn field_depletion_timeline_preserves_exact_fraction_geometry_and_carrier() {
             radius,
             fraction,
             carrier: restored_carrier,
-        } = restored else {
+        } = restored
+        else {
             panic!("field depletion stays a field operation");
         };
-        assert_eq!(center.map(f64::to_bits), [0x3fd0_0000_0000_0000, 0x8000_0000_0000_0000]);
+        assert_eq!(
+            center.map(f64::to_bits),
+            [0x3fd0_0000_0000_0000, 0x8000_0000_0000_0000]
+        );
         assert_eq!(radius.to_bits(), 0x4004_0000_0000_0000);
         assert_eq!(fraction.to_bits(), 0x3fb9_9999_9999_999a);
         assert_eq!(restored_carrier, carrier);

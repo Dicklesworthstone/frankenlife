@@ -35,7 +35,9 @@ use flife_cli::CameraPath;
 use flife_core::ids::OrganismId;
 use flife_core::memory::MemoryAdmission;
 use flife_core::{CoreError, Tick, V2Feature, ValidatedConfig};
-use flife_engine::{Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, Stepped, TRAIL_CHANNELS, World};
+use flife_engine::{
+    Disposition, FieldCarrier, Intervention, MATERIAL_CHANNELS, Stepped, TRAIL_CHANNELS, World,
+};
 use flife_manim::{
     ColorMapping, FieldMapping, HudFont, Look, Particles, Region, RegionEffect, RegionShape, Style,
     WorldView, hex_rgb,

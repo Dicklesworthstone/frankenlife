@@ -740,9 +740,10 @@ fn write_cinema(
     };
 
     // Streamed video passed the constant-geometry and encoder checks above.
-    let concurrent_encoder_reservation_bytes = planned.first().filter(|_| stream_mp4).map(|first| {
-        streamed_mp4_reservation_bytes(first.drawable, counts.iter().sum())
-    });
+    let concurrent_encoder_reservation_bytes = planned
+        .first()
+        .filter(|_| stream_mp4)
+        .map(|first| streamed_mp4_reservation_bytes(first.drawable, counts.iter().sum()));
     let video_path = out.join(if stream_mp4 { ENCODED_FILE } else { VIDEO_FILE });
     let mut encoder = PngEncoder::new();
     let mut frames = Vec::with_capacity(planned.len());
@@ -1004,7 +1005,12 @@ struct Video {
 }
 
 impl Video {
-    fn create(path: &Path, size: [u32; 2], fps: NonZeroU32, streamed: bool) -> Result<Self, CoreError> {
+    fn create(
+        path: &Path,
+        size: [u32; 2],
+        fps: NonZeroU32,
+        streamed: bool,
+    ) -> Result<Self, CoreError> {
         // Before the file, so a size the stream refuses leaves none.
         let header = y4m_header(size[0], size[1], (fps.get(), 1), Y4mColorspace::C420Mpeg2)
             .map_err(|error| CoreError::LayoutMismatch {
@@ -1014,7 +1020,8 @@ impl Video {
         let out = if streamed {
             VideoTarget::Stream(StreamingMp4::new(path)?)
         } else {
-            let file = File::create_new(path).map_err(|error| storage("create the video", path, &error))?;
+            let file = File::create_new(path)
+                .map_err(|error| storage("create the video", path, &error))?;
             VideoTarget::Raw(BufWriter::new(file))
         };
         let layout = FrameLayout::tight(PixelFormat::Nv12, size[0], size[1]).map_err(|error| {
@@ -1084,8 +1091,11 @@ impl Video {
         let streamed = matches!(&self.out, VideoTarget::Stream(_));
         match self.out {
             VideoTarget::Raw(out) => {
-                let file = out.into_inner().map_err(|error| storage("write the video", &self.path, error.error()))?;
-                file.sync_all().map_err(|error| storage("write the video", &self.path, &error))?;
+                let file = out
+                    .into_inner()
+                    .map_err(|error| storage("write the video", &self.path, error.error()))?;
+                file.sync_all()
+                    .map_err(|error| storage("write the video", &self.path, &error))?;
             }
             VideoTarget::Stream(encoder) => encoder.finish()?,
         }
@@ -1110,8 +1120,15 @@ impl Video {
             None
         };
         let (file, encoder, colorspace, sha256) = match (streamed, &encoded) {
-            (true, Some(mp4)) => (ENCODED_FILE, "ffmpeg libx264", "yuv420p", mp4.sha256.clone()),
-            (true, None) => return Err(conflict("missing streamed MP4 encoder information".into())),
+            (true, Some(mp4)) => (
+                ENCODED_FILE,
+                "ffmpeg libx264",
+                "yuv420p",
+                mp4.sha256.clone(),
+            ),
+            (true, None) => {
+                return Err(conflict("missing streamed MP4 encoder information".into()));
+            }
             (false, _) => (VIDEO_FILE, "fmn-codec y4m", "C420mpeg2", raw_digest),
         };
         let video = ExportedVideo {

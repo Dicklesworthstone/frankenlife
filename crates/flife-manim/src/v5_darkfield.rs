@@ -218,10 +218,7 @@ fn sample_plane_bilinear(
     let v10 = plane[iy0 * gx + ix1];
     let v01 = plane[iy1 * gx + ix0];
     let v11 = plane[iy1 * gx + ix1];
-    (1.0 - fx) * (1.0 - fy) * v00
-        + fx * (1.0 - fy) * v10
-        + (1.0 - fx) * fy * v01
-        + fx * fy * v11
+    (1.0 - fx) * (1.0 - fy) * v00 + fx * (1.0 - fy) * v10 + (1.0 - fx) * fy * v01 + fx * fy * v11
 }
 
 /// Render an immutable [`V5RenderEpoch`] into a tightly packed `RGBA8` sRGB framebuffer.
@@ -238,11 +235,7 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
     // Raw scientific diagnostic modes (Gate G5)
     match cam.style {
         V5RenderStyle::RawEnergy => {
-            let max_e = epoch
-                .energy_plane
-                .iter()
-                .copied()
-                .fold(1e-6_f32, f32::max);
+            let max_e = epoch.energy_plane.iter().copied().fold(1e-6_f32, f32::max);
             for py in 0..vt.h {
                 for px in 0..vt.w {
                     if let Some((wx, wy)) = vt.screen_to_world(px as f64 + 0.5, py as f64 + 0.5) {
@@ -348,12 +341,12 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
                                 wx,
                                 wy,
                             ) / max_c;
-                            lin[base] = (c0.max(0.0) + 0.5 * (-c2).max(0.0) + 0.35 * c3.abs())
-                                .powf(0.65);
-                            lin[base + 1] = (c1.max(0.0) + 0.5 * (-c0).max(0.0) + 0.35 * c3.abs())
-                                .powf(0.65);
-                            lin[base + 2] = (c2.max(0.0) + 0.5 * (-c1).max(0.0) + 0.45 * c3.abs())
-                                .powf(0.65);
+                            lin[base] =
+                                (c0.max(0.0) + 0.5 * (-c2).max(0.0) + 0.35 * c3.abs()).powf(0.65);
+                            lin[base + 1] =
+                                (c1.max(0.0) + 0.5 * (-c0).max(0.0) + 0.35 * c3.abs()).powf(0.65);
+                            lin[base + 2] =
+                                (c2.max(0.0) + 0.5 * (-c1).max(0.0) + 0.45 * c3.abs()).powf(0.65);
                         }
                     }
                 }
@@ -385,13 +378,13 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
                 if let Some((wx, wy)) = vt.screen_to_world(px as f64 + 0.5, py as f64 + 0.5) {
                     let base = (py * vt.w + px) * 3;
                     if has_barriers {
-                        let ix = ((wx * gx as f64 / vt.ww).floor() as isize)
-                            .rem_euclid(gx as isize) as usize;
+                        let ix = ((wx * gx as f64 / vt.ww).floor() as isize).rem_euclid(gx as isize)
+                            as usize;
                         let iy = if vt.clamp_y {
                             (wy * gy as f64 / vt.wh).floor().clamp(0.0, (gy - 1) as f64) as usize
                         } else {
-                            ((wy * gy as f64 / vt.wh).floor() as isize)
-                                .rem_euclid(gy as isize) as usize
+                            ((wy * gy as f64 / vt.wh).floor() as isize).rem_euclid(gy as isize)
+                                as usize
                         };
                         if epoch.barrier_plane[iy * gx + ix] >= 0.5 {
                             // Check 4-neighbor open edge for crisp machined architectural rim
@@ -467,7 +460,8 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
         let h_f = vt.h as f64;
 
         for (i, ci) in epoch.cells.iter().enumerate() {
-            let (sx0, sy0) = vt.world_to_screen(f64::from(ci.position[0]), f64::from(ci.position[1]));
+            let (sx0, sy0) =
+                vt.world_to_screen(f64::from(ci.position[0]), f64::from(ci.position[1]));
             for &bs in &ci.bond_slots {
                 let j = bs as usize;
                 if j <= i || j >= n_cells {
@@ -500,16 +494,8 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
                     0.5 * (ci.rgb[2] + cj.rgb[2]) * 0.82 + 0.10,
                 ];
                 draw_capsule_additive(
-                    &mut lin,
-                    vt.w,
-                    vt.h,
-                    sx0 as f32,
-                    sy0 as f32,
-                    sx1 as f32,
-                    sy1 as f32,
-                    half_thick,
-                    col,
-                    bond_alpha,
+                    &mut lin, vt.w, vt.h, sx0 as f32, sy0 as f32, sx1 as f32, sy1 as f32,
+                    half_thick, col, bond_alpha,
                 );
             }
         }
@@ -588,12 +574,15 @@ pub fn render_v5_rgba8(epoch: &V5RenderEpoch, cam: V5CameraStyle) -> Vec<u8> {
                     let spec = spec_str * ndh.powi(20);
                     let rim = (0.14 + 0.12 * armor_sheen) * (1.0 - uz).powi(2);
 
-                    let sr = (c.rgb[0] * diffuse * polarity + spec + rim * (0.55 + 0.45 * c.rgb[0]))
-                        .clamp(0.0, 1.35);
-                    let sg = (c.rgb[1] * diffuse * polarity + spec + rim * (0.55 + 0.45 * c.rgb[1]))
-                        .clamp(0.0, 1.35);
-                    let sb = (c.rgb[2] * diffuse * polarity + spec + rim * (0.55 + 0.45 * c.rgb[2]))
-                        .clamp(0.0, 1.35);
+                    let sr =
+                        (c.rgb[0] * diffuse * polarity + spec + rim * (0.55 + 0.45 * c.rgb[0]))
+                            .clamp(0.0, 1.35);
+                    let sg =
+                        (c.rgb[1] * diffuse * polarity + spec + rim * (0.55 + 0.45 * c.rgb[1]))
+                            .clamp(0.0, 1.35);
+                    let sb =
+                        (c.rgb[2] * diffuse * polarity + spec + rim * (0.55 + 0.45 * c.rgb[2]))
+                            .clamp(0.0, 1.35);
 
                     let base = (row + px) * 3;
                     let inv_a = 1.0 - aa;

@@ -10,7 +10,9 @@
 #
 # At tick 24,000 seeds 204 to 207 held 291,000 to 547,000 organisms with 70% to 81% of the
 # cells empty, against 58% to 72% for mosaic-lamps-v8 on the same seeds. They refused no
-# birth, and no family passed 29% from tick 12,000 on. Longer runs are not covered here.
+# birth, and no family passed 29% from tick 12,000 on. Seed 207, the only one run further,
+# still grows new bodies at tick 40,000 (711,547 organisms, the largest family 24%, at most
+# 32% on the way), though some of its clouds soften from tick 36,000.
 #
 # The lamps decide where life can feed; the shapes are the organisms' own. On seed 207 at
 # tick 24,000 the world without heredity is faint dust (41,502 organisms against 547,446)

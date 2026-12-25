@@ -1,6 +1,7 @@
 //! `flife v8`: headless `field-ecology-v8` runs from a preset or a checkpoint,
 //! with counts, pictures, a film and a sealed checkpoint; and a saved world with
-//! some of its organisms taken out, to test what they caused.
+//! some of its organisms taken out, to test what they caused, and its chambers
+//! counted.
 //!
 //! Metal runs the world resident on the device; `--backend cpu` runs the
 //! reference, which holds the same bits and also reports the energy residual.
@@ -728,6 +729,26 @@ pub fn run_v8(
 pub const V8_FAMILY_SCHEMA: &str = "frankenlife.v8.family.v1";
 /// Schema of [`V8Knockout`].
 pub const V8_KNOCKOUT_SCHEMA: &str = "frankenlife.v8.knockout.v1";
+/// Schema of [`V8Chambers`].
+pub const V8_CHAMBERS_SCHEMA: &str = "frankenlife.v8.chambers.v1";
+
+/// How far a member's presence spreads towards a wall: a Gaussian of 1.5 grid
+/// cells along each axis, by distance, cut at 6 cells and summing to 1.
+const WALL_BLUR: [f64; 7] = [
+    0.265_964_257_161_070_9,
+    0.212_967_528_547_853_97,
+    0.109_341_174_954_530_48,
+    0.035_994_348_073_708_826,
+    0.007_597_402_196_596_928_5,
+    0.001_028_196_578_138_908_8,
+    8.922_106_863_539_23e-5,
+];
+/// Members counted on one cell at most, so that a pile is no wall by itself.
+const WALL_MEMBERS: u32 = 3;
+/// Blurred members per cell above which a cell is wall.
+const WALL: f64 = 0.05;
+/// Areas of a chamber, in grid cells.
+const CHAMBER: std::ops::RangeInclusive<usize> = 40..=6000;
 
 /// A disc of the wrapped world.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -941,9 +962,156 @@ pub fn knockout_v8(input: &Path, options: &V8KnockoutOptions) -> Result<V8Knocko
     })
 }
 
+/// The chambers that the crowd of some families walls off.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct V8Chambers {
+    /// [`V8_CHAMBERS_SCHEMA`].
+    pub schema: &'static str,
+    /// The saved world's committed ticks.
+    pub tick: u64,
+    /// The families whose crowd is the wall.
+    pub lineages: Vec<u64>,
+    /// Their living members.
+    pub organisms: u64,
+    /// Chambers found.
+    pub chambers: usize,
+    /// Each one's area in grid cells, largest first.
+    pub cells: Vec<usize>,
+}
+
+/// Count the chambers that the families `lineages` wall off in the saved world
+/// `input`: regions of 40 to 6,000 cells that are not wall, joined edge to edge
+/// on the torus, the largest region of all being the outside. A pinhole in a
+/// broad body counts as well as a room between thin walls, so look at a picture
+/// too.
+///
+/// # Errors
+/// [`CoreError`] for an unreadable or damaged checkpoint, a preset, or families
+/// with no living member.
+pub fn chambers_v8(input: &Path, lineages: &[u64]) -> Result<V8Chambers, CoreError> {
+    const OPERATION: &str = "count chambers in a v8 world";
+    let (config, state, _) = open_saved(input, None, OPERATION)?;
+    let world = &config.config().world;
+    let grid = [world.grid_width, world.grid_height].map(|side| side as usize);
+    let mut members = vec![0_u32; grid[0] * grid[1]];
+    let mut organisms = 0;
+    for cell in state
+        .cells
+        .iter()
+        .filter(|cell| cell.alive() && lineages.contains(&cell.lineage))
+    {
+        let [x, y] = [0, 1].map(|axis| {
+            // The remainder can round up to the side itself.
+            f64::from(cell.pos[axis]).rem_euclid(grid[axis] as f64) as usize % grid[axis]
+        });
+        members[y * grid[0] + x] += 1;
+        organisms += 1;
+    }
+    if organisms == 0 {
+        return Err(CoreError::StateConflict {
+            operation: OPERATION,
+            detail: "no living organism belongs to those families".to_owned(),
+        });
+    }
+    let cells = walled_off(&members, grid);
+    Ok(V8Chambers {
+        schema: V8_CHAMBERS_SCHEMA,
+        tick: state.tick,
+        lineages: lineages.to_vec(),
+        organisms,
+        chambers: cells.len(),
+        cells,
+    })
+}
+
+/// The areas of the chambers in a torus with `members` organisms per cell, row
+/// by row, largest first.
+fn walled_off(members: &[u32], [width, height]: [usize; 2]) -> Vec<usize> {
+    // The cells `d` to the right of, left of, below and above a cell.
+    let around = |cell: usize, d: usize| {
+        let (x, y) = (cell % width, cell / width);
+        [
+            y * width + (x + d) % width,
+            y * width + (x + width - d % width) % width,
+            (y + d) % height * width + x,
+            (y + height - d % height) % height * width + x,
+        ]
+    };
+    let blurred = |from: &[f64], axis: usize| -> Vec<f64> {
+        (0..from.len())
+            .map(|cell| {
+                (1..WALL_BLUR.len()).fold(WALL_BLUR[0] * from[cell], |sum, d| {
+                    let near = around(cell, d);
+                    sum + WALL_BLUR[d] * (from[near[2 * axis]] + from[near[2 * axis + 1]])
+                })
+            })
+            .collect()
+    };
+    let crowd: Vec<f64> = members
+        .iter()
+        .map(|&n| f64::from(n.min(WALL_MEMBERS)))
+        .collect();
+    let mut open: Vec<bool> = blurred(&blurred(&crowd, 1), 0)
+        .into_iter()
+        .map(|crowd| crowd <= WALL)
+        .collect();
+    let mut regions = Vec::new();
+    let mut reached = Vec::new();
+    for first in 0..open.len() {
+        if !std::mem::take(&mut open[first]) {
+            continue;
+        }
+        reached.push(first);
+        let mut area = 0;
+        while let Some(cell) = reached.pop() {
+            area += 1;
+            for next in around(cell, 1) {
+                if std::mem::take(&mut open[next]) {
+                    reached.push(next);
+                }
+            }
+        }
+        regions.push(area);
+    }
+    regions.sort_unstable_by_key(|&area| std::cmp::Reverse(area));
+    regions
+        .into_iter()
+        .skip(1)
+        .filter(|area| CHAMBER.contains(area))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chamber_is_a_closed_room_of_some_size() {
+        const GRID: [usize; 2] = [64, 80];
+        let mut members = vec![0; GRID[0] * GRID[1]];
+        let mut wall = |corner: [usize; 2], side: usize, count: u32, gap: bool| {
+            for t in 0..=side {
+                for (x, y) in [(t, 0), (t, side), (0, t), (side, t)] {
+                    let open = gap && x == side && (6..13).contains(&y);
+                    let (x, y) = ((corner[0] + x) % GRID[0], (corner[1] + y) % GRID[1]);
+                    members[y * GRID[0] + x] = if open { 0 } else { count };
+                }
+            }
+        };
+        // One member a cell makes a wall that reaches 2 cells to either side. This
+        // room, across both edges of the world, is 17 cells wide inside its line:
+        // 13 x 13 are left, less the corners, where two walls add up.
+        wall([56, 72], 18, 1, false);
+        // The same with a gap in one side is part of the outside.
+        wall([20, 20], 18, 1, true);
+        // 7 cells wide inside: too small.
+        wall([44, 24], 8, 1, false);
+        // Five a cell count as three, whose wall reaches 3 cells: 9 x 9 of 15 x 15.
+        wall([20, 48], 16, 5, false);
+        assert_eq!(walled_off(&members, GRID), [13 * 13 - 4, 9 * 9]);
+        assert!(walled_off(&vec![0; 64 * 80], GRID).is_empty());
+        assert!(walled_off(&vec![1; 64 * 80], GRID).is_empty());
+    }
 
     #[test]
     fn a_region_reaches_across_the_edges_of_the_world() {

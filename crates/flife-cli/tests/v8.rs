@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use flife_cli::v8_cli::{
-    V8Draw, V8KnockoutOptions, V8Region, V8RunOptions, V8SearchOptions, families_v8, knockout_v8,
-    run_v8, search_v8,
+    V8Draw, V8KnockoutOptions, V8Region, V8RunOptions, V8SearchOptions, chambers_v8, families_v8,
+    knockout_v8, run_v8, search_v8,
 };
 use flife_core::CoreError;
 use flife_engine::v8_world::V8State;
@@ -208,6 +208,19 @@ fn a_knockout_takes_out_the_named_families_or_as_many_others_and_nothing_else() 
     };
     let report = run_v8(&directory.join("named.flv8"), &on, |_| {}).expect("runs on");
     assert_eq!(report.tick, 65);
+
+    // Chambers are counted from the same members.
+    let found = chambers_v8(&saved, &lineages).expect("counts");
+    assert_eq!((found.tick, found.organisms), (60, count));
+    assert_eq!(found.chambers, found.cells.len());
+    for (input, lineages) in [
+        (&saved, vec![u64::MAX]),
+        (&directory.join("named.flv8"), lineages.clone()),
+        (&preset(), lineages.clone()),
+    ] {
+        let found = chambers_v8(input, &lineages);
+        assert!(matches!(found, Err(CoreError::StateConflict { .. })));
+    }
 
     let refused = |input: &Path, lineages: Vec<u64>, out: &Path| {
         let options = V8KnockoutOptions {

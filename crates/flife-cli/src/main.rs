@@ -1054,6 +1054,15 @@ enum V8Action {
         #[arg(long)]
         checkpoint: PathBuf,
     },
+    /// Count the chambers that some families' crowd walls off in a saved world. Pinholes in a broad
+    /// body count too, so look at a picture as well.
+    Chambers {
+        /// A checkpoint `flife v8 run` wrote.
+        input: PathBuf,
+        /// A family that makes the walls, by the `lineage` that `families` prints; repeatable.
+        #[arg(long = "lineage", required = true)]
+        lineages: Vec<u64>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4368,6 +4377,9 @@ fn run_v8_action(action: V8Action) -> ExitCode {
             };
             flife_cli::v8_cli::knockout_v8(&input, &options).map(|done| print(&done))
         }),
+        V8Action::Chambers { input, lineages } => {
+            flife_cli::v8_cli::chambers_v8(&input, &lineages).map(|found| print(&found))
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

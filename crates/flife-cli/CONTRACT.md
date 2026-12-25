@@ -1371,12 +1371,17 @@ journal.
   organisms instead, picked by SHA-256 of that number and each identity, so slot order and random streams play no part.
   `--center X,Y --within R` limits both commands to a disc of the wrapped world. The copy is an intervention: nothing in
   the file marks it, so keep the record, and never present it as a world that grew from its founders.
+- `chambers CHECKPOINT --lineage ID` counts the rooms those families' crowd walls off, as one
+  `frankenlife.v8.chambers.v1` record with each room's area. Members per cell (at most 3) are blurred by a Gaussian of
+  1.5 cells; above 0.05 a cell is wall. A chamber is a region of 40 to 6,000 other cells, joined edge to edge on the
+  torus, that is not the largest region of all. A pinhole in a broad body counts too, so the count goes with a picture.
 - Refusals: a `--seed` or `--set` on a checkpoint, a search from a checkpoint, a `--spread` below 1, a `--share` outside
   `(0, 1]`, an unknown key or invalid value, a damaged checkpoint, and a missing Metal device; for `families` and
   `knockout` also a preset, a region without a finite centre and a positive radius, families with no living member there,
-  too few others for a control, and an output that is the input.
+  too few others for a control, and an output that is the input; for `chambers` a preset and families with no living
+  member.
 - A full pool refuses births and counts them; it neither pauses nor fails the run.
-- Tests: `tests/v8.rs`, and `v8_cli`'s unit tests for the draws and the region.
+- Tests: `tests/v8.rs`, and `v8_cli`'s unit tests for the draws, the region and the chambers.
 
 **Independent tests.** `tests/smoke.rs` (5 tests):
 - `the_preset_is_appendix_a_with_exactly_its_declared_changes`. It parses both TOML documents leaf by leaf, from

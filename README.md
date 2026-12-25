@@ -628,9 +628,8 @@ With nine random neighbours taken out instead, six times, a honeycomb formed eve
 | the nine | 1 |
 | nine random neighbours | 8, 4, 9, 9, 7 and 7 |
 
-The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. The last
-three controls are `--control` 1, 2 and 3 below. To repeat it, with the pictures to judge by (the counts came from a separate
-script):
+The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. The one
+without the nine is the large gap, 3,492 cells. The last three controls are `--control` 1, 2 and 3 below. To repeat it:
 
 ```bash
 flife v8 run presets/honeycomb-lamps-v8.toml --ticks 12000 --checkpoint out/saved.flv8
@@ -638,9 +637,11 @@ flife v8 families out/saved.flv8 --center 392,188 --within 14 --limit 5      # w
 flife v8 knockout out/saved.flv8 --lineage 529404 --checkpoint out/without.flv8
 flife v8 knockout out/saved.flv8 --lineage 529404 --control 1 --center 392,188 --within 85 \
   --checkpoint out/control.flv8                                              # nine others from the same place
-flife v8 run out/without.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures out/without
-flife v8 run out/control.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures out/control
+flife v8 run out/without.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures out --checkpoint out/without-16000.flv8
+flife v8 chambers out/without-16000.flv8 --lineage 371893                    # the wall family's chambers: 1
 ```
+
+Run and count `out/control.flv8` in the same way: 9.
 
 The pair does not carry its walls with it. Two hundred of the wall family and one hundred of the other, put into four new
 worlds at tick 8,000, built one walled body between them by tick 16,000, in the only world where the second family lived.

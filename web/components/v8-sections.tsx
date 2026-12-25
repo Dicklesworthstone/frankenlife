@@ -43,6 +43,16 @@ const PANELS: {
     film: "v8-organs",
   },
   {
+    title: "Walls made by scavengers",
+    label: "Which moment of the honeycomb",
+    views: [
+      { id: "v8-honeycomb-walls", text: "Tick 16,000" },
+      { id: "v8-honeycomb-holes", text: "Tick 12,000" },
+    ],
+    body: "The same settings on a quarter of the area, at one picked seed. A green family fills a broad body. A dark blue family, all from one random newcomer, feeds on what the green gives back and is drawn to it, and the green moves away. Holes open and grow until only thin walls are left between them. With the nine blue organisms alive at tick 12,000 taken out, the body stayed whole. With nine random neighbours taken out instead, three times, a honeycomb formed every time.",
+    film: "v8-honeycomb",
+  },
+  {
     title: "Slow lives, drifting lamps",
     label: "Which picture of the world under drifting lamps",
     views: [
@@ -91,14 +101,14 @@ const PANELS: {
   },
 ];
 
-/** Five panels, each one still at a time: the three slow worlds across the page, then the broad-lamp and the smaller worlds. */
+/** Six panels, each one still at a time: the four slow worlds across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
-        const lead = at < 3;
+        const lead = at < 4;
         return (
           <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
             <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>

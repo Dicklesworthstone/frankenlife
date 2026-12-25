@@ -29,8 +29,10 @@ const MEDIA_R2_DIR = fileURLToPath(new URL("../media-r2", import.meta.url));
 
 const MAX_MOBILE_AVIF_BYTES = 512 * 1024;
 const MAX_DESKTOP_AVIF_BYTES = 1024 * 1024;
-// Nineteen 4K60 films' posters/AVIFs/social cards + v1..v8 stills (every single asset still <= Cloudflare's 25 MiB cap).
-const MAX_TOTAL_STATIC_MEDIA_BYTES = 145 * 1024 * 1024;
+// Twenty-two 4K60 films' posters/AVIFs/social cards + v1..v8 stills (every single asset still <= Cloudflare's 25 MiB cap).
+// A budget for the whole folder, not for one visit (posters and stills load as they are needed). Raised from 145 MiB for
+// v8-honeycomb, the twenty-second film: the older films and stills left 0.12 MB of it free.
+const MAX_TOTAL_STATIC_MEDIA_BYTES = 150 * 1024 * 1024;
 const WASM32_ADDRESS_SPACE_BYTES = 4 * 1024 * 1024 * 1024;
 
 describe("FL-056 browser capability and artifact-size qualification", () => {

@@ -11,7 +11,10 @@ import { filmById } from "@/lib/media";
 // Chapter 1 zooms into the confluent film; its organisms on its first frame, from flife render's record of that frame.
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
-// The four Version 8 films' organisms alive at their first and last frames, from their manifests.
+// The five Version 8 films' organisms alive at their first and last frames, from their manifests.
+const v8Comb = filmById("v8-honeycomb").world;
+const v8CombFirst = v8Comb.live[0] ?? 0;
+const v8CombLast = v8Comb.live.at(-1) ?? 0;
 const v8Organs = filmById("v8-organs").world;
 const v8OrgansFirst = v8Organs.live[0] ?? 0;
 const v8OrgansLast = v8Organs.live.at(-1) ?? 0;
@@ -57,7 +60,7 @@ export const filmFacts = {
     {
       value: `38k – ${million(v8Last)}`,
       label: "independent brains live",
-      body: `V8's newest world goes from ${v8OrgansFirst.toLocaleString("en-US")} to ${v8OrgansLast.toLocaleString("en-US")} organisms in its film, the drifting-lamps world before it from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")}, the slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: `V8's newest world goes from ${v8OrgansFirst.toLocaleString("en-US")} to ${v8OrgansLast.toLocaleString("en-US")} organisms in its film, the drifting-lamps world before it from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")}, the slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. Its honeycomb film watches part of a world a quarter that size, with ${v8CombFirst.toLocaleString("en-US")} at the start and ${v8CombLast.toLocaleString("en-US")} at the end. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
       value: "3D Voronoi · glow",
@@ -66,13 +69,13 @@ export const filmFacts = {
     },
     {
       value: "Real rules",
-      label: "across twenty-one films",
+      label: "across twenty-two films",
       body: "V8 has no contact forces: organisms meet only through 32 kinds of energy. V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V8 keeps its whole world in view, with no camera moves. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V8 never moves the camera: four of its films keep the whole world in view, and the fifth holds one 3× close-up. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -93,6 +96,12 @@ export const filmNotes: Record<
     chip: "v8 · found by search 1024²",
     title: "V8 slow world under fewer, slower lamps, as bodies grow parts",
     line: `field-ecology-v8 on 1,024 × 1,024 cells under 44 broad lamps that drift very slowly, ticks ${v8Organs.from.tick.toLocaleString("en-US")} to ${v8Organs.to.tick.toLocaleString("en-US")}: ${v8OrgansFirst.toLocaleString("en-US")} organisms at the start and ${v8OrgansLast.toLocaleString("en-US")} at the end, with no birth refused. The rules are those of the drifting-lamps world, with twelve constants that an automatic search found. An orange body is hollowed out from inside, a lilac disc opens round a small chamber, and one body holds green, purple and red parts side by side. Seed 207 was chosen: two blind Claude judges ranked it first of four. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
+  "v8-honeycomb": {
+    tab: "V8 · Walled chambers",
+    chip: "v8 · picked seed 512²",
+    title: "V8 small world, three times closer, as scavengers hollow a body into chambers",
+    line: `field-ecology-v8 on 512 × 512 cells, seen three times closer, ticks ${v8Comb.from.tick.toLocaleString("en-US")} to ${v8Comb.to.tick.toLocaleString("en-US")}: ${v8CombFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8CombLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the many-part bodies, on a quarter of the area. Holes open in a green body until about a dozen chambers with thin walls are left. The dark blue family inside them feeds on what the green gives back. Nothing draws a wall: with the nine blue organisms taken out at tick 12,000, the body stayed whole. Seed 342 was picked: two blind Claude judges ranked it first of 16 worlds for such walls, and by tick 36,000 the chambers are gone. A colour shows which kinds of energy an organism gives back, not its family.`,
   },
   "v8-lamps": {
     tab: "V8 · Drifting lamps",
@@ -424,10 +433,10 @@ export const chapters: Chapter[] = [
     label: "Use it",
     title: "Your [laboratory].",
     thesis:
-      "Thirty-five worlds to open across v1 through v8, a native Studio to watch and touch them, and a command line that records everything.",
+      "Thirty-six worlds to open across v1 through v8, a native Studio to watch and touch them, and a command line that records everything.",
     colour: 2,
     sections: [
-      { id: "worlds", label: "Thirty-five worlds" },
+      { id: "worlds", label: "Thirty-six worlds" },
       { id: "studio", label: "Studio and command line" },
       { id: "stack", label: "The Franken stack" },
       { id: "try", label: "Run it yourself" },
@@ -1493,6 +1502,18 @@ export const presets: {
     kind: "v8",
     chosen: "V8 · the newest world, on film",
     body: "The drifting-lamps world with twelve constants moved at once, as an automatic search found them: fewer and slower lamps, children nearer their parents, fewer newcomers and later division. More of its bodies hold parts of different colours: 711,547 organisms at tick 40,000 on seed 207. It takes 10 GB of memory.",
+  },
+  {
+    file: "honeycomb-lamps-v8",
+    model: "field-ecology-v8 · the newest world, a quarter of the area",
+    founders: 65536,
+    ceiling: 393216,
+    grid: 512,
+    torus: 512,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · a picked seed, on film",
+    body: "The settings of organs-lamps-v8 on a quarter of the area, at the one seed that built a honeycomb: by tick 16,000 a green body is about a dozen chambers with thin walls, and scavengers live inside them. By tick 36,000 they are gone. It takes about 3 GB of memory and a minute to reach.",
   },
   {
     file: "mosaic-lamps-v8",
@@ -2945,7 +2966,11 @@ export const v8Limits = [
   },
   {
     title: "Lamps place the bodies",
-    body: "In the three worlds with broad lamps, the lamps decide where life can feed and why a body's outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
+    body: "In the three large worlds with broad lamps, the lamps decide where life can feed and why a body's outer edge fades. The walls, veins and holes are much finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
+  },
+  {
+    title: "The honeycomb is one world",
+    body: "Two blind Claude judges ranked it first of 16. The other seven seeds with its settings grew smaller patches of thin walls or none. Nine organisms of one family cause its walls: counted at tick 16,000, the world left alone had 11 chambers, the world without those nine had 1, and three worlds without nine random neighbours had 8, 4 and 9. Put into four new worlds, the two families built one walled body between them.",
   },
   {
     title: "Many edges are still soft",

@@ -42,6 +42,7 @@ const TISSUE = "presets/tissue-lamps-v8.toml";
 const MOSAIC = "presets/mosaic-uniform-v8.toml";
 const LAMPS = "presets/mosaic-lamps-v8.toml";
 const ORGANS = "presets/organs-lamps-v8.toml";
+const COMB = "presets/honeycomb-lamps-v8.toml";
 const SPECS: Spec[] = [
   {
     id: "v8-organs-body",
@@ -84,6 +85,28 @@ const SPECS: Spec[] = [
     preset: ORGANS,
     seed: 206,
     ticks: 24000,
+  },
+  {
+    id: "v8-honeycomb-walls",
+    group: "flagship",
+    label: "A honeycomb, 3×",
+    caption: "Seed 342 at tick 16,000, three times closer: green walls a few organisms wide stand round about a dozen dark chambers, with dark blue organisms inside. The cyan and orange body at the right is not part of it.",
+    preset: COMB,
+    seed: 342,
+    ticks: 16000,
+    zoom: 3,
+    center: [392, 188],
+  },
+  {
+    id: "v8-honeycomb-holes",
+    group: "flagship",
+    label: "The same place, 4,000 ticks earlier, 3×",
+    caption: "The same view at tick 12,000: one broad green body, with the first few small holes near its middle.",
+    preset: COMB,
+    seed: 342,
+    ticks: 12000,
+    zoom: 3,
+    center: [392, 188],
   },
   {
     id: "v8-lamps-wide",

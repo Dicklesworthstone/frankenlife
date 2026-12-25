@@ -270,7 +270,8 @@ export function FilmReel({
                   onClick={() => selectFilm(entry)}
                   onKeyDown={(event) => onFilmKey(event, at)}
                   className={cn(
-                    "group flex min-h-10 min-w-0 flex-1 basis-[9.5rem] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:outline-none",
+                    // Two in a row on a phone, three beside the hero's words, where a chip then fits on one line.
+                    "group flex min-h-10 min-w-0 flex-1 basis-[9.5rem] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:outline-none lg:basis-[12rem]",
                     on
                       ? "border-green-400/50 bg-green-500/12 text-white"
                       : "border-white/10 bg-black/35 text-slate-400 hover:border-white/25 hover:text-white",

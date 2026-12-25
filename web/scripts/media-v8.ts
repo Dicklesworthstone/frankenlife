@@ -72,7 +72,7 @@ const small = number("small", 1080);
 const fps = number("fps", 60);
 const crf = number("crf", 30);
 const smallCrf = number("small-crf", 26);
-// The poster's JPEG (ffmpeg's -q:v, lower is finer) is for browsers without AVIF; the site's stills share 145 MiB.
+// The poster's JPEG (ffmpeg's -q:v, lower is finer) is for browsers without AVIF; the site's stills share 150 MiB.
 const posterQuality = number("poster-q", 2);
 const posterCrf = number("poster-crf", POSTER_AVIF_CRF);
 // One view for the whole film: the whole torus, or `--zoom` times closer round the grid cell `--center`.

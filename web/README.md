@@ -1,7 +1,7 @@
 # FrankenLife website
 
 The project's page: Next.js 16 as a static export, served by Cloudflare as Workers static assets behind a
-small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty-one films rendered by
+small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty-two films rendered by
 `flife` from committed worlds, from the v1 confluent world to field-ecology-v8's slow worlds, with a readout of each
 frame's tick and live organisms taken from flife's own records. The Rust workspace does not
 build or read this directory (`.rchignore` keeps it out of remote builds too).
@@ -327,11 +327,11 @@ through a named pipe to one ffmpeg, which writes the 2160² film and the 1080² 
 second run of the same ticks draws lossless pictures. V8 prints no world digest, so the manifest names the first and
 last frames by those pictures' SHA-256. The script refuses a world in which any birth was refused for lack of room,
 one whose frame and count totals differ, and a reopened world whose organisms are not where they were. The camera is
-still and shows the whole torus.
+still and shows the whole torus, or with `--zoom N --center X,Y` one closer view of it.
 
 A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
 world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
-and runs those ticks for every view. It draws the chapter's twenty-two stills, each with the command its record in
+and runs those ticks for every view. It draws the chapter's twenty-four stills, each with the command its record in
 `lib/v8-stills.json` names.
 
 ```bash
@@ -340,6 +340,9 @@ and runs those ticks for every view. It draws the chapter's twenty-two stills, e
 bun web/scripts/media-v8.ts --film v8-organs --config presets/organs-lamps-v8.toml \
   --flife target/release/flife --work WORK-ORGANS --from 24000 --to 36000 --every 5 --social 26400 --crf 34 \
   --small-crf 28 --poster-q 11 --poster-crf 48    # 196 MB and 90 MB, half as much again as v8-lamps
+bun web/scripts/media-v8.ts --film v8-honeycomb --config presets/honeycomb-lamps-v8.toml \
+  --flife target/release/flife --work WORK-HONEYCOMB --from 10800 --to 16800 --every 2 --zoom 3 --center 392,188 \
+  --social 16000 --poster-q 6    # the small world: 3 GB of memory, 145 MB and 79 MB
 bun web/scripts/media-v8.ts --film v8-lamps --config presets/mosaic-lamps-v8.toml \
   --flife target/release/flife --work WORK-LAMPS --from 24000 --to 36000 --every 5 --social 32000 --crf 34 \
   --small-crf 28 --poster-q 6 --poster-crf 48

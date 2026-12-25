@@ -80,7 +80,8 @@ export function reproduceCommands(film: FilmManifest, noteConfig?: string): stri
       render.command.replace("FRAMES", "frames"),
     );
   }
-  if (render.camera) {
+  // A V8 film's one held view is written in its command (--zoom, --center); the others read a camera file.
+  if (render.camera && !isV8) {
     lines.push(`# CAMERA: lib/films/${film.id}.json's render.camera keys, as {"keys": [...]}`);
   }
   return lines;
@@ -153,7 +154,7 @@ export function FilmProvenance({ film }: { film: FilmManifest }) {
                 !render.camera
                   ? "the whole torus, still"
                   : render.camera.keys.length === 1
-                    ? `held on the torus centre at zoom ${render.camera.keys[0]?.zoom}`
+                    ? `held on ${render.camera.keys[0]?.center.join(", ")} at zoom ${render.camera.keys[0]?.zoom}`
                     : `${render.camera.keys.length} keys; centres from the run, zooms ${shotZooms(render.camera.keys)}`
               } />
             <Row label="Revision" value={render.revision.slice(0, 12)} mono />

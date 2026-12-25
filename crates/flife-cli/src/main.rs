@@ -1018,6 +1018,42 @@ enum V8Action {
         #[arg(long, default_value_t = 720)]
         size: u32,
     },
+    /// List a saved world's largest families: all living descendants of one founder or newcomer.
+    Families {
+        /// A checkpoint `flife v8 run` wrote.
+        input: PathBuf,
+        /// Count only organisms near this grid position, `X,Y`.
+        #[arg(long, requires = "within")]
+        center: Option<String>,
+        /// How near, in grid cells.
+        #[arg(long, requires = "center")]
+        within: Option<f32>,
+        /// Families to list.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Copy a saved world without some families, to run on and see what they caused. Nothing else
+    /// changes, and the energy that leaves with them is reported.
+    Knockout {
+        /// A checkpoint `flife v8 run` wrote.
+        input: PathBuf,
+        /// A family to take out, by the `lineage` that `families` prints; repeatable.
+        #[arg(long = "lineage", required = true)]
+        lineages: Vec<u64>,
+        /// Take out as many other organisms instead, picked by this number: the comparison that
+        /// shows whether it mattered who left or only how many.
+        #[arg(long, value_name = "NUMBER")]
+        control: Option<u64>,
+        /// Touch only organisms near this grid position, `X,Y`.
+        #[arg(long, requires = "within")]
+        center: Option<String>,
+        /// How near, in grid cells.
+        #[arg(long, requires = "center")]
+        within: Option<f32>,
+        /// Receives the changed world.
+        #[arg(long)]
+        checkpoint: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -4216,6 +4252,16 @@ fn run_with_signal_cancel<T>(f: impl FnOnce(CancelToken) -> T) -> T {
     })
 }
 
+fn v8_region(
+    center: Option<String>,
+    within: Option<f32>,
+) -> Result<Option<flife_cli::v8_cli::V8Region>, flife_core::CoreError> {
+    let centre = parse_center_f32(center)?;
+    Ok(centre
+        .zip(within)
+        .map(|(centre, radius)| flife_cli::v8_cli::V8Region { centre, radius }))
+}
+
 fn run_v8_action(action: V8Action) -> ExitCode {
     let done = match action {
         V8Action::Run {
@@ -4299,6 +4345,29 @@ fn run_v8_action(action: V8Action) -> ExitCode {
             };
             flife_cli::v8_cli::search_v8(&input, &options, print)
         }
+        V8Action::Families {
+            input,
+            center,
+            within,
+            limit,
+        } => v8_region(center, within)
+            .and_then(|region| flife_cli::v8_cli::families_v8(&input, region, limit, print)),
+        V8Action::Knockout {
+            input,
+            lineages,
+            control,
+            center,
+            within,
+            checkpoint,
+        } => v8_region(center, within).and_then(|region| {
+            let options = flife_cli::v8_cli::V8KnockoutOptions {
+                lineages,
+                control,
+                region,
+                out: checkpoint,
+            };
+            flife_cli::v8_cli::knockout_v8(&input, &options).map(|done| print(&done))
+        }),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

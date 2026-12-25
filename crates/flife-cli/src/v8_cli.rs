@@ -1,11 +1,12 @@
 //! `flife v8`: headless `field-ecology-v8` runs from a preset or a checkpoint,
-//! with counts, pictures, a film and a sealed checkpoint.
+//! with counts, pictures, a film and a sealed checkpoint; and a saved world with
+//! some of its organisms taken out, to test what they caused.
 //!
 //! Metal runs the world resident on the device; `--backend cpu` runs the
 //! reference, which holds the same bits and also reports the energy residual.
 //! Pictures are drawn between ticks and never change the world (`INV-09`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,8 +14,9 @@ use std::time::Instant;
 
 use flife_backend_metal::v8::{V8MetalWorld, V8View};
 use flife_core::rng::{Address, Lane, LaneKind, SemanticRng, Stream, half_open_unit};
-use flife_core::{CoreError, RunConfig, V8Config, ValidatedConfig};
+use flife_core::{CoreError, RunConfig, Sha256Digest, V8Config, ValidatedConfig};
 use flife_engine::v8_world::{V8State, V8World};
+use flife_field::v8::V8Cell;
 use fmn_codec::CompressionLevel;
 use serde::Serialize;
 
@@ -722,9 +724,249 @@ pub fn run_v8(
     Ok(report)
 }
 
+/// Schema of [`V8Family`].
+pub const V8_FAMILY_SCHEMA: &str = "frankenlife.v8.family.v1";
+/// Schema of [`V8Knockout`].
+pub const V8_KNOCKOUT_SCHEMA: &str = "frankenlife.v8.knockout.v1";
+
+/// A disc of the wrapped world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct V8Region {
+    /// Its centre, in grid cells.
+    pub centre: [f32; 2],
+    /// Its radius, in grid cells.
+    pub radius: f32,
+}
+
+impl V8Region {
+    fn holds(&self, cell: &V8Cell, grid: [f32; 2]) -> bool {
+        let [x, y] = [0, 1].map(|axis| {
+            let apart = (cell.pos[axis] - self.centre[axis]).rem_euclid(grid[axis]);
+            apart.min(grid[axis] - apart)
+        });
+        x * x + y * y <= self.radius * self.radius
+    }
+}
+
+/// The living descendants of one founder or newcomer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct V8Family {
+    /// [`V8_FAMILY_SCHEMA`].
+    pub schema: &'static str,
+    /// The saved world's committed ticks.
+    pub tick: u64,
+    /// The first ancestor's identity, which names the family.
+    pub lineage: u64,
+    /// Living members inside the region, or anywhere when none was given.
+    pub organisms: u64,
+    /// Their share of all organisms there.
+    pub share: f64,
+    /// Energy they hold.
+    pub energy: f64,
+    /// Living members in the whole world.
+    pub in_world: u64,
+}
+
+/// Which organisms a knockout takes out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V8KnockoutOptions {
+    /// Families by [`V8Family::lineage`].
+    pub lineages: Vec<u64>,
+    /// Instead take as many *other* organisms, picked by hashing this number
+    /// with each identity: the comparison that shows whether it mattered who
+    /// left or only how many.
+    pub control: Option<u64>,
+    /// Touch only organisms in here.
+    pub region: Option<V8Region>,
+    /// Receives the changed world.
+    pub out: PathBuf,
+}
+
+/// What a knockout did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct V8Knockout {
+    /// [`V8_KNOCKOUT_SCHEMA`].
+    pub schema: &'static str,
+    /// The saved world's committed ticks.
+    pub tick: u64,
+    /// The families named.
+    pub lineages: Vec<u64>,
+    /// The control's number, when others left in their place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<u64>,
+    /// Organisms taken out.
+    pub removed: u64,
+    /// Energy that left the world with them.
+    pub energy_removed: f64,
+    /// Organisms left.
+    pub population: usize,
+    /// State digest of the world as saved.
+    pub from: String,
+    /// State digest of the world written.
+    pub digest: String,
+}
+
+/// A saved world and its grid, with `region` checked.
+fn open_saved(
+    input: &Path,
+    region: Option<V8Region>,
+    operation: &'static str,
+) -> Result<(ValidatedConfig, V8State, [f32; 2]), CoreError> {
+    let refuse = |detail: String| CoreError::StateConflict { operation, detail };
+    let (config, state) = load_v8(input, None, &[])?;
+    let state = state.ok_or_else(|| {
+        refuse(format!(
+            "{} is a preset, not a saved world",
+            input.display()
+        ))
+    })?;
+    if region.is_some_and(|region| {
+        !region.centre.iter().all(|x| x.is_finite())
+            || !region.radius.is_finite()
+            || region.radius <= 0.0
+    }) {
+        return Err(refuse(
+            "the region needs a finite centre and a positive radius".to_owned(),
+        ));
+    }
+    let world = &config.config().world;
+    let grid = [world.grid_width as f32, world.grid_height as f32];
+    Ok((config, state, grid))
+}
+
+/// Report the `limit` largest families of the saved world `input`, largest
+/// first, counted inside `region`.
+///
+/// # Errors
+/// [`CoreError`] for an unreadable or damaged checkpoint, a preset, or a region
+/// without a finite centre and a positive radius.
+pub fn families_v8(
+    input: &Path,
+    region: Option<V8Region>,
+    limit: usize,
+    mut on_family: impl FnMut(&V8Family),
+) -> Result<(), CoreError> {
+    let (_, state, grid) = open_saved(input, region, "list v8 families")?;
+    let mut families: BTreeMap<u64, (u64, f64, u64)> = BTreeMap::new();
+    for cell in state.cells.iter().filter(|cell| cell.alive()) {
+        let family = families.entry(cell.lineage).or_default();
+        family.2 += 1;
+        if region.is_none_or(|region| region.holds(cell, grid)) {
+            family.0 += 1;
+            family.1 += f64::from(cell.energy);
+        }
+    }
+    let total: u64 = families.values().map(|family| family.0).sum();
+    let mut families: Vec<_> = families.into_iter().filter(|(_, f)| f.0 > 0).collect();
+    // The sort is stable, so families of one size stay in order of identity.
+    families.sort_by_key(|(_, family)| std::cmp::Reverse(family.0));
+    for (lineage, (organisms, energy, in_world)) in families.into_iter().take(limit) {
+        on_family(&V8Family {
+            schema: V8_FAMILY_SCHEMA,
+            tick: state.tick,
+            lineage,
+            organisms,
+            share: organisms as f64 / total as f64,
+            energy,
+            in_world,
+        });
+    }
+    Ok(())
+}
+
+/// Write a copy of the saved world `input` without the organisms `options`
+/// names. Everything else, the field included, stays as it was, so running both
+/// worlds on shows what those organisms caused.
+///
+/// # Errors
+/// [`CoreError`] for an unreadable or damaged checkpoint, a preset, families
+/// with no living member there, too few others for a control, or an output that
+/// is the input or cannot be written.
+pub fn knockout_v8(input: &Path, options: &V8KnockoutOptions) -> Result<V8Knockout, CoreError> {
+    const OPERATION: &str = "take organisms out of a v8 world";
+    let refuse = |detail: &str| CoreError::StateConflict {
+        operation: OPERATION,
+        detail: detail.to_owned(),
+    };
+    if let (Ok(from), Ok(to)) = (input.canonicalize(), options.out.canonicalize())
+        && from == to
+    {
+        return Err(refuse("the changed world needs a file of its own"));
+    }
+    let (config, mut state, grid) = open_saved(input, options.region, OPERATION)?;
+    let from = state.digest();
+    let (named, others): (Vec<&V8Cell>, Vec<&V8Cell>) = state
+        .cells
+        .iter()
+        .filter(|cell| cell.alive())
+        .filter(|cell| options.region.is_none_or(|region| region.holds(cell, grid)))
+        .partition(|cell| options.lineages.contains(&cell.lineage));
+    if named.is_empty() {
+        return Err(refuse("no living organism there belongs to those families"));
+    }
+    let doomed: BTreeSet<u64> = match options.control {
+        None => named.iter().map(|cell| cell.id).collect(),
+        Some(control) => {
+            if others.len() < named.len() {
+                return Err(refuse("too few other organisms there for a control"));
+            }
+            let mut ranked: Vec<_> = others
+                .iter()
+                .map(|cell| {
+                    let key = [control.to_le_bytes(), cell.id.to_le_bytes()].concat();
+                    (Sha256Digest::of(&key), cell.id)
+                })
+                .collect();
+            ranked.sort_unstable();
+            ranked.truncate(named.len());
+            ranked.into_iter().map(|(_, id)| id).collect()
+        }
+    };
+    let (removed, energy_removed) = state.remove(|cell| doomed.contains(&cell.id));
+    crate::write_bytes_atomic(
+        &options.out,
+        "write a v8 checkpoint",
+        &state.encode(&config),
+    )?;
+    Ok(V8Knockout {
+        schema: V8_KNOCKOUT_SCHEMA,
+        tick: state.tick,
+        lineages: options.lineages.clone(),
+        control: options.control,
+        removed,
+        energy_removed,
+        population: state.population(),
+        from: from.to_hex(),
+        digest: state.digest().to_hex(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_region_reaches_across_the_edges_of_the_world() {
+        let region = V8Region {
+            centre: [1.0, 126.0],
+            radius: 5.0,
+        };
+        for (pos, held) in [
+            ([1.0, 126.0], true),
+            // 4 cells to the left and 3 down, each across an edge.
+            ([61.0, 1.0], true),
+            ([60.0, 1.0], false),
+            ([6.0, 126.0], true),
+            ([33.0, 126.0], false),
+            ([1.0, 62.0], false),
+        ] {
+            let cell = V8Cell {
+                pos,
+                ..V8Cell::default()
+            };
+            assert_eq!(region.holds(&cell, [64.0, 128.0]), held, "{pos:?}");
+        }
+    }
 
     fn preset(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

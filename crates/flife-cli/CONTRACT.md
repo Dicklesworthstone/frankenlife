@@ -1363,10 +1363,20 @@ journal.
   or size changes. `--share P` moves each constant with chance `P`, by the factor it would have had anyway.
   `--one-light` skips the run of each lamp-lit draw under even light. Without these a draw number names the world it
   always did.
+- `families CHECKPOINT` prints a saved world's largest families as `frankenlife.v8.family.v1` records. A family is every
+  living descendant of one founder or newcomer, and that ancestor's identity (`lineage`) names it.
+- `knockout CHECKPOINT --lineage ID --checkpoint OUT` writes a copy of a saved world without those families, and prints
+  one `frankenlife.v8.knockout.v1` record: how many left, the energy that left the world with them, and the digests
+  before and after. The field and every other organism stay as they were. `--control NUMBER` takes out as many *other*
+  organisms instead, picked by SHA-256 of that number and each identity, so slot order and random streams play no part.
+  `--center X,Y --within R` limits both commands to a disc of the wrapped world. The copy is an intervention: nothing in
+  the file marks it, so keep the record, and never present it as a world that grew from its founders.
 - Refusals: a `--seed` or `--set` on a checkpoint, a search from a checkpoint, a `--spread` below 1, a `--share` outside
-  `(0, 1]`, an unknown key or invalid value, a damaged checkpoint, and a missing Metal device.
+  `(0, 1]`, an unknown key or invalid value, a damaged checkpoint, and a missing Metal device; for `families` and
+  `knockout` also a preset, a region without a finite centre and a positive radius, families with no living member there,
+  too few others for a control, and an output that is the input.
 - A full pool refuses births and counts them; it neither pauses nor fails the run.
-- Tests: `tests/v8.rs`, and `v8_cli`'s unit tests for the draws.
+- Tests: `tests/v8.rs`, and `v8_cli`'s unit tests for the draws and the region.
 
 **Independent tests.** `tests/smoke.rs` (5 tests):
 - `the_preset_is_appendix_a_with_exactly_its_declared_changes`. It parses both TOML documents leaf by leaf, from

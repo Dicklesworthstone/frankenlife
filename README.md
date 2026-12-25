@@ -628,7 +628,10 @@ as many newcomers arrive, and 9% of births mutate instead of 25%. More of the bo
 inside shells, and thin crescents. No person has judged the pictures.
 
 On seed 216, under the same lamps, random genomes give round clouds of mixed dust (262,704 organisms) and no push gives dust
-and tiny one-colour clumps (197,878). The lamps decide where the bodies stand; heredity and the push make their parts.
+and tiny one-colour clumps (197,878). The lamps are an input, not something the world grew, and they decide where the bodies
+stand and roughly how round they are. In ten worlds with these lamps, five of them under an added pressure rule, organisms
+covered 73% of a lamp's disc at tick 24,000 (the median of 440 lamps) and 14% of the same disc put down at random. What
+emerges is what is inside a body: its parts need both heredity and the push.
 
 All five worlds were still growing at tick 24,000. Seed 216, the only one run further, held 1,418,355 organisms at tick 48,000,
 with new bodies forming and no birth refused, and no family passed 16% on the way. Seed 215 was close to the ceiling of

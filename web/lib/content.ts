@@ -2992,7 +2992,7 @@ export const v8Limits = [
   },
   {
     title: "Lamps place the bodies",
-    body: "In the four large worlds with lamps, the lamps decide where life can feed and why a body's outer edge fades. The walls, veins and holes are finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
+    body: "The lamps are an input we choose, not something the world grew. In the four large worlds with lamps, they decide where life can feed and why a body's outer edge fades. With the newest world's lamps, organisms cover 73% of a typical lamp's disc and 14% of the same disc put down at random. The walls, veins and holes are finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
   },
   {
     title: "The honeycomb is one world",

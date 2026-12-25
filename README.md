@@ -469,12 +469,14 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every
   --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
 flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 run presets/anatomy-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
+  --frame-every 4000 --pictures out/anatomy        # the best world so far; 10 GB of memory, about 8 minutes
 flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
-  --frame-every 4000 --pictures out/organs         # the best world so far; 10 GB of memory, about 5 minutes
+  --frame-every 4000 --pictures out/organs         # the settings that one was searched from; about 5 minutes
 flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 16000 --width 1080 --height 1080 \
   --zoom 3 --center 392,188 --pictures out/honeycomb    # a small world that builds walled chambers; about a minute
 flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 40000 --width 1800 --height 1800 \
-  --frame-every 4000 --pictures out/lamps          # the settings that one was searched from; about 10 minutes
+  --frame-every 4000 --pictures out/lamps          # and the settings before those; about 10 minutes
 flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --width 1800 --height 1800 \
   --frame-every 4000 --pictures out/slow           # the same slow lives under even light
 flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1800 --height 1800 \
@@ -603,9 +605,39 @@ These counts include organisms no picture can show. Nothing in V8 limits how man
 collapse onto the scent of its own leavings. On seed 207 at tick 24,000, 11% of all organisms stood ten or more to a cell,
 and one cell held 9,243 of them. The five other V8 worlds measured had 1% to 34% in such piles.
 
+`anatomy-lamps-v8` comes from a search around `organs-lamps-v8`. A first one, on 512 × 512 cells, had found settings that won
+there and then lost at full size, 4 of 16 pairs, so this one ran at full size throughout. Twenty-two wide random changes of the
+constants ran for 16,000 ticks, each on its own seed, with the old settings hidden among them twice. Two Claude judges ranked
+the 24 pictures without knowing which was which. Their three favourites then met the old settings on five new seeds, 215 to
+219, for 24,000 ticks. To pass, one had to win 23 of its 25 pairs and stay healthy (no birth refused after tick 8,000, the
+largest family below 50% from tick 12,000) on four seeds of five; both were fixed before any of these worlds ran. This one won
+24.5 pairs and was healthy on all five. The other two failed: one won 13 and refused births on every seed, and one won 3.5.
+
+| Seed | Organisms, new and old | Empty cells, new and old | Largest family from tick 12,000, new and old |
+|---:|---:|---:|---:|
+| 215 | 1,530,161 and 422,456 | 58% and 76% | 18% and 11% |
+| 216 | 1,056,312 and 308,480 | 69% and 80% | 13% and 22% |
+| 217 | 1,398,249 and 355,829 | 62% and 76% | 15% and 9% |
+| 218 | 1,233,307 and 344,389 | 66% and 79% | 17% and 14% |
+| 219 | 1,401,626 and 420,859 | 59% and 73% | 25% and 40% |
+
+It moves 21 constants at once. The 44 lamps are less than half as wide and nearly five times as bright, which is about the same
+light in all, and drift 0.6 of the world's width in 40,000 ticks instead of a tenth. Organisms eat almost three times as fast,
+pay half as much to live and age almost four times as fast. Children settle five times nearer their parents, almost five times
+as many newcomers arrive, and 9% of births mutate instead of 25%. More of the bodies then hold a core in a cavity, shells
+inside shells, and thin crescents. No person has judged the pictures.
+
+On seed 216, under the same lamps, random genomes give round clouds of mixed dust (262,704 organisms) and no push gives dust
+and tiny one-colour clumps (197,878). The lamps decide where the bodies stand; heredity and the push make their parts.
+
+The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
+V8 world measured, and one cell held 15,639. The cells with anyone in them are 31% of the world, against 20% for the old
+settings on that seed.
+
 This is the nearest V8 has come to frames of Fraser Price's published films, and gaps remain. His organisms crowd into
 thin dense walls with clean black between them, while ours sit evenly spaced inside a body, so most edges here are soft;
-and his bodies stack many narrow layers where ours have two or three broad ones.
+his bodies stack many narrow layers where ours have two or three broad ones; and his parts are packed solid in one colour
+where families here often mix.
 
 Thin walls do form, but rarely and not for good. In the three small worlds watched closely, a broad body of one family came
 first. Holes opened inside it and grew until the crowd left between them was a wall a few organisms wide. The clearest is

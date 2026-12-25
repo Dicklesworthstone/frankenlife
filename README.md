@@ -627,8 +627,19 @@ With nine random neighbours taken out instead, three times, a honeycomb formed e
 | the nine | 1 |
 | nine random neighbours | 8, 4 and 9 |
 
-The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. The pair does not
-carry its walls with it. Two hundred of the wall family and one hundred of the other, put into four new worlds at tick 8,000,
+The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. To repeat it:
+
+```bash
+flife v8 run presets/honeycomb-lamps-v8.toml --ticks 12000 --checkpoint out/saved.flv8
+flife v8 families out/saved.flv8 --center 392,188 --within 14 --limit 5      # who lives there; the nine are lineage 529404
+flife v8 knockout out/saved.flv8 --lineage 529404 --checkpoint out/without.flv8
+flife v8 knockout out/saved.flv8 --lineage 529404 --control 1 --center 392,188 --within 85 \
+  --checkpoint out/control.flv8                                              # nine others from the same place
+flife v8 run out/without.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures out/without
+flife v8 run out/control.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures out/control
+```
+
+The pair does not carry its walls with it. Two hundred of the wall family and one hundred of the other, put into four new worlds at tick 8,000,
 built one walled body between them by tick 16,000, in the only world where the second family lived.
 
 These are two pairs in two picked worlds, and one of them tested. Across six other worlds, thin families were not in general

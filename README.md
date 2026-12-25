@@ -618,7 +618,8 @@ energy that no lamp feeds. The family inside the chambers gets 62% of its food f
 the wall family, whose own genes push it away.
 
 In `honeycomb-lamps-v8` that second family causes the walls. At tick 12,000 it is nine organisms out of 65,364, all descended
-from one random newcomer. With those nine taken out of the saved world, the wall family was still one broad body at tick 16,000.
+from one random newcomer. With those nine taken out of the saved world, the wall family had one large gap with a green core at tick
+16,000, and no honeycomb.
 With nine random neighbours taken out instead, six times, a honeycomb formed every time:
 
 | Taken out at tick 12,000 | Chambers of 40 cells or more at tick 16,000 |

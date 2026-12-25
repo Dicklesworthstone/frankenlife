@@ -78,6 +78,23 @@ impl V8State {
         )
     }
 
+    /// Take every living organism that `doomed` picks out of the world, and
+    /// return how many left and the energy they held. No tick does this: it is
+    /// an intervention, so whoever calls it must report that energy.
+    pub fn remove(&mut self, doomed: impl Fn(&V8Cell) -> bool) -> (u64, f64) {
+        let (mut count, mut energy) = (0, 0.0);
+        for (slot, cell) in self.cells.iter_mut().enumerate() {
+            if cell.alive() && doomed(cell) {
+                count += 1;
+                energy += f64::from(cell.energy);
+                *cell = V8Cell::default();
+                self.genomes[slot * GENOME..(slot + 1) * GENOME].fill(0);
+                self.hidden[slot * HIDDEN..(slot + 1) * HIDDEN].fill(0);
+            }
+        }
+        (count, energy)
+    }
+
     /// A digest of every value that affects the future, the same for both
     /// engines. Genomes and memories of empty slots do not affect it.
     #[must_use]

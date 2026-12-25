@@ -11,7 +11,9 @@
 #
 # At tick 24,000 seeds 215 to 219 held 1,056,312 to 1,530,161 organisms with 58% to 69% of
 # the cells empty, against 308,480 to 422,456 and 73% to 80% for organs-lamps-v8 on the same
-# seeds. They refused no birth, and no family passed 26% from tick 12,000 on.
+# seeds. They refused no birth, and no family passed 26% from tick 12,000 on. Seed 216, the
+# only one run further, still grows new bodies at tick 48,000: 1,418,355 organisms, no birth
+# refused, and no family passed 16% on the way.
 # Many stand in piles, which a picture shows as one dot: on seed 216, 37.5% stood ten or
 # more to a cell, and one cell held 15,639.
 #

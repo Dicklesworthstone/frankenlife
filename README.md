@@ -630,6 +630,10 @@ inside shells, and thin crescents. No person has judged the pictures.
 On seed 216, under the same lamps, random genomes give round clouds of mixed dust (262,704 organisms) and no push gives dust
 and tiny one-colour clumps (197,878). The lamps decide where the bodies stand; heredity and the push make their parts.
 
+All five worlds were still growing at tick 24,000. Seed 216, the only one run further, held 1,418,355 organisms at tick 48,000,
+with new bodies forming and no birth refused, and no family passed 16% on the way. Seed 215 was close to the ceiling of
+1,572,864 at tick 24,000, so a longer run there may meet it.
+
 The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
 V8 world measured, and one cell held 15,639. The cells with anyone in them are 31% of the world, against 20% for the old
 settings on that seed.

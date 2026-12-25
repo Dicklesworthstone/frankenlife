@@ -5,8 +5,8 @@
 // The worlds run one at a time (the large ones hold 10 to 20 GB each, and more for a moment when reopened). Stills of
 // one world at one tick share a run: it saves a checkpoint SETTLE ticks early, and each view runs those last ticks
 // again. A still already in `--work` is not drawn again. `--only` draws the stills named and keeps the published record
-// of the others, which the same `flife` must have drawn. `--publish true` copies the JPEGs into public/media/, named by
-// their SHA-256, and writes lib/v8-stills.json.
+// of the others; a still drawn by another `flife` than the rest names its own. `--publish true` copies the JPEGs into
+// public/media/, named by their SHA-256, and writes lib/v8-stills.json.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -34,6 +34,8 @@ type Spec = {
   ticks: number;
   /** A control's registered model, set in place of the preset's. */
   model?: string;
+  /** A family taken out of the world at a tick (`flife v8 knockout`), before it runs on to `ticks`. The caption says so. */
+  knockout?: { tick: number; lineage: number };
   zoom?: number;
   center?: [number, number];
 };
@@ -105,6 +107,18 @@ const SPECS: Spec[] = [
     preset: COMB,
     seed: 342,
     ticks: 12000,
+    zoom: 3,
+    center: [392, 188],
+  },
+  {
+    id: "v8-honeycomb-without",
+    group: "control",
+    label: "The same place without the nine blue organisms, 3×",
+    caption: "An experiment, not a world left to itself: the nine dark blue organisms were taken out at tick 12,000. At tick 16,000 the green family has one large gap with a green core in it, and no honeycomb.",
+    preset: COMB,
+    seed: 342,
+    ticks: 16000,
+    knockout: { tick: 12000, lineage: 529404 },
     zoom: 3,
     center: [392, 188],
   },
@@ -320,7 +334,7 @@ const PUBLISHED = join(WEB, "lib", "v8-stills.json");
 const only = options.get("only")?.split(",");
 for (const id of only ?? []) if (!SPECS.some((spec) => spec.id === id)) throw new Error(`no still is called ${id}`);
 const wanted = (spec: Spec) => !only || only.includes(spec.id);
-const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ticks].join("|");
+const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ticks, JSON.stringify(spec.knockout ?? "")].join("|");
 const picture = (directory: string, tick: number) => join(directory, `t${String(tick).padStart(7, "0")}.png`);
 const quoted = (args: string[]) => args.map((arg) => (arg.includes('"') ? `'${arg}'` : arg)).join(" ");
 const kept = only
@@ -333,7 +347,8 @@ const kept = only
 // The record's `revision` is one commit for the whole set, and most presets are newer than it. So each still also
 // names the last commit that changed its own preset.
 const presetRevision = (spec: Spec) => run("git", ["log", "-1", "--format=%H", "--", spec.preset]).trim();
-if (kept && kept.flife_sha256 !== sha256(flife)) throw new Error("another flife drew the published stills: draw them all, without --only");
+const flifeSha = sha256(flife);
+const setSha = kept?.flife_sha256 ?? flifeSha;
 
 const stills = SPECS.map((spec) => {
   if (!wanted(spec)) {
@@ -353,15 +368,26 @@ const stills = SPECS.map((spec) => {
   const args = [...founding, "--ticks", String(spec.ticks), ...view];
   const early = [...founding, "--ticks", String(spec.ticks - SETTLE)];
   const settle = ["--backend", "metal", "--ticks", String(SETTLE), ...view];
+  const { knockout } = spec;
+  if (knockout && (shares || spec.ticks - knockout.tick < SETTLE)) throw new Error(`${spec.id}: a knockout runs alone, for ${SETTLE} ticks or more`);
+  const grown = knockout ? [...founding, "--ticks", String(knockout.tick)] : [];
+  const cut = knockout ? ["--lineage", String(knockout.lineage)] : [];
+  const rest = knockout ? ["--backend", "metal", "--ticks", String(spec.ticks - knockout.tick), ...view] : [];
 
   const at = join(work, spec.id);
   mkdirSync(at, { recursive: true });
   const report = join(at, "report.json");
   const png = picture(at, spec.ticks);
   if (!existsSync(report) || !existsSync(png)) {
-    console.error(`${spec.id}: flife ${args.join(" ")}`);
+    console.error(`${spec.id}: flife ${args.join(" ")}${knockout ? ` without family ${knockout.lineage} from tick ${knockout.tick}` : ""}`);
     const last = (printed: string) => printed.trim().split("\n").pop() ?? "";
-    if (!shares) {
+    if (knockout) {
+      const [saved, without] = [join(at, "saved.flv8"), join(at, "without.flv8")];
+      const before = JSON.parse(last(run(flife, [...grown, "--checkpoint", saved]))) as { refused: number };
+      run(flife, ["v8", "knockout", saved, ...cut, "--checkpoint", without]);
+      const after = JSON.parse(last(run(flife, ["v8", "run", without, ...rest, "--pictures", at]))) as { refused: number };
+      writeFileSync(report, JSON.stringify({ ...after, refused: before.refused + after.refused }));
+    } else if (!shares) {
       writeFileSync(report, last(run(flife, [...args, "--pictures", at])));
     } else {
       const shared = join(work, `world-${createHash("sha256").update(world(spec)).digest("hex").slice(0, 12)}`);
@@ -400,9 +426,12 @@ const stills = SPECS.map((spec) => {
     empty: Number(counts.empty_share.toFixed(4)),
     zoom: spec.zoom ?? 1,
     hardware: "Apple M5 Ultra, Metal",
-    command: shares
-      ? `flife ${quoted(early)} --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 ${quoted(settle)} --pictures OUT`
-      : `flife ${quoted(args)} --pictures OUT`,
+    ...(flifeSha === setSha ? {} : { flife_sha256: flifeSha }),
+    command: knockout
+      ? `flife ${quoted(grown)} --checkpoint WORLD.flv8 && flife v8 knockout WORLD.flv8 ${cut.join(" ")} --checkpoint WITHOUT.flv8 && flife v8 run WITHOUT.flv8 ${quoted(rest)} --pictures OUT`
+      : shares
+        ? `flife ${quoted(early)} --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 ${quoted(settle)} --pictures OUT`
+        : `flife ${quoted(args)} --pictures OUT`,
     width: SIZE,
     height: SIZE,
     src: `/media/${name}`,
@@ -414,7 +443,7 @@ const stills = SPECS.map((spec) => {
 const manifest = {
   schema: "frankenlife.website-v8-stills.v1",
   revision: kept?.revision ?? revision,
-  flife_sha256: sha256(flife),
+  flife_sha256: setSha,
   jpeg: JPEG,
   report: "README.md, FieldEcologyV8",
   stills,

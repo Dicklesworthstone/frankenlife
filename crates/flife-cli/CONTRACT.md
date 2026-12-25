@@ -1351,8 +1351,10 @@ test.
 journal.
 - `run INPUT` takes a preset or a sealed V8 checkpoint and prints one `frankenlife.v8.report.v1` record per
   `--every` ticks: population, ceiling, births, random newcomers, deaths and refused births counted from this run's
-  start, surviving lineages, the largest one's share, and the share of empty grid cells. `--set SECTION.KEY=VALUE`
-  replaces a preset's value and `--seed` its seed.
+  start, surviving lineages, the largest one's share, the share of empty grid cells, and `piled_share`, the share of
+  the organisms that stand ten or more to a grid cell. Nothing in the model limits how many share a cell and a picture
+  draws a pile as one dot, so a population with a large `piled_share` looks smaller than it is.
+  `--set SECTION.KEY=VALUE` replaces a preset's value and `--seed` its seed.
 - Metal is the default backend. `--backend cpu` runs the reference on the same bits and adds `worst_residual`, the
   largest energy residual of any tick as a share of the energy held; Metal does not measure it.
 - `--pictures` and `--video` draw between ticks and never change the world. `--checkpoint` seals it.

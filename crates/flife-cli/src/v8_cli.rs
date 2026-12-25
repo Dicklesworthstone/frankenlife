@@ -26,6 +26,10 @@ use crate::experiment::{assign, parse_literal};
 /// Schema of [`V8Report`].
 pub const V8_REPORT_SCHEMA: &str = "frankenlife.v8.report.v1";
 
+/// Organisms on one grid cell that count as a pile. An ordinary body holds one
+/// or two to a cell, and a picture draws a pile of any size as one dot.
+const PILE: u32 = 10;
+
 /// What to run and what to keep of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V8RunOptions {
@@ -90,6 +94,9 @@ pub struct V8Report {
     pub largest_lineage_share: f64,
     /// Share of grid cells that hold no organism.
     pub empty_share: f64,
+    /// Share of the live organisms that stand ten or more to a grid cell, where
+    /// a picture shows one dot for all of them.
+    pub piled_share: f64,
     /// Largest energy residual of any tick so far, as a share of the energy
     /// held. Only the reference measures it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,13 +188,10 @@ impl Engine {
         let world = &self.config().config().world;
         let [width, height] = [world.grid_width as usize, world.grid_height as usize];
         let mut lineages: HashMap<u64, u64> = HashMap::new();
-        let mut occupied = vec![false; width * height];
         for cell in cells.iter().filter(|cell| cell.alive()) {
             *lineages.entry(cell.lineage).or_default() += 1;
-            let [x, y] = cell.pos.map(|p| p as usize);
-            occupied[y.min(height - 1) * width + x.min(width - 1)] = true;
         }
-        let empty = occupied.iter().filter(|held| !**held).count();
+        let [empty_share, piled_share] = crowding(&cells, [width, height]);
         let population: u64 = lineages.values().sum();
         let largest = lineages.values().copied().max().unwrap_or(0);
         Ok(V8Report {
@@ -202,11 +206,31 @@ impl Engine {
             refused,
             lineages: lineages.len(),
             largest_lineage_share: largest as f64 / population.max(1) as f64,
-            empty_share: empty as f64 / occupied.len() as f64,
+            empty_share,
+            piled_share,
             worst_residual,
             ticks_per_second: ticks as f64 / seconds.max(1.0e-9),
         })
     }
+}
+
+/// The share of grid cells without an organism, and the share of the organisms
+/// on cells that hold [`PILE`] or more.
+fn crowding(cells: &[V8Cell], [width, height]: [usize; 2]) -> [f64; 2] {
+    let mut standing = vec![0_u32; width * height];
+    for cell in cells.iter().filter(|cell| cell.alive()) {
+        let [x, y] = cell.pos.map(|p| p as usize);
+        standing[y.min(height - 1) * width + x.min(width - 1)] += 1;
+    }
+    let empty = standing.iter().filter(|&&count| count == 0).count();
+    let sum = |least: u32| -> u64 {
+        let counts = standing.iter().filter(|&&count| count >= least);
+        counts.map(|&count| u64::from(count)).sum()
+    };
+    [
+        empty as f64 / standing.len() as f64,
+        sum(PILE) as f64 / sum(0).max(1) as f64,
+    ]
 }
 
 /// The world `input` describes: a preset with `seed` and `set` applied, or a
@@ -1111,6 +1135,25 @@ mod tests {
         assert_eq!(walled_off(&members, GRID), [13 * 13 - 4, 9 * 9]);
         assert!(walled_off(&vec![0; 64 * 80], GRID).is_empty());
         assert!(walled_off(&vec![1; 64 * 80], GRID).is_empty());
+    }
+
+    #[test]
+    fn a_pile_is_ten_organisms_or_more_on_one_cell() {
+        let at = |count: usize, x: f32, y: f32| {
+            let cell = V8Cell {
+                pos: [x, y],
+                id: 1,
+                ..V8Cell::default()
+            };
+            vec![cell; count]
+        };
+        // 8 x 4 cells: ten share one, nine another, and one stands in the far
+        // corner. Slots without an organism count for nothing.
+        let mut cells = [at(10, 2.0, 1.5), at(9, 3.0, 1.0), at(1, 7.9, 3.9)].concat();
+        cells.extend(vec![V8Cell::default(); 12]);
+        assert_eq!(crowding(&cells, [8, 4]), [29.0 / 32.0, 10.0 / 20.0]);
+        assert_eq!(crowding(&at(9, 0.0, 0.0), [8, 4]), [31.0 / 32.0, 0.0]);
+        assert_eq!(crowding(&[], [8, 4]), [1.0, 0.0]);
     }
 
     #[test]

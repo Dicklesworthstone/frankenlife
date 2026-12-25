@@ -615,9 +615,21 @@ tick 28,000, and by tick 36,000 they are gone.
 
 In that world and one of the others, the genes and the field show a food chain behind the walls. The wall family gives back
 energy that no lamp feeds. The family inside the chambers gets 62% of its food from it (52% in the other world) and is drawn to
-the wall family, whose own genes push it away. Those are two pairs in two picked worlds. Across six other worlds, thin families
-were not in general the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more
-families live on leavings, gave no more walls on eight seeds.
+the wall family, whose own genes push it away.
+
+In `honeycomb-lamps-v8` that second family causes the walls. At tick 12,000 it is nine organisms out of 65,364, all descended
+from one random newcomer. With those nine taken out of the saved world, the wall family was still one broad body at tick 16,000.
+With nine random neighbours taken out instead, three times, a honeycomb formed every time:
+
+| Taken out at tick 12,000 | Chambers of 40 cells or more at tick 16,000 |
+|---|---:|
+| nothing | 11 |
+| the nine | 1 |
+| nine random neighbours | 8, 4 and 9 |
+
+These are two pairs in two picked worlds, and one of them tested. Across six other worlds, thin families were not in general
+the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on
+leavings, gave no more walls on eight seeds.
 
 A film of `organs-lamps-v8` (seed 207, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8

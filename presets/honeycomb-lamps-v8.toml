@@ -11,7 +11,9 @@
 # Nothing draws a wall. At tick 16,000 the genes and the field show a food chain: the blue
 # family gets 62% of its food from two kinds of energy that the green family gives back and
 # no lamp feeds. Its genes draw it towards the green family, whose own genes push it away
-# from the blue. Green is squeezed between the holes its scavengers open.
+# from the blue. Green is squeezed between the holes its scavengers open. The blue family
+# comes from one random newcomer. With its nine members taken out of the world at tick
+# 12,000 no honeycomb forms; with nine random neighbours taken out it does, three of three.
 #
 # Selection: a picked seed, not a typical one. A test ran seeds 341 to 348 on this size
 # with the lamps feeding 16 or 8 kinds of energy (8 did not help). Two blind Claude judges

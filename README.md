@@ -627,6 +627,10 @@ With nine random neighbours taken out instead, three times, a honeycomb formed e
 | the nine | 1 |
 | nine random neighbours | 8, 4 and 9 |
 
+The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. The pair does not
+carry its walls with it. Two hundred of the wall family and one hundred of the other, put into four new worlds at tick 8,000,
+built one walled body between them by tick 16,000, in the only world where the second family lived.
+
 These are two pairs in two picked worlds, and one of them tested. Across six other worlds, thin families were not in general
 the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on
 leavings, gave no more walls on eight seeds.
